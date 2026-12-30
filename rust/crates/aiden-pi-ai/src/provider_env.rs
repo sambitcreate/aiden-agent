@@ -16,6 +16,7 @@ const PROVIDER_ENV_NAMES: &[(&str, &[&str])] = &[
         "amazon-bedrock",
         &[
             "HOME",
+            "USERPROFILE",
             "AWS_ACCESS_KEY_ID",
             "AWS_BEARER_TOKEN_BEDROCK",
             "AWS_BEDROCK_FORCE_CACHE",
@@ -39,8 +40,8 @@ const PROVIDER_ENV_NAMES: &[(&str, &[&str])] = &[
             "AWS_ENDPOINT_URL_STS",
             "AWS_ENDPOINT_URL_SSO",
             "AWS_ENDPOINT_URL_SSO_OIDC",
-            // For a profile's `credential_process`.
-            "PATH",
+            "AWS_ENDPOINT_URL_SIGNIN",
+            "AWS_LOGIN_CACHE_DIRECTORY",
         ],
     ),
     (

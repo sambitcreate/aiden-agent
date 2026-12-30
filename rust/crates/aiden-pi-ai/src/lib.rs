@@ -12,8 +12,10 @@
 
 pub mod api;
 pub mod auth;
+pub mod aws;
 pub mod catalog;
 pub mod catalog_generated;
+pub mod credential_http;
 pub mod env_api_keys;
 pub mod error;
 pub mod event;

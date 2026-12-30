@@ -15,14 +15,15 @@
 // Usage:
 //   node rust/tools/ts-fixtures/provider-protocol/cloud-golden.mjs [--pi-ai-root <checkout> --ts-commit <sha>]
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { writeFixture } from "../lib/fixture.mjs";
 import { pinnedPiRoot } from "../lib/preflight.mjs";
-import { awsEventStream, bedrockCases } from "./cloud-bedrock-cases.mjs";
+import { awsEventStream, bedrockCases, targetCases } from "./cloud-bedrock-cases.mjs";
 import { azureCases, mistralCases, vertexCases } from "./cloud-fetch-cases.mjs";
 
 const NOW = 1_767_225_600_000;
@@ -44,6 +45,8 @@ const apis = {
   "google-vertex": await load("api/google-vertex.js"),
   "bedrock-converse-stream": await load("api/bedrock-converse-stream.js"),
 };
+const piRequire = createRequire(join(dist, "api", "bedrock-converse-stream.js"));
+const fromPi = (name) => import(pathToFileURL(piRequire.resolve(name)).href);
 const piVersion = JSON.parse(readFileSync(join(dist, "..", "package.json"), "utf8")).version;
 Date.now = () => NOW;
 
@@ -68,6 +71,12 @@ const DROPPED = /^(x-stainless-.*|x-goog-api-client|amz-sdk-.*|x-amz-user-agent|
 function kept(headers) {
   const out = {};
   for (const [key, value] of headers) if (!DROPPED.test(key.toLowerCase())) out[key.toLowerCase()] = value;
+  // A signature covers the time and the port. `signatures` below has fixed ones.
+  const signed = /^AWS4-HMAC-SHA256 Credential=([^/]+)\/\d+\/([^,]+),/u.exec(out.authorization ?? "");
+  if (signed) {
+    out.authorization = `AWS4-HMAC-SHA256 ${signed[1]} ${signed[2]}`;
+    delete out["x-amz-date"];
+  }
   return out;
 }
 
@@ -161,17 +170,92 @@ async function run(testCase) {
       ...(response.headers ? { headers: response.headers } : {}),
       chunksBase64: request ? chunks.map((c) => Buffer.from(c).toString("base64")) : [],
     },
-    events: recorded,
+    events: [...recorded],
   };
+}
+
+/** What the AWS client of one request is made with: its region, its address and what signs it. */
+async function target({ name, model, env = {}, ambient = {}, config }) {
+  const { BedrockRuntimeClient } = await fromPi("@aws-sdk/client-bedrock-runtime");
+  const file = join(home, `${name}-config`);
+  writeFileSync(file, config ?? "");
+  Object.assign(process.env, ambient, { AWS_CONFIG_FILE: file, AWS_SHARED_CREDENTIALS_FILE: join(home, "none") });
+  const send = BedrockRuntimeClient.prototype.send;
+  const found = {};
+  BedrockRuntimeClient.prototype.send = async function sent() {
+    const region = await this.config.region();
+    const endpoint = this.config.endpoint
+      ? await this.config.endpoint()
+      : this.config.endpointProvider({ Region: region, UseDualStack: false, UseFIPS: false }).url;
+    const path = (endpoint.path ?? endpoint.pathname).replace(/\/$/u, "");
+    Object.assign(found, { region, endpoint: `${endpoint.protocol}//${endpoint.hostname}${path}` });
+    throw new Error("stop here");
+  };
+  let error;
+  try {
+    const stream = apis["bedrock-converse-stream"].streamSimple(model, normalizeContext({ messages: [] }), { env });
+    for await (const event of stream) if (event.type === "error") error = event.error.errorMessage;
+  } finally {
+    BedrockRuntimeClient.prototype.send = send;
+    for (const key of [...Object.keys(ambient), "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"]) delete process.env[key];
+  }
+  return { name, model, env, ambient, config: config ?? "", ...(found.region ? found : { error }) };
+}
+
+/** Signature Version 4 from the AWS signer, for fixed requests at a fixed time. */
+async function signatures() {
+  const { SignatureV4 } = await fromPi("@smithy/signature-v4");
+  const { createHash, createHmac } = await import("node:crypto");
+  class Sha256 {
+    constructor(secret) {
+      this.hash = secret === undefined ? createHash("sha256") : createHmac("sha256", secret);
+    }
+    update(data) {
+      this.hash.update(data);
+    }
+    async digest() {
+      return new Uint8Array(this.hash.digest());
+    }
+  }
+  const out = [];
+  for (const [path, sessionToken, headers] of [
+    ["/model/us.anthropic.claude-opus-5-5/converse-stream", undefined, {}],
+    ["/model/amazon.nova-2-lite-v1%3A0/converse-stream", "session/token+==", { "x-team": "  docs   and more " }],
+    ["/base/model/arn%3Aaws%3Abedrock%3Aeu-west-1%3A1%3Aprofile%2Fx/converse-stream", undefined, {}],
+  ]) {
+    const signer = new SignatureV4({
+      credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", sessionToken },
+      region: "eu-west-1",
+      service: "bedrock",
+      sha256: Sha256,
+    });
+    const request = {
+      method: "POST",
+      protocol: "https:",
+      hostname: "bedrock-runtime.eu-west-1.amazonaws.com",
+      path,
+      query: {},
+      headers: { host: "bedrock-runtime.eu-west-1.amazonaws.com", "content-type": "application/json", ...headers },
+      body: '{"messages":[]}',
+    };
+    const signed = await signer.sign(request, { signingDate: new Date(NOW) });
+    out.push({ path, sessionToken: sessionToken ?? null, headers: request.headers, body: request.body, signed: signed.headers });
+  }
+  return out;
 }
 
 const cases = [];
 for (const testCase of [...mistralCases, ...azureCases, ...vertexCases, ...bedrockCases]) cases.push(await run(testCase));
+const targets = [];
+for (const targetCase of targetCases) targets.push(await target(targetCase));
+const signed = await signatures();
 rmSync(home, { recursive: true, force: true });
 const path = writeFixture("provider-protocol", "cloud-golden.json", fileURLToPath(import.meta.url), {
   piAi: piVersion,
   now: NOW,
   eventStreams: awsEventStream(),
+  signatures: signed,
+  targets,
   cases,
 });
 console.log(`wrote ${path}: ${cases.length} cases`);

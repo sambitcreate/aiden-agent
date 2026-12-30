@@ -4,20 +4,21 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aiden_core::Clock;
 
 use crate::api::{
-    self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, mistral_conversations,
-    openai_codex_responses, openai_completions, openai_responses, pi_messages,
+    self, Authorizer, HttpRequest, ProtocolStream, anthropic_messages, bedrock_converse_stream, google_generative_ai,
+    mistral_conversations, openai_codex_responses, openai_completions, openai_responses, pi_messages,
 };
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
 use crate::types::{
-    API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_MISTRAL_CONVERSATIONS, API_OPENAI_CODEX_RESPONSES,
-    API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model, SimpleStreamOptions,
+    API_ANTHROPIC_MESSAGES, API_BEDROCK_CONVERSE_STREAM, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_MISTRAL_CONVERSATIONS,
+    API_OPENAI_CODEX_RESPONSES, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model,
+    SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
@@ -89,6 +90,7 @@ enum Protocol {
     GoogleGenerativeAi,
     PiMessages,
     MistralConversations,
+    BedrockConverseStream,
 }
 
 impl Protocol {
@@ -101,6 +103,7 @@ impl Protocol {
             API_GOOGLE_GENERATIVE_AI => Self::GoogleGenerativeAi,
             API_PI_MESSAGES => Self::PiMessages,
             API_MISTRAL_CONVERSATIONS => Self::MistralConversations,
+            API_BEDROCK_CONVERSE_STREAM => Self::BedrockConverseStream,
             _ => return None,
         })
     }
@@ -163,6 +166,10 @@ pub fn prepare(
             mistral_conversations::build_request(model, context, options)?,
             Box::new(mistral_conversations::Parser::new(model, now)),
         ),
+        Protocol::BedrockConverseStream => {
+            let (request, parser) = bedrock_converse_stream::prepare(model, context, options, now)?;
+            (request, Box::new(parser))
+        }
     })
 }
 
@@ -309,16 +316,22 @@ fn send_abortable(
     request: &HttpRequest,
     abort: &AbortHandle,
     limit: Option<(Duration, String)>,
+    authorizer: Option<Authorizer>,
 ) -> Result<Option<ureq::http::Response<ureq::Body>>, RequestFailure> {
     if abort.is_aborted() {
         return Ok(None);
     }
-    let started = Instant::now();
+    let mut waited = Duration::ZERO;
     let (tx, rx) = mpsc::sync_channel(1);
-    let owned = request.clone();
+    let mut owned = request.clone();
     std::thread::spawn(move || {
+        let added = authorizer.map(|authorize| authorize(&owned)).transpose();
+        let sent = added.map_err(RequestFailure::Local).and_then(|added| {
+            owned.headers.extend(added.unwrap_or_default());
+            send(&owned)
+        });
         // The caller may have aborted and dropped `rx` while the socket waited for headers.
-        tx.send(send(&owned)).ok();
+        tx.send(sent).ok();
     });
     loop {
         if abort.is_aborted() {
@@ -328,7 +341,8 @@ fn send_abortable(
             Ok(Ok(response)) => return Ok(Some(response)),
             Ok(Err(failure)) => return Err(failure),
             Err(RecvTimeoutError::Timeout) => {
-                if let Some((_, message)) = limit.as_ref().filter(|(limit, _)| started.elapsed() >= *limit) {
+                waited += POLL;
+                if let Some((_, message)) = limit.as_ref().filter(|(limit, _)| waited >= *limit) {
                     return Err(RequestFailure::Local(message.clone()));
                 }
             }
@@ -383,7 +397,7 @@ fn run_observed(
         sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
         return;
     }
-    let response = match send_abortable(request, abort, parser.header_timeout()) {
+    let response = match send_abortable(request, abort, parser.header_timeout(), parser.authorizer()) {
         Ok(Some(response)) => response,
         Ok(None) => {
             sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
@@ -395,15 +409,16 @@ fn run_observed(
         }
     };
     let status = response.status().as_u16();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, val)| {
+            let v = val.to_str().ok()?;
+            if v.len() <= 512 { Some((name.as_str().to_ascii_lowercase(), v.to_owned())) } else { None }
+        })
+        .collect();
+    parser.response_head(status, &headers);
     if let Some(observer) = on_response {
-        let headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .filter_map(|(name, val)| {
-                let v = val.to_str().ok()?;
-                if v.len() <= 512 { Some((name.as_str().to_ascii_lowercase(), v.to_owned())) } else { None }
-            })
-            .collect();
         observer(status, headers);
     }
     let body = response.into_body();

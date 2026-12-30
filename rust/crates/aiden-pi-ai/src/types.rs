@@ -15,6 +15,7 @@ pub const API_OPENAI_COMPLETIONS: &str = "openai-completions";
 pub const API_OPENAI_RESPONSES: &str = "openai-responses";
 pub const API_OPENAI_CODEX_RESPONSES: &str = "openai-codex-responses";
 pub const API_PI_MESSAGES: &str = "pi-messages";
+pub const API_BEDROCK_CONVERSE_STREAM: &str = "bedrock-converse-stream";
 pub const API_MISTRAL_CONVERSATIONS: &str = "mistral-conversations";
 pub const API_FAUX: &str = "faux";
 

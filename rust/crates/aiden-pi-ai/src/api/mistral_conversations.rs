@@ -582,7 +582,7 @@ impl ProtocolStream for Parser {
         }
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => {
                 let body = body.trim();

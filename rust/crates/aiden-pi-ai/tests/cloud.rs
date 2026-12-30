@@ -8,6 +8,9 @@
 
 use aiden_json::{Object, Value};
 use aiden_pi_ai::api::{self, ProtocolStream};
+use aiden_pi_ai::aws::credentials::Credentials;
+use aiden_pi_ai::aws::event_stream::EventStreamDecoder;
+use aiden_pi_ai::aws::sigv4::{Scope, Unsigned, sign};
 use aiden_pi_ai::error::RequestFailure;
 use aiden_pi_ai::provider_env::ProviderEnv;
 use aiden_pi_ai::transport::prepare;
@@ -89,6 +92,24 @@ fn assert_same_json(actual: &str, expected: &str, what: &str) {
     }
 }
 
+/// The address without the machine: the AWS SDK sent its requests to the generator's own server.
+fn path_of(url: &str) -> &str {
+    url.split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or(url)
+}
+
+/// What signs a request changes with the time and the port, so a recorded signature names only the
+/// key, the region and the service. The request before it is signed has none of its headers.
+fn unsigned(headers: Vec<(String, String)>) -> Vec<(String, String)> {
+    let signs = |name: &str| name == "authorization" || name.starts_with("x-amz-");
+    let signed = headers.iter().any(|(_, value)| value.starts_with("AWS4-HMAC-SHA256"));
+    headers.into_iter().filter(|(name, _)| !(signed && signs(name))).collect()
+}
+
+/// What this app says instead of the SDK, which only says that such an answer is not JSON or has no
+/// name (`bedrock-http-…`). Everything else is as recorded.
+const CLEARER_ERRORS: [(&str, &str); 2] =
+    [("bedrock-http-403-gateway", "403: <html>Blocked</html>"), ("bedrock-http-400-empty", "400: Bad Request")];
+
 fn check_case(name: &str) {
     let fixture = fixture();
     let now = fixture.get("now").and_then(Value::as_f64).expect("now");
@@ -100,7 +121,11 @@ fn check_case(name: &str) {
         assert_eq!(prepared.err().as_deref(), Some(thrown), "{name}");
         return;
     }
-    let expected = case.get("events").and_then(Value::as_array).expect("events");
+    let mut expected = case.get("events").and_then(Value::as_array).expect("events").to_vec();
+    if let Some((_, error)) = CLEARER_ERRORS.iter().find(|(case, _)| *case == name) {
+        let said = expected.last_mut().and_then(|event| event.as_object_mut()?.get_mut("error")?.as_object_mut());
+        said.expect("an error event").insert("errorMessage", Value::from(*error));
+    }
     let Some(request) = case.get("request") else {
         // Pi reports this on the stream; here the request is refused before there is one.
         let error = expected.last().and_then(|event| event.get("error")).expect("an error event");
@@ -108,11 +133,12 @@ fn check_case(name: &str) {
         return;
     };
     let (built, mut parser) = prepared.expect("the request builds");
-    assert_eq!(built.url, text(request, "url"), "{name}: url");
+    let url = text(request, "url");
+    assert_eq!(if url.starts_with('/') { path_of(&built.url) } else { &built.url }, url, "{name}: url");
     assert_same_json(&built.body, text(request, "body"), &format!("{name}: body"));
     let mut actual_headers = built.headers.clone();
     actual_headers.sort();
-    pretty_assertions::assert_eq!(without_product(actual_headers), headers(request), "{name}: headers");
+    pretty_assertions::assert_eq!(without_product(actual_headers), unsigned(headers(request)), "{name}: headers");
 
     let response = case.get("response").expect("response");
     let status = response.get("status").and_then(Value::as_f64).expect("status") as u16;
@@ -123,6 +149,10 @@ fn check_case(name: &str) {
         .iter()
         .map(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk.as_str().expect("text")).expect("base64"))
         .collect();
+    let head = object(response, "headers");
+    let head: Vec<(String, String)> =
+        head.iter().map(|(name, value)| (name.to_string(), value.as_str().unwrap_or_default().to_owned())).collect();
+    parser.response_head(status, &head);
     let events = if (200..300).contains(&status) {
         api::run_body(parser.as_mut() as &mut dyn ProtocolStream, chunks.iter().map(Vec::as_slice), &|| false)
     } else {
@@ -130,7 +160,7 @@ fn check_case(name: &str) {
         vec![api::run_failure(parser.as_mut(), &RequestFailure::Http { status, body }, false)]
     };
     let actual: Vec<Value> = events.iter().map(AssistantMessageEvent::to_json).collect();
-    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+    for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
         if actual != expected {
             pretty_assertions::assert_eq!(
                 aiden_json::to_string_pretty(actual),
@@ -169,6 +199,43 @@ golden! {
     mistral_http_401 => "mistral-http-401",
     mistral_http_503_empty => "mistral-http-503-empty",
     mistral_no_key => "mistral-no-key",
+    bedrock_text => "bedrock-text",
+    bedrock_long_cache => "bedrock-long-cache",
+    bedrock_no_cache => "bedrock-no-cache",
+    bedrock_history => "bedrock-history",
+    bedrock_foreign_history => "bedrock-foreign-history",
+    bedrock_adaptive_xhigh => "bedrock-adaptive-xhigh",
+    bedrock_adaptive_low => "bedrock-adaptive-low",
+    bedrock_budget => "bedrock-budget",
+    bedrock_budget_small => "bedrock-budget-small",
+    bedrock_nova => "bedrock-nova",
+    bedrock_kimi_off => "bedrock-kimi-off",
+    bedrock_kimi_high => "bedrock-kimi-high",
+    bedrock_kimi_replay => "bedrock-kimi-replay",
+    bedrock_gpt_redacted => "bedrock-gpt-redacted",
+    bedrock_gpt_oss => "bedrock-gpt-oss",
+    bedrock_govcloud => "bedrock-govcloud",
+    bedrock_application_profile => "bedrock-application-profile",
+    bedrock_headers => "bedrock-headers",
+    bedrock_keys => "bedrock-keys",
+    bedrock_stored_token => "bedrock-stored-token",
+    bedrock_skip_auth => "bedrock-skip-auth",
+    bedrock_unstopped_blocks => "bedrock-unstopped-blocks",
+    bedrock_stopped => "bedrock-stopped",
+    bedrock_cut_off => "bedrock-cut-off",
+    bedrock_truncated_frame => "bedrock-truncated-frame",
+    bedrock_user_start => "bedrock-user-start",
+    bedrock_unknown_event => "bedrock-unknown-event",
+    bedrock_throttled_midway => "bedrock-throttled-midway",
+    bedrock_stream_error_midway => "bedrock-stream-error-midway",
+    bedrock_unknown_exception => "bedrock-unknown-exception",
+    bedrock_unmodeled_error => "bedrock-unmodeled-error",
+    bedrock_http_400 => "bedrock-http-400",
+    bedrock_http_403_type_in_body => "bedrock-http-403-type-in-body",
+    bedrock_http_403_gateway => "bedrock-http-403-gateway",
+    bedrock_http_404_unmodeled => "bedrock-http-404-unmodeled",
+    bedrock_http_400_empty => "bedrock-http-400-empty",
+    bedrock_http_400_retention => "bedrock-http-400-retention",
 }
 
 #[test]
@@ -177,4 +244,80 @@ fn every_recorded_cloud_case_has_a_test() {
     let recorded: Vec<&str> = cases(&fixture).iter().map(|case| text(case, "name")).collect();
     assert_eq!(recorded, CASES);
     assert_eq!(fixture.get("piAi").and_then(Value::as_str), Some(aiden_pi_ai::PI_AI_VERSION));
+}
+
+#[test]
+fn a_bedrock_request_goes_to_the_region_that_was_chosen() {
+    let fixture = fixture();
+    let targets = fixture.get("targets").and_then(Value::as_array).expect("targets");
+    assert_eq!(targets.len(), 16);
+    for case in targets {
+        let name = text(case, "name");
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        std::fs::write(&config, text(case, "config")).unwrap();
+        let ambient = object(case, "ambient");
+        let env = ProviderEnv::of("amazon-bedrock", Some(&object(case, "env")), &|name| match name {
+            "HOME" => Some(home.path().display().to_string()),
+            "AWS_CONFIG_FILE" => Some(config.display().to_string()),
+            name => ambient.get(name).and_then(Value::as_str).map(str::to_owned),
+        });
+        let model: Model = aiden_json::from_value_ref(case.get("model").expect("model")).expect("model");
+        let found = api::bedrock_converse_stream::target(&model, &env);
+        match case.get("error").and_then(Value::as_str) {
+            Some(error) => assert_eq!(found.err().as_deref(), Some(error), "{name}"),
+            None => {
+                let found = found.expect(name);
+                assert_eq!(
+                    (&*found.region, &*found.endpoint),
+                    (text(case, "region"), text(case, "endpoint")),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_signature_is_the_one_of_the_aws_signer() {
+    let fixture = fixture();
+    let signatures = fixture.get("signatures").and_then(Value::as_array).expect("signatures");
+    assert_eq!(signatures.len(), 3);
+    for case in signatures {
+        let record = |key: &str| -> Vec<(String, String)> {
+            let record = object(case, key);
+            record.iter().map(|(name, value)| (name.to_string(), value.as_str().unwrap().to_owned())).collect()
+        };
+        let headers = record("headers");
+        let sent: Vec<_> = headers.iter().filter(|(name, _)| name != "host").cloned().collect();
+        let session = case.get("sessionToken").and_then(Value::as_str);
+        let credentials = Credentials::new("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", session);
+        let added = sign(
+            &Unsigned {
+                method: "POST",
+                host: "bedrock-runtime.eu-west-1.amazonaws.com",
+                path: text(case, "path"),
+                headers: &sent,
+                body: text(case, "body"),
+            },
+            &credentials,
+            &Scope { region: "eu-west-1", service: "bedrock", now_ms: 1_767_225_600_000.0 },
+        );
+        let mut actual = [headers, added].concat();
+        let mut expected = record("signed");
+        actual.sort();
+        expected.sort();
+        pretty_assertions::assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn every_kind_of_header_of_an_event_stream_is_passed_over() {
+    let fixture = fixture();
+    let bytes = text(fixture.get("eventStreams").expect("eventStreams"), "everyHeaderType");
+    let mut decoder = EventStreamDecoder::default();
+    decoder.push(&base64::engine::general_purpose::STANDARD.decode(bytes).unwrap());
+    let message = decoder.next_message().unwrap().expect("a message");
+    assert_eq!((message.header(":event-type"), message.header(":message-type")), ("last", "event"));
+    assert_eq!(message.payload, b"{}");
 }

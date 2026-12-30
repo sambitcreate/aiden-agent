@@ -993,7 +993,7 @@ impl ProtocolStream for Parser {
         Ok(())
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => google_http_error(*status, body),
             RequestFailure::Connection(detail) => format!("fetch failed: {detail}"),
