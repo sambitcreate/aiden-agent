@@ -354,3 +354,25 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     open_section(&mut app, "Preferences");
     assert!(app.has_state("radio", "Dark", "checked"));
 }
+
+/// rust-only: a model that Pi's list has since 1.10.0 is offered for a connected built-in provider, and
+/// choosing it makes it the chat's model.
+#[test]
+fn a_model_new_in_pi_1_10_is_found_in_the_picker_and_can_be_chosen() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    app.state().services.provider_services.store_pi_api_key("openai", "sk-e2e-key", false).expect("store the key");
+    app.h.update(|state, _| state.reload_providers());
+    app.pump();
+
+    open_other_models(&mut app);
+    app.type_text("gpt-6.3-astra");
+    app.wait_until("the model's row", |a| a.starting_with("option", "GPT-6.3 Astra").is_some());
+    app.press("Enter");
+    app.wait_until("the model is chosen", |a| {
+        a.starting_with("button", "Selected model:")
+            .is_some_and(|node| node.name().is_some_and(|name| name.contains("GPT-6.3 Astra")))
+    });
+    let chosen = &app.state().providers.selection;
+    assert_eq!((chosen.provider_id.as_str(), chosen.model.as_str()), ("openai", "gpt-6.3-astra"));
+}

@@ -22,7 +22,7 @@
     "milestone": "v0.7",
     "status": "ts-ahead",
     "rust": [
-      "rust/features/models/tests/parity/model_list_panel.rs"
+      "rust/features/models/tests/parity/list_panel.rs"
     ],
     "reason": "v0.75.0; this checkout does not have the TS file yet. It replaces model-picker.test.tsx, whose cases stay ported in model_picker.rs under the old file's entry; this one adds the pageKey case.",
     "portedAgainst": {

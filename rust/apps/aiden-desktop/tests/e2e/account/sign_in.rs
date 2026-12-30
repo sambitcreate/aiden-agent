@@ -245,7 +245,8 @@ fn a_saved_model_that_the_account_may_not_use_is_refused_with_nothing_sent() {
     let credential = json!({ "type": "oauth", "access": "copilot-token", "refresh": "gho_1", "expires": expires,
         "availableModelIds": ["gemini-4-carbon"] });
     store(&mut app, "github-copilot", credential);
-    let other = aiden_pi_ai::catalog::pinned_models("github-copilot").into_iter().find(|model| model.id != "gemini-4-carbon");
+    let other =
+        aiden_pi_ai::catalog::pinned_models("github-copilot").into_iter().find(|model| model.id != "gemini-4-carbon");
     let other = other.expect("another model").id;
     choose(&mut app, "github-copilot", &other);
     app.send("Hi");

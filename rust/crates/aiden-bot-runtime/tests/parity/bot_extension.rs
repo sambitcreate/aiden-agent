@@ -1997,7 +1997,7 @@ async fn h_the_memory_section_stays_byte_identical_through_the_bots_saves_a_pers
 }
 
 async fn script_turn(
-    asked: Arc<RuntimeAsked>,
+    _asked: Arc<RuntimeAsked>,
     config: BotExtensionRuntimeConfig,
     code: &str,
     request_id: Option<&str>,
@@ -2022,7 +2022,6 @@ async fn script_turn(
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let _ = asked;
     let offered = models.offered();
     let declared = offered.into_iter().take(1).collect();
     harness.close().await.unwrap();
