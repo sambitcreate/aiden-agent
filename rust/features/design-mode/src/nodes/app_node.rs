@@ -2559,8 +2559,7 @@ pub fn app_frame_view_titled<S: 'static>(
         );
         app_frame_card(&key_prefix, &state.frame.title, snapshot.as_deref(), card, p)
     } else if let (Some(ov), None) = (&overlay, &shown) {
-        let mut inner =
-            col().items_center().gap(space::S2).child(text(ov.text.clone()).font(t.strong_plain).color(p.text2));
+        let mut inner = col().items_center().gap(space::S2).child(text(&ov.text).font(t.strong_plain).color(p.text2));
         if let Some(act) = ov.action {
             let lid = lookup_id.clone();
             inner = inner.child(

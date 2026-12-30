@@ -318,8 +318,6 @@ fn a_click_on_the_floating_panel_does_not_reach_the_chat_under_it() {
     app.resize((1280.0, 800.0));
     app.pump();
     app.click_key("files-search-input");
-    // The panel and the composer glide to their places in the narrower window.
-    app.h.settle();
     assert!(!in_composer(&app));
     let rect = |app: &AppHarness, key: &str| app.h.by_key(key).unwrap_or_else(|| panic!("{key}")).info.rect;
     let (panel, composer) = (rect(&app, TOOLS_SURFACE_KEY), rect(&app, aiden_feature_composer::COMPOSER_INPUT_KEY));

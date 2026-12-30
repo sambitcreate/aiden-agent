@@ -33,6 +33,7 @@ pub use aiden_shared::search_fold::{fold_for_search, matches_search};
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, bot_avatar};
 use crate::shared_cards::popup_menu;
+use crate::sidebar_hint::shortcut_hint;
 use crate::sidebar_preferences::{
     BotSidebarPreferences, BotSidebarPreferencesStore, SidebarPreferencesStorage, is_bot_unread,
 };
@@ -2469,36 +2470,8 @@ fn local_row<S: 'static>(
         content = content.child(line_row);
     }
     button = button.child(content);
-    // `ShortcutHint` (bot-sidebar.tsx:116-133): a pill over the ••• button, so no row grows while
-    // ⌘ is held. The pinned Bot's sits at the top (`top-2`), the others' in the middle.
-    let hint = shortcut.as_ref().filter(|_| s.shortcuts_shown).map(|shortcut| {
-        let place = rune::row().key(format!("row-hint-place-{bot_id}")).a11y_hidden();
-        let place = if pinned {
-            place.pin(None, Some(8.0), Some(6.0), None)
-        } else {
-            place.pin(None, Some(0.0), Some(6.0), Some(0.0)).items_center()
-        };
-        place.child(
-            rune::row()
-                .key(format!("row-hint-{bot_id}"))
-                .min_h(20.0)
-                .min_w(32.0)
-                .px(6.0)
-                .py(2.0)
-                .items_center()
-                .justify_center()
-                .radius(RADII.pill)
-                .fill(p.control)
-                .child(
-                    text(shortcut.clone())
-                        .font(
-                            rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.mini }
-                                .features(aiden_ui::typo::TABULAR),
-                        )
-                        .color(p.text3),
-                ),
-        )
-    });
+    let hint = shortcut.as_ref().filter(|_| s.shortcuts_shown);
+    let hint = hint.map(|keys| shortcut_hint(p, t, &bot_id, keys, pinned));
 
     let menu_bot_id = bot_id.clone();
     let mut more = Button::<S>::new(more_key(&bot_id), format!("More for {}", row.bot.name))

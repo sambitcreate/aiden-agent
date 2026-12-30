@@ -616,14 +616,9 @@ fn composer_footer_controls_share_one_row_and_collapse_instead_of_wrapping() {
         assert!(perm.info.rect[0] + perm.info.rect[2] <= model.info.rect[0] + 0.5);
         assert!(model.info.rect[0] + model.info.rect[2] <= send.info.rect[0] + 0.5);
         if width <= 520.0 {
-            assert!(
-                perm.info.rect[2] < 48.0,
-                "approvals chip collapses label at {width}px (shell_width={}, rect={:?})",
-                app.state().composer.shell_width,
-                perm.info.rect
-            );
-            let shell_width = app.state().composer.shell_width;
-            assert!((shell_width - width).abs() <= 1.0, "the composer is {shell_width}px, not {width}px");
+            let (chip, shell) = (perm.info.rect, app.state().composer.shell_width);
+            assert!(chip[2] < 48.0, "approvals chip collapses label at {width}px (shell_width={shell}, rect={chip:?})");
+            assert!((shell - width).abs() <= 1.0, "the composer is {shell}px, not {width}px");
         } else {
             assert!(perm.info.rect[2] > 60.0, "approvals chip keeps label at {width}px");
         }

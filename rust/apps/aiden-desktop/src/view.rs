@@ -351,7 +351,8 @@ pub(crate) fn chat_empty_state(s: &App) -> Option<El> {
 }
 
 /// Empty or failed-load chat page: `main` with the "Conversation" region holding the transcript
-/// scrollport, whose empty-state slot ([`chat_empty_state`]) starts at the top like the draft's, and where ⌘F's bar searches it.
+/// scrollport, whose empty-state slot ([`chat_empty_state`]) starts at the top like the draft's,
+/// and where ⌘F's bar searches it.
 fn chat_page(s: &App, cx: &Cx<App>) -> El {
     if let Some(expanded) = crate::subagents_ui::expanded_helper_chat(s) {
         return col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(expanded);

@@ -276,9 +276,12 @@ impl<S: 'static> ListSearch<'_, S> {
         let input_key = self.input_key();
         let clear_key = self.clear_key();
         let fill = if self.focus.focused { p.control } else { p.input };
+        // Chromium's single-line input never makes the 32 px row taller, not even at text size 18
+        // (`parity/reference/design/list-search`).
+        let font = t.button.lh(t.button.line_height.min(24.0));
         let mut field = self
             .focus
-            .attach(text_input(self.edit, t.button))
+            .attach(text_input(self.edit, font))
             .key(input_key.clone())
             .role("searchbox")
             .label(self.aria_label.map_or_else(|| format!("Search {}", self.noun), str::to_owned))

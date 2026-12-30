@@ -24,7 +24,6 @@ use aiden_ui::components::shell::{self, SidebarLimits, SplitView};
 use aiden_ui::components::text::{self, BadgeColor, Ink, Step};
 use aiden_ui::components::toast_view;
 use aiden_ui::pal::Tone;
-use aiden_ui::shape::ShapeExt;
 use aiden_ui::toast::{ToastAction, ToastKind, ToastSpec, ToastStack};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Cx, El, TextEdit, Tx, col, el, row};

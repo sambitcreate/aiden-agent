@@ -1,6 +1,5 @@
 //! The Styles frame on the design canvas (`renderer/design/nodes/styles-node.tsx`).
 
-use aiden_ui::ShapeExt as _;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -23,7 +22,7 @@ use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::space;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Pal, ShapeExt as _, Type};
 use rune::{El, Family, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::nodes::shared::{

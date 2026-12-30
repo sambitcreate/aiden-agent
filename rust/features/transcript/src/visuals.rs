@@ -763,7 +763,7 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
     let export = export_button::<H>(&item, &format!("html-artifact-expanded-export-{media_id}"), theme);
     let focused = html_frame_state(host, &media_id).is_some_and(|s| s.guest_focused);
     let inset = (viewport.0 * 0.03).clamp(12.0, 40.0);
-    let mut section = col()
+    let section = col()
         .key(format!("html-artifact-{media_id}-dialog"))
         .role("dialog")
         .label(title.clone())
@@ -778,9 +778,6 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
         });
     // The corners clip inside the surface: Rune clips an element's own shadow with it.
     let body = col()
-        .w_full()
-        .h_full()
-        .clip_rounded(RADII.dialog)
         .child(
             row()
                 .w_full()
@@ -812,14 +809,13 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
             focused,
             p,
         ));
-    for shadow in aiden_ui::components::overlay::DialogLayer::Modal.elevation(p) {
-        section = section.box_shadow(aiden_ui::pal::to_shadow(shadow));
-    }
+    let shadows = aiden_ui::components::overlay::DialogLayer::Modal.elevation(p);
+    let section = shadows.iter().fold(section, |el, shadow| el.box_shadow(aiden_ui::pal::to_shadow(shadow)));
     Some(
         el().key(format!("html-artifact-{media_id}-top-layer"))
             .absolute(0.0, 0.0)
             .size(viewport.0, viewport.1)
-            .child(section.child(body)),
+            .child(section.child(body.w_full().h_full().clip_rounded(RADII.dialog))),
     )
 }
 

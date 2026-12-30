@@ -1620,8 +1620,7 @@ pub fn component_node_view_titled<S: 'static>(
     }
 
     if let Some(ov) = &overlay {
-        let mut inner =
-            col().items_center().gap(space::S2).child(text(ov.title.clone()).font(t.strong_plain).color(p.text2));
+        let mut inner = col().items_center().gap(space::S2).child(text(&ov.title).font(t.strong_plain).color(p.text2));
         if let Some(detail) = &ov.detail {
             inner = inner.child(text(detail.clone()).font(t.small).color(p.text2).wrap());
         }
