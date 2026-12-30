@@ -738,7 +738,7 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
                 move |cid: &str| {
                     let dir_c = Arc::clone(&dir);
                     let cid_owned = cid.to_owned();
-                    async move { lock_unpoisoned(&dir_c).resolve_chat(&cid_owned).is_some_and(|c| c.design_mode) }
+                    async move { lock_unpoisoned(&dir_c).saved_design_mode(&cid_owned) }
                 },
                 broadcast,
                 Arc::new(new_uuid),
@@ -815,6 +815,14 @@ impl HostDirectory {
             .get("owner")
             .map(|owner| owner.get("kind").or(Some(owner)).and_then(Value::as_str).unwrap_or("feature").to_owned());
         Some(DesignChatRecord { id: chat_id.to_owned(), title, workspace_id, design_mode, bot_id, owner })
+    }
+
+    /// Design mode as saved (`chatStore.getMeta`): `chats` learns it later, too late for the entry a save starts.
+    fn saved_design_mode(&self, chat_id: &str) -> bool {
+        match self.chat_store.as_ref().and_then(|store| store.get_meta(chat_id).ok().flatten()) {
+            Some(meta) => meta.get("designMode") == Some(&Value::Bool(true)),
+            None => self.resolve_chat(chat_id).is_some_and(|chat| chat.design_mode),
+        }
     }
 
     fn resolve_workspace(&self, workspace_id: &str) -> Option<DesignWorkspaceRecord> {
@@ -2074,7 +2082,7 @@ impl DesktopDesignRuntime {
                 let dir = Arc::clone(&directory);
                 Arc::new(move |chat_id: String| {
                     let dir = Arc::clone(&dir);
-                    Box::pin(async move { lock_unpoisoned(&dir).resolve_chat(&chat_id).is_some_and(|c| c.design_mode) })
+                    Box::pin(async move { lock_unpoisoned(&dir).saved_design_mode(&chat_id) })
                 })
             },
             broadcast: Arc::clone(&broadcast_canvas),
