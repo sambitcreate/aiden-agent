@@ -80,6 +80,7 @@ mod hooks;
 mod outside_input;
 mod reopened_spending;
 mod reply_language;
+mod script_tool_names;
 
 const BOT: &str = "bot-1";
 const CHILD: &str = "bot-extension-child";
