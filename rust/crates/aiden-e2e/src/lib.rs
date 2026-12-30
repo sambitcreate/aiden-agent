@@ -116,6 +116,8 @@ pub struct Options {
     pub ids: Option<fn() -> Arc<dyn IdSource>>,
     /// The first group of the ids this app makes ([`Options::with_own_ids`]).
     pub id_prefix: u32,
+    /// How often this profile's app was launched before.
+    pub launches: u64,
 }
 
 impl Default for Options {
@@ -139,6 +141,7 @@ impl Default for Options {
             hosted_providers: None,
             ids: None,
             id_prefix: 0,
+            launches: 0,
         }
     }
 }
@@ -628,9 +631,14 @@ impl AppHarness {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
-            ids: options
-                .ids
-                .map_or_else(|| Arc::new(SequentialIds::new(options.id_prefix, 7)) as Arc<dyn IdSource>, |ids| ids()),
+            // The app opened again never makes an id its profile already holds.
+            ids: options.ids.map_or_else(
+                || {
+                    Arc::new(SequentialIds::new(options.id_prefix, 7 + options.launches * 1_000_000))
+                        as Arc<dyn IdSource>
+                },
+                |ids| ids(),
+            ),
             child_env: vec![("HOME".into(), home), ("PATH".into(), path), ("LANG".into(), "C".into())],
             dark: options.dark,
             viewport: options.viewport,
@@ -716,7 +724,7 @@ impl AppHarness {
     /// Quits, does what an update left for after the quit, runs `between` on the profile directory,
     /// and launches again (`aiden.relaunch(fn)`).
     pub fn relaunch_with(self, between: impl FnOnce(&Profile)) -> Self {
-        let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, run, .. } = self;
+        let Self { closer, h, quick_chat, provider, open_router, clock, profile, mut options, lease, run, .. } = self;
         // A relaunch quits with its replies still open (a reply cut short by the quit is the
         // point of many relaunch tests), so the old app goes first and only then are the
         // responses it left open ended.
@@ -728,6 +736,7 @@ impl AppHarness {
         }
         run.finish();
         between(&profile);
+        options.launches += 1;
         Self::start(provider, open_router, profile, options, clock)
     }
 
@@ -750,7 +759,7 @@ impl AppHarness {
         let journal = ["pi-runtime-effects-v1.sqlite", "pi-runtime-effects-v1.sqlite-wal"]
             .map(|name| self.profile.paths.user_data.join(name));
         let at_crash = journal.each_ref().map(|path| std::fs::read(path).ok());
-        let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, .. } = self;
+        let Self { closer, h, quick_chat, provider, open_router, clock, profile, mut options, lease, .. } = self;
         // A relaunch quits with its replies still open (a reply cut short by the quit is the
         // point of many relaunch tests), so the old app goes first and only then are the
         // responses it left open ended.
@@ -770,6 +779,7 @@ impl AppHarness {
             }
         }
         between(&profile);
+        options.launches += 1;
         Self::start(provider, open_router, profile, options, clock)
     }
 

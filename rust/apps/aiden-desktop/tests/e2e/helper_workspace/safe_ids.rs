@@ -50,3 +50,18 @@ fn a_background_helper_runs_and_reports_whatever_ids_the_computer_draws() {
     assert!(is_safe_subagent_identifier(&chat_id), "{chat_id}");
     assert!(!app.has_text_containing("Invalid private background lifecycle record."));
 }
+
+/// rust-only: a turn after a relaunch was refused ("Pi runtime operation identity was reused.") when the counted
+/// ids of these tests started again at an id the profile already held
+#[test]
+fn an_app_opened_again_makes_new_ids() {
+    let app = AppHarness::launch(Options::default());
+    let ids = |app: &AppHarness| (0..500).map(|_| app.state().env.ids.uuid()).collect::<Vec<_>>();
+    let first = ids(&app);
+    let app = app.relaunch();
+    let second = ids(&app);
+    let app = app.relaunch_after_crash(|_| {});
+    let third = ids(&app);
+    assert!(second.iter().all(|id| !first.contains(id)));
+    assert!(third.iter().all(|id| !first.contains(id) && !second.contains(id)));
+}
