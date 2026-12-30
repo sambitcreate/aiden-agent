@@ -38,8 +38,8 @@ use aiden_bot_runtime::durable_harness::{
 };
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
-    BOT_SESSION_FILE, BotModelRuntime, BotModelSpec, BotModelStream, bot_directory_name, create_bot_runtime_models,
-    record_bot_partial_answer,
+    BOT_SESSION_FILE, BotModelRuntime, BotModelSpec, BotModelStream, SessionSlot, bot_directory_name,
+    create_bot_runtime_models, record_bot_partial_answer,
 };
 use aiden_bot_runtime::live_projection::{
     BotLiveSessionState, LiveBoxFuture, LiveConversationPort, SessionBotLiveEvent, SessionBotLiveEventBody,
@@ -94,6 +94,7 @@ use crate::support::{
 mod initialize;
 mod input_origin;
 mod quit_fence;
+mod routine_conversations;
 mod stall_stop;
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -213,7 +214,7 @@ fn tool_text(text: &str) -> ToolExecutionResult {
     ToolExecutionResult { output: vec![json!({ "type": "text", "text": text })], ..ToolExecutionResult::default() }
 }
 
-pub(crate) type BuildRegistry = Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>;
+pub(crate) type BuildRegistry = Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>;
 
 fn registry_of(tools: Vec<DurableTool>) -> BuildRegistry {
     Arc::new(move |_| {
@@ -225,7 +226,7 @@ fn registry_of(tools: Vec<DurableTool>) -> BuildRegistry {
 
 pub(crate) struct Setup {
     models: Arc<Script>,
-    pub(crate) models_for: Option<Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync>>,
+    pub(crate) models_for: Option<Arc<dyn Fn(&SessionSlot) -> Arc<dyn DurableModelProvider> + Send + Sync>>,
     pub(crate) build_registry: Option<BuildRegistry>,
     pub(crate) delete_effects: Vec<BotDeleteEffect>,
     known: HashSet<String>,
@@ -270,7 +271,8 @@ impl Setup {
 
     fn try_open(self, profile: &Path) -> Result<BotSessionService, String> {
         let (models, known) = (self.models, self.known);
-        let models_fn: Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync> = match self.models_for {
+        let models_fn: Arc<dyn Fn(&SessionSlot) -> Arc<dyn DurableModelProvider> + Send + Sync> = match self.models_for
+        {
             Some(models_for) => models_for,
             None => Arc::new(move |_| Arc::clone(&models) as Arc<dyn DurableModelProvider>),
         };
@@ -1320,6 +1322,7 @@ struct RecordingOpenCodeStream {
 impl BotModelStream for RecordingOpenCodeStream {
     fn generate(
         &self,
+        _: &SessionSlot,
         model: &BotModelSpec,
         _request: DurableModelRequest,
         _signal: BotSignal,
@@ -1360,7 +1363,7 @@ async fn two_bots_on_the_same_opencode_model_keep_their_own_session_header() {
     };
     let resolve_for_test = Arc::clone(&resolve_model);
     let mut setup = Setup::new(&Script::new(Vec::new())).known(["bot:a", "bot:b"]);
-    setup.models_for = Some(Arc::new(move |bot_id| models.models_for(bot_id)));
+    setup.models_for = Some(Arc::new(move |slot| models.models_for(slot)));
     setup.resolve_model = Some(resolve_model);
     let service = setup.open(profile.path());
     let a = service.send("bot:a", input("hi", "a-1")).await.unwrap();
@@ -1556,9 +1559,9 @@ async fn an_open_session_keeps_its_memory_snapshot_reopening_after_the_idle_clos
     let faux = Script::new(vec![say("ok"), say("ok"), say("ok")]);
     let mut setup = Setup::new(&faux).hooks(|hooks| hooks.idle_close_ms = Some(400));
     // A registry is built once per opened session, as in the desktop runtime.
-    setup.build_registry = Some(Arc::new(move |bot_id| {
-        memory.begin_session(bot_id);
-        let (memory, bot_id) = (Arc::clone(&memory), bot_id.to_owned());
+    setup.build_registry = Some(Arc::new(move |slot| {
+        memory.begin_session(slot.bot_id());
+        let (memory, bot_id) = (Arc::clone(&memory), slot.bot_id().to_owned());
         let registry = DurableRegistry::new();
         registry.on_before_request(Arc::new(move |_, mut request, _| {
             let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true, false));
@@ -2001,9 +2004,9 @@ async fn simultaneous_cross_message_tools_remain_host_free_through_pause_delete_
     let faux = Script::new((0..8).map(|_| step()).collect());
     let build_registry = {
         let (courier_slot, count, gate) = (Arc::clone(&courier_slot), Arc::clone(&count), Arc::clone(&gate));
-        Arc::new(move |bot_id: &str| {
+        Arc::new(move |slot: &SessionSlot| {
             let registry = DurableRegistry::new();
-            let prompt_bot = bot_id.to_owned();
+            let prompt_bot = slot.bot_id().to_owned();
             registry.register_section(DurableSection {
                 key: "aiden-base".to_owned(),
                 resolve: Arc::new(move || {
@@ -2014,7 +2017,7 @@ async fn simultaneous_cross_message_tools_remain_host_free_through_pause_delete_
             registry.install(DurableExtension {
                 name: "test-tools".to_owned(),
                 tools: vec![free_message_bot_tool(
-                    bot_id,
+                    slot.bot_id(),
                     Arc::clone(&courier_slot),
                     Arc::clone(&count),
                     Arc::clone(&gate),
@@ -2613,7 +2616,7 @@ async fn ordinary_sends_keep_the_attended_preparation_for_their_tools() {
     let mut setup = Setup::new(&faux);
     let shared = registry.clone();
     setup.build_registry = Some(Arc::new(move |_| shared.clone()));
-    setup.hooks.prepare_tools = Some(Arc::new(move |_bot_id: String, turn: Option<String>| {
+    setup.hooks.prepare_tools = Some(Arc::new(move |_: SessionSlot, turn: Option<String>| {
         let registry = prepare_registry.clone();
         let tool = prepare_tool.clone();
         Box::pin(async move {
@@ -2657,7 +2660,7 @@ async fn queued_bot_replies_preserve_the_active_persons_tool_inventory() {
     let mut setup = Setup::new(&faux);
     let shared = registry.clone();
     setup.build_registry = Some(Arc::new(move |_| shared.clone()));
-    setup.hooks.prepare_tools = Some(Arc::new(move |_bot_id: String, turn: Option<String>| {
+    setup.hooks.prepare_tools = Some(Arc::new(move |_: SessionSlot, turn: Option<String>| {
         let registry = prepare_registry.clone();
         let tool = prepare_tool.clone();
         Box::pin(async move {

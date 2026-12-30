@@ -17,6 +17,7 @@ mod wake;
 pub use wake::{BotPeerWakeScheduler, BotPeerWakeSchedulerOptions, BotPeerWakeTimers};
 
 use crate::capability::abort::BotAbortSignal;
+use crate::open_work::stop::BotLinkedInput;
 use crate::peers::authority::{
     BotPeerDeliveryAuthority, BotPeerExecutionBinding, BotPeerInputOrigin, BotPeerReturnModelRef, BotPeerSourceFacts,
     BotPeerSourceToken, inspect_bot_peer_source, issue_bot_peer_input_origin, limits, parse_bot_peer_id,
@@ -650,7 +651,7 @@ pub trait BotPeerRuntimePort: Send + Sync {
     fn evidence(
         &self,
         bot_id: &str,
-        submission_id: &str,
+        input: BotLinkedInput<'_>,
         kind: &str,
         publication: Option<&BotPeerPublication>,
     ) -> Result<Option<BotPeerRuntimeEvidence>, String>;
@@ -3403,7 +3404,10 @@ impl BotPeerService {
         let Some(guard) = self.inner.row_publication(row, is_source) else {
             return Ok(None);
         };
-        let Some(proof) = self.inner.opts.runtime.evidence(source_bot, sub_id, kind, Some(&guard))? else {
+        // The task may come from a routine, which counts its inputs for itself.
+        let request_id = is_source.then_some(row.source.request_id.as_str());
+        let input = BotLinkedInput { submission_id: sub_id, request_id };
+        let Some(proof) = self.inner.opts.runtime.evidence(source_bot, input, kind, Some(&guard))? else {
             return Ok(None);
         };
         guard.assert_current()?;

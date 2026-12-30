@@ -13,6 +13,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSessionFailure,
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, DurableModelProvider, DurableModelRef, DurableRegistry};
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::peers::authority::{
     BotPeerDeliveryAuthority, BotPeerExecutionBinding, BotPeerInputOrigin, BotPeerRootBudget,
     issue_bot_peer_input_origin,
@@ -161,11 +162,11 @@ impl BotSessionExecution for Admits {
     ) -> BoxFuture<()> {
         Box::pin(async {})
     }
-    fn wrap_models(&self, _bot_id: &str, base: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider> {
+    fn wrap_models(&self, _: &SessionSlot, base: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider> {
         base
     }
-    fn install_registry(&self, _bot_id: &str, _registry: &DurableRegistry) {}
-    fn prepare_registry(&self, _bot_id: &str) {}
+    fn install_registry(&self, _: &SessionSlot, _registry: &DurableRegistry) {}
+    fn prepare_registry(&self, _: &SessionSlot) {}
 }
 
 const PEER_REQUEST: &str = "peer:exchange-1:delivery-1";

@@ -1,11 +1,11 @@
-//! Requests Electron v0.75.0 sent in a routine's own conversation file. This app sends routines in the
-//! Bot's one conversation, so before it sends a request again it also asks those files. Electron itself
-//! looks only in the routine's file (`submissionForRequest` in
+//! Requests that were sent in a routine's own conversation. An earlier version of this app, and Electron
+//! before v0.75.0, sent routines in the Bot's one conversation, so before a request is sent again both
+//! places are asked. Electron itself looks only in the routine's file (`submissionForRequest` in
 //! `main/services/bot-runtime/bot-session-service.ts`), so a request in the other place runs twice there.
 
 use super::{
-    BotRoutineExecutorPorts, BotRoutineSubmissionOutcome, BotSessionState, ExecError, ExecOutcome, ScheduledRunTrigger,
-    is_silent_bot_routine_reply, replayable,
+    BotRoutineExecutorPorts, BotRoutineSession, BotRoutineSubmissionOutcome, BotSessionState, ExecError, ExecOutcome,
+    ScheduledRunTrigger, is_silent_bot_routine_reply, replayable,
 };
 use crate::health::{BotRoutineFailure, BotRoutineFailureKind};
 use crate::routine_failure::{BotRoutineFailureInput, classify_bot_routine_failure};
@@ -20,7 +20,12 @@ const UNREADABLE: &str = "Aiden could not read what this routine did before. It 
 pub enum BotRoutineFiled {
     /// They were read, and none has it.
     Nowhere,
-    /// One has it.
+    /// The routine works on it, or will when its turn comes.
+    Running {
+        /// Its submission in the routine's own conversation.
+        submission_id: String,
+    },
+    /// One has it, and nothing works on it any more.
     Request(BotRoutineFiledRequest),
     /// None of those that could be read has it, and one that may have it could not be read.
     Unreadable,
@@ -29,36 +34,61 @@ pub enum BotRoutineFiled {
 /// A request as a routine's own conversation file has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRoutineFiledRequest {
-    /// How it ended. One that is not settled never goes on here.
+    /// How it ended. One that is not settled never goes on.
     pub outcome: BotRoutineSubmissionOutcome,
     /// The Bot said there was nothing to report (`routine_no_update`).
     pub no_update: bool,
 }
 
-/// How the run of a request ends that a routine's own file has. None when no file has it.
-pub(super) fn outcome_of_filed_request(
+/// Where [`look_up`] found a run.
+pub(super) enum FiledRun {
+    Nowhere,
+    /// It goes on under this submission.
+    Running {
+        submission_id: String,
+    },
+    Ended(Box<ExecOutcome>),
+}
+
+/// What became of the run of a request that was sent in a routine's own conversation.
+pub(super) fn look_up(
     ports: &dyn BotRoutineExecutorPorts,
     bot_id: &str,
     request_id: &str,
     trigger: &ScheduledRunTrigger,
-) -> Result<Option<ExecOutcome>, ExecError> {
-    let filed = match ports.filed_request(bot_id, request_id).map_err(ExecError::Uncertain)? {
-        BotRoutineFiled::Request(filed) => filed,
-        BotRoutineFiled::Nowhere => return Ok(None),
-        BotRoutineFiled::Unreadable => return Err(effect_unknown(UNREADABLE)),
-    };
-    if matches!(ports.state(bot_id).map_err(ExecError::Uncertain)?, BotSessionState::Paused { .. }) {
+) -> Result<FiledRun, ExecError> {
+    match ports.filed_request(bot_id, request_id).map_err(ExecError::Uncertain)? {
+        BotRoutineFiled::Nowhere => Ok(FiledRun::Nowhere),
+        BotRoutineFiled::Running { submission_id } => Ok(FiledRun::Running { submission_id }),
+        BotRoutineFiled::Unreadable => Err(effect_unknown(UNREADABLE)),
+        BotRoutineFiled::Request(filed) => {
+            outcome_of_filed_request(ports, bot_id, filed, trigger).map(|outcome| FiledRun::Ended(Box::new(outcome)))
+        }
+    }
+}
+
+/// How the run of a request ends that a routine's own file has.
+fn outcome_of_filed_request(
+    ports: &dyn BotRoutineExecutorPorts,
+    bot_id: &str,
+    filed: BotRoutineFiledRequest,
+    trigger: &ScheduledRunTrigger,
+) -> Result<ExecOutcome, ExecError> {
+    if matches!(
+        ports.state(BotRoutineSession::main(bot_id)).map_err(ExecError::Uncertain)?,
+        BotSessionState::Paused { .. }
+    ) {
         if replayable(trigger) {
             return Err(ExecError::Uncertain("This Bot is paused by the person.".into()));
         }
-        return Ok(Some(ExecOutcome::quiet("skipped", Some("paused_by_person"))));
+        return Ok(ExecOutcome::quiet("skipped", Some("paused_by_person")));
     }
     match filed.outcome {
         BotRoutineSubmissionOutcome::Completed { text } if filed.no_update || is_silent_bot_routine_reply(&text) => {
-            Ok(Some(ExecOutcome::quiet("silent", None)))
+            Ok(ExecOutcome::quiet("silent", None))
         }
         BotRoutineSubmissionOutcome::Completed { text } => {
-            Ok(Some(ExecOutcome { output: text, surface: true, ..ExecOutcome::quiet("success", None) }))
+            Ok(ExecOutcome { output: text, surface: true, ..ExecOutcome::quiet("success", None) })
         }
         BotRoutineSubmissionOutcome::Failed { error, reason, detail } => Err(ExecError::Failure {
             failure: classify_bot_routine_failure(BotRoutineFailureInput {
@@ -69,7 +99,7 @@ pub(super) fn outcome_of_filed_request(
             message: detail.unwrap_or(error),
         }),
         BotRoutineSubmissionOutcome::Interrupted { settled: true } => {
-            Ok(Some(ExecOutcome::quiet("skipped", Some("bot_paused"))))
+            Ok(ExecOutcome::quiet("skipped", Some("bot_paused")))
         }
         BotRoutineSubmissionOutcome::Interrupted { settled: false } => Err(effect_unknown(CUT_OFF)),
     }

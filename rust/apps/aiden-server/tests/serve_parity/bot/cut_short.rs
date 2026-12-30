@@ -1,6 +1,7 @@
 //! What is left of a durable Bot's turn or routine that was cut short on `aiden serve`: by a stop, an
 //! edit of its routine, a deleted Bot or a disk that takes no writes.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use crate::serve_parity::bot::electron_files::routine_file;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::queue::FIRE;
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK, messages};
@@ -36,8 +38,8 @@ async fn ends<T>(waiting: tokio::task::JoinHandle<T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("nobody waits for ever").unwrap()
 }
 
-/// rust-only: a fire waiting behind the person's message survives an edit of its routine made in that
-/// message's turn: the Bot answers it once and it is recorded. An edit that turns the routine off takes
+/// rust-only: a fire that an older version left in the chat, behind the person's message, survives an edit
+/// of its routine made in that message's turn: the Bot answers it once and it is recorded. An edit that turns the routine off takes
 /// it back
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
@@ -48,7 +50,8 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
         host.bots.stop().await;
         // What a crash leaves: a message on disk and a fire the scheduler claimed.
         let entries = old_exchange("Hello", "Hello", "Hi.").to_vec();
-        host.leave_old_session(entries, json!({ "queued": [old_queued("left", "Change my digest.")] }));
+        let queued = json!([old_queued("left", "Change my digest."), old_queued(FIRE, "Write the digest.")]);
+        host.leave_old_session(entries, json!({ "queued": queued }));
         let schedules = host.dir.join("schedules.json");
         let mut saved = read_json_value(&schedules, Value::Null).unwrap();
         saved["tasks"][0]["pendingRoutineFires"] = json!([{
@@ -102,23 +105,18 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
     }
 }
 
-/// rust-only: the same for a routine that comes due by itself while the Bot answers (`run` of the
-/// routine host, not a fire replayed after a restart): a Bot that changes the routine in the turn before
-/// still answers that fire once, and turning the routine off takes it back
+/// rust-only: a routine that runs beside the Bot's chat ends when the Bot changes it there or turns it off.
+/// It is recorded once, never as done, and nothing repeats it
 #[tokio::test(flavor = "multi_thread")]
-async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
+async fn a_routine_changed_while_it_runs_ends_and_is_not_repeated() {
     for keeps in [true, false] {
         let tmp = temp_dir();
         let host = Host::open(tmp.path()).await;
         let edit = if keeps { json!({ "name": "Morning digest" }) } else { json!({ "enabled": false }) };
         let mut update = json!({ "action": "update", "id": TASK });
         update.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
-        let due = Arc::new(Notify::new());
-        host.script([
-            Reply::After(Arc::clone(&due), Box::new(Reply::Call("routines", update))),
-            Reply::Say("Changed."),
-            Reply::Say("Digest."),
-        ]);
+        host.script_routine([Reply::Hold]);
+        host.script([Reply::Call("routines", update), Reply::Say("Changed.")]);
         // Due a second ago, so it runs as soon as the scheduler starts.
         let due_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 1_000;
         let mut task = serde_json::to_value(host.task()).unwrap();
@@ -126,38 +124,23 @@ async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
         atomic_json(&host.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [task] })).unwrap();
         let scheduler = CliScheduler::open(host.dir.clone());
         host.bots.attach_scheduler(&scheduler);
-        let changed = host.say("Change my digest.");
-        host.wait_asked(1).await;
         scheduler.start().await.unwrap();
-        host.wait_queued(1).await;
-        due.notify_one();
-        assert_eq!(ends(changed).await.unwrap()["reply"], "Changed.");
-        let asked = if keeps { 3 } else { 2 };
-        until("the Bot is done", async || {
-            let session = host.status().await;
-            host.asked() >= asked && session["status"] == "idle" && session["queued"].is_null()
-        })
-        .await;
+        host.wait_asked(1).await;
+        assert_eq!(ends(host.say("Change my digest.")).await.unwrap()["reply"], "Changed.");
+        let settled = async |store: &aiden_schedule::store::ScheduleStore| {
+            store.get(TASK).await.unwrap().pending_routine_fires.is_none_or(|fires| fires.is_empty())
+        };
+        until("the run ends", async || settled(&scheduler.store).await).await;
         let task = scheduler.store.get(TASK).await.unwrap();
         assert_eq!((task.name == "Morning digest", task.enabled), (keeps, keeps), "{}", host.last_asked());
         scheduler.stop_and_settle().await;
         host.bots.stop().await;
 
-        // What the edit cut off is recorded when the fire is looked at again.
         let serve = host.serve().await;
-        until("the fire is settled", async || {
-            let task = serve.scheduler.store.get(TASK).await.unwrap();
-            task.pending_routine_fires.is_none_or(|fires| fires.is_empty())
-        })
-        .await;
+        until("nothing is left to settle", async || settled(&serve.scheduler.store).await).await;
         let runs = serve.scheduler.store.runs(TASK, 10).await;
-        let done: Vec<&str> = runs
-            .iter()
-            .filter(|run| run.result == ScheduledRunResult::Success)
-            .map(|run| run.output.as_str())
-            .collect();
-        assert_eq!(done, if keeps { vec!["Digest."] } else { vec![] }, "{runs:?}");
-        assert_eq!(host.asked(), asked, "the Bot answers it once");
+        assert!(runs.len() <= 1 && runs.iter().all(|run| run.result != ScheduledRunResult::Success), "{runs:?}");
+        assert_eq!(host.asked(), 3, "nothing repeats it");
         serve.stop().await;
     }
 }
@@ -388,26 +371,43 @@ async fn a_conversation_that_cannot_be_opened_ends_with_an_error() {
     let host = Host::open(tmp.path()).await;
     let scheduler = host.scheduler();
     let session = host.bot_dir().join("session.sqlite");
-    std::fs::create_dir_all(&session).unwrap();
+    let own = routine_file(&host.dir, &host.bot_id);
+    for file in [&session, &own] {
+        std::fs::create_dir_all(file).unwrap();
+    }
     let _ = ends(host.say("Hello")).await.unwrap_err();
+    let again = Arc::clone(&scheduler);
     let run = tokio::spawn(async move { scheduler.run_now(TASK, None).await });
     assert_eq!(ends(run).await.unwrap().result, ScheduledRunResult::Error);
     assert_eq!(host.asked(), 0);
 
     std::fs::remove_dir(&session).unwrap();
+    std::fs::remove_dir(&own).unwrap();
     host.script([Reply::Say("Hi.")]);
     assert_eq!(ends(host.say("Hello")).await.unwrap()["reply"], "Hi.");
+    host.script([Reply::Say("Digest.")]);
+    let run = tokio::spawn(async move { again.run_now(TASK, None).await });
+    assert_eq!(ends(run).await.unwrap().output, "Digest.");
     host.close().await;
 }
 
+/// The conversation in `file` can still be read, but nothing more is saved, as on a full disk.
+fn refuse_writes(file: &Path) {
+    let session = rusqlite::Connection::open(file).unwrap();
+    for (at, change) in ["INSERT ON entries", "INSERT ON submissions", "UPDATE ON submissions"].iter().enumerate() {
+        let full = format!("CREATE TRIGGER full_{at} BEFORE {change} BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        session.execute_batch(&full).unwrap();
+    }
+}
+
+fn allow_writes(file: &Path) {
+    let session = rusqlite::Connection::open(file).unwrap();
+    session.execute_batch("DROP TRIGGER full_0; DROP TRIGGER full_1; DROP TRIGGER full_2;").unwrap();
+}
+
 impl Host {
-    /// The Bot's conversation can still be read, but nothing more is saved, as on a full disk.
     fn refuse_writes(&self) {
-        let session = rusqlite::Connection::open(self.bot_dir().join("session.sqlite")).unwrap();
-        for (at, change) in ["INSERT ON entries", "INSERT ON submissions", "UPDATE ON submissions"].iter().enumerate() {
-            let full = format!("CREATE TRIGGER full_{at} BEFORE {change} BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-            session.execute_batch(&full).unwrap();
-        }
+        refuse_writes(&self.bot_dir().join("session.sqlite"));
     }
 
     fn resume(&self, action: &str) -> tokio::task::JoinHandle<Result<Value, String>> {
@@ -416,8 +416,7 @@ impl Host {
     }
 
     fn allow_writes(&self) {
-        let session = rusqlite::Connection::open(self.bot_dir().join("session.sqlite")).unwrap();
-        session.execute_batch("DROP TRIGGER full_0; DROP TRIGGER full_1; DROP TRIGGER full_2;").unwrap();
+        allow_writes(&self.bot_dir().join("session.sqlite"));
     }
 }
 
@@ -432,35 +431,39 @@ async fn a_turn_that_cannot_be_saved_ends_with_an_error() {
     let scheduler = host.scheduler();
     let sender = host.add_bot("Eve").await;
     let answer = Arc::new(Notify::new());
-    for (who, asked) in [("the person", 1), ("a routine", 3)] {
-        host.script([Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")))]);
-        let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
-        let scheduler = Arc::clone(&scheduler);
-        let waits = tokio::spawn(async move {
-            match who {
-                "the person" => bots.send_durable(&bot_id, "Hello", Some("hello"), None).await,
-                _ => {
-                    let run = scheduler.run_now(TASK, None).await?;
-                    assert_eq!((run.result, run.output.as_str()), (ScheduledRunResult::Error, ""), "{run:?}");
-                    Err(run.error.unwrap_or_default())
-                }
-            }
-        });
-        host.wait_asked(asked).await;
-        host.refuse_writes();
-        answer.notify_one();
-        let error = ends(waits).await.unwrap_err();
-        assert_eq!(error, "The Bot's answer could not be saved. Resume to try again.", "{who}");
-        let session = host.status().await;
-        assert_eq!(session["status"], "interrupted", "{who}: {session:?}");
+    host.script([Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")))]);
+    let waits = host.say("Hello");
+    host.wait_asked(1).await;
+    host.refuse_writes();
+    answer.notify_one();
+    let error = ends(waits).await.unwrap_err();
+    assert_eq!(error, "The Bot's answer could not be saved. Resume to try again.");
+    let session = host.status().await;
+    assert_eq!(session["status"], "interrupted", "{session:?}");
+    host.allow_writes();
+    host.script([Reply::Say("Hi.")]);
+    assert_eq!(ends(host.resume("resume-after-1")).await.unwrap()["reply"], "Hi.");
+    assert_eq!(host.status().await["status"], "idle");
 
-        host.allow_writes();
-        host.script([Reply::Say("Hi.")]);
-        let action = format!("resume-after-{asked}");
-        let resumed = ends(host.resume(&action)).await;
-        assert_eq!(resumed.unwrap()["reply"], "Hi.", "{who}");
-        assert_eq!(host.status().await["status"], "idle", "{who}");
-    }
+    // A routine has its own conversation, and nothing there waits for Resume.
+    let own = routine_file(&host.dir, &host.bot_id);
+    let run = || {
+        let scheduler = Arc::clone(&scheduler);
+        tokio::spawn(async move { scheduler.run_now(TASK, None).await })
+    };
+    host.script([Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")))]);
+    let waits = run();
+    host.wait_asked(3).await;
+    refuse_writes(&own);
+    answer.notify_one();
+    let lost = ends(waits).await.unwrap();
+    assert_eq!((lost.result, lost.output.as_str()), (ScheduledRunResult::Error, ""), "{lost:?}");
+    assert_eq!(lost.error.as_deref(), Some("The Bot stopped before its answer could be saved."));
+    assert_eq!(host.status().await["status"], "idle", "the chat goes on");
+    allow_writes(&own);
+    host.script([Reply::Say("Digest.")]);
+    let next = ends(run()).await.unwrap();
+    assert_eq!((next.result, next.output.as_str()), (ScheduledRunResult::Success, "Digest."), "{next:?}");
 
     host.script([Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")))]);
     host.posted_by(&sender, "Hello");

@@ -224,7 +224,7 @@ async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
 async fn turns_nobody_started_run_the_hooks() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
-    on.own("PreToolUse", Some("routine_notes"), &asks("Check this call")).await;
+    on.own("PreToolUse", None, &asks("Check this call")).await;
     let notes = || Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" }));
     let scheduler = on.host.scheduler();
     let blocked = "No one is here to approve it on this turn.";
@@ -234,11 +234,10 @@ async fn turns_nobody_started_run_the_hooks() {
     assert!(on.last_asked().contains(blocked), "{}", on.last_asked());
 
     let eve = on.host.add_bot("Eve").await;
-    on.host.script([notes(), Reply::Say("Tea.")]);
+    on.host.script([Reply::Call("list_dir", json!({})), Reply::Say("Tea.")]);
     let read = on.host.message_from(&eve, "What does she like?").await;
     assert!(read.contains(blocked), "{read}");
 
-    on.own("PreToolUse", Some("bot_recall"), &asks("Check this call")).await;
     on.host.script([recall(), Reply::Say("Up.")]);
     let turn = {
         let (bots, bot_id) = (Arc::clone(&on.host.bots), on.host.bot_id.clone());
@@ -247,7 +246,7 @@ async fn turns_nobody_started_run_the_hooks() {
     on.host.allow_next().await;
     turn.await.unwrap().unwrap();
     // What the shared recall answers when it ran (main/services/bot-memory/recall.ts).
-    assert!(on.answers().await[2].contains(r#""ok":true"#), "the call ran");
+    assert!(on.answers().await[1].contains(r#""ok":true"#), "the call ran");
     on.host.close().await;
 }
 
@@ -287,7 +286,7 @@ async fn hooks_hear_only_of_calls_aiden_allows() {
     let _ = scheduler.save(edit, false).await.unwrap();
     std::fs::write(on.folder().join("go"), "").unwrap();
     let _ = running.await.unwrap().unwrap();
-    let answers = on.answers().await;
+    let answers = on.host.routine_answers();
     assert_eq!(answers.len(), 2, "{answers:?}");
     assert!(answers.iter().all(|answer| answer.contains("nobody is watching a routine run")), "{answers:?}");
     assert!(calls.lock().unwrap().is_empty());

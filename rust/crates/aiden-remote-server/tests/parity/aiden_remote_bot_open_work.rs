@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_bots::open_work::{
-    BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome,
-    BotOpenWorkMutation, BotOpenWorkOrigin, BotOpenWorkService, BotOpenWorkServiceOptions, BotOpenWorkSource,
-    BotOpenWorkStore, BotOpenWorkStoreOptions, parse_bot_open_work_mutation,
+    BotLinkedInput, BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection,
+    BotLinkedWorkStopOutcome, BotOpenWorkMutation, BotOpenWorkOrigin, BotOpenWorkService, BotOpenWorkServiceOptions,
+    BotOpenWorkSource, BotOpenWorkStore, BotOpenWorkStoreOptions, parse_bot_open_work_mutation,
 };
 use aiden_json::{Value, json};
 use aiden_remote_host::error::HostResult;
@@ -37,23 +37,23 @@ struct Execution {
 }
 
 impl BotLinkedWorkExecutionPort for Execution {
-    fn inspect(&self, _bot_id: &str, _submission_id: &str) -> Result<BotLinkedWorkInspection, String> {
+    fn inspect(&self, _bot_id: &str, _input: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String> {
         Ok(BotLinkedWorkInspection::Missing)
     }
     fn stop(
         &self,
         _bot_id: &str,
-        _submission_id: &str,
+        _input: BotLinkedInput<'_>,
         _intent_id: Option<&str>,
     ) -> Result<BotLinkedWorkStopOutcome, String> {
         Ok(BotLinkedWorkStopOutcome::NotRunning)
     }
-    fn evidence(&self, _: &str, submission_id: &str, _: &str) -> Result<Option<BotLinkedWorkEvidence>, String> {
+    fn evidence(&self, _: &str, input: BotLinkedInput<'_>, _: &str) -> Result<Option<BotLinkedWorkEvidence>, String> {
         let Some(reads) = &self.evidence else { return Ok(None) };
         reads.fetch_add(1, Ordering::SeqCst);
-        let first = submission_id == "10";
+        let first = input.submission_id == "10";
         Ok(Some(BotLinkedWorkEvidence {
-            submission_id: submission_id.to_owned(),
+            submission_id: input.submission_id.to_owned(),
             entry_id: if first { "11" } else { "21" }.to_owned(),
             text: if first { "\u{0001}".repeat(32_768) } else { "Another item's source".to_owned() },
             truncated: false,

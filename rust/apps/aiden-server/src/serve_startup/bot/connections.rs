@@ -2,6 +2,7 @@
 //! ends the wait for one that does not answer, and named when they are away.
 
 use aiden_bot_runtime::bot_session_service::BOT_NOTICE_ENTRY_KIND;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::live_projection::{BotLeftOutConnector, connectors_left_out_notice};
 use aiden_bots::capability::shared::{BotNoticeDecision, BotNoticeStatus};
 use aiden_bots::mcp_inventory::{BotMcpRemoteTool, BotMcpServer, UNUSABLE_TOOL_LIST};
@@ -139,8 +140,9 @@ impl CliBots {
         Ok(())
     }
 
-    /// Keeps which connections the tools of a Bot with full access, made for `authority`, go without.
-    pub(super) async fn note_left_out(&self, authority: &BotRuntimeEffectiveAuthority) {
+    /// Keeps which connections the tools of `slot`, made for a Bot with full access and `authority`, go
+    /// without.
+    pub(super) async fn note_left_out(&self, slot: &SessionSlot, authority: &BotRuntimeEffectiveAuthority) {
         let mut left_out = Vec::new();
         if authority.access_mode == "full" {
             let usable = self.usable_connections().await;
@@ -155,26 +157,27 @@ impl CliBots {
                 Some(BotLeftOutConnector { name: name_of(server).to_owned(), reason })
             }));
         }
-        let _ = locked(&self.host.left_out).insert(authority.bot_id.clone(), left_out);
+        let _ = locked(&self.host.left_out).insert(slot.clone(), left_out);
     }
 
     /// Says in the conversation, once a turn, which connections the turn that runs goes without.
-    pub(super) async fn tell_left_out(&self, bot_id: &str) {
-        let left_out = locked(&self.host.left_out).get(bot_id).cloned().unwrap_or_default();
+    pub(super) async fn tell_left_out(&self, slot: &SessionSlot) {
+        let left_out = locked(&self.host.left_out).get(slot).cloned().unwrap_or_default();
         if left_out.is_empty() {
             return;
         }
         let told = async {
-            let running = self.bot_service.conversation(bot_id).await?.running_inputs();
+            let conversation = self.bot_service.conversation_in(slot).await?;
+            let running = conversation.running_inputs();
             let Some(turn) = running.first() else { return Ok(false) };
             // A turn that goes on after it was cut off may lack others than before.
             let names: Vec<&str> = left_out.iter().map(|connector| connector.name.as_str()).collect();
             let once = format!("{turn}:{}", names.join("\n"));
             let notice = connectors_left_out_notice(&left_out);
-            self.bot_service.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), Some(&once)).await
+            self.bot_service.append_entry_in(slot, BOT_NOTICE_ENTRY_KIND, Some(notice), Some(&once)).await
         };
         if let Err(error) = told.await {
-            eprintln!("aiden: Bot {bot_id} could not say which connections it went without: {error}");
+            eprintln!("aiden: Bot {} could not say which connections it went without: {error}", slot.bot_id());
         }
     }
 }

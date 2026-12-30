@@ -75,22 +75,40 @@ pub struct BotLinkedWorkEvidence {
     pub created_at: Option<i64>,
 }
 
+/// One accepted input of a Bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BotLinkedInput<'a> {
+    /// Its number. Every conversation of a Bot counts its own inputs, so a routine's run and a message in
+    /// the chat may have the same one.
+    pub submission_id: &'a str,
+    /// The request it was sent with, which says whose conversation is meant. Without one it is an input of
+    /// the chat.
+    pub request_id: Option<&'a str>,
+}
+
+impl<'a> BotLinkedInput<'a> {
+    /// An input of the conversation the Bot has with the person.
+    pub fn in_chat(submission_id: &'a str) -> Self {
+        Self { submission_id, request_id: None }
+    }
+}
+
 /// Execution port used by [`crate::open_work::BotOpenWorkService`].
 pub trait BotLinkedWorkExecutionPort: Send + Sync {
-    /// Inspect linked execution for `(bot_id, submission_id)`.
-    fn inspect(&self, bot_id: &str, submission_id: &str) -> Result<BotLinkedWorkInspection, String>;
-    /// Stop linked execution for `(bot_id, submission_id)`.
+    /// Inspect linked execution of one accepted input.
+    fn inspect(&self, bot_id: &str, input: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String>;
+    /// Stop linked execution of one accepted input.
     fn stop(
         &self,
         bot_id: &str,
-        submission_id: &str,
+        input: BotLinkedInput<'_>,
         intent_id: Option<&str>,
     ) -> Result<BotLinkedWorkStopOutcome, String>;
     /// Read bounded evidence (`"source"` or `"result"`).
     fn evidence(
         &self,
         _bot_id: &str,
-        _submission_id: &str,
+        _input: BotLinkedInput<'_>,
         _kind: &str,
     ) -> Result<Option<BotLinkedWorkEvidence>, String> {
         Ok(None)
