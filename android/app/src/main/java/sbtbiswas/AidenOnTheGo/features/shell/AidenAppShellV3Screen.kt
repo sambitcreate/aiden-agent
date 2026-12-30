@@ -1,41 +1,51 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,17 +58,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,7 +80,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
-import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
@@ -76,8 +87,6 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
-import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
-import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeAccess
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenRemoteClientKeepAwakeTransport
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Snapshot
@@ -87,7 +96,6 @@ import sbtbiswas.AidenOnTheGo.models.AidenBotAttention
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
-import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecentItem
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecents
 import sbtbiswas.AidenOnTheGo.models.AidenDrawerMachines
@@ -114,13 +122,13 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenAdaptiveLayoutClass
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenNavigationRail
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenNavigationTab
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.currentAidenAdaptiveLayout
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
@@ -428,13 +436,16 @@ fun AidenAppShellV3Screen(
 ) {
     val resources = LocalResources.current
     val context = LocalContext.current
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val pushDrawerState = rememberAidenPushDrawerState()
     val uiScope = rememberCoroutineScope()
     val adaptiveLayout = currentAidenAdaptiveLayout()
     val compact = adaptiveLayout.layoutClass == AidenAdaptiveLayoutClass.COMPACT
     val imeVisible = WindowInsets.isImeVisible
-    val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val dockClearance = if (compact && !imeVisible) 88.dp else 0.dp
+    val dockClearance = if (compact && !imeVisible) 60.dp else 0.dp
+    var isHomeComposerFocused by remember { mutableStateOf(false) }
     val visitPreferences = remember(context) {
         context.getSharedPreferences("aiden_shell_visits", Context.MODE_PRIVATE)
     }
@@ -467,7 +478,6 @@ fun AidenAppShellV3Screen(
         server = activeHostState?.serverInfo,
         isOnline = activeHostState?.isOnline == true
     )
-    val activeLiveVoiceMachineName = activeHostState?.installation?.name ?: activeInstallation?.name
     val activeConnection = hostRegistry?.connection(activeInstallationId.orEmpty())
     val activeKeepAwakeController = remember(activeInstallationId) { coordinator.keepAwakeController() }
     val activeKeepAwakeState by activeKeepAwakeController.state.collectAsStateWithLifecycle()
@@ -707,16 +717,17 @@ fun AidenAppShellV3Screen(
     var deletingBot by remember { mutableStateOf(false) }
 
     fun openDrawer() {
+        keyboardController?.hide()
         if (useExternalNavigationChrome) {
             onOpenDrawer()
         } else {
-            uiScope.launch { drawerState.open() }
+            uiScope.launch { pushDrawerState.open(reduceMotion) }
         }
     }
 
     fun closeDrawer() {
         if (!useExternalNavigationChrome) {
-            uiScope.launch { drawerState.close() }
+            uiScope.launch { pushDrawerState.close(reduceMotion) }
         }
     }
 
@@ -1104,29 +1115,53 @@ fun AidenAppShellV3Screen(
     val showsFloatingRuns = content != AidenShellV3Content.Home &&
         content != AidenShellV3Content.UnpairedHome &&
         connectedRunItems.isNotEmpty()
-    val shellBottomClearance = dockClearance +
-        if (showsFloatingRuns && (!compact || !imeVisible)) 56.dp else 0.dp
-    val runOnPillLabel = when {
-        machineSummaries.size == 1 -> machineSummaries.first().name
-        machineSummaries.size > 1 -> pluralStringResource(
-            R.plurals.home_run_on_many,
-            machineSummaries.size,
-            machineSummaries.size
-        )
-        else -> ""
+    val showsCompactDock = compact && !imeVisible
+    val shellBottomClearance = when (content) {
+        AidenShellV3Content.Home,
+        AidenShellV3Content.UnpairedHome -> 0.dp
+        else -> dockClearance + if (showsFloatingRuns && (!compact || !imeVisible)) 56.dp else 0.dp
     }
 
     @Composable
     fun ShellBody(bodyModifier: Modifier = Modifier) {
-        Box(bodyModifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .imePadding()
-                        .then(if (imeVisible) Modifier else Modifier.navigationBarsPadding())
-                        .padding(bottom = shellBottomClearance)
-                ) {
-                    when (content) {
+        Box(
+            bodyModifier
+                .fillMaxSize()
+                .background(palette.canvas)
+        ) {
+            AnimatedContent(
+                targetState = content,
+                transitionSpec = {
+                    if (reduceMotion) {
+                        ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+                    } else {
+                        ContentTransform(
+                            targetContentEnter = fadeIn(
+                                tween(
+                                    durationMillis = AidenMotion.TabCrossfadeDurationMillis,
+                                    easing = FastOutSlowInEasing
+                                )
+                            ),
+                            initialContentExit = fadeOut(
+                                tween(
+                                    durationMillis = 10,
+                                    delayMillis = AidenMotion.TabCrossfadeDurationMillis
+                                )
+                            ),
+                            targetContentZIndex = 1f,
+                            sizeTransform = null
+                        )
+                    }
+                },
+                label = "shell_v3_tab_deck",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .then(if (imeVisible) Modifier else Modifier.navigationBarsPadding())
+                    .padding(bottom = shellBottomClearance)
+            ) { shownContent ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    when (shownContent) {
                         AidenShellV3Content.UnpairedHome -> {
                             AidenHomeScreen(
                                 state = AidenHomeScreenState(now = now),
@@ -1136,33 +1171,19 @@ fun AidenAppShellV3Screen(
                                     onAddComputer = onPairDesktop
                                 ),
                                 applyBottomSystemInsets = false,
+                                bottomExtraClearance = dockClearance,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
                         AidenShellV3Content.Home -> {
                             AidenShellV3ChatsHeader(
                                 selectedSegment = destination.chatsSegment,
+                                needsYouCount = inboxState.needsYouCount,
+                                hasComputers = installations.isNotEmpty(),
                                 onSelectSegment = onChatsSegmentChange,
                                 onOpenDrawer = ::openDrawer,
-                                compact = compact,
-                                runOn = AidenShellHeaderRunOn(
-                                    label = runOnPillLabel,
-                                    hasOnline = machineSummaries.any { it.isConnected },
-                                    onOpen = { showsRunOnSheet = true }
-                                ),
-                                liveVoice = if (activeLiveVoiceOffered && liveVoiceStarter != null) {
-                                    AidenShellHeaderLiveVoice(
-                                        machineName = activeLiveVoiceMachineName,
-                                        onClick = { liveVoiceStarter(activeInstallationId, null, null) }
-                                    )
-                                } else {
-                                    null
-                                },
-                                needsYouCount = inboxState.needsYouCount,
-                                onOpenSearch = onOpenSearch,
-                                onOpenInbox = {
-                                    onChatsSegmentChange(AidenChatsSegment.INBOX)
-                                    onShellTabChange(AidenAppTabV3.INBOX)
+                                onCompose = {
+                                    if (installations.isEmpty()) onPairDesktop() else startChat(prompt = null)
                                 }
                             )
                             AidenHomeScreen(
@@ -1171,14 +1192,26 @@ fun AidenAppShellV3Screen(
                                 coordinator = coordinator,
                                 showTopBar = false,
                                 applyBottomSystemInsets = false,
+                                showBottomRunsAccessory = !isHomeComposerFocused,
+                                liveVoiceAvailable = activeLiveVoiceOffered && liveVoiceStarter != null,
+                                onStartLiveVoice = liveVoiceStarter?.let { starter ->
+                                    { starter(activeInstallationId, null, null) }
+                                },
+                                onComposerFocusedChange = { isHomeComposerFocused = it },
+                                bottomExtraClearance = dockClearance,
                                 modifier = Modifier.fillMaxSize().weight(1f)
                             )
                         }
                         AidenShellV3Content.Inbox -> {
                             AidenShellV3ChatsHeader(
                                 selectedSegment = destination.chatsSegment,
+                                needsYouCount = inboxState.needsYouCount,
+                                hasComputers = installations.isNotEmpty(),
                                 onSelectSegment = onChatsSegmentChange,
-                                onOpenDrawer = ::openDrawer
+                                onOpenDrawer = ::openDrawer,
+                                onCompose = {
+                                    if (installations.isEmpty()) onPairDesktop() else startChat(prompt = null)
+                                }
                             )
                             AidenInboxTabScreen(
                                 store = unifiedInboxStore,
@@ -1195,8 +1228,13 @@ fun AidenAppShellV3Screen(
                         AidenShellV3Content.AllChats -> {
                             AidenShellV3ChatsHeader(
                                 selectedSegment = destination.chatsSegment,
+                                needsYouCount = inboxState.needsYouCount,
+                                hasComputers = installations.isNotEmpty(),
                                 onSelectSegment = onChatsSegmentChange,
-                                onOpenDrawer = ::openDrawer
+                                onOpenDrawer = ::openDrawer,
+                                onCompose = {
+                                    if (installations.isEmpty()) onPairDesktop() else startChat(prompt = null)
+                                }
                             )
                             key(destination.chatsSegment) {
                                 AidenChatsTabScreen(
@@ -1251,7 +1289,6 @@ fun AidenAppShellV3Screen(
                             }
                         }
                         AidenShellV3Content.Bots -> {
-                            AidenShellV3MenuTopBar(onOpenDrawer = ::openDrawer)
                             AidenBotsTabScreen(
                                 machines = botMachines,
                                 onOpenBot = { hostId, bot ->
@@ -1288,11 +1325,12 @@ fun AidenAppShellV3Screen(
                                 onRefresh = { refreshHosts() },
                                 isRefreshing = refreshInFlight,
                                 coordinator = coordinator,
-                                contentWindowInsets = WindowInsets(0, 0, 0, 0)
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                onOpenDrawer = ::openDrawer,
+                                showTopBar = true
                             )
                         }
                         AidenShellV3Content.Workspaces -> {
-                            AidenShellV3MenuTopBar(onOpenDrawer = ::openDrawer)
                             AidenWorkspacesTabScreen(
                                 machines = workspaceMachines,
                                 onOpenWorkspace = { hostId, workspace ->
@@ -1322,58 +1360,99 @@ fun AidenAppShellV3Screen(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
                                 onRefresh = { refreshHosts() },
                                 isRefreshing = refreshInFlight,
-                                contentWindowInsets = WindowInsets(0, 0, 0, 0)
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                onOpenDrawer = ::openDrawer,
+                                showTopBar = true
                             )
                         }
                     }
                 }
+            }
 
-                if (showsFloatingRuns) {
-                    if (compact) {
-                        if (!imeVisible) {
-                            AidenRunningAccessory(
-                                runs = connectedRunItems,
-                                onOpenRun = { run -> openActiveRun(run) },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = navigationBottom + dockClearance + 4.dp)
+            // Bottom floating chrome: running accessory (for non-Home tabs) + borderless dock.
+            val showsNonHomeBottomFade = (showsFloatingRuns && (!compact || !imeVisible)) ||
+                (showsCompactDock && content != AidenShellV3Content.Home)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .then(
+                        if (showsNonHomeBottomFade) {
+                            Modifier.background(
+                                Brush.verticalGradient(
+                                    0f to palette.canvas.copy(alpha = 0f),
+                                    0.32f to palette.canvas.copy(alpha = 0.88f),
+                                    1f to palette.canvas.copy(alpha = 0.96f)
+                                )
                             )
+                        } else {
+                            Modifier
                         }
-                    } else {
-                        AidenRunningAccessory(
-                            runs = connectedRunItems,
-                            onOpenRun = { run -> openActiveRun(run) },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                                .padding(bottom = 12.dp)
-                        )
-                    }
+                    )
+            ) {
+                if (showsNonHomeBottomFade) {
+                    Spacer(Modifier.height(14.dp))
                 }
-                if (compact && !imeVisible) {
+                AnimatedVisibility(
+                    visible = showsFloatingRuns && (!compact || !imeVisible),
+                    enter = if (reduceMotion) {
+                        fadeIn(AidenMotion.short(true))
+                    } else {
+                        slideInVertically(AidenMotion.smooth(false)) { it / 2 } + fadeIn(AidenMotion.short(false))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(AidenMotion.short(true))
+                    } else {
+                        slideOutVertically(AidenMotion.short(false)) { it / 2 } + fadeOut(AidenMotion.short(false))
+                    }
+                ) {
+                    AidenRunningAccessory(
+                        runs = connectedRunItems,
+                        onOpenRun = { run -> openActiveRun(run) },
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .then(if (!showsCompactDock) Modifier.navigationBarsPadding().padding(bottom = 8.dp) else Modifier)
+                    )
+                }
+                AnimatedVisibility(
+                    visible = showsCompactDock,
+                    enter = if (reduceMotion) {
+                        fadeIn(AidenMotion.short(true))
+                    } else {
+                        slideInVertically(AidenMotion.smooth(false)) { it } + fadeIn(AidenMotion.short(false))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(AidenMotion.short(true))
+                    } else {
+                        slideOutVertically(AidenMotion.short(false)) { it } + fadeOut(AidenMotion.short(false))
+                    }
+                ) {
                     AidenDock(
                         selection = selectedDrawerTab,
                         needsYouCount = inboxState.needsYouCount,
                         onSelect = { tab -> selectTab(tab) },
                         recents = recents,
                         onOpenRecent = { item -> openRecent(item) },
-                        onSearchClick = onOpenSearch,
                         onNewChatFooter = { startChat(prompt = null) },
-                        modifier = Modifier.align(Alignment.BottomCenter)
+                        showAuxiliaryActions = false
                     )
                 }
+            }
         }
     }
 
     if (useExternalNavigationChrome) {
         ShellBody(modifier)
     } else {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
+        AidenPushDrawerContainer(
+            state = pushDrawerState,
+            pushesContent = compact,
             gesturesEnabled = true,
+            onOpenStart = { keyboardController?.hide() },
             modifier = modifier.fillMaxSize(),
             drawerContent = {
-                AidenDrawerSheet(
+                AidenDrawerContent(
                     selectedTab = selectedDrawerTab,
                     needsYouCount = inboxState.needsYouCount,
                     machines = drawerMachines,
@@ -1411,7 +1490,24 @@ fun AidenAppShellV3Screen(
                         closeDrawer()
                         onOpenAppearance()
                     },
-                    usageEnabled = onOpenUsage != null
+                    usageEnabled = onOpenUsage != null,
+                    recentChats = recents.filter { !it.isBot },
+                    onOpenRecent = { item ->
+                        closeDrawer()
+                        openRecent(item)
+                    },
+                    onShowAllChats = {
+                        closeDrawer()
+                        selectTab(AidenAppTabV3.CHATS)
+                    },
+                    onNewChat = {
+                        closeDrawer()
+                        startChat(prompt = null)
+                    },
+                    onOpenComputersSheet = {
+                        closeDrawer()
+                        showsRunOnSheet = true
+                    }
                 )
             }
         ) {
@@ -1505,224 +1601,181 @@ fun AidenAppShellV3Screen(
     }
 }
 
+/**
+ * Calm iOS-parity single-row top bar shared by Home (`All`) and `Inbox`:
+ * circular hamburger on the left, compact `[ All | Inbox • ]` capsule pill in
+ * the center, and circular Compose (or Add Computer) button on the right.
+ */
 @Composable
-private fun AidenShellV3MenuTopBar(onOpenDrawer: () -> Unit) {
+private fun AidenShellV3ChatsHeader(
+    selectedSegment: AidenChatsSegment,
+    needsYouCount: Int,
+    hasComputers: Boolean,
+    onSelectSegment: (AidenChatsSegment) -> Unit,
+    onOpenDrawer: () -> Unit,
+    onCompose: () -> Unit
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
         AidenShellRoundIconButton(
             icon = Icons.Default.Menu,
             contentDescription = stringResource(R.string.shell_v3_open_menu),
             onClick = onOpenDrawer
         )
-    }
-}
-
-private data class AidenShellHeaderRunOn(
-    val label: String,
-    val hasOnline: Boolean,
-    val onOpen: () -> Unit
-)
-
-private data class AidenShellHeaderLiveVoice(
-    val machineName: String?,
-    val onClick: () -> Unit
-)
-
-@Composable
-private fun AidenShellV3ChatsHeader(
-    selectedSegment: AidenChatsSegment,
-    onSelectSegment: (AidenChatsSegment) -> Unit,
-    onOpenDrawer: () -> Unit,
-    runOn: AidenShellHeaderRunOn? = null,
-    liveVoice: AidenShellHeaderLiveVoice? = null,
-    needsYouCount: Int = 0,
-    onOpenSearch: (() -> Unit)? = null,
-    onOpenInbox: (() -> Unit)? = null,
-    compact: Boolean = false
-) {
-    val resources = LocalResources.current
-    val palette = AidenTheme.palette
-    val haptics = LocalAidenHaptics.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.Center
         ) {
-            AidenShellRoundIconButton(
-                icon = Icons.Default.Menu,
-                contentDescription = stringResource(R.string.shell_v3_open_menu),
-                onClick = onOpenDrawer
+            AidenShellChatsFilterPill(
+                isInboxSelected = selectedSegment == AidenChatsSegment.INBOX,
+                needsYouCount = needsYouCount,
+                onSelectAll = { onSelectSegment(AidenChatsSegment.HOME) },
+                onSelectInbox = { onSelectSegment(AidenChatsSegment.INBOX) }
             )
-            if (runOn != null) {
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val interaction = remember { MutableInteractionSource() }
-                    val pillDescription = stringResource(R.string.home_run_on_pill_cd, runOn.label)
-                    Surface(
-                        onClick = {
-                            haptics.selection()
-                            runOn.onOpen()
-                        },
-                        shape = CircleShape,
-                        color = palette.raised,
-                        interactionSource = interaction,
-                        modifier = Modifier
-                            .heightIn(min = AidenUi.MinimumTouchTarget)
-                            .tactilePress(interaction, targetScale = 0.97f)
-                            .semantics {
-                                role = Role.Button
-                                contentDescription = pillDescription
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clearAndSetSemantics {}
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (runOn.hasOnline) {
-                                            palette.success
-                                        } else {
-                                            palette.secondary.copy(alpha = 0.5f)
-                                        }
-                                    )
-                            )
-                            Text(
-                                text = runOn.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 180.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = palette.secondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            }
-            if (liveVoice != null) {
-                if (compact) {
-                    AidenShellRoundIconButton(
-                        icon = Icons.Default.GraphicEq,
-                        contentDescription = stringResource(R.string.live_voice_start_call),
-                        onClick = liveVoice.onClick
-                    )
-                } else {
-                    AidenLiveVoiceEntryPill(
-                        onClick = liveVoice.onClick,
-                        machineName = liveVoice.machineName
-                    )
-                }
-            }
-            if (onOpenSearch != null) {
-                AidenShellRoundIconButton(
-                    icon = Icons.Outlined.Search,
-                    contentDescription = stringResource(R.string.action_search),
-                    onClick = onOpenSearch
-                )
-            }
-            if (onOpenInbox != null) {
-                AidenShellInboxShortcut(
-                    needsYouCount = needsYouCount,
-                    onClick = onOpenInbox
-                )
-            }
         }
-        AidenSegmentedPillRow(
-            options = AidenChatsSegment.entries,
-            selected = selectedSegment,
-            onSelect = onSelectSegment,
-            label = { segment -> resources.getString(segment.titleRes) },
-            modifier = Modifier.padding(top = 8.dp)
+        AidenShellRoundIconButton(
+            icon = if (hasComputers) Icons.Outlined.EditNote else Icons.Outlined.Add,
+            contentDescription = stringResource(
+                if (hasComputers) R.string.workspace_new_chat else R.string.home_add_computer
+            ),
+            onClick = onCompose
         )
     }
 }
 
+/**
+ * Compact 2-segment `[ All | Inbox • ]` capsule matching iOS `AidenChatsFilterPicker`:
+ * chosen side rests in the dock's subtle neutral pill, and Inbox shows a crisp 7dp dot
+ * whenever chats wait on the user.
+ */
 @Composable
-private fun AidenShellInboxShortcut(
+private fun AidenShellChatsFilterPill(
+    isInboxSelected: Boolean,
     needsYouCount: Int,
+    onSelectAll: () -> Unit,
+    onSelectInbox: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val haptics = LocalAidenHaptics.current
+    val allLabel = stringResource(R.string.chats_segment_all)
+    val inboxLabel = stringResource(R.string.chats_segment_inbox)
+    val inboxAccessibility = if (needsYouCount > 0) {
+        stringResource(
+            R.string.dock_tab_with_count,
+            inboxLabel,
+            pluralStringResource(R.plurals.dock_chats_need_you, needsYouCount, needsYouCount)
+        )
+    } else {
+        inboxLabel
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = palette.raised.copy(alpha = 0.94f),
+        border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .selectableGroup()
+                .padding(3.dp)
+        ) {
+            AidenShellChatsFilterSegment(
+                label = allLabel,
+                accessibilityLabel = allLabel,
+                selected = !isInboxSelected,
+                showsDot = false,
+                reduceMotion = reduceMotion,
+                onClick = {
+                    if (isInboxSelected) {
+                        haptics.selection()
+                        onSelectAll()
+                    }
+                }
+            )
+            AidenShellChatsFilterSegment(
+                label = inboxLabel,
+                accessibilityLabel = inboxAccessibility,
+                selected = isInboxSelected,
+                showsDot = needsYouCount > 0,
+                reduceMotion = reduceMotion,
+                onClick = {
+                    if (!isInboxSelected) {
+                        haptics.selection()
+                        onSelectInbox()
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenShellChatsFilterSegment(
+    label: String,
+    accessibilityLabel: String,
+    selected: Boolean,
+    showsDot: Boolean,
+    reduceMotion: Boolean,
     onClick: () -> Unit
 ) {
     val palette = AidenTheme.palette
-    val haptics = LocalAidenHaptics.current
-    val label = if (needsYouCount > 0) {
-        stringResource(R.string.home_inbox_needs_you_cd, needsYouCount)
-    } else {
-        stringResource(R.string.inbox_title)
-    }
-    val badgeText = if (needsYouCount > 99) {
-        stringResource(R.string.home_inbox_badge_overflow)
-    } else {
-        stringResource(R.string.home_inbox_badge_count, needsYouCount)
-    }
-    Box(Modifier.size(48.dp)) {
-        Surface(
-            onClick = {
-                haptics.selection()
-                onClick()
-            },
-            shape = CircleShape,
-            color = palette.raised,
-            modifier = Modifier
-                .size(48.dp)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = label
-                }
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                AidenNavIconGlyph(
-                    icon = AidenNavIcon.INBOX,
-                    selected = false,
-                    tint = palette.foreground,
-                    modifier = Modifier.size(22.dp)
-                )
+    val interaction = remember { MutableInteractionSource() }
+    val fill by animateColorAsState(
+        targetValue = if (selected) palette.foreground.copy(alpha = 0.09f) else Color.Transparent,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "chats_filter_pill_fill"
+    )
+    val ink by animateColorAsState(
+        targetValue = if (selected) palette.foreground else palette.secondary,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "chats_filter_pill_ink"
+    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = 42.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .tactilePress(interaction, targetScale = 0.96f)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                interactionSource = interaction,
+                indication = ripple(),
+                onClick = onClick
+            )
+            .semantics(mergeDescendants = true) {
+                this.selected = selected
+                contentDescription = accessibilityLabel
             }
-        }
-        if (needsYouCount > 0) {
-            Surface(
-                shape = CircleShape,
-                color = palette.dangerFill.fill,
-                contentColor = palette.dangerFill.content,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .heightIn(min = 18.dp)
-                    .clearAndSetSemantics {}
-            ) {
-                Text(
-                    text = badgeText,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.dangerFill.content,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.clearAndSetSemantics {}
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
+                maxLines = 1
+            )
+            if (showsDot) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(palette.danger)
                 )
             }
         }
