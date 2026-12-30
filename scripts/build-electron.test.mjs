@@ -308,10 +308,28 @@ test("a shared pure re-export module fails the main build instead of shipping an
 test("the real main-process build emits no empty chunks", { timeout: 300_000 }, async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-real-main-chunks-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const main = findMainBundleOptions(electronBuildOptions({ production: true }));
+  const options = electronBuildOptions({ production: true });
+  const main = findMainBundleOptions(options);
+  assert.deepEqual(main.entryPoints, ["main/bootstrap.ts"]);
   const outdir = path.join(directory, "main");
   await build({ ...main, outdir, logLevel: "silent" });
   assert.doesNotThrow(() => assertNoEmptyMainChunks(outdir));
+
+  const indexCode = await readFile(path.join(outdir, "index.js"), "utf8");
+  assert.match(indexCode, /enableAidenCompileCache/u);
+  assert.match(indexCode, /flushAidenCompileCache/u);
+
+  const subagentBootstrap = options.find(
+    (candidate) => candidate.outfile === "build/main/subagent-inference-worker.js",
+  );
+  assert.ok(subagentBootstrap, "subagent inference worker bootstrap bundle options exist");
+  const subagentOutfile = path.join(outdir, "subagent-inference-worker.js");
+  await build({ ...subagentBootstrap, outfile: subagentOutfile, logLevel: "silent" });
+  assert.doesNotThrow(() => assertNoEmptyMainChunks(outdir));
+  const subagentCode = await readFile(subagentOutfile, "utf8");
+  assert.match(subagentCode, /--aiden-compile-cache-dir=/u);
+  assert.match(subagentCode, /enableCompileCache/u);
+  assert.match(subagentCode, /flushCompileCache/u);
 });
 
 test("worker and preload bundles remain standalone outfiles while main startup graph defers heavy SDKs and OpenAPI schema", async (t) => {

@@ -11,6 +11,7 @@ import {
 import { Check } from "lucide-react";
 import { dialogEnterTarget, shouldSubmitDialogOnEnter } from "../lib/dialog-enter";
 import { returnFocus as restoreFocus } from "../lib/focus-return";
+import { userFacingErrorMessage } from "../lib/ipc-error";
 import { useLayer } from "../lib/layer-stack";
 import { cn } from "../lib/ui-utils";
 import { useLiveGuardAttributes } from "./live-guard";
@@ -58,6 +59,8 @@ type DialogProps = React.PropsWithChildren<{
   description?: React.ReactNode;
   confirmLabel?: string;
   confirmDisabled?: boolean;
+  /** Concise helper rendered in the footer when `confirmDisabled` is true and linked via `aria-describedby`. */
+  confirmDisabledReason?: React.ReactNode;
   /** Id of the text that says why confirm is off, read with the button. */
   confirmDescribedBy?: string;
   confirmHidden?: boolean;
@@ -87,6 +90,106 @@ type DialogProps = React.PropsWithChildren<{
   /** Runs before Escape dismisses the dialog; call `preventDefault()` to keep it open. */
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }>;
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    "then" in value &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+/**
+ * Guards `onConfirm` against synchronous throws and unhandled rejections, tracks
+ * in-flight async work when the caller doesn't pass `busy`, and optionally closes
+ * after an async confirmation resolves.
+ */
+function useConfirmGuard({
+  open,
+  busy,
+  onConfirm,
+  onOpenChange,
+  closeAfterConfirm,
+}: {
+  open: boolean;
+  busy?: boolean;
+  onConfirm?: () => void | Promise<void>;
+  onOpenChange: (open: boolean) => void;
+  closeAfterConfirm: boolean;
+}) {
+  const [pending, setPending] = React.useState(false);
+  const [confirmError, setConfirmError] = React.useState<string | null>(null);
+  const [prevOpen, setPrevOpen] = React.useState(open);
+  const mountedRef = React.useRef(true);
+  const pendingRef = React.useRef(false);
+  const runIdRef = React.useRef(0);
+
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (!open) {
+      setPending(false);
+      setConfirmError(null);
+    }
+  }
+
+  React.useEffect(() => {
+    if (!open) {
+      runIdRef.current += 1;
+      pendingRef.current = false;
+    }
+  }, [open]);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runIdRef.current += 1;
+      pendingRef.current = false;
+    };
+  }, []);
+
+  const effectiveBusy = Boolean(busy || pending);
+
+  const runConfirm = () => {
+    if (effectiveBusy || pendingRef.current) return;
+    setConfirmError(null);
+    if (!onConfirm) {
+      if (closeAfterConfirm) onOpenChange(false);
+      return;
+    }
+    const runId = ++runIdRef.current;
+    let result: void | Promise<void>;
+    try {
+      result = onConfirm();
+    } catch (error) {
+      setConfirmError(userFacingErrorMessage(error, "Something went wrong. Try again."));
+      return;
+    }
+    if (isPromiseLike(result)) {
+      pendingRef.current = true;
+      setPending(true);
+      void Promise.resolve(result).then(
+        () => {
+          if (!mountedRef.current || runIdRef.current !== runId) return;
+          pendingRef.current = false;
+          setPending(false);
+          if (closeAfterConfirm) onOpenChange(false);
+        },
+        (error: unknown) => {
+          if (!mountedRef.current || runIdRef.current !== runId) return;
+          pendingRef.current = false;
+          setPending(false);
+          setConfirmError(userFacingErrorMessage(error, "Something went wrong. Try again."));
+        },
+      );
+      return;
+    }
+    if (closeAfterConfirm) onOpenChange(false);
+  };
+
+  return { effectiveBusy, confirmError, runConfirm };
+}
 
 /** What had focus when a dialog opened, so closing can return there. */
 function useOpener(open: boolean): React.RefObject<HTMLElement | null> {
@@ -122,6 +225,7 @@ export function Dialog({
   description,
   confirmLabel = "Done",
   confirmDisabled,
+  confirmDisabledReason,
   confirmDescribedBy,
   confirmHidden,
   cancelRef,
@@ -142,9 +246,22 @@ export function Dialog({
   children,
 }: DialogProps) {
   const liveGuard = useLiveGuardAttributes();
+  const disabledReasonId = React.useId();
+  const { effectiveBusy, confirmError, runConfirm } = useConfirmGuard({
+    open,
+    busy,
+    onConfirm,
+    onOpenChange,
+    closeAfterConfirm: false,
+  });
   const dismissBlocked = Boolean(
-    dismissDisabled || cancelDisabled || (busy && !allowCancelWhileBusy),
+    dismissDisabled || cancelDisabled || (effectiveBusy && !allowCancelWhileBusy),
   );
+  const showDisabledReason = Boolean(!confirmHidden && confirmDisabled && confirmDisabledReason);
+  const mergedConfirmDescribedBy =
+    [confirmDescribedBy, showDisabledReason ? disabledReasonId : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
   useLayer(open, "modal");
   const openerRef = useOpener(open);
   const cancelButton = (
@@ -174,7 +291,7 @@ export function Dialog({
         <DialogPrimitive.Content
           {...liveGuard}
           data-slot="dialog-content"
-          aria-busy={busy || undefined}
+          aria-busy={effectiveBusy || undefined}
           onCloseAutoFocus={dialogCloseAutoFocus(openerRef, returnFocus)}
           onEscapeKeyDown={keepOpenWhileComposing((event) => {
             onEscapeKeyDown?.(event);
@@ -184,7 +301,7 @@ export function Dialog({
           onKeyDown={
             submitOnEnter
               ? (event) => {
-                  if (confirmHidden || confirmDisabled || busy || !onConfirm) return;
+                  if (confirmHidden || confirmDisabled || effectiveBusy || !onConfirm) return;
                   const target = event.target;
                   // React events bubble through portals; ignore keys from nested popovers or dialogs.
                   if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
@@ -199,7 +316,7 @@ export function Dialog({
                   };
                   if (!shouldSubmitDialogOnEnter(key, dialogEnterTarget(target))) return;
                   event.preventDefault();
-                  void onConfirm();
+                  runConfirm();
                 }
               : undefined
           }
@@ -223,23 +340,35 @@ export function Dialog({
             <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>
               {children}
             </div>
-            <div className="mt-5 flex shrink-0 justify-end gap-2">
-              {cancelKeepsOpen ? (
-                cancelButton
-              ) : (
-                <DialogPrimitive.Close asChild>{cancelButton}</DialogPrimitive.Close>
-              )}
-              {confirmHidden ? null : (
-                <Button
-                  variant="accent"
-                  className={actionClassName}
-                  disabled={confirmDisabled || busy}
-                  aria-describedby={confirmDescribedBy}
-                  onClick={() => void onConfirm?.()}
-                >
-                  {confirmLabel}
-                </Button>
-              )}
+            {confirmError ? (
+              <p role="alert" className="mt-3 shrink-0 text-small text-status-red">
+                {confirmError}
+              </p>
+            ) : null}
+            <div className="mt-5 flex shrink-0 items-center justify-end gap-3">
+              {showDisabledReason ? (
+                <span id={disabledReasonId} className="mr-auto min-w-0 text-small text-secondary">
+                  {confirmDisabledReason}
+                </span>
+              ) : null}
+              <div className="flex shrink-0 items-center gap-2">
+                {cancelKeepsOpen ? (
+                  cancelButton
+                ) : (
+                  <DialogPrimitive.Close asChild>{cancelButton}</DialogPrimitive.Close>
+                )}
+                {confirmHidden ? null : (
+                  <Button
+                    variant="accent"
+                    className={actionClassName}
+                    disabled={confirmDisabled || effectiveBusy}
+                    aria-describedby={mergedConfirmDescribedBy}
+                    onClick={runConfirm}
+                  >
+                    {confirmLabel}
+                  </Button>
+                )}
+              </div>
             </div>
           </UncoveredSurface>
         </DialogPrimitive.Content>
@@ -265,6 +394,7 @@ export function AlertDialog({
   DialogProps,
   | "size"
   | "confirmDisabled"
+  | "confirmDisabledReason"
   | "confirmHidden"
   | "cancelRef"
   | "dismissDisabled"
@@ -278,22 +408,20 @@ export function AlertDialog({
   keepOpenOnConfirm?: boolean;
 }) {
   const liveGuard = useLiveGuardAttributes();
+  const { effectiveBusy, confirmError, runConfirm } = useConfirmGuard({
+    open,
+    busy,
+    onConfirm,
+    onOpenChange,
+    closeAfterConfirm: !keepOpenOnConfirm,
+  });
   useLayer(open, "modal");
   const openerRef = useOpener(open);
-  const confirm = (
-    <Button
-      variant={confirmVariant === "destructive" ? "destructive" : "accent"}
-      disabled={busy}
-      onClick={() => void onConfirm?.()}
-    >
-      {confirmLabel}
-    </Button>
-  );
   return (
     <AlertDialogPrimitive.Root
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!busy) onOpenChange(nextOpen);
+        if (!effectiveBusy) onOpenChange(nextOpen);
       }}
     >
       <AlertDialogPrimitive.Portal>
@@ -304,9 +432,11 @@ export function AlertDialog({
         <AlertDialogPrimitive.Content
           {...liveGuard}
           data-slot="dialog-content"
-          aria-busy={busy}
+          aria-busy={effectiveBusy}
           onCloseAutoFocus={dialogCloseAutoFocus(openerRef, returnFocus)}
-          onEscapeKeyDown={keepOpenWhileComposing((event) => busy && event.preventDefault())}
+          onEscapeKeyDown={keepOpenWhileComposing(
+            (event) => effectiveBusy && event.preventDefault(),
+          )}
           className={cn(
             "fixed left-1/2 top-1/2 w-[min(92vw,420px)] -translate-x-1/2 -translate-y-1/2 rounded-dialog bg-popover px-6 py-5 outline-none",
             layer === "onboarding" ? "z-[70] shadow-onboarding" : "z-50 shadow-modal",
@@ -326,17 +456,24 @@ export function AlertDialog({
                 {children}
               </div>
             ) : null}
+            {confirmError ? (
+              <p role="alert" className="mt-3 text-small text-status-red">
+                {confirmError}
+              </p>
+            ) : null}
             <div className="mt-5 flex justify-end gap-2">
               <AlertDialogPrimitive.Cancel asChild>
-                <Button variant="filled" disabled={busy}>
+                <Button variant="filled" disabled={effectiveBusy}>
                   Cancel
                 </Button>
               </AlertDialogPrimitive.Cancel>
-              {keepOpenOnConfirm ? (
-                confirm
-              ) : (
-                <AlertDialogPrimitive.Action asChild>{confirm}</AlertDialogPrimitive.Action>
-              )}
+              <Button
+                variant={confirmVariant === "destructive" ? "destructive" : "accent"}
+                disabled={effectiveBusy}
+                onClick={runConfirm}
+              >
+                {confirmLabel}
+              </Button>
             </div>
           </UncoveredSurface>
         </AlertDialogPrimitive.Content>

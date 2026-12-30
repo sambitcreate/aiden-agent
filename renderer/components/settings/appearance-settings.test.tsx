@@ -33,7 +33,10 @@ async function mount() {
   });
   const api = window.aidenAPI as unknown as Record<string, unknown>;
   api.nativeTheme = {
-    getInfo: async () => ({ themeSource, shouldUseDarkColors: themeSource === "dark" }),
+    getInfo: async () => ({
+      themeSource,
+      shouldUseDarkColors: themeSource === "dark",
+    }),
     onChanged: () => () => undefined,
     setThemeSource: (mode: AppearanceMode) =>
       new Promise<void>((resolve, reject) => {
@@ -220,7 +223,10 @@ async function mountForDebouncedSave(waitForSave?: Promise<void>) {
   });
   const api = window.aidenAPI as unknown as Record<string, unknown>;
   api.nativeTheme = {
-    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    getInfo: async () => ({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+    }),
     onChanged: () => () => undefined,
     setThemeSource: async () => undefined,
   };
@@ -231,7 +237,9 @@ async function mountForDebouncedSave(waitForSave?: Promise<void>) {
       </QueryClientProvider>
     </TooltipProvider>,
   );
-  const toggle = await screen.findByRole("switch", { name: "Show tool activity" });
+  const toggle = await screen.findByRole("switch", {
+    name: "Show tool activity",
+  });
   await waitFor(() => assert.equal(toggle.hasAttribute("aria-busy"), false));
   return { patches, toggle };
 }
@@ -300,4 +308,56 @@ test("Send behavior while busy shows the active submit and alternate busy-send s
   const infoTrigger = screen.getByRole("button", { name: "About send behavior while busy" });
   fireEvent.click(infoTrigger);
   await screen.findByText(`${alternateLabel} uses the other action. Steer accepts text only.`);
+});
+
+test("embedded LinksSettings failures route into AppearanceSettings sticky SettingsSaveBanner with Retry and Dismiss", async () => {
+  let shouldFail = true;
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => patch,
+    "bots:list": () => [],
+    "browser:link-preference": () => "browser",
+    "browser:set-link-preference": (value: unknown) => {
+      if (shouldFail) throw new Error("IPC channel closed");
+      return value;
+    },
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+    }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppearanceSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+  const trigger = await screen.findByRole("combobox", {
+    name: "Open chat links in",
+  });
+  await waitFor(() => assert.match(trigger.textContent ?? "", /Aiden browser/u));
+
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("option", { name: "System browser" }));
+
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Could not save Open chat links in\./u);
+  assert.match(alert.textContent ?? "", /IPC channel closed/u);
+  assert.ok(alert.closest("[data-settings-save-banner]"));
+  assert.equal((trigger as HTMLButtonElement).disabled, false);
+
+  shouldFail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
+  await waitFor(() => assert.match(trigger.textContent ?? "", /System browser/u));
 });

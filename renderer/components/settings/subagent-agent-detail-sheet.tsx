@@ -17,9 +17,11 @@ import {
   Field,
   FieldSet,
   Input,
+  SettingsDisclosure,
   Text,
   toast,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { MemoryCardIcon } from "../memory-card-icon";
 import { subagentMemoryApi, subagentRefinementsApi } from "../../lib/ipc-subagents";
 import type {
@@ -84,6 +86,7 @@ export function SubagentAgentDetailSheet({
   const [editingEntryText, setEditingEntryText] = React.useState("");
   const [confirmClearOpen, setConfirmClearOpen] = React.useState(false);
   const [memoryBusy, setMemoryBusy] = React.useState(false);
+  const [clearMemoryError, setClearMemoryError] = React.useState<string | null>(null);
 
   const [suggesting, setSuggesting] = React.useState(false);
   const [refinementBusy, setRefinementBusy] = React.useState(false);
@@ -94,6 +97,7 @@ export function SubagentAgentDetailSheet({
     setEditingEntryId(null);
     setEditingEntryText("");
     setConfirmClearOpen(false);
+    setClearMemoryError(null);
     setProposal(null);
   }, [agent?.id]);
 
@@ -237,6 +241,7 @@ export function SubagentAgentDetailSheet({
 
   const handleClearMemory = async () => {
     setMemoryBusy(true);
+    setClearMemoryError(null);
     try {
       const res = await subagentMemoryApi.edit({
         agentName: agent.name,
@@ -257,7 +262,7 @@ export function SubagentAgentDetailSheet({
         toast.success(`Cleared memory for "${agent.name}".`);
       }
     } catch (error) {
-      toast.error(errorMessage(error, "Could not clear agent memory."));
+      setClearMemoryError(errorMessage(error, "Could not clear agent memory."));
     } finally {
       setMemoryBusy(false);
     }
@@ -398,6 +403,15 @@ export function SubagentAgentDetailSheet({
         onOpenChange={(open) => {
           if (!open) onClose();
         }}
+        onEscapeKeyDown={(event) => {
+          if (
+            editingEntryId !== null ||
+            (event.target instanceof HTMLElement &&
+              event.target.dataset.escapeCancelsEdit === "true")
+          ) {
+            event.preventDefault();
+          }
+        }}
         size="large"
         title={`${agent.name} — Memory & Refinements`}
         description={`Base role: ${agent.baseRole} · ${scopeLabel}. Stored locally in Aiden's profile (never committed to git).`}
@@ -407,14 +421,17 @@ export function SubagentAgentDetailSheet({
         <div className="flex flex-col gap-6 py-2">
           <FieldSet
             title="Agent memory"
-            hint="Bounded per-agent MEMORY.md (max 16 KiB, 200 lines, 80 entries). Scanned for secrets and prompt injection on every read and write."
+            hint={
+              <InfoHint topic="agent memory">
+                Stores bounded notes for this agent (up to 16 KiB, 200 lines, and 80 entries). Notes
+                are scanned for secrets and prompt injection on every read and write.
+              </InfoHint>
+            }
+            className="mb-0"
           >
             {memory && !memory.enabled ? (
               <div className="px-4 py-3">
-                <Callout color="warning">
-                  Per-agent memory is disabled for this launch
-                  (`AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED=0`).
-                </Callout>
+                <Callout color="warning">Per-agent memory is turned off for this launch.</Callout>
               </div>
             ) : null}
 
@@ -503,87 +520,114 @@ export function SubagentAgentDetailSheet({
               <div className="px-4 py-3">
                 <EmptyState
                   title="No saved notes yet"
-                  description="Notes added here or via the bounded agent_memory tool appear in future runs inside a fenced read-only block."
+                  description="Notes added here or saved by this agent during a run appear in future runs as read-only context."
                 />
               </div>
             ) : null}
 
-            {memory?.entries.map((entry) => {
-              const isEditing = editingEntryId === entry.id;
-              return (
-                <div key={entry.id} className="flex flex-col gap-2 px-4 py-3">
-                  {isEditing ? (
-                    <div className="flex flex-col gap-2">
-                      <Input
-                        value={editingEntryText}
-                        onChange={(event) => setEditingEntryText(event.target.value)}
-                        aria-label="Edit memory note"
-                        disabled={memoryBusy}
-                      />
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          size="small"
-                          variant="transparent"
-                          disabled={memoryBusy}
-                          onClick={() => {
-                            setEditingEntryId(null);
-                            setEditingEntryText("");
-                          }}
-                        >
-                          Cancel
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="accent"
-                          disabled={memoryBusy || !editingEntryText.trim()}
-                          onClick={() => void handleSaveEntry(entry)}
-                        >
-                          Save
-                        </Button>
-                      </div>
+            {memory && memory.entries.length > 0 ? (
+              <SettingsDisclosure
+                variant="inset"
+                title="Saved notes"
+                summary={`${memory.entries.length} ${memory.entries.length === 1 ? "note" : "notes"} saved`}
+              >
+                {memory.entries.map((entry) => {
+                  const isEditing = editingEntryId === entry.id;
+                  return (
+                    <div key={entry.id} className="flex flex-col gap-2 px-4 py-3">
+                      {isEditing ? (
+                        <div className="flex flex-col gap-2">
+                          <Input
+                            value={editingEntryText}
+                            onChange={(event) => setEditingEntryText(event.target.value)}
+                            aria-label="Edit memory note"
+                            data-escape-cancels-edit="true"
+                            disabled={memoryBusy}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                if (!memoryBusy && editingEntryText.trim()) {
+                                  void handleSaveEntry(entry);
+                                }
+                              } else if (event.key === "Escape") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setEditingEntryId(null);
+                                setEditingEntryText("");
+                              }
+                            }}
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <Button
+                              size="small"
+                              variant="transparent"
+                              disabled={memoryBusy}
+                              onClick={() => {
+                                setEditingEntryId(null);
+                                setEditingEntryText("");
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="accent"
+                              disabled={memoryBusy || !editingEntryText.trim()}
+                              onClick={() => void handleSaveEntry(entry)}
+                            >
+                              Save
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start justify-between gap-3">
+                          <Text variant="small" className="whitespace-pre-wrap break-words">
+                            {entry.text}
+                          </Text>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              size="small"
+                              variant="transparent"
+                              disabled={memoryBusy}
+                              onClick={() => {
+                                setEditingEntryId(entry.id);
+                                setEditingEntryText(entry.text);
+                              }}
+                            >
+                              Edit
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="transparent"
+                              disabled={memoryBusy}
+                              onClick={() => void handleDeleteEntry(entry)}
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <div className="flex items-start justify-between gap-3">
-                      <Text variant="small" className="whitespace-pre-wrap break-words">
-                        {entry.text}
-                      </Text>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          size="small"
-                          variant="transparent"
-                          disabled={memoryBusy}
-                          onClick={() => {
-                            setEditingEntryId(entry.id);
-                            setEditingEntryText(entry.text);
-                          }}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="transparent"
-                          disabled={memoryBusy}
-                          onClick={() => void handleDeleteEntry(entry)}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </SettingsDisclosure>
+            ) : null}
           </FieldSet>
 
           <FieldSet
             title="Refinement overlay"
-            hint="Optional prompt habits stored in your Aiden profile. Never modifies the base agent Markdown file and never widens capabilities."
+            hint={
+              <InfoHint topic="refinement overlay">
+                Optional prompt habits stored locally in your Aiden profile. Never modifies the base
+                agent definition or widens its capabilities.
+              </InfoHint>
+            }
+            className="mb-0"
           >
             {refinement && !refinement.enabled ? (
               <div className="px-4 py-3">
                 <Callout color="warning">
-                  Refinement overlays are disabled for this launch
-                  (`AIDEN_SUBAGENT_REFINEMENTS_ENABLED=0`).
+                  Refinement overlays are turned off for this launch.
                 </Callout>
               </div>
             ) : null}
@@ -696,11 +740,12 @@ export function SubagentAgentDetailSheet({
             </div>
 
             {refinement && refinement.revisions.length > 0 ? (
-              <div className="flex flex-col gap-2 px-4 py-3">
-                <Text variant="small-strong">
-                  Saved snapshots (last {refinement.revisions.length})
-                </Text>
-                <div className="flex flex-col gap-2">
+              <SettingsDisclosure
+                variant="inset"
+                title="Saved snapshots"
+                summary={`${refinement.revisions.length} ${refinement.revisions.length === 1 ? "snapshot" : "snapshots"} saved`}
+              >
+                <div className="flex flex-col gap-2 px-4 py-3">
                   {refinement.revisions.map((rev) => {
                     const isActive = refinement.activeRevisionId === rev.revisionId;
                     return (
@@ -731,7 +776,7 @@ export function SubagentAgentDetailSheet({
                     );
                   })}
                 </div>
-              </div>
+              </SettingsDisclosure>
             ) : null}
           </FieldSet>
         </div>
@@ -739,12 +784,26 @@ export function SubagentAgentDetailSheet({
 
       <AlertDialog
         open={confirmClearOpen}
-        onOpenChange={setConfirmClearOpen}
+        onOpenChange={(nextOpen) => {
+          setConfirmClearOpen(nextOpen);
+          if (!nextOpen) setClearMemoryError(null);
+        }}
         title={`Clear memory for "${agent.name}"?`}
-        description="This removes all saved notes in this agent's MEMORY.md file. You can still undo immediately from the confirmation toast."
-        confirmLabel="Clear memory"
+        description={
+          <>
+            This removes all saved notes in this agent&apos;s MEMORY.md file. You can still undo
+            immediately from the confirmation toast.
+            {clearMemoryError ? (
+              <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
+                {clearMemoryError}
+              </Text>
+            ) : null}
+          </>
+        }
+        confirmLabel={memoryBusy ? "Clearing…" : clearMemoryError ? "Try again" : "Clear memory"}
         confirmVariant="destructive"
         busy={memoryBusy}
+        keepOpenOnConfirm
         onConfirm={handleClearMemory}
       />
     </>

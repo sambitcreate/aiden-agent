@@ -167,7 +167,12 @@ function selectPrunableTerminalTaskCandidates(
   if (limit <= 0) return [];
   return db
     .prepare(
-      `SELECT ranked.id
+      `WITH child_owners AS MATERIALIZED (
+         SELECT DISTINCT json_extract(child.record, '$.owner.taskId') AS owner_task_id
+         FROM tasks AS child
+         WHERE json_extract(child.record, '$.owner.taskId') IS NOT NULL
+       )
+       SELECT ranked.id
        FROM (
          SELECT
            t.id,
@@ -183,10 +188,7 @@ function selectPrunableTerminalTaskCandidates(
            SELECT 1 FROM documents AS d
            WHERE d.scope_kind = 'task' AND d.owner_id = ranked.id
          )
-         AND NOT EXISTS (
-           SELECT 1 FROM tasks AS child
-           WHERE json_extract(child.record, '$.owner.taskId') = ranked.id
-         )
+         AND ranked.id NOT IN (SELECT owner_task_id FROM child_owners)
        ORDER BY ranked.id ASC
        LIMIT ?`,
     )
