@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "6b5af8fb849e3456",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the bubble's corners and the arrow differs by a pixel. Main still shows the reply's Copy button after the press, because the pressed heading keeps the focus (group-focus-within, message-actions.tsx:43); here a mouse press does not count as focus, so the button shows under the pointer or with the keyboard's focus (LATER.md)."
+    },
+    "aiden-light-14": {
+      "react": "d06a271c5fb2e470",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the bubble's corners and the arrow differs by a pixel. Main still shows the reply's Copy button after the press, because the pressed heading keeps the focus (group-focus-within, message-actions.tsx:43); here a mouse press does not count as focus, so the button shows under the pointer or with the keyboard's focus (LATER.md)."
+    }
+  }
+}

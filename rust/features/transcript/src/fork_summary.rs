@@ -4,6 +4,7 @@
 //! `pending` to `ready` or `failed`. Uses only `aiden-theme` / `aiden-ui` tokens and components.
 
 use aiden_markdown::{ChatMarkdown, MarkdownTheme};
+use aiden_ui::ShapeExt as _;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::focus::RING_WIDTH;
@@ -203,12 +204,12 @@ pub fn view<S: 'static>(
                 .gap(6.0)
                 .px(4.0)
                 .py(2.0)
-                .radius(aiden_theme::generated::RADII.control)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .focus_ring(RING_WIDTH, 2.0, p.focus_ring)
                 .on_press(move |s: &mut S, tx: &mut rune::Tx| on_toggle(s, ForkSummaryAction::ToggleOpen, tx))
                 .child(chevron)
-                .child(text(FORK_SUMMARY_TITLE).font(t.small_strong).color(p.text));
+                .child(text(FORK_SUMMARY_TITLE).font(t.small_strong_plain).color(p.text));
             if options.open {
                 toggle = toggle.controls(body_key.clone());
             }

@@ -128,6 +128,9 @@ fn reasoning_expanded() {
             .and_then(|e| e.key)
             .expect("a reasoning header");
         h.click(&key);
+        // The capture parks its pointer in the corner after the press (`stories.mjs:266`).
+        h.hover_at(899.0, 899.0);
+        h.advance(500.0);
     });
 }
 

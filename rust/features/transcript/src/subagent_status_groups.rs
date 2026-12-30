@@ -13,6 +13,7 @@ use aiden_transcript_core::subagent_view::{
     subagent_role_label, subagent_stoppable_snapshot,
 };
 use aiden_transcript_core::subagent_view_state::subagent_elapsed_label;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
@@ -111,7 +112,7 @@ fn run_row<H: SubagentStatusGroupsHost>(
         .gap(10.0)
         .px(10.0)
         .py(4.0)
-        .radius(RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .focus_fill(p.list_selection)
         .on_press(move |h: &mut H, tx: &mut Tx| h.status_groups_open(&open_id, &open_key, tx))
@@ -185,7 +186,7 @@ pub fn view<H: SubagentStatusGroupsHost>(props: &SubagentStatusGroupsProps<'_>, 
                     .items_center()
                     .gap(8.0)
                     .px(10.0)
-                    .radius(RADII.control)
+                    .button_shape()
                     .hover_fill(p.list_hover)
                     .focus_fill(p.list_selection)
                     .on_press(move |h: &mut H| h.set_status_groups_completed_open(!open))

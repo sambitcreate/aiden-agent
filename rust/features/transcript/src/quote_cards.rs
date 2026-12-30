@@ -7,7 +7,7 @@ use aiden_markdown::MarkdownTheme;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::components::text::{BadgeColor, badge};
-use aiden_ui::{FocusExt as _, Motion};
+use aiden_ui::{FocusExt as _, Motion, ShapeExt as _};
 use rune::{Align, El, ScrollSpec, Side, Tx, col, icon, row, text};
 
 use crate::host::TranscriptHost;
@@ -94,7 +94,7 @@ fn quote_card<H: TranscriptHost + 'static>(card: String, quote: &TextQuote, open
         .shrink()
         .px(10.0)
         .py(6.0)
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         .focus_default(p)
         .on_press(move |h: &mut H| {
             let open = &mut h.transcript_ui_mut().open_quote;

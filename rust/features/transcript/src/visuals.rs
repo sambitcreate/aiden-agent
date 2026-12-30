@@ -1283,7 +1283,7 @@ impl RenderCtx<'_> {
                 let title = read_str(node, "title", scope);
                 let mut c = col().key(key).w_full().min_w(0.0).gap(S2).radius(RADII.card).fill(fill).padding(S3);
                 if !title.is_empty() {
-                    c = c.child(text(title).font(t.small_strong).color(p.text).selectable(true));
+                    c = c.child(text(title).font(t.small_strong_plain).color(p.text).selectable(true));
                 }
                 c.children(kids(scope))
             }
@@ -1567,7 +1567,7 @@ impl RenderCtx<'_> {
                     c = c.role("alert");
                 }
                 if !title.is_empty() {
-                    c = c.child(text(title).font(t.small_strong).color(ink).selectable(true));
+                    c = c.child(text(title).font(t.small_strong_plain).color(ink).selectable(true));
                 }
                 c.child(col().w_full().min_w(0.0).gap(S1).children(kids(scope)))
             }
