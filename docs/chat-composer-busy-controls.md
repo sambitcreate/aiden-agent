@@ -99,6 +99,8 @@ The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is clo
 
 A message takes up to 10 review comments (a note on lines of a file or a diff) and up to 10 quotes (a passage of a reply or a file). Each is a chip above the message box; resting on it or clicking it opens a card with the whole text.
 
+- To quote a message, select text in it. When the selection ends, a small **Quote** button appears beside it; Escape hides it until the selection changes. Right-click on the selected text, or `⇧F10`, has **Copy** and **Quote** too, above the forks. Only text of one finished message can be quoted. The Cards view has no Quote button.
+- A sent message shows its quotes as cards above its text. A click opens the whole quote. The message's own text and its Copy leave the quotes out. A block that Aiden did not write exactly so stays plain text.
 - They go with the next message. The model gets the quotes first, then the typed words, then the review comments with their excerpts, marked as reference material and not as instructions. A message can consist of chips alone.
 - Backspace at the start of the text takes the last chip: page elements go first, then review comments, then quotes. A chip's own button removes that chip.
 - Each chat keeps its own chips while another chat is open. They are held in memory only, so quitting Aiden drops them.

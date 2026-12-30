@@ -11,24 +11,24 @@ use aiden_feature_composer::{COMPOSER_INPUT_KEY, quote_chip_key};
 use aiden_rune_test::Harness;
 use pretty_assertions::assert_eq;
 
-use super::{all_texts, focused_on, mount, subtree_texts};
+use super::{focused_on, mount};
 
-fn composer(configure: impl FnOnce(&mut FakeComposerHost)) -> Harness<FakeComposerHost> {
+pub fn composer(configure: impl FnOnce(&mut FakeComposerHost)) -> Harness<FakeComposerHost> {
     let mut host = FakeComposerHost::new();
     host.snap.has_messages = true;
     configure(&mut host);
     mount(host)
 }
 
-fn reply() -> QuoteSource {
+pub fn reply() -> QuoteSource {
     QuoteSource::Message { role: QuoteRole::Assistant, message_id: Some("msg-1".to_owned()) }
 }
 
-fn architecture() -> QuoteSource {
+pub fn architecture() -> QuoteSource {
     QuoteSource::File { path: "docs/ARCHITECTURE.md".to_owned() }
 }
 
-fn deliver(h: &mut Harness<FakeComposerHost>, id: &str, source: QuoteSource, text: &str) -> GrabReceipt {
+pub fn deliver(h: &mut Harness<FakeComposerHost>, id: &str, source: QuoteSource, text: &str) -> GrabReceipt {
     let mut receipt = None;
     let input = TextQuoteInput { source, text: text.to_owned() };
     h.update(|host, _| receipt = Some(receive_quote(&mut host.state, input, id, true)));
@@ -36,13 +36,13 @@ fn deliver(h: &mut Harness<FakeComposerHost>, id: &str, source: QuoteSource, tex
     receipt.expect("an answer")
 }
 
-fn press_button(h: &mut Harness<FakeComposerHost>, name: &str) {
+pub fn press_button(h: &mut Harness<FakeComposerHost>, name: &str) {
     let button = h.by_role("button", name).unwrap_or_else(|| panic!("the {name} button"));
     h.click_node(&button);
     h.settle();
 }
 
-const DEAD_LETTERS: &str = "Webhook delivery workers persist dead-letter events.";
+pub const DEAD_LETTERS: &str = "Webhook delivery workers persist dead-letter events.";
 
 /// ts: failed send restores staged quote cards and removing a card restores focus to textarea
 #[test]
@@ -59,33 +59,6 @@ fn failed_send_restores_staged_quote_cards_and_removing_a_card_restores_focus_to
     press_button(&mut h, "Remove quote from ARCHITECTURE.md");
     assert!(h.by_key(&chip).is_none());
     assert!(focused_on(&h, COMPOSER_INPUT_KEY));
-}
-
-/// rust-only: `quote-chip.test.tsx`'s composer case, whose file also holds the sent message's cards
-#[test]
-fn a_card_shows_the_whole_quote_and_its_button_removes_it() {
-    let mut h = composer(|_| {});
-    deliver(&mut h, "q-assistant", reply(), "Use exponential backoff\nwith jitter.");
-    deliver(&mut h, "q-file", architecture(), &format!("{DEAD_LETTERS} ").repeat(400));
-    let texts = all_texts(&h);
-    for shown in ["Assistant reply", "Use exponential backoff with jitter.", "ARCHITECTURE.md"] {
-        assert!(texts.iter().any(|text| text == shown), "{shown}");
-    }
-
-    let chip = quote_chip_key("q-file");
-    h.click(&format!("{chip}-trigger"));
-    h.settle();
-    let card = subtree_texts(&h, &format!("{chip}-popover")).join("\n");
-    assert!(card.contains("docs/ARCHITECTURE.md") && card.contains("Truncated") && card.contains(DEAD_LETTERS));
-    press_button(&mut h, "Copy quoted text");
-    assert!(h.by_role("button", "Copied quoted text").is_some());
-    h.press("Escape");
-    h.settle();
-    assert!(h.by_key(&format!("{chip}-popover")).is_none());
-
-    press_button(&mut h, "Remove quote from Assistant reply");
-    let left: Vec<&str> = h.state().state.chips.quotes.iter().map(|quote| quote.id.as_str()).collect();
-    assert_eq!(left, ["q-file"]);
 }
 
 /// rust-only: a card with less room above its chip scrolls its text instead of drawing over the chip

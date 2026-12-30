@@ -86,6 +86,7 @@ pub fn overlay_or_drawer_open(s: &App) -> bool {
         || s.transcript_ui.image_context_menu.is_some()
         || s.transcript_ui.fork_context_menu.is_some()
         || s.transcript_ui.link_menu_at.is_some()
+        || s.transcript_ui.open_quote.is_some()
 }
 
 /// Returns `true` when focus sits on `COMPOSER_INPUT_KEY` (exact or path-qualified).

@@ -22,8 +22,8 @@
 //!   exchange), `lead_chat_label`, `read_aloud`, `failure_actions`, and the streaming visual
 //!   ids and subagent runs (only for messages with visuals or subagents).
 //! - **View state:** `copied`, `hover`, `unfolded`, `code_previews`, `grabbed_chip_open`,
-//!   `grabbed_chip_details_open`, `expanded_image`, `image_context_menu`, `fork_context_menu`
-//!   (this row's anchor), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
+//!   `grabbed_chip_details_open`, `open_quote`, `expanded_image`, `image_context_menu`,
+//!   `fork_context_menu` (this row's anchor), `selected_quote` (whether it is this row's), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
 //!   `sticky_top`, Find (open, query, current match, this row's first match) and this row's
 //!   `reasoning`, `activity_choice`, `command_outputs`, `sticky_sections` and `sticky_lives` entries (keyed
 //!   `{row}-…`, as [`crate::list::sync`] forgets them).
@@ -213,6 +213,7 @@ fn hash_shared_ui(ui: &TranscriptUi, h: &mut DefaultHasher) {
     ui.code_previews.hash(h);
     ui.grabbed_chip_open.hash(h);
     ui.grabbed_chip_details_open.hash(h);
+    ui.open_quote.as_ref().map(|open| &open.card_key).hash(h);
     ui.expanded_image.as_ref().map(|e| (&e.chat_id, &e.attachment_id, &e.name)).hash(h);
     ui.mermaid_lightbox.as_ref().map(|m| (&m.doc_key, m.block)).hash(h);
     ui.image_context_menu
@@ -331,6 +332,7 @@ pub(crate) fn settled_row_stamp(
     hash_prefixed(&ui.sticky_sections, &prefix, &mut h, hash_debug);
     hash_prefixed(&ui.sticky_lives.borrow(), &prefix, &mut h, |_, _| {});
     ui.find.open.then(|| ui.find.row_start(key)).hash(&mut h);
+    ui.selected_quote.as_ref().is_some_and(|selected| selected.row_key == key).hash(&mut h);
     let anchor = format!("{key}-fork-menu-anchor");
     ui.fork_context_menu
         .as_ref()
