@@ -6,7 +6,9 @@
 // after the last main window closes, and is destroyed in both auxiliary release and quit.
 
 import type { IpcMainInvokeEvent } from "electron";
+import { shouldAllowAuxiliaryWindowClose } from "../application-lifecycle-core.js";
 import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { isShutdownCommitted } from "../process-quit-fence.js";
 import { QUICK_CHAT_NOTIFICATION_CHANNELS } from "../../renderer/quick-chat-preload-channels.js";
 import type {
   QuickChatHandoffCompletePayload,
@@ -87,6 +89,9 @@ async function refreshKeepOpenOnBlurSetting(): Promise<boolean> {
 }
 
 async function createQuickChatWindow(): Promise<BrowserWindow> {
+  if (isShutdownCommitted()) {
+    throw new Error("Quick Chat window creation refused after application shutdown committed.");
+  }
   const window = new BrowserWindow(
     quickChatWindowOptions({
       preload: getQuickChatPreloadPath(),
@@ -121,7 +126,9 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
     setAuxiliaryBackgroundThrottling(window, true);
   });
   window.on("close", (event) => {
-    if (!destroying) {
+    if (
+      !shouldAllowAuxiliaryWindowClose({ destroying, shutdownCommitted: isShutdownCommitted() })
+    ) {
       event.preventDefault();
       hideQuickChat();
     }
@@ -220,8 +227,14 @@ export function notifyQuickChatHandoffComplete(payload: QuickChatHandoffComplete
  * If already hidden, places it cleanly for its current mode (`starter` or `modal`).
  */
 export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Promise<void> {
+  if (isShutdownCommitted()) return;
   const report = captureAnalyticsReporter();
   const [{ window }] = await Promise.all([ensureQuickChat(), refreshKeepOpenOnBlurSetting()]);
+  if (isShutdownCommitted()) {
+    destroyQuickChat();
+    return;
+  }
+  if (window.isDestroyed()) return;
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   currentMode = resolveQuickChatModeOnHide(currentMode);
   const wayland = isWaylandQuickChat(process.platform, process.env, app.commandLine);
@@ -261,12 +274,13 @@ export function hideQuickChat(): void {
 }
 
 export async function toggleQuickChat(source: QuickChatOpenSource = "hotkey"): Promise<boolean> {
+  if (isShutdownCommitted()) return false;
   if (isQuickChatVisible()) {
     hideQuickChat();
     return false;
   }
   await showQuickChat(source);
-  return true;
+  return !isShutdownCommitted();
 }
 
 /**

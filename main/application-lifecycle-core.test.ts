@@ -3,7 +3,11 @@ import test from "node:test";
 import {
   createLifecycleCheck,
   createUpdateInstallIntent,
+  hasShutdownBegun,
+  isTerminalShutdownState,
   settleUpdateInstallQuit,
+  shouldAllowAuxiliaryWindowClose,
+  shouldAllowMainWindowClose,
   whenLifecycleCheckFree,
   shouldQuitAfterAllWindowsClose,
   shouldReleaseAuxiliaryWindows,
@@ -197,4 +201,153 @@ test("a shutdown under way keeps the install, and failing it lets the withdrawal
   state.shutdownStarted = false;
   intent.withdraw();
   assert.equal(intent.armed, false);
+});
+
+test("terminal shutdown state activates only once forceAppQuit, shutdownCommitted, or cleanupStarted is set", () => {
+  assert.equal(
+    isTerminalShutdownState({
+      forceAppQuit: false,
+      shutdownCommitted: false,
+      cleanupStarted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isTerminalShutdownState({
+      forceAppQuit: true,
+      shutdownCommitted: false,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isTerminalShutdownState({
+      forceAppQuit: false,
+      shutdownCommitted: true,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isTerminalShutdownState({
+      forceAppQuit: false,
+      shutdownCommitted: false,
+      cleanupStarted: true,
+    }),
+    true,
+  );
+});
+
+test("main window close passes through during terminal shutdown even after protectedAction clears", () => {
+  const running = {
+    forceAppQuit: false,
+    shutdownCommitted: false,
+    cleanupStarted: false,
+  };
+  assert.equal(shouldAllowMainWindowClose({ ...running, protectedAction: null }), false);
+  assert.equal(shouldAllowMainWindowClose({ ...running, protectedAction: "reload" }), false);
+  assert.equal(shouldAllowMainWindowClose({ ...running, protectedAction: "close" }), true);
+  assert.equal(shouldAllowMainWindowClose({ ...running, protectedAction: "quit" }), true);
+  assert.equal(
+    shouldAllowMainWindowClose({ ...running, protectedAction: "onboarding-reset" }),
+    true,
+  );
+
+  // Regression: once shutdown commits (or forceAppQuit / cleanupStarted is set),
+  // a window whose protectedAction is null or "reload" must still close so
+  // app.quit() cannot be cancelled until the 72s hard shutdown ceiling fires.
+  assert.equal(
+    shouldAllowMainWindowClose({
+      protectedAction: null,
+      forceAppQuit: true,
+      shutdownCommitted: false,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAllowMainWindowClose({
+      protectedAction: null,
+      forceAppQuit: false,
+      shutdownCommitted: true,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAllowMainWindowClose({
+      protectedAction: "reload",
+      forceAppQuit: false,
+      shutdownCommitted: false,
+      cleanupStarted: true,
+    }),
+    true,
+  );
+});
+
+test("hasShutdownBegun covers pre-commit shutdown and every terminal shutdown phase", () => {
+  assert.equal(
+    hasShutdownBegun({
+      shutdownStarted: false,
+      forceAppQuit: false,
+      shutdownCommitted: false,
+      cleanupStarted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    hasShutdownBegun({
+      shutdownStarted: true,
+      forceAppQuit: false,
+      shutdownCommitted: false,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    hasShutdownBegun({
+      shutdownStarted: false,
+      forceAppQuit: true,
+      shutdownCommitted: false,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    hasShutdownBegun({
+      shutdownStarted: false,
+      forceAppQuit: false,
+      shutdownCommitted: true,
+      cleanupStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    hasShutdownBegun({
+      shutdownStarted: false,
+      forceAppQuit: false,
+      shutdownCommitted: false,
+      cleanupStarted: true,
+    }),
+    true,
+  );
+});
+
+test("auxiliary windows allow close once destroying or after shutdown has committed", () => {
+  assert.equal(
+    shouldAllowAuxiliaryWindowClose({ destroying: false, shutdownCommitted: false }),
+    false,
+  );
+  assert.equal(
+    shouldAllowAuxiliaryWindowClose({ destroying: true, shutdownCommitted: false }),
+    true,
+  );
+  assert.equal(
+    shouldAllowAuxiliaryWindowClose({ destroying: false, shutdownCommitted: true }),
+    true,
+  );
+  assert.equal(
+    shouldAllowAuxiliaryWindowClose({ destroying: true, shutdownCommitted: true }),
+    true,
+  );
 });

@@ -4,6 +4,7 @@
 // window's renderer, so dictation works even when the main window is closed.
 
 import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { isShutdownCommitted } from "../process-quit-fence.js";
 import { PILL_NOTIFICATION_CHANNELS } from "../../renderer/pill-preload-channels.js";
 import type { IpcMainInvokeEvent } from "electron";
 import { getPillPreloadPath, getWindowUrl } from "./window-paths.js";
@@ -35,6 +36,9 @@ function positionPill(window: BrowserWindow): void {
 }
 
 async function createPillWindow(): Promise<BrowserWindow> {
+  if (isShutdownCommitted()) {
+    throw new Error("Pill window creation refused after application shutdown committed.");
+  }
   const window = new BrowserWindow({
     title: "Aiden Dictation",
     width: PILL_WIDTH,
@@ -116,7 +120,13 @@ async function ensurePill(): Promise<{ window: BrowserWindow; created: boolean }
  * Resolves true when this created a new renderer document.
  */
 export async function preparePill(): Promise<boolean> {
-  return (await ensurePill()).created;
+  if (isShutdownCommitted()) return false;
+  const { created } = await ensurePill();
+  if (isShutdownCommitted()) {
+    destroyPill();
+    return false;
+  }
+  return created;
 }
 
 /**
@@ -124,7 +134,13 @@ export async function preparePill(): Promise<boolean> {
  * its renderer is ready to receive dictation state broadcasts.
  */
 export async function showPill(): Promise<boolean> {
+  if (isShutdownCommitted()) return false;
   const { window, created } = await ensurePill();
+  if (isShutdownCommitted()) {
+    destroyPill();
+    return false;
+  }
+  if (window.isDestroyed()) return false;
   positionPill(window);
   setAuxiliaryBackgroundThrottling(window, false);
   window.showInactive();

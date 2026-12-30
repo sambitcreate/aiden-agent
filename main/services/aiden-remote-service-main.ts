@@ -1,4 +1,5 @@
 import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
+import { isShutdownCommitted } from "../process-quit-fence.js";
 import { mapWithConcurrency } from "../shared/concurrency.js";
 import { filterRemoteVisibleWorkspaces } from "./visible-chat-projection.js";
 import {
@@ -586,6 +587,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     isSupported: () => Notification.isSupported(),
     create: (options) => new Notification(options),
     focusApp: () => {
+      if (isShutdownCommitted()) return;
       const window = BrowserWindow.getAllWindows().find(
         (candidate) => !candidate.isDestroyed() && !isAuxiliaryWindow(candidate),
       );

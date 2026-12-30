@@ -1,3 +1,61 @@
+export type ProtectedWindowAction = "close" | "quit" | "reload" | "onboarding-reset";
+
+export interface TerminalShutdownState {
+  forceAppQuit: boolean;
+  shutdownCommitted: boolean;
+  cleanupStarted: boolean;
+}
+
+/**
+ * Whether application shutdown has entered a terminal phase that can no longer
+ * be cancelled. Excludes pre-commit `shutdownStarted`, because a failed
+ * durability gate (for example `prepareComputerUseForQuit`) still cancels the
+ * quit and leaves Aiden open.
+ */
+export function isTerminalShutdownState(state: TerminalShutdownState): boolean {
+  return state.forceAppQuit || state.shutdownCommitted || state.cleanupStarted;
+}
+
+/**
+ * Whether any shutdown phase has started (either pre-commit or terminal), so
+ * late startup steps, reactivation events, and new window creation must stop.
+ */
+export function hasShutdownBegun(
+  state: TerminalShutdownState & { shutdownStarted: boolean },
+): boolean {
+  return state.shutdownStarted || isTerminalShutdownState(state);
+}
+
+/**
+ * Whether a main-window `close` event should pass straight through instead of
+ * being intercepted by `event.preventDefault()` / `requestWindowClose()`.
+ *
+ * Once terminal shutdown is active, closing any remaining window must never be
+ * blocked — even if `protectedAction` was already cleared when an earlier
+ * window closed or shutdown began with no window open.
+ */
+export function shouldAllowMainWindowClose(
+  state: TerminalShutdownState & { protectedAction: ProtectedWindowAction | null },
+): boolean {
+  return (
+    isTerminalShutdownState(state) ||
+    state.protectedAction === "close" ||
+    state.protectedAction === "quit" ||
+    state.protectedAction === "onboarding-reset"
+  );
+}
+
+/**
+ * Whether an auxiliary window (`quick-chat`, `bot-bubbles`) should allow its
+ * `close` event instead of converting it to hide/tuck via `event.preventDefault()`.
+ */
+export function shouldAllowAuxiliaryWindowClose(state: {
+  destroying: boolean;
+  shutdownCommitted: boolean;
+}): boolean {
+  return state.destroying || state.shutdownCommitted;
+}
+
 export function shouldQuitAfterAllWindowsClose(
   platform: NodeJS.Platform,
   backgroundServiceRunning: boolean,
