@@ -984,9 +984,11 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   `$$` over several lines is a display formula (Electron makes a formula of the first and breaks the
   rest of the reply at the second). A `$$` block that is still arriving shows its source until it is
   closed. A `$$…$$` line of its own is a centred display formula. A formula that can't be typeset shows
-  its source without KaTeX's red, and so does one over about 2,000 points wide. Still open: a `$…$`
-  that goes over a line break or follows a letter or digit is not typeset, and an inline formula wider
-  than the reply does not scroll.
+  its source without KaTeX's red. One picture holds about a million pixels, so a long derivation is
+  drawn less sharply than a short one, and one over about 1,000 points high (some 16 lines of
+  fractions) or 4,000 wide shows its source. Beside a letter or a digit only plain TeX is a formula:
+  `H$_2$O` and `$\sim$5` are, `2$x$` and `$x$2` stay as typed. Still open: a `$…$` that goes over a
+  line break is not typeset, and an inline formula wider than the reply does not scroll.
 - **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`). The shortcut
   editor has a recording state, but recording does not pause global shortcuts (they are behind the
   dev gate in v0.2). (`R-C-polish`, `R-B-views`,

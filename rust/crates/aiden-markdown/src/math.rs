@@ -7,6 +7,9 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
 
 use rune::{El, col, el, row, text};
 use rune_kit::{FenceContext, Markdown, MarkdownRenderers};
@@ -17,6 +20,16 @@ pub use rune_kit::math::{Client, collect, version};
 
 /// The language of the fence [`kit_source`] writes around a formula that is still arriving.
 const ARRIVING: &str = "aiden-arriving-formula";
+
+/// Pixels per point a display formula is asked for, best first. The kit draws no picture of more
+/// than 1,048,576 pixels, which at its usual 2.0 a derivation of about eight lines passes.
+const SCALES: [f32; 3] = [2.0, 1.4, 1.0];
+
+/// The pictures [`display`] had asked for and not got when it last built them, by [`picture_key`]:
+/// the [`version`] they had then, or `None` once the engine has refused them.
+static ASKED: Mutex<Option<HashMap<String, Option<u64>>>> = Mutex::new(None);
+/// More than any chat waits for at once; past it the record starts over.
+const MAX_ASKED: usize = 1024;
 
 /// Exact pre-check matching `contentMayContainMath`.
 pub fn content_may_contain_math(content: &str) -> bool {
@@ -60,14 +73,53 @@ fn display(tex: &str, ctx: &FenceContext<'_>) -> El {
     if ctx.open {
         return source(tex, ctx);
     }
+    for scale in SCALES {
+        let key = picture_key(tex, ctx, scale);
+        let now = version(&key);
+        let formula = collect(&key, || typeset(tex, ctx, scale));
+        if let Some(formula) = formula {
+            asked(|pictures| pictures.remove(&key));
+            return row().w_full().justify_center().child(col().min_w(0.0).max_w_full().child(formula));
+        }
+        // The kit doesn't say whether a picture is still being made or was refused. Its version
+        // moves when the engine is done with it, so one that moved and brought none was refused.
+        let refused = asked(|pictures| {
+            let before = pictures.entry(key).or_insert(Some(now));
+            if *before != Some(now) {
+                *before = None;
+            }
+            before.is_none()
+        });
+        if !refused {
+            break;
+        }
+    }
+    source(tex, ctx)
+}
+
+/// The kit's drawing of `tex` at `scale`, once it has one.
+fn typeset(tex: &str, ctx: &FenceContext<'_>, scale: f32) -> Option<El> {
     TYPESET.set(true);
-    let style = ctx.style.clone().text(ctx.ink).text_width(1.0);
+    let style = ctx.style.clone().text(ctx.ink).text_width(1.0).math_scale(scale);
     let formula =
         Markdown::new(format!("~~~~~~math\n{tex}\n~~~~~~")).renderers(NOT_TYPESET.with(Clone::clone)).render(&style);
-    if !TYPESET.get() {
-        return source(tex, ctx);
+    TYPESET.get().then_some(formula)
+}
+
+/// Everything the kit keeps a display formula's picture by.
+fn picture_key(tex: &str, ctx: &FenceContext<'_>, scale: f32) -> String {
+    let mut hash = DefaultHasher::new();
+    tex.hash(&mut hash);
+    format!("aiden-formula {:x} {} {:?} {scale}", hash.finish(), ctx.style.body_text_style().size, ctx.ink)
+}
+
+fn asked<R>(f: impl FnOnce(&mut HashMap<String, Option<u64>>) -> R) -> R {
+    let mut guard = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let pictures = guard.get_or_insert_default();
+    if pictures.len() > MAX_ASKED {
+        pictures.clear();
     }
-    row().w_full().justify_center().child(col().min_w(0.0).max_w_full().child(formula))
+    f(pictures)
 }
 
 /// A display formula that isn't typeset (still arriving, not ready yet, or not TeX the engine
@@ -133,6 +185,8 @@ fn code_span_end(bytes: &[u8], from: usize, run: usize, limit: usize) -> Option<
 /// - a `$$` block still open at the end of a `streaming` reply is held together, so that its TeX
 ///   isn't read as headings and lists;
 /// - `$ x^2 $` loses the spaces that keep the kit from reading it, if it is TeX and not a price;
+/// - in `H$_2$O` and `$\sim$5` the letter or digit beside a `$` becomes a character reference, which
+///   shows and copies the same: the kit starts no formula after one and ends none before a digit;
 /// - `$f[x](t)$` gets the space that keeps it from being a link.
 ///
 /// Code keeps its text, fenced or indented: an escape would show there.
@@ -177,7 +231,13 @@ pub(crate) fn kit_source(content: &str, streaming: bool) -> Cow<'_, str> {
             (b'$', _) => {
                 let formula = inline_formula(content, i);
                 if let Some(rewritten) = formula.rewritten {
-                    out.push_str(&content[copied..i]);
+                    // The formula before may have written that character already.
+                    if formula.after_letter && copied < i {
+                        out.push_str(&content[copied..i - 1]);
+                        out.push_str(&reference(bytes[i - 1]));
+                    } else {
+                        out.push_str(&content[copied..i]);
+                    }
                     out.push_str(&rewritten);
                     copied = formula.end;
                 }
@@ -328,18 +388,42 @@ fn container_lead(line: &str) -> usize {
 }
 
 struct InlineFormula {
-    /// Where reading goes on: past the formula, or past the `$` that starts none.
+    /// Where reading goes on: past the formula (and a digit it is written with), or past the `$` that
+    /// starts none.
     end: usize,
+    /// The ASCII letter or digit before the formula has to be written as a [`reference`].
+    after_letter: bool,
     /// The formula as the kit reads it, when that isn't how it stands.
     rewritten: Option<String>,
 }
 
+/// An ASCII character as Markdown reads it from its number.
+fn reference(c: u8) -> String {
+    format!("&#{c};")
+}
+
+/// Whether `tex` in `H$…$` or `$…$5` is a formula and not the words between two prices.
+fn is_plainly_tex(tex: &str) -> bool {
+    let command = tex.as_bytes().windows(2).any(|w| w[0] == b'\\' && w[1].is_ascii_alphabetic());
+    command || tex.starts_with(['^', '_']) || tex.contains(['\\', '^', '_']) && !tex.contains([' ', '\t'])
+}
+
+/// Whether the character between `before` and `after` can be a [`reference`]: not in a web address,
+/// not escaped, and not where emphasis would end for the punctuation it is then (`水**H$_2$O**`).
+fn can_be_reference(before: &str, after: &str) -> bool {
+    let marks = ['*', '_', '~'];
+    let word = before.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let emphasis_before = before.ends_with(marks) && before.trim_end_matches(marks).ends_with(char::is_alphanumeric);
+    let emphasis_after = after.starts_with(marks) && after.trim_start_matches(marks).starts_with(char::is_alphanumeric);
+    !word.contains("://") && !before.ends_with('\\') && !emphasis_before && !emphasis_after
+}
+
 /// The formula the `$` at `at` starts on its line, by the kit's rule for prices (`$5 and $6` is
-/// text): no space inside either `$`, no letter or digit before it, no digit after it.
+/// text): no space inside either `$`, and beside a letter or digit only what is plainly TeX.
 fn inline_formula(content: &str, at: usize) -> InlineFormula {
     let line = content[at..line_end(content, at)].trim_end_matches('\n');
     let open = line.bytes().take_while(|b| *b == b'$').count();
-    let none = InlineFormula { end: at + open, rewritten: None };
+    let none = InlineFormula { end: at + open, after_letter: false, rewritten: None };
     let marks = &line[..open];
     if open > 2 {
         return none;
@@ -355,12 +439,23 @@ fn inline_formula(content: &str, at: usize) -> InlineFormula {
         }
     }
     let Some(written) = line.get(open..j).filter(|tex| j < line.len() && !tex.trim().is_empty()) else { return none };
-    let end = at + j + open;
+    let mut end = at + j + open;
+    let (mut after_letter, mut digit) = (false, String::new());
     let mut tex = written;
     if open == 1 {
-        let before = content[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
-        if before || content[end..].starts_with(|c: char| c.is_ascii_digit()) {
+        after_letter = content[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+        let before_digit = content[end..].starts_with(|c: char| c.is_ascii_digit());
+        if (after_letter || before_digit) && (!is_plainly_tex(tex) || tex.trim() != tex) {
             return none;
+        }
+        if after_letter && !can_be_reference(&content[..at - 1], "")
+            || before_digit && !can_be_reference(&content[..at], &content[end + 1..])
+        {
+            return InlineFormula { end, ..none };
+        }
+        if before_digit {
+            digit = reference(content.as_bytes()[end]);
+            end += 1;
         }
         match (tex.starts_with([' ', '\t']), tex.ends_with([' ', '\t'])) {
             (false, false) => {}
@@ -370,8 +465,9 @@ fn inline_formula(content: &str, at: usize) -> InlineFormula {
     }
     // The kit reads links first: `f[x](t)` is one. TeX doesn't mind the space.
     let unlinked = tex.replace("](", "] (").replace("][", "] [");
-    let rewritten = (unlinked != written).then(|| format!("{marks}{unlinked}{marks}"));
-    InlineFormula { end, rewritten }
+    let stands = unlinked == written && !after_letter && digit.is_empty();
+    let rewritten = (!stands).then(|| format!("{marks}{unlinked}{marks}{digit}"));
+    InlineFormula { end, after_letter, rewritten }
 }
 
 #[cfg(test)]
@@ -419,6 +515,23 @@ mod tests {
         let open = "Sum\n\n$$\n- a\n# b";
         assert_eq!(kit_source(open, true), "Sum\n\n~~~~aiden-arriving-formula\n- a\n# b");
         assert!(matches!(kit_source(open, false), Cow::Borrowed(_)), "a settled one is what was written");
+    }
+
+    #[test]
+    fn a_formula_may_touch_a_letter_or_a_digit() {
+        for (written, read) in [
+            ("Water is H$_2$O and CO$_2$.", "Water is &#72;$_2$O and C&#79;$_2$."),
+            ("It boils at 100$^\\circ$C.", "It boils at 10&#48;$^\\circ$C."),
+            ("About 3.5$\\times$10$^{6}$ m", "About 3.&#53;$\\times$&#49;&#48;$^{6}$ m"),
+            ("3$\\times$5$\\times$7", "&#51;$\\times$&#53;$\\times$&#55;"),
+            ("costs $\\sim$5 units, **$\\sim$5**", "costs $\\sim$&#53; units, **$\\sim$&#53;**"),
+            ("**H$_2$O** and 水H$_2$O", "**&#72;$_2$O** and 水&#72;$_2$O"),
+            ("US$5 for H$_2$O", "US$5 for &#72;$_2$O"),
+        ] {
+            assert_eq!(kit_source(written, false), read);
+        }
+        same("US$5 and US$6, $5/$6, US$5_000 to US$6_000, 2$x$ and $x$2");
+        same("See https://a.test/H$_2$O, \\H$_2$O, `H$_2$O` and 水**H$_2$O**.");
     }
 
     #[test]

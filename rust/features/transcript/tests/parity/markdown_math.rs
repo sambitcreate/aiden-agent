@@ -72,6 +72,9 @@ fn one_line(h: &H, text: &str) -> bool {
 fn math_renders_as_typed_until_katex_loads_then_as_katex_markup() {
     let inline = padded("e^{i\\pi} + 1 = 0");
     let math = format!("Euler: ${inline}$ and\n\n$$\n\\int_0^1 x\\,dx\n$$");
+    // The engine takes formulas in turn: with these before them, the two can't be ready at once.
+    let earlier: Vec<String> = (0..150).map(|i| format!("$$\n\\frac{{{i}}}{{\\sqrt{{x_{{{i}}}}}}}\n$$")).collect();
+    let _busy = mount(host(json!([assistant("earlier", &earlier.join("\n\n"))])));
     let mut h =
         mount(host(json!([assistant("math", &math), assistant("plain", "A long reply with **no** formulas.")])));
 
@@ -133,6 +136,37 @@ fn a_streaming_formula_that_is_still_being_written_does_not_evict_settled_formul
     change(&mut h, |s| s.snapshot.streaming_text = None);
     h.settle();
     assert!(one_line(&h, "Settled"), "the settled formula is still typeset, at once");
+}
+
+/// A derivation is too large for one picture at the usual sharpness; the engine then draws it at a
+/// lower one, up to a size no reply reaches.
+#[test]
+fn a_long_derivation_is_typeset_like_a_short_one() {
+    let line = "\\frac{d}{dx}\\left(\\frac{x^2+1}{\\sqrt{x^2+1}}\\right) &= \\frac{2x\\sqrt{x^2+1} - x}{x^2+1} && \\text{(quotient rule and chain rule)}";
+    let derivation =
+        |lines: usize| format!("\\begin{{aligned}}\n{}\n\\end{{aligned}}", vec![line; lines].join(" \\\\\n"));
+    let all = [4, 8, 12].map(derivation);
+    let reply = all.iter().map(|tex| format!("$$\n{tex}\n$$")).collect::<Vec<_>>().join("\n\n");
+    let mut h = mount(host(json!([assistant("long", &reply)])));
+    wait_for(&mut h, "all three are typeset", |h| displayed(h) == all);
+    let height =
+        |h: &H, tex: &str| h.all_by_role("img").iter().find(|n| n.name() == Some(tex)).expect("drawn").info.rect[3];
+    let (short, long) = (height(&h, &all[0]), height(&h, &all[2]));
+    assert!((long / short - 3.0).abs() < 0.1, "as large as the short one, line for line: {short} {long}");
+    assert!(!all_text(&h).contains("\\frac"), "{}", all_text(&h));
+}
+
+/// `H$_2$O` and `3.5$\times$10$^{6}$`: remark-math has no rule about what stands beside a `$`.
+#[test]
+fn a_formula_beside_a_letter_or_a_digit_is_typeset_and_copied_as_written() {
+    let reply = &format!("Water is H${}$O, 3.5${}$10 of it.", padded("_2"), padded("\\times"));
+    let mut h = chat(reply);
+    wait_for(&mut h, "both are typeset", |h| one_line(h, "Water is"));
+    assert!(!all_text(&h).contains("&#"), "{}", all_text(&h));
+    select(&mut h, reply);
+    open_menu_at(&mut h, reply);
+    choose(&mut h, "Copy");
+    assert!(h.state().effects.contains(&TranscriptEffect::CopyText(reply.to_owned())), "{:?}", h.state().effects);
 }
 
 /// What a person copies out of a reply is the formula's TeX with its `$`, as the model wrote it.

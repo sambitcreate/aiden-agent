@@ -13,7 +13,7 @@ fn formulas() -> Vec<String> {
     (0..40).map(|i| format!("\\int_0^{{{i}}} \\left(\\frac{{x}}{{c}}\\right) \\neq \\sqrt{{{i}}}")).collect()
 }
 
-/// rust-only: display formulas, one of them too long for any window, and a price.
+/// rust-only: display formulas, one of them too long for any window, a derivation, and a price.
 #[test]
 fn a_replys_formulas_are_typeset_once_they_are_ready() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Formulas E2E"));
@@ -29,7 +29,11 @@ fn a_replys_formulas_are_typeset_once_they_are_ready() {
         }));
     });
     let long = (0..32).map(|i| format!("c_{{{i}}}")).collect::<Vec<_>>().join(" + ");
-    let formulas = formulas();
+    // Too large for one picture at the usual sharpness.
+    let line = "\\frac{d}{dx}\\left(\\frac{x^2+1}{\\sqrt{x^2+1}}\\right) &= \\frac{2x\\sqrt{x^2+1} - x}{x^2+1} && \\text{(chain rule)}";
+    let derivation = format!("\\begin{{aligned}}\n{}\n\\end{{aligned}}", [line; 12].join(" \\\\\n"));
+    let mut formulas = formulas();
+    formulas.push(derivation);
     let blocks: Vec<String> = formulas.iter().map(|tex| format!("$$\n{tex}\n$$")).collect();
     app.provider
         .enqueue_tool_scenario(ToolScenario {
