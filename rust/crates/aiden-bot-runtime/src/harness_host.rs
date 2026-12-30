@@ -405,6 +405,19 @@ fn remove_dir(dir: &Path) -> Result<(), BotHarnessHostError> {
     }
 }
 
+/// [`remove_dir`], again for up to a second while files still arrive in the folder.
+async fn remove_busy_dir(dir: &Path) -> Result<(), BotHarnessHostError> {
+    for _ in 0..50 {
+        match std::fs::remove_dir_all(dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            _ => break,
+        }
+    }
+    remove_dir(dir)
+}
+
 struct OpenEntry {
     harness: DurableHarness,
     conversation: DurableConversation,
@@ -1121,7 +1134,7 @@ impl BotHarnessHost {
         self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).insert(main.clone());
         self.end_routine_harnesses(bot_id).await;
         let _guard = self.end_harness(&main).await;
-        remove_dir(&self.bot_dir(bot_id)?)
+        remove_busy_dir(&self.bot_dir(bot_id)?).await
     }
 
     /// Remove the session folders of Bots nobody knows any more. Returns the names of those removed.

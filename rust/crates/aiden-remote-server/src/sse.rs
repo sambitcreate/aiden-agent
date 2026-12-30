@@ -271,12 +271,13 @@ async fn pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state
     let outcome = loop {
         // Stop pulling while the client is blocked; past the drain timeout it is dropped.
         let permit = tokio::select! {
-            () = state.shutdown.cancelled() => break Step::Abort,
+            biased;
             reserved = tokio::time::timeout(state.timing.drain_timeout, sender.reserve()) => match reserved {
                 Ok(Ok(permit)) => permit,
                 Ok(Err(_)) => break Step::Abort,
                 Err(_) => break Step::Abort,
             },
+            () = state.shutdown.cancelled() => break Step::Abort,
         };
         let step = match cursor.pull() {
             Pull::Frames(frames) => {
@@ -318,10 +319,13 @@ async fn pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state
             Step::Continue => {}
             Step::Ended | Step::Abort => break step,
             Step::Wait => {
+                // A change comes before the stop: the server stops right after the replies ended, and
+                // the client still hears how. Main writes such a frame the moment it is published.
                 tokio::select! {
-                    () = state.shutdown.cancelled() => break Step::Abort,
+                    biased;
                     () = sender.closed() => break Step::Abort,
                     changed = cursor.changed() => if !changed { break Step::Abort },
+                    () = state.shutdown.cancelled() => break Step::Abort,
                     _ = heartbeat.tick() => {
                         match sender.try_send(Chunk::Frame(Bytes::from_static(b": heartbeat\n\n"))) {
                             Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
@@ -357,9 +361,9 @@ async fn demand_pump(
             }
             tokio::select! {
                 biased;
-                () = state.shutdown.cancelled() => break false,
                 () = sender.closed() => break false,
                 demand = demand_rx.recv() => break demand.is_some(),
+                () = state.shutdown.cancelled() => break false,
                 () = &mut drain_deadline => break false,
                 changed = cursor.changed() => {
                     if !changed || cursor.is_closed() {
@@ -395,13 +399,14 @@ async fn demand_pump(
             }
             tokio::select! {
                 biased;
-                () = state.shutdown.cancelled() => break 'outer Step::Abort,
                 () = sender.closed() => break 'outer Step::Abort,
+                // As in `pump`: what was published before the stop is still sent.
                 changed = cursor.changed() => {
                     if !changed || cursor.is_closed() {
                         break 'outer Step::Abort;
                     }
                 }
+                () = state.shutdown.cancelled() => break 'outer Step::Abort,
                 _ = heartbeat.tick() => {
                     if sender.send(Chunk::Frame(Bytes::from_static(b": heartbeat\n\n"))).await.is_err() {
                         break 'outer Step::Abort;

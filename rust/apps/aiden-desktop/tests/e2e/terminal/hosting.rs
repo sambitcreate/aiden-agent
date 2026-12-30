@@ -13,8 +13,14 @@ use aiden_feature_terminal::TERMINAL_CLOSE_DIALOG_KEY;
 
 use super::terminal_output_text;
 
-/// The app's executable, which its helper is built beside.
+/// The app's executable, which its helper is built beside. Built once: each build puts the helper's
+/// file there anew, and another test's terminal that starts in that moment finds none and runs without it.
 pub(crate) fn app_executable() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(build_helper).clone()
+}
+
+fn build_helper() -> PathBuf {
     let exe = std::env::current_exe().expect("current_exe");
     let profile_dir = exe
         .ancestors()

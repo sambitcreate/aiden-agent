@@ -230,12 +230,12 @@ fn typed_letters_and_clicks_arrive_in_the_order_they_were_made() {
     service.send_wheel(&id, 5.0, 6.0, 0, -40, 0).expect("wheel");
     service.send_key(&id, "down", "Enter", None, 0).expect("enter");
     service.step_tab(WS, &id, BrowserHistoryStep::Back).expect("back");
-    service.send_key(&id, "down", "z", Some("z"), 0).expect("a key for the page before");
+    service.send_key(&id, "down", "!", Some("!"), 0).expect("a key for the page before");
     assert!(clock.monotonic() < Duration::from_secs(10), "nothing waited for the engine");
     assert_eq!(stub.requests().iter().filter(|(method, _)| method == "input_key").count(), 0, "it is still held");
 
     stub.let_go("input");
-    until("the last key", || stub.requests().last().is_some_and(|(_, params)| params["text"] == "z"));
+    until("the last key", || stub.requests().last().is_some_and(|(_, params)| params["text"] == "!"));
     let sent = stub.requests();
     let sent = &sent[sent.iter().position(|(method, _)| method == "input_mouse").expect("the press")..];
     let arrived: Vec<String> = sent
@@ -249,7 +249,7 @@ fn typed_letters_and_clicks_arrive_in_the_order_they_were_made() {
         .collect();
     let letters: String = arrived[2..].iter().take(typed.len() * 2).map(String::as_str).collect();
     assert_eq!((&arrived[..2], letters.as_str()), (&["down".to_owned(), "up".to_owned()][..], typed));
-    assert_eq!(&arrived[2 + typed.len() * 2..], ["input_wheel", "Enter", "go_back", "z"]);
+    assert_eq!(&arrived[2 + typed.len() * 2..], ["input_wheel", "Enter", "go_back", "!"]);
 }
 
 #[test]

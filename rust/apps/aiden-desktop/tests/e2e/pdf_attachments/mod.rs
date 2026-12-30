@@ -180,7 +180,7 @@ fn a_pdf_stays_with_its_words_through_draft_queue_stop_and_edit() {
     assert_eq!(attached(&app), [document("report.pdf")]);
 
     // Stopped before a word came: the prompt is a draft again, with its PDF.
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     app.send("Read this");
     app.wait_until("running", |a| a.button("Stop generating").is_some() && saved(a, "Read this").is_some());
     let stored = saved(&app, "Read this").expect("the message");

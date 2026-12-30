@@ -312,8 +312,12 @@ fn desktop_routine_model_options(deps: RoutineModelDeps) -> BotRoutineModelServi
     let (bots_for_default, capabilities_for_default) = (Arc::clone(&bot_store), Arc::clone(&capability_store));
     let schedules_for_quiet = tasks;
     let capabilities_for_vision = Arc::clone(&capability_store);
+    let starting = app_service.clone();
     BotRoutineModelServiceOptions {
-        persistence: Arc::new(CapabilityRoutineModels(capability_store)),
+        persistence: Arc::new(CapabilityRoutineModels {
+            store: capability_store,
+            start: Box::new(move || starting.initialize().map_err(|error| error.to_string())),
+        }),
         identity: Arc::new(move |bot_id, routine_id| {
             if bot_session_deletion_pending(&profile_dir, bot_id)? {
                 return Err("This Bot is being deleted.".to_owned());

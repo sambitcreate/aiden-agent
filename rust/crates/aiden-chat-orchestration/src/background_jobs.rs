@@ -1820,8 +1820,10 @@ mod live_job_tests {
         // That settle was waiting, so only an end nobody waited for is announced.
         assert_eq!(settled.state, JobState::Failed);
         assert!(ended.lock().unwrap().is_empty());
-        let second = start(&jobs, dir.path(), "echo done-later; sleep 0.3; exit 2");
+        // It ends once nobody waits for it any more.
+        let second = start(&jobs, dir.path(), "echo done-later; while [ ! -e go ]; do sleep 0.02; done; exit 2");
         jobs.settle("chat-1", &second.id, Duration::from_millis(20)).unwrap();
+        std::fs::write(dir.path().join("go"), "").unwrap();
         for _ in 0..250 {
             if !ended.lock().unwrap().is_empty() {
                 break;

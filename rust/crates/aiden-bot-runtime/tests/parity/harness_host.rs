@@ -469,6 +469,33 @@ async fn c_destroy_during_a_live_stream_aborts_it_and_removes_the_bot_directory(
     host.shutdown().await.unwrap();
 }
 
+/// rust-only: a program that still writes into the Bot's folder (a session's reader, an indexer) does not fail
+/// the delete with "Directory not empty".
+#[tokio::test]
+async fn destroy_removes_the_bots_folder_while_files_still_arrive_in_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let host = host_for(profile.path(), FauxModels::new(vec![]), None, None, None, None);
+    host.open("bot-doomed").await.unwrap();
+    let dir = profile.path().join("bots/bot-doomed");
+    let writer = std::thread::spawn({
+        let dir = dir.clone();
+        move || {
+            let clock = aiden_core::SystemClock::new();
+            let end = aiden_core::Clock::monotonic(&clock) + Duration::from_millis(150);
+            let mut number = 0;
+            while aiden_core::Clock::monotonic(&clock) < end {
+                number += 1;
+                drop(std::fs::write(dir.join(format!("late-{number}")), "x"));
+            }
+        }
+    });
+    let destroyed = host.destroy("bot-doomed").await;
+    writer.join().unwrap();
+    destroyed.unwrap();
+    assert!(!dir.exists());
+    host.shutdown().await.unwrap();
+}
+
 /// ts: (c2) suspend during a live stream leaves the turn placed and paused, with no further provider calls
 #[tokio::test]
 async fn c2_suspend_during_a_live_stream_leaves_the_turn_placed_and_paused_with_no_further_provider_calls() {
