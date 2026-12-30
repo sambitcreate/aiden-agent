@@ -1,8 +1,10 @@
 package sbtbiswas.AidenOnTheGo
 
 import android.media.AudioDeviceInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -66,7 +69,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AidenLiveVoiceCallControllerTest {
-    private class TestTransport : AidenLiveVoiceTransport {
+    private open class TestTransport : AidenLiveVoiceTransport {
         val session = AidenLiveVoiceSession(
             sessionId = "live_test_session_0000001",
             chunkMs = 40,
@@ -1184,5 +1187,40 @@ class AidenLiveVoiceCallControllerTest {
             AidenLiveVoiceFocusAction.NONE,
             aidenLiveVoiceFocusAction(android.media.AudioManager.AUDIOFOCUS_GAIN, currentlyPaused = false)
         )
+    }
+
+    @Test
+    fun endCallDuringStartSessionAlwaysHangsUpAndStopsAudio() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val startEntered = CompletableDeferred<Unit>()
+        val releaseStart = CompletableDeferred<Unit>()
+        val transport = object : TestTransport() {
+            override suspend fun startSession(): AidenLiveVoiceSession {
+                starts.incrementAndGet()
+                startEntered.complete(Unit)
+                withContext(NonCancellable) { releaseStart.await() }
+                return session
+            }
+        }
+        val audio = TestAudio()
+        val call = AidenLiveVoiceCallController(
+            transport = transport,
+            audio = audio,
+            scope = scope
+        )
+        try {
+            call.startCall(machineName = "Studio Mac")
+            withTimeout(3_000) { startEntered.await() }
+            call.endCall()
+            releaseStart.complete(Unit)
+            eventually { transport.endedSessions.contains(transport.session.sessionId) }
+            assertEquals(AidenLiveVoicePhase.ENDED, call.state.value.phase)
+            assertNull(call.state.value.sessionId)
+            assertTrue(audio.stops.get() >= 1)
+        } finally {
+            releaseStart.complete(Unit)
+            call.close()
+            scope.cancel()
+        }
     }
 }

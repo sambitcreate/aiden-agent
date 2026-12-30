@@ -1423,10 +1423,7 @@ class AidenHostRegistryTest {
             name = "Studio A",
             workspaceId = "ws-a",
             workspaceName = "Workspace A",
-            botPrefix = "bot-a",
-            custom = { _, _ ->
-                if (failHostA.get()) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START) else null
-            }
+            botPrefix = "bot-a"
         )
         serverB.dispatcher = macDispatcher(
             instanceId = "mac-b",
@@ -1441,7 +1438,20 @@ class AidenHostRegistryTest {
         val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
         addMac(store, serverA, "mac-a", "device-a", "Studio A")
         addMac(store, serverB, "mac-b", "device-b", "Laptop B")
-        val registry = testRegistry(store)
+        val registry = AidenHostRegistry(
+            installationStore = store,
+            httpClientProvider = { installation ->
+                OkHttpClient.Builder()
+                    .retryOnConnectionFailure(false)
+                    .addInterceptor { chain ->
+                        if (installation.id == "mac-a" && failHostA.get()) {
+                            throw IOException("host A unreachable")
+                        }
+                        chain.proceed(chain.request())
+                    }
+                    .build()
+            }
+        )
         try {
             withTimeout(15_000) { registry.refreshAll().join() }
             val connectionA = registry.connection("mac-a")!!
@@ -1452,11 +1462,8 @@ class AidenHostRegistryTest {
 
             // Returning to foreground recovers offline host A without requiring refreshAll().
             failHostA.set(false)
-            registry.onForegroundChanged(true)
-            awaitUntil(10_000) {
-                connectionA.connectionState.value == AidenConnectionState.CONNECTED &&
-                    connectionA.workspaces.value.isNotEmpty()
-            }
+            withTimeout(10_000) { registry.onForegroundChanged(true).join() }
+            assertEquals(AidenConnectionState.CONNECTED, connectionA.connectionState.value)
             assertEquals("ws-a", connectionA.workspaces.value.single().id)
             assertEquals("Already-connected host B should not be refreshed on foreground", 1, serverRequestCount(requestsB))
 

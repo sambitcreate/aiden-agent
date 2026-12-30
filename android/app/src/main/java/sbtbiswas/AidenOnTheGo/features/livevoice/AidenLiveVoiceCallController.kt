@@ -355,14 +355,24 @@ class AidenLiveVoiceCallController(
             }
             return
         }
-        if (generation.get() != gen) {
-            // The call ended while the computer was starting it: hang up the
-            // session it made so nothing stays open on the computer.
+        val adopted = synchronized(lock) {
+            if (closed || generation.get() != gen) {
+                false
+            } else {
+                activeSession = session
+                _state.update { current ->
+                    current.copy(sessionId = session.sessionId, offersCamera = session.camera)
+                }
+                true
+            }
+        }
+        if (!adopted) {
+            // The call ended while the computer was starting it: stop audio if
+            // nothing else is live and hang up the session so nothing stays open.
+            if (!_state.value.phase.isLive) audio.stop()
             launchHangUp(session.sessionId)
             return
         }
-        activeSession = session
-        _state.update { it.copy(sessionId = session.sessionId, offersCamera = session.camera) }
 
         trackJob(scope.launch {
             audio.micLevel.collect { level ->

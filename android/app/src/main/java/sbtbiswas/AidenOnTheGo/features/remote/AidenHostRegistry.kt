@@ -364,9 +364,26 @@ class AidenHostConnection internal constructor(
                 }
                 if (!isAttemptCurrent(attempt)) return@supervisorScope
 
+                val resolvedWorkspacesResult = if (
+                    readWorkspaces &&
+                    workspacesResult?.isFailure == true &&
+                    !_hasLoadedWorkspaces.value &&
+                    isAttemptCurrent(attempt)
+                ) {
+                    val retryResult = captureResult { activeClient.workspaces() }
+                    if (retryResult.exceptionOrNull()?.let(::isCredentialRevocation) == true) {
+                        revoke(attempt)
+                        return@supervisorScope
+                    }
+                    if (!isAttemptCurrent(attempt)) return@supervisorScope
+                    retryResult
+                } else {
+                    workspacesResult
+                }
+
                 when {
                     !readWorkspaces -> setWorkspaces(emptyList())
-                    workspacesResult?.isSuccess == true -> setWorkspaces(workspacesResult.getOrThrow())
+                    resolvedWorkspacesResult?.isSuccess == true -> setWorkspaces(resolvedWorkspacesResult.getOrThrow())
                 }
                 when {
                     !readChats -> setChats(emptyList())
@@ -417,20 +434,24 @@ class AidenHostConnection internal constructor(
     /**
      * Pauses this host's hint stream and poll loop on background; on foreground, reopens the
      * hint stream, restarts the poll loop, and triggers a refresh if the host is not connected.
+     * Returns the recovery refresh [Job] when one was started or queued.
      */
-    fun onForegroundChanged(foreground: Boolean) {
-        if (closed) return
+    fun onForegroundChanged(foreground: Boolean): Job? {
+        if (closed) return null
         this.foreground = foreground
         if (!foreground) {
             stopPollLoop()
             inboxHintController.pause()
-            return
+            return null
         }
         applyHintLifecycle()
-        if (shouldRefreshWhenNotConnected()) {
-            launchRefresh(queueIfRunning = false)
+        val recoveryJob = if (shouldRefreshWhenNotConnected()) {
+            launchRefresh(queueIfRunning = true)
+        } else {
+            null
         }
         ensurePollLoop()
+        return recoveryJob
     }
 
     /** Adopts a saved record for the same pairing (a renamed host or refreshed capability store). */
@@ -921,11 +942,16 @@ class AidenHostRegistry(
     /**
      * Pauses every host's hint stream and poll loop when the app leaves the foreground;
      * on return, reopens hint streams, restarts foreground polling, and refreshes non-connected hosts.
+     * Returns a [Job] that completes when any triggered foreground recovery refreshes finish.
      */
-    fun onForegroundChanged(foreground: Boolean) {
-        if (closed) return
+    fun onForegroundChanged(foreground: Boolean): Job {
+        if (closed) return completedJob()
         this.foreground = foreground
-        _connections.value.values.forEach { it.onForegroundChanged(foreground) }
+        val recoveryJobs = _connections.value.values.mapNotNull { it.onForegroundChanged(foreground) }
+        if (recoveryJobs.isEmpty()) return completedJob()
+        return registryScope.launch {
+            recoveryJobs.joinAll()
+        }
     }
 
     /** Retries every paired computer that is not currently connected when network returns. */
