@@ -130,8 +130,7 @@ for (const route of routes) {
   lines.push(`        method: Method::${pascal(route.method)},`);
   lines.push(`        template: ${rustString(route.template)},`);
   lines.push(`        operation_id: ${rustString(route.operationId)},`);
-  lines.push(`        authenticated: ${route.authenticated},`);
-  lines.push(`        capability: ${rustOption(route.capability)},`);
+  lines.push(`        authenticated: ${route.authenticated}, capability: ${rustOption(route.capability)},`);
   lines.push(`        all_of: ${rustList(route.allOf)}, any_of: ${rustList(route.anyOf)},`);
   lines.push(`        feature: ${rustOption(route.feature)}, archived_access: ${rustOption(route.archivedAccess)},`);
   lines.push("    },");

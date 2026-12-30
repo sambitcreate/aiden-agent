@@ -1,5 +1,7 @@
 //! port-of: main/services/aiden-remote-files.test.ts
 
+mod by_path;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

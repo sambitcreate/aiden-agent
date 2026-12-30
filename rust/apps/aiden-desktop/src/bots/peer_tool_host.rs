@@ -4,8 +4,9 @@
 use std::sync::{Arc, Weak};
 
 use aiden_bot_runtime::bot_execution::bot_execution_runtime;
-use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
+use aiden_bot_runtime::bot_execution_scope::{BotExecutionScope, bot_execution_scope};
 use aiden_bot_runtime::bot_peers_source::resolve_bot_peer_source;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::tools::BotToolCall;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::open_work::store::BotOpenWorkOrigin;
@@ -145,7 +146,8 @@ async fn peer_source(
         call.task_id.clone().or_else(|| scope.as_ref().map(|s| s.task_id.clone())).unwrap_or_else(|| claim.id.clone());
     let scope_id = scope.as_ref().and_then(|s| s.scope_id.clone()).unwrap_or_else(|| claim.id.clone());
     let run_request_ids = call.request_ids().map_err(|e| e.message().to_owned())?;
-    let conversation = runtime.sessions.conversation(bot_id).await?;
+    let slot = scope.as_ref().map_or_else(|| SessionSlot::main(bot_id), BotExecutionScope::slot);
+    let conversation = runtime.sessions.conversation_in(&slot).await?;
     let submission = conversation.submission_by_request(&claim.request_id).map_err(|e| e.to_string())?;
     let entries = call.history().map_err(|e| e.message().to_owned())?;
     let routine_quiet = claim.delivery_quiet.unwrap_or(false);

@@ -2,6 +2,8 @@
 //! shared host event feeds, live run streams, wake/backoff scheduling, and
 //! closed peer operations with outcome reconciliation.
 
+mod host_stall;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -42,10 +44,10 @@ use crate::sse::{parse_peer_sse_frame, parse_peer_stream_envelope};
 use crate::stream_liveness::{PeerStreamLiveness, peer_stream_liveness_grace_ms};
 use crate::transport::{PeerRequest, PeerStreamEndReason, PeerTransportError, PeerTransportErrorCode};
 use crate::types::{
-    PeerBlockedReason, PeerConnectionFailure, PeerConnectionState, PeerFeedState, PeerHostFeedChange,
-    PeerHostFeedMessage, PeerHostFeedSnapshot, PeerHostStatus, PeerHostView, PeerOperationError, PeerOperationOutcome,
-    PeerRunEvent, PeerRunFrameMessage, PeerRunState, PeerRunStreamState, PeerRunSubscription, PeerRunTarget,
-    PeerSupervisorState, host_identifier,
+    PeerBlockedReason, PeerConnectionFailure, PeerConnectionState, PeerFeedState, PeerHostEventLoopStall,
+    PeerHostFeedChange, PeerHostFeedMessage, PeerHostFeedSnapshot, PeerHostStatus, PeerHostView, PeerOperationError,
+    PeerOperationOutcome, PeerRunEvent, PeerRunFrameMessage, PeerRunState, PeerRunStreamState, PeerRunSubscription,
+    PeerRunTarget, PeerSupervisorState, host_identifier,
 };
 
 /// IPC channel name for host feed deltas (`PEER_HOST_FEED_CHANNEL`).
@@ -97,6 +99,7 @@ struct Supervisor {
     probing: bool,
     last_synced_at: Option<i64>,
     failure: Option<PeerConnectionFailure>,
+    last_event_loop_stall: Option<PeerHostEventLoopStall>,
     reported: ReportedFailure,
 }
 
@@ -110,6 +113,7 @@ impl Supervisor {
             stale: self.cache.stale,
             last_synced_at: self.last_synced_at,
             failure: self.failure,
+            last_event_loop_stall: self.last_event_loop_stall.clone(),
         }
     }
 }
@@ -147,18 +151,6 @@ impl ManagerState {
         }
     }
 
-    fn status_of(&self, sup: &Supervisor) -> PeerHostStatus {
-        PeerHostStatus {
-            host_id: sup.host_id.clone(),
-            generation: sup.generation,
-            state: sup.state.clone(),
-            feed: sup.feed,
-            stale: sup.cache.stale,
-            last_synced_at: sup.last_synced_at,
-            failure: sup.failure,
-        }
-    }
-
     fn disabled_status(&self, host_id: &str) -> PeerHostStatus {
         PeerHostStatus {
             host_id: host_id.to_owned(),
@@ -168,6 +160,7 @@ impl ManagerState {
             stale: false,
             last_synced_at: None,
             failure: None,
+            last_event_loop_stall: None,
         }
     }
 }
@@ -368,10 +361,7 @@ impl PeerHostManager {
         st.known
             .values()
             .map(|view| {
-                st.supervisors
-                    .get(&view.id)
-                    .map(|sup| st.status_of(sup))
-                    .unwrap_or_else(|| st.disabled_status(&view.id))
+                st.supervisors.get(&view.id).map(Supervisor::status).unwrap_or_else(|| st.disabled_status(&view.id))
             })
             .collect()
     }
@@ -893,6 +883,7 @@ impl ManagerInner {
                     probing: false,
                     last_synced_at: None,
                     failure: None,
+                    last_event_loop_stall: None,
                 },
             );
         }
@@ -999,6 +990,8 @@ impl ManagerInner {
         tokio::spawn(async move {
             match this.registry.connect(&host_id_owned, Some(signal)).await {
                 Ok(view) => {
+                    // Before the lock: the registry asks for connection states while it holds its own.
+                    let stall = this.registry.take_event_loop_stall(&host_id_owned);
                     let live_opt = {
                         let mut st = this.lock_state();
                         if this.closed.load(Ordering::SeqCst) {
@@ -1010,6 +1003,11 @@ impl ManagerInner {
                         if sup.generation != generation {
                             return;
                         }
+                        if stall.is_some() {
+                            sup.last_event_loop_stall = stall;
+                        }
+                        // `failures` is 0 after Reconnect and after a wake; the last failure still tells.
+                        let recovered = sup.failures > 0 || sup.failure.is_some();
                         sup.view = view;
                         sup.generation += 1;
                         let live = sup.generation;
@@ -1032,11 +1030,17 @@ impl ManagerInner {
                             PEER_STABLE_MS,
                         ));
                         let status = sup.status();
+                        let sup_token = sup.token.clone();
                         st.generations.insert(host_id_owned.clone(), live);
-                        Some((live, status))
+                        Some((live, status, recovered.then_some(sup_token)))
                     };
-                    let Some((live, status)) = live_opt else { return };
+                    let Some((live, status, recovered)) = live_opt else { return };
                     this.emit(PEER_HOST_STATE_CHANNEL, status);
+                    if let Some(signal) = recovered {
+                        let asking = this.clone();
+                        let host = host_id_owned.clone();
+                        tokio::spawn(async move { asking.refresh_host_stall(&host, live, signal).await });
+                    }
                     let for_feed = this.clone();
                     let hid_feed = host_id_owned.clone();
                     tokio::spawn(async move {

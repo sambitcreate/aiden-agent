@@ -61,6 +61,7 @@ mod full_turn_parity {
         DurableRegistry, DurableSection, DurableTool, EntryScanOrder, ToolExecutionResult, ToolReplay,
     };
     use aiden_bot_runtime::error::BotSignal;
+    use aiden_bot_runtime::harness_host::SessionSlot;
     use aiden_bot_runtime::live_projection::{LiveTranscriptEntry, project_bot_transcript_full};
     use aiden_bots::capability::bindings::BoundBotProviderModel;
     use aiden_bots::capability::shared::{BotCapabilityOption, BotModelOption};
@@ -304,7 +305,7 @@ mod full_turn_parity {
         admit_on_send: bool,
         on_background_compaction_enter: Option<Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>>,
         now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
-        build_registry: Option<Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>>,
+        build_registry: Option<Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>>,
         clocks: Option<Arc<BotSubagentReplyClocks>>,
         before_compact: Option<BotBeforeCompactHook>,
     }
@@ -333,7 +334,7 @@ mod full_turn_parity {
         async fn open(options: BotExecutionSessionOptions) -> Result<Self, SessionError> {
             let profile_dir = options.db_path.clone();
             let default_model: Arc<Mutex<Option<(String, String, String)>>> = Arc::new(Mutex::new(None));
-            let build_registry: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> =
+            let build_registry: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> =
                 match options.build_registry.clone() {
                     Some(build) => build,
                     None => {
@@ -1566,7 +1567,7 @@ mod full_turn_parity {
             .join(aiden_bot_runtime::harness_host::BOT_SESSION_FILE)
     }
 
-    fn registry_with_tools(tools: Vec<DurableTool>) -> Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> {
+    fn registry_with_tools(tools: Vec<DurableTool>) -> Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> {
         Arc::new(move |_bot_id| {
             let registry = DurableRegistry::new();
             registry.install(DurableExtension { name: "aiden-bot".to_owned(), tools: tools.clone() });
@@ -3530,6 +3531,7 @@ mod full_turn_parity {
         let clocks = BotSubagentReplyClocks::new();
         let scope = |bot_id: &str, claim_id: &str| BotExecutionScope {
             bot_id: bot_id.to_owned(),
+            routine_id: None,
             claim: BotExecutionClaimScope {
                 id: claim_id.to_owned(),
                 bot_id: bot_id.to_owned(),

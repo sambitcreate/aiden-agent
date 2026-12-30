@@ -55,6 +55,7 @@ use crate::durable_harness::{
     ModelFailures, WeakDurableRegistry, WeakToolExecute,
 };
 use crate::error::{BotSignal, HARNESS_CLOSING, random_uuid};
+use crate::harness_host::SessionSlot;
 use crate::pi_session::{COMPACTION_TASK, GENERATION_TASK};
 
 use empty_claim::empty_claim;
@@ -1651,6 +1652,8 @@ impl From<BotExecutionError> for OpError {
 
 struct ActiveRun {
     bot_id: String,
+    /// The conversation it runs in.
+    slot: SessionSlot,
     task_id: String,
     start_entry_id: u64,
     claim: BotExecutionClaim,
@@ -1691,6 +1694,7 @@ impl ActiveRun {
 #[derive(Clone)]
 struct OpEnv {
     bot_id: String,
+    slot: SessionSlot,
     conversation: DurableConversation,
     task_id: String,
     scope_id: String,
@@ -1751,9 +1755,9 @@ struct ExecutionInner {
     per_turn_tools: Option<BotPerTurnTools>,
     poll_interval_ms: u64,
     service: OnceLock<WeakBotSessionService>,
-    active: Mutex<HashMap<String, Arc<ActiveRun>>>,
-    registries: Mutex<HashMap<String, WeakDurableRegistry>>,
-    wrapped_tools: Mutex<HashMap<(String, String), WeakToolExecute>>,
+    active: Mutex<HashMap<SessionSlot, Arc<ActiveRun>>>,
+    registries: Mutex<HashMap<SessionSlot, WeakDurableRegistry>>,
+    wrapped_tools: Mutex<HashMap<(SessionSlot, String), WeakToolExecute>>,
     doc_lock: Mutex<()>,
     background_compaction: AtomicBool,
 }
@@ -1763,9 +1767,9 @@ fn execution_not_ready() -> String {
 }
 
 impl ExecutionInner {
-    /// The Bot's tool registry, while its session is open.
-    fn registry(&self, bot_id: &str) -> Option<DurableRegistry> {
-        lock(&self.registries).get(bot_id)?.upgrade()
+    /// The tool registry of one conversation, while it is open.
+    fn registry(&self, slot: &SessionSlot) -> Option<DurableRegistry> {
+        lock(&self.registries).get(slot)?.upgrade()
     }
 
     fn service(&self) -> Result<BotSessionService, String> {
@@ -1774,16 +1778,16 @@ impl ExecutionInner {
     }
 
     fn set_active(&self, run: Arc<ActiveRun>) {
-        lock(&self.active).insert(run.bot_id.clone(), run);
+        lock(&self.active).insert(run.slot.clone(), run);
     }
 
-    fn active_run(&self, bot_id: &str) -> Option<Arc<ActiveRun>> {
-        lock(&self.active).get(bot_id).cloned()
+    fn active_run(&self, slot: &SessionSlot) -> Option<Arc<ActiveRun>> {
+        lock(&self.active).get(slot).cloned()
     }
 
-    fn remove_active(&self, bot_id: &str, task_id: &str) -> Option<Arc<ActiveRun>> {
+    fn remove_active(&self, slot: &SessionSlot, task_id: &str) -> Option<Arc<ActiveRun>> {
         let mut map = lock(&self.active);
-        if map.get(bot_id).is_some_and(|run| run.task_id == task_id) { map.remove(bot_id) } else { None }
+        if map.get(slot).is_some_and(|run| run.task_id == task_id) { map.remove(slot) } else { None }
     }
 
     fn task_docs(&self, conversation: &DurableConversation) -> Result<Vec<(String, BotExecutionDoc)>, String> {
@@ -1830,7 +1834,7 @@ impl ExecutionInner {
 
     async fn block_and_wait(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         task_id: Option<&str>,
         claim: &BotExecutionClaim,
@@ -1851,12 +1855,12 @@ impl ExecutionInner {
         let message = error.blocked_message();
         let kind = error.blocked_kind();
         if let Some(callback) = &self.execution_blocked {
-            let _ = callback(bot_id, claim, &message, kind, error.settings_section()).await;
+            let _ = callback(slot.bot_id(), claim, &message, kind, error.settings_section()).await;
         }
         if let Ok(service) = self.service() {
-            let bot_id = bot_id.to_owned();
+            let slot = slot.clone();
             tokio::spawn(async move {
-                let _ = service.suspend_for_execution(&bot_id).await;
+                let _ = service.suspend_for_execution(&slot).await;
             });
         }
         task_signal.cancelled().await;
@@ -1865,17 +1869,18 @@ impl ExecutionInner {
 
     async fn ensure_active_run(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         signal: BotSignal,
     ) -> Result<Arc<ActiveRun>, OpError> {
+        let bot_id = slot.bot_id();
         // Errors about the inputs end the turn, as in the Electron app: there is no claim to pause it with.
         let inputs = conversation.running_inputs();
         let mut claim = resolve_bot_execution_sources(self.port.as_ref(), bot_id, conversation, &inputs)
             .await
             .map_err(OpError::fatal)?;
         let task_id = inputs[0].to_string();
-        if let Some(existing) = self.active_run(bot_id)
+        if let Some(existing) = self.active_run(slot)
             && existing.task_id == task_id
             && existing.active.load(Ordering::SeqCst)
         {
@@ -1923,6 +1928,7 @@ impl ExecutionInner {
         };
         let run = Arc::new(ActiveRun {
             bot_id: bot_id.to_owned(),
+            slot: slot.clone(),
             task_id,
             start_entry_id,
             claim,
@@ -1935,7 +1941,7 @@ impl ExecutionInner {
             released: AtomicBool::new(false),
             ended_deferred: AtomicBool::new(false),
         });
-        if let Some(existing) = self.active_run(bot_id) {
+        if let Some(existing) = self.active_run(slot) {
             existing.release();
         }
         self.set_active(Arc::clone(&run));
@@ -1960,6 +1966,7 @@ impl ExecutionInner {
     ) -> OpEnv {
         OpEnv {
             bot_id: run.bot_id.clone(),
+            slot: run.slot.clone(),
             conversation: conversation.clone(),
             task_id: run.task_id.clone(),
             scope_id: run.scope_id.clone(),
@@ -2567,20 +2574,20 @@ impl ExecutionInner {
 
     async fn on_after_turn(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         _submission_id: u64,
         status: String,
     ) {
         let Some(run) =
-            self.remove_active(bot_id, &self.active_run(bot_id).map(|run| run.task_id.clone()).unwrap_or_default())
+            self.remove_active(slot, &self.active_run(slot).map(|run| run.task_id.clone()).unwrap_or_default())
         else {
             return;
         };
         run.release();
         match status.as_str() {
             "done" | "unanswered" => {
-                let _ = self.port.settled(bot_id.to_owned(), run.claim.clone()).await;
+                let _ = self.port.settled(run.bot_id.clone(), run.claim.clone()).await;
             }
             _ => {
                 // Interrupted/blocked turns stay resumable and keep their helper clocks.
@@ -3081,7 +3088,7 @@ impl ExecutionInner {
         };
         let handle = Arc::new(BotExecutionRuntimeHandle::new(
             Arc::clone(self),
-            run.bot_id.clone(),
+            run.slot.clone(),
             conversation.clone(),
             run.claim.clone(),
             run.runtime.clone(),
@@ -3095,6 +3102,7 @@ impl ExecutionInner {
         ));
         let scope = BotExecutionScope {
             bot_id: run.bot_id.clone(),
+            routine_id: run.slot.routine_id().map(str::to_owned),
             claim: run.claim_scope(),
             task_id: run.task_id.clone(),
             request_ids: vec![run.claim.request_id.clone()],
@@ -3107,15 +3115,15 @@ impl ExecutionInner {
         )
         .await?;
         let names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
-        if let Some(registry) = self.registry(&run.bot_id) {
+        if let Some(registry) = self.registry(&run.slot) {
             registry.replace_extension(DurableExtension { name: "aiden-bot".to_owned(), tools });
         }
         Ok(names)
     }
 
     /// Declarations for the tools offered this round, in offer order.
-    fn tool_declarations(&self, bot_id: &str, names: &[String]) -> Vec<BotExecutionToolDeclaration> {
-        let Some(registry) = self.registry(bot_id) else { return Vec::new() };
+    fn tool_declarations(&self, slot: &SessionSlot, names: &[String]) -> Vec<BotExecutionToolDeclaration> {
+        let Some(registry) = self.registry(slot) else { return Vec::new() };
         names
             .iter()
             .filter_map(|name| registry.tool(name))
@@ -3127,8 +3135,8 @@ impl ExecutionInner {
             .collect()
     }
 
-    fn wrap_registry_tools(self: &Arc<Self>, bot_id: &str) {
-        let registry = self.registry(bot_id);
+    fn wrap_registry_tools(self: &Arc<Self>, slot: &SessionSlot) {
+        let registry = self.registry(slot);
         let Some(registry) = registry else { return };
         let names = registry.tool_names();
         let mut wrapped_list = Vec::with_capacity(names.len());
@@ -3136,7 +3144,7 @@ impl ExecutionInner {
             let Some(current) = registry.tool(name) else { continue };
             let closure_names = names.clone();
             let already_wrapped = lock(&self.wrapped_tools)
-                .get(&(bot_id.to_owned(), name.clone()))
+                .get(&(slot.clone(), name.clone()))
                 .and_then(WeakToolExecute::upgrade)
                 .is_some_and(|wrapped| Arc::ptr_eq(&wrapped, &current.execute));
             if already_wrapped {
@@ -3145,22 +3153,23 @@ impl ExecutionInner {
             }
             // The session owns these tools, and this service the session.
             let inner = Arc::downgrade(self);
-            let bot = bot_id.to_owned();
+            let tool_slot = slot.clone();
             let original: DurableToolExecute = Arc::clone(&current.execute);
             let execute: DurableToolExecute = Arc::new(move |args, api, signal| {
                 let inner = inner.upgrade();
-                let bot = bot.clone();
+                let slot = tool_slot.clone();
                 let original = Arc::clone(&original);
                 let closure_names = closure_names.clone();
                 Box::pin(async move {
                     let inner = inner.ok_or_else(execution_not_ready)?;
                     let service = inner.service()?;
-                    let conversation = service.conversation(&bot).await?;
-                    let run = match inner.ensure_active_run(&bot, &conversation, signal.clone()).await {
+                    let conversation = service.conversation_in(&slot).await?;
+                    let bot = slot.bot_id();
+                    let run = match inner.ensure_active_run(&slot, &conversation, signal.clone()).await {
                         Ok(run) => run,
                         Err(OpError::Blocked(error)) => {
                             let _ = inner
-                                .block_and_wait(&bot, &conversation, None, &empty_claim(&bot), error, &signal)
+                                .block_and_wait(&slot, &conversation, None, &empty_claim(bot), error, &signal)
                                 .await;
                             return Err("aborted".to_owned());
                         }
@@ -3168,7 +3177,7 @@ impl ExecutionInner {
                     };
                     let handle = Arc::new(BotExecutionRuntimeHandle::new(
                         Arc::clone(&inner),
-                        bot.clone(),
+                        slot.clone(),
                         conversation.clone(),
                         run.claim.clone(),
                         run.runtime.clone(),
@@ -3181,7 +3190,8 @@ impl ExecutionInner {
                         run.claim.id.clone(),
                     ));
                     let scope = BotExecutionScope {
-                        bot_id: bot.clone(),
+                        bot_id: bot.to_owned(),
+                        routine_id: slot.routine_id().map(str::to_owned),
                         claim: run.claim_scope(),
                         task_id: run.task_id.clone(),
                         request_ids: vec![run.claim.request_id.clone()],
@@ -3204,7 +3214,7 @@ impl ExecutionInner {
                 prepare_arguments: current.prepare_arguments.clone(),
                 execute,
             };
-            lock(&self.wrapped_tools).insert((bot_id.to_owned(), name.clone()), Arc::downgrade(&wrapped.execute));
+            lock(&self.wrapped_tools).insert((slot.clone(), name.clone()), Arc::downgrade(&wrapped.execute));
             wrapped_list.push(wrapped);
         }
         registry.replace_extension(DurableExtension { name: "aiden-bot".to_owned(), tools: wrapped_list });
@@ -3231,7 +3241,7 @@ fn docs_owner_lookup(
 /// companion model client that shares the owning claim's operation-slot/lookup/sealing pipeline.
 pub struct BotExecutionRuntimeHandle {
     inner: Arc<ExecutionInner>,
-    _bot_id: String,
+    slot: SessionSlot,
     conversation: DurableConversation,
     claim: BotExecutionClaim,
     runtime: BotExecutionRuntimeV2,
@@ -3251,7 +3261,7 @@ impl BotExecutionRuntimeHandle {
     #[allow(clippy::too_many_arguments)]
     fn new(
         inner: Arc<ExecutionInner>,
-        bot_id: String,
+        slot: SessionSlot,
         conversation: DurableConversation,
         claim: BotExecutionClaim,
         runtime: BotExecutionRuntimeV2,
@@ -3265,7 +3275,7 @@ impl BotExecutionRuntimeHandle {
     ) -> Self {
         Self {
             inner,
-            _bot_id: bot_id,
+            slot,
             conversation,
             claim,
             runtime,
@@ -3323,6 +3333,7 @@ impl BotExecutionRuntimeHandle {
     fn env(&self) -> OpEnv {
         OpEnv {
             bot_id: self.claim.bot_id.clone(),
+            slot: self.slot.clone(),
             conversation: self.conversation.clone(),
             task_id: self.task_id.clone(),
             scope_id: self.scope_id.clone(),
@@ -3363,7 +3374,7 @@ impl BotExecutionRuntimeHandle {
                     }
                     let _ = inner
                         .block_and_wait(
-                            &env.bot_id,
+                            &env.slot,
                             &env.conversation,
                             Some(&env.task_id),
                             &env.claim,
@@ -3446,7 +3457,7 @@ impl BotExecutionRuntimeHandle {
                     }
                     let _ = inner
                         .block_and_wait(
-                            &env.bot_id,
+                            &env.slot,
                             &env.conversation,
                             Some(&env.task_id),
                             &env.claim,
@@ -3474,7 +3485,7 @@ impl BotExecutionRuntimeHandle {
         }
         let owner = self
             .inner
-            .active_run(&self.claim.bot_id)
+            .active_run(&self.slot)
             .filter(|run| run.task_id == self.task_id && run.active.load(Ordering::SeqCst))
             .ok_or_else(|| {
                 BotExecutionError::new(
@@ -3492,7 +3503,7 @@ impl BotExecutionRuntimeHandle {
         let helper_kind = format!("{}:{}", self.kind, kind);
         let handle = Arc::new(BotExecutionRuntimeHandle {
             inner: Arc::clone(&self.inner),
-            _bot_id: self.claim.bot_id.clone(),
+            slot: self.slot.clone(),
             conversation: self.conversation.clone(),
             claim: self.claim.clone(),
             runtime,
@@ -3746,33 +3757,33 @@ impl BotSessionExecution for SessionExecution {
         Box::pin(async move { inner.dismissed(&bot_id, &conversation, submission_id.as_deref()).await })
     }
 
-    fn wrap_models(&self, bot_id: &str, base: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider> {
-        Arc::new(ExecutionModelProvider { inner: Arc::clone(&self.inner), bot_id: bot_id.to_owned(), base })
+    fn wrap_models(&self, slot: &SessionSlot, base: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider> {
+        Arc::new(ExecutionModelProvider { inner: Arc::clone(&self.inner), slot: slot.clone(), base })
     }
 
-    fn install_registry(&self, bot_id: &str, registry: &DurableRegistry) {
-        lock(&self.inner.registries).insert(bot_id.to_owned(), registry.downgrade());
+    fn install_registry(&self, slot: &SessionSlot, registry: &DurableRegistry) {
+        lock(&self.inner.registries).insert(slot.clone(), registry.downgrade());
         let inner = Arc::downgrade(&self.inner);
-        let bot_id = bot_id.to_owned();
+        let slot = slot.clone();
         registry.on_after_turn(Arc::new(move |conversation, submission_id, status| {
             let inner = inner.upgrade();
-            let bot_id = bot_id.clone();
+            let slot = slot.clone();
             Box::pin(async move {
                 if let Some(inner) = inner {
-                    inner.on_after_turn(&bot_id, &conversation, submission_id, status).await;
+                    inner.on_after_turn(&slot, &conversation, submission_id, status).await;
                 }
             })
         }));
     }
 
-    fn prepare_registry(&self, bot_id: &str) {
-        self.inner.wrap_registry_tools(bot_id);
+    fn prepare_registry(&self, slot: &SessionSlot) {
+        self.inner.wrap_registry_tools(slot);
     }
 }
 
 struct ExecutionModelProvider {
     inner: Arc<ExecutionInner>,
-    bot_id: String,
+    slot: SessionSlot,
     base: Arc<dyn DurableModelProvider>,
 }
 
@@ -3788,20 +3799,20 @@ impl DurableModelProvider for ExecutionModelProvider {
         partial: DurablePartialSink,
     ) -> BoxFuture<Result<AssistantMessage, String>> {
         let inner = Arc::clone(&self.inner);
-        let bot_id = self.bot_id.clone();
+        let slot = self.slot.clone();
         let _base = Arc::clone(&self.base);
         Box::pin(async move {
-            let message = inner.run_generation(&bot_id, request, signal, partial).await?;
-            if !inner.may_recover(&message) || inner.ended_deferred(&bot_id) {
-                inner.report_reply(&bot_id, &message).await;
+            let message = inner.run_generation(&slot, request, signal, partial).await?;
+            if !inner.may_recover(&message) || inner.ended_deferred(&slot) {
+                inner.report_reply(&slot, &message).await;
             }
             Ok(message)
         })
     }
 
     fn make_room(&self, conversation: DurableConversation, signal: BotSignal) -> BoxFuture<Result<(), String>> {
-        let (inner, bot_id) = (Arc::clone(&self.inner), self.bot_id.clone());
-        Box::pin(async move { inner.make_room(&bot_id, &conversation, signal).await })
+        let (inner, slot) = (Arc::clone(&self.inner), self.slot.clone());
+        Box::pin(async move { inner.make_room(&slot, &conversation, signal).await })
     }
 
     fn recover(
@@ -3811,45 +3822,45 @@ impl DurableModelProvider for ExecutionModelProvider {
         before: ModelFailures,
         signal: BotSignal,
     ) -> BoxFuture<Result<bool, String>> {
-        let (inner, bot_id) = (Arc::clone(&self.inner), self.bot_id.clone());
-        Box::pin(async move { inner.recover(&bot_id, &conversation, &failed, before, signal).await })
+        let (inner, slot) = (Arc::clone(&self.inner), self.slot.clone());
+        Box::pin(async move { inner.recover(&slot, &conversation, &failed, before, signal).await })
     }
 }
 
 impl ExecutionInner {
     /// Whether the turn's request ended as a job the provider took on and failed later. Its cost is
     /// settled apart, so it is never sent again (`settledTerminal`, bot-execution.ts:1091-1097).
-    fn ended_deferred(&self, bot_id: &str) -> bool {
-        self.active_run(bot_id).is_some_and(|run| run.ended_deferred.load(Ordering::SeqCst))
+    fn ended_deferred(&self, slot: &SessionSlot) -> bool {
+        self.active_run(slot).is_some_and(|run| run.ended_deferred.load(Ordering::SeqCst))
     }
 
     /// Before the answer is saved: whoever waits for it reads it as soon as the run is done.
-    async fn report_reply(&self, bot_id: &str, message: &AssistantMessage) {
-        let Some(run) = self.active_run(bot_id) else { return };
+    async fn report_reply(&self, slot: &SessionSlot, message: &AssistantMessage) {
+        let Some(run) = self.active_run(slot) else { return };
         if message.content.iter().any(|part| matches!(part, Content::ToolCall(_))) {
             return;
         }
-        let replied = self.port.replied(bot_id.to_owned(), run.claim.clone(), run.task_id.clone(), message.clone());
+        let replied = self.port.replied(run.bot_id.clone(), run.claim.clone(), run.task_id.clone(), message.clone());
         if let Err(error) = replied.await {
-            eprintln!("aiden-bot-runtime: Bot {bot_id}'s answer was not passed on: {error}");
+            eprintln!("aiden-bot-runtime: Bot {}'s answer was not passed on: {error}", run.bot_id);
         }
     }
 
     async fn run_generation(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
         request: DurableModelRequest,
         signal: BotSignal,
         partial: DurablePartialSink,
     ) -> Result<AssistantMessage, String> {
         let service = self.service()?;
-        let conversation = service.conversation(bot_id).await?;
-        let run = self.run_for(bot_id, &conversation, signal.clone()).await?;
+        let conversation = service.conversation_in(slot).await?;
+        let run = self.run_for(slot, &conversation, signal.clone()).await?;
         let tool_names = match self.refresh_tools_for_run(&run, &conversation, request.tool_names.clone()).await {
             Ok(names) => names,
             Err(error) => return self.finish_op_error(&run, &conversation, error.into()).await,
         };
-        self.wrap_registry_tools(bot_id);
+        self.wrap_registry_tools(slot);
         let messages = request.messages.clone();
         let index = self.generation_round(&conversation, run.start_entry_id);
         let doc = read_bot_execution_doc(&conversation, &run.task_id)?;
@@ -3857,7 +3868,7 @@ impl ExecutionInner {
             doc.overflow_rounds.iter().chain(&doc.retried_rounds).filter(|round| **round == index).count();
         let context = StreamContext {
             system_prompt: request.system_prompt.clone().filter(|prompt| !prompt.is_empty()),
-            tools: self.tool_declarations(bot_id, &tool_names),
+            tools: self.tool_declarations(slot, &tool_names),
             partial: Some(partial),
         };
         let mut env =
@@ -3865,7 +3876,7 @@ impl ExecutionInner {
         env.attempt = u32::try_from(sent_before).unwrap_or(u32::MAX).saturating_add(1);
         let handle = Arc::new(BotExecutionRuntimeHandle::new(
             Arc::clone(self),
-            run.bot_id.clone(),
+            run.slot.clone(),
             conversation.clone(),
             run.claim.clone(),
             run.runtime.clone(),
@@ -3888,6 +3899,7 @@ impl ExecutionInner {
             let handle = Arc::clone(&handle);
             let scope = BotExecutionScope {
                 bot_id: run.bot_id.clone(),
+                routine_id: run.slot.routine_id().map(str::to_owned),
                 claim: run.claim_scope(),
                 task_id: run.task_id.clone(),
                 request_ids,
@@ -3921,6 +3933,7 @@ impl ExecutionInner {
                 let handle = Arc::clone(&handle);
                 let scope = BotExecutionScope {
                     bot_id: run.bot_id.clone(),
+                    routine_id: run.slot.routine_id().map(str::to_owned),
                     claim: run.claim_scope(),
                     task_id: run.task_id.clone(),
                     request_ids: conversation
@@ -3968,7 +3981,7 @@ impl ExecutionInner {
         match error {
             OpError::Fatal(message) => Err(message),
             OpError::Blocked(error) => {
-                self.block_and_wait(&run.bot_id, conversation, Some(&run.task_id), &run.claim, error, &run.signal)
+                self.block_and_wait(&run.slot, conversation, Some(&run.task_id), &run.claim, error, &run.signal)
                     .await?;
                 Err("aborted".to_owned())
             }

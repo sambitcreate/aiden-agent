@@ -58,6 +58,7 @@ use tokio_util::sync::CancellationToken;
 
 mod clone_dialog;
 mod failure_log;
+mod freeze;
 mod new_chat_send;
 pub(crate) mod open;
 
@@ -350,6 +351,8 @@ pub struct DesktopPeersHost {
     pub cached_hosts: Vec<PeerHostView>,
     pub cached_hosts_error: Option<String>,
     pub cached_statuses: Vec<PeerHostStatus>,
+    /// The pauses of paired computers this window has told about.
+    freezes_told: aiden_peer::hosts::freeze_notice::HostFreezeNoticeTracker,
     pub cached_discovery: PeerDiscoveryState,
     /// NOTE R-peers: the latest state the scan published (`remote:peer-discovery`).
     discovery_state: Arc<Mutex<PeerDiscoveryState>>,
@@ -642,6 +645,7 @@ impl DesktopPeersHost {
             cached_hosts: Vec::new(),
             cached_hosts_error: None,
             cached_statuses: Vec::new(),
+            freezes_told: Default::default(),
             cached_discovery: PeerDiscoveryState::default(),
             discovery_state,
             faults,
@@ -1599,7 +1603,8 @@ pub fn poll_background(s: &mut App) -> bool {
     s.peers.ensure_new_chat_models();
     let events = s.peers.take_background_events();
     let published = s.peers.apply_published();
-    let changed = published || rows_changed || !events.is_empty();
+    let told = freeze::tell(s);
+    let changed = published || told || rows_changed || !events.is_empty();
     for event in events {
         match event {
             PeerBackgroundEvent::Pairing(event) => {

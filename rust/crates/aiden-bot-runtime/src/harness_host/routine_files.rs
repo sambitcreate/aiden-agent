@@ -6,11 +6,38 @@ use std::path::{Path, PathBuf};
 
 use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
 
-use super::{BOT_SESSION_FILE, bot_directory_name, bot_id_from_directory_name};
+use super::{BOT_SESSION_FILE, BotHarnessHostError, bot_id_from_directory_name, directory_name, is_safe_id};
 use crate::pi_session::{SavedRequest, saved_request};
 
 /// `BOT_ROUTINES_DIR`
 pub const BOT_ROUTINES_DIR: &str = "routines";
+
+/// Validate a routine id the way a Bot's is.
+pub fn assert_routine_id(routine_id: &str) -> Result<(), BotHarnessHostError> {
+    if is_safe_id(routine_id) { Ok(()) } else { Err(BotHarnessHostError::InvalidRoutineId(routine_id.to_owned())) }
+}
+
+/// The folder of a routine under `routines/`, named the way a Bot's is.
+pub fn routine_directory_name(routine_id: &str) -> Result<String, BotHarnessHostError> {
+    assert_routine_id(routine_id)?;
+    Ok(directory_name(routine_id))
+}
+
+/// Inverse of [`routine_directory_name`], or `None` for any name it would never produce.
+pub fn routine_id_from_directory_name(name: &str) -> Option<String> {
+    bot_id_from_directory_name(name)
+}
+
+/// The routines with a folder in `routines`. None when there is no such folder.
+pub(super) fn routine_ids(routines: &Path) -> std::io::Result<Vec<String>> {
+    let folders = match std::fs::read_dir(routines) {
+        Ok(folders) => folders,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let named = folders.flatten().filter(|folder| folder.file_type().is_ok_and(|kind| kind.is_dir()));
+    Ok(named.filter_map(|folder| routine_id_from_directory_name(folder.file_name().to_str()?)).collect())
+}
 
 /// What the routine files under `bot_dir` say about `request_id`. None when no routine was sent it.
 /// The files are only read. `Err` when one that may have it can't be, unless another one has it: a
@@ -22,7 +49,7 @@ pub(super) fn request_in_routine_files(bot_dir: &Path, request_id: &str) -> Resu
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    let own = bot_routine_task_id_of(request_id).and_then(|routine| bot_directory_name(routine).ok());
+    let own = bot_routine_task_id_of(request_id).and_then(|routine| routine_directory_name(routine).ok());
     let mut unreadable = None;
     for routine in routines {
         let elsewhere = match (&own, &routine) {
@@ -55,7 +82,7 @@ pub(super) fn remove_session_folder(dir: &Path) -> std::io::Result<bool> {
         for routine in std::fs::read_dir(&routines)? {
             let routine = routine?;
             // Routines get their folder's name the way Bots do.
-            let named = routine.file_name().to_str().and_then(bot_id_from_directory_name).is_some();
+            let named = routine.file_name().to_str().and_then(routine_id_from_directory_name).is_some();
             if !named || !routine.file_type()?.is_dir() {
                 return Ok(false);
             }

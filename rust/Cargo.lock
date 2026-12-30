@@ -1004,6 +1004,7 @@ dependencies = [
  "rune-kit-core",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
