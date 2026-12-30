@@ -4,10 +4,120 @@ import {
   chatMetaForRenderer,
   chatTurnSettlementForRenderer,
   messageForRenderer,
+  searchChatMessages,
 } from "./visible-chat-projection.js";
 import type { Chat, ChatMessage } from "./types.js";
 
 const VALID_SHA256 = "a".repeat(64);
+
+function referenceFoldSearchText(original: string): string {
+  let ascii = true;
+  for (let at = 0; at < original.length; at += 1) {
+    if (original.charCodeAt(at) > 0x7f) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return original.toLowerCase();
+  let folded = "";
+  for (let at = 0; at < original.length; ) {
+    const ch = String.fromCodePoint(original.codePointAt(at)!);
+    const lower = ch.toLocaleLowerCase();
+    folded += lower === "ς" ? "σ" : lower;
+    at += ch.length;
+  }
+  return folded;
+}
+
+function referenceVisibleAssistantText(content: string): string {
+  const stripInline = (segment: string): string => {
+    const parts = segment.split(/(`+[^`]*?`+)/gu);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (part.startsWith("`") && part.endsWith("`")) {
+        parts[i] = part.replace(/^`+|`+$/gu, "");
+        continue;
+      }
+      let text = part;
+      text = text.replace(/!\[[^\]]*\]\([^)\n]*\)/gu, " ");
+      text = text.replace(/\[([^\]]+)\]\([^)\n]*\)/gu, "$1");
+      text = text.replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)/gmu, "");
+      text = text.replace(/\*\*|__|~~/gu, "");
+      text = text.replace(/(^|[\s([{"'])\*(?=\S)/gmu, "$1");
+      text = text.replace(/(?<=\S)\*(?=$|[\s)\]}"'.,!?;:])/gmu, "");
+      text = text.replace(/(^|[\s([{"'])_(?=\S)/gmu, "$1");
+      text = text.replace(/(?<=\S)_(?=$|[\s)\]}"'.,!?;:])/gmu, "");
+      parts[i] = text;
+    }
+    return parts.join("");
+  };
+
+  const lines = content.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let proseBuffer: string[] = [];
+  const flushProse = () => {
+    if (proseBuffer.length === 0) return;
+    out.push(stripInline(proseBuffer.join("\n")));
+    proseBuffer = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line);
+    if (!inFence && fenceMatch) {
+      flushProse();
+      inFence = true;
+      fenceChar = fenceMatch[1]![0]!;
+      fenceLen = fenceMatch[1]!.length;
+      continue;
+    }
+    if (inFence) {
+      const trimmed = line.trim();
+      if (
+        trimmed.length >= fenceLen &&
+        trimmed.startsWith(fenceChar.repeat(fenceLen)) &&
+        trimmed.split("").every((ch) => ch === fenceChar)
+      ) {
+        inFence = false;
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    proseBuffer.push(line);
+  }
+  flushProse();
+  return out.join("\n");
+}
+
+function referenceSearchChatMessages(chat: Chat, query: string) {
+  const needle = referenceFoldSearchText(query);
+  if (!needle.trim()) return { totalMatches: 0, truncated: false, matches: [] };
+  const matches: Array<{ messageId: string; messageIndex: number; matchIndexInMessage: number }> =
+    [];
+  for (let messageIndex = 0; messageIndex < chat.messages.length; messageIndex++) {
+    const message = chat.messages[messageIndex]!;
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (!message.content) continue;
+    const searchable =
+      message.role === "assistant"
+        ? referenceVisibleAssistantText(message.content)
+        : message.content;
+    const contentFolded = referenceFoldSearchText(searchable);
+    let matchIndexInMessage = 0;
+    for (
+      let at = contentFolded.indexOf(needle);
+      at >= 0;
+      at = contentFolded.indexOf(needle, at + needle.length)
+    ) {
+      matches.push({ messageId: message.id, messageIndex, matchIndexInMessage });
+      matchIndexInMessage += 1;
+    }
+  }
+  return { totalMatches: matches.length, truncated: false, matches };
+}
 
 test("messageForRenderer strips private pi protocol and projects stored image URLs", () => {
   const message: ChatMessage = {
@@ -96,4 +206,176 @@ test("chatTurnSettlementForRenderer produces constant-size delta without full me
     typeof settlement.summaryRevision === "string" && settlement.summaryRevision.length > 0,
   );
   assert.equal("messages" in settlement, false);
+});
+
+test("searchChatMessages matches reference Unicode folding and Markdown stripping across tricky inputs", () => {
+  const messages: ChatMessage[] = [
+    {
+      id: "m-ascii",
+      role: "user",
+      content: "Plain ASCII needle_alpha and NEEDLE_ALPHA with 100% parity.",
+      createdAt: 1_000,
+    },
+    {
+      id: "m-unicode",
+      role: "assistant",
+      content: [
+        "## Overview — Curly ‘Quotes’ & “Smart” Marks",
+        "",
+        "> Quoted **bold _nested_ text** and ~~removed~~ with `inline *code* _keep_`.",
+        "- Greek sigma: ΟΔΥΣΣΕΥΣ / Οδυσσεύς / ΟΣΟΣ and German Straße / ẞ.",
+        "- Combining marks: Cafe\u0301, naïve, İstanbul (İ), and emoji 👋🏽 🚀.",
+        "- Preserve identifier NEEDLE_ALPHA, boundary (*star*), (*__*), and link [Visible Label](https://example.com/hidden-url).",
+        "- Image hidden: ![hidden-alt](https://example.com/hidden-img.png) after.",
+        "```ts",
+        "const keep = '**bold** _italic_ [link](https://example.com/code-url)';",
+        "```",
+        "~~~md",
+        "# Heading inside tilde fence stays verbatim",
+        "~~~",
+      ].join("\n"),
+      createdAt: 2_000,
+    },
+    {
+      id: "m-user-md",
+      role: "user",
+      content: "User keeps [raw](https://example.com/user-url) and ΟΔΥΣΣΕΥΣ verbatim — 🚀",
+      createdAt: 3_000,
+    },
+    {
+      id: "m-non-visible-role",
+      role: "system",
+      content: "system prompt containing NEEDLE_ALPHA and Οδυσσεύς",
+      createdAt: 4_000,
+    },
+  ];
+  const chat: Chat = {
+    id: "chat-parity",
+    title: "Parity",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    messages,
+  };
+
+  const queries = [
+    "needle_alpha",
+    "overview — curly",
+    "bold nested text",
+    "inline *code* _keep_",
+    "οδυσσεύς",
+    "οδυσσεύσ",
+    "ΟΣΟΣ",
+    "straße",
+    "cafe\u0301",
+    "istanbul",
+    "👋🏽",
+    "🚀",
+    "visible label",
+    "hidden-url",
+    "hidden-alt",
+    "hidden-img",
+    "user-url",
+    "code-url",
+    "**bold**",
+    "# heading inside tilde",
+    "(star)",
+    "(*)",
+  ];
+
+  for (const query of queries) {
+    const expected = referenceSearchChatMessages(chat, query);
+    // Run twice to validate both cold computation and warm WeakMap cache hits.
+    assert.deepEqual(searchChatMessages(chat, query), expected, `cold mismatch for ${query}`);
+    assert.deepEqual(searchChatMessages(chat, query), expected, `warm mismatch for ${query}`);
+  }
+});
+
+test("searchChatMessages invalidates cached projection on in-place content or role mutation and handles frozen messages", () => {
+  const streamingMsg: ChatMessage = {
+    id: "m-stream",
+    role: "assistant",
+    content: "Initial **alpha** draft — token1",
+    createdAt: 1_000,
+  };
+  const frozenMsg: ChatMessage = Object.freeze({
+    id: "m-frozen",
+    role: "assistant",
+    content: "Immutable **beta** — frozen message",
+    createdAt: 2_000,
+  });
+  const chat: Chat = {
+    id: "chat-cache-invalidation",
+    title: "Cache invalidation",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    messages: [streamingMsg, frozenMsg],
+  };
+
+  // Warm cache on initial state (including frozen object).
+  assert.equal(searchChatMessages(chat, "token1").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "token2").totalMatches, 0);
+  assert.equal(searchChatMessages(chat, "beta").totalMatches, 1);
+
+  // Mutate content in place (simulating streaming/editing).
+  streamingMsg.content = "Updated [link label](https://example.com/hidden) — token2";
+  assert.equal(searchChatMessages(chat, "token1").totalMatches, 0);
+  assert.equal(searchChatMessages(chat, "token2").totalMatches, 1);
+  assert.equal(searchChatMessages(chat, "hidden").totalMatches, 0);
+
+  // Mutating role from assistant to user changes whether Markdown URLs are stripped.
+  streamingMsg.role = "user";
+  assert.equal(searchChatMessages(chat, "hidden").totalMatches, 1);
+});
+
+test("searchChatMessages handles a 6-keystroke typing burst across a large Unicode transcript rapidly", () => {
+  const block =
+    "## Investigation — Module Analysis\n\n" +
+    "- Checked **cache invalidation** and _index_ rebuilds in `chat-store-core.ts`.\n" +
+    "- It’s clear that [the docs](https://example.com/docs/path) describe the contract.\n" +
+    "```ts\nexport function processItem(id: string): number {\n  return id.length * 42;\n}\n```\n" +
+    "Paragraph explaining why large transcripts must search quickly without blocking. ";
+  const msgCount = 500;
+  const charsPerMsg = 10_000;
+  const reps = Math.ceil(charsPerMsg / block.length);
+  const repeated = block.repeat(reps).slice(0, charsPerMsg);
+  const messages: ChatMessage[] = [];
+  for (let i = 0; i < msgCount; i++) {
+    messages.push({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: i === msgCount - 1 ? `${repeated}\nUNIQUE_NEEDLE_MATCH_999 (Οδυσσεύς)` : repeated,
+      createdAt: 1_000 + i,
+    });
+  }
+  const chat: Chat = {
+    id: "chat-large-burst",
+    title: "Large Burst",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    messages,
+  };
+
+  // Run the full 6-keystroke typing burst (which scans and warms all 500 messages).
+  const typingQueries = ["u", "un", "uni", "uniq", "uniqu", "unique_needle_match_999"];
+  let finalResult = searchChatMessages(chat, typingQueries[0]!);
+  assert.equal(finalResult.truncated, true);
+  assert.equal(finalResult.totalMatches, 1_000);
+  for (let i = 1; i < typingQueries.length; i++) {
+    finalResult = searchChatMessages(chat, typingQueries[i]!);
+  }
+  assert.equal(finalResult.totalMatches, 1);
+  assert.equal(finalResult.matches[0]?.messageId, `m-${msgCount - 1}`);
+  assert.equal(searchChatMessages(chat, "οδυσσεύσ").totalMatches, 1);
+
+  // Measure a full 6-keystroke warm burst using process CPU time (immune to host scheduling jitter).
+  const cpuStart = process.cpuUsage();
+  for (const query of typingQueries) {
+    searchChatMessages(chat, query);
+  }
+  const cpuDelta = process.cpuUsage(cpuStart);
+  const warmBurstCpuMs = (cpuDelta.user + cpuDelta.system) / 1_000;
+  assert.ok(
+    warmBurstCpuMs < 500,
+    `Expected 6 warm keystrokes over ~4.8MB transcript to use < 500ms CPU, used ${warmBurstCpuMs.toFixed(1)}ms`,
+  );
 });

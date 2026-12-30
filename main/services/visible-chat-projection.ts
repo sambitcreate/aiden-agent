@@ -364,14 +364,126 @@ function isAsciiText(text: string): boolean {
 
 function foldSearchText(original: string): string {
   if (isAsciiText(original)) return original.toLowerCase();
-  let folded = "";
-  for (let at = 0; at < original.length; ) {
-    const ch = String.fromCodePoint(original.codePointAt(at)!);
-    const lower = ch.toLocaleLowerCase();
-    folded += lower === "ς" ? "σ" : lower;
-    at += ch.length;
+  const lowered = original.toLocaleLowerCase();
+  return lowered.includes("ς") ? lowered.replace(/ς/gu, "σ") : lowered;
+}
+
+const UNICODE_WHITESPACE_RE = /\s/u;
+
+function isSearchWhitespaceAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (code <= 0x7f) {
+    return code === 0x20 || (code >= 0x09 && code <= 0x0d);
   }
-  return folded;
+  return UNICODE_WHITESPACE_RE.test(text[index]!);
+}
+
+function isEmphasisOpenBeforeAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (code <= 0x7f) {
+    return (
+      code === 0x20 ||
+      (code >= 0x09 && code <= 0x0d) ||
+      code === 0x28 || // (
+      code === 0x5b || // [
+      code === 0x7b || // {
+      code === 0x22 || // "
+      code === 0x27 // '
+    );
+  }
+  return UNICODE_WHITESPACE_RE.test(text[index]!);
+}
+
+function isEmphasisCloseAfterAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (code <= 0x7f) {
+    return (
+      code === 0x20 ||
+      (code >= 0x09 && code <= 0x0d) ||
+      code === 0x29 || // )
+      code === 0x5d || // ]
+      code === 0x7d || // }
+      code === 0x22 || // "
+      code === 0x27 || // '
+      code === 0x2e || // .
+      code === 0x2c || // ,
+      code === 0x21 || // !
+      code === 0x3f || // ?
+      code === 0x3b || // ;
+      code === 0x3a // :
+    );
+  }
+  return UNICODE_WHITESPACE_RE.test(text[index]!);
+}
+
+function stripOpenEmphasisMarker(text: string, marker: "*" | "_"): string {
+  let idx = text.indexOf(marker);
+  if (idx < 0) return text;
+  let out = "";
+  let lastCopied = 0;
+  const len = text.length;
+  while (idx >= 0) {
+    if (
+      idx + 1 < len &&
+      !isSearchWhitespaceAt(text, idx + 1) &&
+      (idx === 0 || isEmphasisOpenBeforeAt(text, idx - 1))
+    ) {
+      out += text.slice(lastCopied, idx);
+      lastCopied = idx + 1;
+    }
+    idx = text.indexOf(marker, idx + 1);
+  }
+  return lastCopied === 0 ? text : out + text.slice(lastCopied);
+}
+
+function stripCloseEmphasisMarker(text: string, marker: "*" | "_"): string {
+  let idx = text.indexOf(marker);
+  if (idx < 0) return text;
+  let out = "";
+  let lastCopied = 0;
+  const len = text.length;
+  while (idx >= 0) {
+    if (
+      idx > 0 &&
+      !isSearchWhitespaceAt(text, idx - 1) &&
+      (idx + 1 === len || isEmphasisCloseAfterAt(text, idx + 1))
+    ) {
+      out += text.slice(lastCopied, idx);
+      lastCopied = idx + 1;
+    }
+    idx = text.indexOf(marker, idx + 1);
+  }
+  return lastCopied === 0 ? text : out + text.slice(lastCopied);
+}
+
+function stripProseMarkdownForSearch(part: string): string {
+  let text = part;
+  if (text.includes("](")) {
+    // Images render no text node in DOM.
+    if (text.includes("![")) {
+      text = text.replace(/!\[[^\]]*\]\([^)\n]*\)/gu, " ");
+    }
+    // Links render their visible label, not the target URL.
+    if (text.includes("](")) {
+      text = text.replace(/\[([^\]]+)\]\([^)\n]*\)/gu, "$1");
+    }
+  }
+  // Strip heading, blockquote, and list markers at line starts.
+  text = text.replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)/gmu, "");
+  // Strip strong/strikethrough delimiters.
+  if (text.includes("**") || text.includes("__") || text.includes("~~")) {
+    text = text.replace(/\*\*|__|~~/gu, "");
+  }
+  // Strip emphasis markers only at word/whitespace boundaries (preserve `NEEDLE_ALPHA`).
+  if (text.includes("*")) {
+    text = stripOpenEmphasisMarker(text, "*");
+    text = stripCloseEmphasisMarker(text, "*");
+  }
+  if (text.includes("_")) {
+    text = stripOpenEmphasisMarker(text, "_");
+    text = stripCloseEmphasisMarker(text, "_");
+  }
+  return text;
 }
 
 /**
@@ -381,6 +493,9 @@ function foldSearchText(original: string): string {
  * match counts agree with DOM highlights.
  */
 function stripInlineMarkdownForSearch(segment: string): string {
+  if (!segment.includes("`")) {
+    return stripProseMarkdownForSearch(segment);
+  }
   // Split out inline code spans so literal code text is preserved verbatim.
   const parts = segment.split(/(`+[^`]*?`+)/gu);
   for (let i = 0; i < parts.length; i++) {
@@ -389,26 +504,15 @@ function stripInlineMarkdownForSearch(segment: string): string {
       parts[i] = part.replace(/^`+|`+$/gu, "");
       continue;
     }
-    let text = part;
-    // Images render no text node in DOM.
-    text = text.replace(/!\[[^\]]*\]\([^)\n]*\)/gu, " ");
-    // Links render their visible label, not the target URL.
-    text = text.replace(/\[([^\]]+)\]\([^)\n]*\)/gu, "$1");
-    // Strip heading, blockquote, and list markers at line starts.
-    text = text.replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)/gmu, "");
-    // Strip strong/strikethrough delimiters.
-    text = text.replace(/\*\*|__|~~/gu, "");
-    // Strip emphasis markers only at word/whitespace boundaries (preserve `NEEDLE_ALPHA`).
-    text = text.replace(/(^|[\s([{"'])\*(?=\S)/gmu, "$1");
-    text = text.replace(/(?<=\S)\*(?=$|[\s)\]}"'.,!?;:])/gmu, "");
-    text = text.replace(/(^|[\s([{"'])_(?=\S)/gmu, "$1");
-    text = text.replace(/(?<=\S)_(?=$|[\s)\]}"'.,!?;:])/gmu, "");
-    parts[i] = text;
+    parts[i] = stripProseMarkdownForSearch(part);
   }
   return parts.join("");
 }
 
 function visibleAssistantTextForSearch(content: string): string {
+  if (!content.includes("```") && !content.includes("~~~")) {
+    return stripInlineMarkdownForSearch(content);
+  }
   const lines = content.split("\n");
   const out: string[] = [];
   let inFence = false;
@@ -451,6 +555,32 @@ function visibleAssistantTextForSearch(content: string): string {
   return out.join("\n");
 }
 
+interface CachedFoldedMessageSearchText {
+  content: string;
+  role: "user" | "assistant";
+  folded: string;
+}
+
+/**
+ * Memoizes the folded searchable projection per `ChatMessage` instance without
+ * mutating the message. Entries are automatically reclaimed by GC when the
+ * owning chat is evicted from `chatStore`'s bounded cache, and validated
+ * against `(content, role)` so in-place edits/streaming never return stale text.
+ */
+const foldedMessageSearchTextCache = new WeakMap<ChatMessage, CachedFoldedMessageSearchText>();
+
+function foldedMessageSearchText(message: ChatMessage, role: "user" | "assistant"): string {
+  const rawContent = message.content;
+  const cached = foldedMessageSearchTextCache.get(message);
+  if (cached && cached.content === rawContent && cached.role === role) {
+    return cached.folded;
+  }
+  const searchable = role === "assistant" ? visibleAssistantTextForSearch(rawContent) : rawContent;
+  const folded = foldSearchText(searchable);
+  foldedMessageSearchTextCache.set(message, { content: rawContent, role, folded });
+  return folded;
+}
+
 /**
  * Case-insensitive search across visible messages in a chat transcript.
  * Matches visible rendered text (skipping collapsed reasoning and non-visible
@@ -491,9 +621,7 @@ export function searchChatMessages(
       truncated = true;
       break;
     }
-    const searchable =
-      message.role === "assistant" ? visibleAssistantTextForSearch(rawContent) : rawContent;
-    const contentFolded = foldSearchText(searchable);
+    const contentFolded = foldedMessageSearchText(message, message.role);
     let matchIndexInMessage = 0;
     for (
       let at = contentFolded.indexOf(needle);
