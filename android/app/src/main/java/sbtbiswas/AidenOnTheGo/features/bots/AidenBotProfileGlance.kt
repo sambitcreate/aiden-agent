@@ -32,6 +32,10 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,10 +48,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -99,6 +105,18 @@ fun aidenBotWashColor(color: AidenBotAvatarColor, palette: AidenPalette): Color 
     }
     return palette.canvas
 }
+
+/**
+ * Secondary text ink over a tinted Bot tile [wash], nudged toward the theme foreground just far
+ * enough to hold >= 4.5:1 WCAG AA contrast (matching iOS `AidenBotTileColors.readable`).
+ */
+fun aidenBotTileSecondaryColor(wash: Color, palette: AidenPalette): Color =
+    aidenReadableInk(
+        ink = palette.secondary,
+        toward = palette.foreground,
+        on = listOf(wash),
+        ratio = 4.5f
+    )
 
 /** One of the profile's one-tap tiles. */
 enum class AidenBotGlanceAction(val symbol: String, @param:StringRes val titleRes: Int) {
@@ -706,6 +724,106 @@ fun AidenBotCanUseCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** One quick-action tile on a Bot profile (Chat, Voice, Pause/Resume). */
+data class AidenBotActionTileItem(
+    val action: AidenBotGlanceAction,
+    val title: String,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit
+)
+
+/**
+ * Row of equal-width raised squircle tiles below the Bot profile header, matching iOS
+ * `AidenBotActionTiles`. Stacks vertically at large accessibility text scales.
+ */
+@Composable
+fun AidenBotActionTiles(
+    tiles: List<AidenBotActionTileItem>,
+    modifier: Modifier = Modifier
+) {
+    if (tiles.isEmpty()) return
+    val effectiveScale = LocalDensity.current.fontScale * AidenTheme.config.fontSize.scaleFactor
+    val stacked = effectiveScale >= 1.3f
+    if (stacked) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            tiles.forEach { tile ->
+                AidenBotActionTileButton(tile = tile, stacked = true, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    } else {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            tiles.forEach { tile ->
+                AidenBotActionTileButton(tile = tile, stacked = false, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenBotActionTileButton(
+    tile: AidenBotActionTileItem,
+    stacked: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val icon = when (tile.action) {
+        AidenBotGlanceAction.CHAT -> Icons.Outlined.ChatBubbleOutline
+        AidenBotGlanceAction.VOICE -> Icons.Outlined.GraphicEq
+        AidenBotGlanceAction.PAUSE -> Icons.Outlined.PauseCircle
+        AidenBotGlanceAction.RESUME -> Icons.Outlined.PlayCircle
+    }
+    Surface(
+        onClick = tile.onClick,
+        enabled = tile.enabled,
+        color = palette.raised,
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .heightIn(min = if (stacked) 56.dp else 72.dp)
+            .alpha(if (tile.enabled) 1f else 0.45f)
+    ) {
+        if (stacked) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(22.dp))
+                Text(
+                    text = tile.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    text = tile.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

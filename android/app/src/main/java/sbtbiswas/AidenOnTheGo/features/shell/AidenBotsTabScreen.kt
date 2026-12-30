@@ -2,7 +2,9 @@ package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -27,12 +29,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material3.DropdownMenu
@@ -54,6 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
@@ -77,13 +85,20 @@ import sbtbiswas.AidenOnTheGo.config.AppConfig
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotCanonicalAvatarView
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotHomeRow
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSemanticAvatarView
-import sbtbiswas.AidenOnTheGo.features.bots.AidenBotStatusChip
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotStatusTone
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotTemplatesSheet
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotTileStatus
+import sbtbiswas.AidenOnTheGo.features.bots.AidenMeetYourFirstBot
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotAvatarPresentation
+import sbtbiswas.AidenOnTheGo.features.bots.aidenBotHomeAvatarTarget
+import sbtbiswas.AidenOnTheGo.features.bots.aidenBotTileSecondaryColor
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotWashColor
+import sbtbiswas.AidenOnTheGo.features.bots.aidenReadableInk
+import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotAvatarState
 import sbtbiswas.AidenOnTheGo.features.bots.tileStatus
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.AidenBotConversationItem
+import sbtbiswas.AidenOnTheGo.models.AidenBotPreset
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.aidenCanonicalBotConversations
@@ -91,7 +106,7 @@ import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
@@ -99,6 +114,9 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Why a computer can't offer Bots to this phone. */
 enum class AidenBotsAvailabilityReason(@param:StringRes val titleRes: Int) {
@@ -184,7 +202,19 @@ data class AidenUnifiedBotRow(
 
     val lastActivityAt: Instant
         get() = bot.lastActiveAt ?: conversation?.updatedAt ?: bot.updatedAt
+
+    /** Sort timestamp matching iOS and Bots Home: latest conversation activity, else Bot update. */
+    val sortTimestamp: Instant
+        get() = conversation?.updatedAt ?: bot.updatedAt
 }
+
+/** Sorts unified Bot rows by most recent conversation activity (`conversation?.updatedAt ?: bot.updatedAt`). */
+fun aidenSortUnifiedBotRows(rows: List<AidenUnifiedBotRow>): List<AidenUnifiedBotRow> =
+    rows.sortedWith(
+        compareByDescending<AidenUnifiedBotRow> { it.sortTimestamp }
+            .thenBy { it.bot.name.lowercase(Locale.ROOT) }
+            .thenBy { it.bot.id }
+    )
 
 data class AidenUnifiedBotsSection(
     val instanceId: String,
@@ -208,7 +238,8 @@ data class AidenUnifiedBotsProjection(
         fun make(
             machines: List<AidenUnifiedBotMachine>,
             filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
-            query: String = ""
+            query: String = "",
+            sortByConversationActivity: Boolean = false
         ): AidenUnifiedBotsProjection {
             val uniqueMachines = machines.distinctBy { it.label.instanceId }
             val normalizedQuery = query.trim()
@@ -229,18 +260,13 @@ data class AidenUnifiedBotsProjection(
                 if (!filter.matches(machine.label.instanceId)) continue
                 val conversations = aidenCanonicalBotConversations(machine.conversations).associateBy { it.botId }
                 val rows = if (machine.availability.canOpen) {
-                    machine.bots
+                    val mapped = machine.bots
                         .asSequence()
                         .filter { bot ->
                             !searching ||
                                 bot.name.contains(normalizedQuery, ignoreCase = true) ||
                                 bot.purpose.contains(normalizedQuery, ignoreCase = true)
                         }
-                        .sortedWith(
-                            compareByDescending<AidenBotSummary> { it.updatedAt }
-                                .thenBy { it.name.lowercase(Locale.ROOT) }
-                                .thenBy { it.id }
-                        )
                         .map { bot ->
                             AidenUnifiedBotRow(
                                 id = AidenHostObjectId(machine.label.instanceId, machine.deviceId, bot.id),
@@ -250,6 +276,15 @@ data class AidenUnifiedBotsProjection(
                             )
                         }
                         .toList()
+                    if (sortByConversationActivity) {
+                        aidenSortUnifiedBotRows(mapped)
+                    } else {
+                        mapped.sortedWith(
+                            compareByDescending<AidenUnifiedBotRow> { it.bot.updatedAt }
+                                .thenBy { it.bot.name.lowercase(Locale.ROOT) }
+                                .thenBy { it.bot.id }
+                        )
+                    }
                 } else {
                     emptyList()
                 }
@@ -389,6 +424,9 @@ private fun AidenUnifiedBotCard(
     val homeRow = row.homeRow()
     val avatarColor = aidenBotAvatarPresentation(row.bot.avatar.semantic).color
     val wash = aidenBotWashColor(avatarColor, palette)
+    val tileSecondaryInk = remember(wash, palette) { aidenBotTileSecondaryColor(wash, palette) }
+    val avatarState = rememberAidenBotAvatarState(row.bot.id, aidenBotHomeAvatarTarget(homeRow))
+    val avatarWorking = avatarState?.isActive ?: homeRow.isWorking
     val preview = homeRow.previewText(
         needsYourOk = stringResource(R.string.bots_preview_needs_your_ok),
         waitingOnComputer = stringResource(R.string.bots_preview_waiting_on_computer),
@@ -476,18 +514,20 @@ private fun AidenUnifiedBotCard(
                             botCache = coordinator?.botCache,
                             name = row.bot.name,
                             size = 48.dp,
-                            working = homeRow.isWorking
+                            working = avatarWorking,
+                            state = avatarState
                         )
                     } else {
                         AidenBotSemanticAvatarView(
                             avatar = row.bot.avatar.semantic,
                             name = row.bot.name,
                             size = 48.dp,
-                            working = homeRow.isWorking
+                            working = avatarWorking,
+                            state = avatarState
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    AidenBotStatusChip(status = status)
+                    AidenBotTileStatusChip(status = status, wash = wash)
                 }
                 Spacer(Modifier.height(14.dp))
                 Spacer(Modifier.weight(1f))
@@ -502,7 +542,7 @@ private fun AidenUnifiedBotCard(
                 Text(
                     text = summary,
                     style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondary,
+                    color = tileSecondaryInk,
                     minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -548,6 +588,181 @@ private fun aidenBotTileStatusLabelRes(status: AidenBotTileStatus): Int = when (
     AidenBotTileStatus.DONE -> R.string.bots_status_done
     AidenBotTileStatus.FAILED -> R.string.bots_status_failed
     AidenBotTileStatus.IDLE -> R.string.bots_status_idle
+}
+
+/**
+ * Tile-aware status pill matching iOS `AidenBotTile`: shows the dotted-circle working glyph
+ * alongside Done/Failed/Paused icons and keeps >= 4.5:1 ink contrast against the tile's tinted wash.
+ */
+@Composable
+private fun AidenBotTileStatusChip(
+    status: AidenBotTileStatus,
+    wash: Color,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val toneColor: Color = when (status.tone) {
+        AidenBotStatusTone.NEUTRAL -> palette.secondary
+        AidenBotStatusTone.ACCENT -> palette.accent
+        AidenBotStatusTone.WARNING -> palette.warning
+        AidenBotStatusTone.SUCCESS -> palette.success
+        AidenBotStatusTone.DANGER -> palette.danger
+    }
+    val fill = if (status.tone == AidenBotStatusTone.NEUTRAL) {
+        palette.foreground.copy(alpha = 0.08f)
+    } else {
+        toneColor.copy(alpha = 0.14f)
+    }
+    val baseInk: Color = when (status.tone) {
+        AidenBotStatusTone.NEUTRAL -> palette.secondary
+        AidenBotStatusTone.ACCENT -> palette.accentText
+        AidenBotStatusTone.WARNING -> palette.warningText
+        AidenBotStatusTone.SUCCESS -> palette.successText
+        AidenBotStatusTone.DANGER -> palette.dangerText
+    }
+    val ink = remember(baseInk, wash, palette.foreground) {
+        aidenReadableInk(baseInk, toward = palette.foreground, on = listOf(wash), ratio = 4.5f)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .background(fill, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        when (status) {
+            AidenBotTileStatus.WORKING -> {
+                Canvas(modifier = Modifier.size(12.dp)) {
+                    val radius = size.minDimension * 0.36f
+                    val dotRadius = size.minDimension * 0.095f
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    for (i in 0 until 8) {
+                        val angle = i * (2.0 * PI / 8.0)
+                        drawCircle(
+                            color = ink,
+                            radius = dotRadius,
+                            center = Offset(
+                                x = cx + (radius * cos(angle)).toFloat(),
+                                y = cy + (radius * sin(angle)).toFloat()
+                            )
+                        )
+                    }
+                }
+            }
+            AidenBotTileStatus.DONE -> Icon(Icons.Default.Check, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.FAILED -> Icon(Icons.Default.Warning, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.PAUSED -> Icon(Icons.Default.Pause, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.NEEDS_YOU, AidenBotTileStatus.IDLE -> Unit
+        }
+        Text(
+            text = stringResource(status.labelRes),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = ink,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun AidenBotsAddActionButton(
+    enabled: Boolean,
+    hasTemplates: Boolean,
+    onNewBot: () -> Unit,
+    onBrowseTemplates: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        AidenBotsRoundIconButton(
+            icon = Icons.Outlined.Add,
+            contentDescription = stringResource(R.string.bots_new),
+            onClick = {
+                if (hasTemplates) menuOpen = true else onNewBot()
+            },
+            enabled = enabled
+        )
+        if (hasTemplates) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = palette.raised
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.bots_new)) },
+                    leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onNewBot()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.bots_browse_templates)) },
+                    leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onBrowseTemplates()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+    }
+}
+
+/** 2-column (or 1-column at large text scales) 160dp rounded tile skeleton grid matching the Bot gallery. */
+@Composable
+private fun AidenBotsTileSkeletonGrid(
+    columnCount: Int,
+    loadingDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val tileShape = RoundedCornerShape(24.dp)
+    val rows = if (columnCount > 1) 2 else 4
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clearAndSetSemantics { contentDescription = loadingDescription }
+    ) {
+        repeat(rows) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                repeat(columnCount) {
+                    Surface(
+                        color = palette.raised,
+                        shape = tileShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(160.dp)
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                AidenSkeletonBlock(width = 48.dp, height = 48.dp, shape = CircleShape)
+                                Spacer(Modifier.weight(1f))
+                                AidenSkeletonBlock(width = 56.dp, height = 22.dp, shape = RoundedCornerShape(50))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            AidenSkeletonBlock(modifier = Modifier.fillMaxWidth(0.72f), height = 16.dp)
+                            AidenSkeletonBlock(modifier = Modifier.fillMaxWidth(0.9f), height = 12.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -660,6 +875,10 @@ fun AidenBotsTabScreen(
     onOpenBotMemory: ((AidenHostObjectId, AidenBotSummary) -> Unit)? = null,
     onOpenBotAdvanced: ((AidenHostObjectId, AidenBotSummary) -> Unit)? = null,
     onDeleteBot: ((AidenHostObjectId, AidenBotSummary) -> Unit)? = null,
+    presets: List<AidenBotPreset> = emptyList(),
+    startingPresetId: String? = null,
+    onSelectTemplate: ((AidenBotPreset) -> Unit)? = null,
+    onOpenTemplateBot: ((String) -> Unit)? = null,
     onRefresh: () -> Unit = {},
     isRefreshing: Boolean = false,
     isLoading: Boolean = false,
@@ -703,8 +922,15 @@ fun AidenBotsTabScreen(
         }
     }
 
+    var showTemplatesSheet by remember { mutableStateOf(false) }
+    val hasTemplates = presets.isNotEmpty() && onSelectTemplate != null
+
     val projection = remember(machines, activeFilter) {
-        AidenUnifiedBotsProjection.make(machines = machines, filter = activeFilter)
+        AidenUnifiedBotsProjection.make(
+            machines = machines,
+            filter = activeFilter,
+            sortByConversationActivity = true
+        )
     }
     val lastSectionWithRows = projection.sections.indexOfLast { it.rows.isNotEmpty() }
     val savedListName = stringResource(R.string.shell_area_bots)
@@ -758,11 +984,11 @@ fun AidenBotsTabScreen(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    AidenBotsRoundIconButton(
-                        icon = Icons.Outlined.Add,
-                        contentDescription = stringResource(R.string.bots_new),
-                        onClick = onNewBot,
-                        enabled = canCreate
+                    AidenBotsAddActionButton(
+                        enabled = canCreate,
+                        hasTemplates = hasTemplates,
+                        onNewBot = onNewBot,
+                        onBrowseTemplates = { showTemplatesSheet = true }
                     )
                 }
             }
@@ -810,11 +1036,11 @@ fun AidenBotsTabScreen(
                                 }
                             }
                             if (!showTopBar) {
-                                AidenBotsRoundIconButton(
-                                    icon = Icons.Outlined.Add,
-                                    contentDescription = stringResource(R.string.bots_new),
-                                    onClick = onNewBot,
-                                    enabled = canCreate
+                                AidenBotsAddActionButton(
+                                    enabled = canCreate,
+                                    hasTemplates = hasTemplates,
+                                    onNewBot = onNewBot,
+                                    onBrowseTemplates = { showTemplatesSheet = true }
                                 )
                             }
                         }
@@ -831,9 +1057,9 @@ fun AidenBotsTabScreen(
                     }
                     when {
                         isLoading && machines.isEmpty() -> item(key = "loading") {
-                            AidenSkeletonList(
-                                count = 4,
-                                loadingDescription = stringResource(R.string.state_loading)
+                            AidenBotsTileSkeletonGrid(
+                                columnCount = columnCount,
+                                loadingDescription = stringResource(R.string.bots_loading_grid)
                             )
                         }
                         machines.isEmpty() -> item(key = "no-computers") {
@@ -861,7 +1087,11 @@ fun AidenBotsTabScreen(
                         projection.sections.isEmpty() -> item(key = "empty") {
                             AidenBotsEmptyState(
                                 canOpenNewBot = projection.canOpenNewBot,
-                                onNewBot = onNewBot
+                                onNewBot = onNewBot,
+                                presets = presets,
+                                startingPresetId = startingPresetId,
+                                onSelectTemplate = onSelectTemplate,
+                                onOpenTemplateBot = onOpenTemplateBot
                             )
                         }
                         else -> {
@@ -966,7 +1196,11 @@ fun AidenBotsTabScreen(
                                 item(key = "empty-after-filter") {
                                     AidenBotsEmptyState(
                                         canOpenNewBot = projection.canOpenNewBot,
-                                        onNewBot = onNewBot
+                                        onNewBot = onNewBot,
+                                        presets = presets,
+                                        startingPresetId = startingPresetId,
+                                        onSelectTemplate = onSelectTemplate,
+                                        onOpenTemplateBot = onOpenTemplateBot
                                     )
                                 }
                             }
@@ -976,24 +1210,69 @@ fun AidenBotsTabScreen(
             }
         }
     }
+
+    if (showTemplatesSheet && hasTemplates) {
+        AidenBotTemplatesSheet(
+            presets = presets,
+            isBusy = startingPresetId != null,
+            canCreate = canCreate,
+            onDismiss = { showTemplatesSheet = false },
+            onUse = { preset ->
+                showTemplatesSheet = false
+                onSelectTemplate(preset)
+            },
+            onOpen = { existingBotId ->
+                showTemplatesSheet = false
+                if (onOpenTemplateBot != null) {
+                    onOpenTemplateBot(existingBotId)
+                } else {
+                    presets.firstOrNull { it.existingBotId == existingBotId }?.let { onSelectTemplate(it) }
+                }
+            }
+        )
+    }
 }
 
 @Composable
-private fun AidenBotsEmptyState(canOpenNewBot: Boolean, onNewBot: () -> Unit) {
-    AidenEmptyState(
-        icon = Icons.Outlined.Forum,
-        title = stringResource(R.string.bots_empty_title),
-        body = stringResource(R.string.bots_empty_body),
-        action = if (canOpenNewBot) {
-            {
-                AidenPrimaryButton(
-                    text = stringResource(R.string.bots_new),
-                    onClick = onNewBot,
-                    leadingIcon = Icons.Outlined.Add
-                )
+private fun AidenBotsEmptyState(
+    canOpenNewBot: Boolean,
+    onNewBot: () -> Unit,
+    presets: List<AidenBotPreset> = emptyList(),
+    startingPresetId: String? = null,
+    onSelectTemplate: ((AidenBotPreset) -> Unit)? = null,
+    onOpenTemplateBot: ((String) -> Unit)? = null
+) {
+    if (presets.isNotEmpty() && onSelectTemplate != null && canOpenNewBot) {
+        AidenMeetYourFirstBot(
+            presets = presets,
+            startingPresetId = startingPresetId,
+            onStartChat = { preset ->
+                val existing = preset.existingBotId
+                if (existing != null && onOpenTemplateBot != null) {
+                    onOpenTemplateBot(existing)
+                } else {
+                    onSelectTemplate(preset)
+                }
+            },
+            onCreateMyOwn = onNewBot,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+    } else {
+        AidenEmptyState(
+            icon = Icons.Outlined.Forum,
+            title = stringResource(R.string.bots_empty_title),
+            body = stringResource(R.string.bots_empty_body),
+            action = if (canOpenNewBot) {
+                {
+                    AidenPrimaryButton(
+                        text = stringResource(R.string.bots_new),
+                        onClick = onNewBot,
+                        leadingIcon = Icons.Outlined.Add
+                    )
+                }
+            } else {
+                null
             }
-        } else {
-            null
-        }
-    )
+        )
+    }
 }

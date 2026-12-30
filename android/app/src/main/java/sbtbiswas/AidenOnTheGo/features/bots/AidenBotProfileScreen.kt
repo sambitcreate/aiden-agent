@@ -1,11 +1,14 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,15 +26,26 @@ import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
@@ -40,7 +54,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -59,12 +72,18 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.shared.AidenReadPresentation
 import sbtbiswas.AidenOnTheGo.models.*
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.time.Instant
 
 /**
@@ -116,9 +135,12 @@ fun AidenBotProfileScreen(
     onNavigateToAllowed: (String) -> Unit = {},
     onBotMutated: () -> Unit = {},
     botDeleter: AidenBotDeleter? = null,
-    onBotDeleted: () -> Unit = onNavigateBack
+    onBotDeleted: () -> Unit = onNavigateBack,
+    onOpenChat: (() -> Unit)? = null,
+    onStartVoice: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -137,7 +159,8 @@ fun AidenBotProfileScreen(
 
     var bot by remember(botId) { mutableStateOf(coordinator.botCache.getBotDetail(botId)) }
     var isLoading by remember(botId) { mutableStateOf(false) }
-    // Bumped by Try Again to rerun the read.
+    var isRefreshing by remember(botId) { mutableStateOf(false) }
+    // Bumped by Try Again and PullToRefresh to rerun the read.
     var readAttempt by remember(botId) { mutableIntStateOf(0) }
     var loadFailed by remember(botId) { mutableStateOf(false) }
     var nameText by remember(botId) { mutableStateOf(bot?.name.orEmpty()) }
@@ -146,8 +169,12 @@ fun AidenBotProfileScreen(
     var showPhotoMenu by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
+    var confirmingPhotoRemoval by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var pendingPhotoPreview by remember(botId) { mutableStateOf<Bitmap?>(null) }
+    var pendingPhotoPickId by remember(botId) { mutableLongStateOf(0L) }
+    val scrollState = rememberScrollState()
     // Name, subtitle and character edits apply at once and save in the background (R15).
     val saveHost = remember(client) { coordinator.botSaveHost() }
     var editor by remember(botId) { mutableStateOf<AidenBotIdentityEditor?>(null) }
@@ -318,14 +345,11 @@ fun AidenBotProfileScreen(
     val photoPicks = remember { java.util.concurrent.atomic.AtomicLong() }
     val photoUploads = remember { Mutex() }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val currentBot = bot ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (bot == null || uri == null) return@rememberLauncherForActivityResult
         val pick = photoPicks.incrementAndGet()
         scope.launch {
-            val current = try {
-                val bytes = aidenReadPickedPhoto(context, uri)
-                if (pick != photoPicks.get()) return@launch
-                avatarModel.setCandidate(bytes)
+            val bytes = try {
+                aidenReadPickedPhoto(context, uri)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AidenBotGeneratedAvatarError) {
@@ -335,19 +359,81 @@ fun AidenBotProfileScreen(
                 if (pick == photoPicks.get()) actionError = AidenBotGeneratedAvatarError.InvalidImage.messageText
                 return@launch
             }
-            // A later pick superseded this one, or it failed; only the latest selection uploads.
-            if (!current) return@launch
-            // One upload at a time: a pick made during an upload waits for it, then uploads against
-            // the Bot that upload left, so the latest photo is the one the Mac keeps.
+            if (pick != photoPicks.get()) return@launch
+            val ready = try {
+                avatarModel.setCandidate(bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!ready || pick != photoPicks.get()) return@launch
+            val preview = withContext(Dispatchers.Default) {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+            if (pick == photoPicks.get()) {
+                pendingPhotoPreview = preview
+                pendingPhotoPickId = pick
+                actionError = null
+            }
+        }
+    }
+
+    fun confirmPendingPhotoUpload() {
+        val currentBot = bot ?: return
+        val pick = pendingPhotoPickId
+        scope.launch {
             photoUploads.withLock {
                 if (pick != photoPicks.get() || !avatarModel.hasCandidate) return@withLock
                 val target = bot ?: currentBot
                 var updated: AidenBotDetail? = null
                 avatarModel.uploadAvatar(target.id, avatarModel.expectedAvatarRevision(target)) { updated = it }
-                updated?.let { accept(it, confirmed = true) }
+                if (updated != null) {
+                    pendingPhotoPreview = null
+                    accept(updated, confirmed = true)
+                }
             }
         }
     }
+
+    fun togglePaused() {
+        val cl = client ?: return
+        val current = bot ?: return
+        if (isChangingPause) return
+        val paused = current.paused
+        val pairing = coordinator.activeInstanceId
+        isChangingPause = true
+        actionError = null
+        scope.launch {
+            try {
+                val next = pauseControl.set(AidenRemoteBotPauseTransport(cl), current, pause = !paused)
+                if (next != null && coordinator.holdsReadAuthority(cl, pairing)) {
+                    bot = next
+                    onBotMutated()
+                    readAttempt += 1
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                actionError = resources.getString(
+                    if (paused) R.string.bot_profile_resume_failed else R.string.bot_profile_pause_failed,
+                    current.name
+                )
+            } finally {
+                isChangingPause = false
+            }
+        }
+    }
+
+    val headerWash = bot?.let { aidenBotWashColor(aidenBotAvatarPresentation(it.avatar.semantic).color, palette) } ?: palette.canvas
+    val headerScrolledAway by remember { derivedStateOf { scrollState.value > 160 } }
+    val topBarColor by animateColorAsState(
+        targetValue = if (bot != null && !headerScrolledAway) headerWash else palette.canvas,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "BotProfileTopBarWash"
+    )
 
     Scaffold(
         containerColor = palette.canvas,
@@ -386,33 +472,7 @@ fun AidenBotProfileScreen(
                                     enabled = !isChangingPause,
                                     onClick = {
                                         showMenu = false
-                                        val cl = client
-                                        val current = bot
-                                        if (cl != null && current != null) {
-                                            val pairing = coordinator.activeInstanceId
-                                            isChangingPause = true
-                                            actionError = null
-                                            scope.launch {
-                                                try {
-                                                    val next = pauseControl.set(AidenRemoteBotPauseTransport(cl), current, pause = !paused)
-                                                    if (next != null && coordinator.holdsReadAuthority(cl, pairing)) {
-                                                        // Shown at once; the Mac's own Bot replaces it on the reread.
-                                                        bot = next
-                                                        onBotMutated()
-                                                        readAttempt += 1
-                                                    }
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (_: Exception) {
-                                                    actionError = resources.getString(
-                                                        if (paused) R.string.bot_profile_resume_failed else R.string.bot_profile_pause_failed,
-                                                        current.name
-                                                    )
-                                                } finally {
-                                                    isChangingPause = false
-                                                }
-                                            }
-                                        }
+                                        togglePaused()
                                     }
                                 )
                             }
@@ -429,7 +489,7 @@ fun AidenBotProfileScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.canvas)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = topBarColor)
             )
         }
     ) { padding ->
@@ -452,252 +512,349 @@ fun AidenBotProfileScreen(
                     { AidenTonalButton(text = stringResource(R.string.action_try_again), onClick = { readAttempt += 1 }) }
                 } else null
             )
-            else -> Column(
+            else -> PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    if (isRefreshing) return@PullToRefreshBox
+                    scope.launch {
+                        isRefreshing = true
+                        try {
+                            readAttempt += 1
+                            allowedController?.load()
+                            val cl = client
+                            val requestInstance = coordinator.activeInstanceId
+                            if (cl != null && supportsMemory) {
+                                runCatching { cl.botMemory(botId) }.getOrNull()?.let { view ->
+                                    if (coordinator.holdsReadAuthority(cl, requestInstance)) memory = view
+                                }
+                            }
+                            if (cl != null) {
+                                runCatching { cl.botCapabilityCatalog(botId) }.getOrNull()?.let { fresh ->
+                                    if (coordinator.holdsReadAuthority(cl, requestInstance)) catalog = fresh
+                                }
+                            }
+                            onBotMutated()
+                        } finally {
+                            isRefreshing = false
+                        }
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .aidenReadableWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = AidenUi.ScreenGutter, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                val changePhotoLabel = stringResource(R.string.bot_profile_change_photo)
-                val photoOptionsLabel = stringResource(R.string.bot_profile_photo_options)
-                val listed = botList?.bots?.firstOrNull { it.id == current.id }
-                val headerLine = AidenBotProfileGlance.headerLine(
-                    machineName = coordinator.installationStore.activeInstallation?.name,
-                    sessionState = current.sessionState,
-                    paused = current.paused,
-                    lastActive = listed?.lastActiveAt,
-                    now = profileNow,
-                    pausedWord = stringResource(R.string.bots_status_paused),
-                    workingWord = stringResource(R.string.bots_status_working),
-                    needsModelWord = stringResource(R.string.bot_glance_needs_model),
-                    unavailableWord = stringResource(R.string.bot_glance_unavailable),
-                    runsOnFormat = stringResource(R.string.bot_glance_runs_on),
-                    activeAgoFormat = stringResource(R.string.bot_glance_active_ago),
-                    justNow = stringResource(R.string.bots_age_just_now),
-                    minutesAgoFormat = stringResource(R.string.bots_age_minutes),
-                    hoursAgoFormat = stringResource(R.string.bots_age_hours),
-                    daysAgoFormat = stringResource(R.string.bots_age_days)
-                )
-                AidenBotProfileGlanceHeader(
-                    avatar = current.avatar,
-                    name = current.name,
-                    line = headerLine,
-                    coordinator = coordinator,
-                    botId = current.id,
-                    state = if (!current.paused && current.sessionState == AidenBotSessionState.RUNNING) AidenBotAvatarState.THINKING else null,
-                    onAvatarClick = { showPhotoMenu = true },
-                    avatarClickLabel = changePhotoLabel,
-                    avatarOverlay = {
-                        // A photo on its way shimmers over the face, never a spinner (R15).
-                        if (photoPhase == AidenBotGeneratedAvatarPhase.UPLOADING || photoPhase == AidenBotGeneratedAvatarPhase.REVERTING) {
-                            val saving = stringResource(R.string.bot_avatar_saving)
-                            AidenSkeletonBlock(
-                                width = 96.dp,
-                                height = 96.dp,
-                                shape = CircleShape,
-                                modifier = Modifier.align(Alignment.Center).alpha(0.7f).semantics { stateDescription = saving }
-                            )
-                        }
-                        Box(Modifier.align(Alignment.BottomEnd)) {
-                            Surface(
-                                onClick = { showPhotoMenu = true },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .semantics { contentDescription = photoOptionsLabel }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            DropdownMenu(expanded = showPhotoMenu, onDismissRequest = { showPhotoMenu = false }, containerColor = palette.raised) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.bot_profile_choose_photo)) },
-                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                                    onClick = {
-                                        showPhotoMenu = false
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding()
+                        .verticalScroll(scrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    val changePhotoLabel = stringResource(R.string.bot_profile_change_photo)
+                    val photoOptionsLabel = stringResource(R.string.bot_profile_photo_options)
+                    val listed = botList?.bots?.firstOrNull { it.id == current.id }
+                    val headerLine = AidenBotProfileGlance.headerLine(
+                        machineName = coordinator.installationStore.activeInstallation?.name,
+                        sessionState = current.sessionState,
+                        paused = current.paused,
+                        lastActive = listed?.lastActiveAt,
+                        now = profileNow,
+                        pausedWord = stringResource(R.string.bots_status_paused),
+                        workingWord = stringResource(R.string.bots_status_working),
+                        needsModelWord = stringResource(R.string.bot_glance_needs_model),
+                        unavailableWord = stringResource(R.string.bot_glance_unavailable),
+                        runsOnFormat = stringResource(R.string.bot_glance_runs_on),
+                        activeAgoFormat = stringResource(R.string.bot_glance_active_ago),
+                        justNow = stringResource(R.string.bots_age_just_now),
+                        minutesAgoFormat = stringResource(R.string.bots_age_minutes),
+                        hoursAgoFormat = stringResource(R.string.bots_age_hours),
+                        daysAgoFormat = stringResource(R.string.bots_age_days)
+                    )
+                    AidenBotProfileGlanceHeader(
+                        avatar = current.avatar,
+                        name = current.name,
+                        line = headerLine,
+                        coordinator = coordinator,
+                        botId = current.id,
+                        state = if (!current.paused && current.sessionState == AidenBotSessionState.RUNNING) AidenBotAvatarState.THINKING else null,
+                        onAvatarClick = { showPhotoMenu = true },
+                        avatarClickLabel = changePhotoLabel,
+                        avatarOverlay = {
+                            val candidateBitmap = pendingPhotoPreview
+                            if (candidateBitmap != null) {
+                                Image(
+                                    bitmap = candidateBitmap.asImageBitmap(),
+                                    contentDescription = stringResource(R.string.bot_profile_photo_preview_cd),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(96.dp)
+                                        .clip(CircleShape)
+                                        .align(Alignment.Center)
                                 )
-                                if (current.avatar.asset != null) {
+                            }
+                            // A photo on its way shimmers over the face, never a spinner (R15).
+                            if (photoPhase == AidenBotGeneratedAvatarPhase.UPLOADING || photoPhase == AidenBotGeneratedAvatarPhase.REVERTING) {
+                                val saving = stringResource(R.string.bot_avatar_saving)
+                                AidenSkeletonBlock(
+                                    width = 96.dp,
+                                    height = 96.dp,
+                                    shape = CircleShape,
+                                    modifier = Modifier.align(Alignment.Center).alpha(0.7f).semantics { stateDescription = saving }
+                                )
+                            }
+                            Box(Modifier.align(Alignment.BottomEnd)) {
+                                Surface(
+                                    onClick = { showPhotoMenu = true },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .semantics { contentDescription = photoOptionsLabel }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                DropdownMenu(expanded = showPhotoMenu, onDismissRequest = { showPhotoMenu = false }, containerColor = palette.raised) {
                                     DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.bot_profile_remove_photo)) },
-                                        leadingIcon = { Icon(Icons.Default.HideImage, contentDescription = null) },
+                                        text = { Text(stringResource(R.string.bot_profile_choose_photo)) },
+                                        leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
                                         onClick = {
                                             showPhotoMenu = false
-                                            scope.launch {
-                                                avatarModel.deleteAvatar(current.id, avatarModel.expectedAvatarRevision(current)) { updated ->
-                                                    scope.launch { accept(updated, confirmed = true) }
-                                                }
-                                            }
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                         }
                                     )
+                                    if (current.avatar.asset != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.bot_profile_remove_photo)) },
+                                            leadingIcon = { Icon(Icons.Default.HideImage, contentDescription = null) },
+                                            onClick = {
+                                                showPhotoMenu = false
+                                                confirmingPhotoRemoval = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                )
-                photoError?.let { Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall) }
-
-                Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        AidenBotInlineField(
-                            value = nameText,
-                            onValueChange = { nameText = it.take(AidenBotWire.MAX_NAME_LENGTH) },
-                            placeholder = stringResource(R.string.bot_field_name),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, color = palette.foreground),
-                            onCommit = { saveText() },
-                            onDone = { focusManager.clearFocus() }
-                        )
-                        HorizontalDivider(color = palette.canvas, modifier = Modifier.padding(horizontal = 16.dp))
-                        AidenBotInlineField(
-                            value = subtitleText,
-                            onValueChange = { subtitleText = it.take(AidenBotWire.MAX_PURPOSE_LENGTH) },
-                            placeholder = stringResource(R.string.bot_profile_subtitle_placeholder),
-                            style = MaterialTheme.typography.bodyLarge.copy(color = palette.secondary),
-                            onCommit = { saveText() },
-                            onDone = { focusManager.clearFocus() }
-                        )
-                    }
-                }
-
-                // Never held back while a save runs: each pick shows at once and saves after the last.
-                AidenBotCharacterCard(
-                    recipe = AidenBotCharacter.recipe(current.avatar.semantic),
-                    onChange = ::saveCharacter
-                )
-
-                Surface(
-                    onClick = { onNavigateToEditBot(current.id) },
-                    color = palette.raised,
-                    shape = MaterialTheme.shapes.large,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp)
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aidenReadableWidth()
+                            .padding(horizontal = AidenUi.ScreenGutter, vertical = 12.dp)
                     ) {
-                        Icon(Icons.Default.Description, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text(stringResource(R.string.bot_profile_instructions), style = MaterialTheme.typography.bodyLarge, color = palette.foreground, modifier = Modifier.weight(1f))
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
-                    }
-                }
-
-                if (supportsAllowed) {
-                    Surface(onClick = { onNavigateToAllowed(current.id) }, color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.heightIn(min = 56.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.bot_profile_allowed_without_asking),style = MaterialTheme.typography.bodyLarge,color = palette.foreground,modifier = Modifier.weight(1f))
-                            allowedState?.countSummary?.let { Text(it,color = palette.secondary) }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,null,tint = palette.secondary)
+                        if (pendingPhotoPreview != null) {
+                            val isUploading = photoPhase == AidenBotGeneratedAvatarPhase.UPLOADING
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AidenTonalButton(
+                                    text = stringResource(R.string.action_cancel),
+                                    enabled = !isUploading,
+                                    onClick = {
+                                        photoPicks.incrementAndGet()
+                                        pendingPhotoPreview = null
+                                    }
+                                )
+                                AidenPrimaryButton(
+                                    text = if (isUploading) stringResource(R.string.action_saving) else stringResource(R.string.bot_profile_use_photo),
+                                    enabled = !isUploading && avatarModel.hasCandidate,
+                                    onClick = ::confirmPendingPhotoUpload
+                                )
+                            }
                         }
-                    }
-                }
-                if (supportsMemory) {
-                    AidenBotMemoryChipsCard(
-                        memory = memory,
-                        onManage = { onNavigateToMemory(current.id) },
-                        isLoading = memoryLoading
-                    )
-                }
-                val currentCatalog = catalog
-                if (currentCatalog != null) {
-                    AidenBotCanUseCard(
-                        items = AidenBotProfileGlance.canUseItems(
-                            access = current.access,
-                            catalog = currentCatalog,
-                            shellLabel = stringResource(R.string.bot_glance_shell)
-                        ),
-                        onManage = { showAdvanced = true }
-                    )
-                } else if (catalogLoading) {
-                    AidenBotCanUseCard(
-                        items = emptyList(),
-                        onManage = { showAdvanced = true },
-                        isLoading = true
-                    )
-                } else {
-                    Surface(
-                        onClick = { showAdvanced = true },
-                        color = palette.raised,
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                stringResource(R.string.bot_glance_can_use_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.secondary
+                        photoError?.let { Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall) }
+
+                        val actionTiles = AidenBotProfileGlance.actions(
+                            offersVoice = onStartVoice != null,
+                            canPause = canPause,
+                            paused = current.paused
+                        ).map { action ->
+                            AidenBotActionTileItem(
+                                action = action,
+                                title = stringResource(action.titleRes),
+                                enabled = when (action) {
+                                    AidenBotGlanceAction.PAUSE, AidenBotGlanceAction.RESUME -> !isChangingPause
+                                    else -> true
+                                },
+                                onClick = {
+                                    when (action) {
+                                        AidenBotGlanceAction.CHAT -> {
+                                            if (onOpenChat != null) {
+                                                onOpenChat()
+                                            } else {
+                                                val chatId = aidenCanonicalBotConversations(
+                                                    coordinator.botCache.botConversations.value?.conversations.orEmpty()
+                                                ).firstOrNull { it.botId == current.id }?.chatId
+                                                if (chatId != null) onNavigateToChat(chatId) else onNavigateBack()
+                                            }
+                                        }
+                                        AidenBotGlanceAction.VOICE -> onStartVoice?.invoke()
+                                        AidenBotGlanceAction.PAUSE, AidenBotGlanceAction.RESUME -> togglePaused()
+                                    }
+                                }
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(current.access.summary, style = MaterialTheme.typography.bodyLarge, color = palette.foreground, modifier = Modifier.weight(1f))
+                        }
+                        AidenBotActionTiles(tiles = actionTiles)
+
+                        Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+                            Column {
+                                AidenBotInlineField(
+                                    value = nameText,
+                                    onValueChange = { nameText = it.take(AidenBotWire.MAX_NAME_LENGTH) },
+                                    placeholder = stringResource(R.string.bot_field_name),
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, color = palette.foreground),
+                                    onCommit = { saveText() },
+                                    onDone = { focusManager.clearFocus() }
+                                )
+                                HorizontalDivider(color = palette.canvas, modifier = Modifier.padding(horizontal = 16.dp))
+                                AidenBotInlineField(
+                                    value = subtitleText,
+                                    onValueChange = { subtitleText = it.take(AidenBotWire.MAX_PURPOSE_LENGTH) },
+                                    placeholder = stringResource(R.string.bot_profile_subtitle_placeholder),
+                                    style = MaterialTheme.typography.bodyLarge.copy(color = palette.secondary),
+                                    onCommit = { saveText() },
+                                    onDone = { focusManager.clearFocus() }
+                                )
+                            }
+                        }
+
+                        // Never held back while a save runs: each pick shows at once and saves after the last.
+                        AidenBotCharacterCard(
+                            recipe = AidenBotCharacter.recipe(current.avatar.semantic),
+                            onChange = ::saveCharacter
+                        )
+
+                        Surface(
+                            onClick = { onNavigateToEditBot(current.id) },
+                            color = palette.raised,
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp)
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Text(stringResource(R.string.bot_profile_instructions), style = MaterialTheme.typography.bodyLarge, color = palette.foreground, modifier = Modifier.weight(1f))
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
                             }
                         }
-                    }
-                }
 
-                if (serverInfo?.supportsBotPeers == true) {
-                    Surface(onClick={onNavigateToPeers(current.id)},color=palette.raised,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth()) {
-                        Row(Modifier.heightIn(min=56.dp).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Text(stringResource(R.string.bot_peers_title),style=MaterialTheme.typography.bodyLarge,modifier=Modifier.weight(1f))
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,contentDescription=null,tint=palette.secondary)
+                        if (serverInfo?.supportsBotRoutines == true) {
+                            AidenBotRoutinesSection(
+                                botId = current.id,
+                                client = client,
+                                offersSuggestions = serverInfo?.supportsBotProactive == true
+                            )
+                        }
+
+                        if (supportsMemory) {
+                            AidenBotMemoryChipsCard(
+                                memory = memory,
+                                onManage = { onNavigateToMemory(current.id) },
+                                isLoading = memoryLoading
+                            )
+                        }
+                        val currentCatalog = catalog
+                        if (currentCatalog != null) {
+                            AidenBotCanUseCard(
+                                items = AidenBotProfileGlance.canUseItems(
+                                    access = current.access,
+                                    catalog = currentCatalog,
+                                    shellLabel = stringResource(R.string.bot_glance_shell)
+                                ),
+                                onManage = { showAdvanced = true }
+                            )
+                        } else if (catalogLoading) {
+                            AidenBotCanUseCard(
+                                items = emptyList(),
+                                onManage = { showAdvanced = true },
+                                isLoading = true
+                            )
+                        } else {
+                            Surface(
+                                onClick = { showAdvanced = true },
+                                color = palette.raised,
+                                shape = MaterialTheme.shapes.large,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        stringResource(R.string.bot_glance_can_use_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.secondary
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(current.access.summary, style = MaterialTheme.typography.bodyLarge, color = palette.foreground, modifier = Modifier.weight(1f))
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
+                                    }
+                                }
+                            }
+                        }
+
+                        val moreRows = buildList<AidenBotProfileMoreRow> {
+                            if (supportsAllowed) {
+                                add(
+                                    AidenBotProfileMoreRow(
+                                        icon = Icons.Outlined.VerifiedUser,
+                                        title = stringResource(R.string.bot_profile_allowed_without_asking),
+                                        summary = allowedState?.countSummary,
+                                        onClick = { onNavigateToAllowed(current.id) }
+                                    )
+                                )
+                            }
+                            if (serverInfo?.supportsBotOpenWork == true) {
+                                add(
+                                    AidenBotProfileMoreRow(
+                                        icon = Icons.Outlined.Checklist,
+                                        title = stringResource(R.string.bot_open_work_title),
+                                        onClick = { onNavigateToOpenWork(current.id) }
+                                    )
+                                )
+                            }
+                            if (serverInfo?.supportsBotPeers == true) {
+                                add(
+                                    AidenBotProfileMoreRow(
+                                        icon = Icons.Outlined.Forum,
+                                        title = stringResource(R.string.bot_peers_title),
+                                        onClick = { onNavigateToPeers(current.id) }
+                                    )
+                                )
+                            }
+                            if (serverInfo?.supportsBotRoutineModels == true) {
+                                add(
+                                    AidenBotProfileMoreRow(
+                                        icon = Icons.Outlined.Tune,
+                                        title = stringResource(R.string.bot_routine_models_title),
+                                        onClick = { onNavigateToRoutineModels(current.id) }
+                                    )
+                                )
+                            }
+                            if (serverInfo?.supportsBotWatches == true) {
+                                add(
+                                    AidenBotProfileMoreRow(
+                                        icon = Icons.Outlined.NotificationsActive,
+                                        title = stringResource(R.string.bot_watches_title),
+                                        onClick = { onNavigateToWatches(current.id) }
+                                    )
+                                )
+                            }
+                        }
+                        if (moreRows.isNotEmpty()) {
+                            AidenBotProfileMoreCard(rows = moreRows)
+                        }
+
+                        (editState?.failure?.let { stringResource(aidenBotSaveFailureText(it)) } ?: actionError)?.let {
+                            Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                }
-                if (serverInfo?.supportsBotRoutineModels == true) {
-                    Surface(onClick = { onNavigateToRoutineModels(current.id) }, color = palette.raised,
-                        shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp)) {
-                            Text(stringResource(R.string.bot_routine_models_title), style = MaterialTheme.typography.bodyLarge,
-                                color = palette.foreground, modifier = Modifier.weight(1f))
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
-                        }
-                    }
-                }
-
-                if (serverInfo?.supportsBotOpenWork == true) {
-                    Surface(onClick = { onNavigateToOpenWork(current.id) }, color = palette.raised,
-                        shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp)) {
-                            Text(stringResource(R.string.bot_open_work_title), style = MaterialTheme.typography.bodyLarge,
-                                color = palette.foreground, modifier = Modifier.weight(1f))
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
-                        }
-                    }
-                }
-
-                if (serverInfo?.supportsBotWatches == true) {
-                    Surface(onClick = { onNavigateToWatches(current.id) }, color = palette.raised,
-                        shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp)) {
-                            Text(stringResource(R.string.bot_watches_title), style = MaterialTheme.typography.bodyLarge,
-                                color = palette.foreground, modifier = Modifier.weight(1f))
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
-                        }
-                    }
-                }
-
-                if (serverInfo?.supportsBotRoutines == true) {
-                    AidenBotRoutinesSection(
-                        botId = current.id,
-                        client = client,
-                        offersSuggestions = serverInfo?.supportsBotProactive == true
-                    )
-                }
-
-                (editState?.failure?.let { stringResource(aidenBotSaveFailureText(it)) } ?: actionError)?.let {
-                    Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -728,6 +885,31 @@ fun AidenBotProfileScreen(
             chatActivityHost = remember(client) { coordinator.botChatActivityHost() },
             // The baseline only: unsaved name or subtitle edits stay, and the host has cached the pick.
             onChatActivitySaved = { bot = it }
+        )
+    }
+
+    if (confirmingPhotoRemoval && current != null) {
+        AlertDialog(
+            onDismissRequest = { confirmingPhotoRemoval = false },
+            title = { Text(stringResource(R.string.bot_profile_remove_photo_title)) },
+            text = { Text(stringResource(R.string.bot_profile_remove_photo_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.bot_profile_remove_photo),
+                    destructive = true,
+                    onClick = {
+                        confirmingPhotoRemoval = false
+                        scope.launch {
+                            avatarModel.deleteAvatar(current.id, avatarModel.expectedAvatarRevision(current)) { updated ->
+                                scope.launch { accept(updated, confirmed = true) }
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = { AidenDialogDismissButton(onClick = { confirmingPhotoRemoval = false }) },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised
         )
     }
 
@@ -762,6 +944,71 @@ fun AidenBotProfileScreen(
                 }
             }
         )
+    }
+}
+
+private data class AidenBotProfileMoreRow(
+    val icon: ImageVector,
+    val title: String,
+    val summary: String? = null,
+    val onClick: () -> Unit
+)
+
+/** Grouped "More" card matching iOS `AidenBotProfileMoreCard`. */
+@Composable
+private fun AidenBotProfileMoreCard(rows: List<AidenBotProfileMoreRow>) {
+    val palette = AidenTheme.palette
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.bot_profile_more_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            color = palette.raised,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) {
+                        HorizontalDivider(color = palette.canvas, modifier = Modifier.padding(start = 52.dp))
+                    }
+                    Surface(
+                        onClick = row.onClick,
+                        color = palette.raised,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            Icon(row.icon, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = row.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.foreground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            row.summary?.let { summary ->
+                                Text(
+                                    text = summary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.secondary,
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

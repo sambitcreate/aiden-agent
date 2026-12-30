@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -505,44 +506,90 @@ fun AidenBotConnectionHintRow(hint: AidenBotConnectionHint?, onTryAgain: () -> U
 
 @Composable
 private fun AidenBotConnectionHintContent(hint: AidenBotConnectionHint, onTryAgain: () -> Unit) {
+    val palette = AidenTheme.palette
     val text = aidenBotChatTextColors(MaterialTheme.colorScheme)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .heightIn(min = 24.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }
     ) {
-        when (hint) {
-            AidenBotConnectionHint.CONNECTING -> Text(
-                stringResource(R.string.bot_session_connecting),
-                style = MaterialTheme.typography.labelMedium,
-                color = text.caption
-            )
-            AidenBotConnectionHint.NO_ACCESS -> Text(
-                stringResource(R.string.bot_session_load_no_access),
-                style = MaterialTheme.typography.labelMedium,
-                color = text.caption,
-                textAlign = TextAlign.Center
-            )
-            AidenBotConnectionHint.UNREACHABLE -> {
-                Text(
-                    stringResource(R.string.bot_session_load_failed),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = text.caption,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                TextButton(
-                    onClick = onTryAgain,
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
-                ) {
-                    Text(stringResource(R.string.bot_session_try_again), style = MaterialTheme.typography.labelLarge, color = text.link)
+        Surface(
+            color = palette.raised,
+            shape = RoundedCornerShape(50)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .heightIn(min = 32.dp)
+            ) {
+                when (hint) {
+                    AidenBotConnectionHint.CONNECTING -> Text(
+                        stringResource(R.string.bot_session_connecting),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = text.caption
+                    )
+                    AidenBotConnectionHint.NO_ACCESS -> Text(
+                        stringResource(R.string.bot_session_load_no_access),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = text.caption,
+                        textAlign = TextAlign.Center
+                    )
+                    AidenBotConnectionHint.UNREACHABLE -> {
+                        Text(
+                            stringResource(R.string.bot_session_load_failed),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = text.caption,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        TextButton(
+                            onClick = onTryAgain,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                        ) {
+                            Text(
+                                stringResource(R.string.bot_session_try_again),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = text.link
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Calm raised container for resume-request notices and retry actions in Bot chats,
+ * keeping inline status banners visually cohesive with other Bot surface cards.
+ */
+@Composable
+fun AidenBotResumeRequestSurface(
+    message: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null
+) {
+    val palette = AidenTheme.palette
+    Surface(
+        color = palette.raised,
+        shape = MaterialTheme.shapes.large,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
+            action?.invoke()
         }
     }
 }

@@ -473,10 +473,19 @@ fun AidenBotEditorScreen(
     botId: String? = null,
     coordinator: AidenRemoteCoordinator,
     onNavigateBack: () -> Unit,
-    onBotSaved: (String) -> Unit
+    onBotSaved: (String) -> Unit,
+    machines: List<AidenBotHatchMachineOption> = emptyList(),
+    selectedMachineId: String? = null,
+    onSelectMachine: ((String) -> Unit)? = null
 ) {
     if (botId == null) {
-        AidenBotCreateScreen(coordinator, onNavigateBack)
+        AidenBotCreateScreen(
+            coordinator = coordinator,
+            onNavigateBack = onNavigateBack,
+            machines = machines,
+            selectedMachineId = selectedMachineId,
+            onSelectMachine = onSelectMachine
+        )
     } else {
         AidenBotInstructionsEditorScreen(botId, coordinator, onNavigateBack, onBotSaved)
     }
@@ -530,9 +539,12 @@ private fun AidenBotEditorScaffold(
 }
 
 @Composable
-private fun AidenBotCreateScreen(
+fun AidenBotCreateScreen(
     coordinator: AidenRemoteCoordinator,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    machines: List<AidenBotHatchMachineOption> = emptyList(),
+    selectedMachineId: String? = null,
+    onSelectMachine: ((String) -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val client by coordinator.client.collectAsStateWithLifecycle()
@@ -584,6 +596,17 @@ private fun AidenBotCreateScreen(
         var hatchAvatar by remember {
             mutableStateOf(draft.customAvatar ?: AidenBotCharacter.autoAssigned(draft.name))
         }
+        var localSelectedMachineId by remember(machines) {
+            mutableStateOf(
+                selectedMachineId
+                    ?: machines.firstOrNull { it.canStart && !it.isOffline }?.id
+                    ?: machines.firstOrNull()?.id
+            )
+        }
+        val effectiveMachineId = selectedMachineId ?: localSelectedMachineId
+        val showsComputer = machines.size > 1
+        val selectedMachine = machines.firstOrNull { it.id == effectiveMachineId }
+        val machineCanStart = !showsComputer || (selectedMachine != null && selectedMachine.canStart && !selectedMachine.isOffline)
         val needsModel = catalog?.providers?.none { provider -> provider.models.any { it.available } } == true
         AidenBotHatchScreen(
             name = draft.name,
@@ -596,6 +619,14 @@ private fun AidenBotCreateScreen(
                 draft = draft.copy(customAvatar = updated)
             },
             onClose = close,
+            showsComputer = showsComputer,
+            machines = machines,
+            selectedMachineId = effectiveMachineId,
+            onSelectMachine = { id ->
+                localSelectedMachineId = id
+                onSelectMachine?.invoke(id)
+            },
+            machineCanStart = machineCanStart,
             catalog = catalog,
             catalogError = catalogError,
             needsModel = needsModel,
