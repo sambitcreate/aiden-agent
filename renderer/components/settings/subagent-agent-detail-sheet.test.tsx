@@ -230,3 +230,47 @@ test("exposes Clear overlay recovery button when stored refinement metadata is u
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:clear"));
   });
 });
+
+test("Clear memory AlertDialog stays open while clearing and shows an inline alert on failure", async () => {
+  let rejectClear!: (error: Error) => void;
+  installBotTestIpc({
+    "subagents:agents:list": () => AGENTS_LIST,
+    "subagents:memory:get": () => makeMemoryView([{ id: "m1", text: "Keep PRs focused" }]),
+    "subagents:memory:edit": () =>
+      new Promise<never>((_, reject) => {
+        rejectClear = reject;
+      }),
+    "subagents:refinements:get": () => ({
+      enabled: true,
+      agentName: "reviewer",
+      scopeKey: "user",
+      readable: true,
+      activeText: null,
+      activeRevisionId: null,
+      updatedAt: null,
+      revisions: [],
+      recentRunCount: 0,
+      maxChars: 2_000,
+    }),
+  });
+
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <SubagentAgentsSettings />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: /Memory & refinements/i }));
+  await screen.findByText("Keep PRs focused");
+  fireEvent.click(await screen.findByRole("button", { name: "Clear memory…" }));
+  const confirm = await screen.findByRole("alertdialog", { name: 'Clear memory for "reviewer"?' });
+  const confirmBtn = await screen.findByRole("button", { name: "Clear memory" });
+  fireEvent.click(confirmBtn);
+  assert.equal(confirm.getAttribute("aria-busy"), "true");
+
+  rejectClear(new Error("Memory file read-only"));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Memory file read-only/u);
+  assert.ok(screen.getByRole("alertdialog", { name: 'Clear memory for "reviewer"?' }));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
+});

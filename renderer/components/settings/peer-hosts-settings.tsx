@@ -235,26 +235,23 @@ function RenameDialog({ host, onClose }: { host: PeerHostView | null; onClose: (
       description="Only this device uses this name. The other computer keeps its own."
       confirmLabel="Save"
       confirmDisabled={invalid !== null || draft.trim() === host?.name}
+      confirmDisabledReason={
+        invalid ?? (draft.trim() === host?.name ? "Change the name to save." : undefined)
+      }
       busy={saving}
+      submitOnEnter
       onConfirm={save}
     >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
+      <Input
+        value={draft}
+        autoFocus
+        aria-label="Local name"
+        aria-invalid={failure !== null || undefined}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setFailure(null);
         }}
-      >
-        <Input
-          value={draft}
-          autoFocus
-          aria-label="Local name"
-          aria-invalid={failure !== null || undefined}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setFailure(null);
-          }}
-        />
-      </form>
+      />
       {failure || (invalid && draft.trim()) ? (
         <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
           {failure ?? invalid}

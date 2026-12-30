@@ -746,6 +746,9 @@ export function BotComputersSettings() {
         title={renameTarget ? `Rename ${renameTarget.name}` : "Rename computer"}
         confirmLabel="Save name"
         confirmDisabled={renameValue.trim().length === 0}
+        confirmDisabledReason={
+          renameValue.trim().length === 0 ? "Enter a name to save." : undefined
+        }
         busy={acting === "renameVm"}
         submitOnEnter
         onConfirm={renameComputer}

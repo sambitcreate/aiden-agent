@@ -304,6 +304,9 @@ export function SubagentAgentsSettings(): React.ReactElement {
         cancelLabel="Cancel"
         confirmLabel="Approve digest"
         confirmDisabled={!reviewing?.digest}
+        confirmDisabledReason={
+          !reviewing?.digest ? "No SHA-256 digest is available to approve." : undefined
+        }
         busy={busyId !== null}
         onConfirm={() => {
           if (reviewing) void handleApprove(reviewing);

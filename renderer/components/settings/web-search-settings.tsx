@@ -795,8 +795,18 @@ function ProviderSetupDialog({
       confirmLabel={busy === "config" ? "Saving…" : "Save provider settings"}
       confirmHidden={!hasConfigFields}
       confirmDisabled={!configValid || Boolean(busy)}
+      confirmDisabledReason={
+        busy
+          ? "Wait for the current update to finish."
+          : providerNeedsEndpoint(provider) && !endpointDraft.trim()
+            ? "Enter a provider endpoint to save."
+            : providerNeedsZone(provider) && !zoneDraft.trim()
+              ? "Enter a SERP zone to save."
+              : undefined
+      }
       busy={Boolean(busy)}
-      onConfirm={() => void saveConfig()}
+      submitOnEnter
+      onConfirm={saveConfig}
     >
       <div className="grid gap-4">
         <section
@@ -1033,7 +1043,7 @@ function ProviderSetupDialog({
         {providerNeedsEndpoint(provider) ? (
           <Field
             label="Provider endpoint"
-            description="Non-secret endpoint configuration is stored locally. Aiden accepts only the reviewed endpoint shape for this provider."
+            description="Required. Stored locally; Aiden only accepts the reviewed endpoint shape for this provider."
             orientation="vertical"
           >
             <Input
@@ -1057,7 +1067,7 @@ function ProviderSetupDialog({
                 Non-secret provider configuration stored locally.
               </InfoHint>
             }
-            description="Check billing and quota limits before adding this zone to an automatic route."
+            description="Required. Check billing and quota limits before adding this zone to an automatic route."
             orientation="vertical"
           >
             <Input

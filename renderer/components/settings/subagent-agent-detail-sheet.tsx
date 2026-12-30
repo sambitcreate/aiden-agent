@@ -84,6 +84,7 @@ export function SubagentAgentDetailSheet({
   const [editingEntryText, setEditingEntryText] = React.useState("");
   const [confirmClearOpen, setConfirmClearOpen] = React.useState(false);
   const [memoryBusy, setMemoryBusy] = React.useState(false);
+  const [clearMemoryError, setClearMemoryError] = React.useState<string | null>(null);
 
   const [suggesting, setSuggesting] = React.useState(false);
   const [refinementBusy, setRefinementBusy] = React.useState(false);
@@ -94,6 +95,7 @@ export function SubagentAgentDetailSheet({
     setEditingEntryId(null);
     setEditingEntryText("");
     setConfirmClearOpen(false);
+    setClearMemoryError(null);
     setProposal(null);
   }, [agent?.id]);
 
@@ -237,6 +239,7 @@ export function SubagentAgentDetailSheet({
 
   const handleClearMemory = async () => {
     setMemoryBusy(true);
+    setClearMemoryError(null);
     try {
       const res = await subagentMemoryApi.edit({
         agentName: agent.name,
@@ -257,7 +260,7 @@ export function SubagentAgentDetailSheet({
         toast.success(`Cleared memory for "${agent.name}".`);
       }
     } catch (error) {
-      toast.error(errorMessage(error, "Could not clear agent memory."));
+      setClearMemoryError(errorMessage(error, "Could not clear agent memory."));
     } finally {
       setMemoryBusy(false);
     }
@@ -739,12 +742,26 @@ export function SubagentAgentDetailSheet({
 
       <AlertDialog
         open={confirmClearOpen}
-        onOpenChange={setConfirmClearOpen}
+        onOpenChange={(nextOpen) => {
+          setConfirmClearOpen(nextOpen);
+          if (!nextOpen) setClearMemoryError(null);
+        }}
         title={`Clear memory for "${agent.name}"?`}
-        description="This removes all saved notes in this agent's MEMORY.md file. You can still undo immediately from the confirmation toast."
-        confirmLabel="Clear memory"
+        description={
+          <>
+            This removes all saved notes in this agent&apos;s MEMORY.md file. You can still undo
+            immediately from the confirmation toast.
+            {clearMemoryError ? (
+              <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
+                {clearMemoryError}
+              </Text>
+            ) : null}
+          </>
+        }
+        confirmLabel={memoryBusy ? "Clearing…" : clearMemoryError ? "Try again" : "Clear memory"}
         confirmVariant="destructive"
         busy={memoryBusy}
+        keepOpenOnConfirm
         onConfirm={handleClearMemory}
       />
     </>

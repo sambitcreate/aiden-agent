@@ -150,6 +150,13 @@ function AddAppDialog({
       description="Aiden makes a token for this app. You'll copy it into the app next."
       confirmLabel="Add app"
       confirmDisabled={!trimmed || tooLong}
+      confirmDisabledReason={
+        !trimmed
+          ? "Enter an app name to add this app."
+          : tooLong
+            ? `Use ${MAX_APP_NAME_LENGTH} characters or fewer.`
+            : undefined
+      }
       busy={saving}
       submitOnEnter
       onConfirm={add}
