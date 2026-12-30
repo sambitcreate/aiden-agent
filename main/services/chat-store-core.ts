@@ -91,12 +91,25 @@ const MAX_SUMMARY_INDEX_ENTRIES = 10_000;
 const SAFE_CHAT_ID = /^[A-Za-z0-9._:-]+$/u;
 
 function isSafeChatId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length <= 160 &&
-    value.normalize("NFKC") === value &&
-    SAFE_CHAT_ID.test(value)
-  );
+  // SAFE_CHAT_ID matches only 7-bit ASCII [A-Za-z0-9._:-], which is already NFKC-invariant.
+  return typeof value === "string" && value.length <= 160 && SAFE_CHAT_ID.test(value);
+}
+
+function isValidMetaPreview(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== "string") return false;
+  // Every UTF-16 code unit maps to <= 1 code point and <= 3 UTF-8 bytes, so
+  // length <= 500 guarantees <= 500 code points and <= 1,500 <= 2,000 UTF-8 bytes.
+  if (value.length <= MAX_CHAT_META_PREVIEW_CHARS) return true;
+  if (value.length > MAX_CHAT_META_PREVIEW_CHARS * 2) return false;
+  let codePoints = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const codePoint = value.codePointAt(i)!;
+    if (codePoint > 0xffff) i += 1;
+    codePoints += 1;
+    if (codePoints > MAX_CHAT_META_PREVIEW_CHARS) return false;
+  }
+  return Buffer.byteLength(value, "utf8") <= MAX_CHAT_META_PREVIEW_BYTES;
 }
 const CHAT_DELETE_STAGING =
   /^\.index\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.chat-delete\.tmp$/u;
@@ -141,6 +154,16 @@ export interface ChatStoreDurability {
    * markers on disk until the coalesced index write commits.
    */
   indexFlushDelayMs?: number;
+  /**
+   * When true, cold startup trusts a valid, schema-current `index.json` whose
+   * entries all have regular `<id>.json` files on disk (checked via a single
+   * directory listing) without reading and `JSON.parse()`ing every transcript.
+   * Missing/corrupt indexes, ghost or non-file payloads, duplicate IDs, legacy
+   * rows, pending transactions, external `index.json` edits, and operational
+   * payload errors still trigger canonical verification; in-place payload drift
+   * self-heals lazily on `get()` or via `verifyIndex()`.
+   */
+  deferStartupIndexVerification?: boolean;
 }
 
 /** Images read back at once when a chat is returned with its bytes. */
@@ -379,8 +402,11 @@ export function createChatStore(
   }
 
   // --- Verified in-memory index ------------------------------------------
+  const deferStartupIndexVerification = durability.deferStartupIndexVerification === true;
   let memo: ChatMeta[] | null = null;
   let memoStamp: string | null = null;
+  let indexPayloadVerified = false;
+  let forcePayloadVerification = false;
   let summaryMemo: ChatMeta[] | null = null;
   let summaryMemoStamp: string | null = null;
   const chatReadCacheMaxBytes = Math.max(
@@ -407,6 +433,7 @@ export function createChatStore(
   function invalidateIndexMemo(): void {
     memo = null;
     memoStamp = null;
+    indexPayloadVerified = false;
     summaryMemo = null;
     summaryMemoStamp = null;
   }
@@ -509,7 +536,7 @@ export function createChatStore(
       !initialized ||
       reconcileNeeded ||
       pendingDirectorySync !== undefined ||
-      (needsIndex && memo === null)
+      (needsIndex && (memo === null || forcePayloadVerification))
     );
   }
 
@@ -530,19 +557,27 @@ export function createChatStore(
     exclusive = true;
     try {
       await retryPendingDirectorySync();
+      let startupScan: ChatsDirectoryScan | undefined;
       if (!initialized) {
         // Only crash leftovers can exist before this process has written, and
         // nothing else is writing now, so no live writer's stage is touched.
-        await removeCrashLeftStages(await resolveChatsDir());
+        const directory = await resolveChatsDir();
+        startupScan = await scanChatsDirectory(directory);
+        await removeCrashLeftStages(directory, startupScan);
       }
       if (!initialized || reconcileNeeded || indexDirty || coalescedTxGen.size > 0) {
         indexDirty = false;
         coalescedTxGen.clear();
-        await reconcileChatTransactions();
+        await reconcileChatTransactions(startupScan);
       }
       initialized = true;
       reconcileNeeded = false;
-      if (needsIndex && memo === null) await readIndex("exclusive");
+      if (needsIndex && (memo === null || forcePayloadVerification)) {
+        await readIndex(
+          "exclusive",
+          startupScan ? { diskPayloadIds: startupScan.diskPayloadIds } : undefined,
+        );
+      }
     } finally {
       exclusive = false;
     }
@@ -579,6 +614,7 @@ export function createChatStore(
         const stamp = await currentIndexStamp().catch(() => "unreadable");
         if (memo !== null && stamp !== memoStamp) {
           if (indexDirty || coalescedTxGen.size > 0) reconcileNeeded = true;
+          forcePayloadVerification = true;
           invalidateIndexMemo();
           maintained = false;
         }
@@ -668,10 +704,7 @@ export function createChatStore(
       (meta.providerId === undefined || typeof meta.providerId === "string") &&
       (meta.model === undefined || typeof meta.model === "string") &&
       (meta.thinkingLevel === undefined || isGenerationThinkingLevel(meta.thinkingLevel)) &&
-      (meta.preview === undefined ||
-        (typeof meta.preview === "string" &&
-          Array.from(meta.preview).length <= MAX_CHAT_META_PREVIEW_CHARS &&
-          Buffer.byteLength(meta.preview, "utf8") <= MAX_CHAT_META_PREVIEW_BYTES)) &&
+      isValidMetaPreview(meta.preview) &&
       (meta.summaryRevision === undefined || isChatSummaryRevision(meta.summaryRevision)) &&
       (meta.lastAssistantMessageId === undefined ||
         typeof meta.lastAssistantMessageId === "string") &&
@@ -691,23 +724,65 @@ export function createChatStore(
     );
   }
 
-  async function removeCrashLeftStages(directory: string): Promise<void> {
-    let removed = false;
+  interface ChatsDirectoryScan {
+    readonly foundQuarantined: Set<string>;
+    readonly stagingNames: string[];
+    readonly transactionIds: string[];
+    readonly diskPayloadIds: Set<string>;
+  }
+
+  interface PreScannedChatsDirectory {
+    readonly diskPayloadIds: ReadonlySet<string>;
+    readonly pendingTxIds?: ReadonlySet<string>;
+  }
+
+  async function scanChatsDirectory(directory: string): Promise<ChatsDirectoryScan> {
     const foundQuarantined = new Set<string>();
+    const stagingNames: string[] = [];
+    const transactionIds: string[] = [];
+    const diskPayloadIds = new Set<string>();
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-      const quarantinedMatch = QUARANTINED_PAYLOAD.exec(entry.name);
-      if (quarantinedMatch) {
-        foundQuarantined.add(quarantinedMatch[1]!);
+      const { name } = entry;
+      if (name.startsWith(".")) {
+        const quarantinedMatch = QUARANTINED_PAYLOAD.exec(name);
+        if (quarantinedMatch) {
+          foundQuarantined.add(quarantinedMatch[1]!);
+          continue;
+        }
+        const txMatch = CHAT_TRANSACTION.exec(name);
+        if (txMatch && entry.isFile() && !entry.isSymbolicLink()) {
+          const id = txMatch[1]!;
+          // Re-run the canonical identifier validation before using a directory
+          // entry as either a payload or cleanup target.
+          await chatPath(id);
+          transactionIds.push(id);
+          continue;
+        }
+        if (
+          CHAT_DELETE_STAGING.test(name) ||
+          INDEX_WRITE_STAGING.test(name) ||
+          CHAT_WRITE_STAGING.test(name)
+        ) {
+          stagingNames.push(name);
+        }
         continue;
       }
-      if (
-        !CHAT_DELETE_STAGING.test(entry.name) &&
-        !INDEX_WRITE_STAGING.test(entry.name) &&
-        !CHAT_WRITE_STAGING.test(entry.name)
-      ) {
-        continue;
+      if (name !== INDEX && name.endsWith(".json") && entry.isFile() && !entry.isSymbolicLink()) {
+        const id = name.slice(0, -".json".length);
+        if (isSafeChatId(id)) diskPayloadIds.add(id);
       }
-      const candidate = path.join(directory, entry.name);
+    }
+    return { foundQuarantined, stagingNames, transactionIds, diskPayloadIds };
+  }
+
+  async function removeCrashLeftStages(
+    directory: string,
+    scanned?: ChatsDirectoryScan,
+  ): Promise<void> {
+    const { foundQuarantined, stagingNames } = scanned ?? (await scanChatsDirectory(directory));
+    let removed = false;
+    for (const name of stagingNames) {
+      const candidate = path.join(directory, name);
       let stat: Awaited<ReturnType<typeof fs.lstat>>;
       try {
         stat = await fs.lstat(candidate);
@@ -743,6 +818,7 @@ export function createChatStore(
     const directory = path.dirname(target);
     const sorted = [...index].sort((a, b) => b.updatedAt - a.updatedAt);
     const staged = path.join(directory, `.${path.basename(target)}.${randomUUID()}.${purpose}.tmp`);
+    const wasPayloadVerified = indexPayloadVerified;
     // Whatever happens below, the previous memo no longer describes the file.
     invalidateIndexMemo();
     try {
@@ -755,6 +831,7 @@ export function createChatStore(
     }
     memo = sorted;
     memoStamp = await currentIndexStamp();
+    indexPayloadVerified = wasPayloadVerified;
     for (const listener of [...indexListeners]) {
       try {
         listener();
@@ -915,17 +992,69 @@ export function createChatStore(
       // A fresh store: there is nothing to persist until the first chat lands.
       memo = [];
       memoStamp = await currentIndexStamp();
+      forcePayloadVerification = false;
+      indexPayloadVerified = true;
       return [];
     }
     await writeIndex(resolved);
+    forcePayloadVerification = false;
+    indexPayloadVerified = true;
     return resolved;
   }
 
   /**
-   * Full verification: bind every index entry to its payload. Runs only when
-   * no verified in-memory index exists (startup, external edits, failures).
+   * Fast startup path when `deferStartupIndexVerification` is enabled: trust a
+   * valid, schema-current `index.json` once every indexed chat ID is confirmed
+   * to have a regular `<id>.json` file on disk (from the single maintenance
+   * `readdir`) and no provider migration is pending. Returns `null` to fall
+   * back to full canonical payload binding on any anomaly.
    */
-  async function readIndex(policy: ReadPolicy): Promise<ChatMeta[]> {
+  async function tryLoadTrustedIndex(
+    valid: readonly ChatMeta[],
+    directory: string,
+    preScanned?: PreScannedChatsDirectory,
+  ): Promise<ChatMeta[] | null> {
+    const seenIds = new Set<string>();
+    const distinctProviders = new Set<string | undefined>();
+    for (const entry of valid) {
+      if (seenIds.has(entry.id)) return null;
+      // Legacy rows predating summaryRevision or workspaceId run full binding
+      // once so any older payload migrations persist cleanly.
+      if (entry.summaryRevision === undefined || entry.workspaceId === undefined) return null;
+      seenIds.add(entry.id);
+      distinctProviders.add(entry.providerId);
+    }
+
+    const diskPayloadIds = preScanned
+      ? preScanned.diskPayloadIds
+      : (await scanChatsDirectory(directory)).diskPayloadIds;
+    const pendingTxIds = preScanned?.pendingTxIds;
+    for (const entry of valid) {
+      if (!diskPayloadIds.has(entry.id) && !pendingTxIds?.has(entry.id)) {
+        return null;
+      }
+    }
+
+    for (const providerId of distinctProviders) {
+      if ((await resolveProviderId(providerId)) !== providerId) {
+        return null;
+      }
+    }
+
+    indexPayloadVerified = false;
+    memo = valid.map((entry) => ({ ...entry }));
+    memoStamp = await currentIndexStamp();
+    return valid.map((entry) => ({ ...entry }));
+  }
+
+  /**
+   * Load the index from disk. Performs full payload binding unless deferred
+   * startup verification is enabled and the index passes all fast-path checks.
+   */
+  async function readIndex(
+    policy: ReadPolicy,
+    preScanned?: PreScannedChatsDirectory,
+  ): Promise<ChatMeta[]> {
     const target = await indexPath();
     let parsed: unknown;
     try {
@@ -938,6 +1067,11 @@ export function createChatStore(
     if (!Array.isArray(parsed)) return recoverIndex(policy, true);
     const valid = parsed.filter(isValidMeta);
     if (valid.length !== parsed.length) return recoverIndex(policy, true, valid);
+
+    if (deferStartupIndexVerification && !forcePayloadVerification && policy !== "pure") {
+      const trusted = await tryLoadTrustedIndex(valid, path.dirname(target), preScanned);
+      if (trusted !== null) return trusted;
+    }
 
     const canonical = new Map<string, ChatMeta>();
     // Schema validity is not existence or ownership. Bind every entry to its
@@ -962,13 +1096,15 @@ export function createChatStore(
       memo = [...resolved];
       memoStamp = await currentIndexStamp();
     }
+    forcePayloadVerification = false;
+    indexPayloadVerified = true;
     return resolved.map((meta) => ({ ...meta }));
   }
 
   /** The verified index. Callers hold the index lock or run exclusively. */
-  async function loadIndex(): Promise<ChatMeta[]> {
-    if (memo) return memo.map((meta) => ({ ...meta }));
-    return readIndex(exclusive ? "exclusive" : "pure");
+  async function loadIndex(preScanned?: PreScannedChatsDirectory): Promise<ChatMeta[]> {
+    if (memo && !forcePayloadVerification) return memo.map((meta) => ({ ...meta }));
+    return readIndex(exclusive ? "exclusive" : "pure", preScanned);
   }
 
   /**
@@ -1148,7 +1284,10 @@ export function createChatStore(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       // An unreadable payload means the verified index may be wrong too; the
       // next index read re-verifies against disk and surfaces the failure.
-      if (policy === "owner") invalidateIndexMemo();
+      if (policy === "owner") {
+        forcePayloadVerification = true;
+        invalidateIndexMemo();
+      }
       throw error;
     }
     let parsed: unknown;
@@ -1324,16 +1463,48 @@ export function createChatStore(
     return buildChatMeta(chat, preview, lastAssistant, lastAssistantSequence);
   }
 
+  async function reconcileMissingFromUnverifiedIndex(id: string): Promise<void> {
+    if (indexPayloadVerified || memo === null || !memo.some((entry) => entry.id === id)) return;
+    await withIndexLock(async () => {
+      if (indexPayloadVerified || memo === null) return;
+      const next = memo.filter((entry) => entry.id !== id);
+      if (next.length !== memo.length) {
+        await writeIndex(next);
+        notifyChatRemoved(id);
+      }
+    });
+  }
+
+  async function reconcileChatWithUnverifiedIndex(chat: Chat): Promise<void> {
+    if (indexPayloadVerified || memo === null) return;
+    const indexed = memo.find((entry) => entry.id === chat.id);
+    if (!indexed) return;
+    const expected = metaOf(chat);
+    if (JSON.stringify(indexed) !== JSON.stringify(expected)) {
+      await withIndexLock(async () => {
+        if (indexPayloadVerified || memo === null) return;
+        const idx = memo.findIndex((entry) => entry.id === chat.id);
+        if (idx < 0) return;
+        if (JSON.stringify(memo[idx]) !== JSON.stringify(expected)) {
+          const next = memo.map((entry, i) => (i === idx ? expected : entry));
+          await writeIndex(next);
+        }
+      });
+    }
+  }
+
   async function readChat(
     id: string,
     policy: ReadPolicy,
-    options?: { cloneCached?: boolean },
+    options?: { cloneCached?: boolean; reconcileUnverifiedIndex?: boolean },
   ): Promise<Chat | null> {
+    const shouldReconcile = policy === "owner" && options?.reconcileUnverifiedIndex === true;
     let stamp: string | null = null;
     if (!durability.readFile) {
       stamp = await statStamp(await chatPath(id));
       if (stamp === null) {
         deleteChatCache(id);
+        if (shouldReconcile) await reconcileMissingFromUnverifiedIndex(id);
         return null;
       }
       const cached = chatCache.get(id);
@@ -1345,7 +1516,10 @@ export function createChatStore(
       }
     }
     const chat = await readValidatedRawChat(id, policy);
-    if (!chat) return null;
+    if (!chat) {
+      if (shouldReconcile) await reconcileMissingFromUnverifiedIndex(id);
+      return null;
+    }
     const providerId = await resolveProviderId(chat.providerId);
     const migratedProvider = providerId !== chat.providerId;
     if (migratedProvider) chat.providerId = providerId;
@@ -1396,6 +1570,9 @@ export function createChatStore(
           () => false,
         );
       }
+    }
+    if (shouldReconcile && !migratedPersisted) {
+      await reconcileChatWithUnverifiedIndex(chat);
     }
     if (!durability.readFile && !migratedPersisted && stamp !== null) {
       if (policy !== "pure" || (!privacyMigrationRequired && !migratedProvider)) {
@@ -1895,21 +2072,15 @@ export function createChatStore(
     }
   }
 
-  async function reconcileChatTransactions(): Promise<void> {
-    const directory = await resolveChatsDir();
-    const transactionIds: string[] = [];
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-      const match = CHAT_TRANSACTION.exec(entry.name);
-      if (!match || !entry.isFile() || entry.isSymbolicLink()) continue;
-      const id = match[1]!;
-      // Re-run the canonical identifier validation before using a directory
-      // entry as either a payload or cleanup target.
-      await chatPath(id);
-      transactionIds.push(id);
-    }
+  async function reconcileChatTransactions(scanned?: ChatsDirectoryScan): Promise<void> {
+    const dirScan = scanned ?? (await scanChatsDirectory(await resolveChatsDir()));
+    const { transactionIds, diskPayloadIds } = dirScan;
     if (transactionIds.length === 0) return;
 
-    const index = await loadIndex();
+    const index = await loadIndex({
+      diskPayloadIds,
+      pendingTxIds: new Set(transactionIds),
+    });
     let changed = false;
     for (const id of transactionIds) {
       const chat = await readChat(id, "exclusive");
@@ -2055,6 +2226,23 @@ export function createChatStore(
       await flushCoalescedIndex();
     },
 
+    /**
+     * Run full canonical payload verification, binding every `index.json` row
+     * to its `<id>.json` transcript on disk and repairing any drift.
+     */
+    async verifyIndex(): Promise<ChatMeta[]> {
+      forcePayloadVerification = true;
+      return shared([], true, () =>
+        withIndexLock(async () => {
+          const index = (await loadIndex()).map((meta) => ({
+            ...meta,
+            workspaceId: meta.workspaceId ?? DEFAULT_WORKSPACE_ID,
+          }));
+          return index.sort((a, b) => b.updatedAt - a.updatedAt);
+        }),
+      );
+    },
+
     /** Transcript-free metadata read for bounded Remote summary pages. */
     async listSummaryMetadata(): Promise<ChatMeta[]> {
       if (indexDirty) await flushCoalescedIndex();
@@ -2080,7 +2268,9 @@ export function createChatStore(
     },
 
     async get(id: string): Promise<Chat | null> {
-      return withImageData(await shared([id], false, () => readChat(id, "owner")));
+      return withImageData(
+        await shared([id], false, () => readChat(id, "owner", { reconcileUnverifiedIndex: true })),
+      );
     },
 
     /**
@@ -2089,7 +2279,7 @@ export function createChatStore(
      * bytes separately.
      */
     async getWithImageReferences(id: string): Promise<Chat | null> {
-      return shared([id], false, () => readChat(id, "owner"));
+      return shared([id], false, () => readChat(id, "owner", { reconcileUnverifiedIndex: true }));
     },
 
     /**
@@ -2101,7 +2291,10 @@ export function createChatStore(
       project: (chat: Chat | null) => T,
     ): Promise<T> {
       return shared([id], false, async () => {
-        const chat = await readChat(id, "owner", { cloneCached: false });
+        const chat = await readChat(id, "owner", {
+          cloneCached: false,
+          reconcileUnverifiedIndex: true,
+        });
         return project(chat);
       });
     },
