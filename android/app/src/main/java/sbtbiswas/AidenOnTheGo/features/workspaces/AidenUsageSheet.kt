@@ -2,14 +2,22 @@ package sbtbiswas.AidenOnTheGo.features.workspaces
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -80,6 +88,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -1102,6 +1111,7 @@ private fun AidenMultiHostUsageScreen(
             )
         }
     ) { padding ->
+        val reduceMotion = aidenReduceMotion()
         val pageModifier = Modifier
             .fillMaxSize()
             .padding(padding)
@@ -1115,7 +1125,11 @@ private fun AidenMultiHostUsageScreen(
                     .fillMaxWidth()
                     .padding(vertical = 6.dp)
             )
-            if (offlineExcluded.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = offlineExcluded.isNotEmpty(),
+                enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.short(reduceMotion)),
+                exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.short(reduceMotion))
+            ) {
                 AidenUsageOfflineBanner(
                     names = offlineExcluded.map { it.name },
                     modifier = Modifier
@@ -1123,55 +1137,71 @@ private fun AidenMultiHostUsageScreen(
                         .padding(horizontal = 20.dp, vertical = 4.dp)
                 )
             }
-            when {
-                nothingShared -> AidenEmptyState(
-                    icon = Icons.Default.CloudOff,
-                    title = stringResource(R.string.usage_not_shared_title),
-                    body = stringResource(R.string.usage_not_shared_this),
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
-                overview.isPlaceholder -> AidenUsageSkeleton(Modifier.weight(1f).fillMaxWidth())
-                !overview.hasFigures -> {
-                    val failed = filteredReadings.any { it.phase == AidenUsageHostPhase.FAILED }
-                    AidenEmptyState(
+            val contentPhase = when {
+                nothingShared -> "not-shared"
+                overview.isPlaceholder -> "loading"
+                !overview.hasFigures -> "empty"
+                else -> "content"
+            }
+            AnimatedContent(
+                targetState = contentPhase,
+                transitionSpec = {
+                    fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
+                        fadeOut(AidenMotion.nonSpatial(reduceMotion))
+                },
+                label = "usage_multi_host_phase",
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { phase ->
+                when (phase) {
+                    "not-shared" -> AidenEmptyState(
                         icon = Icons.Default.CloudOff,
-                        title = stringResource(
-                            if (failed) R.string.usage_load_failed_title else R.string.usage_unavailable_title
-                        ),
-                        body = stringResource(
-                            if (failed) R.string.usage_load_failed_body else R.string.usage_unavailable_body
-                        ),
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        action = {
-                            AidenPrimaryButton(
-                                text = stringResource(R.string.action_try_again),
-                                onClick = { retryKey += 1 }
-                            )
-                        }
+                        title = stringResource(R.string.usage_not_shared_title),
+                        body = stringResource(R.string.usage_not_shared_this),
+                        modifier = Modifier.fillMaxSize()
                     )
-                }
-                else -> LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp)
-                ) {
-                    aidenUsagePageItems(
-                        overview = overview,
-                        readings = filteredReadings,
-                        providers = providers,
-                        botSection = botSection,
-                        summary = mergedSummary,
-                        window = window,
-                        selectedDate = selectedDate,
-                        onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
-                        selectedDay = selectedDay,
-                        selectedMonth = selectedMonth,
-                        availableMonths = availableMonths,
-                        onSelectMonth = { month -> selectedMonthText = month.toString() },
-                        now = now,
-                        locale = locale,
-                        integer = integer
-                    )
+                    "loading" -> AidenUsageSkeleton(Modifier.fillMaxSize())
+                    "empty" -> {
+                        val failed = filteredReadings.any { it.phase == AidenUsageHostPhase.FAILED }
+                        AidenEmptyState(
+                            icon = Icons.Default.CloudOff,
+                            title = stringResource(
+                                if (failed) R.string.usage_load_failed_title else R.string.usage_unavailable_title
+                            ),
+                            body = stringResource(
+                                if (failed) R.string.usage_load_failed_body else R.string.usage_unavailable_body
+                            ),
+                            modifier = Modifier.fillMaxSize(),
+                            action = {
+                                AidenPrimaryButton(
+                                    text = stringResource(R.string.action_try_again),
+                                    onClick = { retryKey += 1 }
+                                )
+                            }
+                        )
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(24.dp)
+                    ) {
+                        aidenUsagePageItems(
+                            overview = overview,
+                            readings = filteredReadings,
+                            providers = providers,
+                            botSection = botSection,
+                            summary = mergedSummary,
+                            window = window,
+                            selectedDate = selectedDate,
+                            onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
+                            selectedDay = selectedDay,
+                            selectedMonth = selectedMonth,
+                            availableMonths = availableMonths,
+                            onSelectMonth = { month -> selectedMonthText = month.toString() },
+                            now = now,
+                            locale = locale,
+                            integer = integer
+                        )
+                    }
                 }
             }
         }
@@ -1223,13 +1253,32 @@ private fun AidenUsageFilterChip(
     stateDescription: String? = null
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val fill by animateColorAsState(
+        targetValue = if (selected) palette.accentFill.fill else palette.raised,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "usage_filter_chip_fill"
+    )
+    val ink by animateColorAsState(
+        targetValue = if (selected) palette.accentFill.content else palette.foreground,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "usage_filter_chip_ink"
+    )
     Surface(
         shape = CircleShape,
-        color = if (selected) palette.accentFill.fill else palette.raised,
-        contentColor = if (selected) palette.accentFill.content else palette.foreground,
+        color = fill,
+        contentColor = ink,
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .tactilePress(interaction)
+            .selectable(
+                selected = selected,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
             .semantics {
                 contentDescription = spokenName
                 if (stateDescription != null) this.stateDescription = stateDescription
@@ -1245,7 +1294,7 @@ private fun AidenUsageFilterChip(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) palette.accentFill.content else palette.foreground,
+                color = ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 180.dp)
@@ -1374,10 +1423,10 @@ private fun AidenUsageMonthCard(
     now: Instant
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val locale = Locale.getDefault()
     val months = availableMonths.ifEmpty { listOf(selectedMonth) }
     val index = months.indexOf(selectedMonth).takeIf { it >= 0 } ?: months.lastIndex
-    val totals = remember(summary, selectedMonth) { aidenUsageMonthTotals(summary, selectedMonth) }
     val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
@@ -1401,29 +1450,44 @@ private fun AidenUsageMonthCard(
                             tint = if (index > 0) palette.foreground else palette.secondary.copy(alpha = .4f)
                         )
                     }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    AnimatedContent(
+                        targetState = selectedMonth,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                val forward = targetState > initialState
+                                val slideSpec = AidenMotion.short<androidx.compose.ui.unit.IntOffset>(false)
+                                val fadeSpec = AidenMotion.nonSpatial<Float>(false)
+                                (slideInHorizontally(slideSpec) { if (forward) it / 4 else -it / 4 } + fadeIn(fadeSpec)) togetherWith
+                                    (slideOutHorizontally(slideSpec) { if (forward) -it / 4 else it / 4 } + fadeOut(fadeSpec))
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "usage_month_title",
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = aidenUsageMonthLabel(selectedMonth, locale),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.foreground
-                        )
-                        if (aidenUsageIsCurrentMonth(selectedMonth, now)) {
-                            Surface(
-                                color = palette.accent.copy(alpha = .12f),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.padding(top = 4.dp)
-                            ) {
-                                Text(
-                                    stringResource(R.string.usage_month_current_badge),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.accentText,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                )
+                    ) { month ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = aidenUsageMonthLabel(month, locale),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.foreground
+                            )
+                            if (aidenUsageIsCurrentMonth(month, now)) {
+                                Surface(
+                                    color = palette.accent.copy(alpha = .12f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.usage_month_current_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accentText,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1440,43 +1504,62 @@ private fun AidenUsageMonthCard(
                     }
                 }
                 HorizontalDivider(color = palette.secondary.copy(alpha = .18f))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = integer.format(totals.requests),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.foreground
-                        )
-                        Text(stringResource(R.string.usage_requests), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = integer.format(totals.tokens.total),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.foreground
-                        )
-                        Text(stringResource(R.string.usage_total_tokens), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = aidenUsageFormattedCost(totals.hostedCostUsd, locale),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.foreground
-                        )
-                        Text(stringResource(R.string.usage_hosted_cost), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                    }
-                }
-                AidenUsageTokenBar(totals.tokens)
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AidenUsageTokenKind.entries.forEach { kind ->
-                        AidenUsageValueRow(
-                            stringResource(kind.label),
-                            integer.format(aidenUsageTokenCount(totals.tokens, kind)),
-                            aidenUsageTokenColor(kind, palette)
-                        )
+                AnimatedContent(
+                    targetState = selectedMonth,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            val forward = targetState > initialState
+                            val slideSpec = AidenMotion.short<androidx.compose.ui.unit.IntOffset>(false)
+                            val fadeSpec = AidenMotion.nonSpatial<Float>(false)
+                            (slideInHorizontally(slideSpec) { if (forward) it / 8 else -it / 8 } + fadeIn(fadeSpec)) togetherWith
+                                (slideOutHorizontally(slideSpec) { if (forward) -it / 8 else it / 8 } + fadeOut(fadeSpec))
+                        }
+                    },
+                    label = "usage_month_metrics"
+                ) { month ->
+                    val monthTotals = remember(summary, month) { aidenUsageMonthTotals(summary, month) }
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = integer.format(monthTotals.requests),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.foreground
+                                )
+                                Text(stringResource(R.string.usage_requests), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = integer.format(monthTotals.tokens.total),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.foreground
+                                )
+                                Text(stringResource(R.string.usage_total_tokens), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = aidenUsageFormattedCost(monthTotals.hostedCostUsd, locale),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.foreground
+                                )
+                                Text(stringResource(R.string.usage_hosted_cost), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
+                        }
+                        AidenUsageTokenBar(monthTotals.tokens)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            AidenUsageTokenKind.entries.forEach { kind ->
+                                AidenUsageValueRow(
+                                    stringResource(kind.label),
+                                    integer.format(aidenUsageTokenCount(monthTotals.tokens, kind)),
+                                    aidenUsageTokenColor(kind, palette)
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -1,5 +1,9 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,8 +42,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStep
@@ -50,10 +52,14 @@ import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileDocument
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileLink
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHtmlPreviewTheme
 import sbtbiswas.AidenOnTheGo.features.remote.AidenSandboxedHtmlView
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedFullScreenModal
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.util.Locale
 
 /**
@@ -362,10 +368,10 @@ fun AidenHtmlFilePreviewDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
+    val reduceMotion = aidenReduceMotion()
+
+    AidenAnimatedFullScreenModal(onDismissRequest = onDismiss) {
+        val dismissModal = LocalAidenModalDismiss.current ?: onDismiss
         Surface(
             color = palette.canvas,
             contentColor = palette.foreground,
@@ -389,7 +395,7 @@ fun AidenHtmlFilePreviewDialog(
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                     )
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = dismissModal,
                         modifier = Modifier.size(AidenUi.MinimumTouchTarget)
                     ) {
                         Icon(
@@ -399,8 +405,23 @@ fun AidenHtmlFilePreviewDialog(
                         )
                     }
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (val current = content) {
+                AnimatedContent(
+                    targetState = content,
+                    contentKey = { state ->
+                        when (state) {
+                            is AidenHtmlFilePreviewContent.Loading -> "loading"
+                            is AidenHtmlFilePreviewContent.Failed -> "failed-${state.truncated}"
+                            is AidenHtmlFilePreviewContent.Document -> "document"
+                        }
+                    },
+                    transitionSpec = {
+                        fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
+                            fadeOut(AidenMotion.nonSpatial(reduceMotion))
+                    },
+                    label = "html_file_preview_content",
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) { current ->
+                    when (current) {
                         is AidenHtmlFilePreviewContent.Loading -> Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -408,9 +429,9 @@ fun AidenHtmlFilePreviewDialog(
                                 .clearAndSetSemantics { contentDescription = loadingLabel },
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            AidenSkeletonBlock(width = 220.dp, height = 14.dp)
-                            AidenSkeletonBlock(width = null, height = 120.dp, shape = MaterialTheme.shapes.medium)
-                            AidenSkeletonBlock(width = null, height = 14.dp)
+                            AidenSkeletonBlock(width = 220.dp, height = 14.dp, animate = !reduceMotion)
+                            AidenSkeletonBlock(width = null, height = 120.dp, shape = MaterialTheme.shapes.medium, animate = !reduceMotion)
+                            AidenSkeletonBlock(width = null, height = 14.dp, animate = !reduceMotion)
                         }
                         is AidenHtmlFilePreviewContent.Failed -> Column(
                             modifier = Modifier.fillMaxSize().padding(24.dp),

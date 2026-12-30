@@ -17,6 +17,10 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,8 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
@@ -72,7 +74,10 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXParseException
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedFullScreenModal
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.io.ByteArrayInputStream
 import java.io.StringReader
@@ -325,14 +330,10 @@ fun AidenSvgFullscreenDialog(
     palette: AidenPalette,
     onDismiss: () -> Unit
 ) {
+    val reduceMotion = aidenReduceMotion()
     var showSource by rememberSaveable(source) { mutableStateOf(false) }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
+    AidenAnimatedFullScreenModal(onDismissRequest = onDismiss) {
+        val dismissModal = LocalAidenModalDismiss.current ?: onDismiss
         Surface(modifier = Modifier.fillMaxSize(), color = palette.canvas) {
             Column(
                 modifier = Modifier
@@ -345,7 +346,7 @@ fun AidenSvgFullscreenDialog(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = dismissModal) {
                         Text(stringResource(R.string.action_done))
                     }
                     Text(
@@ -370,34 +371,44 @@ fun AidenSvgFullscreenDialog(
                         )
                     }
                 }
-                if (showSource) {
-                    SelectionContainer(modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(16.dp)
-                        ) {
-                            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                                Text(
-                                    text = source,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                    color = palette.foreground,
-                                    softWrap = false
-                                )
+                AnimatedContent(
+                    targetState = showSource,
+                    transitionSpec = {
+                        fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
+                            fadeOut(AidenMotion.nonSpatial(reduceMotion))
+                    },
+                    label = "svg_fullscreen_mode",
+                    modifier = Modifier.fillMaxSize()
+                ) { showingCode ->
+                    if (showingCode) {
+                        SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp)
+                            ) {
+                                Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                    Text(
+                                        text = source,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        color = palette.foreground,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
+                    } else {
+                        AidenSvgPreviewWebView(
+                            source = source,
+                            palette = palette,
+                            modifier = Modifier.fillMaxSize(),
+                            scrollable = true,
+                            zoomable = true
+                        )
                     }
-                } else {
-                    AidenSvgPreviewWebView(
-                        source = source,
-                        palette = palette,
-                        modifier = Modifier.fillMaxSize(),
-                        scrollable = true,
-                        zoomable = true
-                    )
                 }
             }
         }

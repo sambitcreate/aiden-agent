@@ -1,19 +1,27 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
@@ -24,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -35,15 +44,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenChat
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedDialog
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledButtonColors
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 
 /**
@@ -129,6 +143,7 @@ class AidenChatRenameController(
  * reports a failed PATCH in place, and plays the success haptic once the host
  * accepts the new title.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AidenChatRenameDialog(
     currentTitle: String,
@@ -138,6 +153,7 @@ fun AidenChatRenameDialog(
     title: String = stringResource(R.string.chat_rename_title)
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val haptics = LocalAidenHaptics.current
     val focusRequester = remember { FocusRequester() }
     var draft by rememberSaveable(currentTitle) { mutableStateOf(currentTitle) }
@@ -160,133 +176,151 @@ fun AidenChatRenameDialog(
     val count = AidenChatRenameValidator.characterCount(validation.cleanedTitle)
     val canSave = validation.isValid && !isSaving
 
-    fun submit() {
-        if (!validation.isValid || isSaving) return
-        isSaving = true
-        errorMessage = null
-        scope.launch {
-            try {
-                onRename(validation.cleanedTitle)
-                haptics.success()
-                isSaving = false
-                onDismissRequest()
-            } catch (error: CancellationException) {
-                isSaving = false
-                throw error
-            } catch (error: Exception) {
-                isSaving = false
-                errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() } ?: defaultError
-                haptics.error()
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
     }
 
-    AlertDialog(
+    AidenAnimatedDialog(
         onDismissRequest = { if (!isSaving) onDismissRequest() },
-        modifier = modifier,
-        shape = AidenShape.Dialog,
-        containerColor = palette.raised,
-        titleContentColor = palette.foreground,
-        textContentColor = palette.secondary,
-        title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextField(
-                    value = draft,
-                    onValueChange = {
-                        draft = it
-                        if (errorMessage != null) errorMessage = null
-                    },
-                    enabled = !isSaving,
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.chat_rename_field_label)) },
-                    colors = aidenTextFieldColors(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
-                    supportingText = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            if (shownError != null) {
+        properties = DialogProperties(
+            dismissOnBackPress = !isSaving,
+            dismissOnClickOutside = !isSaving
+        )
+    ) {
+        val dismissModal = LocalAidenModalDismiss.current ?: onDismissRequest
+        fun submit() {
+            if (!validation.isValid || isSaving) return
+            isSaving = true
+            errorMessage = null
+            scope.launch {
+                try {
+                    onRename(validation.cleanedTitle)
+                    haptics.success()
+                    isSaving = false
+                    dismissModal()
+                } catch (error: CancellationException) {
+                    isSaving = false
+                    throw error
+                } catch (error: Exception) {
+                    isSaving = false
+                    errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() } ?: defaultError
+                    haptics.error()
+                }
+            }
+        }
+
+        Surface(
+            shape = AidenShape.Dialog,
+            color = palette.raised,
+            contentColor = palette.foreground,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+            modifier = modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.foreground
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            if (errorMessage != null) errorMessage = null
+                        },
+                        enabled = !isSaving,
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.chat_rename_field_label)) },
+                        colors = aidenTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                        supportingText = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (shownError != null) {
+                                    Text(
+                                        text = shownError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.dangerText
+                                    )
+                                }
                                 Text(
-                                    text = shownError,
+                                    text = stringResource(
+                                        R.string.chat_rename_counter,
+                                        count,
+                                        AidenChatRenameValidator.MAX_TITLE_LENGTH
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = palette.dangerText
+                                    color = if (validation.issue == AidenChatRenameValidator.Issue.TOO_LONG) {
+                                        palette.dangerText
+                                    } else {
+                                        palette.secondary
+                                    },
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            Text(
-                                text = stringResource(
-                                    R.string.chat_rename_counter,
-                                    count,
-                                    AidenChatRenameValidator.MAX_TITLE_LENGTH
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (validation.issue == AidenChatRenameValidator.Issue.TOO_LONG) {
-                                    palette.dangerText
-                                } else {
-                                    palette.secondary
-                                },
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
-                )
-                if (isSaving) {
-                    Text(
-                        text = stringResource(R.string.chat_rename_saving),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondary
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { submit() },
-                enabled = canSave,
-                shape = AidenShape.Button,
-                colors = aidenFilledButtonColors(),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp).clearAndSetSemantics {
-                            contentDescription = savingDescription
                         },
-                        strokeWidth = 2.dp,
-                        color = LocalContentColor.current
+                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    AnimatedVisibility(
+                        visible = isSaving,
+                        enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.short(reduceMotion)),
+                        exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.short(reduceMotion))
+                    ) {
+                        Text(
+                            text = stringResource(R.string.chat_rename_saving),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary
+                        )
+                    }
                 }
-                Text(
-                    text = if (isSaving) {
-                        stringResource(R.string.chat_rename_saving)
-                    } else {
-                        stringResource(R.string.action_save)
-                    },
-                    style = MaterialTheme.typography.labelLarge
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AidenTonalButton(
+                        text = stringResource(R.string.action_cancel),
+                        onClick = dismissModal,
+                        enabled = !isSaving,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    Button(
+                        onClick = { submit() },
+                        enabled = canSave,
+                        shape = AidenShape.Button,
+                        colors = aidenFilledButtonColors(),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp).clearAndSetSemantics {
+                                    contentDescription = savingDescription
+                                },
+                                strokeWidth = 2.dp,
+                                color = LocalContentColor.current
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (isSaving) {
+                                stringResource(R.string.chat_rename_saving)
+                            } else {
+                                stringResource(R.string.action_save)
+                            },
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
             }
-        },
-        dismissButton = {
-            AidenTonalButton(
-                text = stringResource(R.string.action_cancel),
-                onClick = onDismissRequest,
-                enabled = !isSaving,
-                modifier = Modifier.heightIn(min = 48.dp)
-            )
         }
-    )
+    }
 }
 
 /** Transport-backed overload for screens that hold the chat's current revision. */

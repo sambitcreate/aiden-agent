@@ -24,6 +24,11 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,8 +80,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
@@ -95,9 +98,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.remote.AidenAttachmentPreparation
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedFullScreenModal
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledButtonColors
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 
 /** The iOS-compatible state machine for the in-app attachment camera. */
 sealed interface AidenAttachmentCameraStatus {
@@ -422,14 +429,18 @@ fun AidenAttachmentCameraSheet(
     onCaptured: (AidenCapturedPhoto) -> Unit,
     onDismiss: () -> Unit = onBack
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    var pendingExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    AidenAnimatedFullScreenModal(
+        onDismissRequest = { (pendingExitAction ?: onDismiss)() }
     ) {
-        AidenAttachmentCameraPanel(onBack = onBack, onCaptured = onCaptured)
+        val modalDismiss = LocalAidenModalDismiss.current
+        AidenAttachmentCameraPanel(
+            onBack = {
+                pendingExitAction = onBack
+                modalDismiss?.invoke() ?: onBack()
+            },
+            onCaptured = onCaptured
+        )
     }
 }
 
@@ -685,8 +696,16 @@ fun AidenAttachmentCameraPanel(
             }
         }
 
-        if (access == AidenAttachmentCameraAccess.GRANTED && captureFailed &&
+        val reduceMotion = aidenReduceMotion()
+        val showCaptureFailed = access == AidenAttachmentCameraAccess.GRANTED && captureFailed &&
             (cameraStatus == AidenAttachmentCameraStatus.Ready || cameraStatus == AidenAttachmentCameraStatus.Capturing)
+        AnimatedVisibility(
+            visible = showCaptureFailed,
+            enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + slideInVertically(AidenMotion.short(reduceMotion)) { it / 2 },
+            exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + slideOutVertically(AidenMotion.short(reduceMotion)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 112.dp)
         ) {
             Text(
                 text = captureFailedMessage,
@@ -694,8 +713,6 @@ fun AidenAttachmentCameraPanel(
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 112.dp)
                     .background(Color.Black.copy(alpha = 0.58f), CircleShape)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             )

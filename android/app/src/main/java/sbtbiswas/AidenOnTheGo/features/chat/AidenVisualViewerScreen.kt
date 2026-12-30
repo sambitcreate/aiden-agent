@@ -25,9 +25,16 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.net.toUri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,7 +47,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,8 +79,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -87,11 +91,16 @@ import sbtbiswas.AidenOnTheGo.persistence.AidenVisualDocumentCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenVisualDocumentKey
 import sbtbiswas.AidenOnTheGo.persistence.AidenVisualDocumentLoad
 import sbtbiswas.AidenOnTheGo.persistence.AidenVisualDocumentLoader
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedDialog
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedFullScreenModal
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.io.ByteArrayInputStream
 
 /** A visual the user tapped, with the snapshot the viewer can fall back to. */
@@ -188,17 +197,17 @@ internal fun AidenVisualViewerScreen(
         Unit
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
+    val reduceMotion = aidenReduceMotion()
+
+    AidenAnimatedFullScreenModal(onDismissRequest = onDismiss) {
+        val dismissModal = LocalAidenModalDismiss.current ?: onDismiss
         Surface(color = palette.canvas, contentColor = palette.foreground, modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = dismissModal) {
                         Icon(Icons.Default.Close, contentDescription = stringResource(R.string.chat_visual_viewer_close))
                     }
                     Text(
@@ -220,7 +229,11 @@ internal fun AidenVisualViewerScreen(
                 }
 
                 val current = content
-                if (current is AidenVisualViewerContent.Document && current.stale) {
+                AnimatedVisibility(
+                    visible = current is AidenVisualViewerContent.Document && current.stale,
+                    enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.short(reduceMotion)),
+                    exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.short(reduceMotion))
+                ) {
                     AidenVisualViewerNotice(
                         text = stringResource(R.string.chat_visual_viewer_stale),
                         onRetry = { attempt++ }
@@ -255,12 +268,16 @@ internal fun AidenVisualViewerScreen(
                     }
                     val loading = current is AidenVisualViewerContent.Loading ||
                         (current is AidenVisualViewerContent.Document && !rendererGone && !ready)
-                    if (loading) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = loading,
+                        enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)),
+                        exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
                         val loadingLabel = stringResource(R.string.chat_visual_viewer_loading)
                         CircularProgressIndicator(
                             color = palette.secondary,
                             modifier = Modifier
-                                .align(Alignment.Center)
                                 .size(28.dp)
                                 .semantics { contentDescription = loadingLabel }
                         )
@@ -297,63 +314,99 @@ internal fun AidenVisualViewerScreen(
  * A follow-up a visual suggests, quoted for the person to add to the composer
  * or dismiss. It is never sent by itself.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AidenVisualPromptDialog(prompt: String, onAdd: () -> Unit, onDismiss: () -> Unit) {
     val palette = AidenTheme.palette
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chat_visual_prompt_title)) },
-        text = {
+    AidenAnimatedDialog(onDismissRequest = onDismiss) {
+        val dismissModal = LocalAidenModalDismiss.current ?: onDismiss
+        Surface(
+            shape = AidenShape.Dialog,
+            color = palette.raised,
+            contentColor = palette.foreground,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(
-                modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.chat_visual_prompt_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondary
-                )
-                Text(
-                    text = stringResource(R.string.chat_visual_prompt_quote, prompt),
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = stringResource(R.string.chat_visual_prompt_title),
+                    style = MaterialTheme.typography.headlineSmall,
                     color = palette.foreground
                 )
+                Column(
+                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.chat_visual_prompt_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondary
+                    )
+                    Text(
+                        text = stringResource(R.string.chat_visual_prompt_quote, prompt),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.foreground
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AidenDialogDismissButton(text = stringResource(R.string.chat_visual_prompt_dismiss), onClick = dismissModal)
+                    AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_prompt_add), onClick = onAdd)
+                }
             }
-        },
-        confirmButton = {
-            AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_prompt_add), onClick = onAdd)
-        },
-        dismissButton = {
-            AidenDialogDismissButton(text = stringResource(R.string.chat_visual_prompt_dismiss), onClick = onDismiss)
-        },
-        shape = AidenShape.Dialog,
-        containerColor = palette.raised
-    )
+        }
+    }
 }
 
 /** A link a visual asks to open; it opens in the browser only after the person agrees. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AidenVisualLinkDialog(url: String, onOpen: () -> Unit, onDismiss: () -> Unit) {
     val palette = AidenTheme.palette
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chat_visual_link_title)) },
-        text = {
-            Text(
-                text = url,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.secondary,
-                maxLines = 6,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        confirmButton = {
-            AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_link_open), onClick = onOpen)
-        },
-        dismissButton = { AidenDialogDismissButton(onClick = onDismiss) },
-        shape = AidenShape.Dialog,
-        containerColor = palette.raised
-    )
+    AidenAnimatedDialog(onDismissRequest = onDismiss) {
+        val dismissModal = LocalAidenModalDismiss.current ?: onDismiss
+        Surface(
+            shape = AidenShape.Dialog,
+            color = palette.raised,
+            contentColor = palette.foreground,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_visual_link_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.foreground
+                )
+                Text(
+                    text = url,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AidenDialogDismissButton(onClick = dismissModal)
+                    AidenDialogConfirmButton(text = stringResource(R.string.chat_visual_link_open), onClick = onOpen)
+                }
+            }
+        }
+    }
 }
 
 @Composable

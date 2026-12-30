@@ -1,5 +1,10 @@
 package sbtbiswas.AidenOnTheGo.features.workspaces
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,8 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,6 +75,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenGitFile
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
@@ -540,6 +546,17 @@ fun AidenGitComparisonSheet(
     val state by controller.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val reduceMotion = aidenReduceMotion()
+    val sheetState = rememberAidenFullSheetState()
+
+    val closeSheet: () -> Unit = {
+        if (reduceMotion) {
+            onDismissRequest()
+        } else {
+            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                if (!sheetState.isVisible) onDismissRequest()
+            }
+        }
+    }
 
     LaunchedEffect(controller) {
         controller.load()
@@ -570,7 +587,7 @@ fun AidenGitComparisonSheet(
                     )
                 }
                 TextButton(
-                    onClick = onDismissRequest,
+                    onClick = closeSheet,
                     contentPadding = AidenButtonDefaults.TextContentPadding,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
@@ -583,149 +600,165 @@ fun AidenGitComparisonSheet(
                 }
             }
 
-            val data = state.data
-            when {
-                state.isLoading && data == null -> AidenComparisonSkeleton(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-
-                data == null -> Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AidenEmptyState(
-                        icon = Icons.Default.CloudOff,
-                        title = stringResource(R.string.git_comparison_unavailable),
-                        body = state.errorMessage ?: stringResource(R.string.git_comparison_error_default),
-                        action = {
-                            AidenTonalButton(
-                                text = stringResource(R.string.action_try_again),
-                                onClick = { scope.launch { controller.retry() } },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            )
-                        }
+            val phaseKey = when {
+                state.isLoading && state.data == null -> "loading"
+                state.data == null -> "error"
+                state.data?.files.isNullOrEmpty() -> "empty"
+                else -> "files"
+            }
+            AnimatedContent(
+                targetState = phaseKey,
+                transitionSpec = {
+                    fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
+                        fadeOut(AidenMotion.nonSpatial(reduceMotion))
+                },
+                label = "git_comparison_phase",
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            ) { phase ->
+                val data = state.data
+                when {
+                    phase == "loading" -> AidenComparisonSkeleton(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                     )
-                }
 
-                else -> {
-                    val totals = data.totals
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp)
+                    phase == "error" || data == null -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (totals != null) {
-                            Text(
-                                text = "+${totals.additions}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.successText
-                            )
-                            Text(
-                                text = "-${totals.deletions}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.dangerText
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text(
-                            text = pluralStringResource(
-                                R.plurals.git_compare_summary,
-                                data.files.size,
-                                data.files.size,
-                                data.base,
-                                data.head
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                        AidenEmptyState(
+                            icon = Icons.Default.CloudOff,
+                            title = stringResource(R.string.git_comparison_unavailable),
+                            body = state.errorMessage ?: stringResource(R.string.git_comparison_error_default),
+                            action = {
+                                AidenTonalButton(
+                                    text = stringResource(R.string.action_try_again),
+                                    onClick = { scope.launch { controller.retry() } },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
                         )
                     }
 
-                    if (data.files.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            contentAlignment = Alignment.Center
+                    else -> Column(modifier = Modifier.fillMaxSize()) {
+                        val totals = data.totals
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
                         ) {
-                            AidenEmptyState(
-                                icon = Icons.Default.CheckCircle,
-                                title = stringResource(R.string.git_comparison_no_differences),
-                                body = stringResource(R.string.git_comparison_branches_match)
+                            if (totals != null) {
+                                Text(
+                                    text = "+${totals.additions}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.successText
+                                )
+                                Text(
+                                    text = "-${totals.deletions}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.dangerText
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = pluralStringResource(
+                                    R.plurals.git_compare_summary,
+                                    data.files.size,
+                                    data.files.size,
+                                    data.base,
+                                    data.head
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                    } else {
-                        val parsedDiffs = remember(data, state.expandedFileIds) {
-                            val result = HashMap<String, List<AidenGitDiffLine>>()
-                            data.files.forEach { entry ->
-                                val diff = entry.diff
-                                if (entry.file.id in state.expandedFileIds && diff != null) {
-                                    result[entry.file.id] = AidenGitDiffLine.parse(diff.diff)
-                                }
+
+                        if (phase == "empty" || data.files.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AidenEmptyState(
+                                    icon = Icons.Default.CheckCircle,
+                                    title = stringResource(R.string.git_comparison_no_differences),
+                                    body = stringResource(R.string.git_comparison_branches_match)
+                                )
                             }
-                            result
-                        }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            data.files.forEach { entry ->
-                                val fileId = entry.file.id
-                                val expanded = fileId in state.expandedFileIds
-                                item(key = "comparison-file-$fileId") {
-                                    AidenComparisonFileRow(
-                                        entry = entry,
-                                        expanded = expanded,
-                                        onToggle = { scope.launch { controller.toggleFile(fileId) } }
-                                    )
-                                }
-                                if (expanded) {
+                        } else {
+                            val parsedDiffs = remember(data, state.expandedFileIds) {
+                                val result = HashMap<String, List<AidenGitDiffLine>>()
+                                data.files.forEach { entry ->
                                     val diff = entry.diff
-                                    when {
-                                        fileId in state.loadingDiffIds -> item(key = "comparison-diff-loading-$fileId") {
-                                            AidenComparisonDiffLoading()
-                                        }
+                                    if (entry.file.id in state.expandedFileIds && diff != null) {
+                                        result[entry.file.id] = AidenGitDiffLine.parse(diff.diff)
+                                    }
+                                }
+                                result
+                            }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                data.files.forEach { entry ->
+                                    val fileId = entry.file.id
+                                    val expanded = fileId in state.expandedFileIds
+                                    item(key = "comparison-file-$fileId") {
+                                        AidenComparisonFileRow(
+                                            entry = entry,
+                                            expanded = expanded,
+                                            onToggle = { scope.launch { controller.toggleFile(fileId) } }
+                                        )
+                                    }
+                                    if (expanded) {
+                                        val diff = entry.diff
+                                        when {
+                                            fileId in state.loadingDiffIds -> item(key = "comparison-diff-loading-$fileId") {
+                                                AidenComparisonDiffLoading()
+                                            }
 
-                                        diff != null -> {
-                                            val lines = parsedDiffs[fileId].orEmpty()
-                                            if (lines.isEmpty()) {
-                                                item(key = "comparison-diff-empty-$fileId") {
-                                                    Text(
-                                                        text = stringResource(R.string.git_diff_no_changes),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = palette.secondary,
-                                                        modifier = Modifier.fillMaxWidth().padding(16.dp)
-                                                    )
+                                            diff != null -> {
+                                                val lines = parsedDiffs[fileId].orEmpty()
+                                                if (lines.isEmpty()) {
+                                                    item(key = "comparison-diff-empty-$fileId") {
+                                                        Text(
+                                                            text = stringResource(R.string.git_diff_no_changes),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = palette.secondary,
+                                                            modifier = Modifier.fillMaxWidth().padding(16.dp)
+                                                        )
+                                                    }
+                                                } else {
+                                                    itemsIndexed(
+                                                        items = lines,
+                                                        key = { index, _ -> "comparison-diff-$fileId-$index" }
+                                                    ) { _, line ->
+                                                        AidenGitDiffLineRow(line)
+                                                    }
                                                 }
-                                            } else {
-                                                itemsIndexed(
-                                                    items = lines,
-                                                    key = { index, _ -> "comparison-diff-$fileId-$index" }
-                                                ) { _, line ->
-                                                    AidenGitDiffLineRow(line)
+                                                if (diff.truncated) {
+                                                    item(key = "comparison-diff-truncated-$fileId") {
+                                                        Text(
+                                                            text = stringResource(R.string.git_diff_truncated_phone),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = palette.secondary,
+                                                            modifier = Modifier.fillMaxWidth().padding(16.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
-                                            if (diff.truncated) {
-                                                item(key = "comparison-diff-truncated-$fileId") {
-                                                    Text(
-                                                        text = stringResource(R.string.git_diff_truncated_phone),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = palette.secondary,
-                                                        modifier = Modifier.fillMaxWidth().padding(16.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
 
-                                        else -> item(key = "comparison-diff-error-$fileId") {
-                                            AidenComparisonDiffError(
-                                                message = state.fileDiffErrors[fileId],
-                                                onRetry = { scope.launch { controller.retryFileDiff(fileId) } }
-                                            )
+                                            else -> item(key = "comparison-diff-error-$fileId") {
+                                                AidenComparisonDiffError(
+                                                    message = state.fileDiffErrors[fileId],
+                                                    onRetry = { scope.launch { controller.retryFileDiff(fileId) } }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -748,7 +781,7 @@ fun AidenGitComparisonSheet(
     } else {
         ModalBottomSheet(
             onDismissRequest = onDismissRequest,
-            sheetState = rememberAidenFullSheetState(),
+            sheetState = sheetState,
             containerColor = palette.canvas,
             dragHandle = null,
             sheetGesturesEnabled = AidenUi.ScrollableSheetGesturesEnabled,
@@ -843,12 +876,20 @@ private fun AidenComparisonFileRow(
                 }
             }
         }
+        val reduceMotion = aidenReduceMotion()
+        val chevronRotation by animateFloatAsState(
+            targetValue = if (expanded) 180f else 0f,
+            animationSpec = AidenMotion.snappy(reduceMotion),
+            label = "comparison_file_chevron"
+        )
         Spacer(Modifier.width(8.dp))
         Icon(
             imageVector = Icons.Default.ExpandMore,
             contentDescription = null,
             tint = palette.secondary,
-            modifier = Modifier.size(18.dp).rotate(if (expanded) 180f else 0f)
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { rotationZ = chevronRotation }
         )
     }
 }

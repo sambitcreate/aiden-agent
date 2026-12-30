@@ -127,3 +127,64 @@ fun aidenNavigationScene(
 /** Whether [screen] sits directly on the shell, so a list pane beside it already leads back. */
 fun AidenNavigationStack.opensFromShell(screen: AidenScreen): Boolean =
     entries.getOrNull(1)?.stateKey == screen.stateKey
+
+/**
+ * How a screen enters and exits the window when pushed onto or popped off the stack.
+ *
+ * Mirrors iOS presentation semantics:
+ * - [PUSH]: Full-width layered horizontal slide with subtle parallax underneath (like `NavigationStack`).
+ * - [MODAL_COVER]: Rises full-screen from the bottom over the previous screen (like `.sheet` / `.fullScreenCover`).
+ * - [SEARCH_OVERLAY]: Slides in from the trailing edge combined with opacity (like iOS `AidenSearchPage`).
+ */
+enum class AidenScreenTransitionStyle {
+    PUSH,
+    MODAL_COVER,
+    SEARCH_OVERLAY
+}
+
+/** Resolves the presentation transition style for [screen], matching iOS navigation semantics. */
+fun aidenScreenTransitionStyle(screen: AidenScreen): AidenScreenTransitionStyle = when (screen) {
+    AidenScreen.PairDesktop,
+    is AidenScreen.BotEditor,
+    is AidenScreen.LiveVoice -> AidenScreenTransitionStyle.MODAL_COVER
+    AidenScreen.Search -> AidenScreenTransitionStyle.SEARCH_OVERLAY
+    AidenScreen.ProductShell,
+    is AidenScreen.ChatDetail,
+    is AidenScreen.BotChat,
+    is AidenScreen.BotProfile,
+    is AidenScreen.BotAllowed,
+    is AidenScreen.BotMemory,
+    is AidenScreen.BotWatches,
+    is AidenScreen.BotPeers,
+    is AidenScreen.BotRoutineModels,
+    is AidenScreen.BotOpenWork,
+    is AidenScreen.WorkspaceFiles,
+    is AidenScreen.WorkspaceArtifacts,
+    is AidenScreen.WorkspaceGit,
+    AidenScreen.Usage,
+    is AidenScreen.Settings,
+    AidenScreen.Installations,
+    AidenScreen.Machines,
+    is AidenScreen.MachineDetail,
+    AidenScreen.ScheduledTasks,
+    AidenScreen.CatchUpFinished -> AidenScreenTransitionStyle.PUSH
+}
+
+/**
+ * Picks the transition style for moving from [initial] to [target].
+ *
+ * On forward navigation, the incoming screen chooses the style (e.g. pushing [AidenScreen.PairDesktop]
+ * rises as a [AidenScreenTransitionStyle.MODAL_COVER]). On back navigation, the departing screen
+ * chooses the style so a modal cover dismisses downward and Search slides back toward the trailing edge.
+ */
+fun aidenSceneTransitionStyle(
+    initial: AidenNavigationScene,
+    target: AidenNavigationScene,
+    isBack: Boolean
+): AidenScreenTransitionStyle {
+    val active = if (isBack) initial else target
+    return when (active) {
+        is AidenNavigationScene.Single -> aidenScreenTransitionStyle(active.screen)
+        is AidenNavigationScene.ListDetail -> AidenScreenTransitionStyle.PUSH
+    }
+}

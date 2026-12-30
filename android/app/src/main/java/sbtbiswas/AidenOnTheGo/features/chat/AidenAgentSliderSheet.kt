@@ -1,6 +1,17 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -485,6 +496,7 @@ private fun AidenAgentSliderSheetContent(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val title = sliderState.currentStop?.label ?: strings.customLabel
     val subtitle = sliderState.currentStop?.detail ?: listOfNotNull(
         state.customModelLabel(strings),
@@ -523,23 +535,36 @@ private fun AidenAgentSliderSheetContent(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.semantics(mergeDescendants = true) {
-                heading()
+        AnimatedContent(
+            targetState = title to subtitle,
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(AidenMotion.nonSpatial(true)) togetherWith fadeOut(AidenMotion.nonSpatial(true))
+                } else {
+                    (fadeIn(AidenMotion.nonSpatial(false)) + slideInVertically(AidenMotion.short(false)) { it / 4 }) togetherWith
+                        (fadeOut(AidenMotion.nonSpatial(false)) + slideOutVertically(AidenMotion.short(false)) { -it / 4 })
+                }
+            },
+            label = "agent_slider_stop_header"
+        ) { (shownTitle, shownSubtitle) ->
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    heading()
+                }
+            ) {
+                Text(
+                    text = shownTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.foreground
+                )
+                Text(
+                    text = shownSubtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary
+                )
             }
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = palette.foreground
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.secondary
-            )
         }
         Spacer(Modifier.height(14.dp))
         AidenAgentSliderTrack(
@@ -569,13 +594,19 @@ private fun AidenAgentSliderSheetContent(
                 modifier = Modifier.testTag(AidenAgentSliderTestTags.ResetToHome)
             )
         }
-        if (state.chatSaveError != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.agent_slider_save_failed),
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.dangerText
-            )
+        AnimatedVisibility(
+            visible = state.chatSaveError != null,
+            enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.short(reduceMotion)),
+            exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.short(reduceMotion))
+        ) {
+            Column {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.agent_slider_save_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.dangerText
+                )
+            }
         }
         Spacer(Modifier.height(18.dp))
         Column(
@@ -871,6 +902,7 @@ fun AidenAgentSliderStopRow(
     onClick: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val titleColor = if (view.isAvailable) palette.foreground else palette.secondary
     val accessibilityLabel = if (isHome) {
         stringResource(R.string.agent_slider_stop_home_format, view.label)
@@ -939,7 +971,11 @@ fun AidenAgentSliderStopRow(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            if (isCurrent) {
+            AnimatedVisibility(
+                visible = isCurrent,
+                enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + scaleIn(AidenMotion.snappy(reduceMotion), initialScale = 0.7f),
+                exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + scaleOut(AidenMotion.snappy(reduceMotion), targetScale = 0.7f)
+            ) {
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = null,
