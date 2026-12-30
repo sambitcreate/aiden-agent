@@ -1,6 +1,7 @@
 import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
@@ -12,7 +13,15 @@ import {
   type HighlightWorkerLike,
 } from "../lib/syntax-highlight";
 import type { Workspace, WorkspaceFileEntry, WorkspaceFileIndex } from "../lib/types";
-import { countTextLines, FilesPanel, formatLineNumbers } from "./files-panel";
+import {
+  countTextLines,
+  countTextLinesUpTo,
+  FileEditorGutter,
+  FilesPanel,
+  formatLineNumbers,
+  type FileEditorCommentRange,
+  type FileEditorGutterHandle,
+} from "./files-panel";
 import { TooltipProvider } from "./ui";
 import { deferred } from "../../main/shared/async-test-support.js";
 
@@ -367,4 +376,227 @@ test("FilesPanel toggles read-only syntax-highlighted preview without losing edi
   })) as HTMLTextAreaElement;
   assert.equal(restored.value, "const updated = 99;\n");
   assert.equal(container.querySelector('[aria-label="Preview demo.ts"]'), null);
+});
+
+test("countTextLinesUpTo matches slice().split() across empty, LF, CRLF, and out-of-bounds offsets", () => {
+  assert.equal(countTextLinesUpTo("", 0), 1);
+  assert.equal(countTextLinesUpTo("", 10), 1);
+  assert.equal(countTextLinesUpTo("hello", 0), 1);
+  assert.equal(countTextLinesUpTo("hello", -5), 1);
+  assert.equal(countTextLinesUpTo("hello", 5), 1);
+  assert.equal(countTextLinesUpTo("hello", 999), 1);
+
+  const mixed = "alpha\r\nbeta\ngamma\r\n\ndelta\n";
+  for (let offset = 0; offset <= mixed.length; offset += 1) {
+    assert.equal(
+      countTextLinesUpTo(mixed, offset),
+      mixed.slice(0, offset).split("\n").length,
+      `offset ${offset} should match slice().split()`,
+    );
+  }
+  assert.equal(countTextLinesUpTo(mixed, mixed.length + 50), countTextLines(mixed));
+});
+
+test("FileEditorGutter skips re-renders when draft changes without changing lineCount and re-renders when lineCount changes", () => {
+  let gutterRenderReads = 0;
+  const trackedRanges = new Proxy<ReadonlyArray<FileEditorCommentRange>>([], {
+    get(target, prop, receiver) {
+      if (prop === "length") gutterRenderReads += 1;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const clicks: Array<{ line: number; shiftKey: boolean }> = [];
+
+  function EditorHarness() {
+    const [draft, setDraft] = React.useState("line 1\nline 2\nline 3");
+    const gutterHandleRef = React.useRef<FileEditorGutterHandle>(null);
+    const onLineClick = React.useCallback((line: number, shiftKey: boolean) => {
+      clicks.push({ line, shiftKey });
+    }, []);
+    return (
+      <div>
+        <FileEditorGutter
+          handleRef={gutterHandleRef}
+          lineCount={countTextLines(draft)}
+          hidden={false}
+          selectedStartLine={null}
+          selectedEndLine={null}
+          commentedRanges={trackedRanges}
+          onLineClick={onLineClick}
+        />
+        <textarea
+          aria-label="Harness editor"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      </div>
+    );
+  }
+
+  render(<EditorHarness />);
+  const readsAfterMount = gutterRenderReads;
+  assert.ok(readsAfterMount >= 1, "initial mount renders gutter");
+
+  const textarea = screen.getByRole("textbox", { name: "Harness editor" }) as HTMLTextAreaElement;
+  let current = textarea.value;
+  for (let i = 0; i < 15; i += 1) {
+    current += "a";
+    fireEvent.change(textarea, { target: { value: current } });
+  }
+  assert.equal(
+    gutterRenderReads,
+    readsAfterMount,
+    "typing without adding/removing newlines must not re-render FileEditorGutter",
+  );
+
+  // Adding a newline changes lineCount, so FileEditorGutter must update.
+  current = `${current}\nline 4`;
+  fireEvent.change(textarea, { target: { value: current } });
+  const readsAfterNewline = gutterRenderReads;
+  assert.ok(readsAfterNewline > readsAfterMount, "changing lineCount re-renders FileEditorGutter");
+  assert.ok(screen.getByRole("button", { name: "Select line 4" }));
+
+  // Subsequent same-line edits on the new line also skip gutter re-renders.
+  for (let i = 0; i < 5; i += 1) {
+    current += "b";
+    fireEvent.change(textarea, { target: { value: current } });
+  }
+  assert.equal(gutterRenderReads, readsAfterNewline);
+
+  // Delegated clicks on gutter buttons invoke onLineClick; clicking the container itself is a no-op.
+  fireEvent.click(screen.getByRole("button", { name: "Select line 4" }), { shiftKey: true });
+  const gutter = document.querySelector("[data-file-editor-gutter]") as HTMLElement;
+  fireEvent.click(gutter);
+  assert.deepEqual(clicks, [{ line: 4, shiftKey: true }]);
+});
+
+test("FilesPanel virtualizes 4,800-line gutter to bounded DOM nodes, supports delegated scrolled clicks, highlights active/commented lines, and clamps on shrink", async () => {
+  const { reviewCommentDelivery } = await import("../lib/review-comment-context");
+  const received: Array<{ rangeLabel: string; excerpt: string }> = [];
+  const unregister = reviewCommentDelivery.register({
+    workspaceId: WORKSPACE.id,
+    chatId: "chat-large-file",
+    available: () => true,
+    receive: (payload) => {
+      received.push({ rangeLabel: payload.rangeLabel, excerpt: payload.excerpt });
+      return true;
+    },
+  });
+
+  try {
+    const content = Array.from(
+      { length: 4_800 },
+      (_, i) => `export const row_${i + 1} = ${i + 1};`,
+    ).join("\n");
+    installBotTestIpc({
+      "workspaces:files": () => index(entry("src/large.ts", "file")),
+      "workspaces:readFile": (_wsId, path) => ({
+        path,
+        content,
+        size: content.length,
+        modifiedAt: 0,
+        version: "v1",
+      }),
+    });
+
+    const { container } = render(panel({ requestedPath: "src/large.ts", requestedPathKey: 1 }));
+    const editor = (await screen.findByRole("textbox", {
+      name: "Edit src/large.ts",
+    })) as HTMLTextAreaElement;
+
+    // 1. Bounded gutter DOM nodes at mount (fallback viewport 600px => ~42 buttons, NOT 4,800).
+    const initialButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("[data-file-gutter-line]"),
+    );
+    assert.ok(
+      initialButtons.length >= 30 && initialButtons.length <= 80,
+      `expected bounded gutter buttons (~42-80), got ${initialButtons.length}`,
+    );
+    assert.ok(screen.getByRole("button", { name: "Select line 1" }));
+    assert.equal(screen.queryByRole("button", { name: "Select line 2405" }), null);
+
+    // 2. Typing without changing lineCount keeps exact same gutter button DOM nodes.
+    const firstButtonBeforeType = initialButtons[0];
+    fireEvent.change(editor, { target: { value: `${content} // edited` } });
+    assert.equal(
+      container.querySelector<HTMLButtonElement>('[data-file-gutter-line="1"]'),
+      firstButtonBeforeType,
+    );
+
+    // 3. Scroll deep into the file (line ~2401 => scrollTop = 48,000px) and click/shift-click scrolled lines.
+    editor.scrollTop = 48_000;
+    fireEvent.scroll(editor);
+
+    const scrolledButtons =
+      container.querySelectorAll<HTMLButtonElement>("[data-file-gutter-line]");
+    assert.ok(
+      scrolledButtons.length >= 30 && scrolledButtons.length <= 80,
+      `expected bounded scrolled gutter buttons, got ${scrolledButtons.length}`,
+    );
+    assert.equal(screen.queryByRole("button", { name: "Select line 1" }), null);
+
+    const line2405 = screen.getByRole("button", { name: "Select line 2405" });
+    const line2407 = screen.getByRole("button", { name: "Select line 2407" });
+    fireEvent.click(line2405);
+    fireEvent.click(line2407, { shiftKey: true });
+
+    assert.ok(screen.getByText("L2405-L2407"));
+    assert.equal(line2405.getAttribute("data-file-gutter-selected"), "true");
+    assert.equal(
+      screen
+        .getByRole("button", { name: "Select line 2406" })
+        .getAttribute("data-file-gutter-selected"),
+      "true",
+    );
+    assert.equal(line2407.getAttribute("data-file-gutter-selected"), "true");
+
+    // 4. Submitting comment marks lines as commented and clears active selection.
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.rangeLabel, "L2405-L2407");
+    assert.match(received[0]?.excerpt ?? "", /row_2405/);
+    assert.equal(line2405.getAttribute("data-file-gutter-selected"), null);
+    assert.equal(line2405.getAttribute("data-file-gutter-commented"), "true");
+    assert.equal(line2407.getAttribute("data-file-gutter-commented"), "true");
+
+    // 5. Shrinking the scrolled file to 3 lines clamps the gutter window immediately.
+    fireEvent.change(editor, { target: { value: "one\ntwo\nthree" } });
+    const shrunkButtons = container.querySelectorAll<HTMLButtonElement>("[data-file-gutter-line]");
+    assert.equal(shrunkButtons.length, 3);
+    assert.ok(screen.getByRole("button", { name: "Select line 1" }));
+    assert.ok(screen.getByRole("button", { name: "Select line 3" }));
+  } finally {
+    unregister();
+  }
+});
+
+test("FilesPanel keeps gutter interactive and bounded for files over 5,000 lines and in syntax preview mode", async () => {
+  const content = Array.from({ length: 5_500 }, (_, i) => `const n${i + 1} = ${i + 1};`).join("\n");
+  installBotTestIpc({
+    "workspaces:files": () => index(entry("src/huge.ts", "file")),
+    "workspaces:readFile": (_wsId, path) => ({
+      path,
+      content,
+      size: content.length,
+      modifiedAt: 0,
+      version: "v1",
+    }),
+  });
+
+  const { container } = render(panel({ requestedPath: "src/huge.ts", requestedPathKey: 1 }));
+  await screen.findByRole("textbox", { name: "Edit src/huge.ts" });
+
+  const gutterButtons = container.querySelectorAll<HTMLButtonElement>("[data-file-gutter-line]");
+  assert.ok(gutterButtons.length >= 30 && gutterButtons.length <= 80);
+
+  // Switch to read-only syntax preview, scroll <pre>, and click a scrolled gutter line.
+  fireEvent.click(screen.getByRole("button", { name: "Preview syntax highlighting" }));
+  const preview = await screen.findByRole("region", { name: "Preview src/huge.ts" });
+  preview.scrollTop = 104_000;
+  fireEvent.scroll(preview);
+
+  const line5205 = screen.getByRole("button", { name: "Select line 5205" });
+  fireEvent.click(line5205);
+  assert.ok(screen.getByText("L5205"));
+  assert.equal(line5205.getAttribute("data-file-gutter-selected"), "true");
 });
