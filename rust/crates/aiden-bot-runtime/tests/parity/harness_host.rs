@@ -613,6 +613,10 @@ async fn a_sweep_leaves_everything_that_may_be_a_persons() {
         "bot~3agone/session.sqlite-wal",
         "bot~3agone/session.sqlite.corrupt-17",
         "bot~3agone/session.sqlite.serve-import",
+        "bot~3agone/routines/task-1/session.sqlite",
+        "bot~3agone/routines/task-1/session.sqlite-wal",
+        // v0.75.0 opened only a routine of this one.
+        "bot~3aroutines/routines/task~3a2/session.sqlite",
     ];
     let kept = [
         // `aiden serve` named a Bot's folder after its plain id.
@@ -624,19 +628,30 @@ async fn a_sweep_leaves_everything_that_may_be_a_persons() {
         "bot~3amemory/session.sqlite",
         "bot~3amemory/memory/MEMORY.md",
         "bot-notes/notes.txt",
+        "bot~3anotes/session.sqlite",
+        "bot~3anotes/routines/task-1/session.sqlite",
+        "bot~3anotes/routines/task-1/notes.txt",
+        "bot~3anested/routines/task-1/routines/task-2/session.sqlite",
+        "bot~3anamed/routines/My task/session.sqlite",
         "My files/plan.txt",
     ];
     own.iter().chain(&kept).for_each(|file| put(file));
-    let removed = host.sweep_orphans(&HashSet::from(["bot:known".to_owned()])).await.unwrap();
-    assert_eq!(removed, ["bot~3agone"]);
-    assert!(!bots.join("bot~3agone").exists());
+    // Its folder was made, but the routine never ran.
+    std::fs::create_dir_all(bots.join("bot~3agone/routines/task-2")).unwrap();
+    let mut removed = host.sweep_orphans(&HashSet::from(["bot:known".to_owned()])).await.unwrap();
+    removed.sort();
+    assert_eq!(removed, ["bot~3agone", "bot~3aroutines"]);
+    assert!(removed.iter().all(|name| !bots.join(name).exists()));
     for file in kept {
         assert_eq!(std::fs::read_to_string(bots.join(file)).unwrap(), file);
     }
     let mut told = reports.lock().unwrap().clone();
     told.sort();
     // A known Bot's own folder is nothing to tell about.
-    assert_eq!(told, ["My files", "bot-lost", "bot-notes", "bot:lost", "bot:memory"]);
+    assert_eq!(
+        told,
+        ["My files", "bot-lost", "bot-notes", "bot:lost", "bot:memory", "bot:named", "bot:nested", "bot:notes"]
+    );
     host.shutdown().await.unwrap();
 }
 

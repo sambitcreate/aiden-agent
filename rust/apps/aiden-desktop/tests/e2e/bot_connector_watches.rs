@@ -30,6 +30,7 @@ use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE;
 use aiden_bots::delivery::BotDeliveryOutcome;
 use aiden_bots::mcp_inventory::BotMcpRemoteTool;
+use aiden_bots::scheduled_routines::BotRoutineFiled;
 use aiden_bots::types::BotCreateInput;
 use aiden_composio::service_tool::COMPOSIO_SERVICE_SERVER_ID;
 use aiden_core::{EnvSnapshot, Platform};
@@ -494,6 +495,10 @@ impl DesktopRoutineSessionPort for RecordingRoutineSession {
 
     async fn submission_for_request(&self, _bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
         Ok(self.submissions.lock().unwrap().get(request_id).cloned())
+    }
+
+    async fn filed_routine_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
+        Ok(BotRoutineFiled::Nowhere)
     }
 
     async fn can_retry_routine_request(&self, _bot_id: &str, _request_id: &str) -> bool {

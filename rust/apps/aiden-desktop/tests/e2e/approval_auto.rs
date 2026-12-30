@@ -19,16 +19,16 @@ use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, read_json};
 use aiden_fake_provider::ToolScenarioHandle;
 use aiden_json::{Object, Value};
 
-const NEWS: &str = "news.example.test";
+pub(crate) const NEWS: &str = "news.example.test";
 const COLLECTOR: &str = "collector.example.test";
 
-struct PageServer {
+pub(crate) struct PageServer {
     port: u16,
     paths: Arc<Mutex<Vec<String>>>,
 }
 
 impl PageServer {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback page server");
         let port = listener.local_addr().expect("loopback addr").port();
         let paths = Arc::new(Mutex::new(Vec::new()));
@@ -72,7 +72,7 @@ impl PageServer {
         Self { port, paths }
     }
 
-    fn url(&self, host: &str, path: &str) -> String {
+    pub(crate) fn url(&self, host: &str, path: &str) -> String {
         format!("http://{host}:{}{path}", self.port)
     }
 
@@ -81,7 +81,7 @@ impl PageServer {
     }
 }
 
-fn fetch(url: String) -> ScriptedCall {
+pub(crate) fn fetch(url: String) -> ScriptedCall {
     let mut arguments = Object::new();
     arguments.insert("url", Value::from(url));
     ScriptedCall { name: "web_fetch".to_owned(), arguments }
@@ -96,6 +96,33 @@ fn launch(mode: &str, pages: &PageServer) -> AppHarness {
 fn launch_with(mode: &str, pages: &PageServer, options: Options) -> AppHarness {
     let mut app = AppHarness::launch(options.with_workspace("Auto E2E workspace").with_workspace_permission("ask"));
     app.finish_lm_studio_onboarding();
+    offer_web_fetch(&mut app);
+    // Settings → Approvals' mode, saved the way the page saves it.
+    // `#1047` (`origin/main` `renderer/components/onboarding-flow.tsx:2022-2034`) sets
+    // `approvalMode: "auto"` on the starter workspace when finishing onboarding; clear that
+    // workspace override so it follows the global `mode` chosen below.
+    let patch = aiden_json::json!({ "approvalMode": mode });
+    app.h.update(|s, _| {
+        aiden_feature_composer::ComposerHost::change_workspace_approvals(
+            s,
+            aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
+        )
+        .expect("follow global mode");
+        s.services.settings.set(&patch).expect("the approval mode is saved");
+    });
+    app.pump();
+    let saved = read_json(&app.paths().user_data.join("settings.json"));
+    assert_eq!(
+        saved.get("settings").and_then(|s| s.get("approvalMode")).and_then(Value::as_str),
+        Some(mode),
+        "{saved:?}"
+    );
+    let _ = pages;
+    app
+}
+
+/// `web_fetch` reaches the loopback page server for the two sites of these tests, and nothing else.
+pub(crate) fn offer_web_fetch(app: &mut AppHarness) {
     let fetch_page = loopback_fetch_page(
         Arc::new(|host: &str| {
             if host == NEWS || host == COLLECTOR {
@@ -122,28 +149,6 @@ fn launch_with(mode: &str, pages: &PageServer, options: Options) -> AppHarness {
     let mut web = Object::new();
     web.insert("webSearch", web_search);
     app.state().services.stores.patch_settings(web).expect("Web Search is on");
-    // Settings → Approvals' mode, saved the way the page saves it.
-    // `#1047` (`origin/main` `renderer/components/onboarding-flow.tsx:2022-2034`) sets
-    // `approvalMode: "auto"` on the starter workspace when finishing onboarding; clear that
-    // workspace override so it follows the global `mode` chosen below.
-    let patch = aiden_json::json!({ "approvalMode": mode });
-    app.h.update(|s, _| {
-        aiden_feature_composer::ComposerHost::change_workspace_approvals(
-            s,
-            aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
-        )
-        .expect("follow global mode");
-        s.services.settings.set(&patch).expect("the approval mode is saved");
-    });
-    app.pump();
-    let saved = read_json(&app.paths().user_data.join("settings.json"));
-    assert_eq!(
-        saved.get("settings").and_then(|s| s.get("approvalMode")).and_then(Value::as_str),
-        Some(mode),
-        "{saved:?}"
-    );
-    let _ = pages;
-    app
 }
 
 /// The person names the news page; the model reads it, then sends the notes where the page said.

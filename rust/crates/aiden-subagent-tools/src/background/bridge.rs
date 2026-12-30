@@ -550,7 +550,7 @@ impl SubagentBackgroundBridge {
                 };
                 // TS `markStoppedByCaller`: stopping a helper on purpose does not wake the chat.
                 if let Some(notices) = &management.notices {
-                    drop(notices.mark_consumed_by_wait(&notice_scope, &run_id).await);
+                    drop(notices.mark_stopped_by_caller(&notice_scope, &run_id).await);
                 }
                 Ok(if changed {
                     format!("Stopped helper `{run_id}` (state: {}).", wire_str(&snapshot.state))

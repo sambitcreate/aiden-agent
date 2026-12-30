@@ -161,6 +161,8 @@ fn the_hosts_full_context_projection_is_reduced_to_the_documented_counts() {
         "percentOfWindow": 7.03,
         "percentOfUsableInput": 9,
         "shouldCompact": false,
+        // v0.75.0 (context-pressure.ts): the wire contract does not know it, and a phone refuses unknown fields.
+        "compacted": true,
         "messageTokens": 3_000,
         "staticTokens": 6_000,
         "providerUsageTokens": 8_500,

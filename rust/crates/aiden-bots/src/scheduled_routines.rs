@@ -47,10 +47,12 @@ use crate::routine_recovery::RoutineClaimCheck;
 use crate::system_prompt::escape_prompt_text;
 use crate::types::is_path_safe_bot_capability_id;
 
+mod filed;
 mod host;
 mod replay;
 mod sending;
 
+pub use filed::{BotRoutineFiled, BotRoutineFiledRequest};
 pub use replay::PendingFireReplays;
 use replay::{from_real_trigger, replayed_fire};
 use sending::send_failure;
@@ -1201,6 +1203,9 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     fn state(&self, bot_id: &str) -> Result<BotSessionState, String>;
     /// Look up existing submission ID by request ID.
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
+    /// What became of a request Electron sent in a routine's own conversation file, which this app only
+    /// reads. `Err` when the Bot's files can't be asked now, as while another Aiden has them.
+    fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String>;
     /// Submit a routine prompt. `signal` ends the wait until the Bot takes it.
     fn send(&self, bot_id: &str, req: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent;
     /// Await the reply for a submission (respecting `signal`).
@@ -1320,6 +1325,22 @@ struct ExecOutcome {
     claim_check: Option<RoutineClaimCheck>,
 }
 
+impl ExecOutcome {
+    /// A run nobody hears about.
+    fn quiet(result: &str, reason: Option<&str>) -> Self {
+        Self {
+            result: result.into(),
+            reason: reason.map(Into::into),
+            output: String::new(),
+            error: None,
+            surface: false,
+            uncertain: false,
+            failure: None,
+            claim_check: None,
+        }
+    }
+}
+
 /// Bot routine executor (`createBotRoutineExecutor`).
 #[derive(Clone)]
 pub struct BotRoutineExecutor {
@@ -1406,28 +1427,10 @@ impl BotRoutineExecutor {
                 if replayable(trigger) && existing_submission_id.is_some() {
                     return Err(ExecError::Uncertain("This Bot is paused by the person.".into()));
                 }
-                return Ok(ExecOutcome {
-                    result: "skipped".into(),
-                    reason: Some("paused_by_person".into()),
-                    output: String::new(),
-                    error: None,
-                    surface: false,
-                    uncertain: false,
-                    failure: None,
-                    claim_check: None,
-                });
+                return Ok(ExecOutcome::quiet("skipped", Some("paused_by_person")));
             }
             BotSessionState::Interrupted { .. } if existing_submission_id.is_none() => {
-                return Ok(ExecOutcome {
-                    result: "skipped".into(),
-                    reason: Some("bot_paused".into()),
-                    output: String::new(),
-                    error: None,
-                    surface: false,
-                    uncertain: false,
-                    failure: None,
-                    claim_check: None,
-                });
+                return Ok(ExecOutcome::quiet("skipped", Some("bot_paused")));
             }
             BotSessionState::NeedsModel if !has_claim_execution || task.wake_up.is_some() => {
                 return Err(ExecError::Failure {
@@ -1516,16 +1519,7 @@ impl BotRoutineExecutor {
                     if let Some(ref reason) = err.reason
                         && (reason == "bot_paused" || reason == "paused_by_person")
                     {
-                        return Ok(ExecOutcome {
-                            result: "skipped".into(),
-                            reason: Some(reason.clone()),
-                            output: String::new(),
-                            error: None,
-                            surface: false,
-                            uncertain: false,
-                            failure: None,
-                            claim_check: None,
-                        });
+                        return Ok(ExecOutcome::quiet("skipped", Some(reason)));
                     }
                     if replayable(trigger) {
                         // A failed send may have committed before its response was lost.
@@ -1540,16 +1534,7 @@ impl BotRoutineExecutor {
         };
 
         if submission.deduped && !recovering {
-            return Ok(ExecOutcome {
-                result: "skipped".into(),
-                reason: Some("duplicate".into()),
-                output: String::new(),
-                error: None,
-                surface: false,
-                uncertain: false,
-                failure: None,
-                claim_check: None,
-            });
+            return Ok(ExecOutcome::quiet("skipped", Some("duplicate")));
         }
 
         let outcome = match ports.await_reply(bot_id, &submission.submission_id, signal) {
@@ -1604,28 +1589,10 @@ impl BotRoutineExecutor {
                     return Err(ExecError::Uncertain("The Bot turn is waiting for Resume.".into()));
                 }
                 if matches!(ports.state(bot_id), Ok(BotSessionState::Paused { .. })) {
-                    return Ok(ExecOutcome {
-                        result: "skipped".into(),
-                        reason: Some("paused_by_person".into()),
-                        output: String::new(),
-                        error: None,
-                        surface: false,
-                        uncertain: false,
-                        failure: None,
-                        claim_check: None,
-                    });
+                    return Ok(ExecOutcome::quiet("skipped", Some("paused_by_person")));
                 }
                 if recovering || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
-                    return Ok(ExecOutcome {
-                        result: "skipped".into(),
-                        reason: Some("bot_paused".into()),
-                        output: String::new(),
-                        error: None,
-                        surface: false,
-                        uncertain: false,
-                        failure: None,
-                        claim_check: None,
-                    });
+                    return Ok(ExecOutcome::quiet("skipped", Some("bot_paused")));
                 }
                 Err(ExecError::Plain("The Bot was interrupted while working on this routine.".into()))
             }
@@ -1638,16 +1605,7 @@ impl BotRoutineExecutor {
                     if let Err(e) = ports.mark_silent(bot_id, &submission.submission_id) {
                         return Err(if replayable(trigger) { ExecError::Uncertain(e) } else { ExecError::Plain(e) });
                     }
-                    return Ok(ExecOutcome {
-                        result: "silent".into(),
-                        reason: None,
-                        output: String::new(),
-                        error: None,
-                        surface: false,
-                        uncertain: false,
-                        failure: None,
-                        claim_check: None,
-                    });
+                    return Ok(ExecOutcome::quiet("silent", None));
                 }
                 if let Some(claim) = claim
                     && !claim.tool_names.is_empty()
@@ -1751,6 +1709,12 @@ impl BotRoutineExecutor {
             } else {
                 None
             };
+            if existing_submission_id.is_none()
+                && (recovering || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }))
+                && let Some(ended) = filed::outcome_of_filed_request(ports.as_ref(), bot_id, &request_id, &trigger)?
+            {
+                return Ok(ended);
+            }
             if matches!(trigger, ScheduledRunTrigger::Retry { observe_only: true, .. })
                 && existing_submission_id.is_none()
             {
@@ -2164,8 +2128,8 @@ impl ScheduleServiceCore {
         }
         let claimed =
             self.deps.store.claim_routine_fire_with_occurrence(&task.id, due_ms, next_after, fire_time, None)?;
-        let req_id = bot_routine_request_id(&claimed.id, &trigger);
-        self.run_direct(&claimed, Some(req_id), Some(trigger))
+        // Without a run id: nobody was sent this request yet. Only a replay names the request it recovers.
+        self.run_direct(&claimed, None, Some(trigger))
     }
 
     /// Trigger an automatic fire at the task's current `next_run_at`.

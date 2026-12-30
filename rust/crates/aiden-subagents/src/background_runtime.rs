@@ -30,6 +30,7 @@ use crate::run_store_v2::{
 use crate::safe_text::{collapse_subagent_text_to_single_line, sanitize_subagent_text};
 use crate::wire::{SubagentContextModeV2, SubagentExecutionModeV2, SubagentRunSnapshotV2, SubagentRunStateV2};
 
+mod notice_groups;
 mod quiet;
 
 pub const MAX_BACKGROUND_TASK_CHARS_V2: usize = 8_000;
@@ -611,7 +612,6 @@ impl BackgroundSubagentLifecycleV2 {
         let expected = run.snapshot.revision;
         run.notice_delivered = Some(true);
         run.snapshot.revision += 1;
-        run.snapshot.updated_at = self.clock.now_ms();
         let saved = self.store.put(run.clone(), Some(expected)).await?;
         if !saved {
             return Err("Background run revision changed concurrently.".to_owned());
@@ -1997,14 +1997,16 @@ pub trait NoticePoster: Send + Sync {
 }
 
 /// `BackgroundSubagentNotices`: coalesces per `(chatId, groupId)`, handles `quietChat` /
-/// `resumeChat` / `chatDeleted` / `markConsumedByWait`, and marks `noticeDelivered` via CAS.
+/// `resumeChat` / `chatDeleted` / `markConsumedByWait` / `markStoppedByCaller`, and marks
+/// `noticeDelivered` via CAS.
 pub struct BackgroundSubagentNotices {
     lifecycle: Arc<BackgroundSubagentLifecycleV2>,
     poster: Arc<dyn NoticePoster>,
-    pending_groups: Mutex<HashSet<(String, String)>>,
+    /// Read and changed from the caller's own thread, so never held over an await.
+    groups: std::sync::Mutex<notice_groups::NoticeGroups>,
     /// A Stop and the next message arrive on the caller's own thread, so this one is not awaited.
     quiet_chats: std::sync::Mutex<HashSet<String>>,
-    deleted_chats: Mutex<HashSet<String>>,
+    listeners: std::sync::Mutex<Vec<notice_groups::NoticeListener>>,
 }
 
 impl BackgroundSubagentNotices {
@@ -2012,25 +2014,25 @@ impl BackgroundSubagentNotices {
         Self {
             lifecycle,
             poster,
-            pending_groups: Mutex::new(HashSet::new()),
+            groups: std::sync::Mutex::default(),
             quiet_chats: std::sync::Mutex::default(),
-            deleted_chats: Mutex::new(HashSet::new()),
+            listeners: std::sync::Mutex::default(),
         }
     }
 
     /// TS `onTerminal(run)`: records the run's group as owed. Returns `true` when the group was
     /// not pending yet, so the caller starts its [`SUBAGENT_NOTICE_COALESCE_MS`] timer (TS
     /// `setTimer(() => flushGroup(chatId, groupId), SUBAGENT_NOTICE_COALESCE_MS)`).
-    pub async fn on_terminal(&self, run: &BackgroundSubagentRunV2) -> bool {
-        if self.deleted_chats.lock().await.contains(&run.snapshot.chat_id) || run.notice_delivered == Some(true) {
+    pub fn on_terminal(&self, run: &BackgroundSubagentRunV2) -> bool {
+        if run.notice_delivered == Some(true) {
             return false;
         }
-        let gid = run.group_id.clone().unwrap_or_else(|| run.snapshot.group_id.clone());
-        self.pending_groups.lock().await.insert((run.snapshot.chat_id.clone(), gid))
+        let group = run.group_id.as_ref().unwrap_or(&run.snapshot.group_id);
+        self.groups().owe(&run.snapshot.chat_id, group, &run.snapshot.run_id)
     }
 
-    pub async fn pending_group_count(&self) -> usize {
-        self.pending_groups.lock().await.len()
+    pub fn pending_group_count(&self) -> usize {
+        self.groups().pending_count()
     }
 
     /// TS `postEscalationNotice`: a background helper's `need_decision` posts an info notice to
@@ -2041,7 +2043,7 @@ impl BackgroundSubagentNotices {
         run_id: &str,
         notice: crate::escalation_v2::ParentEscalationNotice,
     ) -> Option<NoticePostOutcome> {
-        if self.deleted_chats.lock().await.contains(chat_id) {
+        if self.groups().is_deleted(chat_id) {
             return None;
         }
         let wake = !self.is_quiet(chat_id);
@@ -2062,21 +2064,9 @@ impl BackgroundSubagentNotices {
         )
     }
 
-    pub async fn chat_deleted(&self, chat_id: &str) {
-        self.deleted_chats.lock().await.insert(chat_id.to_owned());
-        self.pending_groups.lock().await.retain(|(cid, _)| cid != chat_id);
-    }
-
-    pub async fn mark_consumed_by_wait(&self, scope: &SubagentControlChatScope, run_id: &str) -> Result<bool, String> {
-        let Some(run) = self.lifecycle.get(run_id).await? else {
-            return Ok(false);
-        };
-        if run.snapshot.chat_id != scope.chat_id || run.snapshot.workspace_id != scope.workspace_id {
-            return Ok(false);
-        }
-        let req = proof_for(&run, BackgroundManagementAction::Status);
-        let (changed, _) = self.lifecycle.mark_notice_delivered(&req).await?;
-        Ok(changed)
+    pub fn chat_deleted(&self, chat_id: &str) {
+        self.groups().chat_deleted(chat_id);
+        self.changed(chat_id);
     }
 
     pub async fn flush_group(&self, chat_id: &str, group_id: &str) -> Result<Option<NoticePostOutcome>, String> {
@@ -2089,10 +2079,24 @@ impl BackgroundSubagentNotices {
         group_id: &str,
         force_wake: Option<bool>,
     ) -> Result<Option<NoticePostOutcome>, String> {
-        self.pending_groups.lock().await.remove(&(chat_id.to_owned(), group_id.to_owned()));
-        if self.deleted_chats.lock().await.contains(chat_id) {
-            return Ok(None);
+        let Some(mut flush) = self.begin_flush(chat_id, group_id) else { return Ok(None) };
+        let mut outcome = self.post_group(chat_id, group_id, force_wake).await;
+        // Helpers of the group that ended meanwhile are told right after.
+        while flush.again() {
+            let later = self.post_group(chat_id, group_id, force_wake).await;
+            if !matches!(later, Ok(None)) {
+                outcome = later;
+            }
         }
+        outcome
+    }
+
+    async fn post_group(
+        &self,
+        chat_id: &str,
+        group_id: &str,
+        force_wake: Option<bool>,
+    ) -> Result<Option<NoticePostOutcome>, String> {
         let all_runs = self.lifecycle.list().await?;
         let mut group_runs: Vec<BackgroundSubagentRunV2> = all_runs
             .into_iter()
@@ -2105,6 +2109,7 @@ impl BackgroundSubagentNotices {
         let delivered: Vec<BackgroundSubagentRunV2> = group_runs
             .iter()
             .filter(|r| r.snapshot.state.is_terminal() && r.notice_delivered != Some(true))
+            .filter(|r| !self.groups().is_told_by_caller(chat_id, &r.snapshot.run_id))
             .cloned()
             .collect();
         if delivered.is_empty() {

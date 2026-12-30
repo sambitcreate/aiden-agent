@@ -16,7 +16,7 @@ use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_ENTRY_KIND, BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND, BotRoutineProposalEntryData,
     read_stored_card,
 };
-use aiden_bots::scheduled_routines::{BOT_ROUTINE_SILENT_TOKEN, bot_routine_prompt_of};
+use aiden_bots::scheduled_routines::bot_routine_prompt_of;
 use aiden_bots::settings_changes::model::{
     BOT_SETTINGS_CHANGE_ENTRY_KIND, BOT_SETTINGS_CHANGE_STATUS_ENTRY_KIND, BotSettingsChangeEntryData,
     BotSettingsChangeStatus, bot_settings_change_of, bot_settings_change_status_of,
@@ -30,6 +30,7 @@ use aiden_shared::bots::issues::{
     BOT_ISSUE_ENTRY_KIND, BOT_ISSUE_STATUS_ENTRY_KIND, BotIssue, BotIssueResolution, bot_issue_of, bot_issue_status_of,
 };
 use aiden_shared::bots::messages::BOT_MESSAGE_STATUS_ENTRY_KIND;
+use aiden_shared::silent_reply::{BOT_SILENT_REPLY, is_silent_reply, may_become_silent_reply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -431,7 +432,7 @@ fn is_silent_projected_turn(turn: &[BotTranscriptEntry]) -> bool {
                     continue;
                 }
                 saw_assistant = true;
-                if text.trim() != BOT_ROUTINE_SILENT_TOKEN {
+                if !is_silent_reply(text) {
                     return false;
                 }
             }
@@ -1338,12 +1339,11 @@ impl LiveTranscriptEntry {
         )
     }
 
-    fn is_silent_answer(&self) -> bool {
-        matches!(
-            self,
-            Self::Assistant { text, tool_calls, .. }
-                if tool_calls.is_empty() && text.trim() == BOT_ROUTINE_SILENT_TOKEN
-        )
+    /// Whether this answer says nothing. In a turn the person did not start (`may_be_quiet`) markers
+    /// that look like `[SILENT]` count too; the person's own question is answered with whatever was said.
+    fn is_silent_answer(&self, may_be_quiet: bool) -> bool {
+        let Self::Assistant { text, tool_calls, .. } = self else { return false };
+        tool_calls.is_empty() && if may_be_quiet { is_silent_reply(text) } else { text.trim() == BOT_SILENT_REPLY }
     }
 }
 
@@ -2788,8 +2788,8 @@ fn project_range(
                 continue;
             }
             let entry = LiveTranscriptEntry::Assistant { id, text, tool_calls, stop_reason, error_message, at };
-            if entry.is_silent_answer()
-                && let Some(ti) = current_turn
+            if let Some(ti) = current_turn
+                && entry.is_silent_answer(!turns[ti].is_person)
             {
                 turns[ti].silent = true;
             }
@@ -2942,7 +2942,7 @@ fn project_range(
         .into_iter()
         .filter(|(entry, owner)| {
             let hidden_by_silent = owner.is_some_and(|ti| turns[ti].silent) && !entry.outlives_silent_turn();
-            !hidden_by_silent && !entry.is_silent_answer()
+            !hidden_by_silent && !entry.is_silent_answer(owner.is_some_and(|ti| !turns[ti].is_person))
         })
         .map(|(entry, _)| Arc::new(entry))
         .collect();
@@ -3050,7 +3050,7 @@ pub fn live_partial_text(docs: &HashMap<String, Value>) -> Option<String> {
     }
     let text = text_of_content(content);
     let trimmed = text.trim();
-    if trimmed.is_empty() || BOT_ROUTINE_SILENT_TOKEN.starts_with(trimmed) {
+    if trimmed.is_empty() || may_become_silent_reply(trimmed) {
         return None;
     }
     Some(text)

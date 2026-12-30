@@ -7,6 +7,7 @@ pub mod context_pressure_tools;
 pub mod emergency_outcome;
 pub mod initialization_terminal;
 pub mod pi_turn;
+mod prompt_cache_window;
 pub mod remote_start;
 pub mod start;
 pub mod turn_prep;

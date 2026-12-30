@@ -1186,6 +1186,7 @@ impl Services {
             }
         }
         let _ = design.startup_recovery(&[]);
+        let child_work = crate::child_chats::work::DesktopChildWork::new(Arc::clone(&host_runs), ui.clone());
         Self {
             stores: Arc::clone(&stores),
             remote_changes: remote_changes.clone(),
@@ -1284,12 +1285,17 @@ impl Services {
                 Arc::new(crate::workspace_folder::git_service_from_env(env)),
                 worktree_setup,
                 ui.clone(),
+                Arc::clone(&child_work),
             ),
             command_output: Arc::new(crate::turns::command_output::LiveCommandOutput::new(ui.clone())),
             background_jobs: Arc::new(
                 aiden_chat_orchestration::background_jobs::BackgroundJobs::new(paths.user_data.clone())
                     .with_clock(env.clock.clone())
-                    .with_on_ended(crate::follow_through::on_job_ended(ui.clone(), env.clock.clone()))
+                    .with_on_ended(crate::follow_through::on_job_ended(
+                        ui.clone(),
+                        env.clock.clone(),
+                        Arc::clone(&child_work.notices),
+                    ))
                     .with_log(Arc::new(|message, error| {
                         eprintln!(
                             "aiden background jobs: {message} {}",

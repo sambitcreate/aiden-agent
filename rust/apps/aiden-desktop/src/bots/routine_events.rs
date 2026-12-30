@@ -100,11 +100,11 @@ use aiden_bots::routine_recovery::{
 use aiden_bots::runtime_authority::BotRuntimeAuthorityAdmission;
 use aiden_bots::scheduled_routines::{
     BotRoutineCatchUp, BotRoutineCatchUpTrigger, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput,
-    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunOptions,
-    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineSent,
-    BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState,
-    PendingFireReplays, PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps,
-    ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
+    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineHookEvent,
+    BotRoutineRunOptions, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult,
+    BotRoutineSent, BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome,
+    BotSessionState as RoutineSessionState, PendingFireReplays, PendingRoutineFire, ScheduleServiceCore,
+    ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
 use aiden_chat_orchestration::mcp::controls::McpSecretStore;
@@ -655,6 +655,12 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         let sessions = Arc::clone(&self.sessions);
         let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
         run_on_handle(&self.handle, async move { sessions.submission_for_request(&bot_id, &request_id).await })
+    }
+
+    fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+        let sessions = Arc::clone(&self.sessions);
+        let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
+        run_on_handle(&self.handle, async move { sessions.filed_routine_request(&bot_id, &request_id).await })
     }
 
     fn send(&self, bot_id: &str, request: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent {
@@ -3513,6 +3519,10 @@ mod tests {
 
         async fn submission_for_request(&self, _bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
             Ok(locked(&self.submissions).get(request_id).cloned())
+        }
+
+        async fn filed_routine_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
+            Ok(BotRoutineFiled::Nowhere)
         }
 
         async fn can_retry_routine_request(&self, _bot_id: &str, _request_id: &str) -> bool {
