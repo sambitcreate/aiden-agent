@@ -2,7 +2,7 @@
 import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { queryKeys } from "../lib/queries";
@@ -623,4 +623,353 @@ test("reviewRequest focuses the requested file and filters to the reply until Sh
 
   fireEvent.click(screen.getByRole("button", { name: "Show all" }));
   assert.equal(screen.queryByText("From this reply (2)"), null);
+});
+
+function makeSingleFileReview(path: string, additions: number, snapshot: string): GitReview {
+  return {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 1,
+      additions,
+      deletions: 0,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 1,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot,
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [{ path, status: "modified", staged: false, unstaged: true, binary: false }],
+  };
+}
+
+function mountedChunkIndexes(container: HTMLElement): number[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-diff-chunk]")].map((el) =>
+    Number(el.dataset.diffChunk),
+  );
+}
+
+function spacerHeightsPx(container: HTMLElement): number[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-diff-spacer]")].map((el) =>
+    Number.parseInt(el.style.height || "0", 10),
+  );
+}
+
+test("DiffViewer keeps small diffs (< 50 lines) unvirtualized without spacers", async () => {
+  const diff: GitFileDiff = {
+    path: "small.ts",
+    binary: false,
+    truncated: false,
+    patch: makePatch(15),
+  };
+  installBotTestIpc({ "git:diff": () => diff });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(
+    queryKeys.gitReview(WORKSPACE.id),
+    makeSingleFileReview("small.ts", 15, "snap-small"),
+  );
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("line 15");
+  assert.deepEqual(mountedChunkIndexes(container), [0]);
+  assert.deepEqual(spacerHeightsPx(container), []);
+  assert.equal(container.querySelectorAll("[data-diff-line-kind]").length, 16);
+});
+
+test("DiffViewer virtualizes a 15,000-line diff, dispatches only visible highlight jobs, and scrolls cleanly to chunk 200", async () => {
+  let highlightJobs = 0;
+  const engine = new HighlightEngine();
+  setHighlightWorkerPoolForTests(
+    new HighlightWorkerPool({
+      hardwareConcurrency: 4,
+      workerFactory: () => {
+        const worker: HighlightWorkerLike = {
+          onmessage: null,
+          onerror: null,
+          postMessage(request) {
+            highlightJobs += 1;
+            void engine.handleRequest(request).then((response) => {
+              worker.onmessage?.({ data: response });
+            });
+          },
+          terminate() {},
+        };
+        return worker;
+      },
+    }),
+  );
+
+  // 15,000 added lines + 1 hunk header = 15,001 lines = 301 chunks (300 x 50 + 1 x 1).
+  const totalLines = 15_001;
+  const diff: GitFileDiff = {
+    path: "huge.ts",
+    binary: false,
+    truncated: false,
+    patch: makePatch(15_000),
+  };
+  installBotTestIpc({ "git:diff": () => diff });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(
+    queryKeys.gitReview(WORKSPACE.id),
+    makeSingleFileReview("huge.ts", 15_000, "snap-huge"),
+  );
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("line 1");
+
+  // Initial mount uses default 720px fallback height + 2 chunk overscan -> only chunks 0..2.
+  assert.deepEqual(mountedChunkIndexes(container), [0, 1, 2]);
+  assert.deepEqual(spacerHeightsPx(container), [(totalLines - 150) * 18]);
+  assert.equal(container.querySelectorAll("[data-diff-line-kind]").length, 150);
+
+  // Only the 3 mounted chunks should dispatch highlight jobs (not all 301!).
+  await waitFor(() => assert.equal(highlightJobs, 3));
+
+  // Scroll down to chunk 200 (line index 10,000 -> "line 10000").
+  const scrollContainer = container.querySelector<HTMLElement>("[data-diff-scroll-container]");
+  assert.ok(scrollContainer);
+  scrollContainer.scrollTop = 200 * 50 * 18;
+  fireEvent.scroll(scrollContainer);
+
+  await screen.findByText("line 10000");
+  assert.deepEqual(mountedChunkIndexes(container), [198, 199, 200, 201, 202]);
+  const midSpacers = spacerHeightsPx(container);
+  assert.deepEqual(midSpacers, [198 * 50 * 18, (totalLines - 203 * 50) * 18]);
+  const midMountedLines = container.querySelectorAll("[data-diff-line-kind]").length;
+  assert.equal(midMountedLines, 250);
+  assert.equal(midSpacers[0]! + midMountedLines * 18 + midSpacers[1]!, totalLines * 18);
+
+  // Only the 5 newly scrolled chunks dispatch highlight jobs (total 8, never 301).
+  await waitFor(() => assert.equal(highlightJobs, 8));
+
+  // Overscrolling past the bottom clamps cleanly to the final chunks.
+  scrollContainer.scrollTop = 500_000;
+  fireEvent.scroll(scrollContainer);
+  await screen.findByText("line 15000");
+  assert.deepEqual(mountedChunkIndexes(container), [298, 299, 300]);
+  assert.deepEqual(spacerHeightsPx(container), [298 * 50 * 18]);
+
+  // Negative rubber-band overscroll at top clamps cleanly to chunks 0..2.
+  scrollContainer.scrollTop = -40;
+  fireEvent.scroll(scrollContainer);
+  await screen.findByText("line 1");
+  assert.deepEqual(mountedChunkIndexes(container), [0, 1, 2]);
+});
+
+test("DiffViewer keeps the active selectedRange and inline comment popover mounted while scrolling away", async () => {
+  const { reviewCommentDelivery } = await import("../lib/review-comment-context");
+  const received: Array<{
+    filePath: string;
+    rangeLabel: string;
+    comment: string;
+    excerpt: string;
+  }> = [];
+  const unregister = reviewCommentDelivery.register({
+    workspaceId: WORKSPACE.id,
+    chatId: "chat-scroll-comment",
+    available: () => true,
+    receive: (payload) => {
+      received.push(payload);
+      return true;
+    },
+  });
+
+  try {
+    // 5,000 added lines + 1 hunk header = 5,001 lines = 101 chunks.
+    const totalLines = 5_001;
+    const diff: GitFileDiff = {
+      path: "src/large.ts",
+      binary: false,
+      truncated: false,
+      patch: makePatch(5_000),
+    };
+    installBotTestIpc({ "git:diff": () => diff });
+
+    const qc = createBotTestQueryClient();
+    qc.setQueryData(
+      queryKeys.gitReview(WORKSPACE.id),
+      makeSingleFileReview("src/large.ts", 5_000, "snap-large-comment"),
+    );
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ReviewPanel
+            workspace={WORKSPACE}
+            active
+            mode="changes"
+            onModeChange={() => {}}
+            onOpenFile={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("line 5");
+    fireEvent.click(screen.getByRole("button", { name: "Select diff line 5" }));
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Review comment for L5" });
+    fireEvent.change(input, { target: { value: "Keep this popover alive while scrolling" } });
+
+    // Scroll far away to chunk 80 (line index 4,000).
+    const scrollContainer = container.querySelector<HTMLElement>("[data-diff-scroll-container]");
+    assert.ok(scrollContainer);
+    scrollContainer.scrollTop = 80 * 50 * 18;
+    fireEvent.scroll(scrollContainer);
+
+    await screen.findByText("line 4000");
+
+    // Chunk 0 stays pinned alongside visible chunks 78..82 with exact gap + bottom spacers.
+    assert.deepEqual(mountedChunkIndexes(container), [0, 78, 79, 80, 81, 82]);
+    const pinnedSpacers = spacerHeightsPx(container);
+    assert.deepEqual(pinnedSpacers, [77 * 50 * 18, (totalLines - 83 * 50) * 18]);
+    const mountedLines = container.querySelectorAll("[data-diff-line-kind]").length;
+    assert.equal(mountedLines, 300);
+    assert.equal(pinnedSpacers[0]! + mountedLines * 18 + pinnedSpacers[1]!, totalLines * 18);
+
+    // The inline popover and typed comment stay intact without unmounting.
+    assert.ok(container.querySelector("[data-review-comment-inline-popover]"));
+    assert.equal(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Review comment for L5" }).value,
+      "Keep this popover alive while scrolling",
+    );
+
+    // Submitting closes the popover and releases chunk 0 back to a top spacer.
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.rangeLabel, "L5");
+    assert.equal(received[0]?.comment, "Keep this popover alive while scrolling");
+    assert.equal(container.querySelector("[data-review-comment-inline-popover]"), null);
+    assert.deepEqual(mountedChunkIndexes(container), [78, 79, 80, 81, 82]);
+    assert.deepEqual(spacerHeightsPx(container), [78 * 50 * 18, (totalLines - 83 * 50) * 18]);
+
+    // Pinning also works symmetrically when the selected chunk is BELOW the visible window.
+    fireEvent.click(screen.getByRole("button", { name: "Select diff line 4000" }));
+    assert.ok(container.querySelector("[data-review-comment-inline-popover]"));
+    scrollContainer.scrollTop = 0;
+    fireEvent.scroll(scrollContainer);
+    await screen.findByText("line 1");
+    assert.deepEqual(mountedChunkIndexes(container), [0, 1, 2, 80]);
+    const belowSpacers = spacerHeightsPx(container);
+    assert.deepEqual(belowSpacers, [77 * 50 * 18, (totalLines - 81 * 50) * 18]);
+    assert.equal(
+      belowSpacers[0]! +
+        container.querySelectorAll("[data-diff-line-kind]").length * 18 +
+        belowSpacers[1]!,
+      totalLines * 18,
+    );
+    assert.ok(container.querySelector("[data-review-comment-inline-popover]"));
+  } finally {
+    unregister();
+  }
+});
+
+test("DiffViewer expands mounted chunks when ResizeObserver reports a taller viewport", async () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const observerState: {
+    callback: ResizeObserverCallback | null;
+    target: Element | null;
+  } = {
+    callback: null,
+    target: null,
+  };
+
+  class MockResizeObserver implements ResizeObserver {
+    constructor(callback: ResizeObserverCallback) {
+      observerState.callback = callback;
+    }
+    observe(target: Element): void {
+      observerState.target = target;
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  globalThis.ResizeObserver = MockResizeObserver;
+  try {
+    const diff: GitFileDiff = {
+      path: "tall.ts",
+      binary: false,
+      truncated: false,
+      patch: makePatch(500),
+    };
+    installBotTestIpc({ "git:diff": () => diff });
+
+    const qc = createBotTestQueryClient();
+    qc.setQueryData(
+      queryKeys.gitReview(WORKSPACE.id),
+      makeSingleFileReview("tall.ts", 500, "snap-tall"),
+    );
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ReviewPanel
+            workspace={WORKSPACE}
+            active
+            mode="changes"
+            onModeChange={() => {}}
+            onOpenFile={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("line 1");
+    assert.deepEqual(mountedChunkIndexes(container), [0, 1, 2]);
+
+    const scrollContainer = container.querySelector<HTMLElement>("[data-diff-scroll-container]");
+    assert.ok(scrollContainer);
+    assert.equal(observerState.target, scrollContainer);
+
+    // Resize container to 2,000px tall (spans chunks 0..2 visible + 2 overscan = chunks 0..4).
+    Object.defineProperty(scrollContainer, "clientHeight", {
+      configurable: true,
+      value: 2000,
+    });
+    const callback = observerState.callback;
+    assert.ok(callback);
+    act(() => {
+      callback(
+        [{ target: scrollContainer } as unknown as ResizeObserverEntry],
+        new MockResizeObserver(() => {}),
+      );
+    });
+
+    assert.deepEqual(mountedChunkIndexes(container), [0, 1, 2, 3, 4]);
+  } finally {
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
 });

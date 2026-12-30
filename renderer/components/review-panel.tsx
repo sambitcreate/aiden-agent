@@ -32,6 +32,7 @@ import {
 import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
 import { turnCheckpointQueryKeys, turnCheckpointsApi } from "../lib/ipc-turn-checkpoints";
+import { observeResize } from "../lib/observe-resize";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
 import { useHighlightLines } from "../lib/syntax-highlight-hooks";
@@ -50,6 +51,9 @@ import { ChatPullRequestReviewFooter } from "./chat-pull-requests";
 
 const DIFF_CHUNK_SIZE = 50;
 const DIFF_LINE_HEIGHT_PX = 18;
+const DIFF_CHUNK_OVERSCAN = 2;
+const DEFAULT_DIFF_VIEWPORT_HEIGHT = 720;
+const MAX_PINNED_SELECTION_CHUNKS = 5;
 const TURN_CHECKPOINT_STALE_MS = 5_000;
 const EMPTY_REVIEW_FILES: GitReviewFile[] = [];
 
@@ -427,6 +431,65 @@ const DiffChunk = React.memo(function DiffChunk({
   );
 });
 
+function computeVisibleDiffChunkRange(
+  scrollTop: number,
+  viewportHeight: number,
+  chunkCount: number,
+): { start: number; end: number } {
+  if (chunkCount <= 0) return { start: 0, end: -1 };
+  const chunkHeightPx = DIFF_CHUNK_SIZE * DIFF_LINE_HEIGHT_PX;
+  const effectiveViewportHeight =
+    Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : DEFAULT_DIFF_VIEWPORT_HEIGHT;
+  const clampedScrollTop = Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
+  const firstVisibleChunk = Math.min(chunkCount - 1, Math.floor(clampedScrollTop / chunkHeightPx));
+  const lastVisibleChunk = Math.min(
+    chunkCount - 1,
+    Math.max(
+      firstVisibleChunk,
+      Math.ceil((clampedScrollTop + effectiveViewportHeight) / chunkHeightPx) - 1,
+    ),
+  );
+  return {
+    start: Math.max(0, firstVisibleChunk - DIFF_CHUNK_OVERSCAN),
+    end: Math.min(chunkCount - 1, lastVisibleChunk + DIFF_CHUNK_OVERSCAN),
+  };
+}
+
+function buildMountedDiffChunkIndices(
+  chunkCount: number,
+  visibleWindow: { start: number; end: number },
+  selectedRange: { start: number; end: number } | null,
+): number[] {
+  if (chunkCount <= 0) return [];
+  const start = Math.max(0, Math.min(chunkCount - 1, visibleWindow.start));
+  const end = Math.max(start, Math.min(chunkCount - 1, visibleWindow.end));
+  const indices = new Set<number>();
+  for (let index = start; index <= end; index += 1) {
+    indices.add(index);
+  }
+  if (selectedRange) {
+    const selectedStartChunk = Math.max(
+      0,
+      Math.min(chunkCount - 1, Math.floor(selectedRange.start / DIFF_CHUNK_SIZE)),
+    );
+    const selectedEndChunk = Math.max(
+      selectedStartChunk,
+      Math.min(chunkCount - 1, Math.floor(selectedRange.end / DIFF_CHUNK_SIZE)),
+    );
+    if (selectedEndChunk - selectedStartChunk + 1 <= MAX_PINNED_SELECTION_CHUNKS) {
+      for (let index = selectedStartChunk; index <= selectedEndChunk; index += 1) {
+        indices.add(index);
+      }
+    } else {
+      indices.add(selectedStartChunk);
+      indices.add(selectedEndChunk);
+    }
+  }
+  return [...indices].sort((a, b) => a - b);
+}
+
 function DiffViewer({
   diff,
   workspaceId,
@@ -448,6 +511,33 @@ function DiffViewer({
     Array<{ startIndex: number; endIndex: number }>
   >([]);
   const commentInputRef = React.useRef<HTMLInputElement>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const [visibleWindow, setVisibleWindow] = React.useState<{ start: number; end: number }>(() =>
+    computeVisibleDiffChunkRange(0, DEFAULT_DIFF_VIEWPORT_HEIGHT, chunks.length),
+  );
+
+  const chunkCount = chunks.length;
+  const syncVisibleWindow = React.useCallback(() => {
+    const container = scrollContainerRef.current;
+    const scrollTop = container?.scrollTop ?? 0;
+    const viewportHeight =
+      container && container.clientHeight > 0
+        ? container.clientHeight
+        : DEFAULT_DIFF_VIEWPORT_HEIGHT;
+    const next = computeVisibleDiffChunkRange(scrollTop, viewportHeight, chunkCount);
+    setVisibleWindow((current) =>
+      current.start === next.start && current.end === next.end ? current : next,
+    );
+  }, [chunkCount]);
+
+  const hasScrollContainer = !diff.binary && lines.length > 0;
+  React.useEffect(() => {
+    if (!hasScrollContainer) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    syncVisibleWindow();
+    return observeResize(container, syncVisibleWindow);
+  }, [hasScrollContainer, syncVisibleWindow]);
 
   const selectedRange = React.useMemo(
     () =>
@@ -462,6 +552,11 @@ function DiffViewer({
   const selectedRangeLabel = selectedRange
     ? diffRangeLabel(lines, selectedRange.start, selectedRange.end)
     : "";
+
+  const mountedChunkIndices = React.useMemo(
+    () => buildMountedDiffChunkIndices(chunks.length, visibleWindow, selectedRange),
+    [chunks.length, selectedRange, visibleWindow],
+  );
 
   const handleLineSelect = React.useCallback(
     (lineIndex: number, shiftKey: boolean) => {
@@ -523,80 +618,113 @@ function DiffViewer({
       />
     );
   }
+
+  const renderedItems: React.ReactNode[] = [];
+  let nextExpectedChunk = 0;
+  for (const chunkIndex of mountedChunkIndices) {
+    const chunk = chunks[chunkIndex];
+    if (!chunk) continue;
+    if (chunkIndex > nextExpectedChunk) {
+      const unmountedLines = (chunkIndex - nextExpectedChunk) * DIFF_CHUNK_SIZE;
+      renderedItems.push(
+        <div
+          key={`spacer-${nextExpectedChunk}-${chunkIndex}`}
+          data-diff-spacer=""
+          aria-hidden="true"
+          style={{ height: unmountedLines * DIFF_LINE_HEIGHT_PX }}
+        />,
+      );
+    }
+    const chunkStart = chunkIndex * DIFF_CHUNK_SIZE;
+    const chunkEnd = chunkStart + chunk.length - 1;
+    const chunkSelectedRange =
+      selectedRange && selectedRange.end >= chunkStart && selectedRange.start <= chunkEnd
+        ? selectedRange
+        : null;
+    const showPopoverInChunk = Boolean(
+      selectedRange && selectedRange.end >= chunkStart && selectedRange.end <= chunkEnd,
+    );
+    const popover = showPopoverInChunk ? (
+      <div
+        data-review-comment-inline-popover=""
+        className="border-y border-separator bg-well/70 px-4 py-2.5 font-sans"
+      >
+        <div className="max-w-lg rounded-popover bg-popover p-3 shadow-popover">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <Text variant="small" color="secondary">
+              Comment on{" "}
+              <span className="font-mono font-medium text-accent-text">{selectedRangeLabel}</span>
+            </Text>
+          </div>
+          <Input
+            ref={commentInputRef}
+            value={commentText}
+            onChange={(event) => setCommentText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                handleSubmitComment();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                handleCancelComment();
+              }
+            }}
+            placeholder="Add a comment for Aiden (optional)…"
+            aria-label={`Review comment for ${selectedRangeLabel}`}
+            className="w-full"
+          />
+          <div className="mt-2.5 flex items-center justify-end gap-2">
+            <Button variant="transparent" size="small" onClick={handleCancelComment}>
+              Cancel
+            </Button>
+            <Button variant="filled" size="small" onClick={handleSubmitComment}>
+              Add to chat
+            </Button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+    renderedItems.push(
+      <DiffChunk
+        key={chunk[0]?.key ?? chunkIndex}
+        chunk={chunk}
+        chunkIndex={chunkIndex}
+        language={language}
+        selectedRange={chunkSelectedRange}
+        commentedRanges={commentedRanges}
+        onLineSelect={handleLineSelect}
+        popover={popover}
+      />,
+    );
+    nextExpectedChunk = chunkIndex + 1;
+  }
+  if (nextExpectedChunk < chunks.length) {
+    const trailingLines = lines.length - nextExpectedChunk * DIFF_CHUNK_SIZE;
+    if (trailingLines > 0) {
+      renderedItems.push(
+        <div
+          key={`spacer-${nextExpectedChunk}-${chunks.length}`}
+          data-diff-spacer=""
+          aria-hidden="true"
+          style={{ height: trailingLines * DIFF_LINE_HEIGHT_PX }}
+        />,
+      );
+    }
+  }
+
   return (
-    <div className="code-font-sized h-full overflow-auto bg-background font-mono leading-[18px] select-text">
+    <div
+      ref={scrollContainerRef}
+      data-diff-scroll-container=""
+      onScroll={syncVisibleWindow}
+      className="code-font-sized h-full overflow-auto bg-background font-mono leading-[18px] select-text"
+    >
       {diff.truncated ? (
         <div className="sticky top-0 z-10 bg-status-warning-surface px-3 py-2 font-sans text-small text-status-warning">
           This large diff is truncated.
         </div>
       ) : null}
-      <div className="min-w-max py-2">
-        {chunks.map((chunk, chunkIndex) => {
-          const chunkStart = chunkIndex * DIFF_CHUNK_SIZE;
-          const chunkEnd = chunkStart + chunk.length - 1;
-          const chunkSelectedRange =
-            selectedRange && selectedRange.end >= chunkStart && selectedRange.start <= chunkEnd
-              ? selectedRange
-              : null;
-          const showPopoverInChunk = Boolean(
-            selectedRange && selectedRange.end >= chunkStart && selectedRange.end <= chunkEnd,
-          );
-          const popover = showPopoverInChunk ? (
-            <div
-              data-review-comment-inline-popover=""
-              className="border-y border-separator bg-well/70 px-4 py-2.5 font-sans"
-            >
-              <div className="max-w-lg rounded-popover bg-popover p-3 shadow-popover">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <Text variant="small" color="secondary">
-                    Comment on{" "}
-                    <span className="font-mono font-medium text-accent-text">
-                      {selectedRangeLabel}
-                    </span>
-                  </Text>
-                </div>
-                <Input
-                  ref={commentInputRef}
-                  value={commentText}
-                  onChange={(event) => setCommentText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      handleSubmitComment();
-                    } else if (event.key === "Escape") {
-                      event.preventDefault();
-                      handleCancelComment();
-                    }
-                  }}
-                  placeholder="Add a comment for Aiden (optional)…"
-                  aria-label={`Review comment for ${selectedRangeLabel}`}
-                  className="w-full"
-                />
-                <div className="mt-2.5 flex items-center justify-end gap-2">
-                  <Button variant="transparent" size="small" onClick={handleCancelComment}>
-                    Cancel
-                  </Button>
-                  <Button variant="filled" size="small" onClick={handleSubmitComment}>
-                    Add to chat
-                  </Button>
-                </div>
-              </div>
-            </div>
-          ) : null;
-          return (
-            <DiffChunk
-              key={chunk[0]?.key ?? chunkIndex}
-              chunk={chunk}
-              chunkIndex={chunkIndex}
-              language={language}
-              selectedRange={chunkSelectedRange}
-              commentedRanges={commentedRanges}
-              onLineSelect={handleLineSelect}
-              popover={popover}
-            />
-          );
-        })}
-      </div>
+      <div className="min-w-max py-2">{renderedItems}</div>
     </div>
   );
 }
