@@ -1,0 +1,131 @@
+{
+ "about": "Stops of the picture walk; see tour.mjs.",
+ "size": "1280x1700",
+ "now": 1767225600000,
+ "stops": [
+  {
+   "name": "settings-providers",
+   "path": "/settings?section=providers"
+  },
+  {
+   "name": "settings-agentSlider",
+   "path": "/settings?section=agentSlider"
+  },
+  {
+   "name": "settings-limits",
+   "path": "/settings?section=limits"
+  },
+  {
+   "name": "settings-subagentModels",
+   "path": "/settings?section=subagentModels"
+  },
+  {
+   "name": "settings-subagents",
+   "path": "/settings?section=subagents"
+  },
+  {
+   "name": "settings-subagentWatchdog",
+   "path": "/settings?section=subagentWatchdog"
+  },
+  {
+   "name": "settings-memory",
+   "path": "/settings?section=memory"
+  },
+  {
+   "name": "settings-skills",
+   "path": "/settings?section=skills"
+  },
+  {
+   "name": "settings-mcp",
+   "path": "/settings?section=mcp"
+  },
+  {
+   "name": "settings-hooks",
+   "path": "/settings?section=hooks"
+  },
+  {
+   "name": "settings-websearch",
+   "path": "/settings?section=websearch"
+  },
+  {
+   "name": "settings-imageGeneration",
+   "path": "/settings?section=imageGeneration"
+  },
+  {
+   "name": "settings-voice",
+   "path": "/settings?section=voice"
+  },
+  {
+   "name": "settings-tts",
+   "path": "/settings?section=tts"
+  },
+  {
+   "name": "settings-geminiLive",
+   "path": "/settings?section=geminiLive"
+  },
+  {
+   "name": "settings-approvals",
+   "path": "/settings?section=approvals"
+  },
+  {
+   "name": "settings-appControls",
+   "path": "/settings?section=appControls"
+  },
+  {
+   "name": "settings-scheduledTasks",
+   "path": "/settings?section=scheduledTasks"
+  },
+  {
+   "name": "settings-computerUse",
+   "path": "/settings?section=computerUse"
+  },
+  {
+   "name": "settings-bots",
+   "path": "/settings?section=bots"
+  },
+  {
+   "name": "settings-botComputers",
+   "path": "/settings?section=botComputers"
+  },
+  {
+   "name": "settings-simulator",
+   "path": "/settings?section=simulator"
+  },
+  {
+   "name": "settings-remoteAccess",
+   "path": "/settings?section=remoteAccess"
+  },
+  {
+   "name": "settings-peerHosts",
+   "path": "/settings?section=peerHosts"
+  },
+  {
+   "name": "settings-otherApps",
+   "path": "/settings?section=otherApps"
+  },
+  {
+   "name": "settings-appearance",
+   "path": "/settings?section=appearance"
+  },
+  {
+   "name": "settings-shortcut",
+   "path": "/settings?section=shortcut"
+  },
+  {
+   "name": "settings-notifications",
+   "path": "/settings?section=notifications"
+  },
+  {
+   "name": "settings-experiments",
+   "path": "/settings?section=experiments"
+  },
+  {
+   "name": "settings-storage",
+   "path": "/settings?section=storage"
+  },
+  {
+   "name": "settings-about",
+   "path": "/settings?section=about"
+  }
+ ]
+}
