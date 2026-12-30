@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.indication
@@ -41,6 +42,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -1322,6 +1328,8 @@ private fun AidenPendingAttachmentCard(
         )
         is AidenAttachmentUploadState.Failed -> stringResource(R.string.composer_parity_attachment_failed)
     }
+    val isFailed = uploadState is AidenAttachmentUploadState.Failed
+    val retryLabel = stringResource(R.string.composer_parity_attachment_retry)
     val previewLabel = stringResource(R.string.composer_parity_attachment_preview, attachment.name)
     Box(
         modifier = modifier
@@ -1334,7 +1342,12 @@ private fun AidenPendingAttachmentCard(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(role = Role.Button, onClickLabel = previewLabel) { onPreview(bitmap) }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (isFailed) retryLabel else previewLabel
+                ) {
+                    if (isFailed) onRetry() else onPreview(bitmap)
+                }
                 .semantics {
                     contentDescription = attachment.name
                     stateDescription = statusDescription
@@ -1410,8 +1423,7 @@ private fun AidenPendingAttachmentCard(
             }
         }
 
-        if (uploadState is AidenAttachmentUploadState.Failed) {
-            val retryLabel = stringResource(R.string.composer_parity_attachment_retry)
+        if (isFailed) {
             val retryInteraction = remember { MutableInteractionSource() }
             Box(
                 contentAlignment = Alignment.Center,
@@ -1440,10 +1452,10 @@ private fun AidenPendingAttachmentCard(
         val removeLabel = stringResource(R.string.chat_composer_remove_attachment, attachment.name)
         val removeInteraction = remember { MutableInteractionSource() }
         Box(
-            contentAlignment = Alignment.TopEnd,
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .size(AidenUi.MinimumTouchTarget)
+                .size(28.dp)
                 .clip(CircleShape)
                 .clickable(
                     interactionSource = removeInteraction,
@@ -1457,7 +1469,6 @@ private fun AidenPendingAttachmentCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .padding(5.dp)
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.66f))
@@ -1551,6 +1562,8 @@ private fun AidenHoldToTalkMicButton(
     val density = LocalDensity.current
     val cancelThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
     val tracker = remember { AidenHoldToTalkTracker() }
+    val micInteraction = remember { MutableInteractionSource() }
+    val micFocused by micInteraction.collectIsFocusedAsState()
     var isPressed by remember { mutableStateOf(false) }
     var isHolding by remember { mutableStateOf(false) }
     val currentEnabled by rememberUpdatedState(enabled)
@@ -1593,6 +1606,19 @@ private fun AidenHoldToTalkMicButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(AidenComposerMetrics.TouchTarget)
+            .onKeyEvent { event ->
+                if (!currentEnabled || !isAidenMicActivationKey(event.key)) return@onKeyEvent false
+                when (event.type) {
+                    KeyEventType.KeyDown -> true
+                    KeyEventType.KeyUp -> {
+                        currentHaptics.selection()
+                        currentOnTap()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable(enabled = enabled, interactionSource = micInteraction)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1694,6 +1720,7 @@ private fun AidenHoldToTalkMicButton(
                 }
             }
     ) {
+        val visualShape = RoundedCornerShape(corner)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -1702,8 +1729,12 @@ private fun AidenHoldToTalkMicButton(
                     scaleX = scale
                     scaleY = scale
                 }
-                .clip(RoundedCornerShape(corner))
+                .clip(visualShape)
                 .background(fill)
+                .then(
+                    if (micFocused) Modifier.border(BorderStroke(2.dp, palette.focusRing), visualShape)
+                    else Modifier
+                )
         ) {
             if (isListening) {
                 // The separate level meter already shows the live voice; the mic button
@@ -1725,3 +1756,7 @@ private fun AidenHoldToTalkMicButton(
         }
     }
 }
+
+/** Keyboard keys that activate the focused hold-to-talk mic button on KeyUp. */
+internal fun isAidenMicActivationKey(key: Key): Boolean =
+    key == Key.Enter || key == Key.NumPadEnter || key == Key.Spacebar

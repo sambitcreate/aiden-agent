@@ -29,6 +29,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.net.URLDecoder
@@ -328,6 +330,20 @@ for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChan
     )
 }
 
+/** Whether this device's WebView supports document-start script injection across child frames. */
+internal fun aidenSandboxedHtmlDocumentStartScriptSupported(): Boolean =
+    runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
+
+/**
+ * Interactive previews may enable JavaScript only when the device's WebView can
+ * inject the WebRTC/network hardening script at document-start across all frames
+ * (including child `about:blank` iframes). Otherwise fall back to scripts off.
+ */
+internal fun aidenSandboxedHtmlEffectiveAllowsScripts(
+    allowsScripts: Boolean,
+    documentStartScriptSupported: Boolean = aidenSandboxedHtmlDocumentStartScriptSupported()
+): Boolean = allowsScripts && documentStartScriptSupported
+
 /**
  * A locked-down Android [WebView] for previewing an HTML string: nothing on
  * disk, no network, no file/content access, no windows, no dialogs and no
@@ -336,6 +352,9 @@ for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChan
  *
  * [allowsScripts] should be true only for interactive pages (the workspace
  * artifact viewer and workspace file previews); static pages keep scripts off.
+ * When [allowsScripts] is true, JavaScript is enabled only if the device's
+ * WebView supports [WebViewFeature.DOCUMENT_START_SCRIPT] so the hardening
+ * script runs in child `about:blank` iframes too; otherwise scripts stay off.
  * Tapped `https:` links are offered through [onLinkOffer] and never followed
  * by the WebView itself.
  */
@@ -356,20 +375,38 @@ fun AidenSandboxedHtmlView(
     val currentOnLinkOffer by rememberUpdatedState(onLinkOffer)
     val currentOnFailure by rememberUpdatedState(onFailure)
     val currentOnLoaded by rememberUpdatedState(onLoaded)
-    val prepared = remember(html, themeCSS, allowsScripts) {
-        AidenSandboxedHtmlDocument.prepare(html, themeCSS, allowsScripts)
+    val documentStartScriptSupported = remember { aidenSandboxedHtmlDocumentStartScriptSupported() }
+    val effectiveAllowsScripts = aidenSandboxedHtmlEffectiveAllowsScripts(
+        allowsScripts = allowsScripts,
+        documentStartScriptSupported = documentStartScriptSupported
+    )
+    val prepared = remember(html, themeCSS, effectiveAllowsScripts) {
+        AidenSandboxedHtmlDocument.prepare(html, themeCSS, effectiveAllowsScripts)
     }
-    val recovery = remember(html, themeCSS, allowsScripts, reloadKey) { AidenWebContentRecovery() }
-    var rendererGeneration by remember(html, themeCSS, allowsScripts, reloadKey) { mutableIntStateOf(0) }
+    val recovery = remember(html, themeCSS, effectiveAllowsScripts, reloadKey) { AidenWebContentRecovery() }
+    var rendererGeneration by remember(html, themeCSS, effectiveAllowsScripts, reloadKey) { mutableIntStateOf(0) }
     val clock = remember { { SystemClock.elapsedRealtime() } }
 
-    key(prepared, allowsScripts, rendererGeneration, reloadKey) {
+    key(prepared, effectiveAllowsScripts, rendererGeneration, reloadKey) {
         AndroidView(
             factory = { context ->
                 val gate = AidenLinkOfferGate().apply { documentDidLoad() }
                 val webView = AidenSandboxedWebView(context, gate, clock).apply {
+                    val scriptsEnabled = if (
+                        effectiveAllowsScripts &&
+                        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+                    ) {
+                        WebViewCompat.addDocumentStartJavaScript(
+                            this,
+                            AidenSandboxedHtmlDocument.WEB_RTC_REMOVAL_SCRIPT,
+                            setOf("*")
+                        )
+                        true
+                    } else {
+                        false
+                    }
                     settings.apply {
-                        javaScriptEnabled = allowsScripts
+                        javaScriptEnabled = scriptsEnabled
                         allowFileAccess = false
                         allowContentAccess = false
                         allowFileAccessFromFileURLs = false

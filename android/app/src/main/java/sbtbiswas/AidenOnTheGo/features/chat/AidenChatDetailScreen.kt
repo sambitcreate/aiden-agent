@@ -1566,7 +1566,11 @@ fun AidenChatDetailScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .aidenMessageTapToReveal(chatId) { footerReveal.tapTranscript() }
+                        .aidenMessageTapToReveal(
+                            key = chatId,
+                            onTap = { footerReveal.tapTranscript() },
+                            pass = PointerEventPass.Final
+                        )
                         .aidenTranscriptFollow(follow)
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1974,9 +1978,7 @@ private fun UserMessageRow(
     ) {
         if (message.text.isNotEmpty() || fallbackAttachments.isNotEmpty()) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aidenMessageTapToReveal(message.id, onTapMessage),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
                 AidenMessageActionContainer(
@@ -1984,7 +1986,8 @@ private fun UserMessageRow(
                     onShare = { onShare(message.text) },
                     onSelectText = { onSelectText(message.text) },
                     onAskAbout = onAskAbout?.let { ask -> { ask(message.text) } },
-                    forkActions = forkActions
+                    forkActions = forkActions,
+                    onClick = onTapMessage
                 ) {
                     Surface(
                         color = palette.accentFill.fill,
@@ -2147,7 +2150,7 @@ private fun AssistantMessageRow(
                 onSelectText = { onSelectText(displayText) },
                 onAskAbout = onAskAbout?.let { ask -> { ask(displayText) } },
                 forkActions = forkActions,
-                modifier = Modifier.aidenMessageTapToReveal(message.id, onTapMessage)
+                onClick = onTapMessage
             ) {
                 AidenChronologicalTranscript(
                     rows = chronologicalRows,
@@ -2246,7 +2249,7 @@ private fun AssistantMessageRow(
                 onSelectText = { onSelectText(displayText) },
                 onAskAbout = onAskAbout?.let { ask -> { ask(displayText) } },
                 forkActions = forkActions,
-                modifier = Modifier.aidenMessageTapToReveal(message.id, onTapMessage)
+                onClick = onTapMessage
             ) {
                 Surface(
                     color = Color.Transparent,
@@ -3067,13 +3070,17 @@ private fun aidenMessageFooterExit(reduceMotion: Boolean): ExitTransition =
     else shrinkVertically(AidenMotion.spatial(false), shrinkTowards = Alignment.Top) +
         fadeOut(AidenMotion.nonSpatial(false))
 
-private fun Modifier.aidenMessageTapToReveal(key: Any, onTap: () -> Unit): Modifier =
-    pointerInput(key, onTap) {
+private fun Modifier.aidenMessageTapToReveal(
+    key: Any,
+    onTap: () -> Unit,
+    pass: PointerEventPass = PointerEventPass.Initial
+): Modifier =
+    pointerInput(key, pass, onTap) {
         val slop = viewConfiguration.touchSlop
         val longPressMs = viewConfiguration.longPressTimeoutMillis
         awaitPointerEventScope {
             while (true) {
-                val first = awaitPointerEvent(PointerEventPass.Initial)
+                val first = awaitPointerEvent(pass)
                 val down = first.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
                 if (first.changes.count { it.pressed } != 1) continue
                 val downId = down.id
@@ -3081,7 +3088,7 @@ private fun Modifier.aidenMessageTapToReveal(key: Any, onTap: () -> Unit): Modif
                 val startTime = down.uptimeMillis
                 var cancelled = false
                 while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val event = awaitPointerEvent(pass)
                     if (event.changes.count { it.pressed } > 1) {
                         cancelled = true
                     }
@@ -3354,7 +3361,7 @@ private fun AidenToolStepRow(
     onOpenProducedFile: ((AidenProducedFile) -> Unit)?
 ) {
     val lineColor = when {
-        step.status == AidenAgentStepStatus.AWAITING_APPROVAL -> palette.warning
+        step.status == AidenAgentStepStatus.AWAITING_APPROVAL -> palette.warningText
         AidenAgentActivityPresentation.stepMark(step, stoppedByUser) == AidenAgentActivityPresentation.StepMark.ISSUE -> palette.dangerText
         else -> palette.secondary
     }

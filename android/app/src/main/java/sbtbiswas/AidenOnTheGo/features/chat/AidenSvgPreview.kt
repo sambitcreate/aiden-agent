@@ -72,6 +72,8 @@ import org.w3c.dom.Element
 import org.xml.sax.ErrorHandler
 import org.xml.sax.InputSource
 import org.xml.sax.SAXParseException
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedFullScreenModal
@@ -92,6 +94,9 @@ import javax.xml.parsers.DocumentBuilderFactory
 object AidenSvgPreview {
     /** Bigger sources get no preview, so megabytes of path data never reach the parser or web view. */
     const val maximumSourceBytes = 1_048_576
+
+    /** Maximum XML element nesting depth allowed before rejecting an SVG document. */
+    const val MAX_XML_DEPTH = 256
 
     private const val SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
@@ -133,6 +138,7 @@ object AidenSvgPreview {
     }
 
     private fun parseRootElement(source: String): Element? {
+        if (!isWithinXmlDepthLimit(source)) return null
         return try {
             val factory = DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = true
@@ -153,6 +159,123 @@ object AidenSvgPreview {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Pre-scans XML nesting depth iteratively before handing [source] to the
+     * recursive DOM parser, rejecting deeply nested documents cleanly instead
+     * of overflowing the stack.
+     */
+    internal fun isWithinXmlDepthLimit(source: String, maxDepth: Int = MAX_XML_DEPTH): Boolean {
+        val parser = try {
+            val factory = XmlPullParserFactory.newInstance().apply {
+                isNamespaceAware = false
+                isValidating = false
+            }
+            factory.newPullParser().apply {
+                runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false) }
+                runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+            }
+        } catch (error: RuntimeException) {
+            if (error.message?.contains("not mocked", ignoreCase = true) == true) {
+                return isWithinXmlDepthLimitFallback(source, maxDepth)
+            }
+            return false
+        } catch (_: Exception) {
+            return false
+        }
+
+        return try {
+            parser.setInput(StringReader(source))
+            var depth = 0
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    XmlPullParser.DOCDECL -> return false
+                    XmlPullParser.START_TAG -> {
+                        depth += 1
+                        if (depth > maxDepth || parser.depth > maxDepth) return false
+                    }
+                    XmlPullParser.END_TAG -> {
+                        depth -= 1
+                        if (depth < 0) return false
+                    }
+                }
+                eventType = parser.nextToken()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Non-recursive XML nesting depth scanner used only when running on host JVM
+     * unit tests where `android.jar` stubs [XmlPullParserFactory].
+     */
+    internal fun isWithinXmlDepthLimitFallback(source: String, maxDepth: Int = MAX_XML_DEPTH): Boolean {
+        var index = 0
+        var depth = 0
+        val length = source.length
+        while (index < length) {
+            val open = source.indexOf('<', index)
+            if (open < 0) break
+            when {
+                source.startsWith("<!--", open) -> {
+                    val end = source.indexOf("-->", open + 4)
+                    if (end < 0) return false
+                    index = end + 3
+                }
+                source.startsWith("<![CDATA[", open) -> {
+                    val end = source.indexOf("]]>", open + 9)
+                    if (end < 0) return false
+                    index = end + 3
+                }
+                source.startsWith("<?", open) -> {
+                    val end = source.indexOf("?>", open + 2)
+                    if (end < 0) return false
+                    index = end + 2
+                }
+                source.startsWith("<!", open) -> {
+                    if (source.regionMatches(open, "<!DOCTYPE", 0, 9, ignoreCase = true)) return false
+                    val end = source.indexOf('>', open + 2)
+                    if (end < 0) return false
+                    index = end + 1
+                }
+                source.startsWith("</", open) -> {
+                    val end = source.indexOf('>', open + 2)
+                    if (end < 0) return false
+                    depth -= 1
+                    if (depth < 0) return false
+                    index = end + 1
+                }
+                else -> {
+                    var cursor = open + 1
+                    var quote: Char? = null
+                    while (cursor < length) {
+                        val ch = source[cursor]
+                        if (quote != null) {
+                            if (ch == quote) quote = null
+                        } else if (ch == '"' || ch == '\'') {
+                            quote = ch
+                        } else if (ch == '>') {
+                            break
+                        }
+                        cursor += 1
+                    }
+                    if (cursor >= length) return false
+                    depth += 1
+                    if (depth > maxDepth) return false
+                    var prev = cursor - 1
+                    while (prev > open && source[prev].isWhitespace()) prev -= 1
+                    if (prev > open && source[prev] == '/') {
+                        depth -= 1
+                    }
+                    index = cursor + 1
+                }
+            }
+        }
+        return true
     }
 
     private fun rootTagNameEnd(source: String): Int? {
