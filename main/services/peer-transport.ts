@@ -120,6 +120,35 @@ export function identityError(message: string): Error {
   return Object.assign(new Error(message), { code: PEER_IDENTITY_ERROR });
 }
 
+const MAX_CA_PEM_CACHE_ENTRIES = 64;
+const MAX_CA_DER_BASE64_LENGTH = 8192;
+const caPemCache = new Map<string, string>();
+
+function cacheCaPem(caCertificateDerBase64: string, pem: string): string {
+  if (caCertificateDerBase64.length <= MAX_CA_DER_BASE64_LENGTH) {
+    if (caPemCache.has(caCertificateDerBase64)) caPemCache.delete(caCertificateDerBase64);
+    else if (caPemCache.size >= MAX_CA_PEM_CACHE_ENTRIES) {
+      const oldest = caPemCache.keys().next().value;
+      if (oldest !== undefined) caPemCache.delete(oldest);
+    }
+    caPemCache.set(caCertificateDerBase64, pem);
+  }
+  return pem;
+}
+
+function peerCaPem(caCertificateDerBase64: string): string {
+  const cached = caPemCache.get(caCertificateDerBase64);
+  if (cached !== undefined) {
+    if (caPemCache.size > 1) {
+      caPemCache.delete(caCertificateDerBase64);
+      caPemCache.set(caCertificateDerBase64, cached);
+    }
+    return cached;
+  }
+  const pem = new X509Certificate(Buffer.from(caCertificateDerBase64, "base64")).toString();
+  return cacheCaPem(caCertificateDerBase64, pem);
+}
+
 /** Pinned TLS for one paired installation: the CA when given, and always the SPKI fingerprint. */
 export function peerTlsOptions(trust: PeerTrust): {
   rejectUnauthorized: true;
@@ -130,7 +159,7 @@ export function peerTlsOptions(trust: PeerTrust): {
     rejectUnauthorized: true,
     ...(trust.caCertificateDerBase64
       ? {
-          ca: new X509Certificate(Buffer.from(trust.caCertificateDerBase64, "base64")).toString(),
+          ca: peerCaPem(trust.caCertificateDerBase64),
         }
       : {}),
     checkServerIdentity: (hostname, certificate) => {
@@ -146,6 +175,11 @@ export function peerTlsOptions(trust: PeerTrust): {
     },
   };
 }
+
+const MAX_STREAM_BYTES = 16 * MAX_FRAME_BYTES;
+const MAX_STREAM_FRAMES = 16_384;
+const BYTE_LF = 10;
+const BYTE_CR = 13;
 
 /**
  * Linear byte scanner; each input byte is visited once, including one-byte trickles.
@@ -164,34 +198,112 @@ export class PeerEventFrames {
   private frames = 0;
   private decoder = new TextDecoder("utf-8", { fatal: true });
   push(chunk: Buffer, onFrame: (frame: string) => void, onBoundary: () => void): void {
-    for (const byte of chunk) {
-      if (++this.total > 16 * MAX_FRAME_BYTES) throw new Error("Stream byte budget exceeded.");
-      if (this.length >= this.buffer.length) throw new Error("Frame too large.");
-      this.buffer[this.length++] = byte;
-      if (byte === 10 && this.previousLf) {
-        if (++this.frames > 16_384) throw new Error("Stream frame budget exceeded.");
-        const raw = this.buffer.subarray(0, this.length);
-        const frame = this.decoder.decode(raw).replace(/\r?\n\r?\n$/u, "");
-        if (Buffer.byteLength(frame) > MAX_FRAME_BYTES) throw new Error("Frame too large.");
+    const chunkLength = chunk.length;
+    let offset = 0;
+    while (offset < chunkLength) {
+      const remaining = chunkLength - offset;
+      const lfIndex =
+        remaining === 1
+          ? chunk[offset] === BYTE_LF
+            ? offset
+            : -1
+          : chunk.indexOf(BYTE_LF, offset);
+      if (lfIndex === -1) {
+        const totalRoom = MAX_STREAM_BYTES - this.total;
+        const frameRoom = this.buffer.length - this.length;
+        if (remaining > totalRoom || remaining > frameRoom) {
+          throw new Error(
+            totalRoom <= frameRoom ? "Stream byte budget exceeded." : "Frame too large.",
+          );
+        }
+        this.total += remaining;
+        if (remaining === 1) {
+          const byte = chunk[offset]!;
+          this.buffer[this.length++] = byte;
+          if (byte === BYTE_CR && this.previousLf && !this.betweenCr) {
+            this.betweenCr = true;
+          } else {
+            this.previousLf = false;
+            this.betweenCr = false;
+          }
+        } else {
+          chunk.copy(this.buffer, this.length, offset, chunkLength);
+          this.length += remaining;
+          this.previousLf = false;
+          this.betweenCr = false;
+        }
+        return;
+      }
+
+      const gap = lfIndex - offset;
+      const span = gap + 1;
+      const totalRoom = MAX_STREAM_BYTES - this.total;
+      const frameRoom = this.buffer.length - this.length;
+      if (span > totalRoom || span > frameRoom) {
+        throw new Error(
+          totalRoom <= frameRoom ? "Stream byte budget exceeded." : "Frame too large.",
+        );
+      }
+
+      const isBoundary =
+        gap === 0
+          ? this.previousLf
+          : gap === 1 && this.previousLf && !this.betweenCr && chunk[offset] === BYTE_CR;
+
+      this.total += span;
+      if (span === 1) {
+        this.buffer[this.length++] = BYTE_LF;
+      } else {
+        chunk.copy(this.buffer, this.length, offset, lfIndex + 1);
+        this.length += span;
+      }
+      offset = lfIndex + 1;
+
+      if (isBoundary) {
+        if (++this.frames > MAX_STREAM_FRAMES) throw new Error("Stream frame budget exceeded.");
+        let frameEnd = this.length - 2;
+        if (this.buffer[frameEnd] === BYTE_CR) frameEnd -= 1;
+        if (frameEnd > 0 && this.buffer[frameEnd - 1] === BYTE_CR) frameEnd -= 1;
+        const frame = frameEnd === 0 ? "" : this.decoder.decode(this.buffer.subarray(0, frameEnd));
+        if (frameEnd > MAX_FRAME_BYTES && Buffer.byteLength(frame) > MAX_FRAME_BYTES) {
+          throw new Error("Frame too large.");
+        }
         this.length = 0;
         this.previousLf = false;
         this.betweenCr = false;
         onBoundary();
-        const lines = frame.split(/\r?\n/u);
-        if (frame && !lines.every((line) => line.startsWith(":"))) {
-          onFrame(frame);
-          if (lines.some((line) => line.startsWith("id:"))) {
-            this.total = 0;
-            this.frames = 0;
+        if (frame) {
+          let hasNonComment = false;
+          let hasId = false;
+          let lineStart = 0;
+          while (true) {
+            const first = frame.charCodeAt(lineStart);
+            if (first !== 58) {
+              hasNonComment = true;
+              if (
+                !hasId &&
+                first === 105 &&
+                frame.charCodeAt(lineStart + 1) === 100 &&
+                frame.charCodeAt(lineStart + 2) === 58
+              ) {
+                hasId = true;
+                break;
+              }
+            }
+            const nextLf = frame.indexOf("\n", lineStart);
+            if (nextLf === -1) break;
+            lineStart = nextLf + 1;
+          }
+          if (hasNonComment) {
+            onFrame(frame);
+            if (hasId) {
+              this.total = 0;
+              this.frames = 0;
+            }
           }
         }
-      } else if (byte === 10) {
-        this.previousLf = true;
-        this.betweenCr = false;
-      } else if (byte === 13 && this.previousLf && !this.betweenCr) {
-        this.betweenCr = true;
       } else {
-        this.previousLf = false;
+        this.previousLf = true;
         this.betweenCr = false;
       }
     }
@@ -383,13 +495,14 @@ export function validatePeerTrust(trust: PeerTrust): PeerTrust {
   }
   if (trust.caCertificateDerBase64 !== undefined) {
     if (
-      trust.caCertificateDerBase64.length > 8192 ||
+      trust.caCertificateDerBase64.length > MAX_CA_DER_BASE64_LENGTH ||
       !/^[A-Za-z0-9+/]+={0,2}$/u.test(trust.caCertificateDerBase64)
     ) {
       throw new Error("Invalid server trust certificate.");
     }
     const cert = new X509Certificate(Buffer.from(trust.caCertificateDerBase64, "base64"));
     if (!cert.ca) throw new Error("Server trust certificate must be a CA.");
+    cacheCaPem(trust.caCertificateDerBase64, cert.toString());
   }
   return { ...trust };
 }
@@ -461,6 +574,7 @@ export class PeerTransport {
   readonly trust: PeerTrust;
   private readonly agent: https.Agent | undefined;
   private readonly lookup: LookupFunction | undefined;
+  private readonly tlsOptions: ReturnType<typeof peerTlsOptions>;
   constructor(
     trust: PeerTrust,
     options: {
@@ -475,6 +589,7 @@ export class PeerTransport {
     this.trust = validatePeerTrust(trust);
     this.agent = options.agent;
     this.lookup = options.lookup;
+    this.tlsOptions = peerTlsOptions(this.trust);
   }
 
   private async read(
@@ -532,7 +647,7 @@ export class PeerTransport {
           headers: requestHeaders,
           ...(this.agent ? { agent: this.agent } : { agent: false }),
           ...(this.lookup ? { lookup: this.lookup } : {}),
-          ...peerTlsOptions(this.trust),
+          ...this.tlsOptions,
         },
         (response) => {
           const status = response.statusCode ?? 0;
