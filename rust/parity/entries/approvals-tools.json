@@ -119,7 +119,8 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "870dbafe15f5c5500fd3a12257419069245a0f58ff06461d1fad8627bcce1d11"
-    }
+    },
+    "reason": "v0.75.0 (#1246): formatHeadTailShellOutput is in aiden-tools tests/parity/workspace_edits.rs; spillShellOutputToTempFile is a unit test of aiden-server's daemon_turns/spilled_output.rs, which also locks each file and removes what a killed server left."
   },
   {
     "ts": "main/services/coding-tools.test.ts",
@@ -149,7 +150,7 @@
       "commit": "bdb4b26c6",
       "sha256": "6bdf826932b136c846b2cdabb881566f1be04e96afa332888b416197deb3953c"
     },
-    "reason": "Ported in v0.2 wave B2: the foreground admission pool and search matcher capacity (aiden_tools::foreground), the parent read/list_dir/glob/grep implementations with the beforeDirectoryOpen/afterDirectoryOpen/beforeEntryAccess/afterFileStat/onFileRead/onDirectoryEntry hooks, the five-second search budget, the Node-24 glob rules and the final v0.2 exclusions dropped. Remaining exclusions are v0.3 hooks/scripts, v0.4 subagent and codemode work, and the Windows glob-worker case (out of scope per the master plan)."
+    "reason": "Ported in v0.2 wave B2: the foreground admission pool and search matcher capacity (aiden_tools::foreground), the parent read/list_dir/glob/grep implementations with the beforeDirectoryOpen/afterDirectoryOpen/beforeEntryAccess/afterFileStat/onFileRead/onDirectoryEntry hooks, the five-second search budget, the Node-24 glob rules and the final v0.2 exclusions dropped. Remaining exclusions are v0.3 hooks/scripts, v0.4 subagent and codemode work, and the Windows glob-worker case (out of scope per the master plan). v0.75.0 (#1246): \"read_file supports offset/limit pagination, 2000-line cap, directory listing, and includeSearchTools false\" and \"run_command guidance stays compact and includeRunCommandDescription false omits description from schema\" are in aiden-tools tests/parity/workspace_edits.rs."
   },
   {
     "ts": "main/services/public-only-fetch.test.ts",

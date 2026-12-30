@@ -116,6 +116,21 @@ pub const CANVAS_CATALOG_LINES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The `load_tools` line of a tool that the desktop's chats and the server's share, if main declares one.
+pub fn shared_catalog_line(name: &str) -> Option<&'static str> {
+    Some(match name {
+        // main: rpiv-todo/extension.ts `createTodoExtensionRuntime`.
+        "todo" => "Manage multi-step task checklist (3+ checkpoints)",
+        // main: web-search.ts `createTool`.
+        "web_search" => "Search the web",
+        // main: memory-context.ts `createMemoryExtension`.
+        "recall_memory" => "Search saved memory",
+        "remember_fact" => "Save a memory fact",
+        "forget_fact" => "Delete a memory fact",
+        _ => return None,
+    })
+}
+
 /// Returns the routing catalog line for a held-back design canvas tool, if any.
 pub fn design_canvas_catalog_line(name: &str) -> Option<&'static str> {
     CANVAS_CATALOG_LINES.iter().find_map(|&(tool_name, line)| (tool_name == name).then_some(line))
@@ -529,6 +544,11 @@ pub struct OnDemandTools {
 }
 
 impl OnDemandTools {
+    /// Tells `load_tools` what the chat holds now: a note it still shows is not repeated.
+    pub fn see(&self, messages: &[AgentMessage]) {
+        *self.transcript.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = messages.to_vec();
+    }
+
     /// Returns the tools declared at the start of a run over `messages`.
     pub fn initial_tools(
         &self,
@@ -536,7 +556,7 @@ impl OnDemandTools {
         preload: &[String],
         declared_before: &[String],
     ) -> Vec<AdmittedTool> {
-        *self.transcript.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = messages.to_vec();
+        self.see(messages);
         let mut order = Vec::new();
         let mut listed = HashSet::new();
         let mut add = |name: &str| {
@@ -570,7 +590,7 @@ impl OnDemandTools {
     /// Declares any on-demand tools the transcript loaded or called since the last step.
     /// Returns `Some(next_tools)` if additions occurred, else `None`.
     pub fn prepare(&self, messages: &[AgentMessage], current_tools: &[AdmittedTool]) -> Option<Vec<AdmittedTool>> {
-        *self.transcript.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = messages.to_vec();
+        self.see(messages);
         let present: HashSet<&str> = current_tools.iter().map(AdmittedTool::name).collect();
         if !present.contains(LOAD_TOOLS_TOOL_NAME) {
             return None;

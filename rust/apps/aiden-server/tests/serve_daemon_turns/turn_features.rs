@@ -93,20 +93,21 @@ fn drawing(drawn: &Arc<AtomicUsize>) -> VisualDrawing {
     }
 }
 
-/// rust-only: a chat is offered `render_artifact`, its picture is on the reply, and one reply holds
+/// rust-only: a chat may load `render_artifact`, its picture is on the reply, and one reply holds
 /// at most four (`extensions/artifacts.ts:64-160`)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_drawn_page_is_a_picture_on_the_reply() {
     let drawn = Arc::new(AtomicUsize::new(0));
     let f = DaemonFixture::new(FixtureOptions { visual_drawing: drawing(&drawn), ..Default::default() }).await;
     let page = json!({ "title": "Sales", "html": "<p>1</p>", "layout": "wide" });
+    f.server.push_step(call_tool("load_tools", json!({ "names": ["render_artifact", "render_ui"] })));
     f.server.push_step(call_tools(vec![("render_artifact".to_owned(), page); 5]));
     f.server.push_step(reply("Finished"));
     let _ = begin_turn(&f.daemon, &f.workspace, &f.provider_id, "drawn", BeginTurnOpts::default()).await.unwrap();
     f.daemon.wait_for_chat_idle("drawn").await;
 
     let requests = f.server.request_bodies();
-    let offered = requests[0].get("tools").and_then(Value::as_array).unwrap();
+    let offered = requests[1].get("tools").and_then(Value::as_array).unwrap();
     let schema = |name: &str| {
         let function = |tool: &Value| tool.get("function").cloned().unwrap_or(Value::Null);
         let tool = offered.iter().map(function).find(|tool| tool.get("name").and_then(Value::as_str) == Some(name));
@@ -115,7 +116,7 @@ async fn a_drawn_page_is_a_picture_on_the_reply() {
     assert_eq!(schema("render_artifact").get("required"), Some(&json!(["title", "html"])));
     assert_eq!(schema("render_ui").get("required"), Some(&json!(["title", "markup"])));
 
-    let told = tool_result_seen(&requests[1]);
+    let told = tool_result_seen(&requests[2]);
     assert_eq!(told.matches("Shown as an image: the person sees a still picture of the visual").count(), 4, "{told}");
     assert_eq!(told.matches("At most 4 artifacts may be created per response.").count(), 1, "{told}");
     assert_eq!(drawn.load(Ordering::SeqCst), 4);

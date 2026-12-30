@@ -58,17 +58,18 @@ pub fn bounded_tool_output_without_sink(text: &str, limit: usize) -> String {
     bounded_tool_output(text, limit, None)
 }
 
-/// `retainToolOutputInSink`: keeps the full text when a sink exists and says how to read it.
-pub(crate) fn retained_notice(text: &str, sink: Option<&OutputSink>) -> String {
-    let no_retained = || "no retained output available".to_owned();
-    let Some(sink) = sink else { return no_retained() };
+/// What a cut result says when nothing kept the rest.
+pub(crate) const NOT_RETAINED: &str = "no retained output available";
+
+/// `retainToolOutputInSink`: keeps the full text and says how to read it.
+pub(crate) fn retained_in_sink(text: &str, sink: &OutputSink) -> Option<String> {
     let kept = head_chars(text, MAX_STORED_TOOL_OUTPUT_CHARS);
-    let Ok(handle) = sink(kept) else { return no_retained() };
-    format!(
+    let handle = sink(kept).ok()?;
+    Some(format!(
         "read the full text with read_tool_output handle={handle}; offsets are UTF-16 characters. Retained {} of {} characters, for up to 7 days subject to storage limits",
         utf16_len(kept),
         utf16_len(text)
-    )
+    ))
 }
 
 /// `boundedToolOutput(text, limit)`: retain the full text when a sink exists, then cut the middle.
@@ -77,7 +78,7 @@ pub fn bounded_tool_output(text: &str, limit: usize, sink: Option<&OutputSink>) 
     if total <= limit {
         return text.to_owned();
     }
-    let retained = retained_notice(text, sink);
+    let retained = sink.and_then(|sink| retained_in_sink(text, sink)).unwrap_or_else(|| NOT_RETAINED.to_owned());
     truncate_middle(text, limit, &|omitted| {
         format!("\n[Output truncated: {omitted} of {total} characters omitted from the middle; {retained}.]\n")
     })
