@@ -45,9 +45,31 @@ fn a_visual_larger_than_a_browser_address_draws_and_speaks() {
     let document = format!(
         "<!doctype html><script>/*{library}*/</script><script>addEventListener('load', () => parent.postMessage({{ origin: String(self.origin), mode: document.compatMode }}, '*'))</script>"
     );
-    let page = GuestPage::visual("guest-large", document, "Large", "#ffffff").sized(600.0, 400.0);
+    let page = GuestPage::visual("guest-large", document, "Large", "#ffffff").sized(600.0, 400.0, 1.0);
     engine.create_guest_page(&page).expect("open the page");
     assert_eq!(first_message(&engine, "guest-large"), json!({ "origin": "null", "mode": "CSS1Compat" }));
+}
+
+/// A guest page is as sharp as the text around it: the engine draws it at the window's own pixels,
+/// also after the window has moved to a screen with other ones.
+#[test]
+fn a_visual_is_drawn_at_the_scale_it_is_opened_and_resized_with() {
+    let engine = engine();
+    let document = "<!doctype html><script>const say = () => parent.postMessage(devicePixelRatio, '*'); say(); matchMedia('(min-resolution: 1.5dppx)').onchange = say;</script>";
+    let page = GuestPage::visual("guest-sharp", document.to_owned(), "Sharp", "#ffffff").sized(300.0, 200.0, 2.0);
+    engine.create_guest_page(&page).expect("open the page");
+    assert_eq!(first_message(&engine, "guest-sharp"), json!(2));
+    let drawn_at = |size: (u32, u32)| {
+        let watch = aiden_e2e::Stopwatch::start();
+        while engine.latest_frame("guest-sharp").is_none_or(|frame| (frame.width, frame.height) != size) {
+            assert!(!watch.passed(Duration::from_secs(30)), "no picture of {size:?}");
+            aiden_e2e::pause(Duration::from_millis(20));
+        }
+    };
+    drawn_at((600, 400));
+    engine.resize("guest-sharp", 300.0, 200.0, 1.0).expect("the other screen");
+    assert_eq!(first_message(&engine, "guest-sharp"), json!(1));
+    drawn_at((300, 200));
 }
 
 /// Remembers what pages ask it for.
@@ -85,7 +107,7 @@ fn an_app_reaches_no_origin_its_connector_did_not_declare() {
         }});
         </script>"
     );
-    let page = GuestPage::mcp_app("guest-app", &app, "App", &McpAppCsp::default(), "#ffffff").sized(600.0, 400.0);
+    let page = GuestPage::mcp_app("guest-app", &app, "App", &McpAppCsp::default(), "#ffffff").sized(600.0, 400.0, 1.0);
     engine.create_guest_page(&page).expect("open the page");
     assert_eq!(first_message(&engine, "guest-app"), json!(["rejected", "rejected"]));
     // A page that navigated away would have asked the server first; one more round trip shows it did not.
@@ -111,6 +133,7 @@ fn the_engine_itself_holds_a_guest_page_to_its_origins() {
             document: String::new(),
             width: 300.0,
             height: 200.0,
+            scale: 1.0,
             allowed_origins: origins,
         };
         engine.create_guest_page(&page).expect("open the page");

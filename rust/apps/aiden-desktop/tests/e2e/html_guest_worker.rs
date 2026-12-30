@@ -28,6 +28,8 @@ struct GuestEngine {
     attempts: AtomicUsize,
     fail_next: AtomicUsize,
     generation: AtomicU64,
+    /// Device pixels for each CSS px that the window asked for, resize after resize.
+    scales: Mutex<Vec<f32>>,
 }
 
 impl GuestEngine {
@@ -82,6 +84,10 @@ impl BrowserEngine for GuestEngine {
             self.fail_next.fetch_sub(1, Ordering::SeqCst);
             return Err(BrowserEngineError::ProcessCrashed("EOF reading sidecar response".to_owned()));
         }
+        Ok(())
+    }
+    fn resize(&self, _tab_id: &str, _width: f32, _height: f32, scale: f32) -> EngineResult<()> {
+        self.scales.lock().expect("scales").push(scale);
         Ok(())
     }
     fn process_generation(&self) -> u64 {
@@ -190,4 +196,24 @@ fn one_failed_guest_page_does_not_disable_other_visuals_and_an_engine_restart_re
     assert_eq!(engine.attempts.load(Ordering::SeqCst), 4, "the live tab and the failed one were both re-created");
     assert_eq!(app.h.state().html_guests.failure(&failed), None);
     assert!(!app.has_text_containing("Could not load this visualization."));
+}
+
+/// Chromium draws an iframe at the window's own pixels, also after the window moves to another screen
+/// or is zoomed.
+#[test]
+fn a_visual_is_drawn_at_the_pixels_of_the_window_it_is_in() {
+    let engine = Arc::new(GuestEngine::default());
+    engine.release();
+    let mut app = launch_with(&engine);
+    show_visuals(&mut app, &["Weekly total"]);
+    let media = media_of(&mut app, "Weekly total");
+    app.wait_until("the guest tab is attached", |a| a.h.state().html_guests.tab_id(&media).is_some());
+    let last = |engine: &GuestEngine| engine.scales.lock().expect("scales").last().copied();
+    assert!(last(&engine).is_none_or(|scale| scale == 1.0));
+
+    let viewport = app.h.viewport();
+    app.h.set_viewport(viewport, 2.0);
+    app.wait_until("the page at two pixels for each point", |_| last(&engine) == Some(2.0));
+    app.h.set_viewport(viewport, 1.0);
+    app.wait_until("the page at one again", |_| last(&engine) == Some(1.0));
 }

@@ -402,6 +402,8 @@ pub trait TranscriptActions {
     /// Open the Environment panel's Artifacts tab (`OutcomeShelf`'s artifact pill,
     /// `showTools("artifacts")`).
     fn open_artifacts(&mut self, _tx: &mut Tx) {}
+    /// Save the PDF open in the full view as a new file in Downloads.
+    fn save_document(&mut self, _attachment: &Attachment, _tx: &mut Tx) {}
     /// Handle an effect emitted by the in-app link opener (`LinkOpenerProvider`).
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match effect {

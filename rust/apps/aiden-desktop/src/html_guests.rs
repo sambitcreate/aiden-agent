@@ -46,8 +46,7 @@ use aiden_genui_core::html::{
     GenerativeUiWrapOptions, inline_generative_ui_host_libraries, parse_generative_ui_theme, wrap_generative_ui_html,
 };
 use aiden_mcp::apps::document::{PendingMcpAppDocument, take_mcp_app_document};
-use pdf_preview::PdfSource;
-pub use pdf_preview::{document_opens, document_surface};
+pub use pdf_preview::{PdfSource, document_opens, document_surface};
 use rune::native_surface::{ByteFrame, ColorInfo, Format};
 use rune::{El, NativeSurface, Tx};
 
@@ -141,8 +140,8 @@ pub struct HtmlGuests {
     tabs: HashMap<String, GuestTab>,
     /// The size each frame's slot was laid out at (owner -> CSS px).
     sizes: HashMap<String, (f32, f32)>,
-    /// Device pixels for each CSS px of a PDF. The other guests are drawn at one.
-    pdf_scale: f32,
+    /// Device pixels for each CSS px, as the window draws them.
+    scale: f32,
     background: String,
     next_tab: u64,
     /// Why this engine cannot draw any guest page (no engine binary here), shown as React's
@@ -155,6 +154,7 @@ pub struct HtmlGuests {
     /// Creations the worker finished, folded in on the next tick.
     created: Arc<Mutex<Vec<Created>>>,
     worker: OnceLock<Option<GuestWorker>>,
+    pdf_links: pdf_preview::PdfLinks,
 }
 
 impl std::fmt::Debug for HtmlGuests {
@@ -455,6 +455,7 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     app.html_guests.failed.retain(|_, failed| failed.generation == generation);
+    changed |= pdf_preview::follow_links(app, &engine, tx);
     let background = background_hex(app);
     let repaint = background != app.html_guests.background;
     app.html_guests.background.clone_from(&background);
@@ -465,7 +466,7 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         if app.html_guests.failed.contains_key(&owner) {
             continue;
         }
-        let scale = if one.pdf.is_some() { app.html_guests.pdf_scale } else { 1.0 };
+        let scale = app.html_guests.scale;
         let current = app.html_guests.tabs.get(&owner).map(|t| t.src.clone());
         let opening = app.html_guests.pending.get(&owner).map(|(_, s)| s.clone());
         if current.as_deref() != Some(src.as_str()) && opening.as_deref() != Some(src.as_str()) {
@@ -480,7 +481,7 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
             let page = one.pdf.as_ref().map(|pdf| Ok(Page::Pdf(pdf.page(&tab_id, (width, height), scale))));
             let page = page.or_else(|| {
                 let page = guest_page(&app.html_guests, &one, &tab_id, &background)?;
-                Some(page.map(|page| Page::Guest(page.sized(width, height))))
+                Some(page.map(|page| Page::Guest(page.sized(width, height, scale))))
             });
             let page = match page {
                 Some(Ok(page)) => page,
@@ -524,16 +525,18 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
             && frame.height > 0
         {
             let expected = (frame.width as usize) * (frame.height as usize) * 4;
-            if frame.bgra.len() >= expected {
+            let (frame_id, mut pixels) = (frame.frame_id, frame.bgra);
+            if pixels.len() >= expected {
+                pixels.truncate(expected);
                 let bytes = ByteFrame {
                     width: frame.width,
                     height: frame.height,
                     format: Format::Bgra,
                     color: ColorInfo::default(),
-                    planes: [frame.bgra[..expected].to_vec(), Vec::new()],
+                    planes: [pixels, Vec::new()],
                 };
-                if tab.surface.push_bytes(bytes, frame.frame_id).is_ok() {
-                    tab.frame_id = frame.frame_id;
+                if tab.surface.push_bytes(bytes, frame_id).is_ok() {
+                    tab.frame_id = frame_id;
                     changed = true;
                 }
             }
@@ -654,7 +657,7 @@ fn live_surface(app: &App, owner: &str, loading: &'static str) -> El {
         (owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner);
     view.on_layout_tx(move |h: &mut App, [_, _, w, h_px], tx| {
         if w >= 1.0 && h_px >= 1.0 {
-            h.html_guests.pdf_scale = (tx.scale() * h.zoom_factor()).clamp(1.0, 3.0);
+            h.html_guests.scale = (tx.scale() * h.zoom_factor()).clamp(1.0, 3.0);
             let previous = h.html_guests.sizes.insert(o_layout.clone(), (w, h_px));
             if previous.is_none() {
                 tx.wake_after(std::time::Duration::from_millis(1));
@@ -679,9 +682,15 @@ fn live_surface(app: &App, owner: &str, loading: &'static str) -> El {
             Phase::Up => "up",
         };
         let (x, y, clicks) = (d.x, d.y, d.clicks.clamp(1, 3) as i32);
+        if kind == "down" && pdf_preview::is_pdf(&o_drag) {
+            pdf_preview::before_click(h, &o_drag);
+        }
         h.html_guests.on_tab(&h.services.browser.engine(), &o_drag, move |engine, tab| {
             drop(engine.post_input(tab, EngineInput::Mouse { kind, x, y, button: "left", modifiers: 0, clicks }));
         });
+        if kind == "up" && pdf_preview::is_pdf(&o_drag) {
+            pdf_preview::after_click(h, &o_drag);
+        }
         tx.live_only();
     })
     .on_wheel(move |h: &mut App, w: WheelEvent, tx| {

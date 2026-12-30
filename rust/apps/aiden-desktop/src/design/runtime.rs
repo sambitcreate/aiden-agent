@@ -81,9 +81,7 @@ use aiden_design_canvas::canvas_store::lazy_main::{
     DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS, DesignCanvasFlushableModule, DesignCanvasFlushableViews, DesignCanvasLoader,
     DesignCanvasLoaderDeps, FlushViewsOptions,
 };
-use aiden_design_canvas::canvas_store::liveness::{
-    ChatIndexLister, DesignLiveChats, LiveChatMeta, create_design_live_chats,
-};
+use aiden_design_canvas::canvas_store::liveness::{DesignLiveChats, create_design_live_chats};
 use aiden_design_canvas::canvas_store::offer_log::{OfferLog, OfferLogOptions};
 use aiden_design_canvas::canvas_store::protocol::{DesignProtocolDeps, design_protocol_handler};
 use aiden_design_canvas::canvas_store::retired_design_system_offers::{
@@ -159,6 +157,10 @@ use aiden_studio::{
     install_studio_asset_protocol, start_studio_assets,
 };
 use base64::Engine as _;
+
+mod live_chats;
+
+use live_chats::DirectoryChatLister;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -840,41 +842,6 @@ impl HostDirectory {
         let no_workspace = entry.get("noWorkspace").and_then(Value::as_bool).unwrap_or(false);
         let permission = design_workspace_permission(entry.get("permission").and_then(Value::as_str));
         Some(DesignWorkspaceRecord { id: workspace_id.to_owned(), folder_path, permission, no_workspace })
-    }
-
-    fn list_live_chats(&self, workspace_id: Option<&str>) -> Vec<LiveChatMeta> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for chat in self.chats.values() {
-            if workspace_id.is_none_or(|ws| chat.workspace_id == ws) && seen.insert(chat.id.clone()) {
-                out.push(LiveChatMeta { id: chat.id.clone() });
-            }
-        }
-        if let Some(ref store) = self.chat_store
-            && let Ok(rows) = store.list(workspace_id)
-        {
-            for row in rows {
-                let Some(id) = row.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let ws = aiden_chats::application::persisted_chat_workspace_id(&row);
-                if workspace_id.is_none_or(|target| ws == target) && seen.insert(id.to_owned()) {
-                    out.push(LiveChatMeta { id: id.to_owned() });
-                }
-            }
-        }
-        out
-    }
-}
-
-struct DirectoryChatLister {
-    directory: Arc<Mutex<HostDirectory>>,
-}
-
-impl ChatIndexLister for DirectoryChatLister {
-    fn list(&self, workspace_id: Option<&str>) -> BoxFuture<'_, Result<Vec<LiveChatMeta>, String>> {
-        let rows = lock_unpoisoned(&self.directory).list_live_chats(workspace_id);
-        Box::pin(async move { Ok(rows) })
     }
 }
 
