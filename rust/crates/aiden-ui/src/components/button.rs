@@ -3,7 +3,7 @@
 
 use aiden_theme::generated::{MOTION, RADII};
 use rune::Icon;
-use rune::{El, Shadow, el, icon, text};
+use rune::{El, Shadow, el, icon, row, text};
 
 use super::{DISABLED_OPACITY, Handler};
 use crate::focus::FocusExt;
@@ -157,6 +157,8 @@ pub struct Button<S> {
     gap: Option<f32>,
     /// The icon size when it differs from the size's own (`[&_svg]:size-3.5`).
     icon_px: Option<f32>,
+    /// No elevation of its own (`shadow-none`).
+    flat: bool,
     role: &'static str,
     on_press: Option<Handler<S>>,
 }
@@ -184,6 +186,7 @@ impl<S: 'static> Button<S> {
             padding: None,
             gap: None,
             icon_px: None,
+            flat: false,
             role: "button",
             on_press: None,
         }
@@ -234,6 +237,12 @@ impl<S: 'static> Button<S> {
     /// Draws the icon at `px` instead of the size's own (`[&_svg]:size-3.5` is 14).
     pub fn icon_size(mut self, px: f32) -> Self {
         self.icon_px = Some(px);
+        self
+    }
+
+    /// `shadow-none`: a button inside an [`action_group`], which carries the elevation.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
         self
     }
 
@@ -335,7 +344,7 @@ impl<S: 'static> Button<S> {
         } else {
             b = b.px(px).py(2.0);
         }
-        if look.elevated {
+        if look.elevated && !self.flat {
             for s in control_shadows(p) {
                 b = b.box_shadow(s);
             }
@@ -372,7 +381,10 @@ impl<S: 'static> Button<S> {
             b = if let Some(content) = self.content {
                 b.child(content)
             } else {
-                b.child(ink(text(self.label).font(t.button).color(look.ink).nowrap()))
+                // A 21 pt line starts on a half point in a 28, 32 or 36 pt button. Chromium paints
+                // its baseline on the next whole point and Rune on the last one, so the label
+                // leans down by one.
+                b.child(ink(text(self.label).font(t.button).color(look.ink).nowrap().pt(1.0)))
             };
             if let Some(i) = self.icon.filter(|_| self.trailing_icon) {
                 b = b.child(ink(icon(i, icon_size).color(look.ink)));
@@ -392,6 +404,16 @@ impl<S: 'static> Button<S> {
     pub fn effective_press_scale(&self) -> f32 {
         if !self.reduced && self.press_feedback { MOTION.popup_scale } else { 1.0 }
     }
+}
+
+/// `squircle-action-group squircle-control shadow-control`: a send or allow button joined to its
+/// menu button. The group has the elevation and the outer corners; its [`Button::flat`] buttons
+/// are square and share one clip, so neither shades the other.
+pub fn action_group(p: &Pal, key: impl Into<String>, action: El, menu: El) -> El {
+    let buttons =
+        row().grow(1.0).min_w(0.0).button_shape().clip_rounded(BUTTON_CORNER).child(action.flush()).child(menu.flush());
+    let group = row().key(key.into()).items_center().button_shape().child(buttons);
+    control_shadows(p).into_iter().fold(group, El::box_shadow)
 }
 
 pub use crate::pal::opaque_over;

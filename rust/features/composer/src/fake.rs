@@ -10,8 +10,9 @@ use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_core::Platform;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
+use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
-use rune::{Cx, El, Tx, row, text};
+use rune::{Cx, El, Tx};
 
 use crate::{
     ApprovalMode, ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendCommand,
@@ -39,6 +40,16 @@ pub type SharedDraftStore = std::rc::Rc<
         aiden_composer_core::draft_store::DraftStore<aiden_composer_core::draft_store::MemoryDraftStorage>,
     >,
 >;
+
+/// The stand-in the React stories put in a slot (`ComposerSlots` in `fixtures.jsx`): a small
+/// transparent `Button`.
+fn slot_button(key: &str, shown: &str, label: &str, p: &Pal, t: &Type) -> El {
+    Button::<FakeComposerHost>::new(key, shown)
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .aria_label(label)
+        .build(p, t)
+}
 
 /// Scripted deferred `onSend` handler (analogous to React `<Composer onSend={...} />`).
 pub type DeferredSendHandler = Box<dyn FnMut(&SubmittedDraft, SendMode)>;
@@ -590,16 +601,8 @@ impl ComposerHost for FakeComposerHost {
             return None;
         }
         Some(match slot {
-            ComposerSlot::ModelTrigger => row()
-                .key("slot-model")
-                .role("button")
-                .label("Choose model")
-                .child(text("GPT-5").font(t.small).color(p.text2)),
-            ComposerSlot::ThinkingControl => row()
-                .key("slot-thinking")
-                .role("button")
-                .label("Thinking")
-                .child(text("Medium").font(t.small).color(p.text2)),
+            ComposerSlot::ModelTrigger => slot_button("slot-model", "GPT-5", "Choose model", p, t),
+            ComposerSlot::ThinkingControl => slot_button("slot-thinking", "Medium", "Thinking", p, t),
             ComposerSlot::ApprovalCard => return self.approval_slot.as_ref().map(|build| build(p, t)),
         })
     }

@@ -769,6 +769,7 @@ pub fn window_spec(bridge: Arc<QuickChatBridge>) -> WindowSpec<QuickChatWindow> 
     let initial = QuickChatWindowMode::Starter.stage_size();
     let spec = rune::AppSpec {
         min_size: Some((0.0, 0.0)),
+        families: aiden_ui::typo::FONT_SLOTS,
         poll: Some(poll),
         on_key: Some(on_key),
         ..rune::AppSpec::new(
@@ -779,6 +780,7 @@ pub fn window_spec(bridge: Arc<QuickChatBridge>) -> WindowSpec<QuickChatWindow> 
         )
     };
     let app = rune::App::new(spec)
+        .font_smoothing(aiden_ui::platform::launch_font_smoothing())
         .init(move || QuickChatWindow::new(bridge))
         .frame_latency(1)
         .prewarm_effects(rune::PrewarmEffects::NONE)

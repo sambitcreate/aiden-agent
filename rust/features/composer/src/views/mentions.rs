@@ -7,6 +7,7 @@ use aiden_composer_core::mentions::{
 use aiden_icons::lucide;
 use aiden_shared::text_match::{MatchRange, match_segments};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
+use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
 
@@ -260,6 +261,7 @@ pub fn mention_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
         .label("Workspace files")
         .w_full()
         .padding(8.0)
+        .pr(8.0 + SCROLLBAR_GUTTER)
         .max_h(320.0)
         .scroll(ScrollSpec::default());
     if let Some(status) = status {
@@ -307,13 +309,13 @@ pub fn mention_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
 
     let mut panel = col()
         .key(MENTION_PICKER_KEY)
-        .clip_rounded(aiden_theme::generated::RADII.dialog)
         .radius(aiden_theme::generated::RADII.dialog)
-        .fill(p.popover.alpha(p.popover.a * 0.98))
+        .fill(p.popover)
         .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 8.0)
         // Keeps focus (and the caret) in the message box.
         .preserve_focus_on_press(true)
-        .child(list)
+        // The corners clip inside the surface: Rune clips an element's own shadow with it.
+        .child(col().w_full().min_h(0.0).shrink().clip_rounded(aiden_theme::generated::RADII.dialog).child(list))
         .child(super::sr_only(text(announcement).role("status").live_region(LiveRegion::Polite)));
     let width = state.shell_width - 24.0;
     if width > 0.0 {

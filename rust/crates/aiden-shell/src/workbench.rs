@@ -521,11 +521,12 @@ pub fn workbench_surface<S: 'static>(surface: El, inline: bool, open: bool, floa
     }
     // The sheet lies over the chat: a press on its blank space stays on it.
     let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
-    let sheet = sheet
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let sheet = col()
+        .child(sheet.h_full().clip_rounded(RADII.sheet))
         .fill(p.popover)
         .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(floating_above + FLOATING_EDGE))
         .radius(RADII.sheet)
-        .clip_rounded(RADII.sheet)
         .paint_order(55);
     p.apply_shadows(sheet, p.elevation.dialog)
 }

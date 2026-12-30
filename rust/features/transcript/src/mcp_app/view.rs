@@ -142,33 +142,32 @@ pub fn expanded_overlay<H: TranscriptHost + 'static>(
         .absolute(inset, inset)
         .size((viewport.0 - 2.0 * inset).max(0.0), (viewport.1 - 2.0 * inset).max(0.0))
         .radius(RADII.dialog)
-        .clip_rounded(RADII.dialog)
         .fill(p.popover)
-        .modal_tx(true, collapse)
-        .child(
-            row()
-                .w_full()
-                .min_h(56.0)
-                .items_center()
-                .gap(S2)
-                .px(20.0)
-                .py(S3)
-                .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
-                .child(
-                    text(title).role("heading").level(2).font(t.heading2).color(p.text).truncate().grow(1.0).min_w(0.0),
-                )
-                .child(close),
-        );
-    if let Some(error) = frame.error.as_ref().filter(|_| frame.loaded.is_some()) {
-        section = section.child(red_callout(format!("mcp-app-{id}-error"), error, theme).mb(S2));
-    }
-    let space = el().key(format!("mcp-app-{id}-dialog-frame")).w_full().grow(1.0).min_h(0.0);
-    section = section
-        .child(boxed(host, frame, space, theme))
-        .children(frame.ask.as_ref().map(|ask| ask_view(host, frame, ask, theme)));
+        .modal_tx(true, collapse);
     for shadow in DialogLayer::Modal.elevation(p) {
         section = section.box_shadow(to_shadow(shadow));
     }
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let mut body = col().w_full().h_full().clip_rounded(RADII.dialog).child(
+        row()
+            .w_full()
+            .min_h(56.0)
+            .items_center()
+            .gap(S2)
+            .px(20.0)
+            .py(S3)
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
+            .child(text(title).role("heading").level(2).font(t.heading2).color(p.text).truncate().grow(1.0).min_w(0.0))
+            .child(close),
+    );
+    if let Some(error) = frame.error.as_ref().filter(|_| frame.loaded.is_some()) {
+        body = body.child(red_callout(format!("mcp-app-{id}-error"), error, theme).mb(S2));
+    }
+    let space = el().key(format!("mcp-app-{id}-dialog-frame")).w_full().grow(1.0).min_h(0.0);
+    section = section.child(
+        body.child(boxed(host, frame, space, theme))
+            .children(frame.ask.as_ref().map(|ask| ask_view(host, frame, ask, theme))),
+    );
     Some(el().key(format!("mcp-app-{id}-top-layer")).absolute(0.0, 0.0).size(viewport.0, viewport.1).child(section))
 }
 

@@ -2,11 +2,11 @@
   "pictures": {
     "aiden-dark-14": {
       "react": "916592bcd401db0e",
-      "reason": "Same layout, colours and text; only the smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture."
     },
     "aiden-light-14": {
       "react": "7160a00320c02aa9",
-      "reason": "Same layout, colours and text; only the smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture."
     }
   }
 }

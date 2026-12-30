@@ -771,12 +771,16 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
         .absolute(inset, inset)
         .size((viewport.0 - 2.0 * inset).max(0.0), (viewport.1 - 2.0 * inset).max(0.0))
         .radius(RADII.dialog)
-        .clip_rounded(RADII.dialog)
         .fill(p.popover)
         .modal_tx(true, move |h: &mut H, tx: &mut Tx| {
             h.transcript_ui_mut().visual_expanded_html = None;
             tx.focus(&expand_key, false);
-        })
+        });
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let body = col()
+        .w_full()
+        .h_full()
+        .clip_rounded(RADII.dialog)
         .child(
             row()
                 .w_full()
@@ -815,7 +819,7 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
         el().key(format!("html-artifact-{media_id}-top-layer"))
             .absolute(0.0, 0.0)
             .size(viewport.0, viewport.1)
-            .child(section),
+            .child(section.child(body)),
     )
 }
 

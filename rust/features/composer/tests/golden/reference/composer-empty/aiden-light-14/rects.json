@@ -1,0 +1,38 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 720,
+    "height": 640
+  },
+  "context-bar": {
+    "x": 40,
+    "y": 445,
+    "width": 640,
+    "height": 40
+  },
+  "composer": {
+    "x": 40,
+    "y": 481,
+    "width": 640,
+    "height": 123
+  },
+  "input": {
+    "x": 50,
+    "y": 491,
+    "width": 620,
+    "height": 64
+  },
+  "headline": {
+    "x": 266.140625,
+    "y": 396,
+    "width": 187.71875,
+    "height": 21
+  },
+  "workspace-chip": {
+    "x": 187.359375,
+    "y": 452.5,
+    "width": 19.28125,
+    "height": 21
+  }
+}

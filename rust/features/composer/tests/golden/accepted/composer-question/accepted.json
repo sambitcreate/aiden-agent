@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "3ff07a2b82c87cdb",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the choices' circles, the card's corners and the buttons' corners differs by a pixel. The words Next and Skip start one pixel further left, because Rune places a line on whole device pixels and Chromium centres it on a fraction."
+    },
+    "aiden-light-14": {
+      "react": "af9b982a84e7c2b5",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the choices' circles, the card's corners and the buttons' corners differs by a pixel. The words Next and Skip start one pixel further left, because Rune places a line on whole device pixels and Chromium centres it on a fraction."
+    }
+  }
+}

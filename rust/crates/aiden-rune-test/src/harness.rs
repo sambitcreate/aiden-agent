@@ -134,6 +134,14 @@ impl<S: 'static> Harness<S> {
         assert_eq!(scale, RENDER_SCALE, "the render contract's deviceScaleFactor is the harness scale");
         let mut harness = Self::mount_scaled(state, view, viewport, dark, scale);
         harness.install_pinned_golden_fonts();
+        if cfg!(target_os = "macos") {
+            // `-webkit-font-smoothing: antialiased`, as every window of the app launches
+            // (`aiden_ui::platform::launch_font_smoothing`); Rune's own default is heavier.
+            harness.rt.set_font_smoothing(rune::text::FontSmoothing::Off);
+            // The app's mono slot (`aiden_ui::typo::FONT_SLOTS`), the face the references show.
+            harness.rt.set_font_families("Inter", "Menlo, Monaco, Consolas");
+            harness.rt.frame(0.0);
+        }
         if contract.reduced_motion {
             harness.rt.set_system_reduced_motion(true);
             harness.rt.frame(0.0);
@@ -559,6 +567,8 @@ mod tests {
         let light = Harness::mount_golden((), base_view, (1280.0, 800.0), false);
         assert_eq!(light.rt.env.scale, RENDER_SCALE);
         assert_base(&light, false);
+        #[cfg(target_os = "macos")]
+        assert_eq!(light.rt.font_smoothing(), rune::text::FontSmoothing::Off, "the weight the app's windows draw with");
         let dark = Harness::mount_golden((), dark_view, (1280.0, 800.0), true);
         assert_eq!(dark.rt.env.scale, RENDER_SCALE);
         assert_base(&dark, true);

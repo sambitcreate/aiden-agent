@@ -85,7 +85,7 @@ pub fn input_submitting<S: 'static>(
         p.input
     };
     let field = focus
-        .attach(text_input(edit, t.regular))
+        .attach(text_input(edit, t.button))
         .key(key.to_owned())
         .label(label.to_owned())
         .single_line()
@@ -135,7 +135,7 @@ pub fn input_with<S: 'static>(
     t: &Type,
 ) -> El {
     let fill = if focused { p.control } else { p.input };
-    let mut field = text_input(edit, t.regular)
+    let mut field = text_input(edit, t.button)
         .key(key.to_owned())
         .label(label.to_owned())
         .single_line()
@@ -197,7 +197,7 @@ pub fn textarea<S: 'static>(
         p.input
     };
     let field = focus
-        .attach(text_input(edit, t.regular))
+        .attach(text_input(edit, t.button))
         .key(key.to_owned())
         .label(label.to_owned())
         .placeholder(placeholder.to_owned(), p.text2)
@@ -278,7 +278,7 @@ impl<S: 'static> ListSearch<'_, S> {
         let fill = if self.focus.focused { p.control } else { p.input };
         let mut field = self
             .focus
-            .attach(text_input(self.edit, t.regular))
+            .attach(text_input(self.edit, t.button))
             .key(input_key.clone())
             .role("searchbox")
             .label(self.aria_label.map_or_else(|| format!("Search {}", self.noun), str::to_owned))

@@ -9,7 +9,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::banner_stack::BannerNoticeDetailsUi;
-use aiden_ui::components::button::{BUTTON_CORNER, Button, Size, Variant as ButtonVariant, control_shadows};
+use aiden_ui::components::button::{Button, Size, Variant as ButtonVariant, action_group};
 use aiden_ui::components::command::{self, CommandHandlers, CommandItem, CommandState};
 use aiden_ui::components::controls::{self, Choice, ChoiceCard};
 use aiden_ui::components::data::{self, Column};
@@ -367,21 +367,19 @@ fn button_sizes(_: &SinkState, p: &Pal, t: &Type) -> El {
         btn("button-link", "Button link").variant(ButtonVariant::Transparent).as_link().build(p, t),
         {
             let divider = p.fill_accent.foreground;
-            let mut group = row().key("action-group").squircle(RADII.button).clip_rounded(BUTTON_CORNER).children([
-                btn("allow-once", "Allow once").variant(ButtonVariant::Accent).size(Size::Small).build(p, t).flush(),
+            action_group(
+                p,
+                "action-group",
+                btn("allow-once", "Allow once").variant(ButtonVariant::Accent).size(Size::Small).flat().build(p, t),
                 btn("allow-more", "More allow scopes")
                     .variant(ButtonVariant::Accent)
                     .size(Size::Small)
                     .icon(&lucide::CHEVRON_DOWN)
                     .icon_only()
+                    .flat()
                     .build(p, t)
-                    .flush()
                     .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25)),
-            ]);
-            for sh in control_shadows(p) {
-                group = group.box_shadow(sh);
-            }
-            group
+            )
         },
     ])
 }

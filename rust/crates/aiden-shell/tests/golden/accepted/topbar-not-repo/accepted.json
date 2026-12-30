@@ -2,19 +2,19 @@
   "pictures": {
     "aiden-dark-14-1280x800": {
       "react": "9219db119af875fa",
-      "reason": "Same layout, colours and text; only the smoothing of the menu's icons and corners differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the menu's icons and corners differs by a pixel. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-dark-14-600x800": {
       "react": "5b38e0df84b24f76",
-      "reason": "Same layout, colours and text; only the smoothing of the menu's icons and corners differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the menu's icons and corners differs by a pixel. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-light-14-1280x800": {
       "react": "66bc4555a7386c8f",
-      "reason": "Same layout, colours and text; only the smoothing of the menu's icons and corners differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the menu's icons and corners differs by a pixel. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-light-14-600x800": {
       "react": "be83a5b2baa0c225",
-      "reason": "Same layout, colours and text; only the smoothing of the menu's icons and corners differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the menu's icons and corners differs by a pixel. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     }
   }
 }

@@ -284,20 +284,24 @@ pub fn view(s: &App) -> Option<El> {
         .label(mode_label(state.mode))
         .w((viewport.0 * 0.92).min(640.0))
         .min_h(420.0)
-        .clip_rounded(RADII.dialog)
         .radius(RADII.dialog)
         .fill(p.popover)
-        .modal_tx(true, |app: &mut App, tx: &mut Tx| close(app, tx))
+        .modal_tx(true, |app: &mut App, tx: &mut Tx| close(app, tx));
+    for shadow in DialogLayer::Modal.elevation(&p) {
+        content = content.box_shadow(aiden_ui::pal::to_shadow(shadow));
+    }
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let mut body = col()
+        .w_full()
+        .grow(1.0)
+        .clip_rounded(RADII.dialog)
         .child(live_region)
         .child(header)
         .child(search)
         .child(tabs::strip(s, state.mode, &p, &t))
         .child(list);
-    for shadow in DialogLayer::Modal.elevation(&p) {
-        content = content.box_shadow(aiden_ui::pal::to_shadow(shadow));
-    }
     if state.mode == PaletteMode::Workspaces {
-        content = content.child(
+        body = body.child(
             text("⌥↵ in a new worktree")
                 .key(NEW_CHAT_IN_FOOTER_KEY)
                 .font(t.mini)
@@ -318,6 +322,6 @@ pub fn view(s: &App) -> Option<El> {
             PopupMotion::Dialog,
             &m,
         )
-        .child(content),
+        .child(content.child(body)),
     )
 }

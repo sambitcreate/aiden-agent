@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "cf29c2da567f2096",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the folder icons, the selected row's corners and the picker's edge differs by a pixel. The text cursor is drawn; the capture hides it. The shift sign of the shortcut comes from another of the system's symbol fonts and is a hair wider."
+    },
+    "aiden-light-14": {
+      "react": "557d942aa4644b5a",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the folder icons, the selected row's corners and the picker's edge differs by a pixel. The text cursor is drawn; the capture hides it. The shift sign of the shortcut comes from another of the system's symbol fonts and is a hair wider."
+    }
+  }
+}

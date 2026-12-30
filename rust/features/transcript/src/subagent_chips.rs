@@ -109,13 +109,12 @@ pub fn subagent_mark_stack(
         stack = stack.child(disc);
     }
     if extra > 0 {
-        let mut badge_el = el()
-            .size(20.0, 20.0)
-            .radius(999.0)
-            .fill(p.control)
-            .items_center()
-            .justify_center()
-            .child(text(format!("+{extra}")).font(t.mini).color(p.text2).nowrap());
+        let mut badge_el = el().size(20.0, 20.0).radius(999.0).fill(p.control).items_center().justify_center().child(
+            text(format!("+{extra}"))
+                .font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.mini })
+                .color(p.text2)
+                .nowrap(),
+        );
         if !shown.is_empty() {
             badge_el = badge_el.ml(-6.0);
         }
