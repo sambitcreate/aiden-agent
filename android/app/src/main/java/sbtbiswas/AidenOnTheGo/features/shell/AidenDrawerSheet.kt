@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
@@ -234,7 +235,7 @@ fun AidenDrawerContent(
                         Text(
                             text = stringResource(R.string.drawer_no_chats_yet),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = aidenDrawerSecondaryInk(palette),
+                            color = aidenSidebarSecondaryInk(palette),
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                         )
                     } else {
@@ -412,7 +413,7 @@ private fun AidenDrawerRecentRow(
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
-            color = if (isSecondary) aidenDrawerSecondaryInk(palette) else palette.foreground,
+            color = if (isSecondary) aidenSidebarSecondaryInk(palette) else palette.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
@@ -520,7 +521,7 @@ private fun AidenDrawerMachineRow(
                         .background(palette.danger)
                 )
             }
-            val detailColor = aidenDrawerSecondaryInk(palette)
+            val detailColor = aidenSidebarSecondaryInk(palette)
             if (!online) {
                 Text(
                     text = offlineDetail,
@@ -699,7 +700,7 @@ private fun AidenDrawerPairedIconButton(
  * Secondary ink over `palette.sidebar`: uses `palette.secondary` when it already meets WCAG AA
  * (4.5:1), otherwise shifts minimally toward `palette.foreground` until contrast reaches 4.5:1.
  */
-internal fun aidenDrawerSecondaryInk(palette: AidenPalette): androidx.compose.ui.graphics.Color {
+internal fun aidenSidebarSecondaryInk(palette: AidenPalette): Color {
     if (AidenPalette.contrastRatio(palette.secondary, palette.sidebar) >= 4.5f) {
         return palette.secondary
     }
@@ -711,3 +712,7 @@ internal fun aidenDrawerSecondaryInk(palette: AidenPalette): androidx.compose.ui
     }
     return palette.foreground
 }
+
+/** Compatibility alias delegating to [aidenSidebarSecondaryInk]. */
+internal fun aidenDrawerSecondaryInk(palette: AidenPalette): Color =
+    aidenSidebarSecondaryInk(palette)

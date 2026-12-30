@@ -1,34 +1,26 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
+import android.os.SystemClock
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -65,10 +57,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -80,6 +73,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
@@ -89,8 +83,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -100,9 +92,10 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecentItem
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecents
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedPopover
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import kotlin.math.abs
@@ -190,6 +183,28 @@ object AidenDockScrubbing {
     ): Float {
         if (reduceMotion) return baseHeightDp
         return baseHeightDp + lift.coerceIn(0f, 1f) * 5f
+    }
+
+    /**
+     * Computes the physical pill rectangle (left-origin coordinates in pixels) for drawing inside
+     * `Modifier.drawBehind` on the full-width dock track, guaranteeing identical centering in LTR
+     * and RTL without layout-direction offset drift.
+     */
+    fun pillRectPx(
+        centerXPx: Float,
+        trackHeightPx: Float,
+        pillWidthPx: Float,
+        pillHeightPx: Float
+    ): Rect {
+        if (pillWidthPx <= 0f || pillHeightPx <= 0f || trackHeightPx <= 0f) return Rect.Zero
+        val left = centerXPx - pillWidthPx * 0.5f
+        val top = (trackHeightPx - pillHeightPx) * 0.5f
+        return Rect(
+            left = left,
+            top = top,
+            right = left + pillWidthPx,
+            bottom = top + pillHeightPx
+        )
     }
 
     /** True when a tap arrives inside the post-scrub suppression window. */
@@ -327,12 +342,15 @@ private fun AidenDockTrack(
     val currentSelection by rememberUpdatedState(selection.barTab)
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentIsRtl by rememberUpdatedState(isRtl)
 
     var trackWidthPx by remember { mutableIntStateOf(0) }
+    val currentTrackWidthPx by rememberUpdatedState(trackWidthPx)
     var hasInitializedPill by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var hoveredTab by remember { mutableStateOf<AidenAppTabV3?>(null) }
-    var scrubVelocityDpPerSec by remember { mutableFloatStateOf(0f) }
+    // Read exclusively inside drawBehind so scrub velocity changes never trigger recomposition or relayout.
+    val scrubVelocityState = remember { mutableFloatStateOf(0f) }
     var lastScrubEndedAtMs by remember { mutableLongStateOf(0L) }
 
     val pillCenterX = remember { Animatable(0f) }
@@ -366,22 +384,92 @@ private fun AidenDockTrack(
         }
     }
 
-    val basePillWidthDp = remember(trackWidthPx, density) {
-        if (trackWidthPx <= 0) {
-            AidenDockScrubbing.RESTING_PILL_WIDTH_DP
-        } else {
-            val slotWidthDp = with(density) { (trackWidthPx.toFloat() / AidenAppTabV3.barTabs.size).toDp().value }
-            minOf(AidenDockScrubbing.RESTING_PILL_WIDTH_DP, slotWidthDp)
-        }
-    }
+    val foregroundColor = palette.foreground
+    val raisedColor = palette.raised
 
     Box(
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .widthIn(max = AidenDockScrubbing.TRACK_MAX_WIDTH_DP.dp)
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .onSizeChanged { trackWidthPx = it.width }
+            // Draw resting neutral pill + lifted translucent loupe strictly in the draw phase
+            // on the full-width track (x = 0f is always the physical left edge in LTR and RTL).
+            .drawBehind {
+                if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                val centerX = if (hasInitializedPill) {
+                    pillCenterX.value
+                } else {
+                    AidenDockScrubbing.slotCenterX(currentSelection, size.width, currentIsRtl)
+                }
+                val lift = if (currentReduceMotion) 0f else pillLift.value.coerceIn(0f, 1f)
+                val velocityDp = scrubVelocityState.floatValue
+                val slotWidthDp = (size.width / AidenAppTabV3.barTabs.size).toDp().value
+                val baseWidthDp = minOf(AidenDockScrubbing.RESTING_PILL_WIDTH_DP, slotWidthDp)
+                val lensWidthPx = AidenDockScrubbing.lensWidthDp(
+                    baseWidthDp = baseWidthDp,
+                    lift = lift,
+                    velocityDpPerSec = velocityDp,
+                    reduceMotion = currentReduceMotion
+                ).dp.toPx()
+                val lensHeightPx = AidenDockScrubbing.lensHeightDp(
+                    baseHeightDp = AidenDockScrubbing.RESTING_PILL_HEIGHT_DP,
+                    lift = lift,
+                    reduceMotion = currentReduceMotion
+                ).dp.toPx()
+                val rect = AidenDockScrubbing.pillRectPx(
+                    centerXPx = centerX,
+                    trackHeightPx = size.height,
+                    pillWidthPx = lensWidthPx,
+                    pillHeightPx = lensHeightPx
+                )
+                if (rect == Rect.Zero) return@drawBehind
+
+                val corner = CornerRadius(rect.height * 0.5f, rect.height * 0.5f)
+                val topLeft = Offset(rect.left, rect.top)
+                val pillSize = Size(rect.width, rect.height)
+
+                if (lift > 0.01f) {
+                    val spread = 3.dp.toPx() * lift
+                    val dy = 2.dp.toPx() * lift
+                    val shadowHeight = rect.height + spread * 1.5f
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.07f * lift),
+                        topLeft = Offset(rect.left - spread, rect.top - spread * 0.5f + dy),
+                        size = Size(rect.width + spread * 2f, shadowHeight),
+                        cornerRadius = CornerRadius(shadowHeight * 0.5f, shadowHeight * 0.5f)
+                    )
+                }
+
+                // Resting calm neutral fill (0.09f alpha), softening slightly as loupe lifts.
+                drawRoundRect(
+                    color = foregroundColor.copy(alpha = 0.09f * (1f - lift * 0.45f)),
+                    topLeft = topLeft,
+                    size = pillSize,
+                    cornerRadius = corner
+                )
+
+                // Translucent lifted loupe surface + crisp hairline rim during flight/scrub.
+                if (lift > 0.01f) {
+                    drawRoundRect(
+                        color = raisedColor.copy(alpha = 0.85f * lift),
+                        topLeft = topLeft,
+                        size = pillSize,
+                        cornerRadius = corner
+                    )
+                    val strokePx = 0.75.dp.toPx()
+                    val inset = strokePx * 0.5f
+                    val innerRadius = (rect.height - strokePx) * 0.5f
+                    drawRoundRect(
+                        color = foregroundColor.copy(alpha = 0.10f * lift),
+                        topLeft = Offset(rect.left + inset, rect.top + inset),
+                        size = Size(rect.width - strokePx, rect.height - strokePx),
+                        cornerRadius = CornerRadius(innerRadius, innerRadius),
+                        style = Stroke(width = strokePx)
+                    )
+                }
+            }
             .pointerInput(trackWidthPx, isRtl) {
                 if (trackWidthPx <= 0) return@pointerInput
                 val tabs = AidenAppTabV3.barTabs
@@ -393,137 +481,102 @@ private fun AidenDockTrack(
                 var currentScrubX = 0f
                 val velocityTracker = VelocityTracker()
 
-                detectHorizontalDragGestures(
-                    onDragStart = { startOffset ->
-                        isScrubbing = true
-                        currentScrubX = startOffset.x
-                        velocityTracker.resetTracking()
-                        val clamped = AidenDockScrubbing.clampedCenterX(currentScrubX, minX, maxX)
-                        val startTab = AidenDockScrubbing.tabAtX(clamped, slotCenters) ?: currentSelection
-                        hoveredTab = startTab
-                        if (startTab != currentSelection) {
-                            haptics.selection()
-                        }
-                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            pillCenterX.snapTo(clamped)
-                        }
-                        scope.launch {
-                            if (currentReduceMotion) {
-                                pillLift.snapTo(0f)
-                            } else {
-                                pillLift.animateTo(1f, selectionSpring)
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            isScrubbing = true
+                            currentScrubX = startOffset.x
+                            velocityTracker.resetTracking()
+                            val clamped = AidenDockScrubbing.clampedCenterX(currentScrubX, minX, maxX)
+                            val startTab = AidenDockScrubbing.tabAtX(clamped, slotCenters) ?: currentSelection
+                            hoveredTab = startTab
+                            if (startTab != currentSelection) {
+                                haptics.selection()
+                            }
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                pillCenterX.snapTo(clamped)
+                            }
+                            scope.launch {
+                                if (currentReduceMotion) {
+                                    pillLift.snapTo(0f)
+                                } else {
+                                    pillLift.animateTo(1f, selectionSpring)
+                                }
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            currentScrubX += dragAmount
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            val velocityPx = velocityTracker.calculateVelocity().x
+                            scrubVelocityState.floatValue = if (currentReduceMotion) 0f else velocityPx / density.density
+                            val clamped = AidenDockScrubbing.clampedCenterX(currentScrubX, minX, maxX)
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                pillCenterX.snapTo(clamped)
+                            }
+                            val nextHovered = AidenDockScrubbing.tabAtX(clamped, slotCenters)
+                            if (nextHovered != null && nextHovered != hoveredTab) {
+                                hoveredTab = nextHovered
+                                haptics.selection()
+                            }
+                        },
+                        onDragEnd = {
+                            val targetTab = hoveredTab ?: currentSelection
+                            isScrubbing = false
+                            hoveredTab = null
+                            scrubVelocityState.floatValue = 0f
+                            lastScrubEndedAtMs = SystemClock.uptimeMillis()
+                            val snapX = slotCenters[targetTab] ?: pillCenterX.value
+                            scope.launch {
+                                if (currentReduceMotion) {
+                                    pillCenterX.snapTo(snapX)
+                                    pillLift.snapTo(0f)
+                                } else {
+                                    launch { pillLift.animateTo(0f, selectionSpring) }
+                                    pillCenterX.animateTo(snapX, selectionSpring)
+                                }
+                            }
+                            if (targetTab != currentSelection) {
+                                currentOnSelect(targetTab)
+                            }
+                        },
+                        onDragCancel = {
+                            isScrubbing = false
+                            hoveredTab = null
+                            scrubVelocityState.floatValue = 0f
+                            lastScrubEndedAtMs = SystemClock.uptimeMillis()
+                            val restX = slotCenters[currentSelection] ?: pillCenterX.value
+                            scope.launch {
+                                if (currentReduceMotion) {
+                                    pillCenterX.snapTo(restX)
+                                    pillLift.snapTo(0f)
+                                } else {
+                                    launch { pillLift.animateTo(0f, selectionSpring) }
+                                    pillCenterX.animateTo(restX, selectionSpring)
+                                }
                             }
                         }
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        currentScrubX += dragAmount
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        val velocityPx = velocityTracker.calculateVelocity().x
-                        scrubVelocityDpPerSec = if (currentReduceMotion) 0f else velocityPx / density.density
-                        val clamped = AidenDockScrubbing.clampedCenterX(currentScrubX, minX, maxX)
-                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            pillCenterX.snapTo(clamped)
-                        }
-                        val nextHovered = AidenDockScrubbing.tabAtX(clamped, slotCenters)
-                        if (nextHovered != null && nextHovered != hoveredTab) {
-                            hoveredTab = nextHovered
-                            haptics.selection()
-                        }
-                    },
-                    onDragEnd = {
-                        val targetTab = hoveredTab ?: currentSelection
+                    )
+                } finally {
+                    if (isScrubbing) {
                         isScrubbing = false
                         hoveredTab = null
-                        scrubVelocityDpPerSec = 0f
-                        lastScrubEndedAtMs = System.currentTimeMillis()
-                        val snapX = slotCenters[targetTab] ?: pillCenterX.value
+                        scrubVelocityState.floatValue = 0f
+                        val fallbackX = AidenDockScrubbing.slotCenterX(
+                            currentSelection,
+                            currentTrackWidthPx.toFloat(),
+                            currentIsRtl
+                        )
                         scope.launch {
-                            if (currentReduceMotion) {
-                                pillCenterX.snapTo(snapX)
-                                pillLift.snapTo(0f)
-                            } else {
-                                launch { pillLift.animateTo(0f, selectionSpring) }
-                                pillCenterX.animateTo(snapX, selectionSpring)
-                            }
-                        }
-                        if (targetTab != currentSelection) {
-                            currentOnSelect(targetTab)
-                        }
-                    },
-                    onDragCancel = {
-                        isScrubbing = false
-                        hoveredTab = null
-                        scrubVelocityDpPerSec = 0f
-                        lastScrubEndedAtMs = System.currentTimeMillis()
-                        val restX = slotCenters[currentSelection] ?: pillCenterX.value
-                        scope.launch {
-                            if (currentReduceMotion) {
-                                pillCenterX.snapTo(restX)
-                                pillLift.snapTo(0f)
-                            } else {
-                                launch { pillLift.animateTo(0f, selectionSpring) }
-                                pillCenterX.animateTo(restX, selectionSpring)
+                            pillLift.snapTo(0f)
+                            if (fallbackX > 0f) {
+                                pillCenterX.snapTo(fallbackX)
                             }
                         }
                     }
-                )
+                }
             }
     ) {
-        // Sliding neutral resting pill + lifted translucent loupe behind the 3 tab icons.
-        if (trackWidthPx > 0) {
-            val lift = if (reduceMotion) 0f else pillLift.value.coerceIn(0f, 1f)
-            val lensWidthDp = AidenDockScrubbing.lensWidthDp(
-                baseWidthDp = basePillWidthDp,
-                lift = lift,
-                velocityDpPerSec = scrubVelocityDpPerSec,
-                reduceMotion = reduceMotion
-            )
-            val lensHeightDp = AidenDockScrubbing.lensHeightDp(
-                baseHeightDp = AidenDockScrubbing.RESTING_PILL_HEIGHT_DP,
-                lift = lift,
-                reduceMotion = reduceMotion
-            )
-            val foregroundColor = palette.foreground
-            val raisedColor = palette.raised
-
-            Box(
-                modifier = Modifier
-                    .width(lensWidthDp.dp)
-                    .height(lensHeightDp.dp)
-                    .graphicsLayer {
-                        translationX = pillCenterX.value - size.width * 0.5f
-                        shadowElevation = if (lift > 0.01f) 8.dp.toPx() * lift else 0f
-                        shape = CircleShape
-                        clip = false
-                    }
-                    .drawBehind {
-                        val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
-                        // Resting calm neutral fill (0.09f alpha), softening slightly as loupe lifts.
-                        drawRoundRect(
-                            color = foregroundColor.copy(alpha = 0.09f * (1f - lift * 0.45f)),
-                            cornerRadius = corner
-                        )
-                        // Translucent lifted loupe surface + crisp hairline rim during flight/scrub.
-                        if (lift > 0.01f) {
-                            drawRoundRect(
-                                color = raisedColor.copy(alpha = 0.85f * lift),
-                                cornerRadius = corner
-                            )
-                            val strokePx = 0.75.dp.toPx()
-                            val inset = strokePx * 0.5f
-                            drawRoundRect(
-                                color = foregroundColor.copy(alpha = 0.10f * lift),
-                                topLeft = Offset(inset, inset),
-                                size = Size(size.width - strokePx, size.height - strokePx),
-                                cornerRadius = corner,
-                                style = Stroke(width = strokePx)
-                            )
-                        }
-                    }
-            )
-        }
-
         // Three icon-only tab slots.
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -539,12 +592,16 @@ private fun AidenDockTrack(
                     highlighted = tab == activeVisualTab,
                     needsYouCount = if (tab == AidenAppTabV3.CHATS) needsYouCount else 0,
                     onClick = {
-                        if (!AidenDockScrubbing.shouldSuppressTap(System.currentTimeMillis(), lastScrubEndedAtMs)) {
+                        if (!isScrubbing && !AidenDockScrubbing.shouldSuppressTap(SystemClock.uptimeMillis(), lastScrubEndedAtMs)) {
                             onSelect(tab)
                         }
                     },
                     onLongClick = if (aidenDockSupportsRecents(tab)) {
-                        { onLongPress(tab) }
+                        {
+                            if (!isScrubbing) {
+                                onLongPress(tab)
+                            }
+                        }
                     } else {
                         null
                     },
@@ -733,191 +790,148 @@ fun AidenDockRecentsPopover(
     onNewChat: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
-    val reduceMotion = aidenReduceMotion()
-    val scope = rememberCoroutineScope()
     val rows = remember(recents) { AidenDockRecents.merge(recents, AidenDockRecents.CAP) }
     val title = stringResource(aidenRecentsTitleRes(tab))
     val emptyText = stringResource(aidenRecentsEmptyRes(tab))
     val closeDescription = stringResource(R.string.dock_recents_close_cd)
     val newChatLabel = stringResource(R.string.dock_recents_new_chat)
-    val backdropInteraction = remember { MutableInteractionSource() }
     val alignment = when (tab) {
         AidenAppTabV3.WORKSPACES -> Alignment.BottomEnd
         AidenAppTabV3.BOTS -> Alignment.BottomCenter
         AidenAppTabV3.CHATS, AidenAppTabV3.INBOX -> Alignment.BottomStart
     }
 
-    var revealed by remember { mutableStateOf(reduceMotion) }
-    var dismissing by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    LaunchedEffect(Unit) {
-        revealed = true
-    }
-
-    fun dismissWithAnimation(after: () -> Unit = onDismiss) {
-        if (dismissing) return
-        dismissing = true
-        if (reduceMotion) {
-            after()
-        } else {
-            revealed = false
-            scope.launch {
-                delay(AidenMotion.ShortDurationMillis.toLong())
-                after()
+    AidenAnimatedPopover(
+        onDismissRequest = {
+            val action = pendingAction
+            pendingAction = null
+            if (action != null) {
+                action()
+            } else {
+                onDismiss()
+            }
+        },
+        alignment = alignment,
+        transformOrigin = TransformOrigin(0.5f, 1f)
+    ) {
+        val dismissModal = LocalAidenModalDismiss.current
+        fun dismissAndRun(action: () -> Unit) {
+            if (pendingAction != null) return
+            pendingAction = action
+            if (dismissModal != null) {
+                dismissModal()
+            } else {
+                pendingAction = null
+                action()
             }
         }
-    }
 
-    Dialog(
-        onDismissRequest = { dismissWithAnimation(onDismiss) },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                visible = revealed,
-                enter = fadeIn(AidenMotion.short(reduceMotion)),
-                exit = fadeOut(AidenMotion.short(reduceMotion)),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.scrim)
-                        .clickable(
-                            interactionSource = backdropInteraction,
-                            indication = null,
-                            enabled = true,
-                            onClickLabel = null,
-                            role = Role.Button,
-                            onClick = { dismissWithAnimation(onDismiss) }
-                        )
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = closeDescription
-                        }
-                )
-            }
-
-            Box(
+        Surface(
+            modifier = modifier
+                .navigationBarsPadding()
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 70.dp)
+                .fillMaxWidth()
+                .widthIn(max = 340.dp)
+                .semantics {
+                    paneTitle = title
+                    dismiss(label = closeDescription) {
+                        dismissModal?.invoke() ?: onDismiss()
+                        true
+                    }
+                },
+            shape = RoundedCornerShape(20.dp),
+            color = palette.raised,
+            contentColor = palette.foreground,
+            tonalElevation = 0.dp,
+            shadowElevation = 12.dp
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 70.dp),
-                contentAlignment = alignment
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp)
             ) {
-                AnimatedVisibility(
-                    visible = revealed,
-                    enter = fadeIn(AidenMotion.short(reduceMotion)) + scaleIn(
-                        initialScale = 0.92f,
-                        transformOrigin = TransformOrigin(0.5f, 1f),
-                        animationSpec = AidenMotion.spatial(reduceMotion)
-                    ),
-                    exit = fadeOut(AidenMotion.short(reduceMotion)) + scaleOut(
-                        targetScale = 0.92f,
-                        transformOrigin = TransformOrigin(0.5f, 1f),
-                        animationSpec = AidenMotion.short(reduceMotion)
-                    )
-                ) {
-                    Surface(
-                        modifier = modifier
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.secondary,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .semantics { heading() }
+                )
+                if (rows.isEmpty()) {
+                    Text(
+                        text = emptyText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondary,
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 340.dp)
-                            .pointerInput(Unit) { detectTapGestures { } }
-                            .semantics { paneTitle = title },
-                        shape = RoundedCornerShape(20.dp),
-                        color = palette.raised,
-                        contentColor = palette.foreground,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 12.dp
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.secondary,
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .semantics { heading() }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                } else {
+                    rows.forEach { item ->
+                        AidenDockRecentRow(
+                            item = item,
+                            onClick = { dismissAndRun { onOpen(item) } }
+                        )
+                    }
+                }
+                if (onNewChat != null) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    val footerInteraction = remember { MutableInteractionSource() }
+                    val footerFocused by footerInteraction.collectIsFocusedAsState()
+                    val footerShape = MaterialTheme.shapes.medium
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(footerShape)
+                            .tactilePress(footerInteraction, targetScale = 0.985f)
+                            .then(
+                                if (footerFocused) {
+                                    Modifier.border(2.dp, palette.focusRing, footerShape)
+                                } else {
+                                    Modifier
+                                }
                             )
-                            if (rows.isEmpty()) {
-                                Text(
-                                    text = emptyText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.secondary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                )
-                            } else {
-                                rows.forEach { item ->
-                                    AidenDockRecentRow(
-                                        item = item,
-                                        onClick = { dismissWithAnimation { onOpen(item) } }
-                                    )
-                                }
-                            }
-                            if (onNewChat != null) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                )
-                                val footerInteraction = remember { MutableInteractionSource() }
-                                val footerFocused by footerInteraction.collectIsFocusedAsState()
-                                val footerShape = MaterialTheme.shapes.medium
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clip(footerShape)
-                                        .tactilePress(footerInteraction, targetScale = 0.985f)
-                                        .then(
-                                            if (footerFocused) {
-                                                Modifier.border(2.dp, palette.focusRing, footerShape)
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        .clickable(
-                                            interactionSource = footerInteraction,
-                                            indication = ripple(),
-                                            enabled = true,
-                                            onClickLabel = null,
-                                            role = Role.Button,
-                                            onClick = { dismissWithAnimation(onNewChat) }
-                                        )
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.foreground)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = null,
-                                            tint = palette.raised,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = newChatLabel,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.foreground
-                                    )
-                                }
-                            }
+                            .clickable(
+                                interactionSource = footerInteraction,
+                                indication = ripple(),
+                                enabled = true,
+                                onClickLabel = null,
+                                role = Role.Button,
+                                onClick = { dismissAndRun(onNewChat) }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(palette.foreground)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = palette.raised,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
+                        Text(
+                            text = newChatLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.foreground
+                        )
                     }
                 }
             }

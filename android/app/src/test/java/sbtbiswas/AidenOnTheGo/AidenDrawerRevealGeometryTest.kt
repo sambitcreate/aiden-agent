@@ -1,5 +1,7 @@
 package sbtbiswas.AidenOnTheGo
 
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +21,59 @@ class AidenDrawerRevealGeometryTest {
         assertEquals(600f, AidenDrawerGeometry.FLICK_VELOCITY, 0.0001f)
         assertEquals(0.15f, AidenDrawerGeometry.COAST_TIME, 0.0001f)
         assertEquals(24f, AidenDrawerGeometry.EDGE_BAND_DP, 0.0001f)
+        assertEquals(196f, AidenDrawerGeometry.MAX_SYSTEM_GESTURE_EXCLUSION_HEIGHT_DP, 0.0001f)
+        assertTrue(AidenDrawerGeometry.MAX_SYSTEM_GESTURE_EXCLUSION_HEIGHT_DP < 200f)
+    }
+
+    @Test
+    fun leadingEdgeExclusionRectIsBoundedCenteredAndMirroredInRtl() {
+        // Tall container: capped to maxHeightPx (196dp @ 2x = 392px) and centered vertically.
+        val ltr = AidenDrawerGeometry.leadingEdgeExclusionRect(
+            boundsWidthPx = 800f,
+            boundsHeightPx = 1600f,
+            edgeBandPx = 48f,
+            maxHeightPx = 392f,
+            isRtl = false
+        )
+        assertEquals(0f, ltr.left, 0.001f)
+        assertEquals(48f, ltr.right, 0.001f)
+        assertEquals(604f, ltr.top, 0.001f)
+        assertEquals(996f, ltr.bottom, 0.001f)
+        assertEquals(392f, ltr.height, 0.001f)
+
+        // RTL places the exclusion band on the physical right (leading) edge.
+        val rtl = AidenDrawerGeometry.leadingEdgeExclusionRect(
+            boundsWidthPx = 800f,
+            boundsHeightPx = 1600f,
+            edgeBandPx = 48f,
+            maxHeightPx = 392f,
+            isRtl = true
+        )
+        assertEquals(752f, rtl.left, 0.001f)
+        assertEquals(800f, rtl.right, 0.001f)
+        assertEquals(604f, rtl.top, 0.001f)
+        assertEquals(996f, rtl.bottom, 0.001f)
+
+        // Short container clamps height to available bounds.
+        val short = AidenDrawerGeometry.leadingEdgeExclusionRect(
+            boundsWidthPx = 300f,
+            boundsHeightPx = 200f,
+            edgeBandPx = 48f,
+            maxHeightPx = 392f,
+            isRtl = false
+        )
+        assertEquals(0f, short.top, 0.001f)
+        assertEquals(200f, short.bottom, 0.001f)
+
+        // Zero or negative bounds yield Rect.Zero.
+        assertEquals(
+            Rect.Zero,
+            AidenDrawerGeometry.leadingEdgeExclusionRect(0f, 1000f, 48f, 392f)
+        )
+        assertEquals(
+            Rect.Zero,
+            AidenDrawerGeometry.leadingEdgeExclusionRect(800f, 0f, 48f, 392f)
+        )
     }
 
     @Test
@@ -166,5 +221,50 @@ class AidenDrawerRevealGeometryTest {
 
         assertEquals(320, AidenPushDrawerState.OPEN_CLOSE_DURATION_MILLIS)
         assertEquals(200, AidenPushDrawerState.REDUCE_MOTION_DURATION_MILLIS)
+    }
+
+    @Test
+    fun pushDrawerDerivedStateOnlyChangesAcrossThresholds() = runBlocking {
+        val state = AidenPushDrawerState(initialOpen = false)
+        var openReads = 0
+        var revealedReads = 0
+
+        // Observe derivedStateOf reads inside a snapshot; intermediate progress frames that do not
+        // cross REVEAL_THRESHOLD or 0.5f must not change the derived values.
+        val initialOpen = Snapshot.observe(readObserver = { openReads++ }) { state.isOpen }
+        val initialRevealed = Snapshot.observe(readObserver = { revealedReads++ }) { state.isRevealed }
+        assertFalse(initialOpen)
+        assertFalse(initialRevealed)
+        assertTrue(openReads > 0)
+        assertTrue(revealedReads > 0)
+
+        state.snapTo(0.0005f)
+        assertFalse(state.isRevealed)
+        assertFalse(state.isOpen)
+
+        state.snapTo(0.1f)
+        assertTrue(state.isRevealed)
+        assertFalse(state.isOpen)
+
+        // Moving between 0.1f -> 0.49f keeps isRevealed=true and isOpen=false stable.
+        state.snapTo(0.3f)
+        assertTrue(state.isRevealed)
+        assertFalse(state.isOpen)
+        state.snapTo(0.49f)
+        assertTrue(state.isRevealed)
+        assertFalse(state.isOpen)
+
+        // Crossing 0.5f flips isOpen to true; further increases keep both stable.
+        state.snapTo(0.5f)
+        assertTrue(state.isRevealed)
+        assertTrue(state.isOpen)
+        state.snapTo(0.95f)
+        assertTrue(state.isRevealed)
+        assertTrue(state.isOpen)
+
+        // Closing back below REVEAL_THRESHOLD resets both flags cleanly.
+        state.snapTo(0f)
+        assertFalse(state.isRevealed)
+        assertFalse(state.isOpen)
     }
 }

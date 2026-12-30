@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,6 +48,7 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
 import sbtbiswas.AidenOnTheGo.models.AidenHomeActiveRunItem
 import sbtbiswas.AidenOnTheGo.models.AidenHomeMachineSummary
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
@@ -151,6 +153,7 @@ fun AidenRunningAccessory(
     val summary = remember(runs, copy) { aidenRunningSummary(runs, copy) }
     val title = summary.title ?: return
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     var showsSheet by rememberSaveable { mutableStateOf(false) }
 
     Surface(
@@ -166,12 +169,16 @@ fun AidenRunningAccessory(
         shape = CircleShape,
         color = palette.raised.copy(alpha = 0.94f),
         contentColor = palette.foreground,
-        border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f)),
-        shadowElevation = 4.dp,
+        border = if (focused) {
+            BorderStroke(2.dp, palette.focusRing)
+        } else {
+            BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+        },
+        shadowElevation = 1.dp,
         interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
+            .heightIn(min = AidenUi.MinimumTouchTarget)
             .tactilePress(interaction, targetScale = 0.985f)
             .semantics {
                 role = Role.Button

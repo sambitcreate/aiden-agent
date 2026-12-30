@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo
 
+import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -18,6 +19,7 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenDockScrubbing
 import sbtbiswas.AidenOnTheGo.features.shell.aidenDockSupportsRecents
 import sbtbiswas.AidenOnTheGo.features.shell.aidenDrawerSecondaryInk
 import sbtbiswas.AidenOnTheGo.features.shell.aidenRunningSummary
+import sbtbiswas.AidenOnTheGo.features.shell.aidenSidebarSecondaryInk
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Snapshot
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenAppRouteV3
@@ -619,8 +621,46 @@ class AidenV3NavigationAndDockTest {
 
         // Post-scrub tap suppression window prevents double-fire right after finger lift.
         assertFalse(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1000L, lastScrubEndedMillis = 0L))
-        assertTrue(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1100L, lastScrubEndedMillis = 1000L))
+        assertTrue(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1000L, lastScrubEndedMillis = 1000L))
+        assertTrue(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1259L, lastScrubEndedMillis = 1000L))
+        assertFalse(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1260L, lastScrubEndedMillis = 1000L))
         assertFalse(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1400L, lastScrubEndedMillis = 1000L))
+        assertFalse(AidenDockScrubbing.shouldSuppressTap(nowMillis = 900L, lastScrubEndedMillis = 1000L))
+
+        // Physical draw-phase pill rect stays inside [0, trackWidth] in both LTR and RTL.
+        val trackWidthPx = 264f
+        val trackHeightPx = 48f
+        val pillWidthPx = 66f
+        val pillHeightPx = 41f
+        for (isRtl in listOf(false, true)) {
+            for (tab in AidenAppTabV3.barTabs) {
+                val centerX = AidenDockScrubbing.slotCenterX(tab, trackWidthPx, isRtl = isRtl)
+                val rect = AidenDockScrubbing.pillRectPx(
+                    centerXPx = centerX,
+                    trackHeightPx = trackHeightPx,
+                    pillWidthPx = pillWidthPx,
+                    pillHeightPx = pillHeightPx
+                )
+                assertEquals(centerX, (rect.left + rect.right) * 0.5f, 0.01f)
+                assertEquals(pillWidthPx, rect.width, 0.01f)
+                assertEquals(pillHeightPx, rect.height, 0.01f)
+                assertEquals(3.5f, rect.top, 0.01f)
+                assertEquals(44.5f, rect.bottom, 0.01f)
+                assertTrue("rect.left=${rect.left} in bounds for $tab rtl=$isRtl", rect.left >= 0f)
+                assertTrue("rect.right=${rect.right} in bounds for $tab rtl=$isRtl", rect.right <= trackWidthPx)
+            }
+        }
+        // RTL CHATS sits in the right slot; RTL WORKSPACES sits in the left slot.
+        val rtlChatsRect = AidenDockScrubbing.pillRectPx(
+            centerXPx = AidenDockScrubbing.slotCenterX(AidenAppTabV3.CHATS, trackWidthPx, isRtl = true),
+            trackHeightPx = trackHeightPx,
+            pillWidthPx = pillWidthPx,
+            pillHeightPx = pillHeightPx
+        )
+        assertEquals(187f, rtlChatsRect.left, 0.01f)
+        assertEquals(253f, rtlChatsRect.right, 0.01f)
+        assertEquals(Rect.Zero, AidenDockScrubbing.pillRectPx(44f, 0f, pillWidthPx, pillHeightPx))
+        assertEquals(Rect.Zero, AidenDockScrubbing.pillRectPx(44f, trackHeightPx, 0f, pillHeightPx))
     }
 
     @Test
@@ -659,9 +699,14 @@ class AidenV3NavigationAndDockTest {
                     "$preset dark=$dark drawer label",
                     AidenPalette.contrastRatio(palette.foreground, palette.sidebar) >= 4.5f
                 )
+                assertEquals(
+                    "$preset dark=$dark sidebar/drawer secondary ink alias parity",
+                    aidenSidebarSecondaryInk(palette),
+                    aidenDrawerSecondaryInk(palette)
+                )
                 assertTrue(
                     "$preset dark=$dark drawer secondary row",
-                    AidenPalette.contrastRatio(aidenDrawerSecondaryInk(palette), palette.sidebar) >= 4.5f
+                    AidenPalette.contrastRatio(aidenSidebarSecondaryInk(palette), palette.sidebar) >= 4.5f
                 )
                 // Drawer floating bottom bar: solid accent compose pill + paired Search/Settings capsule.
                 assertTrue(

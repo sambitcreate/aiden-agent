@@ -9,6 +9,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -35,8 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -51,8 +55,11 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -94,6 +101,9 @@ object AidenDrawerGeometry {
 
     /** Leading-edge touch band width in dp for pulling the drawer open interactively. */
     const val EDGE_BAND_DP: Float = 24f
+
+    /** Maximum vertical span (dp) reserved for leading-edge system gesture exclusion (< 200dp limit). */
+    const val MAX_SYSTEM_GESTURE_EXCLUSION_HEIGHT_DP: Float = 196f
 
     /** Progress threshold below which the drawer is treated as completely shut. */
     const val REVEAL_THRESHOLD: Float = 0.001f
@@ -208,6 +218,33 @@ object AidenDrawerGeometry {
         val hidden = (1f - clamped) * widthPx
         return if (isRtl) hidden else -hidden
     }
+
+    /**
+     * Vertically centered leading-edge rectangle (in local container pixels) for Android's
+     * system gesture exclusion, bounded to [maxHeightPx] (196dp, strictly within Android's 200dp
+     * per-edge cap) and mirrored to the physical right edge in RTL.
+     */
+    fun leadingEdgeExclusionRect(
+        boundsWidthPx: Float,
+        boundsHeightPx: Float,
+        edgeBandPx: Float,
+        maxHeightPx: Float,
+        isRtl: Boolean = false
+    ): Rect {
+        if (boundsWidthPx <= 0f || boundsHeightPx <= 0f || edgeBandPx <= 0f || maxHeightPx <= 0f) {
+            return Rect.Zero
+        }
+        val width = minOf(edgeBandPx, boundsWidthPx)
+        val height = minOf(boundsHeightPx, maxHeightPx)
+        val top = (boundsHeightPx - height) * 0.5f
+        val left = if (isRtl) boundsWidthPx - width else 0f
+        return Rect(
+            left = left,
+            top = top,
+            right = left + width,
+            bottom = top + height
+        )
+    }
 }
 
 /**
@@ -221,13 +258,11 @@ object AidenDrawerGeometry {
 class AidenPushDrawerState(initialOpen: Boolean = false) {
     val progress: Animatable<Float, AnimationVector1D> = Animatable(if (initialOpen) 1f else 0f)
 
-    /** True when the drawer is open or past the midpoint. */
-    val isOpen: Boolean
-        get() = progress.value >= 0.5f
+    /** True when the drawer is open or past the midpoint; backed by [derivedStateOf]. */
+    val isOpen: Boolean by derivedStateOf { progress.value >= 0.5f }
 
-    /** True whenever any portion of the drawer is visible on screen. */
-    val isRevealed: Boolean
-        get() = progress.value > AidenDrawerGeometry.REVEAL_THRESHOLD
+    /** True whenever any portion of the drawer is visible on screen; backed by [derivedStateOf]. */
+    val isRevealed: Boolean by derivedStateOf { progress.value > AidenDrawerGeometry.REVEAL_THRESHOLD }
 
     suspend fun open(reduceMotion: Boolean = false) {
         progress.animateTo(
@@ -306,12 +341,7 @@ fun AidenPushDrawerContainer(
     val scope = rememberCoroutineScope()
 
     val slidesAside = pushesContent && !reduceMotion
-    val isRevealed by remember(state) {
-        derivedStateOf { state.progress.value > AidenDrawerGeometry.REVEAL_THRESHOLD }
-    }
-    val isOpen by remember(state) {
-        derivedStateOf { state.progress.value >= 0.5f }
-    }
+    val isRevealed = state.isRevealed
 
     val currentOnOpenStart by rememberUpdatedState(onOpenStart)
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
@@ -333,12 +363,16 @@ fun AidenPushDrawerContainer(
     val drawerWidthPx = with(density) { drawerWidthDp.toPx() }
     val travelPx = drawerWidthPx
     val edgeBandPx = with(density) { AidenDrawerGeometry.EDGE_BAND_DP.dp.toPx() }
+    val maxExclusionHeightPx = with(density) {
+        AidenDrawerGeometry.MAX_SYSTEM_GESTURE_EXCLUSION_HEIGHT_DP.dp.toPx()
+    }
 
-    BackHandler(enabled = isOpen) {
+    BackHandler(enabled = isRevealed) {
         scope.launch { state.close(currentReduceMotion) }
     }
 
     val closeDescription = stringResource(R.string.drawer_close_cd)
+    val drawerPaneTitle = stringResource(R.string.shell_v3_open_menu)
     val hairlineColor = palette.foreground
     val scrimColor = palette.scrim
 
@@ -346,6 +380,21 @@ fun AidenPushDrawerContainer(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { measuredWidthPx = it.width }
+            .then(
+                if (gesturesEnabled && !isRevealed) {
+                    Modifier.systemGestureExclusion { coordinates ->
+                        AidenDrawerGeometry.leadingEdgeExclusionRect(
+                            boundsWidthPx = coordinates.size.width.toFloat(),
+                            boundsHeightPx = coordinates.size.height.toFloat(),
+                            edgeBandPx = edgeBandPx,
+                            maxHeightPx = maxExclusionHeightPx,
+                            isRtl = isRtl
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .background(if (slidesAside && isRevealed) palette.sidebar else Color.Transparent)
             .pointerInput(state, isRtl, travelPx, edgeBandPx) {
                 awaitEachGesture {
@@ -373,53 +422,65 @@ fun AidenPushDrawerContainer(
                     }
                     if (dragStart == null || !dragStart.isConsumed) return@awaitEachGesture
 
-                    if (!drawerActive) {
-                        currentOnOpenStart?.invoke()
-                    }
+                    var dragStarted = false
+                    var settled = false
+                    try {
+                        dragStarted = true
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(dragStart.uptimeMillis, dragStart.position)
+                        val initialProgress = AidenDrawerGeometry.progress(
+                            start = startProgress,
+                            translationPx = totalDrag,
+                            travelPx = travelPx,
+                            isRtl = isRtl
+                        )
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            state.snapTo(initialProgress)
+                        }
 
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(dragStart.uptimeMillis, dragStart.position)
-                    val initialProgress = AidenDrawerGeometry.progress(
-                        start = startProgress,
-                        translationPx = totalDrag,
-                        travelPx = travelPx,
-                        isRtl = isRtl
-                    )
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        state.snapTo(initialProgress)
-                    }
-
-                    horizontalDrag(dragStart.id) { change ->
-                        val dx = change.positionChange().x
-                        if (dx != 0f) {
-                            change.consume()
-                            totalDrag += dx
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            val updated = AidenDrawerGeometry.progress(
-                                start = startProgress,
-                                translationPx = totalDrag,
-                                travelPx = travelPx,
-                                isRtl = isRtl
-                            )
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                state.snapTo(updated)
+                        horizontalDrag(dragStart.id) { change ->
+                            val dx = change.positionChange().x
+                            if (dx != 0f) {
+                                change.consume()
+                                totalDrag += dx
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val updated = AidenDrawerGeometry.progress(
+                                    start = startProgress,
+                                    translationPx = totalDrag,
+                                    travelPx = travelPx,
+                                    isRtl = isRtl
+                                )
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    state.snapTo(updated)
+                                }
                             }
                         }
-                    }
 
-                    val velocityPxPerSec = velocityTracker.calculateVelocity().x
-                    val shouldOpen = AidenDrawerGeometry.settlesOpen(
-                        progress = state.progress.value,
-                        velocityPxPerSec = velocityPxPerSec,
-                        travelPx = travelPx,
-                        isRtl = isRtl,
-                        density = density.density
-                    )
-                    scope.launch {
-                        if (shouldOpen) {
-                            state.open(currentReduceMotion)
-                        } else {
-                            state.close(currentReduceMotion)
+                        val velocityPxPerSec = velocityTracker.calculateVelocity().x
+                        val shouldOpen = AidenDrawerGeometry.settlesOpen(
+                            progress = state.progress.value,
+                            velocityPxPerSec = velocityPxPerSec,
+                            travelPx = travelPx,
+                            isRtl = isRtl,
+                            density = density.density
+                        )
+                        settled = true
+                        scope.launch {
+                            if (shouldOpen) {
+                                state.open(currentReduceMotion)
+                            } else {
+                                state.close(currentReduceMotion)
+                            }
+                        }
+                    } finally {
+                        if (dragStarted && !settled) {
+                            scope.launch {
+                                if (state.progress.value >= 0.5f) {
+                                    state.open(currentReduceMotion)
+                                } else {
+                                    state.close(currentReduceMotion)
+                                }
+                            }
                         }
                     }
                 }
@@ -479,7 +540,19 @@ fun AidenPushDrawerContainer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (isOpen) Modifier.semantics { hideFromAccessibility() } else Modifier)
+                    .then(
+                        if (isRevealed) {
+                            Modifier
+                                .clearAndSetSemantics { hideFromAccessibility() }
+                                .focusProperties {
+                                    canFocus = false
+                                    onEnter = { cancelFocusChange() }
+                                }
+                                .focusGroup()
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 content()
             }
@@ -493,7 +566,6 @@ fun AidenPushDrawerContainer(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClickLabel = closeDescription,
                             role = Role.Button
                         ) {
                             scope.launch { state.close(currentReduceMotion) }
@@ -514,7 +586,6 @@ fun AidenPushDrawerContainer(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClickLabel = closeDescription,
                         role = Role.Button
                     ) {
                         scope.launch { state.close(currentReduceMotion) }
@@ -532,6 +603,10 @@ fun AidenPushDrawerContainer(
                     .fillMaxHeight()
                     .width(drawerWidthDp)
                     .zIndex(if (slidesAside) 1f else 2f)
+                    .semantics {
+                        isTraversalGroup = true
+                        paneTitle = drawerPaneTitle
+                    }
                     .graphicsLayer {
                         val p = state.progress.value.coerceIn(0f, 1f)
                         if (slidesAside) {
