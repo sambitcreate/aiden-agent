@@ -87,6 +87,7 @@ mod support;
 /// Contract revision 74.
 mod seamless_sync {
     mod bot_session_replay;
+    mod bot_session_stream;
     mod chats_conditional;
     mod router;
 }

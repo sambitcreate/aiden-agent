@@ -6,15 +6,14 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use aiden_json::{Object, Value, json};
 use aiden_remote_proto::MAX_SAFE_INTEGER;
 
 use super::{
-    Audience, BotHandoffAudience, BotLiveProjector, MAX_PENDING_FRAMES, PROTOCOL_VERSION, Subscriber, Subscription,
-    access_for_audience, approval_for_audience, bot_ux_entry_visible, handoff_for_audience, sse_frame,
-    state_view_for_audience, without_memory_text, without_shared_image, without_submission_id,
+    Audience, BotHandoffAudience, BotLiveProjector, PROTOCOL_VERSION, Subscriber, Subscription, access_for_audience,
+    approval_for_audience, bot_ux_entry_visible, handoff_for_audience, sse_frame, state_view_for_audience,
+    without_memory_text, without_shared_image, without_submission_id,
 };
 
 /// `BOT_SESSION_REPLAY_MAX_FRAMES`: frames one Bot keeps for `Last-Event-ID` reconnects.
@@ -235,8 +234,15 @@ fn parse_last_event_id(value: &str) -> Option<(&str, u64)> {
 }
 
 impl BotLiveProjector {
-    /// Number one change, keep it for reconnects and send it to every subscriber.
+    /// Frame one change, behind the text and activity that were still held.
     pub(super) fn frame(&self, event_type: &str, payload: Value, legacy: Option<LegacyFrame>) {
+        let held = self.lock().updates.take();
+        self.frame_updates(held);
+        self.number(event_type, payload, legacy);
+    }
+
+    /// Number one change, keep it for reconnects and send it to every subscriber.
+    pub(super) fn number(&self, event_type: &str, payload: Value, legacy: Option<LegacyFrame>) {
         let kind = Kind::of(event_type);
         let frame = {
             let mut inner = self.lock();
@@ -273,11 +279,7 @@ impl BotLiveProjector {
         let subscribers = self.lock().subscribers.clone();
         let mut rendered: Vec<(Audience, String)> = Vec::new();
         for subscriber in subscribers {
-            let stalled = subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_PENDING_FRAMES;
-            if stalled {
-                // A stalled client is dropped; it reconnects and gets a fresh snapshot.
-                subscriber.overflowed.store(true, Ordering::SeqCst);
-            } else {
+            if !subscriber.has_overflowed() {
                 let audience = &subscriber.audience;
                 let text = match rendered.iter().find(|(seen, _)| seen == audience) {
                     Some((_, text)) => text.clone(),
@@ -287,7 +289,7 @@ impl BotLiveProjector {
                         text
                     }
                 };
-                subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(text);
+                subscriber.push(text, self.deps.max_pending_bytes);
             }
             subscriber.wake();
         }
@@ -308,7 +310,7 @@ impl BotLiveProjector {
         let first =
             self.resume(device_id, &audience, last_event_id).unwrap_or_else(|| vec![self.snapshot_frame(&audience)]);
         let subscriber = Subscriber::new(audience);
-        subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).extend(first);
+        subscriber.start_with(first);
         let subscription = self.subscribe(Arc::clone(&subscriber));
         Some((subscriber, subscription))
     }

@@ -37,6 +37,8 @@ pub struct FakeHost {
     pub dark: bool,
     pub hidden: bool,
     pub effects: Vec<TranscriptEffect>,
+    /// Quotes handed to the message box.
+    pub quoted: Vec<aiden_composer_core::text_quotes::TextQuoteInput>,
     pub failure_actions: Vec<(String, ProviderFailureAction)>,
     pub switched: usize,
     pub retried: usize,
@@ -199,6 +201,9 @@ impl TranscriptSource for FakeHost {
 impl TranscriptActions for FakeHost {
     fn transcript_effect(&mut self, effect: TranscriptEffect, _tx: &mut Tx) {
         self.effects.push(effect);
+    }
+    fn quote_selection(&mut self, quote: aiden_composer_core::text_quotes::TextQuoteInput, _tx: &mut Tx) {
+        self.quoted.push(quote);
     }
     fn provider_failure_action(&mut self, message_id: &str, action: ProviderFailureAction, _tx: &mut Tx) {
         self.failure_actions.push((message_id.to_owned(), action));

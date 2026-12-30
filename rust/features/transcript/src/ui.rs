@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use aiden_composer_core::text_quotes::TextQuoteInput;
 use aiden_markdown::ImageView;
 use aiden_transcript_core::effects::TranscriptImageConsent;
 use aiden_transcript_core::reasoning::{
@@ -223,8 +224,12 @@ pub struct TranscriptUi {
     pub fork_summary_busy: bool,
     /// Find in chat (`⌘F`, `ChatFindBar`) state.
     pub find: crate::chat_find_bar::ChatFindUi,
-    /// Open right-click / Shift+F10 context menu on a settled message's fork actions.
+    /// Open right-click / Shift+F10 context menu on a settled message.
     pub fork_context_menu: Option<ForkContextMenu>,
+    /// Selected text of one finished message, which the Quote button and the message menu offer.
+    pub selected_quote: Option<crate::selection_quote::SelectedQuote>,
+    /// The quote of a sent message whose whole text shows, if any.
+    pub open_quote: Option<crate::quote_cards::OpenQuote>,
     /// Local interactive state overrides for native (`render_ui`) visuals, keyed by `visual.id`.
     pub visual_states: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     /// Pending follow-up prompt confirmation text per visual id (`send` action).
@@ -339,12 +344,14 @@ pub struct ChartHover {
     pub size: [f32; 2],
 }
 
-/// Context menu state on a settled message (`MessageForkContextMenu`).
+/// Context menu state on a settled message (`DelegatedForkContextMenu`): Copy and Quote for text
+/// selected in it, and its forks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForkContextMenu {
-    pub message_id: String,
-    pub position: aiden_transcript_core::effects::ForkPosition,
-    pub can_summarize: bool,
+    /// The text selected in the message when the menu opened.
+    pub selected: Option<TextQuoteInput>,
+    /// The forks the message offers.
+    pub fork: Option<ForkMenuTarget>,
     /// The zero-size anchor drawn inside the pressed row at the pointer (`{row}-fork-menu-anchor`).
     pub anchor_key: String,
     /// Where the secondary press landed, in the row's own layout points (Radix opens the
@@ -352,6 +359,14 @@ pub struct ForkContextMenu {
     pub x: f32,
     pub y: f32,
     pub highlighted: Option<usize>,
+}
+
+/// What the fork entries of a [`ForkContextMenu`] fork.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForkMenuTarget {
+    pub message_id: String,
+    pub position: aiden_transcript_core::effects::ForkPosition,
+    pub can_summarize: bool,
 }
 
 impl Default for TranscriptUi {
@@ -392,6 +407,8 @@ impl Default for TranscriptUi {
             fork_summary_busy: false,
             find: crate::chat_find_bar::ChatFindUi::default(),
             fork_context_menu: None,
+            selected_quote: None,
+            open_quote: None,
             visual_states: BTreeMap::new(),
             visual_pending_prompts: BTreeMap::new(),
             visual_expanded_html: None,

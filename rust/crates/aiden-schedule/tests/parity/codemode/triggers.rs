@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aiden_schedule::codemode::ScheduledCodemodeOutcome;
 use aiden_schedule::codemode_triggers::{CodemodeCheckRequest, TaskCompletion};
@@ -574,4 +575,47 @@ async fn a_burst_of_mcp_events_is_bounded() {
     h.triggers.idle().await;
     let (state, runs, _) = h.state("mcp").await;
     assert_eq!((state, runs), (Some(json!("r-4")), 8));
+}
+
+/// v0.75.0 `MCP_SUBSCRIPTION_RECONCILE_CONCURRENCY` (scheduled-task-triggers.ts), which main does not test:
+/// seven servers that take 100 ms each: streams that end are ended before the new ones open, four at a
+/// time, and a stop asks nothing more.
+#[tokio::test(start_paused = true)]
+async fn slow_servers_are_subscribed_together_after_the_old_streams_end() {
+    const SERVERS: [&str; 7] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6"];
+    let clients: Vec<_> = SERVERS.iter().map(|id| (*id, event_client())).collect();
+    let tasks = SERVERS.iter().map(|id| task(id, mcp_event(id, "one", None))).collect();
+    let h = Harness::new(tasks, clients.clone(), |_| panic!("no filter"));
+    h.deps.tasks.lock().unwrap()[2..].iter_mut().for_each(|task| task.enabled = false);
+    h.triggers.start().await;
+    let asked = || h.deps.cursors.lock().unwrap().iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    assert_eq!(asked(), ["s0", "s1"]);
+
+    clients.iter().for_each(|(_, client)| *client.takes.lock().unwrap() = Duration::from_millis(100));
+    for id in SERVERS {
+        h.deps.change(id, |task| task.enabled = !task.enabled);
+    }
+    let began = tokio::time::Instant::now();
+    h.triggers.rearm().await;
+    assert_eq!(asked(), SERVERS, "in the order of the tasks");
+    assert_eq!(began.elapsed().as_millis(), 300, "one round of old streams, then five new ones in two rounds");
+    let open: Vec<_> = clients.iter().map(|(_, client)| client.listeners() != (0, 0)).collect();
+    assert_eq!(open, [false, false, true, true, true, true, true]);
+
+    // Stopped while four servers are asked: the other three are left alone.
+    for id in SERVERS {
+        h.deps.change(id, |task| {
+            task.enabled = true;
+            task.trigger = Some(mcp_event(id, "two", None));
+        });
+    }
+    let count = asked().len();
+    tokio::join!(h.triggers.rearm(), async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(asked().len(), count + 4);
+        h.triggers.stop();
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked().len(), count + 4, "a stop asks no further server");
+    assert!(clients.iter().all(|(_, client)| client.listeners() == (0, 0)), "and leaves no stream open");
 }

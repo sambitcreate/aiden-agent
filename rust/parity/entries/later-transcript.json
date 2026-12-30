@@ -543,9 +543,10 @@
     "status": "ts-ahead",
     "rust": [
       "rust/features/composer/tests/parity/quotes.rs",
-      "rust/apps/aiden-desktop/tests/e2e/composer_chips/quotes.rs"
+      "rust/apps/aiden-desktop/tests/e2e/composer_chips/quotes.rs",
+      "rust/features/transcript/tests/parity/composer_quotes.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote). Two cases are not the composer's and are not ported here: the Files tab's Preview (package V75-REVIEW-AND-FILES) and the toolbar over selected text (package V75-TRANSCRIPT-QUOTES).",
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote), the toolbar over selected text in the transcript. One case is not ported here: the Files tab's Preview (package V75-REVIEW-AND-FILES).",
     "portedAgainst": {
       "commit": "949c8031c2",
       "sha256": "c6936b982038eb544d313706e19fee8d0f5b3ff439df272c9e5fd15fb29ec8d6"
@@ -733,6 +734,23 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "a426e71df13b906e54121a114f24306a351718879a8c1849ecfe75166658dec8"
+    }
+  },
+  {
+    "ts": "renderer/components/quote-chip.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "kind": "view",
+    "rust": [
+      "rust/features/composer/tests/parity/quote_chip.rs",
+      "rust/features/transcript/tests/parity/quote_cards.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer's chips and the cards of a sent message are two views in Rust, each tested in its feature crate.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "46ab14beccddc41445d5f6bbc3ee1d73ec54907c4487803319edfb35297a7d92"
     }
   },
   {
@@ -963,6 +981,22 @@
     "portedAgainst": {
       "commit": "949c8031c2",
       "sha256": "766f98a45e7eb23da3c2bdf1a4676ec66701235d0ce874e1f8e70d9659a3bea5"
+    }
+  },
+  {
+    "ts": "renderer/lib/selection-quote.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "kind": "unit",
+    "rust": [
+      "rust/features/transcript/tests/parity/selection_quote.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The placement cases call the same function; the selection case drags the pointer over a running and a finished reply in the real transcript view.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "beb3bbeae1a89b3cc11e443e4e2b5f5227044e6de11a87b4f9e6cfdfa0db07f8"
     }
   },
   {

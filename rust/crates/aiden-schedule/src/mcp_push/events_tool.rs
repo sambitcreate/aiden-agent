@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::mcp_push::{McpLiveClientLike, list_mcp_push_events};
+use crate::server_requests::ask_servers;
 
 pub const LIST_MCP_EVENTS_TOOL_NAME: &str = "list_mcp_events";
 pub const LIST_MCP_EVENTS_TOOL_LABEL: &str = "List MCP Events";
@@ -32,7 +33,8 @@ pub struct ConnectedMcpServer {
     pub client: Arc<dyn McpLiveClientLike>,
 }
 
-/// `execute`: the events of every connected server, or of the one `args` names.
+/// `execute`: the events of every connected server, or of the one `args` names, in the order of
+/// `connected`. A server that does not answer holds up no other.
 pub async fn list_connected_mcp_events(args: &Value, connected: Vec<ConnectedMcpServer>) -> Value {
     let requested = args.get("serverId").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty());
     let targets: Vec<_> =
@@ -46,13 +48,14 @@ pub async fn list_connected_mcp_events(args: &Value, connected: Vec<ConnectedMcp
         });
     }
     let (mut servers, mut events, mut errors) = (Vec::new(), Vec::new(), Vec::new());
-    for server in &targets {
+    let answers = ask_servers(&targets, |server| list_mcp_push_events(&server.id, server.client.as_ref())).await;
+    for (server, answer) in targets.iter().zip(answers) {
         let mut listed = Map::from_iter([("serverId".to_owned(), json!(server.id))]);
         if !server.name.is_empty() {
             listed.insert("name".to_owned(), json!(server.name));
         }
         servers.push(Value::Object(listed));
-        match list_mcp_push_events(&server.id, server.client.as_ref()).await {
+        match answer {
             Ok(found) => events.extend(found),
             Err(error) => errors.push(json!({ "serverId": server.id, "error": error })),
         }
