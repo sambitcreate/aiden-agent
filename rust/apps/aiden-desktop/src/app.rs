@@ -4717,28 +4717,6 @@ impl Drop for App {
     }
 }
 
-impl aiden_feature_design_mode::canvas_shell::design_canvas_view::HasDesignCanvasShell for App {
-    fn shell(&self) -> &aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
-        &self.design_pane.shell
-    }
-
-    fn shell_mut(&mut self) -> &mut aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
-        &mut self.design_pane.shell
-    }
-
-    fn app_chip(&self, pal: &aiden_ui::Pal, ty: &aiden_ui::Type) -> Option<rune::El> {
-        crate::view::design_app_chip(self, pal, ty)
-    }
-
-    fn canvas_expanded(&self) -> Option<bool> {
-        crate::design::layout::expanded(self)
-    }
-
-    fn toggle_canvas_expanded(&mut self, tx: &mut rune::Tx) {
-        crate::design::layout::toggle_expanded(self, tx);
-    }
-}
-
 /// `design_mode_entered` with how the person did it, or `design_mode_exited`. Aiden's own card
 /// reports its entry itself, where the person's answer is known.
 fn report_design_mode_change(
