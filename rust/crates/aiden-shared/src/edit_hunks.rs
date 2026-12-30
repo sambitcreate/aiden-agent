@@ -71,10 +71,39 @@ pub fn edit_hunks(args: &Value) -> Result<Vec<EditHunk>, String> {
     }
 }
 
-/// The call with `edits` as the list the tool's schema declares, for one that sent it as JSON text, as
-/// a single object or under pi's names. Main's validator refuses those before its tool can read them.
-/// `None` keeps the call: it already fits, or the tool has to say what is wrong with it.
-pub fn with_listed_edits(args: &Object) -> Option<Object> {
+/// The call in the form the tool's schema declares, for one that sent `edits` as JSON text or as a
+/// single object, or an edit under pi's names. Main's validator refuses the first two before its tool can
+/// read them, and its hooks get an edit under names they do not look at. `None` keeps the call: it
+/// already fits, or the tool has to say what is wrong with it.
+pub fn with_declared_edits(args: &Object) -> Option<Object> {
+    let pair = declared_pair(args);
+    let edits = declared_list(args);
+    if pair.is_none() && edits.is_none() {
+        return None;
+    }
+    let mut prepared = args.clone();
+    if let Some(hunk) = pair {
+        prepared.remove("oldText");
+        prepared.remove("newText");
+        prepared.insert("old_string", Value::String(hunk.old_text));
+        prepared.insert("new_string", Value::String(hunk.new_text));
+    }
+    if let Some(edits) = edits {
+        prepared.insert("edits", edits);
+    }
+    Some(prepared)
+}
+
+/// The call's own pair, when it uses one of pi's names.
+fn declared_pair(args: &Object) -> Option<EditHunk> {
+    if !args.contains_key("oldText") && !args.contains_key("newText") {
+        return None;
+    }
+    hunk(&Value::Object(args.clone()), false)
+}
+
+/// `edits` as the declared list, when it is not one yet.
+fn declared_list(args: &Object) -> Option<Value> {
     let edits = field(args, "edits")?;
     let declared = |item: &Value| {
         let text = |key: &str| item.get(key).is_some_and(|value| value.as_js_string().is_some());
@@ -95,7 +124,5 @@ pub fn with_listed_edits(args: &Object) -> Option<Object> {
         item.insert("replace_all", Value::Bool(hunk.replace_all));
         Value::Object(item)
     });
-    let mut prepared = args.clone();
-    prepared.insert("edits", Value::Array(items.collect()));
-    Some(prepared)
+    Some(Value::Array(items.collect()))
 }

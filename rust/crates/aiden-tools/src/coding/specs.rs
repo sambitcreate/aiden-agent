@@ -2,7 +2,7 @@
 //! `main/services/coding-tools.ts`.
 
 use aiden_json::{Value, json};
-use aiden_shared::edit_hunks::with_listed_edits;
+use aiden_shared::edit_hunks::with_declared_edits;
 
 use super::unsearched::GREP_PATH_DESCRIPTION;
 use super::{MAX_SEARCH_PATTERN_CHARS, RUN_COMMAND_DESCRIPTION_GUIDANCE};
@@ -73,7 +73,7 @@ pub(super) fn edit_file(run: Execute) -> ToolSpec {
     }});
     let description = "Edit an existing file. Use old_string/new_string or batch edits[].";
     let mut tool = spec("edit_file", "Edit File", description, parameters, ReplayPolicy::Never, run);
-    tool.prepare_arguments = Some(with_listed_edits);
+    tool.prepare_arguments = Some(with_declared_edits);
     tool
 }
 
