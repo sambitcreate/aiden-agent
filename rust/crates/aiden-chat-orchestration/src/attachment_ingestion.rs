@@ -1,13 +1,13 @@
 //! `main/services/attachments.ts`: reads the files a person attaches in a composer.
 //!
-//! Images come back as base64 for vision models; everything else is read as UTF-8 text and
-//! inlined as context. Reads are bounded, refuse symbolic links, and compare the opened file
+//! Images and PDFs come back as base64; everything else is read as UTF-8 text and inlined as
+//! context. Reads are bounded, refuse symbolic links, and compare the opened file
 //! with the one that was picked, so a path redirected meanwhile never reaches a model.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::Read;
+use std::io::{Read, Seek as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use aiden_core::Clock as _;
 use aiden_protocol::{Attachment, AttachmentKind, JsString};
 use aiden_shared::attachment_contract::{
-    MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_IMAGE_BYTES,
+    MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_PDF_BYTES,
     is_canonical_raster_image_mime_type,
 };
 use base64::Engine as _;
@@ -24,6 +24,8 @@ pub use crate::parse::append::image_bytes_match_mime;
 
 /// `MAX_IMAGE_BYTES`.
 pub const MAX_IMAGE_BYTES: u64 = MAX_INLINE_IMAGE_BYTES;
+/// `MAX_PDF_BYTES`.
+pub const MAX_PDF_BYTES: u64 = MAX_INLINE_PDF_BYTES;
 /// `MAX_TEXT_CHARS`, in UTF-16 units.
 pub const MAX_TEXT_CHARS: usize = 100_000;
 /// `MAX_TEXT_READ_BYTES`.
@@ -81,6 +83,23 @@ fn clipboard_image_name(mime_type: &str) -> &'static str {
 #[must_use]
 pub fn is_image_attachment_path(path: &Path) -> bool {
     image_mime(path).is_some()
+}
+
+/// What a message does with a PDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PdfIntake {
+    /// It takes text files and images only.
+    #[default]
+    Unsupported,
+    /// It carries the PDF.
+    Accepted,
+    /// It takes none, and this says so.
+    Refused(&'static str),
+}
+
+/// `isPdfAttachmentPath`.
+fn is_pdf_attachment_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
 /// `attachmentIngestionRepresentationBytes`: the most memory one request can hold.
@@ -282,6 +301,8 @@ pub struct PickedAttachmentReadOptions<'a> {
     pub is_active: Option<&'a dyn Fn() -> bool>,
     /// Production may narrow, but never widen, the fixed process limit.
     pub max_batch_bytes: Option<u64>,
+    /// What to do with a PDF.
+    pub pdfs: PdfIntake,
     /// After the path's identity was captured.
     pub after_lexical_capture: Option<AttachmentReadHook<'a>>,
     /// Right before the file is opened.
@@ -477,6 +498,54 @@ fn image_attachment(name: &str, mime_type: &str, bytes: &[u8]) -> Attachment {
     }
 }
 
+/// Whether a file that is not named `.pdf` is one. A text that only mentions the signature, like
+/// this program's own sources, stays a text.
+fn is_unnamed_pdf(bytes: &[u8], partial: bool) -> bool {
+    aiden_pdf::is_pdf(bytes)
+        && (bytes.trim_ascii_start().starts_with(b"%PDF-")
+            || bytes.contains(&0)
+            || decode_text(bytes, partial).is_none())
+}
+
+/// `readPdfAttachment`.
+fn read_pdf(
+    file: &mut File,
+    initial: FileSnapshot,
+    identity: &PickedPathIdentity,
+    remaining_batch_bytes: u64,
+    path: &Path,
+    name: &str,
+    options: &PickedAttachmentReadOptions<'_>,
+) -> Result<(Attachment, u64), String> {
+    match options.pdfs {
+        PdfIntake::Accepted => {}
+        PdfIntake::Refused(reason) => return Err(reason.to_owned()),
+        PdfIntake::Unsupported => return Err(format!("{name} isn't a supported text or image file.")),
+    }
+    if initial.size == 0 {
+        return Err(format!("{name} is empty and can't be attached as a PDF."));
+    }
+    if initial.size > MAX_PDF_BYTES {
+        return Err(format!("{name} is too large to attach (max 8 MB)."));
+    }
+    if initial.size > remaining_batch_bytes {
+        return Err(batch_limit_error());
+    }
+    file.rewind().map_err(|_| format!("{name} couldn't be read."))?;
+    let bytes = read_checked(file, MAX_PDF_BYTES, initial, identity, path, name, options)?;
+    if !aiden_pdf::is_pdf(&bytes) {
+        return Err(format!("{name} doesn't look like a valid PDF file."));
+    }
+    if aiden_pdf::pdf_encryption(&bytes).needs_password {
+        return Err(format!("{name} is password-protected. Please attach an unlocked copy."));
+    }
+    let read = Attachment {
+        data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+        ..attachment(name, "application/pdf", AttachmentKind::Document, initial.size)
+    };
+    Ok((read, initial.size))
+}
+
 fn read_one(
     path: &Path,
     remaining_batch_bytes: u64,
@@ -518,15 +587,22 @@ fn read_one(
         return Ok((image_attachment(&name, mime_type, &bytes), bytes.len() as u64));
     }
 
+    if options.pdfs != PdfIntake::Unsupported && is_pdf_attachment_path(path) {
+        return read_pdf(&mut file, initial, &identity, remaining_batch_bytes, path, &name, options);
+    }
+
     let limit = MAX_TEXT_READ_BYTES.min(remaining_batch_bytes);
     if limit == 0 {
         return Err(batch_limit_error());
     }
     let bytes = read_checked(&mut file, limit, initial, &identity, path, &name, options)?;
+    let partial = initial.size > bytes.len() as u64;
+    if is_unnamed_pdf(&bytes, partial) {
+        return read_pdf(&mut file, initial, &identity, remaining_batch_bytes, path, &name, options);
+    }
     if bytes.contains(&0) {
         return Err(format!("{name} isn't a supported text or image file."));
     }
-    let partial = initial.size > bytes.len() as u64;
     let text = decode_text(&bytes, partial).ok_or_else(|| format!("{name} isn't valid UTF-8 text."))?;
     let text = if partial || utf16_len(text) > MAX_TEXT_CHARS { truncate_text(text) } else { text.to_owned() };
     let inline_bytes = text.len() as u64;

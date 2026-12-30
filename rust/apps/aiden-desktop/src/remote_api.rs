@@ -362,7 +362,8 @@ impl DesktopRemoteMirror {
                 return Err(error.to_string());
             }
         };
-        let marked = self.deps.sessions.mark_visible_message(&route.chat_id, &message_id).unwrap_or(false);
+        let held = service.as_ref().is_some_and(|service| service.holds_visible_turn(stream_id));
+        let marked = !held && self.deps.sessions.mark_visible_message(&route.chat_id, &message_id).unwrap_or(false);
         if let Some(service) = service {
             service.commit_visible_turn(stream_id, &message_id, marked);
         }

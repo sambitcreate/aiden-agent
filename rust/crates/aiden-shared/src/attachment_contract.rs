@@ -1,5 +1,7 @@
 //! `renderer/shared/attachment-contract.ts`: attachment count and size limits.
 
+use aiden_protocol::AttachmentKind;
+
 /// `MAX_ATTACHMENTS_PER_MESSAGE`.
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 20;
 /// `MAX_ATTACHMENT_INLINE_BYTES`.
@@ -48,14 +50,41 @@ pub enum InlineAttachment<'a> {
     },
 }
 
+impl<'a> From<&'a aiden_protocol::Attachment> for InlineAttachment<'a> {
+    fn from(attachment: &'a aiden_protocol::Attachment) -> Self {
+        match attachment.kind {
+            AttachmentKind::Image | AttachmentKind::Document => Self::Image { size: attachment.size },
+            AttachmentKind::Text => Self::Text { text: attachment.text.as_deref() },
+        }
+    }
+}
+
+impl InlineAttachment<'_> {
+    /// `attachmentInlineBytes`.
+    pub fn bytes(&self) -> f64 {
+        match self {
+            Self::Image { size } => *size,
+            Self::Text { text } => text.unwrap_or("").len() as f64,
+        }
+    }
+}
+
+/// `formatAttachmentSize` (`renderer/lib/attachment-size.ts`) and `fileSize` of the transcript.
+pub fn format_attachment_size(size: f64) -> String {
+    if size < 1024.0 {
+        format!("{size} B")
+    } else if size < 1024.0 * 1024.0 {
+        format!("{} KB", (size / 1024.0).round())
+    } else {
+        format!("{:.1} MB", size / 1024.0 / 1024.0)
+    }
+}
+
 /// `attachmentInlineBytesRemaining`.
 pub fn attachment_inline_bytes_remaining(attachments: &[InlineAttachment<'_>]) -> u64 {
     let mut used: f64 = 0.0;
     for attachment in attachments {
-        let bytes = match attachment {
-            InlineAttachment::Image { size } => *size,
-            InlineAttachment::Text { text } => text.unwrap_or("").len() as f64,
-        };
+        let bytes = attachment.bytes();
         if !crate::js::is_safe_integer(bytes) || bytes < 0.0 {
             return 0;
         }

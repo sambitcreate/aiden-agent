@@ -1,5 +1,7 @@
 //! port-of: main/services/attachments.test.ts
 
+mod pdf;
+
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, symlink};

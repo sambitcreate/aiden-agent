@@ -19,8 +19,8 @@ impl ChatStore {
         self.get_with_files(id, &["image"])
     }
 
-    /// [`Self::get`] for a file that has to stand on its own: PDFs carry their bytes as well.
-    pub fn get_for_export(&self, id: &str) -> Result<Option<Object>> {
+    /// [`Self::get`] for an export, or to send a message again: PDFs carry their bytes as well.
+    pub fn get_with_all_files(&self, id: &str) -> Result<Option<Object>> {
         self.get_with_files(id, &["image", "document"])
     }
 

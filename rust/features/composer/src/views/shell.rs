@@ -233,16 +233,8 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
 
 /// Remaining inline byte capacity for staged attachments.
 fn remaining_inline_bytes(attachments: &[aiden_protocol::Attachment]) -> u64 {
-    let inline: Vec<aiden_shared::attachment_contract::InlineAttachment<'_>> = attachments
-        .iter()
-        .map(|a| {
-            if a.kind == aiden_protocol::AttachmentKind::Image {
-                aiden_shared::attachment_contract::InlineAttachment::Image { size: a.size }
-            } else {
-                aiden_shared::attachment_contract::InlineAttachment::Text { text: a.text.as_ref().map(|t| t.as_str()) }
-            }
-        })
-        .collect();
+    let inline: Vec<aiden_shared::attachment_contract::InlineAttachment<'_>> =
+        attachments.iter().map(Into::into).collect();
     aiden_shared::attachment_contract::attachment_inline_bytes_remaining(&inline)
 }
 
@@ -1924,6 +1916,7 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
     for index in visible {
         let a = &attachments[index];
         let name = a.name.as_str().to_owned();
+        let is_pdf = a.kind == aiden_protocol::AttachmentKind::Document;
         let leading = if a.kind == aiden_protocol::AttachmentKind::Image && a.data.is_some() {
             let thumb =
                 el().w(28.0).h(28.0).radius(4.0).clip_rounded(4.0).fill(p.control).role("image").label(name.clone());
@@ -1931,21 +1924,44 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
                 Some(image) => thumb.pixels(image.pixels()),
                 None => thumb,
             }
+        } else if is_pdf {
+            el().w(28.0)
+                .h(28.0)
+                .items_center()
+                .justify_center()
+                .radius(4.0)
+                .fill(p.accent.alpha(0.15))
+                .a11y_hidden()
+                .child(icon(&lucide::FILE_TEXT, 16.0).color(p.accent_text))
         } else {
             icon(&lucide::FILE_TEXT, 16.0).color(p.text3).a11y_hidden()
         };
+        let mut words = text(name.clone()).font(t.small).color(p.text).truncate().max_w(160.0);
+        if is_pdf {
+            let reads = match host.snapshot().native_pdf {
+                None => "PDF",
+                Some(true) => "Native PDF",
+                Some(false) => "Text only",
+            };
+            let detail = format!("{} · {reads}", aiden_shared::attachment_contract::format_attachment_size(a.size));
+            words = col()
+                .min_w(0.0)
+                .py(4.0)
+                .child(words.font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.small }))
+                .child(text(detail).font(t.mini).color(p.text3));
+        }
         chips = chips.child(
             row()
                 .key(format!("attachment-{}", a.id))
                 .items_center()
-                .gap(6.0)
+                .gap(8.0)
                 .min_h(40.0)
-                .pl(6.0)
+                .pl(8.0)
                 .pr(0.0)
                 .radius(radius)
                 .fill(p.control)
                 .child(leading)
-                .child(text(name.clone()).font(t.small).color(p.text).truncate().max_w(160.0))
+                .child(words)
                 .child(
                     row()
                         .key(format!("attachment-remove-{}", a.id))

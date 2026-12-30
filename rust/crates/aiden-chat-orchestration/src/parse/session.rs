@@ -1,6 +1,7 @@
 //! `main/handlers/chat-session-params.ts`: the copy, chat-only and context pressure requests.
 
 use aiden_json::{Object, Value};
+use aiden_protocol::AttachmentKind;
 
 use super::{ParseError, bounded_string, js_len, keys_within};
 
@@ -147,8 +148,8 @@ pub struct ParsedContextPressureAttachment {
     pub id: String,
     /// Its display name.
     pub name: String,
-    /// Whether it is an image; otherwise it is text.
-    pub image: bool,
+    /// Image, text or PDF.
+    pub kind: AttachmentKind,
     /// Its media type.
     pub mime_type: String,
     /// UTF-16 length of a text payload; token estimates need only its size.
@@ -177,9 +178,10 @@ fn text_within(value: Option<&Value>, max_chars: usize) -> Option<&str> {
 fn parse_context_pressure_attachment(value: &Value) -> Result<ParsedContextPressureAttachment, ParseError> {
     const KEYS: [&str; 5] = ["id", "name", "kind", "mimeType", "textLength"];
     let record = exact_record(value, &KEYS, "context pressure attachment")?;
-    let image = match record.get("kind").and_then(Value::as_str) {
-        Some("image") => true,
-        Some("text") => false,
+    let kind = match record.get("kind").and_then(Value::as_str) {
+        Some("image") => AttachmentKind::Image,
+        Some("text") => AttachmentKind::Text,
+        Some("document") => AttachmentKind::Document,
         _ => return Err(invalid("attachment kind")),
     };
     let (Some(name), Some(mime_type)) = (
@@ -200,7 +202,7 @@ fn parse_context_pressure_attachment(value: &Value) -> Result<ParsedContextPress
     Ok(ParsedContextPressureAttachment {
         id: bounded_id(record.get("id"), "attachment id")?,
         name: name.to_owned(),
-        image,
+        kind,
         mime_type: mime_type.to_owned(),
         text_length,
     })

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use aiden_agent_core::{AgentMessage, AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
 use aiden_chat_orchestration::prompt::{
     AdmittedTool, BotDefinition, BotManagedWorkspaceResolution, BotWorkspacePromptAuthority, ChatPromptAssembly,
-    ChatPromptAssemblyInput, ChatPromptBot, ChatSystemPromptPermission, LOAD_TOOLS_TOOL_NAME, PromptExtension,
-    WorkspaceChatBasePromptInput, assemble_chat_prompt, build_workspace_chat_base_prompt, create_memory_extension,
+    ChatPromptAssemblyInput, ChatPromptBot, ChatSystemPromptPermission, LOAD_TOOLS_TOOL_NAME, OnDemandLoadNote,
+    PromptExtension, WorkspaceChatBasePromptInput, assemble_chat_prompt, build_workspace_chat_base_prompt,
+    create_memory_extension, declare_on_demand_load_notes, saves_memory, with_memory_guidance,
 };
 use aiden_generation_core::contracts::{MemoryFact, MemoryFactsPort, MemoryScope, PortError};
 use aiden_json::{JsString, Object, Value, json};
@@ -249,5 +250,90 @@ fn a_chat_that_can_follow_pull_requests_is_told_to_follow_one_when_it_sees_work_
     assert!(
         !base(ChatSystemPromptPermission::ReadOnly, &["read_file", "follow_pull_request"])
             .contains("follow_pull_request")
+    );
+}
+
+/// v0.75: with codemode and on-demand tools enabled, deferred extensions with load notes omit eager systemPrompt
+#[test]
+fn a_held_back_extension_with_load_notes_is_left_out_of_the_prompt() {
+    const GUIDANCE: &str = "Use todo for at least three distinct, verifiable checkpoints.";
+    let extension = |tools: Vec<AdmittedTool>| {
+        let mut extension = PromptExtension::new("aiden.rpiv.todo");
+        extension.system_prompt = Some(GUIDANCE.to_owned());
+        extension.tools = tools;
+        extension
+    };
+    let note =
+        || OnDemandLoadNote { key: "guidance".to_owned(), heading: None, text: Arc::new(|| GUIDANCE.to_owned()) };
+    let todo = || declare_on_demand_load_notes(DummyTool::admitted("todo"), vec![note()]);
+    let tools = |more: &[&str]| {
+        let names = ["read_file", "list_files", "codemode"].iter().chain(more);
+        names.map(|name| DummyTool::admitted(name)).collect::<Vec<_>>()
+    };
+    let declared = |assembly: &ChatPromptAssembly| names(&assembly.tools_for(&[], &[], &[]));
+
+    let held = assemble(Some(tools(&[])), None, vec![extension(vec![todo()])], true);
+    assert!(!declared(&held).contains(&"todo".to_owned()));
+    assert!(declared(&held).contains(&LOAD_TOOLS_TOOL_NAME.to_owned()));
+    assert_eq!(held.system_prompt, BASE_PROMPT, "the guidance comes with the load");
+
+    // Everywhere else it is in the prompt: no on-demand tools, a loader of its own, a tool that is
+    // declared from the start, or guidance that no load would bring.
+    let plain = assemble(Some(tools(&[])), None, vec![extension(vec![todo()])], false);
+    assert!(declared(&plain).contains(&"todo".to_owned()));
+    let own_loader = assemble(Some(tools(&[LOAD_TOOLS_TOOL_NAME])), None, vec![extension(vec![todo()])], true);
+    assert!(own_loader.on_demand_tools.is_none());
+    assert!(declared(&own_loader).contains(&"todo".to_owned()));
+    let mixed = assemble(Some(tools(&[])), None, vec![extension(vec![todo(), DummyTool::admitted("board")])], true);
+    let no_note = assemble(Some(tools(&[])), None, vec![extension(vec![DummyTool::admitted("todo")])], true);
+    for told in [plain, own_loader, mixed, no_note] {
+        assert!(told.system_prompt.contains(GUIDANCE), "{}", told.system_prompt);
+    }
+}
+
+/// Only a chat that can save memory is told when to, and it is told before the facts, which may change.
+#[test]
+fn a_chat_that_can_save_memory_is_told_to_ahead_of_the_facts() {
+    let scope = MemoryScope::Workspace("workspace-1".to_owned());
+    let fact = MemoryFact { id: "m1".to_owned(), text: JsString::from("Uses pnpm."), updated_at: 1.0 };
+    let prompt = |tools: &[&str]| {
+        let store: Arc<dyn MemoryFactsPort> = Arc::new(StaticMemory(vec![fact.clone()]));
+        let tools: Vec<_> = tools.iter().map(|name| DummyTool::admitted(name)).collect();
+        let memory = with_memory_guidance(
+            create_memory_extension(store, &scope).unwrap(),
+            saves_memory(tools.iter().map(AdmittedTool::name)),
+        );
+        assemble(Some(tools), None, vec![memory], true)
+    };
+    let saves = prompt(&["read_file", "codemode", "remember_fact", "forget_fact"]);
+    assert!(!names(&saves.tools_for(&[], &[], &[])).contains(&"remember_fact".to_owned()), "held back");
+    let told = format!("{BASE_PROMPT}\n\n{}\n\n<volatile_memory", aiden_memory::context::MEMORY_SYSTEM_PROMPT);
+    assert!(saves.system_prompt.starts_with(&told), "{}", saves.system_prompt);
+    let head = saves.stable_head.expect("the facts are the only tail");
+    assert!(head.contains("remember_fact"), "the guidance belongs to the cached start");
+    assert!(!prompt(&["read_file", "codemode"]).system_prompt.contains("remember_fact"), "it cannot save");
+}
+
+/// v0.75: desktop workspace base prompt places global static guidance before workspace folder and branch
+#[test]
+fn what_every_workspace_shares_comes_before_its_folder_and_branch() {
+    let base = |folder: &str, branch: &str| {
+        build_workspace_chat_base_prompt(&WorkspaceChatBasePromptInput {
+            folder_path: Some(folder.to_owned()),
+            branch: Some(branch.to_owned()),
+            permission: Some(ChatSystemPromptPermission::Full),
+            skill_snapshot: None,
+            tool_names: vec!["read_file".to_owned()],
+            no_workspace: false,
+        })
+        .system_prompt
+    };
+    let (alpha, beta) = (base("/workspace/alpha", "feat-a"), base("/workspace/beta", "feat-b"));
+    let folder = alpha.find("You are working inside the folder:").expect("the folder");
+    assert!(folder > 200);
+    assert_eq!(alpha[..folder], beta[..folder]);
+    assert_eq!(
+        &alpha[folder..],
+        "You are working inside the folder: /workspace/alpha. It is a git repository on branch `feat-a`."
     );
 }

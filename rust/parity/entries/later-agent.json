@@ -2075,7 +2075,7 @@
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/on_demand_tools.rs"
     ],
-    "reason": "14/14 cases ported, plus main v0.74's drawing-tool case. Workspace chat turns hold tools back behind load_tools through aiden_chat_orchestration::prompt::on_demand_turn, in the desktop app and in aiden serve; aiden_desktop e2e automation_runtime_contract::a_held_back_tool_is_declared_once_loaded_and_stays_for_the_next_message drives it through the app. apply_design_canvas_on_demand_summaries and withheld_until_loaded serve the design canvas tools.",
+    "reason": "14/14 cases ported, plus main v0.74's drawing-tool case. Workspace chat turns hold tools back behind load_tools through aiden_chat_orchestration::prompt::on_demand_turn, in the desktop app and in aiden serve; aiden_desktop e2e automation_runtime_contract::a_held_back_tool_is_declared_once_loaded_and_stays_for_the_next_message drives it through the app. apply_design_canvas_on_demand_summaries and withheld_until_loaded serve the design canvas tools. v0.75.0 (#1246): \"todo, web_search, and memory tools are on-demand and todo delivers its guidance on load\" is a unit test of on_demand_turn.rs over the real todo extension; e2e extensions_flows::todo_web_search_and_memory_wait_for_a_load_and_the_prompt_start_stays_put drives it through the app over three turns.",
     "portedAgainst": {
       "commit": "262ece632",
       "sha256": "80da2ebe1b06bf19354720b4372b17dbb8d92c2e65cd4b2d3089ac7b73a63730"

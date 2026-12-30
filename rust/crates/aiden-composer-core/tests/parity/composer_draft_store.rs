@@ -246,3 +246,20 @@ fn review_comment_drafts_stay_in_memory_per_chat_clear_on_discard_and_restore_on
     assert_eq!(drafts.chips("chat-rc-a"), a);
     assert_eq!(drafts.load("chat-rc-a").text, "Retry comment");
 }
+
+/// `seedComposerAttachments` (renderer/lib/composer-draft-store.ts:322 of v0.75.0) takes a PDF with
+/// its bytes only.
+#[test]
+fn a_seeded_pdf_needs_its_bytes() {
+    let pdf = |id: &str, data: Option<&str>| -> Attachment {
+        let mut pdf =
+            json!({ "id": id, "name": "a.pdf", "mimeType": "application/pdf", "kind": "document", "size": 5 });
+        if let (Some(data), Some(pdf)) = (data, pdf.as_object_mut()) {
+            pdf.insert("data", data.into());
+        }
+        aiden_json::from_value(pdf).expect("a PDF")
+    };
+    let mut drafts = store();
+    drafts.seed_attachments("chat", &[pdf("whole", Some("JVBERi0=")), pdf("reference", None)]);
+    assert_eq!(drafts.take_attachment_seed("chat"), Some(vec![pdf("whole", Some("JVBERi0="))]));
+}

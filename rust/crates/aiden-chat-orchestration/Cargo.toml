@@ -26,6 +26,7 @@ aiden-agent-runtime.workspace = true
 aiden-compaction.workspace = true
 aiden-chats.workspace = true
 aiden-composer-core.workspace = true
+aiden-pdf.workspace = true
 aiden-design-core.workspace = true
 # NOTE R-github: the single `composio` service tool in MCP turns (`createComposioServiceAgentTool`).
 aiden-composio.workspace = true

@@ -1745,6 +1745,7 @@ impl PromptSource for HeadPrompt {
         _chat_id: &str,
         _model: &Model,
         _memory: Option<&dyn MemoryFactsPort>,
+        _tools: &[Arc<dyn aiden_agent_core::AgentTool>],
         branch: &[aiden_agent_runtime::SessionEntry],
         prompt: bool,
     ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
@@ -1757,6 +1758,7 @@ impl PromptSource for HeadPrompt {
                 no_workspace: false,
                 tools: Vec::new(),
                 memory: Some((Arc::clone(&self.0), MemoryScope::Workspace("ws-frozen".to_owned()))),
+                saves_memory: false,
                 extra_extensions: Vec::new(),
                 model_options: None,
                 allow_on_demand_tools: false,

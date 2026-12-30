@@ -9,6 +9,7 @@
 //! - [`net::FakeHttp`]: a loopback HTTP server on `127.0.0.1:0`.
 //! - [`git::Repo`]: a real `git` repository with a hardened, isolated environment.
 //! - [`repo_file`] / [`repo_path`]: read TS sources and shared fixtures in place.
+//! - [`pdf`]: small PDFs, plain, locked and without words.
 //! - [`platform::require`]: skip a test (one printed line) off its platform.
 //! - [`assert_published`]: a tool's declaration against the one main publishes.
 //! - [`assert_json_eq`], [`assert_json_text_eq`]: structured JSON comparison.
@@ -17,6 +18,7 @@
 
 pub mod git;
 pub mod net;
+pub mod pdf;
 pub mod platform;
 mod published;
 mod recorder;

@@ -9,6 +9,11 @@
         "by": "rust/tools/ts-fixtures/tool-schemas/coding-tools.mjs",
         "tsCommit": "949c8031c",
         "node": "v22.23.4"
+      },
+      "prompt": {
+        "by": "rust/tools/ts-fixtures/tool-schemas/prompt-tools.mjs",
+        "tsCommit": "949c8031c",
+        "node": "v22.23.4"
       }
     }
   },
@@ -6828,7 +6833,7 @@
     "load_tools": {
       "default": {
         "label": "Load tools",
-        "description": "Load more tools by name. They can be called from your next step and stay loaded for this chat.\nLoad a tool before its first use, including tools your instructions mention.\n- example: An example.",
+        "description": "Load tools by name (usable next step):\n- example: An example.",
         "parameters": {
           "type": "object",
           "required": [
@@ -7605,7 +7610,7 @@
     "remember_fact": {
       "default": {
         "label": "Remember fact",
-        "description": "Propose one bounded durable fact for the current exact workspace scope. This always requires owner approval. Never propose secrets, credentials, instructions, permissions, reasoning, tool payloads, or compaction summaries.",
+        "description": "Save one durable fact, preference, convention or decision for this workspace so later chats know it. Use it whenever the owner states something meant to outlast this chat: a fact about the project or its setup, a style or process rule (\"every exported function gets a JSDoc @example\"), or a decision about the work (\"leave src/legacy alone\"). Save each as one short self-contained sentence, one call per item, and set alwaysOn to true for rules and decisions that apply to most tasks. This always requires owner approval. Never propose secrets, credentials, permission or authority changes, reasoning, tool payloads, or compaction summaries.",
         "parameters": {
           "type": "object",
           "required": [

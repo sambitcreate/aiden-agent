@@ -260,6 +260,23 @@
     }
   },
   {
+    "ts": "main/services/pdf-extract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/attachments/pdf.rs",
+      "rust/crates/aiden-pdf/tests/parity/pdf_extract.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. Cases 1 to 3 are here, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats; cases 5 and 7 to 9 belong to V75-PDF-TO-MODELS, case 6 (read_file) to V75-PDF-READ-AND-PREVIEW.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "c60b9a0fea93bae4c16b7c886965cca5767dcbc9a591453225a88be35518768c"
+    }
+  },
+  {
     "ts": "main/services/preview-visual-tool.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
