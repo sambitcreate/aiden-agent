@@ -72,8 +72,7 @@ pub use guard::{
 };
 pub use notification::{
     ScheduledNotificationDependencies, ScheduledNotificationErrorStage, ScheduledNotificationHandle,
-    format_notification_body, notify_scheduled_run, show_scheduled_notification,
-    show_scheduled_notification_with_navigation,
+    notify_scheduled_run, show_scheduled_notification, show_scheduled_notification_with_navigation,
 };
 pub use parse::{optional_string, parse_scheduled_task_input, required_string};
 pub use presentation::{format_scheduled_task_cadence, scheduled_task_enabled_after_approval};

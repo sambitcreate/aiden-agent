@@ -23,6 +23,27 @@ fn stub(body: &str) -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
+fn an_engine_from_before_pdf_pages_says_so() {
+    let (_dir, bin) = stub(
+        r#"while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%[,\}]*}
+  printf '{"id":%s,"error":"Unknown sidecar method: create_pdf_page"}\n' "$id"
+done"#,
+    );
+    let engine = SidecarBrowserEngine::with_binary(bin);
+    let page = aiden_browser::guest_page::PdfPage {
+        tab_id: "pdf".to_owned(),
+        name: "report.pdf".to_owned(),
+        bytes: b"%PDF-1.4".to_vec(),
+        width: 300.0,
+        height: 200.0,
+        scale: 1.0,
+    };
+    let error = engine.create_pdf_page(&page).expect_err("no such page").to_string();
+    assert_eq!(error, "The browser engine on this computer is too old to show PDFs.");
+}
+
+#[test]
 fn a_request_the_engine_never_answers_times_out_and_drops_its_waiter() {
     let (_dir, bin) = stub("while IFS= read -r line; do :; done");
     let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_millis(300));

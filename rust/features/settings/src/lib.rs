@@ -29,6 +29,7 @@ mod leave;
 pub mod limits;
 pub mod mcp;
 pub mod memory;
+pub mod notifications;
 pub mod profile;
 pub mod quick_chat;
 pub mod registry;

@@ -2510,6 +2510,10 @@ mod tests {
             );
 
             // 6. Connection request focuses Bot chat (zero OS banners) & messaging switch persists.
+            // The folder card of step 2 has shown its own banner by now; nothing else has.
+            let kinds: Vec<_> = runtime.services.recorded_banners().into_iter().map(|b| b.kind).collect();
+            assert_eq!(kinds, ["access_request"]);
+            runtime.services.clear_recorded_banners();
             let (status, conn_req) = router_call(
                 &router,
                 "POST",

@@ -96,6 +96,7 @@ fn reference_app(host: &mut FakeSettingsHost) {
             SettingsSection::Appearance,
             SettingsSection::Links,
             SettingsSection::Shortcut,
+            SettingsSection::Notifications,
             SettingsSection::Experiments,
             SettingsSection::About,
             SettingsSection::Memory,
@@ -207,6 +208,11 @@ fn approvals_what_changed() {
 #[test]
 fn shortcuts() {
     each("shortcuts", SettingsSection::Shortcut, |_| {});
+}
+
+#[test]
+fn notifications() {
+    each("notifications", SettingsSection::Notifications, |_| {});
 }
 
 #[test]

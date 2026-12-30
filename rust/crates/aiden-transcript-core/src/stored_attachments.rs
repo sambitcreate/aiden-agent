@@ -3,7 +3,7 @@
 //! links without their bytes; reusing one in a new message needs the bytes again.
 
 use aiden_protocol::{Attachment, AttachmentKind};
-use aiden_shared::attachment_contract::is_canonical_raster_image_mime_type;
+use aiden_shared::attachment_contract::{is_canonical_document_mime_type, is_canonical_raster_image_mime_type};
 
 /// The only scheme an attachment image may be drawn from besides its inline bytes.
 pub const PRIVATE_ATTACHMENT_SCHEME: &str = "aiden-attachment:";
@@ -40,6 +40,16 @@ pub fn inline_image_source(attachment: &Attachment) -> Option<ImageSource> {
         .as_deref()
         .filter(|url| url.starts_with(PRIVATE_ATTACHMENT_SCHEME))
         .map(|url| ImageSource::Stored(url.to_owned()))
+}
+
+/// `inlineDocumentSource`: whether a PDF's own bytes are here to open, inline or beside the chat;
+/// never any other URL.
+pub fn has_document_source(attachment: &Attachment) -> bool {
+    attachment.kind == AttachmentKind::Document
+        && is_canonical_document_mime_type(&attachment.mime_type)
+        && (attachment.sha256.is_some()
+            || attachment.data.as_deref().is_some_and(|data| !data.is_empty())
+            || attachment.url.as_deref().is_some_and(|url| url.starts_with(PRIVATE_ATTACHMENT_SCHEME)))
 }
 
 /// The pixel size recorded when the image was stored (`attachmentPixelSize` without inline

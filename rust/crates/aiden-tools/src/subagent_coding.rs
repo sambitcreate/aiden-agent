@@ -22,6 +22,7 @@ use aiden_json::{Value, json};
 use regex::Regex;
 
 use crate::coding::line_range::{LineRange, READ_FILE_DESCRIPTION, read_file_parameters, render_file_read};
+use crate::coding::pdf::{FoundFile, read_file_or_pdf};
 use crate::coding::unsearched::{GREP_PATH_DESCRIPTION, MAX_SEARCH_ENTRIES, no_matches};
 use crate::foreground::{ReadScope, SEARCH_BUDGET_MS};
 use crate::model_file_policy::{ProtectedPathFinalKind, contains_private_key_material, is_protected_credential_path};
@@ -478,12 +479,21 @@ fn exec_subagent_read_file(
     let lexical = resolve_in_root(&ws.lexical, p)?;
     let real_root = verify_workspace_root(ws, signal)?;
     reject_protected_credential(&real_root, &lexical, p, ProtectedPathFinalKind::File)?;
-    let max_bytes = LineRange::max_bytes(range.as_ref());
-    let (buffer, truncated) = read_bounded_verified_file(ws, &real_root, &lexical, p, max_bytes, signal)?;
-    // Everything read is checked, so a line range cannot step around a key's header.
-    if contains_private_key_material(&buffer) {
+    let read = |max| read_bounded_verified_file(ws, &real_root, &lexical, p, max, signal);
+    let found = read_file_or_pdf(p, range.as_ref(), read, SubagentOpError::Safe)?;
+    // Everything read is checked, so a line range cannot step around a key's header. main leaves
+    // out the text of a PDF.
+    let checked = match &found {
+        FoundFile::Bytes(buffer, _) => buffer.as_slice(),
+        FoundFile::Pdf(text) => text.as_bytes(),
+    };
+    if contains_private_key_material(checked) {
         return Err(SubagentOpError::Safe(CREDENTIAL_DISABLED_MESSAGE.to_owned()));
     }
+    let (buffer, truncated) = match found {
+        FoundFile::Bytes(buffer, truncated) => (buffer, truncated),
+        FoundFile::Pdf(text) => return Ok(ToolResult::text(text)),
+    };
     render_file_read(&buffer, truncated, range.as_ref()).map(ToolResult::text).map_err(SubagentOpError::Safe)
 }
 

@@ -1095,14 +1095,27 @@ pub(crate) fn show_run_notification(app: &mut App, task: &ScheduledTask, body: &
 /// `deliverOsNotification`: `showScheduledNotification` with the delivery warning
 /// `schedule-execution.ts` logs (`logger.warn("schedule", "Scheduled notification ... failed.")`).
 pub(crate) fn deliver_notification(app: &mut App, task: &ScheduledTask, body: &str, chat_id: Option<&str>) {
-    let deps = NotificationDeps { system: app.env.redirect.is_none(), shown: Vec::new().into() };
+    let deps = NotificationDeps {
+        system: app.env.redirect.is_none(),
+        previews: crate::notifications::message_previews(&app.services.stores),
+        shown: Vec::new().into(),
+    };
     aiden_schedule::notify_scheduled_run(task, body, chat_id, &deps, &|m: &str| eprintln!("schedule: {m}"));
     app.scheduled.runtime.notifications.extend(deps.shown.into_inner());
+}
+
+impl App {
+    /// The banners shown for finished scheduled runs (`title`, `body`), newest last.
+    pub fn scheduled_notifications(&self) -> &[(String, String)] {
+        &self.scheduled.runtime.notifications
+    }
 }
 
 struct NotificationDeps {
     /// Post a system notification (off in tests, which use loopback fakes only).
     system: bool,
+    /// Whether banners may show message text.
+    previews: bool,
     shown: std::cell::RefCell<Vec<(String, String)>>,
 }
 
@@ -1144,6 +1157,10 @@ impl aiden_schedule::ScheduledNotificationDependencies for NotificationDeps {
 
     fn open_chat(&self, _chat_id: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    fn previews_enabled(&self) -> bool {
+        self.previews
     }
 }
 

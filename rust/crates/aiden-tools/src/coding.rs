@@ -48,6 +48,7 @@ pub(crate) mod line_range;
 pub mod literals;
 mod mutation_queue;
 mod options;
+pub(crate) mod pdf;
 pub mod shell_output;
 mod specs;
 pub(crate) mod unsearched;
@@ -58,6 +59,7 @@ pub use confined_write::{
 use line_range::{LineRange, render_file_read};
 use mutation_queue::with_file_mutation_queue;
 pub use options::{BeforeWriteCommit, CodingToolsOptions, CommandOutputObserver, CommandOutputSpill};
+use pdf::{FoundFile, read_file_or_pdf};
 use shell_output::bounded_shell_output;
 use unsearched::{MAX_SEARCH_ENTRIES, no_matches};
 
@@ -1038,8 +1040,13 @@ fn read_file(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Result<Too
     if fs::metadata(&full).map_err(|e| io_err(&e))?.is_dir() {
         return read_directory(ws, &full, run);
     }
-    let (buffer, truncated, _) = read_parent_file(ws, &root, &full, LineRange::max_bytes(range.as_ref()), run)?;
-    render_file_read(&buffer, truncated, range.as_ref()).map(ToolResult::text).map_err(err)
+    let read = |max| read_parent_file(ws, &root, &full, max, run).map(|(buffer, truncated, _)| (buffer, truncated));
+    match read_file_or_pdf(p, range.as_ref(), read, err)? {
+        FoundFile::Pdf(text) => Ok(ToolResult::text(text)),
+        FoundFile::Bytes(buffer, truncated) => {
+            render_file_read(&buffer, truncated, range.as_ref()).map(ToolResult::text).map_err(err)
+        }
+    }
 }
 
 /// `read_file` on a folder: its entries by name, folders with a slash after theirs.

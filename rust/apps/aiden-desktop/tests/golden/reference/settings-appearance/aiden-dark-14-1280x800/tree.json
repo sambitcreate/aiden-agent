@@ -30,260 +30,280 @@
                   "states": [],
                   "children": [
                     {
-                      "role": "button",
-                      "name": "Back to app",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Back to app",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "StaticText",
-                      "name": "All settings",
-                      "states": [],
-                      "children": []
-                    },
-                    {
-                      "role": "LabelText",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "searchbox",
-                          "name": "Search settings",
+                          "role": "button",
+                          "name": "Back to app",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Back to app",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "All settings",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "LabelText",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "searchbox",
+                              "name": "Search settings",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "status",
+                          "name": "",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "navigation",
+                          "name": "Settings",
                           "states": [],
                           "children": [
                             {
                               "role": "generic",
                               "name": "",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "role": "status",
-                      "name": "",
-                      "states": [],
-                      "children": []
-                    },
-                    {
-                      "role": "navigation",
-                      "name": "Settings",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Models & AI",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "Models & AI",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Models & Providers",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Models & Providers",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Subagents",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Models & Providers",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Subagents",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Memory",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Subagents",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Memory",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Memory",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "Tools & Extensions",
+                              "role": "generic",
+                              "name": "",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Skills & Connectors",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Tools & Extensions",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Skills & Connectors",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Web & Media",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Skills & Connectors",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Web & Media",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Voice & Speech",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Web & Media",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Voice & Speech",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Voice & Speech",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "Automation & Devices",
+                              "role": "generic",
+                              "name": "",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Approvals & Automation",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Automation & Devices",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Approvals & Automation",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Devices & Bots",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Approvals & Automation",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Devices & Bots",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Connections",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Devices & Bots",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Connections",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Connections",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
-                              "name": "App",
+                              "role": "generic",
+                              "name": "",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Preferences",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "App",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Preferences",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Experiments",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Preferences",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
+                              "name": "Notifications",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Notifications",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
                               "name": "Experiments",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "button",
-                          "name": "Storage & About",
-                          "states": [],
-                          "children": [
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Experiments",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
                             {
-                              "role": "StaticText",
+                              "role": "button",
                               "name": "Storage & About",
                               "states": [],
-                              "children": []
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Storage & About",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
                             }
                           ]
                         }

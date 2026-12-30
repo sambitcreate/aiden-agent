@@ -19,6 +19,7 @@ use aiden_theme::WorkspacePathFormat;
 
 mod folds;
 mod leaving;
+mod notification_previews;
 mod save_banners;
 mod subpages;
 
@@ -177,7 +178,7 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let destinations: Vec<String> =
         keyed(&app, "button", "settings-nav-").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    // Canonical 4-group / 12-page Settings map (`UI-08`, #1140).
+    // Canonical 4-group / 13-page Settings map (`UI-08`, #1140).
     let expected: Vec<&str> = vec![
         "Models & Providers",
         "Subagents",
@@ -189,6 +190,7 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
         "Devices & Bots",
         "Connections",
         "Preferences",
+        "Notifications",
         "Experiments",
         "Storage & About",
     ];

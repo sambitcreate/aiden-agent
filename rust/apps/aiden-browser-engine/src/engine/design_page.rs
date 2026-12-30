@@ -64,7 +64,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// One answered `aiden-design:` (or host page) response.
 #[derive(Default)]
-struct Body {
+pub(super) struct Body {
     status: i32,
     headers: Vec<(String, String)>,
     bytes: Vec<u8>,
@@ -73,6 +73,14 @@ struct Body {
     redirect: Option<String>,
     /// Chromium's error, when there is no response at all.
     error: Option<Errorcode>,
+}
+
+impl Body {
+    /// An answer that is complete already.
+    pub(super) fn ready(status: i32, headers: &[(&str, &str)], bytes: Vec<u8>) -> Self {
+        let headers = headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+        Self { status, headers, bytes, ..Self::default() }
+    }
 }
 
 struct PendingFetch {
@@ -264,7 +272,7 @@ fn request_rule(file_host: Option<&str>, url: &str) -> RequestRule {
 }
 
 wrap_resource_handler! {
-    struct BodyResourceHandler {
+    pub(super) struct BodyResourceHandler {
         body: Arc<Mutex<Body>>,
         // `None`: the body is already there.
         ask: Option<Arc<DesignShared>>,
@@ -812,7 +820,7 @@ wrap_display_handler! {
 }
 
 wrap_download_handler! {
-    struct NoDownloads;
+    pub(super) struct NoDownloads;
 
     impl DownloadHandler {
         fn can_download(
@@ -889,7 +897,21 @@ impl DesignPages {
     }
 }
 
-fn set_json_preference(context: &RequestContext, name: &str, json: &str) -> Result<(), String> {
+/// [`set_json_preference`] on a session that has only just been made and may not take it yet.
+pub(super) fn set_preference_when_ready(context: &RequestContext, name: &str, json: &str) -> Result<(), String> {
+    let mut done = Err(format!("The session has no {name} setting."));
+    for _ in 0..200 {
+        done = set_json_preference(context, name, json);
+        if done.is_ok() {
+            break;
+        }
+        EngineManager::pump_once();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    done
+}
+
+pub(super) fn set_json_preference(context: &RequestContext, name: &str, json: &str) -> Result<(), String> {
     let mut value = cef::parse_json(Some(&CefString::from(json)), cef::JsonParserOptions::default())
         .ok_or("The preference is not JSON.")?;
     // An empty default `CefString` is a null pointer, and CEF refuses the call without a place for
@@ -923,16 +945,7 @@ impl EngineManager {
             "bypass_list": "<-loopback>",
         })
         .to_string();
-        let mut contained = Err("The design page session has no proxy setting.".to_owned());
-        for _ in 0..200 {
-            contained = set_json_preference(&context, "proxy", &proxy);
-            if contained.is_ok() {
-                break;
-            }
-            Self::pump_once();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        contained?;
+        set_preference_when_ready(&context, "proxy", &proxy)?;
         // No speculative connections: Chromium otherwise connects to a host a page only tries to
         // navigate to, even though the navigation itself is refused.
         for (name, value) in [("net.network_prediction_options", "2"), ("dns_prefetching.enabled", "false")] {

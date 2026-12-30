@@ -1143,3 +1143,30 @@ fn published_tools_match_the_typescript_declarations() {
         );
     }
 }
+
+/// Rust-only: a Bot reads a PDF as a chat does, in each of its places and only there.
+#[test]
+fn a_bot_reads_the_text_of_a_pdf_in_its_own_places() {
+    let f = make_fixture();
+    let report = aiden_testkit::pdf::pdf(&["The plan", "The costs"]);
+    fs::write(f.home.join("report.pdf"), &report).unwrap();
+    fs::write(f.documents.join("renamed"), &report).unwrap();
+    fs::write(f.outside.join("private.pdf"), &report).unwrap();
+    let mut huge = report;
+    huge.resize(8 * 1024 * 1024 + 1, b' ');
+    fs::write(f.home.join("huge.pdf"), huge).unwrap();
+    std::os::unix::fs::symlink(f.outside.join("private.pdf"), f.home.join("link.pdf")).unwrap();
+    let read = by_name(&f.tools, "read_file");
+    let whole = |name: &str| {
+        format!(
+            "Attached PDF (extracted text): {name}\n```\n--- Page 1 ---\nThe plan\n\n--- Page 2 ---\nThe costs\n```"
+        )
+    };
+    assert_eq!(read.execute("r", json!({ "path": "report.pdf", "offset": 9 })).unwrap(), whole("report.pdf"));
+    let args = json!({ "path": "renamed", "location": "loc.docs.opaque" });
+    assert_eq!(read.execute("r", args).unwrap(), whole("renamed"));
+    let error = read.execute("r", json!({ "path": "huge.pdf" })).unwrap_err();
+    assert_eq!(error, "huge.pdf is too large to read as a PDF (max 8 MB).");
+    let error = read.execute("r", json!({ "path": "link.pdf" })).unwrap_err();
+    assert!(error.contains("outside the workspace folder"), "{error}");
+}

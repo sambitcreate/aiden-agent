@@ -1,4 +1,4 @@
-//! Parity check of the canonical `origin/main` 4-group / 12-page Settings map
+//! Parity check of the canonical `origin/main` 4-group / 13-page Settings map
 //! (PRs #1140, #1142, #1137) against the fixture extracted directly from
 //! `origin/main:renderer/shared/settings-section.ts`.
 //!

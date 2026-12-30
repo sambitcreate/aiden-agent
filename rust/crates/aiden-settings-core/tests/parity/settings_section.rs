@@ -481,15 +481,22 @@ fn settings_search_keeps_the_load_chats_and_reads_terms() {
     assert!(search_ids("reads").contains(&S::Websearch));
 }
 
-/// rust-only: SETTINGS_PAGES consolidates all 32 sections into 12 pages across 4 groups
+/// rust-only: SETTINGS_PAGES consolidates all 33 sections into 13 pages across 4 groups
 #[test]
-fn settings_pages_consolidate_32_sections_into_12_pages_across_4_groups() {
+fn settings_pages_consolidate_33_sections_into_13_pages_across_4_groups() {
     assert_eq!(
         SETTINGS_GROUPS.map(SettingsGroup::title),
         ["Models & AI", "Tools & Extensions", "Automation & Devices", "App"]
     );
-    assert_eq!(SETTINGS_PAGES.len(), 12);
-    assert_eq!(SETTINGS_SECTIONS.len(), 32);
+    // settings-section.test.ts at 949c8031c2 (#1197): 33 sections on 13 pages, with Notifications.
+    assert_eq!(SETTINGS_PAGES.len(), 13);
+    assert_eq!(SETTINGS_SECTIONS.len(), 33);
+    let notifications = page_for(S::Notifications);
+    assert_eq!(notifications.id, SettingsPageId::Notifications);
+    assert_eq!((notifications.group, notifications.tabs), (SettingsGroup::App, &[S::Notifications][..]));
+    for query in ["notifications", "previews", "privacy"] {
+        assert!(search_sidebar(query, &LINUX).contains(&(SettingsPageId::Notifications, S::Notifications)), "{query}");
+    }
     for group in SETTINGS_GROUPS {
         assert!(SETTINGS_PAGES.iter().any(|page| page.group == group), "{}", group.title());
     }
