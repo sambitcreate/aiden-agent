@@ -11,8 +11,138 @@
     "profile:get": {
       "name": "E2E Local User"
     },
-    "providers:list": [],
+    "providers:list": [
+      {
+        "id": "antigravity",
+        "kind": "openai",
+        "label": "Google Antigravity",
+        "baseUrl": "https://antigravity.local",
+        "models": [],
+        "needsKey": true,
+        "hasKey": false,
+        "isBuiltin": true,
+        "deployment": "hosted",
+        "authMethods": [
+          {
+            "type": "oauth",
+            "label": "Sign in",
+            "canLogin": true
+          }
+        ]
+      },
+      {
+        "id": "google",
+        "kind": "openai",
+        "label": "Google",
+        "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+        "models": [],
+        "needsKey": true,
+        "hasKey": false,
+        "isBuiltin": true,
+        "deployment": "hosted",
+        "authMethods": [
+          {
+            "type": "api_key",
+            "label": "API key",
+            "canLogin": true
+          }
+        ]
+      },
+      {
+        "id": "openrouter",
+        "kind": "openai",
+        "label": "OpenRouter",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "models": [],
+        "needsKey": true,
+        "hasKey": false,
+        "isBuiltin": true,
+        "deployment": "hosted",
+        "authMethods": [
+          {
+            "type": "api_key",
+            "label": "API key",
+            "canLogin": true
+          },
+          {
+            "type": "oauth",
+            "label": "Sign in",
+            "canLogin": true
+          }
+        ]
+      }
+    ],
     "workspaces:list": [],
-    "chats:list": []
+    "chats:list": [],
+    "analytics:status": {
+      "enabled": true,
+      "envDisabled": false,
+      "hasKey": false,
+      "noticePending": false
+    },
+    "providers:refreshIfStale": {
+      "providers": [
+        {
+          "id": "antigravity",
+          "kind": "openai",
+          "label": "Google Antigravity",
+          "baseUrl": "https://antigravity.local",
+          "models": [],
+          "needsKey": true,
+          "hasKey": false,
+          "isBuiltin": true,
+          "deployment": "hosted",
+          "authMethods": [
+            {
+              "type": "oauth",
+              "label": "Sign in",
+              "canLogin": true
+            }
+          ]
+        },
+        {
+          "id": "google",
+          "kind": "openai",
+          "label": "Google",
+          "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+          "models": [],
+          "needsKey": true,
+          "hasKey": false,
+          "isBuiltin": true,
+          "deployment": "hosted",
+          "authMethods": [
+            {
+              "type": "api_key",
+              "label": "API key",
+              "canLogin": true
+            }
+          ]
+        },
+        {
+          "id": "openrouter",
+          "kind": "openai",
+          "label": "OpenRouter",
+          "baseUrl": "https://openrouter.ai/api/v1",
+          "models": [],
+          "needsKey": true,
+          "hasKey": false,
+          "isBuiltin": true,
+          "deployment": "hosted",
+          "authMethods": [
+            {
+              "type": "api_key",
+              "label": "API key",
+              "canLogin": true
+            },
+            {
+              "type": "oauth",
+              "label": "Sign in",
+              "canLogin": true
+            }
+          ]
+        }
+      ],
+      "errors": []
+    }
   }
 }

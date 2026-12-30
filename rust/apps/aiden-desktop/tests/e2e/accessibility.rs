@@ -54,10 +54,7 @@ fn golden_dir() -> PathBuf {
 
 /// The React reference variant for the surfaces this gate mounts (light, 14 px font, 1280x800).
 fn react_reference(surface: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../parity/reference/desktop")
-        .join(surface)
-        .join("aiden-light-14-1280x800")
+    aiden_rune_test::golden::story_reference_dir("desktop", surface, "aiden-light-14-1280x800")
 }
 
 fn name_of(node: &Value) -> &str {

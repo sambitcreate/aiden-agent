@@ -29,7 +29,7 @@ pub fn open_rename<H: ShellUiAccess>(
     opener: Option<&str>,
     tx: &mut Tx,
 ) {
-    s.ui_mut().rename_edit = rune::TextEdit::new(title);
+    s.ui_mut().rename_edit = aiden_ui::components::field::selected_text(title);
     s.ui_mut().open_dialog(ShellDialog::Rename { chat: chat.to_owned(), from_title }, opener);
     tx.focus_when_shown(RENAME_INPUT, false);
 }

@@ -1,0 +1,20 @@
+{
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "0c042068050f426f",
+      "reason": "Same layout, colours and text; only the smoothing of sidebar icons and row corners differs by a pixel."
+    },
+    "aiden-dark-14-600x800": {
+      "react": "266436ee76137c57",
+      "reason": "Same layout, colours and text; only the smoothing of sidebar icons and row corners differs by a pixel."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "e441d362ebd3cbd8",
+      "reason": "Same layout, colours and text; only the smoothing of sidebar icons and row corners differs by a pixel."
+    },
+    "aiden-light-14-600x800": {
+      "react": "b565e8c21da8ca72",
+      "reason": "Same layout, colours and text; only the smoothing of sidebar icons and row corners differs by a pixel."
+    }
+  }
+}

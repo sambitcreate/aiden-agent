@@ -1,0 +1,21 @@
+{
+  "tree": {
+    "rust_only": [
+      [
+        "status",
+        "0 matching settings"
+      ]
+    ],
+    "reason": "The result count has an accessible name here, so a screen reader hears it with the live region's role; main leaves the region unnamed around the same text."
+  },
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "9183946889d43f6b",
+      "reason": "Same layout, colours and text; only the smoothing of icons and card corners differs by a pixel. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows. The text cursor is drawn; the capture hides it."
+    },
+    "aiden-light-14": {
+      "react": "01ee0b6fe8b4d900",
+      "reason": "Same layout, colours and text; only the smoothing of icons and card corners differs by a pixel. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows. The text cursor is drawn; the capture hides it."
+    }
+  }
+}

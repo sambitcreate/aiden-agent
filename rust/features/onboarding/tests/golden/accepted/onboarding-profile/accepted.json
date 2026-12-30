@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "19e3e1d525e1a201",
+      "reason": "Same layout, colours and text; only the smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The text cursor is drawn; the capture hides it."
+    },
+    "aiden-light-14": {
+      "react": "d3ede04c616a7f5d",
+      "reason": "Same layout, colours and text; only the smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The text cursor is drawn; the capture hides it."
+    }
+  }
+}

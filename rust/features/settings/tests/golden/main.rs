@@ -10,6 +10,7 @@
 
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::host::{AppInfo, AppInfoState, DiagnosticsStatusView, UsageDataStatus};
+use aiden_feature_settings::shell::SEARCH_KEY;
 use aiden_rune_test::Harness;
 use aiden_rune_test::golden::{StoryManifest, assert_story};
 use aiden_settings_core::{SectionSet, SettingsCapabilities, SettingsSection};
@@ -44,6 +45,10 @@ fn each(story: &str, section: SettingsSection, prepare: impl Fn(&mut FakeSetting
             reference_app(&mut host);
             prepare(&mut host);
             let mut h = Harness::mount_golden(host, shell, window.viewport, dark);
+            if !h.state().ui.search.text.is_empty() {
+                // The capture types the query, so the field has the focus.
+                h.focus(SEARCH_KEY);
+            }
             h.settle();
             snap(&mut h, story, &window.variant(dark));
             assert_story(&mut h, SHARD, story, &window.variant(dark), false);
@@ -228,6 +233,8 @@ fn search_no_match() {
             usage_env_disabled(&mut host);
             host.ui.search = rune::TextEdit::new("zzzz");
             let mut h = Harness::mount_golden(host, shell, window.viewport, dark);
+            // The capture types the query, so the field has the focus.
+            h.focus(SEARCH_KEY);
             h.settle();
             snap(&mut h, "search-no-match", &window.variant(dark));
             assert_story(&mut h, SHARD, "search-no-match", &window.variant(dark), false);
