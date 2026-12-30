@@ -4,6 +4,7 @@ use aiden_approvals::approval_mode::{APPROVAL_MODES, ApprovalMode, approval_mode
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
+use aiden_ui::shape::ShapeExt;
 use aiden_ui::{FocusExt, Motion, Pal, Type};
 use rune::{Align, El, Key, KeyEvent, Side, Tx, col, el, icon, row, text};
 
@@ -237,7 +238,7 @@ pub fn approvals_chip<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
         .focus_default(p)
         .items_center()
         .min_h(32.0)
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .press_fill(p.list_selection);
 

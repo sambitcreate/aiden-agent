@@ -221,6 +221,7 @@ pub fn spec_sized(size: (f32, f32)) -> rune::AppSpec<App> {
     rune::AppSpec {
         min_size: Some((MIN_MAIN_WINDOW_SIZE.0 as f32, MIN_MAIN_WINDOW_SIZE.1 as f32)),
         scenes: scenes::SCENES,
+        families: aiden_ui::typo::FONT_SLOTS,
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -276,6 +277,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     let overlay_host = std::sync::Arc::new(std::sync::OnceLock::<rune::AppHandle<App>>::new());
     let overlay_host_for_init = std::sync::Arc::clone(&overlay_host);
     let mut app = rune::App::new(spec_sized(initial_window_size(state)))
+        .font_smoothing(aiden_ui::platform::launch_font_smoothing())
         .init(move || {
             let mut app = init();
             app.attach_quick_chat_bridge(bridge_for_init);

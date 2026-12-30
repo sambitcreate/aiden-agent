@@ -467,7 +467,7 @@ fn find_in_chat_cmd_f_highlights_steps_and_returns_focus_on_escape() {
 #[test]
 fn find_in_chat_searches_an_empty_chats_empty_state() {
     use aiden_feature_transcript::chat_find_bar::{CHAT_FIND_BAR_KEY, CHAT_FIND_INPUT_KEY};
-    use aiden_feature_transcript::list::{EMPTY_STATE_SLOT_KEY, FOOTER_KEY, TRANSCRIPT_KEY};
+    use aiden_feature_transcript::list::{EMPTY_STATE_SLOT_KEY, TRANSCRIPT_KEY};
 
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
@@ -497,11 +497,10 @@ fn find_in_chat_searches_an_empty_chats_empty_state() {
     });
 
     let [_, top, _, _] = app.h.by_key(TRANSCRIPT_KEY).expect("transcript").info.rect;
-    let [_, footer_top, _, _] = app.h.by_key(FOOTER_KEY).expect("composer dock").info.rect;
-    let [_, y, _, h] = app.h.by_key("draft-empty-state").expect("empty state").info.rect;
-    let centre = y + h / 2.0;
-    let expected = (top + footer_top) / 2.0;
-    assert!((centre - expected).abs() <= 1.0, "empty state centred: {centre} vs {expected}");
+    // `min-h-full` in a box with only a minimum height is no height (chat-pane.tsx:6234,
+    // ui-scroll-area.tsx:736): main's own picture has the state at the top.
+    let [_, y, _, _] = app.h.by_key("draft-empty-state").expect("empty state").info.rect;
+    assert!((y - top).abs() <= 1.0, "empty state at the top: {y} vs {top}");
 
     app.h.focus(aiden_desktop::view::COMPOSER_INPUT_KEY);
     app.press("mod+f");

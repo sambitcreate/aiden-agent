@@ -375,11 +375,12 @@ fn diff_card(files: &[TurnDiffFile], additions: u32, deletions: u32, p: &Pal, t:
     };
     let [red, green, _] = &p.support;
     let counted = format!("{additions} additions, {deletions} deletions");
+    let figures = TextStyle { weight: t.small_strong.weight, ..mono };
     let mut counts = row()
         .items_center()
         .gap(6.0)
-        .child(text(format!("+{additions}")).font(mono).color(green.fill))
-        .child(text(format!("\u{2212}{deletions}")).font(mono).color(red.fill));
+        .child(text(format!("+{additions}")).font(figures).color(green.fill))
+        .child(text(format!("\u{2212}{deletions}")).font(figures).color(red.fill));
     if let Some((greens, reds)) = proportion_blocks(additions, deletions) {
         let block = |index: usize| match index {
             i if i < greens => green.fill,

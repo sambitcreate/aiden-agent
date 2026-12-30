@@ -1,0 +1,28 @@
+{
+  "tree": {
+    "rust_only": [
+      [
+        "button",
+        "Context usage, 3 percent"
+      ]
+    ],
+    "react_only": [
+      [
+        "button",
+        "Context usage, 2 percent",
+        1
+      ]
+    ],
+    "reason": "The capture's 2 percent is a figure written into its fixture (parity/fixtures/desktop/stories/chat-history.json: 2,178 tokens before the first message). The app counts them: v0.75.0's own code (context-pressure.ts, run on this workspace) gives 3,210 tokens, which is 3 percent."
+  },
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "1620b0c91403fd34",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the card's corners, the copy icon and the split button's line differs by a pixel. The workspace note breaks one word later: main asks Chromium to avoid a lone last word (text-pretty, chat-approval-card.tsx:714), which Rune can only do for the whole app at once (LATER.md). The return arrow of Allow once comes from another of the system's symbol fonts and is smaller (LATER.md). A cut chat name loses the space before its three dots. Context usage reads 3 percent, the capture 2 (see the tree's reason). The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "a3f1bad978ea61a3",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the card's corners, the copy icon and the split button's line differs by a pixel. The workspace note breaks one word later: main asks Chromium to avoid a lone last word (text-pretty, chat-approval-card.tsx:714), which Rune can only do for the whole app at once (LATER.md). The return arrow of Allow once comes from another of the system's symbol fonts and is smaller (LATER.md). A cut chat name loses the space before its three dots. Context usage reads 3 percent, the capture 2 (see the tree's reason). The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
+    }
+  }
+}

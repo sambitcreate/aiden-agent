@@ -208,7 +208,7 @@ pub fn app_frame_error_card<H: AppFrameErrorCardHost + 'static>(
         .padding(12.0)
         .radius(RADII.button)
         .fill(p.status(Tone::Red).surface)
-        .child(text(heading).key("app-frame-error-heading").font(t.strong).color(p.text).wrap())
+        .child(text(heading).key("app-frame-error-heading").font(t.strong_plain).color(p.text).wrap())
         .child(message_el);
 
     if is_long {

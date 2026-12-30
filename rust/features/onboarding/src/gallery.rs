@@ -730,14 +730,11 @@ fn gallery_tile(feature: &GalleryFeature, platform: Platform, width: f32, column
         .w(w)
         .min_h(min_h)
         .radius(RADII.card)
-        .clip_rounded(RADII.card)
         .fill(fill)
         .hover_fill(hover_fill)
         .hover_group()
-        .padding(12.0)
-        .gap(6.0)
-        .child(art_layer)
-        .child(reveal);
+        // The corners clip inside the surface: Rune clips an element's own shadow with it.
+        .child(col().w_full().grow(1.0).clip_rounded(RADII.card).padding(12.0).gap(6.0).child(art_layer).child(reveal));
     for s in p.elevation.control {
         tile = tile.box_shadow(to_shadow(s));
     }

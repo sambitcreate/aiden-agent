@@ -2,11 +2,11 @@
   "pictures": {
     "aiden-dark-14": {
       "react": "19e3e1d525e1a201",
-      "reason": "Same layout, colours and text; only the smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The text cursor is drawn; the capture hides it."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The theme tiles are a fraction of a pixel high, so some edges below them land one row apart. The text cursor is drawn; the capture hides it."
     },
     "aiden-light-14": {
       "react": "d3ede04c616a7f5d",
-      "reason": "Same layout, colours and text; only the smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The text cursor is drawn; the capture hides it."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The theme tiles are a fraction of a pixel high, so some edges below them land one row apart. The text cursor is drawn; the capture hides it."
     }
   }
 }

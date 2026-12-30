@@ -200,7 +200,6 @@ pub fn reasoning_visibility_control<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    use aiden_ui::ShapeExt;
     let label = if visible { "Hide local model reasoning" } else { "Show local model reasoning" };
     let ink = if visible { p.text2 } else { p.text3 };
     let glyph = if visible { &aiden_icons::lucide::EYE } else { &aiden_icons::lucide::EYE_OFF };
@@ -215,10 +214,13 @@ pub fn reasoning_visibility_control<S: 'static>(
         .gap(6.0)
         .px(8.0)
         .py(2.0)
-        .button_shape()
+        // `role="switch"` stays out of the shared button shape (styles.css:677), so its own
+        // `rounded-button` rounds the 28 px pill fully.
+        .radius(aiden_theme::generated::RADII.button)
         .fill(p.control.alpha(p.control.a * 0.5))
         .child(rune::icon(glyph, 14.0).color(ink))
-        .child(text("Reasoning").font(t.small).color(ink).nowrap());
+        // `button { font: inherit }` (styles.css:672) outranks the control's `text-small`.
+        .child(text("Reasoning").font(t.button).color(ink).nowrap());
     if disabled {
         switch = switch.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
     } else {

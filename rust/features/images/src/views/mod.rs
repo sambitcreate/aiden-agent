@@ -15,6 +15,7 @@ pub mod viewer;
 pub mod workflow_grid;
 
 use aiden_theme::generated::RADII;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
@@ -216,7 +217,7 @@ pub(crate) fn tab_bar<H: ImagesHost, V: Copy + PartialEq + 'static, const N: usi
                 .h(28.0)
                 .px(12.0)
                 .items_center()
-                .radius(RADII.menu)
+                .button_shape()
                 .fill(if selected { p.control } else { aiden_ui::pal::CLEAR })
                 .hover_fill(p.control)
                 .focus_default(&p)

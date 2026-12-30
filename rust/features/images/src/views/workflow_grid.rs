@@ -5,6 +5,7 @@ use aiden_create_images::schema::WorkflowSummary;
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt as _;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::menu_trigger;
 use rune::{Cursor, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
@@ -110,7 +111,7 @@ fn card<H: ImagesHost>(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .radius(RADII.card)
+        .button_shape()
         .label(workflow.title.clone())
         .cursor(Cursor::Default)
         .focusable(true)

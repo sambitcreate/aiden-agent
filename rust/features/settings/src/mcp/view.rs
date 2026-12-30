@@ -523,7 +523,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .w_full()
                 .min_w(0.0)
                 .gap(12.0)
-                .child(text("Yours").role("heading").level(2).label("Yours").font(t.large_strong).color(p.text).mx(4.0))
+                .child(
+                    text("Yours").role("heading").level(2).label("Yours").font(t.settings_group).color(p.text).mx(4.0),
+                )
                 .child(tiles),
         );
     }
@@ -608,7 +610,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let directory_title = row()
         .items_center()
         .gap(6.0)
-        .child(text(dir_heading).role("heading").level(2).label(dir_heading).font(t.large_strong).color(p.text))
+        .child(text(dir_heading).role("heading").level(2).label(dir_heading).font(t.settings_group).color(p.text))
         .child(info_hint(
             host,
             MCP_DIRECTORY_HINT_KEY,

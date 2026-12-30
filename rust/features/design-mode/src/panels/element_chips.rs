@@ -8,6 +8,7 @@
 use aiden_design_core::element_chips::{DesignChip, HandoffReadyState, design_chip_detail, design_chip_labels};
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::focus::FocusExt;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
@@ -207,7 +208,7 @@ pub fn design_element_chips_view<S: 'static>(host: &S, hooks: DesignElementChips
                 .size(40.0, 40.0)
                 .items_center()
                 .justify_center()
-                .radius(RADII.control)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .focus_fill(p.list_selection)
                 .focus_default(p)

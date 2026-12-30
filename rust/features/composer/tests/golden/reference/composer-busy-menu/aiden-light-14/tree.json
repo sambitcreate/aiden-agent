@@ -1,0 +1,56 @@
+{
+  "role": "menu",
+  "name": "Choose message action",
+  "states": [
+    "focused"
+  ],
+  "children": [
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "menuitemradio",
+          "name": "Steer Add guidance without stopping",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Steer",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Add guidance without stopping",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "menuitemradio",
+          "name": "Queue Run after this response",
+          "states": [
+            "checked"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Queue",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Run after this response",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

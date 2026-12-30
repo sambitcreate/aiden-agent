@@ -1,0 +1,955 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "listbox",
+          "name": "Slash commands",
+          "states": [],
+          "children": [
+            {
+              "role": "option",
+              "name": "Approvals Review how this workspace's chats ask before acting.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Approvals",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review how this workspace's chats ask before acting.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open Aiden Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open Aiden",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Ask a side question Ask about this chat without adding a message to its history.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Ask a side question",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Ask about this chat without adding a message to its history.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Clone chat Copy this visible conversation into a new chat.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Clone chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Copy this visible conversation into a new chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Compact chat Compact this chat using the engine selected in Settings.",
+              "states": [
+                "selected"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Compact chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Compact this chat using the engine selected in Settings.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Compact with LLM Use your chat model to summarize context once. Takes time and uses model tokens.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Compact with LLM",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Use your chat model to summarize context once. Takes time and uses model tokens.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Compact with VCC Try experimental local pi-vcc compaction once. No summarization call.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Compact with VCC",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Try experimental local pi-vcc compaction once. No summarization call.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Connectors Connect apps and tool servers, and check their status.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Connectors",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Connect apps and tool servers, and check their status.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Copy latest response Copy the latest assistant response.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Copy latest response",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Copy the latest assistant response.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Delete chat Delete this chat after you confirm.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Delete chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Delete this chat after you confirm.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open in editor Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open in editor",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle Environment Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle Environment",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Export chat Save a versioned Aiden chat file.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Export chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Save a versioned Aiden chat file.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Follow this pull request Tell this chat about failed checks, merge conflicts and reviewers' comments until it is merged.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Follow this pull request",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Tell this chat about failed checks, merge conflicts and reviewers' comments until it is merged.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Fork from a turn Start a new chat from a completed turn.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Fork from a turn",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Start a new chat from a completed turn.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Keep going until done Aiden keeps working in new rounds until the goal is done, up to 50. Type /goal pause, resume or clear to change it.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Keep going until done",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Aiden keeps working in new rounds until the goal is done, up to 50. Type /goal pause, resume or clear to change it.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Keyboard shortcuts Review and customize keyboard shortcuts.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Keyboard shortcuts",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review and customize keyboard shortcuts.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Connect a provider Open provider connections.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Connect a provider",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open provider connections.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Sign out of a provider Unavailable: There is no authenticated provider to sign out.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Sign out of a provider",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "There is no authenticated provider to sign out.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Choose model Open the current model selector.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose model",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open the current model selector.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Rename chat Rename the current chat.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Rename chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Rename the current chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "New chat Start a new chat in this workspace.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "New chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Start a new chat in this workspace.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Manage providers Review providers and model catalogs.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Manage providers",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review providers and model catalogs.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle Quick View Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle Quick View",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Search chats Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Search chats",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open code review Open the workspace Review destination.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open code review",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open the workspace Review destination.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Session details Review stored details for this Aiden chat.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Session details",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review stored details for this Aiden chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open Settings Open Aiden settings.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open Settings",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open Aiden settings.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle sidebar Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle sidebar",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Manage skills Open configured and discovered skills.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Manage skills",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open configured and discovered skills.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle terminal Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle terminal",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Change appearance Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Change appearance",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Until a check passes Keep going until a check, such as your tests, passes: Aiden runs it after each answer and keeps fixing, 5 checks at most.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Until a check passes",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Keep going until a check, such as your tests, passes: Aiden runs it after each answer and keeps fixing, 5 checks at most.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Visualize Ask Aiden to draw an inline chart, diagram, or interactive explainer.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Visualize",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Ask Aiden to draw an inline chart, diagram, or interactive explainer.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "New isolated worktree Unavailable: This workspace is not an available Git worktree source.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "New isolated worktree",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This workspace is not an available Git worktree source.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "35 commands.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "textbox",
+          "name": "Follow up",
+          "states": [
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "/",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Attach files or images",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "status",
+          "name": "",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Thinking",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Medium",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Choose model",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "GPT-5",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Start voice input",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Send message",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

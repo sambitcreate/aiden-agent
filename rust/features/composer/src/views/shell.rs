@@ -21,7 +21,7 @@ use aiden_slash::core::{
     SelectedSkillComposerAction, SelectedSkillInvocation, SelectedSkillStatus, SkillCatalogState, SlashResult,
     SlashSession, SlashSessionKind, rank_slash_results, selected_skill_composer_reducer, selected_skill_status,
 };
-use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::button::{Button, Size, Variant, action_group};
 use aiden_ui::components::field::{Density, Focus, textarea};
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, PopupMotion, dialog, dialog_footer, menu_trigger,
@@ -1205,7 +1205,7 @@ pub fn slash_palette_view<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type
 }
 
 /// The slash palette: an out-of-flow overlay over the shell's top edge (`absolute inset-x-3
-/// bottom-full mb-2 rounded-dialog bg-popover/98 shadow-popover`), so it never resizes the dock.
+/// bottom-full mb-2 rounded-dialog bg-popover shadow-popover`), so it never resizes the dock.
 fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: &Pal, t: &Type) -> El {
     let Some(session) = slash_session(host) else { return el() };
     let width = (host.composer().shell_width - 24.0).max(0.0);
@@ -1311,8 +1311,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
                         icon(command_icon(command.icon), 18.0).color(if on { p.text } else { p.text2 }).a11y_hidden(),
                     ))
                     .child(row().min_w(0.0).grow(1.0).child(title_el))
-                    .children(detail)
-                    .child(el().key(id).a11y_hidden());
+                    .children(detail);
                 if !available {
                     item = item.opacity(0.45);
                 }
@@ -1440,8 +1439,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
                                 )
                                 .child(text(source).font(t.small).color(p.text3).truncate().max_w(112.0)),
                         )
-                        .children(detail)
-                        .child(el().key(id).a11y_hidden());
+                        .children(detail);
                     if !available {
                         item = item.opacity(0.45);
                     }
@@ -1454,19 +1452,19 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
     let _ = label;
     let mut palette = col()
         .key("slash-palette-overlay")
-        .clip_rounded(aiden_theme::generated::RADII.dialog)
         .radius(aiden_theme::generated::RADII.dialog)
-        .fill(p.popover.alpha(p.popover.a * 0.98))
+        .fill(p.popover)
         // `bottom-full mb-2` against `.composer-responsive`: `.composer-shell` pulls up `-mt-1`
         // (-4 pt), so the palette sits 4 pt above `COMPOSER_KEY` (36 pt when the context bar shows).
         .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, if has_context_bar { 36.0 } else { 4.0 })
-        .raise()
-        .child(list);
+        .raise();
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let mut body = col().w_full().min_h(0.0).shrink().clip_rounded(aiden_theme::generated::RADII.dialog).child(list);
     if width > 0.0 {
         palette = palette.w(width);
     }
     if truncated {
-        palette = palette.child(
+        body = body.child(
             text("Refine the query to see more results.")
                 .font(t.mini)
                 .color(p.text3)
@@ -1493,7 +1491,8 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
             format!("{command_count} command{}.", if command_count == 1 { "" } else { "s" })
         }
     };
-    palette = palette.child(sr_only(row().role("status").child(text(announcement).font(t.small).color(p.text3))));
+    palette =
+        palette.child(body).child(sr_only(row().role("status").child(text(announcement).font(t.small).color(p.text3))));
     shadows(palette, p.elevation.popover)
 }
 
@@ -1547,13 +1546,21 @@ fn queued_row<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
             Button::<H>::new("queued-toggle-pause", if paused { "Resume queue" } else { "Pause queue" })
                 .variant(Variant::Transparent)
                 .size(Size::Small)
-                .padding(4.0)
+                // `button { font: inherit }` is unlayered: the header's `text-small` wins.
+                .content(text(if paused { "Resume queue" } else { "Pause queue" }).font(t.small).color(p.text).nowrap())
                 .on_press(move |h: &mut H, _| h.set_queue_paused(!paused))
                 .build(p, t),
         );
 
     let count = queued.len();
-    let mut list = col().role("list").w_full();
+    // `max-h-44 overflow-y-auto`, with the gutter `scrollbar-gutter: stable` reserves.
+    let mut list = col()
+        .key("queued-messages-list")
+        .role("list")
+        .w_full()
+        .pr(SCROLLBAR_GUTTER)
+        .max_h(176.0)
+        .scroll(rune::ScrollSpec::default());
     for (idx, message) in queued.iter().enumerate() {
         let ordinal = idx + 1;
         let id_move = message.id.clone();
@@ -1586,7 +1593,7 @@ fn queued_row<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                     .h(32.0)
                     .items_center()
                     .justify_center()
-                    .radius(aiden_theme::generated::RADII.control)
+                    .button_shape()
                     .hover_fill(p.list_hover)
                     .child(icon(&lucide::GRIP_VERTICAL, 14.0).color(p.text3).a11y_hidden())
                     .on_key(move |h: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
@@ -2202,8 +2209,8 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
                 submit(h, tx);
             }
         })
+        .flat()
         .build(p, t)
-        // `.squircle-action-group > button { border-radius: 0 }`: the group rounds the ends.
         .flush()
         .label(action)
         .aria_disabled(!can_submit)
@@ -2270,20 +2277,13 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
                     open_busy_menu(h, tx);
                 }
             })
+            .flat()
             .build(p, t)
-            .flush()
             .w(24.0)
             .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(ink).a11y_hidden()),
         open,
     );
-    let group = row()
-        .key(BUSY_GROUP_KEY)
-        .items_center()
-        .squircle(aiden_theme::generated::RADII.button)
-        .clip_rounded(aiden_ui::shape::squircle_radius(aiden_theme::generated::RADII.button))
-        .opacity(if can_submit { 1.0 } else { 0.6 })
-        .child(send)
-        .child(chevron);
+    let group = action_group(p, BUSY_GROUP_KEY, send, chevron).opacity(if can_submit { 1.0 } else { 0.6 });
     // The menu sits beside the group, not in it: the group clips to its squircle.
     let mut out = row().items_center().child(group);
     if open {
@@ -2345,8 +2345,9 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
                 .disabled(snap.stopping)
                 .on_press(|h: &mut H, _| h.stop())
                 .build(p, t)
-                // `<Square className="fill-current" />`: lucide's 18-of-24 square, rx 2, filled.
-                .child(el().w(12.0).h(12.0).radius(4.0 / 3.0).fill(ink).a11y_hidden())
+                // `<Square className="fill-current" />`: lucide's 18-of-24 square, rx 2, filled, and
+                // its stroke, which adds 1 of 24 on every side.
+                .child(el().w(40.0 / 3.0).h(40.0 / 3.0).radius(2.0).fill(ink).a11y_hidden())
                 .help("Stop generating (Esc from an empty message)")
                 .shortcut_hint("Escape"),
         );
@@ -2416,7 +2417,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         chat_id: &snap.chat_id,
     });
     let voice_previewing = host.voice_input().is_some_and(|v| v.previewing);
-    let editor = text_input(&state.edit, t.regular)
+    let editor = text_input(&state.edit, t.button)
         .key(COMPOSER_INPUT_KEY)
         .read_only(voice_previewing)
         // React's textarea has no `aria-label`: its accessible name is the placeholder.
@@ -2675,8 +2676,13 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .min_w(0.0)
         .padding(10.0)
         .squircle(aiden_theme::generated::RADII.composer)
-        // `.composer-shell:focus-within`: the surface takes 2% of the primary text colour.
-        .fill(if state.focused { css_mix(p.popover, p.text, 98.0) } else { p.popover })
+        // `.composer-shell:focus-within`: the surface takes 2% of the primary text colour. The
+        // busy menu and the context popover are portals in main: focus in them is outside.
+        .fill(if state.focused && !state.busy_menu_open && !state.meter_open {
+            css_mix(p.popover, p.text, 98.0)
+        } else {
+            p.popover
+        })
         .on_layout(|h: &mut H, rect: [f32; 4]| h.composer_mut().shell_width = rect[2])
         .on_focus_within_change(|h: &mut H, inside: bool, _tx: &mut Tx| h.composer_mut().focused = inside)
         .on_key_preview(|host: &mut H, value: &KeyEvent, tx: &mut Tx| shell_keys(host, value, tx))
@@ -2772,12 +2778,14 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
 /// composer sits in the same keyed column with or without them, as in React, where the blocks
 /// are siblings above it: a block docking mid-gesture (the agent's todo panel lands when the
 /// running reply reports it) must not remount the composer, which would cancel a held press
-/// and move focus out of it.
+/// and move focus out of it. Every page gives this dock main's `pt-3`, which in main lies under
+/// the blocks and not above them, so blocks reach over it.
 fn dock(docked: Vec<El>, composer: El, lead: f32) -> El {
+    let above = if docked.is_empty() || lead <= 0.0 { 0.0 } else { -12.0 };
     let composer = if docked.is_empty() { composer } else { composer.mt(lead) };
     // Only the approval card gives up room (`ScrollAreaFooterStack`); the composer keeps its own,
     // and `justify_end()` lets any remaining overflow leave through the top so input & Send stay in view.
-    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0).justify_end();
+    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0).mt(above).justify_end();
     for block in docked {
         out = out.child(block);
     }
@@ -2843,6 +2851,9 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
             .transition(rune::Transition::offset(0.0, 8.0).combined(rune::Transition::opacity()))
             .transition_motion(motion, motion)
             .child({
+                // A draft's setup bar is `min-h-8 pb-2 pt-1`, a started chat's shorter summary
+                // `min-h-7 pb-1.5 pt-0.5` (composer.tsx:3978).
+                let (min_h, top, bottom) = if summary.is_some() { (28.0, 2.0, 6.0) } else { (32.0, 4.0, 8.0) };
                 let mut content = row()
                     .key("composer-context-content")
                     .mx(12.0)
@@ -2858,9 +2869,9 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                         p.window_base,
                     ))
                     .px(6.0)
-                    .min_h(32.0)
-                    .pt(4.0)
-                    .pb(8.0);
+                    .min_h(min_h)
+                    .pt(top)
+                    .pb(bottom);
                 if let Some(remote) = remote {
                     content = content.child(remote);
                 } else if full {
@@ -2901,6 +2912,8 @@ pub fn view<H: ComposerHost + 'static>(host: &H, cx: &Cx<H>) -> El {
             workspace,
             &snap.workspaces,
             Some(|host: &mut H, tx: &mut Tx| open_picker(host, tx)),
+            // The page's own text: `line-height: 1.5` at the regular step.
+            rune::TextStyle { line_height: 21.0, ..t.regular },
             &p,
             &t,
         )));

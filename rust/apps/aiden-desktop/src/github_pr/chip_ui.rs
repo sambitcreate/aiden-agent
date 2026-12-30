@@ -262,7 +262,7 @@ fn popover(app: &App, p: &Pal, t: &Type) -> El {
 fn pr_row(app: &App, view: &ChatPullRequestView, current: bool, p: &Pal, t: &Type) -> El {
     let mut title = row().min_w(0.0).items_center().gap(6.0).child(
         text(format!("#{}{}", view.number, view.title.as_deref().map(|t| format!(" {t}")).unwrap_or_default()))
-            .font(t.small_strong)
+            .font(t.small_strong_plain)
             .color(p.text)
             .truncate(),
     );

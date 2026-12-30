@@ -210,7 +210,14 @@ impl<S: 'static> ChatRow<S> {
                     .justify_center()
                     .radius(RADII.pill)
                     .fill(p.control)
-                    .child(text(hint.clone()).font(look.t.mini).color(p.text3)),
+                    .child(
+                        text(hint.clone())
+                            .font(
+                                rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..look.t.mini }
+                                    .features(aiden_ui::typo::TABULAR),
+                            )
+                            .color(p.text3),
+                    ),
             );
         }
         if let Some((ctx, labels)) = self.context {

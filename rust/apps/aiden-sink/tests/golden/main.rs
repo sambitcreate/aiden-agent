@@ -91,7 +91,6 @@ const RECT_DIVERGENCES: &[(&str, &str)] = &[
     ),
     ("sidebar-rows", "case height differs from React in 3 of 9 variants"),
     ("text", "Kbd caps match in size; the text rows above them sit 1-4 pt higher in 6 of 9 variants"),
-    ("textarea", "case height differs from React in 9 of 9 variants"),
 ];
 const PIXEL_DIVERGENCES: &[(&str, &str)] = &[
     ("badge", "fills differ outside text and corners, max ΔE2000 83"),

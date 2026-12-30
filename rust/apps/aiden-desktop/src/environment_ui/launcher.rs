@@ -190,7 +190,7 @@ pub(super) fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
                 .w_full()
                 .padding(20.0)
                 .child(address_field(s, !tools.has_workspace || ui.git_busy, p, t))
-                .child(text("Tools").role("heading").level(2).font(t.large_strong).color(p.text).mb(12.0))
+                .child(text("Tools").role("heading").level(2).font(t.large_plain).color(p.text).mb(12.0))
                 .child(grid)
                 .child(
                     text("Open tools beside your chat. Use + to open another tab.")

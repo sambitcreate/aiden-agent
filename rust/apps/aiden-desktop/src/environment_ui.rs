@@ -2262,7 +2262,7 @@ fn branch_picker_popover(s: &App) -> El {
                 None
             };
             let mut label_col =
-                col().min_w(0.0).grow(1.0).child(text(b.clone()).font(t.small_strong).color(p.text).truncate());
+                col().min_w(0.0).grow(1.0).child(text(b.clone()).font(t.small_strong_plain).color(p.text).truncate());
             if let Some(caption) = caption {
                 label_col = label_col.child(text(caption).font(t.small).color(p.text3).truncate());
             }
@@ -2280,7 +2280,13 @@ fn branch_picker_popover(s: &App) -> El {
         // `Remote tracking refs`: listed for reference, switching needs a local branch first.
         if !probe.remote_branches.is_empty() {
             list = list.child(
-                text("Remote tracking refs").font(t.small_strong).color(p.text3).px(8.0).pt(8.0).pb(4.0).a11y_hidden(),
+                text("Remote tracking refs")
+                    .font(t.small_strong_plain)
+                    .color(p.text3)
+                    .px(8.0)
+                    .pt(8.0)
+                    .pb(4.0)
+                    .a11y_hidden(),
             );
             let lowered = query.to_lowercase();
             for name in probe.remote_branches.iter().filter(|n| format!("remote {n}").to_lowercase().contains(&lowered))
@@ -2294,7 +2300,7 @@ fn branch_picker_popover(s: &App) -> El {
                             col()
                                 .min_w(0.0)
                                 .grow(1.0)
-                                .child(text(name.clone()).font(t.small_strong).color(p.text).truncate())
+                                .child(text(name.clone()).font(t.small_strong_plain).color(p.text).truncate())
                                 .child(text("Create a local branch to switch").font(t.small).color(p.text3).truncate()),
                         ),
                 );
@@ -2314,7 +2320,7 @@ fn branch_picker_popover(s: &App) -> El {
             let q = if show_create { query.clone() } else { String::new() };
             let mut item = option_row("branch-option-create".to_owned(), label.clone())
                 .child(rune::icon(&lucide::PLUS, 16.0).color(p.text2).a11y_hidden())
-                .child(text(label).font(t.small_strong).color(p.text2).truncate());
+                .child(text(label).font(t.small_strong_plain).color(p.text2).truncate());
             if create_disabled {
                 item = item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
             } else {
@@ -2345,7 +2351,7 @@ fn branch_picker_popover(s: &App) -> El {
                 .py(6.0)
                 .radius(RADII.control)
                 .child(rune::icon(&lucide::FOLDER_GIT_2, 16.0).color(p.text2))
-                .child(text(label).font(t.small_strong).color(p.text2).truncate());
+                .child(text(label).font(t.small_strong_plain).color(p.text2).truncate());
             if create_disabled {
                 item = item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
             } else {

@@ -651,7 +651,7 @@ fn list_header<H: WorkspaceSettingsHost>(
         .min_w(0.0)
         .items_center()
         .gap(6.0)
-        .child(text(title.to_owned()).font(t.large_strong).color(p.text))
+        .child(text(title.to_owned()).font(t.large_plain).color(p.text))
         .child(text(format!("· {count}")).font(t.regular).color(p.text2));
 
     let mut top = row().w_full().items_center().gap(8.0).px(4.0).mb(12.0).child(heading);

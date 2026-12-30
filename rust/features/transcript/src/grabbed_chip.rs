@@ -8,6 +8,7 @@ use aiden_shared::browser_element_grab::{
     parse_grabbed_elements,
 };
 use aiden_transcript_core::effects::TranscriptEffect;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{El, Key, Tx, col, el, icon, row, text};
 
@@ -61,7 +62,7 @@ pub fn user_chips<H: TranscriptHost + 'static>(
             .gap(6.0)
             .min_h(36.0)
             .px(10.0)
-            .radius(aiden_theme::generated::RADII.control)
+            .button_shape()
             .fill(if open { p.list_selection } else { p.control })
             .hover_fill(if open { p.list_selection } else { p.control_hover })
             .on_press(move |h: &mut H| {

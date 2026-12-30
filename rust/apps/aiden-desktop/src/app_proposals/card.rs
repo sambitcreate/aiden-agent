@@ -576,7 +576,11 @@ fn secret_field(
     if busy {
         shell = shell.opacity(DISABLED_OPACITY).disabled(true);
     }
-    let mut out = col().w_full().gap(4.0).child(text(label).font(t.mini).color(p.text2)).child(shell);
+    let mut out = col()
+        .w_full()
+        .gap(4.0)
+        .child(text(label).font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.mini }).color(p.text))
+        .child(shell);
     if let Some(description) = &field.description {
         out = out.child(text(description.clone()).font(t.mini).color(p.text3).wrap());
     }

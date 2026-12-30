@@ -2,6 +2,10 @@
 import * as React from "react";
 import { AskUserQuestionComposer } from "../../../../../renderer/components/ask-user-question-composer";
 import { AskUserQuestionCountdown } from "../../../../../renderer/components/ask-user-question-expiry-notice";
+import {
+  ComposerBannerSlot,
+  ComposerBannerStack,
+} from "../../../../../renderer/components/composer-banner-stack";
 import { ASK_USER_QUESTION_VERSION } from "../../../../../renderer/shared/ask-user-question";
 import { ComposerCase } from "./fixtures.jsx";
 
@@ -34,13 +38,18 @@ const prompt = {
 
 export default function Story() {
   return (
-    // The chat pane docks the countdown right above the questionnaire (chat-pane.tsx).
+    // The chat pane docks the countdown in its banner stack above the questionnaire: inside the
+    // composer's column, with the stack's padding below it (chat-pane.tsx).
     <ComposerCase
       above={
-        <AskUserQuestionCountdown
-          expiresAt={new Date(1_700_000_084_000).toISOString()}
-          initialNow={1_700_000_000_000}
-        />
+        <ComposerBannerStack exclusivePrompt>
+          <ComposerBannerSlot group="status" keepDuringExclusivePrompt>
+            <AskUserQuestionCountdown
+              expiresAt={new Date(1_700_000_084_000).toISOString()}
+              initialNow={1_700_000_000_000}
+            />
+          </ComposerBannerSlot>
+        </ComposerBannerStack>
       }
     >
       <AskUserQuestionComposer prompt={prompt} onRespond={() => undefined} />

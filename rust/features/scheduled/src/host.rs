@@ -15,11 +15,20 @@ pub struct ScheduledLook {
     pub m: Motion,
     /// The window size dialogs centre in.
     pub viewport: (f32, f32),
+    /// The page header's left and right padding: it is the window's top bar, so a collapsed
+    /// sidebar and the window's own buttons move its ends (`ScrollArea title`).
+    pub header_pads: (f32, f32),
 }
 
 impl ScheduledLook {
     pub fn new(p: Pal, t: Type) -> Self {
-        Self { p, t, m: Motion::new(false), viewport: (1280.0, 860.0) }
+        Self { p, t, m: Motion::new(false), viewport: (1280.0, 860.0), header_pads: (28.0, 16.0) }
+    }
+
+    /// The same look with the window's header padding.
+    pub fn with_header_pads(mut self, left: f32, right: f32) -> Self {
+        self.header_pads = (left, right);
+        self
     }
 
     /// The same look with the app's motion tokens.

@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "fa6d55fcf7f49462",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the sidebar's and the picker's icons, the row corners and the picker's edge differs by a pixel. The text cursor is drawn; the capture hides it. The shift sign of the shortcut comes from another of the system's symbol fonts and is a hair wider. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "397b810d0dff98f9",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the sidebar's and the picker's icons, the row corners and the picker's edge differs by a pixel. The text cursor is drawn; the capture hides it. The shift sign of the shortcut comes from another of the system's symbol fonts and is a hair wider. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
+    }
+  }
+}

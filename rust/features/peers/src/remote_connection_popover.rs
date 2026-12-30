@@ -147,8 +147,8 @@ fn device_group(
                 .px(8.0)
                 .pt(8.0)
                 .pb(4.0)
-                .child(text(label.to_owned()).font(t.small_strong).color(p.text3))
-                .child(text(devices.len().to_string()).font(t.small_strong).color(p.text3)),
+                .child(text(label.to_owned()).font(t.small_strong_plain).color(p.text3))
+                .child(text(devices.len().to_string()).font(t.small_strong_plain).color(p.text3)),
         );
     for dev in devices {
         section = section.child(device_row(dev, state, now_ms, p, t));

@@ -4,7 +4,7 @@
 use aiden_extensions::btw_shared::{BTW_QUESTION_CODE_POINTS, BtwEventPayload, BtwEventV1, BtwTerminalStatus};
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Variant};
+use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, LiveRegion, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -263,7 +263,7 @@ pub fn btw_card<H: BtwCardHost + 'static>(view: &BtwCardView, draft: &TextEdit, 
 
     let placeholder = if running { "Wait for this answer…" } else { "Ask a follow-up" };
     let send_disabled = running || draft.text.trim().is_empty();
-    let input = text_input(draft, t.regular)
+    let input = text_input(draft, t.button)
         .key(BTW_INPUT_KEY)
         .label("Ask a follow-up side question")
         .placeholder(placeholder, p.text2)
@@ -297,7 +297,9 @@ pub fn btw_card<H: BtwCardHost + 'static>(view: &BtwCardView, draft: &TextEdit, 
     let send_btn = Button::<H>::new(BTW_SEND_KEY, "Ask follow-up side question")
         .variant(Variant::Accent)
         .aria_label("Ask follow-up side question")
-        .content(icon(&lucide::ARROW_UP, 16.0).color(p.text))
+        .size(Size::Small)
+        .icon(&lucide::ARROW_UP)
+        .icon_only()
         .disabled(send_disabled)
         .on_press(move |h: &mut H, _tx: &mut Tx| submit_followup(h, running))
         .build(p, t);
@@ -336,12 +338,17 @@ pub fn btw_card<H: BtwCardHost + 'static>(view: &BtwCardView, draft: &TextEdit, 
             .w_full()
             .radius(RADII.popover)
             .fill(p.popover)
-            .clip_rounded(RADII.popover)
-            .child(header)
-            .child(sep())
-            .child(body)
-            .child(sep())
-            .child(footer),
+            // The corners clip inside the surface: Rune clips an element's own shadow with it.
+            .child(
+                col()
+                    .w_full()
+                    .clip_rounded(RADII.popover)
+                    .child(header)
+                    .child(sep())
+                    .child(body)
+                    .child(sep())
+                    .child(footer),
+            ),
         p.elevation.popover,
     )
 }

@@ -139,6 +139,7 @@ const SECTIONS: [(&str, &[&str]); 8] = [
 /// The shared primitives each story shows, as `module::name` in `aiden_ui::components` (`covers`).
 pub const COVERS: &[(&str, &[&str])] = &[
     ("button-variants", &["button::Button"]),
+    ("button-sizes", &["button::action_group"]),
     ("input", &["field::input", "text::label"]),
     ("textarea", &["field::textarea"]),
     ("select", &["field::select_trigger"]),

@@ -178,7 +178,7 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
         .gap(10.0)
         .radius(RADII.card)
         .fill(p.well)
-        .child(text("Next request").font(t.small_strong).color(p.text));
+        .child(text("Next request").font(t.large_plain).color(p.text));
     if let Some(pr) = &details.pressure {
         let source_note = if pr.source == ContextPressureSource::ProviderAnchored {
             "Anchored to provider-reported usage; the breakdown is estimated."
@@ -217,8 +217,8 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
         .gap(8.0)
         .radius(RADII.card)
         .fill(p.well)
-        .child(text("Session").font(t.small_strong).color(p.text))
-        .child(text(title.to_owned()).font(t.small_strong).color(p.text).wrap())
+        .child(text("Session").font(t.large_plain).color(p.text))
+        .child(text(title.to_owned()).font(t.large_plain).color(p.text).wrap())
         .child(
             row()
                 .w_full()
@@ -240,11 +240,8 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
         );
 
     // Recorded usage section
-    let mut usage_header = row()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .child(text("Recorded usage").font(t.small_strong).color(p.text));
+    let mut usage_header =
+        row().w_full().justify_between().items_center().child(text("Recorded usage").font(t.large_plain).color(p.text));
     if reported {
         let req_noun = if usage.requests == 1 { "request" } else { "requests" };
         usage_header = usage_header

@@ -945,6 +945,7 @@ pub fn started_chat_branch_chip(s: &App, p: &Pal, t: &Type) -> Option<El> {
             .build(p, t)
             .max_w(crate::worktree_send::CHIP_MAX_W)
             .min_w(0.0)
+            .grow(1.0)
             .shrink()
             .help(title)
             .expanded(
@@ -963,7 +964,9 @@ pub fn started_chat_branch_chip(s: &App, p: &Pal, t: &Type) -> Option<El> {
 pub fn composer_branch_control(s: &App, p: &Pal, t: &Type) -> Option<El> {
     if s.open_chat_id().is_some() {
         let chip = started_chat_branch_chip(s, p, t)?;
-        return Some(row().key("composer-branch-strip").items_center().gap(6.0).min_w(0.0).shrink().child(chip));
+        return Some(
+            row().key("composer-branch-strip").items_center().gap(6.0).min_w(0.0).grow(1.0).shrink().child(chip),
+        );
     }
     let active_ws = s.composer_snap.active_workspace_id.as_deref()?;
     let branch = s
@@ -980,6 +983,7 @@ pub fn composer_branch_control(s: &App, p: &Pal, t: &Type) -> Option<El> {
             .items_center()
             .gap(6.0)
             .min_w(0.0)
+            .grow(1.0)
             .shrink()
             .child(crate::worktree_send::composer_branch_control(s, branch, managed, p, t)),
     )

@@ -189,7 +189,7 @@ pub(super) fn disclosure<H: ScheduledViewHost>(
                     .color(p.text2)
                     .a11y_hidden(),
             )
-            .child(text(title.to_owned()).font(t.small_strong).color(p.text2))
+            .child(text(title.to_owned()).font(t.small_strong_plain).color(p.text2))
             .on_press(move |h: &mut H| h.scheduled_editor_action(action())),
     )
 }

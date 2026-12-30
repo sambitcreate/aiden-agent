@@ -1205,7 +1205,7 @@ fn render_frame_shell_header<S: HasDesignCanvasShell>(
     if state.renaming_frame.as_deref() == Some(frame.id.as_str()) {
         header = header.child(rename_field::<S>(state, pal, ty));
     } else {
-        let title = text(frame.title.clone()).font(ty.small_strong).color(pal.text).truncate();
+        let title = text(frame.title.clone()).font(ty.strong_plain).color(pal.text).truncate();
         let mut title = el().min_w(0.0).grow(1.0).child(title);
         if let Some(press) = title_presses::<S>(state, frame) {
             title = press(title);

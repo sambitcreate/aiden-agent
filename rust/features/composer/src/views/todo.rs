@@ -72,7 +72,7 @@ pub fn todo_panel<H: ComposerHost + 'static>(
                 CHIP_KEY,
                 col()
                     .gap(4.0)
-                    .child(text(title).font(t.small_strong).color(p.text))
+                    .child(text(title).font(t.small_strong_plain).color(p.text))
                     .child(text(explanation).font(t.small).color(p.text2).wrap()),
                 m,
                 p,

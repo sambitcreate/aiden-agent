@@ -1,6 +1,7 @@
 //! `ActivityFeed` (`renderer/components/activity-feed.tsx`): a three-row ticker while a turn
 //! runs, one deterministic summary once it settles, expandable to the flat trail.
 
+use aiden_ui::ShapeExt as _;
 use std::collections::BTreeMap;
 
 use aiden_markdown::MarkdownTheme;
@@ -408,7 +409,7 @@ pub fn view_with_slots<H: TranscriptHost + 'static>(
         .role("button")
         .focusable(true)
         .expanded(open)
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         // `.transcript-sticky-header`: sticks just below the overlaid toolbar with an opaque
         // surface fill so scrolled trail text never bleeds through, and draws above its siblings.
         .sticky_top(sticky_inset)

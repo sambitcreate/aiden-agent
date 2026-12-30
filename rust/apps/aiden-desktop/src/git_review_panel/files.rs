@@ -138,7 +138,7 @@ fn file_row(file: &ReviewEntry, selected: bool, mode: ReviewSubtab, p: &Pal, t: 
         .items_center()
         .gap(8.0)
         .px(8.0)
-        .radius(RADII.control)
+        .button_shape()
         .focus_selected(selected)
         .on_press(move |s: &mut App| s.git_review_select(&path))
         .child(
@@ -153,7 +153,7 @@ fn file_row(file: &ReviewEntry, selected: bool, mode: ReviewSubtab, p: &Pal, t: 
             col()
                 .min_w(0.0)
                 .grow(1.0)
-                .child(text(file_name(&file.path).to_owned()).font(t.small_strong).color(p.text).truncate())
+                .child(text(file_name(&file.path).to_owned()).font(t.small_strong_plain).color(p.text).truncate())
                 .child(text(detail).font(t.mini).color(p.text3).truncate()),
         );
     out = if selected { out.fill(p.list_selection) } else { out.hover_fill(p.list_hover) };

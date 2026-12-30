@@ -79,6 +79,7 @@ fn draft_empty_state(s: &App) -> El {
         workspace,
         &snap.workspaces,
         Some(aiden_feature_composer::open_picker::<App>),
+        t.strong,
         &p,
         &t,
     );
@@ -171,7 +172,9 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     if show_get_started {
         let onboarding_look = aiden_feature_onboarding::Look { p, t, m };
         if let Some(strip) = aiden_feature_onboarding::get_started::get_started_strip(s, &onboarding_look) {
-            column = column.child(col().w_full().pb(8.0).child(strip));
+            // The banner stack's 8 px and then the composer column's own `pt-3`, which sits
+            // between the two in main (styles.css:3067).
+            column = column.pt(0.0).child(col().w_full().pb(8.0 + 12.0).child(strip));
         }
     }
     // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
@@ -180,7 +183,8 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
         // NOTE Fix-H1-live: the composer's Send slot swaps to Aiden Live when the draft is empty.
         crate::live::composer_with_primary(s, aiden_feature_composer::composer(s, &m, &p, &t), &p, &t),
     ));
-    let avail_w = (pane_width - qv_inset).max(0.0);
+    // The dock and the transcript above it share the width beside the scrollbar's gutter.
+    let avail_w = (pane_width - qv_inset - aiden_ui::components::shell::SCROLLBAR_GUTTER).max(0.0);
     let mut main = col()
         .key("chat-footer-main")
         .shrink()
@@ -209,8 +213,9 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
 }
 
 /// The draft chat (`/`): the same `main` landmark and "Conversation" region as a chat, whose
-/// scroll body centres the empty state (`flex min-h-full items-center justify-center`), then
-/// the composer dock on the chat column.
+/// scroll body starts with the empty state, then the composer dock on the chat column. Main asks
+/// for a centred one (`flex min-h-full items-center justify-center`), but the box around it has
+/// only a minimum height, of which CSS takes no percentage: the state stays at the top.
 fn draft_page(s: &App, cx: &Cx<App>) -> El {
     let qv_inset = quick_view_chat_inset(s, cx);
     let conv = col()
@@ -225,7 +230,6 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
         .shrink()
         .min_h(0.0)
         .items_center()
-        .justify_center()
         .child(draft_empty_state(s));
     let conv_slot = if qv_inset > 0.0 {
         row()
@@ -241,7 +245,16 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
     };
     // NOTE O-peers4: the machine picker lives in the composer's workspace bar (chat-pane
     // `machinePicker`), drawn by `ComposerHost::context_bar_extra`.
-    col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conv_slot).child(composer_dock(s, cx))
+    // The scroll area keeps its scrollbar's room (`scrollbar-gutter: stable`), as a chat's does.
+    col()
+        .key("chat-body")
+        .role("main")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .pr(aiden_ui::components::shell::SCROLLBAR_GUTTER)
+        .child(conv_slot)
+        .child(composer_dock(s, cx))
 }
 
 /// `chat.isError` with no messages (chat-pane.tsx): "This chat couldn’t be loaded", whose
@@ -338,8 +351,8 @@ pub(crate) fn chat_empty_state(s: &App) -> Option<El> {
 }
 
 /// Empty or failed-load chat page: `main` with the "Conversation" region holding the transcript
-/// scrollport, whose empty-state slot ([`chat_empty_state`]) centres between the top and the
-/// composer dock, and where ⌘F's bar searches it.
+/// scrollport, whose empty-state slot ([`chat_empty_state`]) starts at the top like the draft's,
+/// and where ⌘F's bar searches it.
 fn chat_page(s: &App, cx: &Cx<App>) -> El {
     if let Some(expanded) = crate::subagents_ui::expanded_helper_chat(s) {
         return col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(expanded);
@@ -1111,15 +1124,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Retired and studio routes redirect home on navigation (`App::navigate`); anything
         // else unknown is the full-window not-found page.
         // NOTE R-sched-A2: `/scheduled` is the Scheduled tasks view, inside the chat shell.
-        Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH => chat_shell(
-            s,
-            cx,
-            aiden_feature_scheduled::task_view::render_scheduled_tasks_view(s, &{
-                let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
-                    .with_system_and_tier(cx.system_contrast(), cx.render_tier());
-                crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t)
-            }),
-        ),
+        Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH => {
+            let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
+                .with_system_and_tier(cx.system_contrast(), cx.render_tier());
+            let look = crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t);
+            // Its own title and buttons are the header (`scheduled-tasks-view.tsx:767`).
+            chat_shell_with_top_bar(s, cx, |_local_top_bar| {
+                aiden_feature_scheduled::task_view::render_scheduled_tasks_view(s, &look)
+            })
+        }
         // NOTE V7-10: `/profile`; its header replaces the local top bar, as on the host routes.
         Route::NotFound { pathname } if pathname == crate::profile_page::PROFILE_PATH => {
             aiden_shell::split::chat_shell_with_top_bar(s, cx, |_local_top_bar| crate::profile_page::view(s))

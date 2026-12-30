@@ -2,6 +2,7 @@
 //! address bar (`Search or enter URL`), grab/annotate toggles, device toolbar, overflow menu,
 //! empty/history/local-server start page, error/crash recovery, and CEF sidecar viewport slot.
 
+use aiden_ui::ShapeExt as _;
 use std::rc::Rc;
 
 use aiden_browser::types::{BrowserBounds, BrowserState, BrowserTab, BrowserViewport, BrowserViewportMode};
@@ -1030,7 +1031,7 @@ fn browser_empty_state<H: BrowserHost>(
                     .justify_between()
                     .px(8.0)
                     .py(6.0)
-                    .radius(RADII.control)
+                    .button_shape()
                     .fill(p.control)
                     .on_press(move |h: &mut H, tx: &mut Tx| {
                         h.on_browser_command(

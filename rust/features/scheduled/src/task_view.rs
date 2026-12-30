@@ -550,14 +550,14 @@ fn toolbar<H: ScheduledViewHost>(host: &H, look: &ScheduledLook) -> El {
         .key("scheduled-toolbar")
         .w_full()
         .min_h(52.0)
-        .px(16.0)
+        .pl(look.header_pads.0)
+        .pr(look.header_pads.1)
         .gap(12.0)
         .items_center()
-        .child(
-            row().grow(1.0).min_w(0.0).items_center().gap(8.0).child(
-                text("Scheduled tasks").role("heading").level(1).font(t.strong).color(p.text).truncate().min_w(0.0),
-            ),
-        )
+        .window_drag()
+        .child(row().grow(1.0).min_w(0.0).items_center().gap(8.0).child(
+            text("Scheduled tasks").role("heading").level(1).font(t.strong_plain).color(p.text).truncate().min_w(0.0),
+        ))
         .child(actions)
 }
 
@@ -653,7 +653,7 @@ fn task_row<H: ScheduledViewHost>(
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .radius(RADII.control)
+        .button_shape()
         .focus_fill(p.list_selection)
         .child(copy)
         .on_press(move |h: &mut H| h.scheduled_select_task(Some(select_id.clone())));
@@ -791,6 +791,7 @@ fn suggestions<H: ScheduledViewHost>(host: &H, look: &ScheduledLook) -> El {
                 .gap(12.0)
                 .px(16.0)
                 .py(12.0)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .focus_fill(p.list_selection)
                 .child(
@@ -1006,16 +1007,22 @@ pub fn render_scheduled_tasks_view<H: ScheduledViewHost>(host: &H, look: &Schedu
     }
     main = main.child(grid);
 
-    col().key("scheduled-tasks-view").w_full().h_full().min_h(0.0).fill(p.background).child(toolbar(host, look)).child(
-        col()
-            .key("scheduled-scroll")
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .items_center()
-            .scroll(rune::ScrollSpec::default())
-            .child(main),
-    )
+    let scroller = col()
+        .key("scheduled-scroll")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .items_center()
+        .scroll(rune::ScrollSpec::default())
+        .child(main);
+    col()
+        .key("scheduled-tasks-view")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(p.background)
+        .child(toolbar(host, look))
+        .child(aiden_ui::components::shell::edge_faded(p, scroller))
 }
 
 /// The Scheduled view's overlays: the editor dialog and the delete confirmation. The desktop

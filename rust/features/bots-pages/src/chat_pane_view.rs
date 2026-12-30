@@ -1841,6 +1841,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             t,
         ));
     }
+    let transcript = aiden_ui::components::shell::edge_faded(p, transcript);
     root = root.child(match &hooks.over_transcript {
         Some(add) => add(transcript),
         None => transcript,

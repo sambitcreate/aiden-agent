@@ -1,6 +1,7 @@
 //! The Bot panel's header (`renderer/main/bots/bot-panel-header.tsx`): the Bot's look, name and
 //! three views on Activity, Library and Settings, and a back bar on every focused view.
 
+use aiden_ui::ShapeExt as _;
 use std::rc::Rc;
 
 use aiden_icons::lucide;
@@ -295,7 +296,7 @@ fn name_control<S: 'static>(
         .min_w(0.0)
         .px(10.0)
         .py(2.0)
-        .radius(RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .focus_default(p)
         .child(text(shown).font(t.large_strong).color(if cleared { p.text3 } else { p.text }).truncate().min_w(0.0))
@@ -327,7 +328,7 @@ fn tablist<S: 'static>(tab: BotPanelTab, on_action: &BotPanelHeaderCallback<S>, 
             .focus_selected(selected)
             .px(12.0)
             .py(4.0)
-            .radius(RADII.control)
+            .button_shape()
             .focus_default(p)
             .child(text(label).font(font).color(if selected { p.text } else { p.text2 }).group_color(p.text))
             .on_press(move |s: &mut S, tx: &mut Tx| press(s, tx, BotPanelHeaderAction::SelectTab(entry)))

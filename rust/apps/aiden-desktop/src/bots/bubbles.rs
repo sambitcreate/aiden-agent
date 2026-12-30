@@ -1250,6 +1250,7 @@ pub fn overlay_spec(bounds: SharedRect) -> OverlaySpec<BotBubbleOverlayWindow> {
         ..OverlayOptions::default()
     };
     let spec = OverlaySpec::new("Bot Bubbles", size, overlay_window_view).options(opts).frame_latency(1);
+    let spec = spec.font_smoothing(aiden_ui::platform::launch_font_smoothing());
     spec.release_gpu_after(Duration::from_secs(30)).poll(overlay_window_poll).on_focus(|w, f, _| w.on_focus(f))
 }
 

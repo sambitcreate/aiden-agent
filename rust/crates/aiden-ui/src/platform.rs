@@ -143,6 +143,13 @@ pub fn font_smoothing(host: Host, setting: bool) -> FontSmoothing {
     }
 }
 
+/// What every window of the app launches with: the host's text at the default `fontSmoothing: true`.
+/// Rune's own default on macOS is the heavier `On`, so each `rune::App` and overlay asks for this.
+#[must_use]
+pub fn launch_font_smoothing() -> FontSmoothing {
+    font_smoothing(Host::current(), true)
+}
+
 /// Resolves [`FontSmoothing`] with an optional dev/experimental [`TextRendererPref`] override.
 ///
 /// [`TextRendererPref::Default`] returns the exact output of [`font_smoothing`].

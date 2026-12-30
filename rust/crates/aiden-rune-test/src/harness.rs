@@ -134,6 +134,14 @@ impl<S: 'static> Harness<S> {
         assert_eq!(scale, RENDER_SCALE, "the render contract's deviceScaleFactor is the harness scale");
         let mut harness = Self::mount_scaled(state, view, viewport, dark, scale);
         harness.install_pinned_golden_fonts();
+        if cfg!(target_os = "macos") {
+            // `-webkit-font-smoothing: antialiased`, as every window of the app launches
+            // (`aiden_ui::platform::launch_font_smoothing`); Rune's own default is heavier.
+            harness.rt.set_font_smoothing(rune::text::FontSmoothing::Off);
+            // The app's mono slot (`aiden_ui::typo::FONT_SLOTS`), the face the references show.
+            harness.rt.set_font_families("Inter", "Menlo, Monaco, Consolas");
+            harness.rt.frame(0.0);
+        }
         if contract.reduced_motion {
             harness.rt.set_system_reduced_motion(true);
             harness.rt.frame(0.0);
@@ -439,10 +447,13 @@ impl<S: 'static> Harness<S> {
     /// ([`crate::golden::aria_map::COMPARED_RUNE_STATES`]: checked, selected, expanded,
     /// disabled) of every element with a role, in order (unnamed layout groups skipped). States
     /// come from the AccessKit tree by element key, so an unkeyed element reports none.
+    ///
+    /// Two things read here as in the AccessKit tree, where the element list differs: a table cell
+    /// is named by the words in it, and a link inside a text comes with that text (the element
+    /// list ends with the links).
     pub fn tree(&self) -> serde_json::Value {
         let states = keyed_states(&self.a11y());
-        let nodes: Vec<serde_json::Value> = self
-            .elements()
+        let nodes: Vec<serde_json::Value> = links_in_place(self.elements())
             .into_iter()
             .filter(|e| {
                 let unnamed = e.label.is_none() && e.text.is_none();
@@ -497,6 +508,29 @@ impl<S: 'static> Harness<S> {
         snap.write_png(&path).ok()?;
         Some(path)
     }
+}
+
+/// `elements` with each link of a text (`<text path>#link-<n>`) right after that text's element, and
+/// each unlabelled table cell named by the text in it.
+fn links_in_place(elements: Vec<ElementInfo>) -> Vec<ElementInfo> {
+    let of_text = |e: &ElementInfo| e.path.rsplit_once("#link-").map(|(text, _)| text.to_owned());
+    let (links, mut out): (Vec<_>, Vec<_>) =
+        elements.into_iter().partition(|e| e.role == "link" && of_text(e).is_some());
+    let words: Vec<(String, String)> =
+        out.iter().filter_map(|e| Some((e.path.clone(), e.text.as_ref()?.to_string()))).collect();
+    for cell in out.iter_mut().filter(|e| matches!(e.role, "cell" | "columnheader") && e.label.is_none()) {
+        let inside = format!("{}/", cell.path);
+        let name: Vec<&str> =
+            words.iter().filter(|(path, _)| path.starts_with(&inside)).map(|(_, text)| text.as_str()).collect();
+        if !name.is_empty() {
+            cell.label = Some(name.join(" "));
+        }
+    }
+    for link in links.into_iter().rev() {
+        let at = of_text(&link).and_then(|text| out.iter().position(|e| e.path == text));
+        out.insert(at.map_or(out.len(), |i| i + 1), link);
+    }
+    out
 }
 
 /// Every keyed AccessKit node's compared states, sorted; the first node wins a repeated key.
@@ -559,6 +593,8 @@ mod tests {
         let light = Harness::mount_golden((), base_view, (1280.0, 800.0), false);
         assert_eq!(light.rt.env.scale, RENDER_SCALE);
         assert_base(&light, false);
+        #[cfg(target_os = "macos")]
+        assert_eq!(light.rt.font_smoothing(), rune::text::FontSmoothing::Off, "the weight the app's windows draw with");
         let dark = Harness::mount_golden((), dark_view, (1280.0, 800.0), true);
         assert_eq!(dark.rt.env.scale, RENDER_SCALE);
         assert_base(&dark, true);

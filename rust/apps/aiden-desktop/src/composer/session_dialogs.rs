@@ -4,7 +4,6 @@
 use aiden_json::{Object, Value};
 use aiden_kernel::{Feature, KernelBuilder, KernelError, OverlayRegistration, Slot};
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
-use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Variant};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog_small_description,
@@ -247,7 +246,7 @@ fn provider_row((id, label, kind): (&str, &str, &str), p: &Pal, t: &Type) -> El 
                 col()
                     .min_w(0.0)
                     .items_start()
-                    .child(text(label).font(t.small_strong).color(p.text).truncate())
+                    .child(text(label).font(t.small_strong_plain).color(p.text).truncate())
                     .child(text(kind).font(t.small).color(p.text3).truncate()),
             ),
         )
@@ -261,7 +260,6 @@ fn provider_row((id, label, kind): (&str, &str, &str), p: &Pal, t: &Type) -> El 
         .min_h(44.0)
         .px(12.0)
         .py(8.0)
-        .radius(RADII.control)
 }
 
 fn close_sign_out_list(s: &mut App, tx: &mut Tx) {

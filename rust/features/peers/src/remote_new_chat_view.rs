@@ -117,7 +117,9 @@ pub fn remote_new_chat_view_in_frame<S: 'static>(
         .pl(frame.left_pad)
         .pr(frame.right_pad)
         .py(if frame.min_h > 0.0 { 0.0 } else { 12.0 })
-        .child(row().role("heading").level(1).label("New chat").child(text("New chat").font(t.strong).color(p.text)))
+        .child(
+            row().role("heading").level(1).label("New chat").child(text("New chat").font(t.strong_plain).color(p.text)),
+        )
         .child(remote_host_chip(&snap.host.host, p, t));
     if frame.window_drag {
         header = header.window_drag();

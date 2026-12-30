@@ -425,10 +425,12 @@ fn pip_placeholder() -> PipWindow {
 fn window_spec(tab_id: &str, session: Arc<Mutex<PipSession>>) -> WindowSpec<PipWindow> {
     let spec = rune::AppSpec {
         min_size: Some(PIP_WINDOW_MIN_SIZE),
+        families: aiden_ui::typo::FONT_SLOTS,
         poll: Some(poll),
         ..rune::AppSpec::new(PIP_WINDOW_TITLE, PIP_WINDOW_SIZE, pip_placeholder, view)
     };
     let app = rune::App::new(spec)
+        .font_smoothing(aiden_ui::platform::launch_font_smoothing())
         .init(move || PipWindow { session })
         .frame_latency(1)
         .prewarm_effects(rune::PrewarmEffects::NONE)

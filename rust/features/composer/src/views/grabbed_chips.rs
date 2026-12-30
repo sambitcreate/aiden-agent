@@ -6,6 +6,7 @@ use aiden_shared::browser_element_grab::{
     GrabbedElementContextV1, GrabbedPropValue, format_grabbed_component_hierarchy, format_grabbed_elements_for_prompt,
     format_grabbed_source_location, grabbed_element_thumbnail_id,
 };
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Pal, Type};
@@ -374,7 +375,7 @@ fn popover<H: ComposerHost + 'static>(
                 .gap(4.0)
                 .px(4.0)
                 .py(4.0)
-                .radius(aiden_theme::generated::RADII.menu)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .on_press(|h: &mut H| {
                     let now = h.now_ms();
@@ -436,7 +437,7 @@ pub fn grabbed_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> 
             .min_w(0.0)
             .pl(10.0)
             .pr(6.0)
-            .radius(aiden_theme::generated::RADII.control)
+            .button_shape()
             // `onPointerEnter={scheduleHoverOpen}` / `onPointerLeave={scheduleHoverClose}`.
             .on_hover_change(move |h: &mut H, inside: bool, tx: &mut Tx| {
                 let now = h.now_ms();
@@ -475,7 +476,7 @@ pub fn grabbed_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> 
             .h(32.0)
             .items_center()
             .justify_center()
-            .radius(aiden_theme::generated::RADII.control)
+            .button_shape()
             .hover_fill(p.list_hover)
             .press_fill(p.list_selection)
             .opacity(if disabled { 0.45 } else { 1.0 })

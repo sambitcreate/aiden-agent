@@ -39,7 +39,12 @@ fn pill(
         .radius(RADII.pill)
         .fill(surface)
         .child(icon(glyph, 14.0).color(ink).a11y_hidden())
-        .child(text(word.to_owned()).font(look.t.mini).color(ink).a11y_hidden())
+        .child(
+            text(word.to_owned())
+                .font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..look.t.mini })
+                .color(ink)
+                .a11y_hidden(),
+        )
 }
 
 /// The trailing status, keyed under `key`, and the labels it adds to the row's name. `None` for

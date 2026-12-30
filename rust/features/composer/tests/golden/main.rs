@@ -49,6 +49,9 @@ fn golden_with<S: 'static>(
         h.update(|_, _| {});
         h.settle();
         setup(&mut h);
+        // The capture parks the pointer in the last corner (`reference-shots/lib/stories.mjs:266`).
+        h.hover_at(window.viewport.0 - 1.0, window.viewport.1 - 1.0);
+        h.advance(500.0);
         h.settle();
         // Compare first (a rendered frame names a live region from its text), then write the
         // snapshot even when the comparison failed.
@@ -128,7 +131,10 @@ fn attachment(id: &str, name: &str, mime: &str, kind: AttachmentKind) -> Attachm
 /// The opaque white 240×150 image the React story stages (`PNG` in `fixtures.jsx`).
 fn solid_image(width: u32, height: u32) -> rune::Image {
     let cache = ImageCache::new(std::sync::Arc::new(|| {}));
-    cache.rgba(width, height, vec![255u8; (width * height * 4) as usize])
+    let image = cache.rgba(width, height, vec![255u8; (width * height * 4) as usize]);
+    // The mips are built on a worker; a picture drawn before they are ready has an empty tile.
+    image.wait().expect("a solid image decodes");
+    image
 }
 
 /// The real approval card the shell docks in the slot (the React story's `ChatApprovalCard`),
@@ -154,11 +160,13 @@ fn composer_empty() {
 fn composer_with_draft() {
     golden(
         "composer-with-draft",
-        |h| {
-            h.focus(COMPOSER_INPUT_KEY);
-            h.type_text("Fix the login bug and add a test");
+        none,
+        // The story stages its draft (`initialText`) and leaves the box unfocused.
+        || {
+            let mut host = chatting();
+            host.state.edit = rune::TextEdit::new("Fix the login bug and add a test");
+            host
         },
-        chatting,
     );
 }
 
@@ -259,7 +267,18 @@ fn composer_slash_palette() {
             // selects it (`onPointerMove`), and the capture parks the pointer afterwards.
             h.update(|s, _| s.state.slash.selected = Some("slash-option-command-compact".to_owned()));
         },
-        chatting,
+        || {
+            // The story mounts only `ChatCommandHandlers` (`fixtures.jsx:55`), so the app-wide
+            // commands are listed as unavailable, and no provider is signed in.
+            let mut host = chatting();
+            for name in ["assistant", "editor", "environment", "quick-view", "resume", "sidebar", "terminal", "theme"] {
+                host.unavailable_slash_commands
+                    .insert(name.to_owned(), "This app action is unavailable right now.".to_owned());
+            }
+            host.unavailable_slash_commands
+                .insert("logout".to_owned(), "There is no authenticated provider to sign out.".to_owned());
+            host
+        },
     );
 }
 

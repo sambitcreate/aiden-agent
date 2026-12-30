@@ -2760,7 +2760,7 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
             )));
         }
     }
-    root = root.child(transcript);
+    root = root.child(aiden_ui::components::shell::edge_faded(p, transcript));
 
     if let Some(activity) = state.status_activity() {
         let word = activity_word(&activity.phase, activity.app.as_deref(), state.activity_wording());

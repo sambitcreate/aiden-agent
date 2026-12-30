@@ -434,7 +434,7 @@ pub fn chat_title_menu_view<S: 'static>(
             .key(CHAT_TITLE_TEXT_KEY)
             .label(state.title.clone())
             .help(state.title.clone())
-            .font(t.strong)
+            .font(t.strong_plain)
             .color(p.text)
             .truncate()
             .min_w(0.0);
@@ -456,7 +456,7 @@ pub fn chat_title_menu_view<S: 'static>(
                 .child(
                     text(state.title.clone())
                         .key(CHAT_TITLE_TEXT_KEY)
-                        .font(t.strong)
+                        .font(t.strong_plain)
                         .color(p.text)
                         .help(state.title.clone())
                         .truncate()

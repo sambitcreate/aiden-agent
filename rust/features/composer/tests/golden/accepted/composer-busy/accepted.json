@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "2efa81e81891c374",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the stop square, the button's corners and the composer's edge differs by a pixel."
+    },
+    "aiden-light-14": {
+      "react": "98785d03e99cc79b",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the stop square, the button's corners and the composer's edge differs by a pixel."
+    }
+  }
+}

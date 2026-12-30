@@ -940,10 +940,9 @@ fn toolbar<H: ProfileHost>(host: &H, frame: ProfileFrame, look: &Look) -> El {
         .pl(frame.left_pad)
         .pr(frame.right_pad)
         .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(text("Profile").role("heading").level(1).font(t.strong).color(p.text).truncate().min_w(0.0)),
+            row().grow(1.0).min_w(0.0).child(
+                text("Profile").role("heading").level(1).font(t.strong_plain).color(p.text).truncate().min_w(0.0),
+            ),
         )
         .child(row().items_center().gap(6.0).child(share.build(p, t).help(share_name)).child(range))
         .window_drag()

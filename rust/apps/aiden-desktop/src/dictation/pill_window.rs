@@ -23,7 +23,10 @@ fn pill_placeholder() -> PillWindow {
 pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow> {
     let mut spec = rune::AppSpec::new(PILL_WINDOW_TITLE, (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view);
     spec.min_size = Some((0.0, 0.0));
-    let mut app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
+    spec.families = aiden_ui::typo::FONT_SLOTS;
+    let mut app = rune::App::new(spec)
+        .font_smoothing(aiden_ui::platform::launch_font_smoothing())
+        .init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
     app = app.frame_latency(1).prewarm_effects(rune::PrewarmEffects::NONE).release_gpu_when_closed();
     let opts = rune::WindowOptions::launcher_panel().macos(|native| native.shadow(false));
     rune::WindowSpec::from_app(PILL_WINDOW_KEY, app).options(opts)

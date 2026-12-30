@@ -17,7 +17,7 @@
 
 use aiden_e2e::{AppHarness, Options};
 use aiden_rune_test::golden::{
-    assert_scene_pixels, assert_tree, rect_mask, reference_dir, rune_masks, story_reference_dir,
+    assert_scene_pixels, assert_scene_tree, rect_mask, reference_dir, rune_masks, story_reference_dir,
 };
 
 const SHARD: &str = "desktop";
@@ -115,6 +115,8 @@ fn render(scene: &str) {
             // The React fixture answers `workspaces:gitInfo` with `{ isRepo: true, branch: "main" }`.
             init_git_repo(app.workspace_dir());
         }
+        // The fixture's folder is `/Users/me/Aiden`, and the composer shows the folder's name.
+        let fixture_folder = app.workspace_dir().join("Aiden");
         app.h.update(|s, _| {
             // Match `appearanceSeed(variant)` in `rust/tools/reference-shots/lib/contract.mjs`,
             // which seeds the variant's explicit Light/Dark mode (not System).
@@ -142,6 +144,9 @@ fn render(scene: &str) {
                     .expect("create the scene chat in the harness temp dir");
             }
             if workspace_scene {
+                std::fs::create_dir_all(&fixture_folder).expect("create the workspace folder");
+                let workspace = s.workspaces.iter_mut().find(|w| !w.no_workspace).expect("a workspace");
+                workspace.folder_path = Some(fixture_folder.to_string_lossy().into_owned());
                 s.refresh_workspace_git_probe();
                 s.sync();
             }
@@ -149,7 +154,7 @@ fn render(scene: &str) {
         for _ in 0..8 {
             app.pump();
         }
-        if scene == "chat-history" {
+        if matches!(scene, "chat-history" | "workspace-picker") {
             // Advance past `LIVE_SWAP_DELAY_MS` (400 ms) so Send swaps to Set up Aiden Live.
             app.advance_clock(500);
         }
@@ -170,7 +175,7 @@ fn render(scene: &str) {
             }
             None => panic!("{} is missing; run with AIDEN_BLESS_GOLDENS=1 to write it", stored.display()),
         };
-        assert_tree(&tree, &dir, &expected);
+        assert_scene_tree(tree, scene, &dir, &expected);
         if let Some(snap) = app.h.snap() {
             if let Some(out) = env.get("AIDEN_SNAP_DIR") {
                 let theme = if dark { "dark" } else { "light" };
