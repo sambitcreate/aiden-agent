@@ -475,7 +475,7 @@ fn settings_scheduled_tasks_and_schedule_store_persist() {
 #[test]
 fn visiting_the_default_timezone_keeps_the_saved_one() {
     use aiden_feature_scheduled::ScheduledSettingsHost as _;
-    use aiden_feature_scheduled::settings_page::TIMEZONE_KEY;
+    use aiden_feature_scheduled::settings_page::{NEW_TASK_DEFAULTS_KEY, TIMEZONE_KEY};
     const SAVED: &str = "Pacific/Chatham";
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
@@ -484,6 +484,7 @@ fn visiting_the_default_timezone_keeps_the_saved_one() {
     });
     let mut app = app.relaunch();
     crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
+    crate::open_settings_card(&mut app, NEW_TASK_DEFAULTS_KEY);
     app.wait_until("the saved zone", |a| {
         a.h.by_key(TIMEZONE_KEY).is_some() && a.state().scheduled_settings_state().timezone_edit.text == SAVED
     });

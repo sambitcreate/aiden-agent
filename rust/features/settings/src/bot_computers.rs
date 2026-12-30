@@ -46,6 +46,8 @@ pub const SET_UP_KEY: &str = "bot-computers-set-up";
 pub const CANCEL_KEY: &str = "bot-computers-cancel";
 pub const UPDATE_BASE_KEY: &str = "bot-computers-update-base";
 pub const PROGRESS_KEY: &str = "bot-computers-progress";
+/// The card that says how Bot computers run.
+pub const RUNNING_KEY: &str = "bot-computers-running-group";
 pub const STATUS_RETRY_KEY: &str = "bot-computers-status-retry";
 pub const NEW_COMPUTER_KEY: &str = "bot-computers-new-computer";
 pub const CREATE_DIALOG_KEY: &str = "bot-computers-create-dialog";
@@ -841,7 +843,14 @@ fn running_group<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
             look,
         ),
     ];
-    let mut group = col().w_full().child(settings_group("bot-computers-running-group", "Running", None, rows, look));
+    let summary = format!(
+        "{} · {} · Stop after {}",
+        default_mode_label(settings.default_computer_mode),
+        running_label(max_running),
+        idle_label(settings.idle_stop_minutes),
+    );
+    let mut group =
+        col().w_full().child(crate::folds::PageFold::BotComputersRunning.view(host, &summary, false, rows, look));
     if hint_open {
         group = group.child(info_hint_content(
             "bot-computers-running-limit-hint-tip",

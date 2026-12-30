@@ -9,6 +9,8 @@
 //!
 //! Limits match TS: twenty running jobs, ten per chat.
 
+mod waiting;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -391,6 +393,7 @@ impl BackgroundJobs {
                 stop_requested: None,
                 watched: false,
                 unreported: false,
+                announcing: false,
                 adopted: true,
                 has_output: input.output.is_some(),
             });
@@ -566,6 +569,8 @@ struct LiveJob {
     watched: bool,
     /// It ended by itself while someone waited on it, and nobody has been told yet.
     unreported: bool,
+    /// It ended by itself and `on_ended` is being told.
+    announcing: bool,
     /// What a command left running.
     adopted: bool,
     /// An adopted job whose later output Aiden reads.
@@ -700,6 +705,7 @@ impl BackgroundJobs {
                 stop_requested: None,
                 watched: true,
                 unreported: false,
+                announcing: false,
                 adopted: false,
                 has_output: true,
             });
@@ -718,56 +724,6 @@ impl BackgroundJobs {
     /// `get`: one of this chat's jobs.
     pub fn get(&self, chat_id: &str, job_id: &str) -> Option<BackgroundJobView> {
         self.inner.view(chat_id, job_id).ok()
-    }
-
-    /// `settle`: wait up to `wait` for a job to end.
-    /// A job that ends while someone waits is reported to that waiter, not through `on_ended`.
-    pub fn settle(&self, chat_id: &str, job_id: &str, wait: Duration) -> Result<BackgroundJobView, String> {
-        self.set_watched(job_id, true);
-        let mut view = self.inner.view(chat_id, job_id);
-        for _ in 0..ticks(wait, JOB_WAIT_TICK) {
-            match &view {
-                Ok(current) if current.state == JobState::Running => {}
-                _ => break,
-            }
-            pause(JOB_WAIT_TICK);
-            view = self.inner.view(chat_id, job_id);
-        }
-        // Looked at and let go in one step: a job that ends in between is either in this answer or
-        // announced, never neither.
-        let result = {
-            let mut state = self.inner.lock();
-            if let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == job_id && job.view.chat_id == chat_id) {
-                job.watched = false;
-                job.unreported = false;
-                Ok(job.view.clone())
-            } else {
-                view
-            }
-        };
-        if result.as_ref().is_ok_and(|job| job.state != JobState::Running) {
-            // A watcher updates in-memory state before `after_end()` saves `running.json`: flush
-            // here (after dropping `state`, preserving `LEDGER -> state` lock order) so callers
-            // that settled a finished job always observe it removed from the crash-recovery ledger.
-            self.inner.write_record().ok();
-        }
-        result
-    }
-
-    /// Whether someone waits on this job and reports its end themselves. A caller that starts a
-    /// job without ever settling it says so here, so the job's own end is announced, at once when it
-    /// has already ended.
-    pub fn set_watched(&self, job_id: &str, watched: bool) {
-        let ended = {
-            let mut state = self.inner.lock();
-            let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == job_id) else { return };
-            job.watched = watched;
-            (!watched && std::mem::take(&mut job.unreported)).then(|| job.view.clone())
-        };
-        if let (Some(view), Some(on_ended)) = (ended, &self.inner.on_ended) {
-            let (tail, _) = read_log_tail(&self.log_path(job_id), (JOB_TAIL_CHARS as u64) * 4);
-            on_ended(&view, &tail);
-        }
     }
 
     /// `read`: the newest `max_chars` characters of a job's output. Only the log's tail is
@@ -1145,9 +1101,14 @@ impl Inner {
         self.after_end(&chat_id, forgotten);
     }
 
-    /// Saves the ledger, drops forgotten jobs' logs, and tells every chat whose list changed.
+    /// Saves the ledger, then [`Self::tell_ended`].
     fn after_end(&self, chat_id: &str, forgotten: Vec<LiveJob>) {
         self.write_record().ok();
+        self.tell_ended(chat_id, forgotten);
+    }
+
+    /// Drops forgotten jobs' logs, and tells every chat whose list changed.
+    fn tell_ended(&self, chat_id: &str, forgotten: Vec<LiveJob>) {
         self.notify_change(chat_id);
         let mut others = HashSet::new();
         for job in forgotten {
@@ -1405,14 +1366,22 @@ impl JobWatcher {
             let own_end = matches!(job.stop_requested, None | Some(JobEndReason::OutputLimit));
             let announce = own_end && !job.watched;
             job.unreported = own_end && job.watched;
+            job.announcing = announce;
             let view = job.view.clone();
             let forgotten = forget_old_finished(&mut state.jobs, &view.chat_id, inner.limits.finished);
             (view, announce, forgotten)
         };
-        inner.after_end(&view.chat_id, forgotten);
-        if announce && let Some(on_ended) = &inner.on_ended {
-            on_ended(&view, &tail);
+        inner.write_record().ok();
+        // Told before the list changes: who waits for the chat's work sees the job or its notice.
+        if announce {
+            if let Some(on_ended) = &inner.on_ended {
+                on_ended(&view, &tail);
+            }
+            if let Some(job) = inner.lock().jobs.iter_mut().find(|job| job.view.id == self.id) {
+                job.announcing = false;
+            }
         }
+        inner.tell_ended(&view.chat_id, forgotten);
     }
 }
 

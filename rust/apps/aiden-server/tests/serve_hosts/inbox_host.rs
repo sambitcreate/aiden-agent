@@ -795,7 +795,7 @@ async fn serve_host_delivers_background_subagent_notice_to_target_chat() {
     // Wait for the background run to finish and register its coalesced notice group, then flush
     // the group so we don't wait out the 10-second production coalesce window in the test.
     let notices = host.background_subagents.notices.as_ref().expect("CliRemoteServeHost must wire notice_poster");
-    wait_until("background notice group queued", || async { notices.pending_group_count().await }, |n| *n >= 1).await;
+    wait_until("background notice group queued", || async { notices.pending_group_count() }, |n| *n >= 1).await;
     notices.flush_group(&chat_id, "grp-notice-1").await.unwrap();
 
     // Verify the background notice landed in the target chat in `host.chat_store`!

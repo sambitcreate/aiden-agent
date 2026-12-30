@@ -50,7 +50,7 @@ pub const MCP_PRESET_DIALOG_KEY: &str = "mcp-preset-dialog";
 pub const MCP_REMOVE_DIALOG_KEY: &str = "mcp-remove-dialog";
 pub const MCP_DISABLE_DIALOG_KEY: &str = "mcp-disable-dialog";
 pub const MCP_EDITOR_CONNECTION_KEY: &str = "mcp-editor-transport";
-pub const MCP_HEADING_HINT_KEY: &str = "mcp-heading-hint";
+pub use super::overview::{MCP_HEADING_HINT_KEY, MCP_HEADING_KEY};
 pub const MCP_DIRECTORY_HINT_KEY: &str = "mcp-directory-hint";
 pub const MCP_DIRECTORY_SHOW_ALL_KEY: &str = "mcp-directory-show-all";
 
@@ -479,14 +479,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             actions.child(menu("mcp-overflow-menu", MCP_MORE_ACTIONS_KEY, &items, Some(0), handlers, &look.m, p, t));
     }
 
-    let heading = page_heading_with_hint(host, actions, look);
+    let heading = super::overview::heading(host, actions, look);
     let mut root = col().key(MCP_PAGE_KEY).w_full().min_w(0.0).gap(24.0).child(heading);
     if let Some(stale) = stale_detail_id {
-        root = root.on_mount(move |h: &mut H, _tx: &mut Tx| {
+        // Its own key: the page's root stays mounted while the connector goes.
+        let gone = el().key(format!("mcp-detail-gone-{stale}")).absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden();
+        root = root.child(gone.on_mount(move |h: &mut H, tx: &mut Tx| {
             if h.settings_ui().mcp.detail_id.as_deref() == Some(stale.as_str()) {
                 h.settings_ui_mut().mcp.close_detail();
+                tx.focus_when_shown(MCP_HEADING_KEY, false);
             }
-        });
+        }));
     }
 
     // Load errors callouts.
@@ -667,45 +670,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root
 }
 
-/// `SettingsPageHeading` with its `InfoHint` and actions (`.settings-page-heading.flex`:
-/// margin 0 4 26, `items-start justify-between gap-4`, wrapping at a content width of 540 or
-/// less); the title block takes the free width.
-fn page_heading_with_hint<H: SettingsHost + 'static>(host: &H, actions: El, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let title_row = row()
-        .items_center()
-        .gap(6.0)
-        .child(text("Connectors").role("heading").level(2).label("Connectors").font(t.heading2).color(p.text))
-        .child(info_hint(
-            host,
-            MCP_HEADING_HINT_KEY,
-            "connectors",
-            "Enabled connectors give the assistant their tools. Tool inputs are sent to that service.\n\nFolder access in a workspace is a separate permission.",
-            look,
-        ));
-    let title_block = col().grow(1.0).min_w(0.0).child(title_row).child(
-        text("Connect apps and tool servers the assistant can use.")
-            .font(t.small.lh(t.small.size * 1.5))
-            .color(p.text2)
-            .mt(6.0)
-            .wrap(),
-    );
-    let mut heading = row()
-        .key("settings-page-heading")
-        .mx(4.0)
-        .mb(26.0)
-        .min_w(0.0)
-        .items_start()
-        .justify_between()
-        .gap(16.0)
-        .child(title_block)
-        .child(actions);
-    if crate::host::is_narrow_content(host) {
-        heading = heading.flex_wrap();
-    }
-    heading
-}
-
 fn load_error_callout<H: SettingsHost + 'static>(label: &str, err: &str, kind: &'static str, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     row()
@@ -782,8 +746,7 @@ fn connector_card<H: SettingsHost + 'static>(
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, tx: &mut Tx| {
-                    h.settings_ui_mut().mcp.open_detail(&target_id);
-                    tx.focus(detail::MCP_DETAIL_BACK_KEY, true);
+                    detail::open_connector_page(h, &target_id, tx);
                 })
                 .build(p, t),
         )
@@ -816,8 +779,7 @@ fn connector_card<H: SettingsHost + 'static>(
                 .size(Size::Small)
                 .on_press(move |h: &mut H, tx| {
                     if let Some(saved_id) = alt_owned.as_deref() {
-                        h.settings_ui_mut().mcp.open_detail(saved_id);
-                        tx.focus(detail::MCP_DETAIL_BACK_KEY, true);
+                        detail::open_connector_page(h, saved_id, tx);
                         return;
                     }
                     let mcp = &mut h.settings_ui_mut().mcp;
@@ -2654,7 +2616,7 @@ fn remove_dialog<H: SettingsHost + 'static>(host: &H, removing: &McpRemoveState,
                         drop(close_remove_dialog(h));
                         if h.settings_ui().mcp.detail_id.as_deref() == Some(id.as_str()) {
                             h.settings_ui_mut().mcp.close_detail();
-                            tx.focus("settings-page-heading", false);
+                            tx.focus_when_shown(MCP_HEADING_KEY, false);
                         }
                     }
                     Err(err) => {

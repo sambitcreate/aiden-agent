@@ -9,6 +9,7 @@ pub(crate) mod access;
 pub mod acp;
 pub mod btw;
 pub mod busy_send;
+pub(crate) mod checkpoints;
 pub mod command_output;
 pub mod context_lifecycle;
 pub mod extensions;
@@ -678,6 +679,13 @@ impl App {
         self.services.progress_events.begin(chat_id, stream_id);
         self.pending_attention_recorder().run_began(chat_id);
         self.services.acp_approvals.run_began(chat_id);
+    }
+
+    /// `settleGeneration` for a start that was refused after [`Self::begin_host_run`]: the run is
+    /// over (failed, when nothing said otherwise), and no later event of the turn would say so.
+    fn settle_refused_run(&self, chat_id: &str, stream_id: &str) {
+        self.services.run_records.settle(stream_id);
+        self.services.progress_events.settle(chat_id, stream_id);
     }
 
     /// The card lifetimes of `chat-owed-turn-prompts.ts`: a card of a turn Aiden started itself
@@ -1562,6 +1570,7 @@ impl App {
                 drop(lease.settle_async_work(false));
             }
             self.turns.live.remove(&chat_id);
+            self.settle_refused_run(&chat_id, &stream_id);
             let error = injected_failure
                 .or_else(|| deps.take_refusal())
                 .unwrap_or_else(|| "This message turn expired before generation could start.".to_owned());
@@ -1931,6 +1940,7 @@ impl App {
                 drop(lease.settle_async_work(false));
             }
             self.turns.live.remove(&chat_id);
+            self.settle_refused_run(&chat_id, &stream_id);
             return;
         }
         if let Some(stop_origin) = plan.stop_origin {
@@ -2464,6 +2474,12 @@ pub fn apply_event(s: &mut App, event: Event) {
                 s.settle_legacy_chat_stream(&stream_id);
                 s.turns.live.remove(&chat_id);
                 s.turns.live_streams.remove(&stream_id);
+                if matches!(&error, AgentCommandError::Failed(message) if message == aiden_chat_orchestration::service::QUITTING)
+                {
+                    let cancelled = aiden_json::json!({ "cancelled": true });
+                    s.services.run_records.publish(&stream_id, "chat:done", &cancelled);
+                }
+                s.settle_refused_run(&chat_id, &stream_id);
                 let message = match error {
                     AgentCommandError::Busy => "A reply is already running in this chat.".to_owned(),
                     AgentCommandError::Limited(LimitNotice::Spending(view)) => spending_refusal(&view),

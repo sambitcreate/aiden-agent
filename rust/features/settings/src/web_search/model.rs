@@ -548,6 +548,20 @@ pub struct WebSearchUi {
     pub initialized: bool,
 }
 
+impl WebSearchUi {
+    /// Shows the providers, or `provider`'s details, in place of the page.
+    pub fn open_providers(&mut self, provider: Option<String>) {
+        self.view = WebSearchSettingsView::Providers;
+        self.browser_provider_id = provider;
+    }
+
+    /// Shows the page itself again.
+    pub fn close_providers(&mut self) {
+        self.view = WebSearchSettingsView::Overview;
+        self.browser_provider_id = None;
+    }
+}
+
 /// Helper to format a `KeyPoolStrategy` as its radio value.
 pub const fn strategy_str(strategy: KeyPoolStrategy) -> &'static str {
     match strategy {

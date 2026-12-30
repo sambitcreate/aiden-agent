@@ -67,6 +67,7 @@ impl crate::app::App {
             )),
             workspace_gate: DesktopWorkspaceMutationGate(Arc::clone(&self.workspace_changes.mutations)),
             hooks: self.hooks.clone(),
+            git: Arc::clone(&self.services.git),
             mcp_apps: self.services.extensions.mcp_apps(),
             acp_scratch: Arc::clone(&self.services.provider_services.acp_scratch),
             hook_runtime: self.services.background.as_ref().map(|background| background.runtime.handle().clone()),
@@ -252,6 +253,8 @@ pub struct DesktopChatApplicationDeps {
     pub workspace_gate: DesktopWorkspaceMutationGate,
     /// The hook service and the runtime its SessionEnd runs on, once the app started.
     pub hooks: aiden_hooks::HookService,
+    /// The app's one Git service.
+    pub git: Arc<aiden_git::GitService>,
     /// The connector apps chats show.
     pub mcp_apps: Option<Arc<crate::mcp_apps::ConnectorApps>>,
     /// See `hooks`.
@@ -369,6 +372,14 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
         }
         self.acp_scratch.forget(chat_id);
         Ok(())
+    }
+
+    fn delete_chat_turn_checkpoints(&self, chat_id: &str, workspace_id: &str) {
+        // Without a runtime no turn ever ran.
+        let Some(runtime) = &self.hook_runtime else { return };
+        if let Ok(Some(workspace)) = self.get_workspace(workspace_id) {
+            crate::turns::checkpoints::forget_chat(&self.git, runtime, chat_id, &workspace);
+        }
     }
 
     fn forget_deleted_chat(&self, chat_id: &str) -> AppResult<()> {

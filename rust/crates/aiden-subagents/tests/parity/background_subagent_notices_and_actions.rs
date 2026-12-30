@@ -25,6 +25,7 @@ use aiden_subagents::control_v2::SubagentControlChatScope;
 use aiden_subagents::eligibility::{
     SubagentWorkspaceWriteEligibilityInput, is_acp_harness_provider, subagent_workspace_write_allowed_for_generation,
 };
+use aiden_subagents::run_store_v2::validate_background_subagent_run_v2;
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
 use aiden_subagents::supervisor::{
     SubagentSupervisor, SubagentSupervisorConfig, SupervisorChildInput, SupervisorHooks, SupervisorPolicy,
@@ -213,10 +214,10 @@ async fn notices_coalesce_fence_bound_propagate_taint_and_mark_cas() {
     let poster = Arc::new(RecordingPoster { drop_next: Mutex::new(false), posted: posted.clone() });
     let notices = BackgroundSubagentNotices::new(lc.clone(), poster);
     // Coalesced into 2 distinct timers: the first terminal run of each (chat, group) starts one.
-    assert!(notices.on_terminal(&lc.get("run-c1").await.unwrap().unwrap()).await);
-    assert!(!notices.on_terminal(&lc.get("run-c2").await.unwrap().unwrap()).await);
-    assert!(notices.on_terminal(&lc.get("run-other").await.unwrap().unwrap()).await);
-    assert_eq!(notices.pending_group_count().await, 2);
+    assert!(notices.on_terminal(&lc.get("run-c1").await.unwrap().unwrap()));
+    assert!(!notices.on_terminal(&lc.get("run-c2").await.unwrap().unwrap()));
+    assert!(notices.on_terminal(&lc.get("run-other").await.unwrap().unwrap()));
+    assert_eq!(notices.pending_group_count(), 2);
     assert_eq!(SUBAGENT_NOTICE_COALESCE_MS, 10_000);
     assert_eq!(posted.lock().unwrap().len(), 0);
 
@@ -303,7 +304,7 @@ async fn notices_handle_transient_drop_startup_recovery_quiet_chat_deleted_and_w
             .unwrap()
     );
 
-    notices.chat_deleted("chat-del").await;
+    notices.chat_deleted("chat-del");
     assert_eq!(notices.flush_group("chat-del", "grp-del").await.unwrap(), None);
 
     notices.quiet_chat("chat-quiet");
@@ -589,7 +590,7 @@ async fn notices_enforce_scoped_suppression_drain_reentrant_siblings_and_never_w
     let notices = BackgroundSubagentNotices::new(lc.clone(), poster);
 
     // 1. Cross-chat suppression cannot suppress Chat A's run.
-    notices.on_terminal(&lc.get("run-victim-a").await.unwrap().unwrap()).await;
+    notices.on_terminal(&lc.get("run-victim-a").await.unwrap().unwrap());
     assert!(
         !notices
             .mark_consumed_by_wait(
@@ -618,13 +619,90 @@ async fn notices_enforce_scoped_suppression_drain_reentrant_siblings_and_never_w
     notices.flush_group("chat-mid", "grp-mid").await.unwrap();
     lc.accept(make_bg("run-mid-2", "chat-mid", "grp-mid", "Second sibling", false)).await.unwrap();
     run_to_state(&lc, "run-mid-2", "chat-mid", Some((SubagentRunStateV2::Completed, "Second sibling done"))).await;
-    notices.on_terminal(&lc.get("run-mid-2").await.unwrap().unwrap()).await;
+    notices.on_terminal(&lc.get("run-mid-2").await.unwrap().unwrap());
     notices.flush_group("chat-mid", "grp-mid").await.unwrap();
     assert_eq!(lc.get("run-mid-1").await.unwrap().unwrap().notice_delivered, Some(true));
     assert_eq!(lc.get("run-mid-2").await.unwrap().unwrap().notice_delivered, Some(true));
     let mid_posts: Vec<_> = posted.lock().unwrap().iter().filter(|p| p.chat_id == "chat-mid").cloned().collect();
     assert_eq!(mid_posts.len(), 2);
     assert!(mid_posts[1].text.contains("Second sibling done"));
+}
+
+/// A poster that holds each notice until told to go on.
+#[derive(Default)]
+struct SlowPoster {
+    posted: Mutex<Vec<Vec<String>>>,
+    go: tokio::sync::Notify,
+}
+
+impl NoticePoster for SlowPoster {
+    fn post<'a>(&'a self, payload: SubagentNoticePayload) -> BoxFuture<'a, NoticePostOutcome> {
+        self.posted.lock().unwrap().push(payload.run_ids);
+        Box::pin(async {
+            self.go.notified().await;
+            NoticePostOutcome::Woke
+        })
+    }
+}
+
+/// A chat waits for its helpers' news from their end until the news was given, also when another
+/// helper ends in the middle of that; a helper the caller stopped is no news.
+#[tokio::test]
+async fn a_chat_has_pending_news_until_every_ended_helper_was_told_once() {
+    let clock = Arc::new(FakeClock::new(2_000));
+    let lc = Arc::new(BackgroundSubagentLifecycleV2::new(
+        Arc::new(MemoryBackgroundSubagentStore::new()),
+        BackgroundLifecycleHooks::default(),
+        Some(clock.clone()),
+    ));
+    let poster = Arc::new(SlowPoster::default());
+    let notices = Arc::new(BackgroundSubagentNotices::new(lc.clone(), poster.clone()));
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let heard = changes.clone();
+    notices.on_change(Arc::new(move |chat_id| heard.lock().unwrap().push(chat_id.to_owned())));
+    let end = async |run_id: &str| {
+        run_to_state(&lc, run_id, "chat-1", Some((SubagentRunStateV2::Completed, "Done"))).await;
+        clock.advance(1_500);
+        lc.get(run_id).await.unwrap().unwrap()
+    };
+    for run_id in ["run-1", "run-2", "run-3"] {
+        lc.accept(make_bg(run_id, "chat-1", "grp-1", run_id, false)).await.unwrap();
+    }
+
+    assert!(notices.on_terminal(&end("run-1").await));
+    assert!(notices.has_pending("chat-1") && !notices.has_pending("chat-2"));
+    let flush = async |notices: Arc<BackgroundSubagentNotices>| notices.flush_group("chat-1", "grp-1").await;
+    let first = tokio::spawn(flush(notices.clone()));
+    tokio::task::yield_now().await;
+    assert_eq!(*poster.posted.lock().unwrap(), [["run-1"]]);
+
+    // The second ends while the first is being told: told after it, by the same flush.
+    assert!(notices.on_terminal(&end("run-2").await));
+    assert_eq!(notices.flush_group("chat-1", "grp-1").await.unwrap(), None);
+    assert_eq!(poster.posted.lock().unwrap().len(), 1, "never two at once");
+    assert!(changes.lock().unwrap().is_empty());
+    poster.go.notify_one();
+    while poster.posted.lock().unwrap().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert!(notices.has_pending("chat-1"));
+    poster.go.notify_one();
+    assert_eq!(first.await.unwrap().unwrap(), Some(NoticePostOutcome::Woke));
+    assert_eq!(*poster.posted.lock().unwrap(), [["run-1"], ["run-2"]]);
+    assert!(!notices.has_pending("chat-1"));
+    assert_eq!(*changes.lock().unwrap(), ["chat-1"]);
+
+    let scope = SubagentControlChatScope { chat_id: "chat-1".to_owned(), workspace_id: "ws-a2b-1".to_owned() };
+    assert!(notices.on_terminal(&end("run-3").await));
+    assert!(notices.mark_stopped_by_caller(&scope, "run-3").await.unwrap());
+    assert!(!notices.has_pending("chat-1"));
+    assert_eq!(notices.flush_group("chat-1", "grp-1").await.unwrap(), None);
+    assert_eq!(poster.posted.lock().unwrap().len(), 2);
+    for run_id in ["run-1", "run-2", "run-3"] {
+        let told = lc.get(run_id).await.unwrap().unwrap();
+        assert_eq!(told.notice_delivered, Some(true));
+        assert!(validate_background_subagent_run_v2(&told).is_some(), "the run store takes it: {told:?}");
+    }
 }
 
 /// ts: readOnlyGeneration fails closed before worktree allocation, D3 run grants survive parent abort, manage enforces launchBudget, and detach enforces ACP/expiry/revocation/rollback + live supervisor detach

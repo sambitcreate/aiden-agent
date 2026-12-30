@@ -12,7 +12,7 @@ use aiden_feature_settings::fake::{FakeSettingsHost, FakeToast};
 use aiden_feature_settings::mcp::{
     COMPOSIO_SERVICE_TOOL_NAME, McpAuthorizeResult, McpHostCall, McpMacAppStatusView, McpOAuthStatusView,
     McpPendingEnvEntry, McpPendingLaunchApproval, McpProbe, McpProviderAuthHandlers, McpSaveOptions,
-    McpShareableProviderView, McpWatchInspectResult, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error,
+    McpShareableProviderView, McpWatchInspectResult, detail, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error,
     mcp_provider_auth_fields, mcp_shareable_providers, provider_connector_key_sharing, view,
 };
 use aiden_feature_settings::{AppInfoState, Look, SettingsHost, SettingsUi, SidebarView, UsageDataStatus};
@@ -33,6 +33,7 @@ use rune::{Cx, El, TextEdit, col};
 
 use crate::{has_text, is_checked, is_disabled, states, texts};
 
+mod connector_page;
 mod mac_app;
 
 fn make_preset_server(preset: &ConnectorCatalogEntry) -> McpServer {
@@ -489,7 +490,10 @@ pub(super) fn open_connector(h: &mut Harness<McpTestHost>, server_id: &str) {
 }
 pub(super) fn open_advanced(h: &mut Harness<McpTestHost>, server_id: &str) {
     open_connector(h, server_id);
-    h.click(aiden_feature_settings::mcp::detail::MCP_DETAIL_ADVANCED_KEY);
+    // It is open by itself while the model gets no tools from the connector.
+    if !states(h, detail::MCP_DETAIL_ADVANCED_KEY).iter().any(|state| state == "expanded") {
+        h.click(detail::MCP_DETAIL_ADVANCED_KEY);
+    }
 }
 pub(super) fn replace_text(h: &mut Harness<McpTestHost>, key: &str, text: &str) {
     h.focus(key);
@@ -1456,7 +1460,7 @@ fn a_same_count_rediscovery_refreshes_the_tools_list_while_open_and_after_reopen
     assert!(switch_named(&h, "Let the model use new_tool").is_some());
     assert!(switch_named(&h, "Let the model use old_tool").is_none());
 
-    h.click(aiden_feature_settings::mcp::detail::MCP_DETAIL_BACK_KEY);
+    h.click(detail::MCP_DETAIL_BACK_KEY);
     open_connector(&mut h, "mcp-files");
     assert!(switch_named(&h, "Let the model use new_tool").is_some());
     assert!(switch_named(&h, "Let the model use old_tool").is_none());

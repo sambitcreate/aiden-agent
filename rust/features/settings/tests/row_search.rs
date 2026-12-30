@@ -155,6 +155,30 @@ fn a_result_inside_a_closed_disclosure_opens_it() {
     assert_lit(&h, "limits-budget-reserved-row");
 }
 
+/// Every card on these pages opens for a row inside it, also after someone closed it.
+#[test]
+fn a_result_inside_a_closed_card_opens_the_card() {
+    for (query, row_key, section) in [
+        ("show tool activity", "appearance-tool-activity-row", SettingsSection::Appearance),
+        ("default chat mode", "quick-chat-default-mode-row", SettingsSection::Appearance),
+        ("crash capture", "about-diagnostics-crash-capture", SettingsSection::About),
+    ] {
+        let mut h = mounted(view);
+        h.update(|s, _| s.diagnostics_checking = true);
+        assert!(h.by_key(row_key).is_none(), "{row_key} starts in a closed card");
+        search(&mut h, query);
+        let hit = hit(&h, row_key);
+        assert!(h.click(&hit), "{query} finds {row_key}");
+        // On the page already showing, the content glides to the row.
+        for _ in 0..12 {
+            h.advance(60.0);
+        }
+        assert_eq!(h.state().settings_ui().section, section);
+        assert!(h.by_key(row_key).is_some(), "{row_key}'s card opened");
+        assert_lit(&h, row_key);
+    }
+}
+
 /// A row can move after it is lit: a page that finishes loading grows above it.
 #[test]
 fn the_light_follows_a_row_the_page_pushes_down() {

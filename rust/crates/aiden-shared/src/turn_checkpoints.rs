@@ -1,7 +1,6 @@
-//! `renderer/shared/turn-checkpoints.ts`: the Git checkpoint the Electron app stores on a reply.
-//!
-//! This app keeps the record so the turn can still be compared and rolled back there; it does not
-//! take checkpoints or roll back itself. It holds only ref names, object ids and counts.
+//! `renderer/shared/turn-checkpoints.ts`: the Git checkpoint a reply keeps, in the exact form both
+//! apps read. It holds only ref names, object ids and counts. `aiden_git::turn_checkpoints` takes
+//! the checkpoints.
 
 use aiden_json::{Object, Value};
 
@@ -10,12 +9,73 @@ use crate::js::is_safe_integer;
 /// `TURN_CHECKPOINT_VERSION`.
 const TURN_CHECKPOINT_VERSION: f64 = 1.0;
 /// `CHECKPOINT_REF_PREFIX`.
-const CHECKPOINT_REF_PREFIX: &str = "refs/aiden/checkpoints/";
+pub const CHECKPOINT_REF_PREFIX: &str = "refs/aiden/checkpoints/";
+/// `DEFAULT_TURN_CHECKPOINT_RETENTION`: how many turns of a chat keep their refs.
+pub const DEFAULT_TURN_CHECKPOINT_RETENTION: usize = 20;
+/// `MAX_TURN_DIFF_BYTES`.
+pub const MAX_TURN_DIFF_BYTES: usize = 256 * 1024;
 const MAX_SEGMENT_CHARS: usize = 160;
 const MAX_REF_CHARS: usize = 400;
 
-/// `isSafeCheckpointSegment`.
-fn is_safe_segment(value: &str) -> bool {
+/// `TurnCheckpointSummaryV1` as a turn that just ended writes it: not rolled back yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnCheckpointSummary {
+    /// The turn the refs are named after.
+    pub turn_id: String,
+    /// The ref of the state before the turn.
+    pub pre_ref: String,
+    /// The ref of the state after it.
+    pub post_ref: String,
+    /// The commit `pre_ref` points to.
+    pub pre_commit: String,
+    /// The commit `post_ref` points to.
+    pub post_commit: String,
+    /// `HEAD` before the turn, unless there was no commit yet.
+    pub pre_head: Option<String>,
+    /// `HEAD` after it.
+    pub post_head: Option<String>,
+    /// One of the two states was a clean `HEAD`.
+    pub used_clean_head_fast_path: bool,
+    /// Files the turn changed.
+    pub file_count: u64,
+    /// Lines it added.
+    pub additions: u64,
+    /// Lines it deleted.
+    pub deletions: u64,
+    /// When it was recorded.
+    pub captured_at_ms: i64,
+}
+
+impl TurnCheckpointSummary {
+    /// The stored record, in main's key order.
+    pub fn to_value(&self) -> Value {
+        let mut record = Object::new();
+        record.insert("version", TURN_CHECKPOINT_VERSION.into());
+        record.insert("turnId", self.turn_id.as_str().into());
+        record.insert("preRef", self.pre_ref.as_str().into());
+        record.insert("postRef", self.post_ref.as_str().into());
+        record.insert("preCommit", self.pre_commit.as_str().into());
+        record.insert("postCommit", self.post_commit.as_str().into());
+        if let Some(head) = &self.pre_head {
+            record.insert("preHead", head.as_str().into());
+        }
+        if let Some(head) = &self.post_head {
+            record.insert("postHead", head.as_str().into());
+        }
+        if self.used_clean_head_fast_path {
+            record.insert("usedCleanHeadFastPath", true.into());
+        }
+        record.insert("fileCount", Value::Number(self.file_count as f64));
+        record.insert("additions", Value::Number(self.additions as f64));
+        record.insert("deletions", Value::Number(self.deletions as f64));
+        record.insert("hasChanges", (self.file_count > 0).into());
+        record.insert("capturedAt", Value::Number(self.captured_at_ms as f64));
+        Value::Object(record)
+    }
+}
+
+/// `isSafeCheckpointSegment`: a chat or turn id that may name a checkpoint ref.
+pub fn is_safe_checkpoint_segment(value: &str) -> bool {
     (1..=MAX_SEGMENT_CHARS).contains(&value.len())
         && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
         && !value.contains("..")
@@ -49,7 +109,7 @@ pub fn parse_turn_checkpoint_summary_v1(value: &Value) -> Option<Value> {
     let text = |check: fn(&str) -> bool| move |value: &Value| value.as_str().is_some_and(check);
     let fields: [Field<'_>; 15] = [
         ("version", true, &|value| value.as_f64() == Some(TURN_CHECKPOINT_VERSION)),
-        ("turnId", true, &text(is_safe_segment)),
+        ("turnId", true, &text(is_safe_checkpoint_segment)),
         ("preRef", true, &text(is_checkpoint_ref)),
         ("postRef", true, &text(is_checkpoint_ref)),
         ("preCommit", true, &text(is_git_oid)),

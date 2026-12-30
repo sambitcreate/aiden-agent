@@ -12,10 +12,14 @@ pub type PageView<H> = fn(&H, SettingsSection, &Look) -> El;
 /// Opens a disclosure on a registered page.
 pub type OpenDisclosure<H> = fn(&mut H);
 
+/// Whether something open in a registered page's section takes the whole page's place.
+pub type SubpageOpen<H> = fn(&H) -> bool;
+
 /// Pages the app registered for Settings, by page.
 pub struct PageRegistry<H> {
     pages: Vec<(SettingsPageId, PageView<H>)>,
     disclosures: Vec<(&'static str, OpenDisclosure<H>)>,
+    subpages: Vec<(SettingsSection, SubpageOpen<H>)>,
 }
 
 impl<H> std::fmt::Debug for PageRegistry<H> {
@@ -26,7 +30,7 @@ impl<H> std::fmt::Debug for PageRegistry<H> {
 
 impl<H> Default for PageRegistry<H> {
     fn default() -> Self {
-        Self { pages: Vec::new(), disclosures: Vec::new() }
+        Self { pages: Vec::new(), disclosures: Vec::new(), subpages: Vec::new() }
     }
 }
 
@@ -53,6 +57,18 @@ impl<H> PageRegistry<H> {
     /// Opens the disclosure keyed `key`, if a registered page has it.
     pub fn disclosure(&self, key: &str) -> Option<OpenDisclosure<H>> {
         self.disclosures.iter().find(|(id, _)| *id == key).map(|(_, open)| *open)
+    }
+
+    /// Registers how to tell that `section` shows a subpage, so the shell leaves out the page's
+    /// heading and tabs.
+    pub fn register_subpage(&mut self, section: SettingsSection, open: SubpageOpen<H>) -> &mut Self {
+        self.subpages.push((section, open));
+        self
+    }
+
+    /// Whether `section` of a registered page shows a subpage.
+    pub fn subpage_open(&self, host: &H, section: SettingsSection) -> bool {
+        self.subpages.iter().any(|(id, open)| *id == section && open(host))
     }
 
     /// The view registered for `page`.

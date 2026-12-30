@@ -1161,3 +1161,34 @@ fn an_unconfirmed_adopted_stop_blocks_workspace_teardown_and_stays_in_running_js
     let entries = ledger(dir.path())["jobs"].as_array().cloned().unwrap();
     assert!(entries.iter().any(|entry| entry["id"] == json!(id) && entry["pid"] == json!(pid)), "{entries:?}");
 }
+
+/// Who waits for the chat's work sees a job until its end was told, and hears of the change after.
+#[test]
+fn a_job_blocks_its_chat_until_its_end_was_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let (telling, told) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let jobs = BackgroundJobs::new(dir.path()).with_on_ended(Arc::new(move |_, _| {
+        telling.send(()).ok();
+        wait.lock().unwrap().recv_timeout(Duration::from_secs(10)).ok();
+    }));
+    let settling = Extra { chat_id: "chat-2", stop_when_chat_settles: true, ..Extra::default() };
+    let server = start_with(&jobs, dir.path(), "sleep 60", settling).unwrap();
+    assert!(!jobs.has_blocking("chat-2"), "a job that stops with its chat holds nothing up");
+
+    let job = start(&jobs, dir.path(), "sleep 1");
+    assert!(jobs.has_blocking("chat-1"));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    jobs.on_chat_change(Arc::new(move |chat_id| sink.lock().unwrap().push(chat_id.to_owned())));
+    told.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(state(&jobs, "chat-1", &job.id), Some(JobState::Exited));
+    assert!(jobs.has_blocking("chat-1"));
+    assert!(heard.lock().unwrap().is_empty());
+
+    go.send(()).unwrap();
+    eventually("the chat to hear of the end", || !heard.lock().unwrap().is_empty());
+    assert!(!jobs.has_blocking("chat-1"));
+    jobs.stop("chat-2", &server.id, JobEndReason::Agent).unwrap();
+}
