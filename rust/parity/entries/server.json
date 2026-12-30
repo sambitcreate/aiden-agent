@@ -60,7 +60,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_service.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_access_service.rs",
       "rust/apps/aiden-server/tests/server/remote_service.rs",
-      "rust/crates/aiden-peer/tests/parity/aiden_remote_service_peer_routes.rs"
+      "rust/crates/aiden-peer/tests/parity/aiden_remote_service_peer_routes.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_access_service/while_served.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

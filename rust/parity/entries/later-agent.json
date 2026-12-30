@@ -529,7 +529,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats.rs"
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats/background_work.rs"
     ],
     "portedAgainst": {
       "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",

@@ -484,7 +484,12 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 - `ts-ahead`: the port of a test from a newer `main` than this checkout's `main/` (`portedAgainst`
   names that commit and `reason` the version). Everything but the titles is checked, and a milestone
   counts it as ported; the checker fails ("flip to ported or partial") once the checkout has the
-  file.
+  file. It is for whole files only. A new case in a test file this checkout has in an older version
+  can't be entered: a `/// ts:` title the older file lacks is `renamed-title`. Such a port names
+  the title in a plain comment (`rust-only: v0.75.0 "..."`, `v0.75: ...` or `main: ...`), and its Rust
+  file is listed in the row of the TS file; a Rust file has one `port-of`, so one that ports cases of
+  several TS files stands in the row of the first. When `main`'s newer files arrive, `missing-title`
+  names each of these cases; search the Rust tests for the title and make it a `/// ts:` line.
 - `ts-removed`: the TS file was deleted upstream; the Rust tests stay (they still describe
   behaviour) until the area owner retires them. Lets the TS app keep evolving without breaking
   the Rust checker.

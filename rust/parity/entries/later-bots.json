@@ -1607,7 +1607,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bots/tests/parity/bot_messages_courier.rs"
+      "rust/crates/aiden-bots/tests/parity/bot_messages_courier.rs",
+      "rust/crates/aiden-bots/tests/parity/bot_messages_courier/silent_replies.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
@@ -2672,6 +2673,22 @@
     }
   },
   {
+    "ts": "main/services/bot-runtime/bot-error-summary.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_execution/error_summary.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "241ff4d2d0ba9323ca0244a275c39c76c6f193f5e5800b9777fdf448f3e2a70d"
+    }
+  },
+  {
     "ts": "main/services/bot-runtime/bot-execution-issues.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
@@ -2709,7 +2726,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_extension.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_extension.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_extension/reply_language.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
@@ -2920,7 +2938,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service/routine_conversations.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
@@ -3025,7 +3044,9 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/live_projection/full_live_parity/routines.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/live_projection/full_live_parity/stream.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
@@ -3310,7 +3331,8 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs",
-      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines/silent_replies.rs"
+      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines/silent_replies.rs",
+      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines/own_conversations.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",
@@ -4332,7 +4354,8 @@
       "sha256": "1517d534882d10b48201a40c6c0d8d7bd3ef6fce8095253ea5233ca263558f26"
     },
     "rust": [
-      "rust/features/bots-pages/tests/parity/bot_routines.rs"
+      "rust/features/bots-pages/tests/parity/bot_routines.rs",
+      "rust/features/bots-pages/tests/parity/running_routines.rs"
     ]
   },
   {
