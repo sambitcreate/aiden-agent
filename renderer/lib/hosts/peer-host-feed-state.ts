@@ -85,18 +85,184 @@ export function applyPeerHostFeedMessage(
   }
 }
 
+function indexRows(rows: readonly PeerFeedRow[]): Map<string, PeerFeedRow> {
+  const byId = new Map<string, PeerFeedRow>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const item = rows[i];
+    byId.set(item.id, item);
+  }
+  return byId;
+}
+
+function indexRuns(runs: readonly PeerRunState[]): Map<string, PeerRunState> {
+  const byId = new Map<string, PeerRunState>();
+  for (let i = 0; i < runs.length; i += 1) {
+    const item = runs[i];
+    byId.set(item.runId, item);
+  }
+  return byId;
+}
+
+function indexRunIdsByChat(runs: Iterable<PeerRunState>): Map<string, Set<string>> {
+  const byChat = new Map<string, Set<string>>();
+  for (const run of runs) {
+    let ids = byChat.get(run.chatId);
+    if (!ids) {
+      ids = new Set();
+      byChat.set(run.chatId, ids);
+    }
+    ids.add(run.runId);
+  }
+  return byChat;
+}
+
+/**
+ * Applies a multi-message batch using lazily constructed Maps so large hosts
+ * materialize each modified array at most once per batch instead of once per
+ * message. When `recoverOnReset` is true, a later `reset` clears an earlier
+ * epoch mismatch in the same batch.
+ */
+function applyPeerHostFeedBatch(
+  snapshot: PeerHostFeedSnapshot,
+  messages: readonly PeerHostFeedMessage[],
+  recoverOnReset: boolean,
+): PeerHostFeedSnapshot | typeof FEED_RESYNC {
+  if (messages.length === 0) return snapshot;
+  if (messages.length === 1) return applyPeerHostFeedMessage(snapshot, messages[0]);
+
+  let epoch = snapshot.epoch;
+  let sequence = snapshot.sequence;
+  let stale = snapshot.stale;
+  let summaries = snapshot.summaries;
+  let workspaces = snapshot.workspaces;
+  let bots = snapshot.bots;
+  let runs = snapshot.runs;
+
+  let summariesMap: Map<string, PeerFeedRow> | null = null;
+  let workspacesMap: Map<string, PeerFeedRow> | null = null;
+  let botsMap: Map<string, PeerFeedRow> | null = null;
+  let runsMap: Map<string, PeerRunState> | null = null;
+  let runIdsByChat: Map<string, Set<string>> | null = null;
+
+  let changed = false;
+  let behind = false;
+
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message.hostId !== snapshot.hostId) continue;
+    const { change } = message;
+    if (change.type === "reset") {
+      epoch = message.epoch;
+      sequence = message.sequence;
+      summaries = change.summaries;
+      workspaces = change.workspaces;
+      bots = change.bots;
+      runs = change.runs;
+      summariesMap = null;
+      workspacesMap = null;
+      botsMap = null;
+      runsMap = null;
+      runIdsByChat = null;
+      changed = true;
+      behind = false;
+      continue;
+    }
+    if (change.type === "stale") {
+      if (change.stale !== stale) {
+        stale = change.stale;
+        changed = true;
+      }
+      continue;
+    }
+    if (message.epoch !== epoch) {
+      if (!recoverOnReset) return FEED_RESYNC;
+      behind = true;
+      continue;
+    }
+    if (message.sequence < sequence) continue;
+    sequence = message.sequence;
+    changed = true;
+    switch (change.type) {
+      case "chat.upsert":
+        summariesMap ??= indexRows(summaries);
+        summariesMap.set(change.row.id, change.row);
+        break;
+      case "workspace.upsert":
+        workspacesMap ??= indexRows(workspaces);
+        workspacesMap.set(change.row.id, change.row);
+        break;
+      case "bot.upsert":
+        botsMap ??= indexRows(bots);
+        botsMap.set(change.row.id, change.row);
+        break;
+      case "chat.remove":
+        summariesMap ??= indexRows(summaries);
+        summariesMap.delete(change.id);
+        if (runsMap ? runsMap.size > 0 : runs.length > 0) {
+          runsMap ??= indexRuns(runs);
+          runIdsByChat ??= indexRunIdsByChat(runsMap.values());
+          const ids = runIdsByChat.get(change.id);
+          if (ids) {
+            for (const runId of ids) runsMap.delete(runId);
+            runIdsByChat.delete(change.id);
+          }
+        }
+        break;
+      case "workspace.remove":
+        workspacesMap ??= indexRows(workspaces);
+        workspacesMap.delete(change.id);
+        break;
+      case "bot.remove":
+        botsMap ??= indexRows(bots);
+        botsMap.delete(change.id);
+        break;
+      case "run.state": {
+        runsMap ??= indexRuns(runs);
+        if (runIdsByChat) {
+          const previous = runsMap.get(change.run.runId);
+          if (previous && previous.chatId !== change.run.chatId) {
+            const oldIds = runIdsByChat.get(previous.chatId);
+            if (oldIds) {
+              oldIds.delete(change.run.runId);
+              if (oldIds.size === 0) runIdsByChat.delete(previous.chatId);
+            }
+          }
+          let ids = runIdsByChat.get(change.run.chatId);
+          if (!ids) {
+            ids = new Set();
+            runIdsByChat.set(change.run.chatId, ids);
+          }
+          ids.add(change.run.runId);
+        }
+        runsMap.delete(change.run.runId);
+        runsMap.set(change.run.runId, change.run);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (behind) return FEED_RESYNC;
+  if (!changed) return snapshot;
+  return {
+    hostId: snapshot.hostId,
+    epoch,
+    sequence,
+    stale,
+    summaries: summariesMap ? [...summariesMap.values()] : summaries,
+    workspaces: workspacesMap ? [...workspacesMap.values()] : workspaces,
+    bots: botsMap ? [...botsMap.values()] : bots,
+    runs: runsMap ? [...runsMap.values()] : runs,
+  };
+}
+
 /** Applies messages that arrived while a snapshot read was in flight. */
 export function replayPeerHostFeedMessages(
   snapshot: PeerHostFeedSnapshot,
   messages: readonly PeerHostFeedMessage[],
 ): PeerHostFeedSnapshot | typeof FEED_RESYNC {
-  let current = snapshot;
-  for (const message of messages) {
-    const next = applyPeerHostFeedMessage(current, message);
-    if (next === FEED_RESYNC) return FEED_RESYNC;
-    current = next;
-  }
-  return current;
+  return applyPeerHostFeedBatch(snapshot, messages, false);
 }
 
 /** Messages held for one host before the batch gives up and reads a fresh snapshot instead. */
@@ -146,19 +312,8 @@ export function createPeerHostFeedBatcher(
       target.resync(hostId);
       return;
     }
-    let next = current;
-    let behind = false;
-    for (const message of messages) {
-      const applied = applyPeerHostFeedMessage(next, message);
-      if (applied === FEED_RESYNC) {
-        // A later reset in the same batch still brings the rows back in step.
-        behind = true;
-        continue;
-      }
-      if (message.change.type === "reset") behind = false;
-      next = applied;
-    }
-    if (behind) target.resync(hostId);
+    const next = applyPeerHostFeedBatch(current, messages, true);
+    if (next === FEED_RESYNC) target.resync(hostId);
     else if (next !== current) target.write(hostId, next);
   };
 

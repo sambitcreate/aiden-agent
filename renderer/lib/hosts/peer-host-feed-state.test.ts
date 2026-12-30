@@ -550,3 +550,221 @@ test("a scheduler that flushes at once still applies each message, and dispose d
   frames.frame();
   assert.deepEqual(later.writes, []);
 });
+
+test("multi-message batch replay and frame batcher match sequential applyPeerHostFeedMessage across mixed operations", () => {
+  const start: PeerHostFeedSnapshot = {
+    hostId: "studio",
+    epoch: "e1",
+    sequence: 10,
+    stale: false,
+    summaries: [
+      { id: "c1", title: "C1" },
+      { id: "c2", title: "C2" },
+      { id: "c3", title: "C3" },
+    ],
+    workspaces: [
+      { id: "w1", name: "W1" },
+      { id: "w2", name: "W2" },
+    ],
+    bots: [{ id: "b1", name: "B1" }],
+    runs: [
+      { chatId: "c1", runId: "r1", state: "working", unread: false },
+      { chatId: "c2", runId: "r2", state: "needs_approval", unread: false },
+      { chatId: "c2", runId: "r3", state: "working", unread: false },
+    ],
+  };
+
+  const mixed: PeerHostFeedMessage[] = [
+    // Out-of-order (sequence < 10) and wrong host must be ignored.
+    message(9, { type: "chat.remove", id: "c1" }),
+    { ...message(20, { type: "chat.remove", id: "c1" }), hostId: "other" },
+    // Same sequence as snapshot still applies.
+    message(10, { type: "chat.upsert", row: { id: "c1", title: "C1 v2" } }),
+    // Remove c2 (cascades to r2 and r3), then re-add c2 at the end.
+    message(11, { type: "chat.remove", id: "c2" }),
+    message(12, { type: "chat.upsert", row: { id: "c2", title: "C2 reborn" } }),
+    // Reassign r1 to c3, then remove c1 (must keep r1) and later remove c3 (must drop r1).
+    message(13, {
+      type: "run.state",
+      run: { chatId: "c3", runId: "r1", state: "done", unread: true },
+    }),
+    message(14, { type: "chat.remove", id: "c1" }),
+    message(15, {
+      type: "run.state",
+      run: { chatId: "c2", runId: "r4", state: "working", unread: false },
+    }),
+    message(16, { type: "chat.remove", id: "c3" }),
+    // Workspace and bot mutations + stale flip.
+    message(17, { type: "workspace.upsert", row: { id: "w1", name: "W1 renamed" } }),
+    message(18, { type: "workspace.remove", id: "w2" }),
+    message(19, { type: "bot.upsert", row: { id: "b2", name: "B2" } }),
+    message(20, { type: "bot.remove", id: "b1" }),
+    message(20, { type: "stale", stale: true }),
+    // Remove nonexistent id should remain a clean no-op on rows.
+    message(21, { type: "chat.remove", id: "missing" }),
+  ];
+
+  // Sequential reference oracle.
+  let expected: PeerHostFeedSnapshot = start;
+  for (const msg of mixed) {
+    expected = snapshotOrFail(applyPeerHostFeedMessage(expected, msg));
+  }
+
+  const replayed = snapshotOrFail(replayPeerHostFeedMessages(start, mixed));
+  assert.deepEqual(replayed, expected);
+
+  const frames = manualFrames();
+  let stored = start;
+  const batcher = createPeerHostFeedBatcher((flush) => frames.schedule(flush), {
+    read: () => stored,
+    write: (_id, next) => {
+      stored = next;
+    },
+    resync: () => assert.fail("should not resync"),
+  });
+  for (const msg of mixed) batcher.push(msg);
+  frames.frame();
+  assert.deepEqual(stored, expected);
+
+  // Original snapshot was never mutated.
+  assert.equal(start.summaries.length, 3);
+  assert.equal(start.runs.length, 3);
+  assert.equal(start.stale, false);
+});
+
+test("a mid-batch reset preserves stale changes and drops superseded pre-reset mutations", () => {
+  const start: PeerHostFeedSnapshot = {
+    ...base,
+    stale: false,
+  };
+  const batch: PeerHostFeedMessage[] = [
+    message(5, { type: "chat.upsert", row: { id: "pre-reset" } }),
+    message(1, { type: "chat.upsert", row: { id: "wrong-epoch" } }, "e2"),
+    message(1, { type: "stale", stale: true }, "e2"),
+    message(
+      2,
+      {
+        type: "reset",
+        summaries: [{ id: "fresh-1" }],
+        workspaces: [{ id: "ws-fresh" }],
+        bots: [],
+        runs: [{ chatId: "fresh-1", runId: "r-fresh", state: "working", unread: false }],
+      },
+      "e2",
+    ),
+    message(3, { type: "chat.upsert", row: { id: "fresh-2" } }, "e2"),
+  ];
+
+  // replayPeerHostFeedMessages fails fast on the epoch mismatch before reset.
+  assert.equal(replayPeerHostFeedMessages(start, batch), FEED_RESYNC);
+
+  // createPeerHostFeedBatcher recovers at the reset and applies subsequent messages.
+  const frames = manualFrames();
+  let stored = start;
+  let writes = 0;
+  let resyncs = 0;
+  const batcher = createPeerHostFeedBatcher((flush) => frames.schedule(flush), {
+    read: () => stored,
+    write: (_id, next) => {
+      writes += 1;
+      stored = next;
+    },
+    resync: () => {
+      resyncs += 1;
+    },
+  });
+  for (const msg of batch) batcher.push(msg);
+  frames.frame();
+
+  assert.equal(resyncs, 0);
+  assert.equal(writes, 1);
+  assert.equal(stored.epoch, "e2");
+  assert.equal(stored.sequence, 3);
+  assert.equal(stored.stale, true);
+  assert.deepEqual(
+    stored.summaries.map((row) => row.id),
+    ["fresh-1", "fresh-2"],
+  );
+  assert.deepEqual(
+    stored.runs.map((run) => run.runId),
+    ["r-fresh"],
+  );
+});
+
+test("a 2,000-chat host applies a 512-message reconnect burst in one write matching sequential apply", () => {
+  const initial: PeerHostFeedSnapshot = {
+    hostId: "studio",
+    epoch: "e1",
+    sequence: 1,
+    stale: false,
+    summaries: Array.from({ length: 2_000 }, (_, i) => ({
+      id: `chat-${String(i).padStart(4, "0")}`,
+      title: `Chat ${i}`,
+    })),
+    workspaces: Array.from({ length: 40 }, (_, i) => ({ id: `ws-${i}`, name: `WS ${i}` })),
+    bots: Array.from({ length: 10 }, (_, i) => ({ id: `bot-${i}`, name: `Bot ${i}` })),
+    runs: Array.from({ length: 400 }, (_, i) => ({
+      chatId: `chat-${String(i).padStart(4, "0")}`,
+      runId: `run-${i}`,
+      state: "working",
+      unread: false,
+    })),
+  };
+
+  const burst: PeerHostFeedMessage[] = Array.from(
+    { length: PEER_FEED_BATCH_MAX_MESSAGES },
+    (_, i) => {
+      const sequence = 2 + i;
+      if (i % 5 === 0) {
+        return message(sequence, {
+          type: "chat.remove",
+          id: `chat-${String(i % 2_000).padStart(4, "0")}`,
+        });
+      }
+      if (i % 5 === 1) {
+        return message(sequence, {
+          type: "run.state",
+          run: {
+            chatId: `chat-${String((i + 1) % 2_000).padStart(4, "0")}`,
+            runId: `run-${i % 400}`,
+            state: "done",
+            unread: true,
+          },
+        });
+      }
+      return message(sequence, {
+        type: "chat.upsert",
+        row: {
+          id: `chat-${String((i * 7) % 2_050).padStart(4, "0")}`,
+          title: `Updated ${i}`,
+        },
+      });
+    },
+  );
+
+  let expected: PeerHostFeedSnapshot = initial;
+  for (const msg of burst) {
+    expected = snapshotOrFail(applyPeerHostFeedMessage(expected, msg));
+  }
+
+  const frames = manualFrames();
+  let stored = initial;
+  let writes = 0;
+  const batcher = createPeerHostFeedBatcher((flush) => frames.schedule(flush), {
+    read: () => stored,
+    write: (_id, next) => {
+      writes += 1;
+      stored = next;
+    },
+    resync: () => assert.fail("512 messages stay within the batch limit"),
+  });
+  for (const msg of burst) batcher.push(msg);
+  frames.frame();
+
+  assert.equal(writes, 1);
+  assert.deepEqual(stored, expected);
+  assert.deepEqual(snapshotOrFail(replayPeerHostFeedMessages(initial, burst)), expected);
+  // Prior snapshot remains untouched and immutable.
+  assert.equal(initial.summaries.length, 2_000);
+  assert.equal(initial.runs.length, 400);
+});

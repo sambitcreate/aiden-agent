@@ -474,3 +474,244 @@ test("a waiting run keeps the ask its host sent, and a malformed ask is dropped 
     "a long ask is clipped to one line",
   );
 });
+
+test("eviction tie-breaking, invalid/pre-epoch timestamps, and timestamp updates match reference ordering", () => {
+  const envelope = (sequence: number, type: string, payload: Record<string, unknown>) =>
+    parsePeerStreamEnvelope(
+      parsePeerSseFrame(
+        sseFrame(`epoch_tie:${sequence}`, type, {
+          protocolVersion: 1,
+          streamId: "host",
+          sequence,
+          timestamp: new Date(0).toISOString(),
+          type,
+          terminal: false,
+          payload,
+        }),
+      ),
+      "host feed",
+    );
+
+  const refUpdatedAt = (item: { updatedAt?: unknown }) => {
+    const parsed = Date.parse(String(item.updatedAt ?? ""));
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const refNewestFirst = (
+    left: { id: string; updatedAt?: unknown },
+    right: { id: string; updatedAt?: unknown },
+  ) => refUpdatedAt(right) - refUpdatedAt(left) || (left.id < right.id ? -1 : 1);
+
+  // Fill to exact cap with edge-case timestamps: pre-1970, invalid/missing (-> 0), epoch 0, and ties.
+  const initialRows: Array<{ id: string; updatedAt?: unknown; title: string }> = [
+    { id: "chat-pre1970-b", updatedAt: "1969-12-31T23:59:59.000Z", title: "Pre-epoch B" },
+    { id: "chat-pre1970-a", updatedAt: "1969-12-31T23:59:59.000Z", title: "Pre-epoch A" },
+    { id: "chat-invalid-z", updatedAt: "not-a-date", title: "Invalid Z" },
+    { id: "chat-missing-m", title: "Missing M" },
+    { id: "chat-empty-c", updatedAt: "", title: "Empty C" },
+    { id: "chat-epoch0-a", updatedAt: "1970-01-01T00:00:00.000Z", title: "Epoch 0 A" },
+    { id: "chat-tie-z", updatedAt: new Date(5_000).toISOString(), title: "Tie Z" },
+    { id: "chat-tie-a", updatedAt: new Date(5_000).toISOString(), title: "Tie A" },
+  ];
+  for (let index = initialRows.length; index < PEER_FEED_MAX_CHATS; index += 1) {
+    initialRows.push({
+      id: `chat-${String(index).padStart(4, "0")}`,
+      updatedAt: new Date(10_000 + index * 10).toISOString(),
+      title: `Chat ${index}`,
+    });
+  }
+
+  const cache = new PeerHostFeedCache("host-1");
+  cache.apply(
+    envelope(1, "snapshot", {
+      epoch: "epoch_tie",
+      sequence: 1,
+      summaries: initialRows,
+      workspaces: [],
+      bots: [],
+    }),
+  );
+
+  // Reference map mirrors the original O(N) comparator semantics.
+  const ref = new Map(initialRows.map((item) => [item.id, item]));
+  const applyBoth = (
+    seq: number,
+    type: "chat.upsert" | "chat.remove",
+    payload: { id: string; updatedAt?: unknown; title?: string },
+  ) => {
+    const actual = cache.apply(envelope(seq, type, payload));
+    let expected: PeerHostFeedChange[];
+    if (type === "chat.remove") {
+      expected = ref.delete(payload.id) ? [{ type: "chat.remove", id: payload.id }] : [];
+    } else {
+      ref.set(payload.id, payload as { id: string; updatedAt?: unknown; title: string });
+      if (ref.size <= PEER_FEED_MAX_CHATS) {
+        expected = [{ type: "chat.upsert", row: payload }];
+      } else {
+        let oldest: { id: string; updatedAt?: unknown } | undefined;
+        for (const candidate of ref.values()) {
+          if (!oldest || refNewestFirst(candidate, oldest) > 0) oldest = candidate;
+        }
+        ref.delete(oldest!.id);
+        expected =
+          oldest!.id === payload.id
+            ? []
+            : [
+                { type: "chat.upsert", row: payload },
+                { type: "chat.remove", id: oldest!.id },
+              ];
+      }
+    }
+    assert.deepEqual(actual, expected, `mismatch at sequence ${seq} (${type} ${payload.id})`);
+  };
+
+  let seq = 2;
+  // 1. Pre-1970 ties: larger id ("chat-pre1970-b") evicts before "chat-pre1970-a".
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-new-1",
+    updatedAt: new Date(900_000).toISOString(),
+    title: "New 1",
+  });
+  // 2. Promote "chat-pre1970-a" to a recent timestamp so it is NOT evicted next.
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-pre1970-a",
+    updatedAt: new Date(950_000).toISOString(),
+    title: "Promoted",
+  });
+  // 3. Invalid/missing/empty/epoch-0 all normalize to 0 -> evict in descending id order:
+  // "chat-missing-m", "chat-invalid-z", "chat-epoch0-a", "chat-empty-c".
+  for (let i = 0; i < 4; i += 1) {
+    applyBoth(seq++, "chat.upsert", {
+      id: `chat-new-${i + 2}`,
+      updatedAt: new Date(910_000 + i * 1_000).toISOString(),
+      title: `New ${i + 2}`,
+    });
+  }
+  // 4. Demote a newer chat back to an invalid timestamp so it becomes the next victim.
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-0050",
+    updatedAt: "garbage-timestamp",
+    title: "Demoted",
+  });
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-new-demote-check",
+    updatedAt: new Date(960_000).toISOString(),
+    title: "Triggers demoted eviction",
+  });
+  // 5. Upsert a chat that ties the current oldest ("chat-tie-z" @ 5000):
+  // - id "chat-tie-zz" > "chat-tie-z" -> incoming itself is evicted immediately.
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-tie-zz",
+    updatedAt: new Date(5_000).toISOString(),
+    title: "Self-evicting tie",
+  });
+  // - id "chat-tie-m" < "chat-tie-z" -> keeps "chat-tie-m" and evicts "chat-tie-z".
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-tie-m",
+    updatedAt: new Date(5_000).toISOString(),
+    title: "Wins tie over z",
+  });
+  // 6. Delete a chat to drop below cap, re-insert, then overflow again.
+  applyBoth(seq++, "chat.remove", { id: "chat-tie-a" });
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-refill",
+    updatedAt: new Date(970_000).toISOString(),
+    title: "Refill",
+  });
+  applyBoth(seq++, "chat.upsert", {
+    id: "chat-overflow-after-remove",
+    updatedAt: new Date(980_000).toISOString(),
+    title: "Overflow",
+  });
+
+  assert.deepEqual(ids(cache.snapshot().summaries), [...ref.keys()].sort());
+  assert.equal(cache.snapshot().summaries.length, PEER_FEED_MAX_CHATS);
+});
+
+test("a 2,000-chat host stays consistent across chunked over-cap snapshots and 600 rapid interleaved mutations", () => {
+  const envelope = (sequence: number, type: string, payload: Record<string, unknown>) =>
+    parsePeerStreamEnvelope(
+      parsePeerSseFrame(
+        sseFrame(`epoch_burst:${sequence}`, type, {
+          protocolVersion: 1,
+          streamId: "host",
+          sequence,
+          timestamp: new Date(0).toISOString(),
+          type,
+          terminal: false,
+          payload,
+        }),
+      ),
+      "host feed",
+    );
+
+  // Deliver 4,300 chats across 3 snapshot chunks (> 2 * PEER_FEED_MAX_CHATS to trigger mid-chunk trimming).
+  const allInitial = Array.from({ length: PEER_FEED_MAX_CHATS * 2 + 300 }, (_, i) => ({
+    id: `chat-${String(i).padStart(5, "0")}`,
+    updatedAt: new Date(100_000 + ((i * 7919) % 5000) * 100).toISOString(),
+    title: `Init ${i}`,
+  }));
+
+  const cache = new PeerHostFeedCache("host-1");
+  const chunkSize = 1_500;
+  for (let offset = 0; offset < allInitial.length; offset += chunkSize) {
+    const partial = offset + chunkSize < allInitial.length;
+    cache.apply(
+      envelope(1, "snapshot", {
+        epoch: "epoch_burst",
+        sequence: 1,
+        ...(partial ? { partial: true } : {}),
+        summaries: allInitial.slice(offset, offset + chunkSize),
+        workspaces: [],
+        bots: [],
+      }),
+    );
+  }
+
+  assert.equal(cache.snapshot().summaries.length, PEER_FEED_MAX_CHATS);
+
+  const refUpdatedAt = (item: { id: string; updatedAt?: unknown }) => {
+    const parsed = Date.parse(String(item.updatedAt ?? ""));
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const ref = new Map(cache.snapshot().summaries.map((item) => [item.id, refUpdatedAt(item)]));
+
+  for (let step = 0; step < 600; step += 1) {
+    const seq = 2 + step;
+    if (step % 15 === 0) {
+      const victimId = [...ref.keys()][step % ref.size];
+      cache.apply(envelope(seq, "chat.remove", { id: victimId }));
+      ref.delete(victimId);
+    } else {
+      const existingUpdate = step % 5 === 0;
+      const id = existingUpdate
+        ? [...ref.keys()][(step * 13) % ref.size]
+        : `chat-burst-${String(step).padStart(4, "0")}`;
+      const ts = step % 7 === 0 ? 50_000 : 700_000 + step * 10;
+      const item = {
+        id,
+        updatedAt: step % 19 === 0 ? "invalid" : new Date(ts).toISOString(),
+        title: `Burst ${step}`,
+      };
+      cache.apply(envelope(seq, "chat.upsert", item));
+      ref.set(id, refUpdatedAt(item));
+      if (ref.size > PEER_FEED_MAX_CHATS) {
+        let oldestId: string | undefined;
+        let oldestTs = Infinity;
+        for (const [candidateId, candidateTs] of ref) {
+          if (
+            oldestId === undefined ||
+            oldestTs - candidateTs > 0 ||
+            (oldestTs === candidateTs && candidateId > oldestId)
+          ) {
+            oldestId = candidateId;
+            oldestTs = candidateTs;
+          }
+        }
+        ref.delete(oldestId!);
+      }
+    }
+  }
+
+  assert.equal(cache.snapshot().summaries.length, ref.size);
+  assert.deepEqual(ids(cache.snapshot().summaries), [...ref.keys()].sort());
+});

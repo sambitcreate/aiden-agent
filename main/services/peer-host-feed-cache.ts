@@ -58,15 +58,152 @@ function updatedAt(item: PeerFeedRow): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-/** Newest-first ordering by `updatedAt`, ties by id so eviction is deterministic. */
-function newestFirst(left: PeerFeedRow, right: PeerFeedRow): number {
-  return updatedAt(right) - updatedAt(left) || (left.id < right.id ? -1 : 1);
+interface EvictionEntry {
+  id: string;
+  ts: number;
 }
 
-function capChats(items: PeerFeedRow[]): PeerFeedRow[] {
-  return items.length <= PEER_FEED_MAX_CHATS
-    ? items
-    : [...items].sort(newestFirst).slice(0, PEER_FEED_MAX_CHATS);
+/** True when `left` is older than `right` and should be evicted first. */
+function isOlderEntry(left: EvictionEntry, right: EvictionEntry): boolean {
+  return left.ts < right.ts || (left.ts === right.ts && left.id > right.id);
+}
+
+/** Indexed binary min-heap keyed by chat id for O(log N) oldest-chat eviction. */
+class ChatEvictionHeap {
+  private readonly entries: EvictionEntry[] = [];
+  private readonly indexById = new Map<string, number>();
+
+  static fromMap(summaries: ReadonlyMap<string, PeerFeedRow>): ChatEvictionHeap {
+    const heap = new ChatEvictionHeap();
+    let index = 0;
+    for (const [id, item] of summaries) {
+      heap.entries.push({ id, ts: updatedAt(item) });
+      heap.indexById.set(id, index);
+      index += 1;
+    }
+    heap.heapify();
+    return heap;
+  }
+
+  static fromTimestamps(timestamps: ReadonlyMap<string, number>): ChatEvictionHeap {
+    const heap = new ChatEvictionHeap();
+    let index = 0;
+    for (const [id, ts] of timestamps) {
+      heap.entries.push({ id, ts });
+      heap.indexById.set(id, index);
+      index += 1;
+    }
+    heap.heapify();
+    return heap;
+  }
+
+  upsert(id: string, ts: number): void {
+    const existing = this.indexById.get(id);
+    if (existing !== undefined) {
+      const prevTs = this.entries[existing].ts;
+      if (prevTs === ts) return;
+      this.entries[existing].ts = ts;
+      if (ts < prevTs) this.siftUp(existing);
+      else this.siftDown(existing);
+      return;
+    }
+    const index = this.entries.length;
+    this.entries.push({ id, ts });
+    this.indexById.set(id, index);
+    this.siftUp(index);
+  }
+
+  delete(id: string): void {
+    const index = this.indexById.get(id);
+    if (index === undefined) return;
+    this.indexById.delete(id);
+    const last = this.entries.pop()!;
+    if (index < this.entries.length) {
+      this.entries[index] = last;
+      this.indexById.set(last.id, index);
+      if (!this.siftUp(index)) this.siftDown(index);
+    }
+  }
+
+  popOldest(): EvictionEntry | undefined {
+    const oldest = this.entries[0];
+    if (!oldest) return undefined;
+    this.indexById.delete(oldest.id);
+    const last = this.entries.pop()!;
+    if (this.entries.length > 0) {
+      this.entries[0] = last;
+      this.indexById.set(last.id, 0);
+      this.siftDown(0);
+    }
+    return oldest;
+  }
+
+  private heapify(): void {
+    for (let i = (this.entries.length >> 1) - 1; i >= 0; i -= 1) {
+      this.siftDown(i);
+    }
+  }
+
+  private siftUp(start: number): boolean {
+    let index = start;
+    const entry = this.entries[index];
+    while (index > 0) {
+      const parentIndex = (index - 1) >> 1;
+      const parent = this.entries[parentIndex];
+      if (!isOlderEntry(entry, parent)) break;
+      this.entries[index] = parent;
+      this.indexById.set(parent.id, index);
+      index = parentIndex;
+    }
+    if (index !== start) {
+      this.entries[index] = entry;
+      this.indexById.set(entry.id, index);
+      return true;
+    }
+    return false;
+  }
+
+  private siftDown(start: number): void {
+    let index = start;
+    const length = this.entries.length;
+    const entry = this.entries[index];
+    while (true) {
+      const left = index * 2 + 1;
+      if (left >= length) break;
+      const right = left + 1;
+      let smallest = left;
+      if (right < length && isOlderEntry(this.entries[right], this.entries[left])) {
+        smallest = right;
+      }
+      if (!isOlderEntry(this.entries[smallest], entry)) break;
+      const child = this.entries[smallest];
+      this.entries[index] = child;
+      this.indexById.set(child.id, index);
+      index = smallest;
+    }
+    if (index !== start) {
+      this.entries[index] = entry;
+      this.indexById.set(entry.id, index);
+    }
+  }
+}
+
+interface DecoratedChat {
+  item: PeerFeedRow;
+  ts: number;
+}
+
+/** Newest-first ordering by `updatedAt`, ties by id so eviction is deterministic. */
+function compareDecoratedNewestFirst(left: DecoratedChat, right: DecoratedChat): number {
+  return (
+    right.ts - left.ts || (left.item.id < right.item.id ? -1 : left.item.id > right.item.id ? 1 : 0)
+  );
+}
+
+function capChatsWithTimestamps(items: PeerFeedRow[]): DecoratedChat[] {
+  const decorated: DecoratedChat[] = items.map((item) => ({ item, ts: updatedAt(item) }));
+  decorated.sort(compareDecoratedNewestFirst);
+  return decorated.slice(0, PEER_FEED_MAX_CHATS);
 }
 
 interface PendingSnapshot {
@@ -86,6 +223,7 @@ export class PeerHostFeedCache {
   sequence = 0;
   stale = false;
   private summaries = new Map<string, PeerFeedRow>();
+  private chatEviction: ChatEvictionHeap | null = null;
   private workspaces = new Map<string, PeerFeedRow>();
   private bots = new Map<string, PeerFeedRow>();
   /** Insertion-ordered so the least recently updated run is evicted first. */
@@ -160,7 +298,9 @@ export class PeerHostFeedCache {
         // A chat beyond the cap has no summary here but may still have runs;
         // the removal is published whenever either goes.
         const forgotRuns = this.forgetRuns(id);
-        return this.summaries.delete(id) || forgotRuns ? [{ type: "chat.remove", id }] : [];
+        const removedSummary = this.summaries.delete(id);
+        if (removedSummary) this.chatEviction?.delete(id);
+        return removedSummary || forgotRuns ? [{ type: "chat.remove", id }] : [];
       }
       case "workspace.remove":
         return this.remove(this.workspaces, row(payload).id, "workspace.remove");
@@ -201,7 +341,7 @@ export class PeerHostFeedCache {
     pending.summaries.push(...rows(payload.summaries));
     // Hold at most twice the cap while chunks stream in, trimming to the newest.
     if (pending.summaries.length > 2 * PEER_FEED_MAX_CHATS)
-      pending.summaries = capChats(pending.summaries);
+      pending.summaries = capChatsWithTimestamps(pending.summaries).map((entry) => entry.item);
     pending.workspaces.push(...rows(payload.workspaces));
     pending.workspaces.length = Math.min(pending.workspaces.length, PEER_FEED_MAX_WORKSPACES);
     pending.bots.push(...rows(payload.bots));
@@ -214,7 +354,20 @@ export class PeerHostFeedCache {
     if (epoch !== this.epoch) this.runs.clear();
     this.epoch = epoch;
     this.sequence = event.sequence;
-    this.summaries = new Map(capChats(pending.summaries).map((item) => [item.id, item]));
+    if (pending.summaries.length > PEER_FEED_MAX_CHATS) {
+      const kept = capChatsWithTimestamps(pending.summaries);
+      const summaries = new Map<string, PeerFeedRow>();
+      const timestamps = new Map<string, number>();
+      for (const entry of kept) {
+        summaries.set(entry.item.id, entry.item);
+        timestamps.set(entry.item.id, entry.ts);
+      }
+      this.summaries = summaries;
+      this.chatEviction = ChatEvictionHeap.fromTimestamps(timestamps);
+    } else {
+      this.summaries = new Map(pending.summaries.map((item) => [item.id, item]));
+      this.chatEviction = null;
+    }
     this.workspaces = new Map(pending.workspaces.map((item) => [item.id, item]));
     this.bots = new Map(pending.bots.map((item) => [item.id, item]));
     const snapshot = this.snapshot();
@@ -231,17 +384,21 @@ export class PeerHostFeedCache {
 
   private upsertChat(item: PeerFeedRow): PeerHostFeedChange[] {
     this.summaries.set(item.id, item);
+    if (this.chatEviction) {
+      this.chatEviction.upsert(item.id, updatedAt(item));
+    }
     if (this.summaries.size <= PEER_FEED_MAX_CHATS) return [{ type: "chat.upsert", row: item }];
-    let oldest: PeerFeedRow | undefined;
-    for (const candidate of this.summaries.values())
-      if (!oldest || newestFirst(candidate, oldest) > 0) oldest = candidate;
-    this.summaries.delete(oldest!.id);
-    const forgotRuns = this.forgetRuns(oldest!.id);
+    if (!this.chatEviction) {
+      this.chatEviction = ChatEvictionHeap.fromMap(this.summaries);
+    }
+    const oldest = this.chatEviction.popOldest()!;
+    this.summaries.delete(oldest.id);
+    const forgotRuns = this.forgetRuns(oldest.id);
     // The upsert itself may be the oldest chat; then only its runs, if any, left the cache.
-    if (oldest!.id === item.id) return forgotRuns ? [{ type: "chat.remove", id: item.id }] : [];
+    if (oldest.id === item.id) return forgotRuns ? [{ type: "chat.remove", id: item.id }] : [];
     return [
       { type: "chat.upsert", row: item },
-      { type: "chat.remove", id: oldest!.id },
+      { type: "chat.remove", id: oldest.id },
     ];
   }
 
