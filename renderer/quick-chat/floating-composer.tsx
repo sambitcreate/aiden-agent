@@ -44,7 +44,12 @@ import {
 import type { Attachment, Provider, Workspace } from "../lib/types";
 import type { HiddenModelsByProvider } from "../shared/model-visibility";
 import { workspaceChoices } from "../lib/no-workspace";
-import { isComposingKey } from "../lib/dismiss-key";
+import {
+  applyTextareaNewline,
+  matchComposerKeyAction,
+  resolveComposerShortcutBindings,
+} from "../lib/composer-shortcuts";
+import type { KeybindingSnapshot } from "../shared/keybindings";
 
 export type QuickChatTargetMode =
   | { kind: "ephemeral" }
@@ -116,6 +121,7 @@ export interface FloatingComposerProps {
   /** Incrementing signal that closes any mounted starter popover and cancels pending opens. */
   popoverResetSeq?: number;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  shortcutBindings?: KeybindingSnapshot["effective"] | null;
 }
 
 function targetChipLabel(mode: QuickChatTargetMode, workspaces: readonly Workspace[]): string {
@@ -169,6 +175,7 @@ export function FloatingComposer({
   onPopoverOpenChange,
   popoverResetSeq,
   textareaRef,
+  shortcutBindings,
 }: FloatingComposerProps) {
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const inputRef = textareaRef ?? internalTextareaRef;
@@ -362,11 +369,16 @@ export function FloatingComposer({
     Boolean(providerId && model) &&
     (text.trim().length > 0 || attachments.length > 0);
 
+  const composerBindings = resolveComposerShortcutBindings(shortcutBindings);
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isComposingKey(event)) return;
-    if (event.key === "Enter" && !event.shiftKey) {
+    const action = matchComposerKeyAction(event, composerBindings);
+    if (action === "submit" || action === "submitAlternate") {
       event.preventDefault();
       if (canSend) onSend();
+    } else if (action === "newline") {
+      event.preventDefault();
+      applyTextareaNewline(event.currentTarget, text, onTextChange);
     }
   };
 

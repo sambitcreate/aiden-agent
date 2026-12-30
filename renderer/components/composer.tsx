@@ -195,6 +195,11 @@ import {
 import { composerPlaceholder } from "../lib/composer-placeholder";
 import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import {
+  applyTextareaNewline,
+  matchComposerKeyAction,
+  resolveComposerShortcutBindings,
+} from "../lib/composer-shortcuts";
+import {
   consumeSlashToken,
   completeSlashCommandToken,
   deriveSlashSession,
@@ -3758,15 +3763,27 @@ export const Composer = React.memo(function Composer({
       onStop();
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    const composerBindings = resolveComposerShortcutBindings(commandSystem.effectiveBindings);
+    const composerAction = matchComposerKeyAction(event, composerBindings);
+    if (composerAction === "submit") {
       event.preventDefault();
-      void submit(
-        isGenerating && (event.metaKey || event.ctrlKey)
-          ? busyMode === "queue"
-            ? "steer"
-            : "queue"
-          : undefined,
-      );
+      void submit();
+      return;
+    }
+    if (composerAction === "submitAlternate") {
+      event.preventDefault();
+      void submit(isGenerating ? (busyMode === "queue" ? "steer" : "queue") : undefined);
+      return;
+    }
+    if (composerAction === "newline") {
+      if (firstSendPendingRef.current) {
+        event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      applyTextareaNewline(event.currentTarget, text, setText, (cursor) => {
+        updateSelection({ start: cursor, end: cursor }, { forceState: true });
+      });
     }
   };
 

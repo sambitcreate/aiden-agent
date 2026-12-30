@@ -1417,3 +1417,64 @@ test("FloatingChatApp retains visible reply text when delta settlement rejects a
     qc.clear();
   }
 });
+
+test("FloatingChatApp and FloatingComposer respect rebound composer shortcuts and ignore IME keyCode 229", async () => {
+  const { applyKeybindingMutation, detectedKeyboardPlatform, effectiveBindings } =
+    await import("../shared/keybindings");
+  const primaryModifier =
+    detectedKeyboardPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.newline",
+    binding: "Return",
+  });
+  const effective = effectiveBindings(overrides);
+
+  const { calls, qc } = mountFloatingApp({
+    "shortcut:get": () => ({ overrides, effective, global: [] }),
+  });
+
+  try {
+    const input = (await screen.findByTestId("quick-chat-input")) as HTMLTextAreaElement;
+    // Wait for initial shortcut:get load to settle.
+    await waitFor(() => {
+      assert.ok(calls.some((call) => call.channel === "shortcut:get"));
+    });
+
+    fireEvent.change(input, { target: { value: "Hello" } });
+    input.setSelectionRange(5, 5);
+
+    // Bare Enter inserts a newline instead of sending.
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    assert.equal(
+      calls.some((call) => call.channel === "chat:start"),
+      false,
+      "bare Enter must not send when rebound to newline",
+    );
+    assert.equal(input.value, "Hello\n");
+
+    // IME composition (keyCode 229) neither sends nor inserts a newline.
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", ...primaryModifier, keyCode: 229 });
+    assert.equal(
+      calls.some((call) => call.channel === "chat:start"),
+      false,
+    );
+    assert.equal(input.value, "Hello\n");
+
+    // Rebound primary submit sends.
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", ...primaryModifier });
+    await waitFor(() => {
+      assert.ok(calls.some((call) => call.channel === "chat:start"));
+    });
+  } finally {
+    qc.clear();
+  }
+});

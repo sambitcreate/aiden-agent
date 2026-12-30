@@ -75,6 +75,9 @@ export const COMMAND_IDS = [
   "designCanvas.find",
   "chat.find",
   "composer.attach",
+  "composer.submit",
+  "composer.newline",
+  "composer.submitAlternate",
   "workspace.access",
   "workspace.settings",
   "shortcuts.show",
@@ -82,7 +85,7 @@ export const COMMAND_IDS = [
 
 export type CommandId = (typeof COMMAND_IDS)[number];
 export type CommandCategory = "Aiden" | "Chat" | "Navigate" | "Tools" | "Settings";
-export type CommandScope = "global" | "app" | "chat" | "fileEditor";
+export type CommandScope = "global" | "app" | "chat" | "fileEditor" | "composer";
 
 export interface CommandDefinition {
   id: CommandId;
@@ -854,6 +857,46 @@ export const COMMANDS = [
     showInPalette: true,
     showInSettings: true,
   }),
+  command({
+    id: "composer.submit",
+    title: "Send message",
+    description: "Submit your prompt from the chat composer, Quick Chat, or side questions.",
+    category: "Chat",
+    keywords: ["send", "submit", "enter", "return", "message", "prompt", "composer"],
+    defaultBinding: "Return",
+    scope: "composer",
+    global: false,
+    allowInEditable: true,
+    showInPalette: false,
+    showInSettings: true,
+  }),
+  command({
+    id: "composer.newline",
+    title: "Insert new line",
+    description: "Add a line break in the message box without sending.",
+    category: "Chat",
+    keywords: ["newline", "new line", "line break", "enter", "return", "composer"],
+    defaultBinding: "Shift+Return",
+    scope: "composer",
+    global: false,
+    allowInEditable: true,
+    allowRepeat: true,
+    showInPalette: false,
+    showInSettings: true,
+  }),
+  command({
+    id: "composer.submitAlternate",
+    title: "Alternate busy send",
+    description: "Use the opposite queue or steer action while a reply is running.",
+    category: "Chat",
+    keywords: ["send", "busy", "queue", "steer", "alternate", "enter", "return", "composer"],
+    defaultBinding: "Command+Return",
+    scope: "composer",
+    global: false,
+    allowInEditable: true,
+    showInPalette: false,
+    showInSettings: true,
+  }),
 ] satisfies CommandDefinition[];
 
 export const COMMAND_BY_ID = Object.fromEntries(COMMANDS.map((item) => [item.id, item])) as Record<
@@ -960,13 +1003,21 @@ function normalizeBaseKey(raw: string): string | null {
   return null;
 }
 
-export function normalizeAccelerator(value: unknown): string | null {
+export interface AcceleratorNormalizationOptions {
+  /** Allow bare `Return` without modifiers (used only for composer-scoped commands). */
+  allowBareReturn?: boolean;
+}
+
+export function normalizeAccelerator(
+  value: unknown,
+  options?: AcceleratorNormalizationOptions,
+): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const tokens = value
     .split("+")
     .map((token) => token.trim())
     .filter(Boolean);
-  if (tokens.length < 2) return null;
+  if (tokens.length === 0) return null;
   const modifiers = new Set<(typeof MODIFIER_ORDER)[number]>();
   let key: string | null = null;
   for (const token of tokens) {
@@ -979,7 +1030,10 @@ export function normalizeAccelerator(value: unknown): string | null {
     key = normalizeBaseKey(token);
     if (!key) return null;
   }
-  if (!key || modifiers.size === 0) return null;
+  if (!key) return null;
+  if (modifiers.size === 0) {
+    return options?.allowBareReturn && key === "Return" ? "Return" : null;
+  }
   return [...MODIFIER_ORDER.filter((modifier) => modifiers.has(modifier)), key].join("+");
 }
 
@@ -1009,7 +1063,7 @@ export function prettyAcceleratorForPlatform(
   platform: KeyboardPlatform,
 ): string {
   if (!value) return "Unassigned";
-  const normalized = normalizeAccelerator(value) ?? value;
+  const normalized = normalizeAccelerator(value, { allowBareReturn: true }) ?? value;
   if (platform !== "darwin") {
     const labels: Record<string, string> = {
       Command: "Ctrl",
@@ -1056,7 +1110,7 @@ export function ariaKeyShortcutForPlatform(
   value: string | null | undefined,
   platform: KeyboardPlatform,
 ): string | undefined {
-  const normalized = value ? normalizeAccelerator(value) : null;
+  const normalized = value ? normalizeAccelerator(value, { allowBareReturn: true }) : null;
   if (!normalized) return undefined;
   const replacements: Record<string, string> = {
     Command: platform === "darwin" ? "Meta" : "Control",
@@ -1101,6 +1155,7 @@ const PUNCTUATION_KEY_BY_CODE: Record<string, string | undefined> = {
 export function acceleratorFromKeyboardEvent(
   event: KeyboardEventLike,
   platform: KeyboardPlatform = detectedKeyboardPlatform(),
+  options?: AcceleratorNormalizationOptions,
 ): string | null {
   let key: string | null = null;
   if (event.code === "Space" || event.key === " ") key = "Space";
@@ -1117,15 +1172,18 @@ export function acceleratorFromKeyboardEvent(
     event.altKey ? "Alt" : null,
     event.shiftKey ? "Shift" : null,
   ].filter((part): part is string => Boolean(part));
-  return modifiers.length > 0 ? [...modifiers, key].join("+") : null;
+  if (modifiers.length > 0) return [...modifiers, key].join("+");
+  return options?.allowBareReturn && key === "Return" ? "Return" : null;
 }
 
 export function matchesAccelerator(
   event: KeyboardEventLike,
   accelerator: string,
   platform: KeyboardPlatform = detectedKeyboardPlatform(),
+  options?: AcceleratorNormalizationOptions,
 ): boolean {
-  return acceleratorFromKeyboardEvent(event, platform) === normalizeAccelerator(accelerator);
+  const expected = normalizeAccelerator(accelerator, options);
+  return expected !== null && acceleratorFromKeyboardEvent(event, platform, options) === expected;
 }
 
 export function electronAcceleratorForPlatform(value: string, platform: NodeJS.Platform): string {
@@ -1193,7 +1251,9 @@ export function normalizeKeybindingOverrides(value: unknown): KeybindingOverride
     }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const item = raw as Record<string, unknown>;
-    const binding = item.binding === null ? null : normalizeAccelerator(item.binding);
+    const allowBareReturn = COMMAND_BY_ID[id].scope === "composer";
+    const binding =
+      item.binding === null ? null : normalizeAccelerator(item.binding, { allowBareReturn });
     const disabled = item.disabled === true;
     const futureFields = futureKeybindingFields(item);
     if (
@@ -1376,6 +1436,9 @@ export function commandScopesOverlap(left: CommandDefinition, right: CommandDefi
   // Find a frame takes ⌘F only inside the canvas, and Find in chat everywhere else (S191).
   if (focusAreaPair(left, right)) return false;
   if (left.scope === right.scope) return true;
+  // Composer submit/newline keys only run inside focused chat composers and never
+  // conflict with non-global, non-native-menu chat, terminal, or canvas shortcuts.
+  if (left.scope === "composer" || right.scope === "composer") return false;
 
   const appCommand = left.scope === "app" ? left : right.scope === "app" ? right : null;
   const other = appCommand === left ? right : left;
@@ -1454,6 +1517,9 @@ const INTRODUCED_DEFAULT_COMMANDS: readonly CommandId[] = [
   "agentSlider.next",
   "bots.bubble",
   "designCanvas.find",
+  "composer.submit",
+  "composer.newline",
+  "composer.submitAlternate",
 ];
 
 function yieldIntroducedDefaults(next: KeybindingOverridesV1): void {
@@ -1558,7 +1624,8 @@ export function validateEffectiveBindings(bindings: Record<CommandId, string | n
   for (const id of COMMAND_IDS) {
     const binding = bindings[id];
     if (!binding) continue;
-    const normalized = normalizeAccelerator(binding);
+    const allowBareReturn = COMMAND_BY_ID[id].scope === "composer";
+    const normalized = normalizeAccelerator(binding, { allowBareReturn });
     if (!normalized) {
       throw new KeybindingValidationError(`“${binding}” is not a valid shortcut.`, "invalid", id);
     }
@@ -1609,10 +1676,13 @@ export function applyKeybindingMutation(
       delete next.commands[mutation.commandId];
     }
   } else if ("binding" in mutation) {
-    const binding = normalizeAccelerator(mutation.binding);
+    const allowBareReturn = COMMAND_BY_ID[mutation.commandId].scope === "composer";
+    const binding = normalizeAccelerator(mutation.binding, { allowBareReturn });
     if (!binding) {
       throw new KeybindingValidationError(
-        "Use at least one modifier and one letter, number, function key, arrow, Return, or Space.",
+        allowBareReturn
+          ? "Use Return, or at least one modifier and one letter, number, function key, arrow, Return, or Space."
+          : "Use at least one modifier and one letter, number, function key, arrow, Return, or Space.",
         "invalid",
         mutation.commandId,
       );
