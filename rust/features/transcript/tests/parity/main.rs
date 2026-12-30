@@ -39,4 +39,5 @@ mod subagent_chips;
 mod subagent_status_groups;
 mod support;
 mod transcript_image;
+mod turn_footer;
 mod web_extract_recap;

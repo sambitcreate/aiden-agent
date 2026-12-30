@@ -11,7 +11,7 @@ use aiden_shared::turn_checkpoints::{TurnCheckpointSummary, parse_turn_checkpoin
 use aiden_testkit::git::{Repo, hardened_env};
 use pretty_assertions::assert_eq;
 
-use crate::support::{fixture_git, fixture_service};
+use crate::support::{fixture_git, fixture_service, write_script};
 
 const README: &str = "# Demo\ninitial line\n";
 
@@ -62,6 +62,7 @@ fn restore(service: &GitService, repo: &Repo, summary: &TurnCheckpointSummary) -
             &summary.pre_ref,
             Some(&summary.post_ref),
             summary.post_head.as_deref(),
+            &|| true,
             None,
         )
         .unwrap()
@@ -180,7 +181,7 @@ fn a_restore_brings_the_files_back_and_leaves_ignored_ones() {
     repo.write("nested/dir/created.ts", "export {};\n");
     capture(&service, &repo, "chat-restore", "turn-1", TurnStage::Post);
 
-    let restored = service.restore_turn_checkpoint(repo.path(), &pre.reference, None, None, None).unwrap();
+    let restored = service.restore_turn_checkpoint(repo.path(), &pre.reference, None, None, &|| true, None).unwrap();
     assert_eq!(restored, RestoreTurnCheckpoint::Restored { tree: pre.tree });
     assert_eq!(read(&repo, "README.md"), README);
     assert!(!repo.path().join("nested").exists(), "the folders the turn made go too");
@@ -241,6 +242,116 @@ fn a_restore_refuses_once_anything_changed_after_the_turn() {
     assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
     assert_eq!(read(&repo, "README.md"), README);
     assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }), "twice is no harm");
+}
+
+/// main's reverse patch only names a binary file, and Git then refuses all of it.
+#[test]
+fn a_reverse_patch_takes_a_whole_turn_back_its_binary_files_included() {
+    let (repo, service) = demo();
+    let picture = repo.path().join("logo.png");
+    std::fs::write(&picture, [0_u8, 159, 146, 150, 1]).unwrap();
+    repo.commit_all("A picture");
+    let pre = capture(&service, &repo, "chat", "turn", TurnStage::Pre);
+    std::fs::write(&picture, [0_u8, 159, 146, 150, 2, 3]).unwrap();
+    repo.write("README.md", "# Demo\nby the turn\n");
+    repo.write("new.txt", "new\n");
+    let post = capture(&service, &repo, "chat", "turn", TurnStage::Post);
+
+    let input = TurnDiffInput { reverse: true, ..between(&pre, &post) };
+    let diff = service.diff_turn_checkpoints(repo.path(), &input, None).unwrap();
+    assert!(!diff.truncated);
+    let patch = repo.root().path().join("reverse.patch");
+    std::fs::write(&patch, diff.patch).unwrap();
+    repo.git(&["apply", &patch.to_string_lossy()]);
+    assert_eq!(std::fs::read(&picture).unwrap(), [0_u8, 159, 146, 150, 1]);
+    assert_eq!(read(&repo, "README.md"), README);
+    assert!(!repo.path().join("new.txt").exists());
+}
+
+/// The race between the comparison and the write: the person saves a file at every moment of a
+/// rollback up to the write itself, and what they saved is still there afterwards. main compares
+/// once and then writes.
+#[test]
+fn an_edit_at_any_moment_before_the_write_refuses_and_survives() {
+    let mut moment = 0;
+    loop {
+        let (repo, _) = demo();
+        let state = |name: &str| repo.root().path().join(name);
+        let (at, commands, hit) = (state("at"), state("commands"), state("hit"));
+        let script = format!(
+            "#!/bin/sh\nif [ -f '{at}' ]; then\n  if [ \"$(grep -c . '{commands}')\" = \"$(cat '{at}')\" ]; then\n    \
+             printf 'saved by the person\\n' > '{file}'\n    echo \"$*\" > '{hit}'\n  fi\n  echo x >> '{commands}'\nfi\n\
+             exec git \"$@\"\n",
+            at = at.display(),
+            commands = commands.display(),
+            hit = hit.display(),
+            file = repo.path().join("README.md").display(),
+        );
+        let wrapper = write_script(&state("git-wrapper"), &script);
+        let service = fixture_service(repo.root(), Some(&wrapper), None);
+        let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "turn", None).unwrap().unwrap();
+        repo.write("README.md", "# Demo\nby the turn\n");
+        let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "turn", &pre, None).unwrap();
+        std::fs::write(&commands, "").unwrap();
+        std::fs::write(&at, moment.to_string()).unwrap();
+
+        let restored = restore(&service, &repo, &summary);
+        let command = std::fs::read_to_string(&hit).expect("the restore ran a command at this moment");
+        if command.contains("checkout-index") {
+            break;
+        }
+        assert_eq!(restored, RestoreTurnCheckpoint::Diverged, "before command {moment}: {command}");
+        assert_eq!(read(&repo, "README.md"), "saved by the person\n", "before command {moment}: {command}");
+        moment += 1;
+    }
+    assert!(moment > 10, "the edit was made at only {moment} moments");
+}
+
+/// The caller's check runs last, when the write is ready, and its refusal leaves every file.
+#[test]
+fn a_restore_the_caller_refuses_writes_nothing() {
+    let (repo, service) = demo();
+    let summary = turn(&service, &repo, "chat", "turn", "# Demo\nby the turn\n");
+    let head = summary.post_head.as_deref();
+    let ask = |may_write: &dyn Fn() -> bool| {
+        service
+            .restore_turn_checkpoint(repo.path(), &summary.pre_ref, Some(&summary.post_ref), head, may_write, None)
+            .unwrap()
+    };
+    assert_eq!(ask(&|| false), RestoreTurnCheckpoint::Refused);
+    assert_eq!(read(&repo, "README.md"), "# Demo\nby the turn\n");
+    // An edit made during the check itself is seen.
+    let edits = || {
+        repo.write("README.md", "saved by the person\n");
+        true
+    };
+    assert_eq!(ask(&edits), RestoreTurnCheckpoint::Diverged);
+    assert_eq!(read(&repo, "README.md"), "saved by the person\n");
+    // A refusal by the comparison never asks the caller.
+    assert_eq!(ask(&|| panic!("asked")), RestoreTurnCheckpoint::Diverged);
+}
+
+/// The same files under another commit are not the state the turn left, also when it is the first.
+#[test]
+fn a_commit_since_the_turn_refuses() {
+    let (repo, service) = demo();
+    let fresh = repo.root().dir("fresh");
+    let home = repo.root().home();
+    fixture_git(&fresh, &home, &["init", "-b", "main"]);
+    for (folder, has_commits) in [(repo.path(), true), (fresh.as_path(), false)] {
+        let file = folder.join("README.md");
+        let pre = service.capture_pre_turn_checkpoint(folder, "chat", "turn", None).unwrap().unwrap();
+        std::fs::write(&file, "by the turn\n").unwrap();
+        let summary = service.capture_post_turn_checkpoint(folder, "chat", "turn", &pre, None).unwrap();
+        assert_eq!(summary.post_head.is_some(), has_commits);
+        fixture_git(folder, &home, &["add", "-A"]);
+        fixture_git(folder, &home, &["commit", "-m", "By the person"]);
+        let (pre_ref, post_ref, head) = (&summary.pre_ref, &summary.post_ref, summary.post_head.as_deref());
+        let restored =
+            service.restore_turn_checkpoint(folder, pre_ref, Some(post_ref), head, &|| panic!("asked"), None);
+        assert_eq!(restored, Ok(RestoreTurnCheckpoint::Diverged));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "by the turn\n");
+    }
 }
 
 /// ts: listChatTurnCheckpoints omits pruned refs and enforces workspace binding
@@ -394,7 +505,7 @@ fn a_workspace_below_the_repositorys_root_is_compared_by_root_paths() {
     std::fs::remove_dir_all(folder.join("src")).unwrap();
     let empty = service.capture_turn_checkpoint(&folder, "chat", "two", TurnStage::Pre, None).unwrap();
     std::fs::write(folder.join("new.txt"), "new\n").unwrap();
-    service.restore_turn_checkpoint(&folder, &empty.reference, None, None, None).unwrap();
+    service.restore_turn_checkpoint(&folder, &empty.reference, None, None, &|| true, None).unwrap();
     assert!(folder.is_dir() && !folder.join("new.txt").exists());
 }
 
@@ -595,8 +706,9 @@ fn a_checkpoint_of_the_electron_app_is_listed_compared_and_restored() {
     let diff = service.diff_turn_checkpoints(repo.path(), &input, None).unwrap();
     assert_eq!((diff.summary.file_count, diff.summary.additions, diff.summary.deletions), (2, 2, 2));
     let head = field("postHead");
-    let restored =
-        service.restore_turn_checkpoint(repo.path(), &input.pre_ref, Some(&input.post_ref), Some(&head), None).unwrap();
+    let restored = service
+        .restore_turn_checkpoint(repo.path(), &input.pre_ref, Some(&input.post_ref), Some(&head), &|| true, None)
+        .unwrap();
     assert!(matches!(restored, RestoreTurnCheckpoint::Restored { .. }));
     assert_eq!((read(&repo, "README.md").as_str(), read(&repo, "un.txt").as_str()), (README, "un\n"));
     assert!(!repo.path().join("new.txt").exists());
@@ -614,7 +726,7 @@ fn missing_refs_and_a_stop_are_errors_that_change_nothing() {
     let error = service.diff_turn_checkpoints(repo.path(), &input, None).unwrap_err();
     assert_eq!(error.message, "The checkpoint references for this turn are no longer available.");
     let restoring = |pre: &str, post: &str| {
-        service.restore_turn_checkpoint(repo.path(), pre, Some(post), None, None).unwrap_err().message
+        service.restore_turn_checkpoint(repo.path(), pre, Some(post), None, &|| true, None).unwrap_err().message
     };
     assert_eq!(restoring(&input.post_ref, &summary.post_ref), "The checkpoint target tree no longer exists.");
     assert_eq!(restoring(&summary.pre_ref, &input.post_ref), "The post-turn checkpoint tree no longer exists.");

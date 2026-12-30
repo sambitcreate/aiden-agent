@@ -40,6 +40,8 @@ pub struct FakeHost {
     /// Quotes handed to the message box.
     pub quoted: Vec<aiden_composer_core::text_quotes::TextQuoteInput>,
     pub failure_actions: Vec<(String, ProviderFailureAction)>,
+    /// Turn footer presses, in order (`diff:<turn>`, `rollback:<turn>`, `copy:<turn>`).
+    pub turn_checkpoint_presses: Vec<String>,
     pub switched: usize,
     pub retried: usize,
     /// Read Aloud presses, in order (`play:<message>`, `pause`, `resume`, `stop`).
@@ -319,6 +321,15 @@ impl TranscriptActions for FakeHost {
     }
     fn subagent_follow_up_enabled(&self) -> bool {
         self.subagent_follow_up
+    }
+    fn open_turn_diff(&mut self, turn_id: &str, _tx: &mut Tx) {
+        self.turn_checkpoint_presses.push(format!("diff:{turn_id}"));
+    }
+    fn rollback_turn(&mut self, turn_id: &str, _tx: &mut Tx) {
+        self.turn_checkpoint_presses.push(format!("rollback:{turn_id}"));
+    }
+    fn copy_reverse_patch(&mut self, turn_id: &str, _tx: &mut Tx) {
+        self.turn_checkpoint_presses.push(format!("copy:{turn_id}"));
     }
     fn open_artifacts(&mut self, _tx: &mut Tx) {
         self.artifacts_opened += 1;

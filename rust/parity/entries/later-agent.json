@@ -678,6 +678,22 @@
     }
   },
   {
+    "ts": "main/services/checkpoint-restore-safety.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/checkpoint_restore_safety.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "da6827f7329f6977d8a7726b9f604a5208dc5db8cab977d7d65f41c55374d15e"
+    }
+  },
+  {
     "ts": "main/services/close-guard-prompt.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
@@ -1019,7 +1035,7 @@
     "rust": [
       "rust/crates/aiden-git/tests/parity/turn_checkpoints.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The rollback guard of case 8 is ported at the restore; the rest of rollbackChatTurnCheckpoint belongs to V75-CHECKPOINTS-ROLLBACK.",
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. Case 8 is ported at the restore, and rollbackChatTurnCheckpoint is run through the app in turn_rollback.rs.",
     "portedAgainst": {
       "commit": "949c8031c2",
       "sha256": "ce5c06db8e81f6583eba9956cf153217dff979158e96d82957b4fce563be77a4"

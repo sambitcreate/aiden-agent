@@ -65,9 +65,17 @@ impl App {
         for action in std::mem::take(&mut self.shell_cores.window_asks) {
             self.run_window_control_action(action, tx);
         }
+        for step in std::mem::take(&mut self.shell_cores.after_window_task) {
+            step(self, tx);
+        }
         if std::mem::take(&mut self.shell_cores.focus_composer_asked) {
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
         }
+    }
+
+    /// Runs `step` once the window task that asks for it is done.
+    pub(crate) fn after_window_task(&mut self, step: impl FnOnce(&mut App, &mut rune::Tx) + 'static) {
+        self.shell_cores.after_window_task.push(Box::new(step));
     }
 
     /// Runs `work` on a thread of its own, then `done` on the window with its answer.

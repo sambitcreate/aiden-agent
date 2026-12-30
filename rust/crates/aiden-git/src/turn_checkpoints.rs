@@ -140,6 +140,34 @@ pub enum RestoreTurnCheckpoint {
     },
     /// `worktree_diverged`: files or `HEAD` changed since the turn; nothing was touched.
     Diverged,
+    /// The caller's own check refused right before the write; nothing was touched.
+    Refused,
+}
+
+/// What a file on disk looks like without reading it. Equal before and after a read, the read saw
+/// what is there now.
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    kind: std::fs::FileType,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    node: (u64, i64, i64),
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let found = std::fs::symlink_metadata(path).ok()?;
+    Some(FileStamp {
+        kind: found.file_type(),
+        // A folder's own size and time move with what is in it.
+        len: if found.is_dir() { 0 } else { found.len() },
+        modified: if found.is_dir() { None } else { found.modified().ok() },
+        #[cfg(unix)]
+        node: {
+            use std::os::unix::fs::MetadataExt as _;
+            if found.is_dir() { (found.ino(), 0, 0) } else { (found.ino(), found.ctime(), found.ctime_nsec()) }
+        },
+    })
 }
 
 /// `GitTurnCheckpointListItem`.
@@ -721,8 +749,12 @@ impl GitService {
             "--dst-prefix=b/",
             from,
             to,
-            "--",
         ];
+        if input.reverse {
+            // It is there to be applied, and one binary file it only names would stop all of it.
+            args.push("--binary");
+        }
+        args.push("--");
         args.extend(paths);
         let result = self.run(
             &repo.top_level,
@@ -744,6 +776,11 @@ impl GitService {
     /// the person's index and ignored files stay. With the state after the turn given, it refuses
     /// when anything changed since.
     ///
+    /// `may_write` is the caller's own check. It runs once everything is ready, under the lock that
+    /// every change Aiden makes to this repository takes, so a turn that starts meanwhile waits
+    /// with its checkpoint until the files are back. It must not use Git on this repository. After
+    /// it the files are read once more: an edit made during all of this refuses too.
+    ///
     /// Only files that differ are written. main writes every file of the repository again, and it
     /// deletes files the turn stopped ignoring (an `.env` once `.gitignore` is gone); this keeps
     /// them.
@@ -753,6 +790,7 @@ impl GitService {
         pre_ref: &str,
         expected_post_ref: Option<&str>,
         expected_post_head: Option<&str>,
+        may_write: &dyn Fn() -> bool,
         cancel: Option<&CancelToken>,
     ) -> Result<RestoreTurnCheckpoint, GitError> {
         checkpoint_reference(pre_ref, "The checkpoint reference is invalid.")?;
@@ -774,7 +812,8 @@ impl GitService {
                 let after = self
                     .checkpoint_object(&repo, &format!("{post_ref}^{{tree}}"), cancel)?
                     .ok_or_else(|| gone("The post-turn checkpoint tree no longer exists."))?;
-                if present != after && present != target {
+                // Without a commit at the end of the turn, the first one since is a move as well.
+                if (present != after && present != target) || head.as_deref() != expected_post_head {
                     return Ok(RestoreTurnCheckpoint::Diverged);
                 }
             }
@@ -789,10 +828,28 @@ impl GitService {
             if self.hidden_by_the_person(&repo, &changes, cancel)? || self.hides_other_work(&repo, &changes, cancel)? {
                 return Ok(RestoreTurnCheckpoint::Diverged);
             }
-            // From here on the files change, so nothing stops it halfway.
-            self.put_files_back(&repo, &target, &changes)?;
-            self.invalidate_worktree_display_cache(&repo.top_level);
-            Ok(RestoreTurnCheckpoint::Restored { tree: target })
+            self.with_checkpoint_index(|index| {
+                let index = index.to_string_lossy().into_owned();
+                let options = RunOptions { git_index_file: Some(&index), mutation: true, ..RunOptions::default() };
+                self.run(&repo.top_level, &["read-tree", &target], &options)?;
+                if !may_write() {
+                    return Ok(RestoreTurnCheckpoint::Refused);
+                }
+                let paths: Vec<PathBuf> = changes.iter().map(|change| repo.top_level.join(&change.path)).collect();
+                let stamps = || paths.iter().map(|path| file_stamp(path)).collect::<Vec<_>>();
+                let seen = stamps();
+                if self.checkpoint_object(&repo, "HEAD", cancel)? != head
+                    || self.present_tree(&repo, head.as_deref(), cancel)? != present
+                    || self.hides_other_work(&repo, &changes, cancel)?
+                    || stamps() != seen
+                {
+                    return Ok(RestoreTurnCheckpoint::Diverged);
+                }
+                // From here on the files change, so nothing stops it halfway.
+                self.put_files_back(&repo, &index, &changes)?;
+                self.invalidate_worktree_display_cache(&repo.top_level);
+                Ok(RestoreTurnCheckpoint::Restored { tree: target.clone() })
+            })
         })
     }
 
@@ -849,45 +906,42 @@ impl GitService {
         Ok(false)
     }
 
-    fn put_files_back(&self, repo: &RepositoryPaths, target: &str, changes: &[TreeChange]) -> Result<(), GitError> {
-        self.with_checkpoint_index(|index| {
-            let index = index.to_string_lossy().into_owned();
-            let options = RunOptions { git_index_file: Some(&index), mutation: true, ..RunOptions::default() };
-            self.run(&repo.top_level, &["read-tree", target], &options)?;
-            let write = |paths: &[&str]| -> Result<(), GitError> {
-                for group in argument_groups(paths) {
-                    let args = [&["checkout-index", "-f", "--"], group.as_slice()].concat();
-                    self.run(&repo.top_level, &args, &options)?;
-                }
-                Ok(())
-            };
-            let removed: Vec<&str> = changes
-                .iter()
-                .filter(|change| change.status == 'D' && change.old_mode != GITLINK_MODE)
-                .map(|change| change.path.as_str())
-                .collect();
-            let written: Vec<&str> = changes
-                .iter()
-                .filter(|change| change.status != 'D' && change.new_mode != GITLINK_MODE)
-                .map(|change| change.path.as_str())
-                .collect();
-            let (rules_removed, removed): (Vec<&str>, Vec<&str>) =
-                removed.into_iter().partition(|path| is_ignore_file(path));
-            let (rules_written, written): (Vec<&str>, Vec<&str>) =
-                written.into_iter().partition(|path| is_ignore_file(path));
-            let mut kept = HashSet::new();
-            if !rules_removed.is_empty() || !rules_written.is_empty() {
-                for path in rules_removed {
-                    remove_file(repo, path)?;
-                }
-                write(&rules_written)?;
-                kept = self.ignored_among(repo, &index, &removed)?;
+    /// Writes `changes` from `index`, which holds the files as they were.
+    fn put_files_back(&self, repo: &RepositoryPaths, index: &str, changes: &[TreeChange]) -> Result<(), GitError> {
+        let options = RunOptions { git_index_file: Some(index), mutation: true, ..RunOptions::default() };
+        let write = |paths: &[&str]| -> Result<(), GitError> {
+            for group in argument_groups(paths) {
+                let args = [&["checkout-index", "-f", "--"], group.as_slice()].concat();
+                self.run(&repo.top_level, &args, &options)?;
             }
-            for path in removed.into_iter().filter(|path| !kept.contains(*path)) {
+            Ok(())
+        };
+        let removed: Vec<&str> = changes
+            .iter()
+            .filter(|change| change.status == 'D' && change.old_mode != GITLINK_MODE)
+            .map(|change| change.path.as_str())
+            .collect();
+        let written: Vec<&str> = changes
+            .iter()
+            .filter(|change| change.status != 'D' && change.new_mode != GITLINK_MODE)
+            .map(|change| change.path.as_str())
+            .collect();
+        let (rules_removed, removed): (Vec<&str>, Vec<&str>) =
+            removed.into_iter().partition(|path| is_ignore_file(path));
+        let (rules_written, written): (Vec<&str>, Vec<&str>) =
+            written.into_iter().partition(|path| is_ignore_file(path));
+        let mut kept = HashSet::new();
+        if !rules_removed.is_empty() || !rules_written.is_empty() {
+            for path in rules_removed {
                 remove_file(repo, path)?;
             }
-            write(&written)
-        })
+            write(&rules_written)?;
+            kept = self.ignored_among(repo, index, &removed)?;
+        }
+        for path in removed.into_iter().filter(|path| !kept.contains(*path)) {
+            remove_file(repo, path)?;
+        }
+        write(&written)
     }
 
     /// The ones of `paths` that the ignore rules in the folder cover now, `index` being tracked.

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
-mod branches;
+pub(crate) mod branches;
 pub mod files;
 pub mod launcher;
 pub(crate) mod operations;

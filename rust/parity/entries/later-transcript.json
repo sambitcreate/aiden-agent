@@ -770,6 +770,22 @@
     "reason": "Ported with the composer's local reasoning switch (features/models thinking::reasoning_visibility_control), which the desktop shows for a local stop or a local model without effort levels and which turns read per turn."
   },
   {
+    "ts": "renderer/components/review-panel.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/features/transcript/tests/parity/turn_footer.rs"
+    ],
+    "reason": "The TurnFooter case is ported from main at 949c8031c2; this checkout does not have the TS file yet. The case of the panel turn mode belongs to V75-CHECKPOINTS-TURN-TAB.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "8d1ff9e0237a218e0b6d6bac6e10981a87204fe964eac15354d14b240552514f"
+    }
+  },
+  {
     "ts": "renderer/components/subagent-composer-pill.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",

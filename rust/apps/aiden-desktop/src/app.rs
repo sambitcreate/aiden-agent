@@ -2802,6 +2802,7 @@ impl App {
         let is_open_persisted = self.open_chat_id() == Some(chat_id.as_str());
         self.transcript.can_fork = is_open_persisted;
         self.transcript.can_fork_with_summary = is_open_persisted;
+        self.transcript.turn_checkpoints = is_open_persisted;
         // TS chat-pane `forkDisabledReason`: busy, then reload, then visual-artifact recovery.
         self.transcript.fork_busy_reason = if live.is_some() || self.approvals.pending.is_some() {
             Some("Finish the current response or approval before forking".to_owned())
@@ -3368,6 +3369,7 @@ impl App {
         snap.retain_latest_work_details.hash(&mut h);
         snap.can_fork.hash(&mut h);
         snap.can_fork_with_summary.hash(&mut h);
+        snap.turn_checkpoints.hash(&mut h);
         snap.fork_busy_reason.hash(&mut h);
         snap.lead_chat_label.hash(&mut h);
         if let Some(int) = &snap.interrupted {

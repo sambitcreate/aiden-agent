@@ -35,6 +35,19 @@ For each turn in a workspace folder that belongs to a Git repository, the Rust d
 - Recording never makes a turn fail. It has a time limit (5 seconds before, 10 after); a folder that needs longer is left alone for ten minutes, and its turns have no checkpoint. A plain folder, and a repository that holds the whole home folder, have none either.
 - `aiden serve` records no checkpoints.
 
+Under a reply whose turn changed files, the footer shows how many files and lines changed, and **Rollback**. It asks once more, then puts the files back as they were before the turn: only files that differ are written, and files Git ignores stay. The reply then says **Rolled back**, also after a restart. Neither `HEAD` nor the branch or the staged files move. Chats of another computer, paired phones, and `aiden serve` have no Rollback.
+
+A rollback overwrites files, so it is refused, with the reason in the footer, unless all of this holds:
+
+- the chat is not generating or being deleted, and still belongs to that workspace;
+- the workspace is a managed worktree, and its folder can be found; a person's own checkout is never rolled back;
+- no helper, no started chat that changed files, and no other chat works in that worktree, in a folder inside it, or in one around it. An idle chat a feature owns and an idle temporary chat do not count. A chat or helper that Aiden cannot place counts;
+- no file and not `HEAD` changed since the turn ended.
+
+Everything is checked twice: first in that order, then again right before the write, under the lock every change Aiden makes to the repository takes. A file saved in between is seen and kept. A turn that starts meanwhile waits.
+
+Where it is refused, **View turn diff** and **Copy reverse patch** are offered instead; they change nothing. A patch holds binary files as well. One over 256 KB, or with text that is not UTF-8, is not copied, and the footer says so.
+
 ## How a scan works
 
 `main/services/storage-usage.ts` owns the scan. A read never waits on it:
