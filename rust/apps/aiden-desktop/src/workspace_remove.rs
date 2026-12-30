@@ -24,6 +24,8 @@ pub struct RemoveTarget {
     pub id: String,
     pub name: String,
     pub folder: Option<String>,
+    /// It was confirmed: what works there is being stopped.
+    pub removing: bool,
 }
 
 /// `removingWorkspace`.
@@ -48,7 +50,8 @@ impl Feature<App> for WorkspaceRemove {
 /// `setRemovingWorkspace(workspace)`.
 pub fn open(s: &mut App, workspace_id: &str, tx: &mut Tx) {
     let Some(w) = s.workspaces.iter().find(|w| w.id == workspace_id && !w.managed_worktree) else { return };
-    let target = RemoveTarget { id: w.id.clone(), name: w.name.clone(), folder: w.folder_path.clone() };
+    let target =
+        RemoveTarget { id: w.id.clone(), name: w.name.clone(), folder: w.folder_path.clone(), removing: false };
     kernel_features::open(s, REMOVE_WORKSPACE_DIALOG_KEY, &REMOVE_TARGET, target);
     tx.focus_when_shown(format!("{REMOVE_WORKSPACE_DIALOG_KEY}-cancel"), tx.focus_visible());
     s.sync();
@@ -59,8 +62,10 @@ fn close(s: &mut App) {
 }
 
 fn dismiss(s: &mut App) {
-    close(s);
-    s.sync();
+    if !slots(s).peek(&REMOVE_TARGET).is_some_and(|target| target.as_ref().is_some_and(|target| target.removing)) {
+        close(s);
+        s.sync();
+    }
 }
 
 fn is_active(s: &App, workspace_id: &str) -> bool {
@@ -91,11 +96,12 @@ pub fn dialog(s: &App) -> Option<El> {
     let (p, t, m) = crate::hosts::kit(s);
     let mut state = DialogState::new();
     state.open = true;
+    state.busy = target.removing;
     let footer = dialog_footer(
         DialogActions::<App> {
             key: REMOVE_WORKSPACE_DIALOG_KEY,
             cancel_label: None,
-            confirm_label: Some("Remove"),
+            confirm_label: Some(if target.removing { "Removing…" } else { "Remove" }),
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
@@ -126,9 +132,13 @@ pub fn dialog(s: &App) -> Option<El> {
 }
 
 /// `commitRemoveWorkspace`: leave the workspace first when it is the active one, then remove it.
-/// The last workspace stays.
+/// The last workspace stays. Its replies, jobs and scheduled work stop first, for seconds at worst:
+/// that happens away from the window, with the question still open.
 fn commit(s: &mut App, tx: &mut Tx) {
     let Some(target) = slots(s).peek(&REMOVE_TARGET).cloned().flatten() else { return };
+    if target.removing {
+        return;
+    }
     if s.environment_ui.git_busy {
         s.toast_now(
             ToastKind::Info,
@@ -150,7 +160,24 @@ fn commit(s: &mut App, tx: &mut Tx) {
         }
     }
     let service = Arc::clone(&s.workspace_changes.service);
-    match service.remove(&target.id, Default::default()) {
+    let id = target.id.clone();
+    let removed = move |s: &mut App, removed: Result<(), String>| finish(s, &target, removed);
+    match s.run_apart(move || service.remove(&id, Default::default()), removed) {
+        Ok(()) => set_removing(s, true),
+        Err(error) => s.toast_error_now(&error, None),
+    }
+    s.sync();
+}
+
+fn set_removing(s: &mut App, removing: bool) {
+    if let Some(Some(target)) = s.kernel.slots.get_mut(&REMOVE_TARGET) {
+        target.removing = removing;
+    }
+}
+
+/// The workspace is gone, or stays with the reason.
+fn finish(s: &mut App, target: &RemoveTarget, removed: Result<(), String>) {
+    match removed {
         Ok(()) => {
             s.design_pane.discard_refused_canvas(&target.id);
             if let Some(folder) = &target.folder {
@@ -159,6 +186,7 @@ fn commit(s: &mut App, tx: &mut Tx) {
             close(s);
         }
         Err(error) => {
+            set_removing(s, false);
             let message = if error.is_empty() { "Couldn't remove that workspace." } else { error.as_str() };
             s.toast_error_now(message, None);
         }

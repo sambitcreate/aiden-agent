@@ -874,7 +874,7 @@ fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
             return;
         }
         DictationShortcutPatch::GrantAccessibility => {
-            app.voice_ui.shortcut.accessibility = match app.dictation.paster_mut().request_accessibility() {
+            app.voice_ui.shortcut.accessibility = match app.dictation.paster().request_accessibility() {
                 Ok(true) => AccessibilityPermission::Granted,
                 Ok(false) => {
                     app.toast_now(

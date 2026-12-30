@@ -2,10 +2,11 @@
 
 use aiden_core::Platform;
 use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_feature_settings::remote_access::work::{finish, start};
 use aiden_feature_settings::remote_access::{
-    RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
+    RemoteAnswer, RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
     RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
-    RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview, close_open_pairing,
+    RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview, RemoteWork, close_open_pairing,
     page as remote_access_page, setup_review, sync_remote_snapshot, tick_live_poll, view,
 };
 use aiden_feature_settings::{Look, SettingsHost, SettingsUi};
@@ -129,6 +130,9 @@ struct RemoteTestHost {
     takeover_override: Option<String>,
     /// Refuse a setup whose review no longer matches the snapshot, as main does.
     refuse_drifted_setup: bool,
+    /// Answers wait for [`RemoteTestHost::let_go`], as they do while a computer is slow.
+    hold_work: bool,
+    held_work: Vec<(RemoteWork, Result<RemoteAnswer, String>)>,
 }
 
 impl RemoteTestHost {
@@ -157,6 +161,8 @@ impl RemoteTestHost {
             setup_pairing_override: None,
             takeover_override: None,
             refuse_drifted_setup: false,
+            hold_work: false,
+            held_work: vec![],
         }
     }
 
@@ -292,6 +298,55 @@ impl SettingsHost for RemoteTestHost {
     fn remote_access_bots_enabled(&self) -> bool {
         self.bots
     }
+    fn remote_start(&mut self, work: RemoteWork) -> Result<(), String> {
+        let answer = self.answer(&work);
+        if self.hold_work {
+            self.held_work.push((work, answer));
+        } else {
+            finish(self, work, answer);
+        }
+        Ok(())
+    }
+    fn remote_choose_approved_root(&mut self, _tx: &mut Tx) {
+        start(self, RemoteWork::AddRoot("/Users/sam/Notes".into()));
+    }
+    fn remote_copy_to_clipboard(&mut self, text: &str, _tx: &mut Tx) -> Result<(), String> {
+        self.clipboard.push(text.to_owned());
+        Ok(())
+    }
+}
+
+/// What the computer does for each thing asked of it.
+impl RemoteTestHost {
+    fn answer(&mut self, work: &RemoteWork) -> Result<RemoteAnswer, String> {
+        let done = |snapshot: Result<RemoteSettingsSnapshot, String>| snapshot.map(|_| RemoteAnswer::Done);
+        match work {
+            RemoteWork::SetEnabled(enabled) => done(self.remote_set_enabled(*enabled)),
+            RemoteWork::SetDisplayName(name) => done(self.remote_set_display_name(name)),
+            RemoteWork::ReconcileTailscale => done(self.remote_reconcile_tailscale()),
+            RemoteWork::ReviewTakeover => self.remote_review_tailscale_takeover().map(RemoteAnswer::Takeover),
+            RemoteWork::TakeOver(token) => done(self.remote_take_over_tailscale(token)),
+            RemoteWork::MovePort => done(self.remote_move_to_available_port()),
+            RemoteWork::AddRoot(_) => done(self.remote_add_approved_root()),
+            RemoteWork::RemoveRoot(id) => done(self.remote_remove_approved_root(id)),
+            RemoteWork::RevokeDevice(id) => done(self.remote_revoke_device(id)),
+            RemoteWork::Pair { transport, review: Some(review) } => {
+                self.remote_setup_pairing(*transport, review).map(RemoteAnswer::Pairing)
+            }
+            RemoteWork::Pair { transport, review: None } => {
+                self.remote_begin_pairing(*transport).map(RemoteAnswer::Pairing)
+            }
+            RemoteWork::ClosePairing { session, .. } => self.remote_close_pairing(session).map(|_| RemoteAnswer::Done),
+            _ => Err("Remote Access is unavailable.".to_owned()),
+        }
+    }
+
+    /// The oldest work held back has its answer.
+    fn let_go(&mut self) {
+        let (work, answer) = self.held_work.remove(0);
+        finish(self, work, answer);
+    }
+
     fn remote_begin_pairing(&mut self, transport: RemotePairingTransport) -> Result<RemoteBeginPairingResult, String> {
         self.begin_pairing_calls.push(transport);
         if let Some(ref ov) = self.begin_pairing_override {
@@ -381,10 +436,6 @@ impl SettingsHost for RemoteTestHost {
         self.reconcile_calls += 1;
         self.snapshot.status.tailscale_route_state = "owned".to_owned();
         Ok(self.snapshot.clone())
-    }
-    fn remote_copy_to_clipboard(&mut self, text: &str, _tx: &mut Tx) -> Result<(), String> {
-        self.clipboard.push(text.to_owned());
-        Ok(())
     }
 }
 
@@ -1188,4 +1239,73 @@ fn technical_details_avoids_false_attention_and_closes_once_an_issue_clears() {
     });
     h.settle();
     assert!(!is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
+}
+
+/// What the page does while the computer has not answered yet (`busy`).
+mod while_it_waits {
+    use super::*;
+
+    fn held(snapshot: RemoteSettingsSnapshot) -> Harness<RemoteTestHost> {
+        let mut host = RemoteTestHost::new(snapshot);
+        host.hold_work = true;
+        mount_remote(host)
+    }
+
+    fn is_disabled(h: &Harness<RemoteTestHost>, key: &str) -> bool {
+        states(h, key).iter().any(|s| s == "disabled")
+    }
+
+    #[test]
+    fn one_thing_is_under_way_at_a_time_and_every_control_waits_for_it() {
+        let mut h = held(default_snapshot());
+        h.click(view::ENABLE_SWITCH_KEY);
+        assert_eq!(h.state().set_enabled_calls, [false]);
+        for key in [view::ENABLE_SWITCH_KEY, view::CONNECT_BUTTON_KEY, view::CONNECTION_MODE_SELECT_KEY] {
+            assert!(is_disabled(&h, key), "{key}");
+        }
+        h.click(view::ENABLE_SWITCH_KEY);
+        h.click(view::CONNECT_BUTTON_KEY);
+        assert_eq!((h.state().set_enabled_calls.len(), h.state().held_work.len()), (1, 1), "nothing else starts");
+
+        h.update(|s, _| s.let_go());
+        assert!(!is_disabled(&h, view::ENABLE_SWITCH_KEY));
+        h.click(view::ENABLE_SWITCH_KEY);
+        assert_eq!(h.state().set_enabled_calls, [false, true], "the next press turns it on again");
+    }
+
+    #[test]
+    fn a_code_that_comes_after_its_page_was_left_stops_working_and_is_shown_to_nobody() {
+        let mut h = held(default_snapshot());
+        h.click(view::CONNECT_BUTTON_KEY);
+        assert!(has_text(&h, "Preparing connection…"));
+        h.update(|s, _| close_open_pairing(s));
+        assert!(h.state().close_pairing_calls.is_empty(), "there is no code yet");
+        h.update(|s, _| s.let_go());
+        assert_eq!(h.state().close_pairing_calls, ["pairing-1"]);
+        assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
+        h.update(|s, _| s.let_go());
+        assert!(h.state().toasts.is_empty(), "{:?}", h.state().toasts);
+    }
+
+    #[test]
+    fn the_code_window_stays_until_the_connected_phones_code_stopped_working() {
+        let mut h = held(default_snapshot());
+        h.click(view::CONNECT_BUTTON_KEY);
+        h.update(|s, _| s.let_go());
+        assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
+        h.update(|s, _| {
+            s.snapshot.devices.push(default_device());
+            let status = s.snapshot.pairing.as_mut().expect("the code");
+            (status.state, status.device_id) = (RemotePairingStatusState::Finishing, Some("device-1".to_owned()));
+            sync_remote_snapshot(s);
+            // Another look meanwhile asks nothing twice.
+            sync_remote_snapshot(s);
+        });
+        assert_eq!(h.state().close_pairing_calls, ["pairing-1"]);
+        assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some(), "still closing");
+        assert!(h.state().toasts.is_empty());
+        h.update(|s, _| s.let_go());
+        assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
+        assert_eq!(h.state().toasts, ["Sam's iPhone connected."]);
+    }
 }

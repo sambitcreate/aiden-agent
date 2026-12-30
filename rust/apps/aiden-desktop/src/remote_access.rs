@@ -7,6 +7,7 @@
 //! - Stops listeners and Bonjour cleanly on quit (`stop_and_settle()`).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_core::{Clock, Platform};
@@ -43,6 +44,7 @@ use aiden_remote_server::push::{PushSender, RelaySender};
 use aiden_remote_server::router::{RequestLog, RouterExtensions};
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::SseTiming;
+use aiden_remote_server::tailscale::TailscaleCommandRunner;
 use aiden_remote_tls::{TlsIdentityOptions, load_or_create_tls_identity};
 use base64::Engine as _;
 
@@ -183,8 +185,17 @@ struct DesktopLiveVoiceConfig {
 /// Lazily initialized desktop Remote Access host.
 pub struct DesktopRemoteHost {
     config: DesktopRemoteConfig,
+    /// Locked only to look or to change it: the window reads it.
     inner: Mutex<Option<InitializedRemote>>,
-    cached: Mutex<Option<RemoteSettingsSnapshot>>,
+    /// Held while the service is built, which happens once.
+    building: Mutex<()>,
+    /// The app is quitting: nothing starts any more.
+    closed: AtomicBool,
+    /// The last settings read, and which read it was: one asked for earlier never replaces it.
+    cached: Mutex<Option<(u64, RemoteSettingsSnapshot)>>,
+    reads: AtomicU64,
+    /// The window's own read is under way.
+    reading: AtomicBool,
     /// The device-local "Accept connection requests" choice (its own file, never the state doc).
     pairing_settings: Arc<PairingRequestSettingsStore>,
     accepting_pairing_requests: Arc<Mutex<Option<bool>>>,
@@ -213,6 +224,7 @@ pub struct DesktopRemoteHost {
     /// capacity caps and device revocation apply uniformly.
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
     push_sender: OnceLock<Arc<dyn PushSender>>,
+    tailscale_for_tests: OnceLock<Arc<dyn TailscaleCommandRunner>>,
     /// The phone requests this profile has handled, read when the first Remote service needs it.
     operations: Arc<aiden_remote_host::operations::ProfileOperations>,
 }
@@ -225,6 +237,7 @@ pub struct McpRemoteParts {
     pub runtime: Option<Arc<crate::remote_api::DesktopRemoteRuntime>>,
 }
 
+#[derive(Clone)]
 struct InitializedRemote {
     registry: Arc<StateRegistry>,
     service: Arc<RemoteAccessService>,
@@ -250,7 +263,11 @@ impl DesktopRemoteHost {
         Self {
             config,
             inner: Mutex::new(None),
+            building: Mutex::new(()),
+            closed: AtomicBool::new(false),
             cached: Mutex::new(None),
+            reads: AtomicU64::new(0),
+            reading: AtomicBool::new(false),
             pairing_settings,
             accepting_pairing_requests: Arc::new(Mutex::new(None)),
             runtime: Mutex::new(None),
@@ -265,6 +282,7 @@ impl DesktopRemoteHost {
             app_cards: Mutex::default(),
             attachments,
             push_sender: OnceLock::new(),
+            tailscale_for_tests: OnceLock::new(),
             operations,
         }
     }
@@ -334,7 +352,7 @@ impl DesktopRemoteHost {
 
     /// NOTE R-sched-B: the state registry, workspace API and runtime the MCP server shares with
     /// Remote Access (builds the Remote registry on first use, never a listener).
-    pub fn mcp_parts(&self, runtime: &tokio::runtime::Runtime) -> Result<McpRemoteParts, String> {
+    pub fn mcp_parts(&self, runtime: &impl RemoteRuntime) -> Result<McpRemoteParts, String> {
         let init = self.ensure_initialized(runtime)?;
         Ok(McpRemoteParts {
             registry: init.registry,
@@ -404,7 +422,7 @@ impl DesktopRemoteHost {
     /// `remote:respondPairingRequest`.
     pub fn respond_pairing_request(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         request_id: &str,
         decision: bool,
     ) -> Result<Option<aiden_remote_host::pairing_requests::PairingRequestDecisionResult>, String> {
@@ -424,21 +442,21 @@ impl DesktopRemoteHost {
     }
 
     /// `remote:tailscaleConnect`.
-    pub fn connect_tailscale(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+    pub fn connect_tailscale(&self, runtime: &impl RemoteRuntime) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         runtime.block_on(init.service.connect_tailscale()).map_err(|error| error.to_string())?;
         Ok(self.refresh_cached(runtime))
     }
 
     /// `remote:tailscaleDisconnect`.
-    pub fn disconnect_tailscale(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+    pub fn disconnect_tailscale(&self, runtime: &impl RemoteRuntime) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         runtime.block_on(init.service.disconnect_tailscale()).map_err(|error| error.to_string())?;
         Ok(self.refresh_cached(runtime))
     }
 
     /// `remote:tailscaleReviewTakeover`.
-    pub fn review_tailscale_takeover(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteTakeoverReview, String> {
+    pub fn review_tailscale_takeover(&self, runtime: &impl RemoteRuntime) -> Result<RemoteTakeoverReview, String> {
         let init = self.ensure_initialized(runtime)?;
         let doc = runtime.block_on(init.registry.snapshot()).map_err(|error| error.to_string())?;
         let target = tailscale_target(&doc);
@@ -449,7 +467,7 @@ impl DesktopRemoteHost {
     /// `remote:tailscaleTakeOver`.
     pub fn take_over_tailscale(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         token: &str,
     ) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
@@ -473,7 +491,7 @@ impl DesktopRemoteHost {
     }
 
     /// `remote:tailscaleReconcile`.
-    pub fn reconcile_tailscale(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+    pub fn reconcile_tailscale(&self, runtime: &impl RemoteRuntime) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         runtime.block_on(init.tailscale.reconcile_pending_outcome())?;
         Ok(self.refresh_cached(runtime))
@@ -552,6 +570,11 @@ impl DesktopRemoteHost {
         Arc::clone(self.push_sender.get_or_init(|| Arc::new(RelaySender::from_env(env))))
     }
 
+    /// Tests put their own command line in Tailscale's place, before Remote Access is first used.
+    pub fn set_tailscale_for_tests(&self, runner: Arc<dyn TailscaleCommandRunner>) {
+        assert!(self.tailscale_for_tests.set(runner).is_ok(), "set once");
+    }
+
     #[cfg(test)]
     pub(crate) fn set_push_sender_for_test(&self, sender: Arc<dyn PushSender>) {
         assert!(self.push_sender.set(sender).is_ok(), "set before the app starts");
@@ -562,17 +585,21 @@ impl DesktopRemoteHost {
         self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Starts the Remote Access service ONLY when `<userData>/aiden-remote-v1.json` already
-    /// exists on disk with `"enabled": true`. Otherwise leaves disk and network completely
-    /// untouched.
-    pub fn start_if_enabled(&self, runtime: &tokio::runtime::Runtime) {
-        if !persisted_enabled(&self.config.user_data) {
-            return;
-        }
+    /// Starts the service of a profile that left Remote Access on. Any other profile's disk and
+    /// network stay untouched ([`away::start_if_enabled`]).
+    fn start_enabled(&self, runtime: &impl RemoteRuntime) {
         if let Ok(init) = self.ensure_initialized(runtime) {
             let service = Arc::clone(&init.service);
             drop(runtime.block_on(service.initialize()));
-            self.refresh_cached(runtime);
+            self.stop_if_closed(runtime, &init);
+        }
+        self.refresh_cached(runtime);
+    }
+
+    /// What was started while the app quit stops again.
+    fn stop_if_closed(&self, runtime: &impl RemoteRuntime, init: &InitializedRemote) {
+        if self.closed.load(Ordering::SeqCst) {
+            runtime.block_on(init.service.stop_and_settle());
         }
     }
 
@@ -585,6 +612,9 @@ impl DesktopRemoteHost {
 
     /// Stops listeners and Bonjour cleanly on quit.
     pub fn stop_and_settle(&self, runtime: &tokio::runtime::Handle) {
+        self.closed.store(true, Ordering::SeqCst);
+        // One being built is stopped too.
+        drop(self.building.lock().unwrap_or_else(PoisonError::into_inner));
         // NOTE R-sched-B: the MCP server stops first, as TS `stopAidenRemoteServiceAndSettle`.
         let mcp = self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(mcp) = mcp {
@@ -611,34 +641,21 @@ impl DesktopRemoteHost {
     /// Re-reads the state document and status for the next [`Self::snapshot`] (the Settings
     /// page's live poll). Reads a profile that has a state file even while Remote Access is off
     /// (its devices and name still show); never starts a listener and never creates the file.
-    pub fn refresh(&self, runtime: &tokio::runtime::Runtime) {
+    pub fn refresh(&self, runtime: &impl RemoteRuntime) {
         let initialized = self.inner.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         if !initialized {
             if !self.config.user_data.join(STATE_FILE).exists() {
                 return;
             }
-            if self.ensure_initialized(runtime).is_err() {
-                return;
-            }
+            drop(self.ensure_initialized(runtime));
         }
         self.refresh_cached(runtime);
     }
 
-    /// Current snapshot for Settings → Connections → Remote Access. Does not touch disk when
-    /// Remote Access has never been enabled.
-    pub fn snapshot(&self, runtime: Option<&tokio::runtime::Runtime>) -> RemoteSettingsSnapshot {
-        if let Some(snap) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            return self.apply_local_settings(snap);
-        }
-        if let Some(rt) = runtime
-            && self.inner.lock().unwrap_or_else(PoisonError::into_inner).is_some()
-        {
-            self.refresh_cached(rt);
-            if let Some(snap) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-                return self.apply_local_settings(snap);
-            }
-        }
-        self.apply_local_settings(default_disabled_snapshot(self.config.profile))
+    /// The settings as last read, for Settings → Connections → Remote Access. Never waits.
+    pub fn snapshot(&self) -> RemoteSettingsSnapshot {
+        let read = self.cached.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, read)| read.clone());
+        self.apply_local_settings(read.unwrap_or_else(|| default_disabled_snapshot(self.config.profile)))
     }
 
     /// Fields the desktop owns outside the strict Remote state document.
@@ -647,11 +664,7 @@ impl DesktopRemoteHost {
         snapshot
     }
 
-    pub fn set_enabled(
-        &self,
-        runtime: &tokio::runtime::Runtime,
-        enabled: bool,
-    ) -> Result<RemoteSettingsSnapshot, String> {
+    pub fn set_enabled(&self, runtime: &impl RemoteRuntime, enabled: bool) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         let read_aloud = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if !enabled {
@@ -671,13 +684,14 @@ impl DesktopRemoteHost {
             read_aloud.resume();
         }
         applied?;
+        self.stop_if_closed(runtime, &init);
         Ok(self.refresh_cached(runtime))
     }
 
     /// `remote:addApprovedRoot`: approve `folder` for paired devices and refresh the snapshot.
     pub fn add_approved_root(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         folder: &std::path::Path,
         home: &std::path::Path,
     ) -> Result<RemoteSettingsSnapshot, String> {
@@ -700,7 +714,7 @@ impl DesktopRemoteHost {
     /// `remote:removeApprovedRoot`.
     pub fn remove_approved_root(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         root_id: &str,
     ) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
@@ -716,11 +730,7 @@ impl DesktopRemoteHost {
         Ok(self.refresh_cached(runtime))
     }
 
-    pub fn set_display_name(
-        &self,
-        runtime: &tokio::runtime::Runtime,
-        name: &str,
-    ) -> Result<RemoteSettingsSnapshot, String> {
+    pub fn set_display_name(&self, runtime: &impl RemoteRuntime, name: &str) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         runtime.block_on(init.service.set_display_name(name)).map_err(|e| e.to_string())?;
         Ok(self.refresh_cached(runtime))
@@ -728,7 +738,7 @@ impl DesktopRemoteHost {
 
     pub fn set_connection_mode(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         mode: RemoteConnectionMode,
     ) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
@@ -738,7 +748,7 @@ impl DesktopRemoteHost {
 
     pub fn revoke_device(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         device_id: &str,
     ) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
@@ -756,7 +766,7 @@ impl DesktopRemoteHost {
         Ok(self.refresh_cached(runtime))
     }
 
-    pub fn move_to_available_port(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+    pub fn move_to_available_port(&self, runtime: &impl RemoteRuntime) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         runtime.block_on(init.service.move_to_available_port()).map_err(|e| e.to_string())?;
         Ok(self.refresh_cached(runtime))
@@ -764,7 +774,7 @@ impl DesktopRemoteHost {
 
     pub fn begin_pairing(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         transport: RemotePairingTransport,
     ) -> Result<RemoteBeginPairingResult, String> {
         let init = self.ensure_initialized(runtime)?;
@@ -776,7 +786,7 @@ impl DesktopRemoteHost {
 
     pub fn setup_pairing(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &impl RemoteRuntime,
         transport: RemotePairingTransport,
         review: &RemoteSetupReview,
     ) -> Result<RemoteBeginPairingResult, String> {
@@ -798,7 +808,7 @@ impl DesktopRemoteHost {
         Ok(RemoteBeginPairingResult::Bootstrap(to_bootstrap_view(pairing)))
     }
 
-    pub fn close_pairing(&self, runtime: &tokio::runtime::Runtime, session_id: &str) -> Result<bool, String> {
+    pub fn close_pairing(&self, runtime: &impl RemoteRuntime, session_id: &str) -> Result<bool, String> {
         let service = {
             let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().map(|init| Arc::clone(&init.service))
@@ -807,19 +817,19 @@ impl DesktopRemoteHost {
             return Ok(false);
         };
         let closed = runtime.block_on(service.close_pairing(session_id));
-        self.refresh_cached(runtime);
+        if let Some((_, read)) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+            && read.pairing.as_ref().is_some_and(|pairing| pairing.session_id == session_id)
+        {
+            read.pairing = None;
+        }
         Ok(closed)
     }
 
-    fn refresh_cached(&self, runtime: &tokio::runtime::Runtime) -> RemoteSettingsSnapshot {
-        let pair = {
-            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.as_ref().map(|init| (Arc::clone(&init.registry), Arc::clone(&init.service)))
-        };
-        let Some((registry, service)) = pair else {
-            return default_disabled_snapshot(self.config.profile);
-        };
+    fn refresh_cached(&self, runtime: &impl RemoteRuntime) -> RemoteSettingsSnapshot {
+        let asked = self.reads.fetch_add(1, Ordering::SeqCst);
+        let init = self.initialized();
         let snap = runtime.block_on(async move {
+            let InitializedRemote { registry, service, .. } = init?;
             let doc = registry.snapshot().await.ok()?;
             let status = service.status().await.ok()?;
             let pairing = service.pairing_status().map(|p| RemotePairingStatusView {
@@ -836,20 +846,29 @@ impl DesktopRemoteHost {
         });
         let result = snap.unwrap_or_else(|| default_disabled_snapshot(self.config.profile));
         let result = self.apply_local_settings(result);
-        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.clone());
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        if cached.as_ref().is_none_or(|(read, _)| *read < asked) {
+            *cached = Some((asked, result.clone()));
+        }
         result
     }
 
-    fn ensure_initialized(&self, runtime: &tokio::runtime::Runtime) -> Result<InitializedRemote, String> {
-        let runtime_handle = runtime.handle().clone();
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(ref init) = *guard {
-            return Ok(InitializedRemote {
-                registry: Arc::clone(&init.registry),
-                service: Arc::clone(&init.service),
-                tailscale: Arc::clone(&init.tailscale),
-            });
+    fn initialized(&self) -> Option<InitializedRemote> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn ensure_initialized(&self, runtime: &impl RemoteRuntime) -> Result<InitializedRemote, String> {
+        if let Some(init) = self.initialized() {
+            return Ok(init);
         }
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(init) = self.initialized() {
+            return Ok(init);
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("Aiden is quitting.".to_owned());
+        }
+        let runtime_handle = runtime.handle().clone();
         let random: Arc<dyn RandomSource> = Arc::new(OsRandom);
         let default_port = default_lan_port(self.config.profile);
         // `aidenRemoteLanHostnames` + `computerDisplayName` (the same names `aiden-server` uses):
@@ -930,24 +949,24 @@ impl DesktopRemoteHost {
             .map(|runtime| runtime.push(registry.clone(), &instance_id, runtime_handle.clone()));
         let workspace_api = workspace_api.zip(push).map(|(api, push)| push.host.while_served(api));
         let clock = Arc::clone(&self.config.clock);
-        let tailscale =
-            aiden_remote_server::tailscale::TailscaleController::new(
-                aiden_remote_server::tailscale::SystemTailscaleRunner::detect(
-                    if self.config.platform == Platform::MacOs { "darwin" } else { "linux" },
-                ),
-                aiden_remote_server::tailscale::ControllerOptions {
-                    now: {
-                        let clock = Arc::clone(&self.config.clock);
-                        Arc::new(move || clock.now_ms())
-                    },
-                    monotonic_now: {
-                        let clock = Arc::clone(&self.config.clock);
-                        Arc::new(move || clock.now_ms())
-                    },
-                    outcome_store: Some(Arc::new(RegistryOutcomeStore { registry: Arc::clone(&registry) })),
-                    ..Default::default()
+        let tailscale = aiden_remote_server::tailscale::TailscaleController::new(
+            self.tailscale_for_tests.get().cloned().or_else(|| {
+                let platform = if self.config.platform == Platform::MacOs { "darwin" } else { "linux" };
+                aiden_remote_server::tailscale::SystemTailscaleRunner::detect(platform)
+            }),
+            aiden_remote_server::tailscale::ControllerOptions {
+                now: {
+                    let clock = Arc::clone(&self.config.clock);
+                    Arc::new(move || clock.now_ms())
                 },
-            );
+                monotonic_now: {
+                    let clock = Arc::clone(&self.config.clock);
+                    Arc::new(move || clock.now_ms())
+                },
+                outcome_store: Some(Arc::new(RegistryOutcomeStore { registry: Arc::clone(&registry) })),
+                ..Default::default()
+            },
+        );
         let tailscale_port: Arc<dyn aiden_remote_server::access::TailscalePort> = Arc::new(Arc::clone(&tailscale));
         let service = Arc::new(RemoteAccessService::new(RemoteAccessOptions {
             state: Arc::clone(&registry),
@@ -1121,12 +1140,8 @@ impl DesktopRemoteHost {
             })),
         }));
         *notifier_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(notifier);
-        let init = InitializedRemote { registry: Arc::clone(&registry), service: Arc::clone(&service), tailscale };
-        *guard = Some(InitializedRemote {
-            registry: Arc::clone(&init.registry),
-            service: Arc::clone(&init.service),
-            tailscale: Arc::clone(&init.tailscale),
-        });
+        let init = InitializedRemote { registry, service, tailscale };
+        *self.inner.lock().unwrap_or_else(PoisonError::into_inner) = Some(init.clone());
         Ok(init)
     }
 }
@@ -1399,5 +1414,10 @@ pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
     changed || fetched
 }
 
+pub(crate) mod away;
+pub use away::RemoteRuntime;
+
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod tests;

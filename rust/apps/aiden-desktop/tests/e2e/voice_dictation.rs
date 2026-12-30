@@ -223,11 +223,11 @@ impl PasteDeps for FocusedField {
 }
 
 impl aiden_desktop::dictation::DictationPaster for FocusedField {
-    fn deliver(&mut self, text: &str, _clipboard: &mut Vec<String>) -> PasteDeliveryResult {
-        paste_transcript(text, self)
+    fn deliver(&self, text: &str, _clipboard: &mut Vec<String>) -> PasteDeliveryResult {
+        paste_transcript(text, &mut self.clone())
     }
     fn spawn_key_watch(
-        &mut self,
+        &self,
         _program: &str,
         _args: &[String],
         _sink: aiden_voice::key_state::KeyWatchSink,

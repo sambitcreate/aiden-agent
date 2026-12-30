@@ -2216,7 +2216,7 @@ impl App {
         self.services.remote.attach_runtime(remote_runtime);
         // NOTE R-sched-B: the MCP server starts only when it was left on (`runtime.mcp.initialize()`).
         crate::hosts::apps_mcp::start(self, &runtime);
-        self.services.remote.start_if_enabled(&runtime);
+        crate::remote_access::away::start_if_enabled(self, &runtime);
         // NOTE S-final2: the keep-going loop's runtime, generation service and model runtime.
         self.goals.engine.attach(
             runtime.handle().clone(),
@@ -4098,16 +4098,6 @@ impl App {
             menu.set_open(&mut self.shell.layers, false, false);
             tx.return_focus(aiden_shell::top_bar_presence::CHOOSE_EDITOR_KEY, tx.focus_visible());
         }
-    }
-
-    /// `workspacesApi.update(id, patch)`: changes one workspace through the shared service, which
-    /// stops whatever its access or memory covers before saving.
-    pub(crate) fn update_workspace(&mut self, workspace_id: &str, patch: &Value) -> Result<Object, String> {
-        let service = Arc::clone(&self.workspace_changes.service);
-        let saved = service.update(workspace_id, patch, Default::default());
-        self.reload_workspaces();
-        self.sync();
-        saved
     }
 
     /// Deletes a draft or persisted chat (rejecting live replies, compactions, or active durable effects).

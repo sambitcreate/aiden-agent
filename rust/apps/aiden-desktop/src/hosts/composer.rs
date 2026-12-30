@@ -723,7 +723,7 @@ impl ComposerHost for App {
     }
 
     fn approvals_saving(&self) -> bool {
-        false
+        crate::workspaces::effective_composer_workspace_id(self).is_some_and(|id| self.workspace_is_changing(&id))
     }
 
     fn change_workspace_approvals(&mut self, patch: ComposerApprovalsPatch) -> Result<(), String> {
@@ -742,7 +742,16 @@ impl ComposerHost for App {
         if let Some(mode) = &patch.approval_mode {
             fields.insert("approvalMode", mode.as_ref().map_or(Value::Null, |mode| Value::from(mode.as_str())));
         }
-        self.update_workspace(&id, &Value::Object(fields)).map(drop)
+        let patch = Value::Object(fields);
+        if !self.workspace_changes.service.stops_work(&id, &patch)? {
+            return self.update_workspace(&id, &patch).map(drop);
+        }
+        self.change_workspace(&id, patch, |s, saved| {
+            if let Err(error) = saved {
+                s.toast_error_now(&error, None);
+            }
+        });
+        Ok(())
     }
 
     fn open_workspace_settings(&mut self, workspace_id: &str) {
