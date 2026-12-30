@@ -173,19 +173,26 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
     button.help(tip)
 }
 
-/// `TurnFooter`: the settled reply's facts; `None` when nothing is known.
-pub fn turn_footer(key: &str, message: &ChatMessage, theme: &MarkdownTheme) -> Option<El> {
-    turn_footer_with_find(key, message, theme, None)
+/// `TurnFooter`: the settled reply's facts, then what its turn changed in the workspace; `None`
+/// when there is neither.
+pub fn turn_footer_with_find<H: TranscriptHost + 'static>(
+    host: &H,
+    key: &str,
+    message: &ChatMessage,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> Option<El> {
+    crate::turn_checkpoint::turn_footer(host, message, turn_facts(key, message, theme, find), theme, find)
 }
 
-/// [`turn_footer`] with Find-in-chat painting over the text React's `findChatMatches` walks.
+/// The facts line, with Find-in-chat painting over the text React's `findChatMatches` walks.
 ///
 /// React's `TurnFooter` holds an `sr-only` "Response details: …" span, which is *not*
 /// `aria-hidden` and so is searched (and counted) by Find in chat, then one `aria-hidden` span
 /// per item, which is not. The port keeps the line's accessible name on the note itself, so the
 /// visually hidden copy here is `a11y_hidden` (never read twice) but painted, and the items'
 /// words are attached unpainted.
-pub fn turn_footer_with_find(
+fn turn_facts(
     key: &str,
     message: &ChatMessage,
     theme: &MarkdownTheme,
@@ -410,7 +417,7 @@ pub fn message_actions_with_read_aloud<H: TranscriptHost + 'static>(
         actions = actions.child(read_aloud_controls::<H>(host, key, ra, theme));
     }
     actions = crate::chat_find_bar::painted(find, actions);
-    if let Some(footer) = footer.and_then(|(footer_key, m)| turn_footer_with_find(footer_key, m, theme, find)) {
+    if let Some(footer) = footer.and_then(|(footer_key, m)| turn_footer_with_find(host, footer_key, m, theme, find)) {
         actions = actions.child(row().grow(1.0).min_w(0.0).justify_end().pl(12.0).child(footer));
     }
     if hidden {

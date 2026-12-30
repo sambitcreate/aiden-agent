@@ -5,6 +5,8 @@
 //!
 //! Loopback only (`AIDEN_REMOTE_LOOPBACK_ONLY=1`, curl `-k`); never the real Keychain.
 
+mod rollback;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

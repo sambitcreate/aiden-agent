@@ -138,6 +138,72 @@ pub fn parse_turn_checkpoint_summary_v1(value: &Value) -> Option<Value> {
     Some(Value::Object(summary))
 }
 
+/// The checkpoints a saved chat's replies keep, oldest first.
+pub fn recorded_checkpoints(chat: &Object) -> impl DoubleEndedIterator<Item = &Object> {
+    let messages = chat.get("messages").and_then(Value::as_array).into_iter().flatten();
+    messages
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .filter_map(|message| message.get("turnCheckpoint")?.as_object())
+}
+
+/// The strict checkpoint of one turn of a saved chat.
+pub fn recorded_checkpoint(chat: &Object, turn_id: &str) -> Option<RecordedTurnCheckpoint> {
+    recorded_checkpoints(chat)
+        .find(|checkpoint| checkpoint.get("turnId").and_then(Value::as_str) == Some(turn_id))
+        .and_then(RecordedTurnCheckpoint::parse)
+}
+
+/// Whether a turn of a saved chat changed files.
+pub fn has_recorded_edits(chat: Option<&Object>) -> bool {
+    chat.into_iter().flat_map(recorded_checkpoints).any(|kept| kept.get("hasChanges") == Some(&Value::Bool(true)))
+}
+
+/// What the app shows and compares of a saved checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedTurnCheckpoint {
+    /// The turn.
+    pub turn_id: String,
+    /// The ref of the state before it.
+    pub pre_ref: String,
+    /// The ref of the state after it.
+    pub post_ref: String,
+    /// `HEAD` before it.
+    pub pre_head: Option<String>,
+    /// `HEAD` after it.
+    pub post_head: Option<String>,
+    /// Files it changed.
+    pub file_count: u64,
+    /// Lines it added.
+    pub additions: u64,
+    /// Lines it deleted.
+    pub deletions: u64,
+    /// It changed files.
+    pub has_changes: bool,
+    /// Its files were put back.
+    pub rolled_back: bool,
+}
+
+impl RecordedTurnCheckpoint {
+    /// Reads a reply's `turnCheckpoint`; anything malformed is none.
+    pub fn parse(checkpoint: &Object) -> Option<Self> {
+        let record = parse_turn_checkpoint_summary_v1(&Value::Object(checkpoint.clone()))?;
+        let text = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_owned);
+        let count = |key: &str| record.get(key).and_then(Value::as_f64).unwrap_or_default() as u64;
+        Some(Self {
+            turn_id: text("turnId")?,
+            pre_ref: text("preRef")?,
+            post_ref: text("postRef")?,
+            pre_head: text("preHead"),
+            post_head: text("postHead"),
+            file_count: count("fileCount"),
+            additions: count("additions"),
+            deletions: count("deletions"),
+            has_changes: record.get("hasChanges") == Some(&Value::Bool(true)),
+            rolled_back: record.get("rolledBackAt").is_some(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use aiden_json::json;

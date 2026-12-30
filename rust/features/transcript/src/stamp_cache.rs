@@ -208,6 +208,7 @@ fn hash_prefixed<V>(
 /// The view state every settled row may read, hashed once per view build.
 fn hash_shared_ui(ui: &TranscriptUi, h: &mut DefaultHasher) {
     ui.copied.as_ref().map(|(k, _)| k).hash(h);
+    ui.turn_checkpoints.hash(h);
     hash_debug(&ui.hover, h);
     ui.unfolded.hash(h);
     ui.code_previews.hash(h);
@@ -264,6 +265,7 @@ impl TimelineRowCtx {
         snap.chat_id.hash(&mut h);
         snap.can_fork.hash(&mut h);
         snap.can_fork_with_summary.hash(&mut h);
+        snap.turn_checkpoints.hash(&mut h);
         snap.unforkable_first_prompt.hash(&mut h);
         snap.fork_busy_reason.hash(&mut h);
         hash_debug(&snap.work_details, &mut h);
@@ -635,6 +637,7 @@ pub(crate) fn find_fingerprint<H: TranscriptHost + 'static>(
     snap.retain_latest_work_details.hash(&mut h);
     snap.can_fork.hash(&mut h);
     snap.can_fork_with_summary.hash(&mut h);
+    snap.turn_checkpoints.hash(&mut h);
     snap.fork_busy_reason.hash(&mut h);
     snap.lead_chat_label.hash(&mut h);
     snap.stream_complete.hash(&mut h);
@@ -685,7 +688,7 @@ pub(crate) fn find_fingerprint<H: TranscriptHost + 'static>(
         hash_json(m.skill.as_ref(), &mut h);
         m.hook_blocked.as_ref().map(|b| b.reason.as_str()).hash(&mut h);
         hash_attachments(host, m.attachments.as_deref().unwrap_or_default(), &mut h);
-        for key in ["visualSnapshots", "uiVisuals", "htmlArtifacts"] {
+        for key in ["visualSnapshots", "uiVisuals", "htmlArtifacts", "turnCheckpoint"] {
             hash_json(m.extra.get(key), &mut h);
         }
         if let Some(tl) = &m.timeline {
