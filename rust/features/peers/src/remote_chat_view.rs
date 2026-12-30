@@ -290,11 +290,38 @@ pub struct RemoteChatHeaderFrame {
     pub right_pad: f32,
     /// Whether the band drags the window, as the local top bar does.
     pub window_drag: bool,
+    /// The column the banners and the composer share with the transcript.
+    pub dock: DockColumn,
+}
+
+/// The dock's column (`aiden-dock-inset chat-content-column`): its inline padding, and its
+/// border-box cap where the chat width has one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockColumn {
+    pub gutter: f32,
+    pub max_width: Option<f32>,
+}
+
+impl Default for DockColumn {
+    fn default() -> Self {
+        Self { gutter: 24.0, max_width: None }
+    }
+}
+
+impl DockColumn {
+    /// `content` centred on the column.
+    pub fn wrap(self, content: El) -> El {
+        let column = content.w_full().px(self.gutter);
+        col().w_full().items_center().child(match self.max_width {
+            Some(max) => column.max_w(max),
+            None => column,
+        })
+    }
 }
 
 impl Default for RemoteChatHeaderFrame {
     fn default() -> Self {
-        Self { min_h: 0.0, left_pad: 20.0, right_pad: 20.0, window_drag: false }
+        Self { min_h: 0.0, left_pad: 20.0, right_pad: 20.0, window_drag: false, dock: DockColumn::default() }
     }
 }
 
@@ -733,6 +760,6 @@ pub fn remote_chat_view_in_frame<S: 'static>(
     let header = remote_chat_header::<S>(&snap.title, snap.lineage.as_ref(), None, &snap.host, None, frame, p, t);
     let on_load_older = std::mem::replace(&mut handlers.on_load_older, Box::new(|_, _| {}));
     let body = remote_chat_body(snap, on_load_older, p, t);
-    let dock = col().w_full().px(24.0).pb(16.0).child(remote_chat_dock(snap, composer_slot, handlers, p, t));
+    let dock = frame.dock.wrap(col().pb(16.0).child(remote_chat_dock(snap, composer_slot, handlers, p, t)));
     col().key(REMOTE_CHAT_VIEW_KEY).w_full().h_full().fill(p.window_base).child(header).child(body).child(dock)
 }

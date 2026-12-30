@@ -16,6 +16,7 @@ mod composer_controls;
 pub mod computer_use;
 mod cues;
 mod media;
+mod source_picker;
 pub mod transcription;
 pub mod user_input;
 
@@ -38,7 +39,6 @@ use aiden_feature_live::live_ribbon::{
     LiveRibbonOffset, LiveRibbonOffsetListener, LiveRibbonState, LiveRibbonView, live_corner_clearance, live_outline,
     live_ribbon_end_present, live_ribbon_layer, live_ribbon_offset_key, live_ribbon_state,
 };
-use aiden_feature_live::live_screen_source_picker::{LiveScreenSourceAction, live_screen_source_picker};
 use aiden_feature_live::live_session::{
     LiveDockSurfaces, LiveMarkLook, LiveSetupAction, LiveSetupLook, LiveTranscriptFollow, assistant_live_hud,
     assistant_live_mark_state, assistant_live_setup_dialog, live_dock_status_view, live_dock_surfaces,
@@ -88,7 +88,6 @@ use aiden_live::media_core::DisplayMediaStream;
 use aiden_live::signal::AbortSignal;
 use aiden_settings_core::SettingsSection;
 use aiden_shell_core::route::Route;
-use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el};
 
@@ -348,6 +347,8 @@ pub struct LiveDesktop {
     transcript_follow: LiveTranscriptFollow,
     /// The setup dialog's privacy card is open.
     setup_privacy_open: bool,
+    /// Aiden's own screen picker.
+    source_picker: source_picker::SourcePicker,
     /// Desktop owner.
     pub owner: Arc<DesktopLiveOwner>,
 }
@@ -558,6 +559,7 @@ impl LiveDesktop {
             live_wanted: false,
             transcript_follow: LiveTranscriptFollow::default(),
             setup_privacy_open: false,
+            source_picker: source_picker::SourcePicker::default(),
             owner,
         };
         live.sync_settings(saved_object);
@@ -1851,56 +1853,8 @@ pub fn overlays(app: &App, composer: Option<[f32; 4]>, p: &Pal, t: &Type) -> Vec
         out.push(assistant_live_setup_dialog(&view, look, on_setup_action, &motion, p, t));
     }
 
-    if let Some(sources) = &view.screen_source_choices {
-        let mapped: Vec<aiden_feature_live::live_screen_source_picker::LiveScreenSource> = sources
-            .iter()
-            .map(|source| aiden_feature_live::live_screen_source_picker::LiveScreenSource {
-                id: source.id.clone(),
-                name: source.name.clone(),
-                thumbnail: source.thumbnail.clone(),
-            })
-            .collect();
-        if let Some(picker) = live_screen_source_picker(
-            &mapped,
-            |app: &mut App, action: LiveScreenSourceAction| {
-                let id = match action {
-                    LiveScreenSourceAction::Choose(id) => Some(id),
-                    LiveScreenSourceAction::Cancel => None,
-                };
-                app.live.controller.pick_screen_source(id);
-                app.services.wake.wake();
-            },
-            p,
-            t,
-        ) {
-            // The setup dialog stays open under this one, so it must be a modal of its own.
-            let mut state = DialogState::new();
-            state.open = true;
-            let motion = aiden_ui::Motion::new(app.applied.reduce_motion);
-            out.push(
-                dialog(
-                    DialogFrame {
-                        key: "live-picker-dialog",
-                        title: "Choose what to share",
-                        description: Some("Aiden sees one frame a second, only while Live runs."),
-                        size: DialogSize::Large,
-                        layer: DialogLayer::Modal,
-                        viewport,
-                    },
-                    &state,
-                    picker,
-                    None,
-                    |app: &mut App, _: &mut Tx| {
-                        app.live.controller.pick_screen_source(None);
-                        app.services.wake.wake();
-                    },
-                    &motion,
-                    p,
-                    t,
-                )
-                .paint_order(73),
-            );
-        }
+    if let Some(picker) = source_picker::view(app, viewport, p, t) {
+        out.push(picker.paint_order(73));
     }
 
     if app.live.app_control.get().acting {

@@ -267,6 +267,9 @@ pub struct PaletteItem {
     pub detail: Option<PaletteSnippet>,
     /// The chat's status, marked as its sidebar row marks it.
     pub chat_mark: Option<ChatMark>,
+    /// 4 pt before the row (`mt-1`) or after it (`mb-1`): the row starts or ends a group.
+    pub gap_before: bool,
+    pub gap_after: bool,
 }
 
 /// What a chat's sidebar row marks: a request waiting, work running, or output not seen.
@@ -294,6 +297,8 @@ impl PaletteItem {
             chevron: false,
             detail: None,
             chat_mark: None,
+            gap_before: false,
+            gap_after: false,
         }
     }
 
@@ -402,29 +407,14 @@ fn format_model_display_name(model_id: &str) -> String {
         .join(" ")
 }
 
-fn format_timestamp(ms: f64) -> String {
-    let secs = (ms / 1000.0).floor() as i64;
-    if secs <= 0 {
+/// `new Date(chat.updatedAt).toLocaleDateString()` on this computer's clock: `12/30/2025`.
+fn chat_date(ms: f64, utc_offset_ms: i64) -> String {
+    let at = ms as i64;
+    if at <= 0 {
         return String::new();
     }
-    // Simple UTC year-month-day formatting without external date crates.
-    let days = secs.div_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m as u32, d as u32)
+    let date_time = aiden_limits::dates::short_date_time(at, utc_offset_ms);
+    date_time.split(',').next().unwrap_or_default().to_owned()
 }
 
 /// Computes the visible items and optional empty/error message for the active palette mode.
@@ -645,6 +635,7 @@ fn items_for_inner(
             let mut new_chat = PaletteItem::new("chat-action:new", "New chat", PaletteAction::NewChat);
             new_chat.disabled = !s.kernel.commands.can_run(CommandId::ChatNew, s);
             new_chat.glyph = Some(&lucide::MESSAGE_SQUARE);
+            new_chat.gap_after = true;
             if new_chat.disabled {
                 new_chat.secondary = Some("Open a workspace first".to_owned());
             } else {
@@ -692,7 +683,7 @@ fn items_for_inner(
                             && live_workspace_ids.contains(c.workspace_id.as_str())
                     })
                     .map(|chat| {
-                        let ts = format_timestamp(chat.last_activity_at);
+                        let ts = chat_date(chat.last_activity_at, s.sidebar.utc_offset_ms);
                         let open = s.open_chat_id() == Some(chat.id.as_str());
                         let mut item = PaletteItem::chat(format!("chat:{}", chat.id), chat, open);
                         item.workspace_name =
@@ -955,6 +946,9 @@ fn items_for_inner(
                         item.secondary = is_current.then(|| "current".to_owned());
                         item.current = is_current;
                         item.glyph = Some(&lucide::FOLDER);
+                        item.workspace_name = ws.folder_path.as_deref().filter(|path| !path.is_empty()).map(|path| {
+                            aiden_shell::sidebar::format_workspace_path(path, s.appearance.workspace_path_format, 48)
+                        });
                         // The folder path matches without being highlighted.
                         Candidate::new(item, &[ws.name.as_str(), ws.folder_path.as_deref().unwrap_or("")])
                     })
@@ -972,11 +966,19 @@ fn items_for_inner(
                     item.secondary = is_current.then(|| "current".to_owned());
                     item.current = is_current;
                     item.glyph = Some(&lucide::MESSAGE_CIRCLE);
+                    item.workspace_name = Some("Just chat, with your global settings".to_owned());
+                    item.gap_before = true;
                     items.extend(rank(vec![Candidate::new(item, &["just chat global settings"])], query, ranges));
                 }
                 let mut open_folder =
                     PaletteItem::new("ws-action:open-folder", "Open folder…", PaletteAction::OpenFolderDialog);
                 open_folder.glyph = Some(&lucide::FOLDER_PLUS);
+                open_folder.gap_before = !items.iter().any(|item| item.gap_before);
+                let kp = KeyboardPlatform::from_host(s.env.platform);
+                open_folder.shortcut = s
+                    .bindings()
+                    .get(CommandId::WorkspaceOpenFolder)
+                    .map(|key| pretty_accelerator_for_platform(Some(key), kp));
                 items.extend(rank(vec![Candidate::new(open_folder, &["add workspace directory"])], query, ranges));
                 let mut clone =
                     PaletteItem::new("ws-action:clone", "Clone repository…", PaletteAction::OpenClonePicker);

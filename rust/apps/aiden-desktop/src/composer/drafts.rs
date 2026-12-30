@@ -165,7 +165,7 @@ fn open_words(s: &App) -> &str {
     let composer = &s.composer;
     let typed = if composer.history.open {
         &composer.history.saved_draft
-    } else if s.composer_dictation.phase != ComposerDictationPhase::Idle && s.bots_ui.voice_bot.is_none() {
+    } else if s.composer_dictation.phase != ComposerDictationPhase::Idle && crate::dictation::fills_composer(s) {
         &s.composer_dictation.base_draft
     } else {
         &composer.edit.text

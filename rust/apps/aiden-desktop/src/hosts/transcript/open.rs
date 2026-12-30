@@ -50,7 +50,7 @@ slot_feature!(
 );
 
 /// `chatForRenderer(chat).messages` as the transcript holds them.
-fn transcript_messages(saved: &Object) -> Vec<ChatMessage> {
+pub(crate) fn transcript_messages(saved: &Object) -> Vec<ChatMessage> {
     let chat = aiden_chats::renderer::chat_for_renderer(saved);
     chat.get("messages").and_then(Value::as_array).into_iter().flatten().filter_map(stored_message).collect()
 }

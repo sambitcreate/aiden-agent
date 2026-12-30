@@ -1407,7 +1407,7 @@ pub fn parse_peer_route(pathname: &str) -> Option<PeerRoute> {
 /// NOTE O-peers2: the remote header is the window's top bar on host routes (React's
 /// `ScrollArea title`/`titleAccessory` replace the local `ChatTopBar`): the header band, the
 /// collapsed-sidebar inset, the window-controls reserve and window drag, as `chat_top_bar`.
-fn remote_header_frame(app: &App) -> aiden_feature_peers::RemoteChatHeaderFrame {
+fn remote_header_frame(app: &App, cx: &rune::Cx<App>) -> aiden_feature_peers::RemoteChatHeaderFrame {
     use aiden_shell::host::ShellUiAccess as _;
     let ui = app.ui();
     let inset = ui.collapsed_header_inset();
@@ -1421,6 +1421,7 @@ fn remote_header_frame(app: &App) -> aiden_feature_peers::RemoteChatHeaderFrame 
         left_pad: inset.unwrap_or(16.0) + 12.0,
         right_pad: right,
         window_drag: true,
+        dock: crate::view::dock_column(app, cx),
     }
 }
 
@@ -1433,7 +1434,6 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
             .role("group")
             .description_static(aiden_shell::focus_regions::AREA_HINT)
             .w_full()
-            .px(24.0)
             .pt(12.0)
             .pb(if app.viewport().0 >= 640.0 { 20.0 } else { 16.0 })
             .child(aiden_feature_composer::composer(app, &m, &p, &t))
@@ -1442,7 +1442,7 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
     match parse_peer_route(pathname) {
         Some(PeerRoute::Chat { host_id, chat_id }) => {
             // NOTE O-peers3: the open session draws in the shared transcript (`RemoteChatPane`).
-            if let Some(pane) = crate::remote_chat::view(app, cx, remote_header_frame(app), composer_slot()) {
+            if let Some(pane) = crate::remote_chat::view(app, cx, remote_header_frame(app, cx), composer_slot()) {
                 return pane;
             }
             let mut snap = app.peers.active_chat.clone().unwrap_or_else(|| RemoteChatViewSnapshot {
@@ -1512,7 +1512,7 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                     }),
                     ..crate::remote_chat::handlers()
                 },
-                remote_header_frame(app),
+                remote_header_frame(app, cx),
                 &p,
                 &t,
             )
@@ -1585,7 +1585,7 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                     on_machine_menu: Box::new(|s, _tx| toggle_new_chat_menu(s, NewChatMenu::Machine)),
                     on_project_menu: Box::new(|s, _tx| toggle_project_picker(s)),
                 },
-                remote_header_frame(app),
+                remote_header_frame(app, cx),
                 &p,
                 &t,
             )

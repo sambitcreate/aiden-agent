@@ -257,6 +257,13 @@ fn a_connection_request_that_replaces_the_one_on_screen_starts_back_on_deny() {
     // The person compares the first code and moves focus to Allow, then that requester cancels.
     app.advance_clock(1_200);
     app.wait_until("Allow armed", |a| !a.is_disabled("button", "Allow"));
+    // `remote-pairing-request-sheet.tsx:234`: what allowing means, before the choice.
+    assert!(app.has_text_containing("Allow only if you started this connection"));
+    if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
+        // Beside `pairing-request` of `tools/reference-shots/stories/look/tour.json`.
+        drop(std::fs::create_dir_all(&dir));
+        drop(app.h.snap_to(std::path::Path::new(&dir).join("pairing-request-light.png")));
+    }
     let first_allow_key = format!("remote-pairing-request-sheet-{first_id}-confirm");
     app.h.update(|_, tx| tx.focus(first_allow_key.clone(), false));
     app.pump();

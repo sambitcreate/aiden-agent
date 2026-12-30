@@ -724,7 +724,7 @@ pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<El> {
     let open = app.transcript_ui.fork_summary_open.contains(&summary.after_message_id);
     let options =
         ForkSummaryCardOptions { busy: app.transcript_ui.fork_summary_busy, open, now_s: (app.now() as f64) / 1_000.0 };
-    let theme = MarkdownTheme::new(&app.applied, app.applied.reduce_motion);
+    let theme = MarkdownTheme::new(&app.applied, app.applied.reduce_motion).searched(app.transcript_ui.find.open);
     let anchor = summary.after_message_id.clone();
     Some(aiden_feature_transcript::fork_summary::view(summary, options, &theme, move |s: &mut App, action, tx| {
         handle_fork_summary_action(s, &anchor, action, tx);

@@ -705,22 +705,11 @@ pub fn attachment_thumbnail(app: &App, attachment: &Attachment) -> Option<rune::
     if let Some(cached) = cache.get(&attachment.id) {
         return cached.clone();
     }
-    let decoded = if let Some(data) = attachment.data.as_deref() {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.decode(data).ok().map(|bytes| app.shell_cores.image_cache.load(bytes))
-    } else if let Some(url) = attachment.url.as_deref().filter(|u| u.starts_with("aiden-attachment:")) {
-        let resp = aiden_chats::renderer::handle_chat_attachment_request(
-            &app.services.chats,
-            &aiden_chats::renderer::AttachmentRequest {
-                method: "GET".to_owned(),
-                url: url.to_owned(),
-                if_none_match: None,
-            },
-        );
-        (resp.status == 200 && !resp.body.is_empty()).then(|| app.shell_cores.image_cache.load(resp.body))
-    } else {
-        None
-    };
+    let decoded = crate::hosts::transcript::stored_attachment_image(
+        &app.services.chats,
+        &app.shell_cores.image_cache,
+        attachment,
+    );
     cache.insert(attachment.id.clone(), decoded.clone());
     decoded
 }

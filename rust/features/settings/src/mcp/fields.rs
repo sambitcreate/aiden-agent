@@ -11,13 +11,13 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint, menu};
-use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::settings::{FieldLayout, field_rows};
 use aiden_ui::info_hint::OpenHint;
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
 use crate::Look;
-use crate::widgets::{field, field_with_hint};
+use crate::widgets::{dialog_field, field};
 
 /// `COMPOSIO_SERVICE_TOOL_NAME` (`renderer/shared/composio-service.ts`).
 pub const COMPOSIO_SERVICE_TOOL_NAME: &str = "composio";
@@ -217,11 +217,10 @@ pub fn mcp_oauth_metadata_field<S: 'static>(
         &look.p,
         &look.t,
     );
-    field_with_hint(
+    dialog_field(
         &format!("{key}-field"),
-        "Authorization metadata URL",
+        ("Authorization metadata URL", Some(hint)),
         Some("Optional metadata URL when automatic sign-in discovery fails."),
-        Some(hint),
         inner,
         FieldLayout::Vertical,
         look,
@@ -261,6 +260,27 @@ pub fn mcp_provider_auth_fields<S: 'static>(
     handlers: McpProviderAuthHandlers<S>,
     look: &Look,
 ) -> El {
+    mcp_provider_auth_fields_with(
+        None,
+        (provider_id, endpoint),
+        (approved, busy, disabled),
+        providers,
+        picker_open,
+        handlers,
+        look,
+    )
+}
+
+/// [`mcp_provider_auth_fields`] with the hint beside its label.
+pub fn mcp_provider_auth_fields_with<S: 'static>(
+    hint: Option<El>,
+    (provider_id, endpoint): (&str, &str),
+    (approved, busy, disabled): (bool, bool, bool),
+    providers: &[McpShareableProviderView],
+    picker_open: bool,
+    handlers: McpProviderAuthHandlers<S>,
+    look: &Look,
+) -> El {
     let p = &look.p;
     let t = &look.t;
     let McpProviderAuthHandlers { toggle_picker, on_provider_change, on_consent } = handlers;
@@ -282,7 +302,7 @@ pub fn mcp_provider_auth_fields<S: 'static>(
             p,
             t,
         );
-        let mut control = col().child(trigger);
+        let mut control = row().w_full().min_w(0.0).child(trigger.grow(1.0).min_w(0.0));
         if picker_open {
             let mut entries = vec![MenuEntry::Item(MenuItem::new(PROVIDER_AUTH_NONE, "Do not share"))];
             entries.extend(providers.iter().map(|item| MenuEntry::Item(MenuItem::new(&item.id, &item.label))));
@@ -312,14 +332,14 @@ pub fn mcp_provider_auth_fields<S: 'static>(
         }
         control
     };
-    let mut column = col().w_full().child(field(
+    let mut rows = vec![dialog_field(
         "mcp-provider-auth-field",
-        "Provider API key",
+        ("Provider API key", hint),
         Some("Optional. Can’t be combined with OAuth or custom headers."),
         picker_control,
-        FieldLayout::Trailing,
+        FieldLayout::Split,
         look,
-    ));
+    )];
     if !provider_id.is_empty() {
         let target = if endpoint.is_empty() { "Add an HTTPS server URL" } else { endpoint };
         let next_allowed = !approved;
@@ -361,16 +381,16 @@ pub fn mcp_provider_auth_fields<S: 'static>(
                     .role("status")
                     .child(text(status_copy).font(t.small).color(p.text2).wrap()),
             );
-        column = column.child(field(
+        rows.push(dialog_field(
             "mcp-provider-auth-consent-field",
-            "Key sharing",
+            ("Key sharing", None),
             Some("Only attended workspace chats can use this connection. Each device needs your approval; imports can’t approve it."),
             consent_body,
             FieldLayout::Vertical,
             look,
         ));
     }
-    column
+    col().w_full().children(field_rows(rows, p))
 }
 
 /// `ProviderConnectorKeySharing` (Settings → Providers row). Returns empty `el()` when the

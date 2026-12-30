@@ -8,16 +8,16 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{SelectSize, select_trigger};
+use aiden_ui::components::field::{Focus, ListSearch, SelectSize, select_trigger};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::FieldLayout;
-use aiden_ui::components::text::{BadgeColor, badge, callout, separator};
+use aiden_ui::components::text::{BadgeColor, badge, callout_box, callout_note};
 use aiden_ui::focus::FocusExt;
 use aiden_ui::shape::ShapeExt;
-use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, El, Key, KeyEvent, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::Look;
-use crate::widgets::{field, field_title, field_titled, settings_group};
+use crate::widgets::{dialog_field, dialog_field_set, field_title, field_titled};
 
 /// Element keys for the workspace settings dialog.
 pub const WORKSPACE_MEMORY_SWITCH_KEY: &str = "workspace-settings-memory-switch";
@@ -315,6 +315,8 @@ pub struct WorkspaceSettingsUi {
     pub tab: WorkspaceSettingsTab,
     pub name_edit: TextEdit,
     pub name_focused: bool,
+    /// The skills or connectors search field has the caret.
+    pub search_focused: bool,
     pub access_open: bool,
     /// The row the pointer or the keys are on in whichever menu is open.
     pub menu_highlight: Option<usize>,
@@ -330,6 +332,7 @@ impl WorkspaceSettingsUi {
         self.tab = tab;
         self.name_edit = TextEdit::new(workspace_name);
         self.name_focused = false;
+        self.search_focused = false;
         self.access_open = false;
         self.menu_highlight = None;
         self.skills_query = TextEdit::default();
@@ -407,6 +410,7 @@ fn commit_workspace_name(s: &mut dyn WorkspaceSettingsHost) {
 pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
     host: &H,
     approval_fields: Option<El>,
+    viewport_h: f32,
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
@@ -492,7 +496,14 @@ pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
         .pr(4.0)
         .child(panel_content);
 
-    row().key("workspace-settings-body").w_full().h(480.0).min_h(0.0).gap(20.0).child(tablist).child(tabpanel)
+    row()
+        .key("workspace-settings-body")
+        .w_full()
+        .h((viewport_h * 0.6).min(560.0))
+        .min_h(0.0)
+        .gap(20.0)
+        .child(tablist)
+        .child(tabpanel)
 }
 
 fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, look: &Look) -> El {
@@ -536,7 +547,7 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         });
     let name_shell = row()
         .key("workspace-settings-name-shell")
-        .w(240.0)
+        .w_full()
         .min_h(36.0)
         .px(12.0)
         .items_center()
@@ -546,18 +557,19 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         .child(name_input);
 
     let mut workspace_rows: Vec<El> =
-        vec![field("workspace-settings-name-row", "Name", None, name_shell, FieldLayout::Trailing, look)];
+        vec![dialog_field("workspace-settings-name-row", ("Name", None), None, name_shell, FieldLayout::Split, look)];
 
     if let Some(folder) = host.ws_folder_path().filter(|f| !f.is_empty()) {
         let open_label = if host.ws_is_macos() { "Show in Finder" } else { "Open folder" };
         let open_btn = Button::<H>::new("workspace-settings-open-folder", open_label)
             .variant(Variant::Filled)
             .size(Size::Small)
+            .icon(&lucide::FOLDER)
             .on_press(|s: &mut H, _| s.ws_open_folder())
             .build(p, t);
-        workspace_rows.push(field(
+        workspace_rows.push(dialog_field(
             "workspace-settings-folder-row",
-            "Folder",
+            ("Folder", None),
             Some(&folder),
             open_btn,
             FieldLayout::Trailing,
@@ -578,7 +590,7 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         "Folder access",
         access_label,
         ui.access_open,
-        (SelectSize::Small, false),
+        (SelectSize::Default, false),
         |s: &mut H| {
             let ui = s.ws_ui_mut();
             ui.access_open = !ui.access_open;
@@ -607,8 +619,14 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
                 .label("Folder access"),
         );
     }
-    let mut permission_rows =
-        vec![field("workspace-settings-access-row", "Access", Some(access_desc), access, FieldLayout::Trailing, look)];
+    let mut permission_rows = vec![dialog_field(
+        "workspace-settings-access-row",
+        ("Access", None),
+        Some(access_desc),
+        access,
+        FieldLayout::Split,
+        look,
+    )];
     if !is_chat_only && let Some(approvals) = approval_fields {
         permission_rows.push(approvals);
     }
@@ -618,12 +636,12 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
     col()
         .key("workspace-settings-general-set")
         .w_full()
-        .child(settings_group("workspace-settings-workspace-group", "Workspace", None, workspace_rows, look))
-        .child(settings_group("workspace-settings-permissions-group", "Permissions", None, permission_rows, look))
-        .child(settings_group(
+        .child(dialog_field_set("workspace-settings-workspace-group", "Workspace", 20.0, workspace_rows, look))
+        .child(dialog_field_set("workspace-settings-permissions-group", "Permissions", 20.0, permission_rows, look))
+        .child(dialog_field_set(
             "workspace-settings-memory-group",
             "Memory",
-            None,
+            0.0,
             vec![workspace_memory_field(host, look)],
             look,
         ))
@@ -636,7 +654,7 @@ fn list_header<H: WorkspaceSettingsHost>(
     query_edit: &TextEdit,
     query_key: &'static str,
     query_access: fn(&mut H) -> &mut TextEdit,
-    show_search: bool,
+    (show_search, search_focused): (bool, bool),
     more_key: &'static str,
     (more_open, highlight): (bool, Option<usize>),
     all_disabled: bool,
@@ -656,18 +674,21 @@ fn list_header<H: WorkspaceSettingsHost>(
 
     let mut top = row().w_full().items_center().gap(8.0).px(4.0).mb(12.0).child(heading);
     if show_search {
-        let search_el = text_input(query_edit, t.small)
-            .key(query_key)
-            .role("searchbox")
-            .label(format!("Search {noun}"))
-            .single_line()
-            .placeholder(format!("Search {noun}…"), p.text2)
-            .caret(p.text, p.list_selection)
-            .color(p.text)
-            .no_focus_ring()
-            .w(180.0)
-            .on_edit(query_access);
-        top = top.child(row().min_h(32.0).px(10.0).items_center().radius(RADII.control).fill(p.input).child(search_el));
+        top = top.child(
+            ListSearch {
+                key: query_key,
+                noun,
+                placeholder: None,
+                aria_label: None,
+                edit: query_edit,
+                access: query_access,
+                full_width: false,
+                clearable: false,
+                clear_label: None,
+                focus: Focus { focused: search_focused, set: |s: &mut H, on: bool| s.ws_ui_mut().search_focused = on },
+            }
+            .build(p, t),
+        );
     }
     let more_btn = Button::<H>::new(more_key, "")
         .variant(Variant::Transparent)
@@ -724,22 +745,20 @@ fn set_all_skills(s: &mut dyn WorkspaceSettingsHost, turn_off: bool) {
     s.ws_set_disabled_skills(next);
 }
 
+const SKILLS_NOTE: &str =
+    "Chats here can use only the skills that are on. You can still run any skill by typing $ and its name.";
+
 fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     if !host.ws_skills_enabled_globally() {
-        return col()
+        // `<Text variant="strong">` over `<Text variant="small" color="secondary">` in one callout.
+        return callout_box(None, p)
             .key("workspace-settings-skills-off")
             .w_full()
-            .gap(8.0)
-            .child(callout(
-                "Skills are off in Settings.",
-                Some("Choices here are kept for when they're back on.".to_owned()),
-                None,
-                p,
-                t,
-            ))
+            .child(text("Skills are off in Settings.").font(t.strong_plain).color(p.text))
+            .child(text("Choices here are kept for when they're back on.").font(t.small).color(p.text2).wrap())
             .child(
-                row().child(
+                row().mt(8.0).child(
                     Button::<H>::new("workspace-settings-open-skills", "Open Skills settings")
                         .variant(Variant::Filled)
                         .size(Size::Small)
@@ -756,6 +775,7 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
     let on_count = switchable.iter().filter(|sk| !off_set.contains(sk.key.as_str())).count();
     let query = host.ws_ui().skills_query.text.to_owned();
     let groups = group_workspace_skills(&all, &query);
+    let dollar = SKILLS_NOTE.find('$').unwrap_or(0);
 
     let mut content = col()
         .key("workspace-settings-skills-content")
@@ -766,7 +786,7 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             &host.ws_ui().skills_query,
             WORKSPACE_SKILLS_SEARCH_KEY,
             skills_query_access::<H>,
-            all.len() > LIST_SEARCH_THRESHOLD,
+            (all.len() > LIST_SEARCH_THRESHOLD, host.ws_ui().search_focused),
             WORKSPACE_SKILLS_MORE_KEY,
             (host.ws_ui().skills_more_open, host.ws_ui().menu_highlight),
             switchable.is_empty(),
@@ -776,24 +796,25 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             look,
         ))
         .child(
-            text(
-                "Chats here can use only the skills that are on. You can still run any skill by typing $ and its name.",
-            )
-            .font(t.small)
-            .color(p.text2)
-            .mb(16.0)
-            .px(4.0)
-            .wrap(),
+            text(SKILLS_NOTE)
+                .spans(vec![Span::new(dollar, dollar + 1).mono()])
+                .font(t.small)
+                .color(p.text2)
+                .mb(16.0)
+                .px(4.0)
+                .wrap(),
         );
 
     if all.is_empty() {
-        content = content.child(callout("No skills yet.", None, None, p, t)).child(
-            row().mt(8.0).child(
-                Button::<H>::new("workspace-settings-open-skills-empty", "Open Skills settings")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_skills_settings(tx))
-                    .build(p, t),
+        content = content.child(
+            callout_note("No skills yet.", None, p, t).child(
+                row().child(
+                    Button::<H>::new("workspace-settings-open-skills-empty", "Open Skills settings")
+                        .variant(Variant::Filled)
+                        .size(Size::Small)
+                        .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_skills_settings(tx))
+                        .build(p, t),
+                ),
             ),
         );
     } else if groups.is_empty() {
@@ -803,10 +824,7 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
     } else {
         for group in groups {
             let mut rows = Vec::new();
-            for (idx, skill) in group.skills.into_iter().enumerate() {
-                if idx > 0 {
-                    rows.push(el().px(16.0).child(separator(p)));
-                }
+            for skill in group.skills {
                 let off_here = skill.available && !skill.user_only && off_set.contains(skill.key.as_str());
                 let locked = !skill.available || skill.user_only;
                 let mut note_skill = skill.clone();
@@ -832,7 +850,7 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                     sw = sw.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
                 }
                 let mut title_row =
-                    row().items_center().gap(8.0).child(text(skill.name.clone()).font(t.strong).color(p.text));
+                    row().items_center().gap(8.0).child(text(skill.name.clone()).font(t.strong_plain).color(p.text));
                 if off_here {
                     title_row = title_row.child(badge("Off here", BadgeColor::Gray, false, p, t));
                 }
@@ -856,7 +874,7 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                 );
             }
             let group_key = format!("workspace-skill-group-{:?}", group.id);
-            content = content.child(col().mb(16.0).child(settings_group(&group_key, group.title, None, rows, look)));
+            content = content.child(dialog_field_set(&group_key, group.title, 20.0, rows, look));
         }
     }
 
@@ -871,6 +889,20 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             ),
         )
         .child(next_message_note(look))
+}
+
+/// `rounded-menu text-secondary`: the button at the end of a connector's note.
+fn settings_link<H: WorkspaceSettingsHost>(key: &str, label: &'static str, look: &Look) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_default(&look.p)
+        .radius(RADII.menu)
+        .hover_fill(look.p.control_hover)
+        .child(text(label).font(look.t.small).color(look.p.text2).nowrap())
+        .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_connectors_settings(tx))
 }
 
 fn toggle_connectors_more(s: &mut dyn WorkspaceSettingsHost) {
@@ -925,7 +957,7 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             &host.ws_ui().connectors_query,
             WORKSPACE_CONNECTORS_SEARCH_KEY,
             connectors_query_access::<H>,
-            rows_all.len() > LIST_SEARCH_THRESHOLD,
+            (rows_all.len() > LIST_SEARCH_THRESHOLD, host.ws_ui().search_focused),
             WORKSPACE_CONNECTORS_MORE_KEY,
             (host.ws_ui().connectors_more_open, host.ws_ui().menu_highlight),
             switchable_count == 0,
@@ -946,36 +978,29 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
         );
 
     if rows_all.is_empty() {
-        content = content
-            .child(callout(
-                "No connectors yet. Add one in Settings → Skills & Connectors → Connectors.",
-                None,
-                None,
-                p,
-                t,
-            ))
-            .child(
-                row().mt(8.0).child(
-                    Button::<H>::new("workspace-settings-open-connectors-empty", "Open Connectors")
-                        .variant(Variant::Filled)
-                        .size(Size::Small)
-                        .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_connectors_settings(tx))
-                        .build(p, t),
+        content = content.child(
+            callout_note("No connectors yet. Add one in Settings → Skills & Connectors → Connectors.", None, p, t)
+                .child(
+                    row().child(
+                        Button::<H>::new("workspace-settings-open-connectors-empty", "Open Connectors")
+                            .variant(Variant::Filled)
+                            .size(Size::Small)
+                            .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_connectors_settings(tx))
+                            .build(p, t),
+                    ),
                 ),
-            );
+        );
     } else if shown.is_empty() {
         content = content.child(
             text(format!("No connectors match \u{201c}{}\u{201d}.", query.trim())).font(t.small).color(p.text3).px(4.0),
         );
     } else {
         let mut items = Vec::new();
-        for (idx, (server, view)) in shown.into_iter().enumerate() {
-            if idx > 0 {
-                items.push(el().px(16.0).child(separator(p)));
-            }
+        for (server, view) in shown {
             let name = if server.name.is_empty() { "Untitled connector".to_owned() } else { server.name.clone() };
             let failing = server.enabled && view.on && server.failing;
-            let mut title_row = row().items_center().gap(8.0).child(text(name.clone()).font(t.strong).color(p.text));
+            let mut title_row =
+                row().items_center().gap(8.0).child(text(name.clone()).font(t.strong_plain).color(p.text));
             if !view.locked_by_settings && !view.on {
                 title_row = title_row.child(badge("Off here", BadgeColor::Gray, false, p, t));
             } else if failing {
@@ -988,21 +1013,15 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                     .items_center()
                     .gap(4.0)
                     .child(text(format!("{} ·", view.note)).font(t.small).color(p.text3))
-                    .child(
-                        Button::<H>::new(format!("workspace-connector-change-{}", server.id), "Change in Settings")
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_connectors_settings(tx))
-                            .build(p, t),
-                    )
+                    .child(settings_link::<H>(
+                        &format!("workspace-connector-change-{}", server.id),
+                        "Change in Settings",
+                        look,
+                    ))
             } else if failing {
                 let err = server.live_error.clone().unwrap_or_else(|| "Couldn't connect".to_owned());
                 row().items_center().gap(4.0).child(text(format!("{err} ·")).font(t.small).color(p.text3)).child(
-                    Button::<H>::new(format!("workspace-connector-fix-{}", server.id), "Fix in Settings")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .on_press(|s: &mut H, tx: &mut Tx| s.ws_open_connectors_settings(tx))
-                        .build(p, t),
+                    settings_link::<H>(&format!("workspace-connector-fix-{}", server.id), "Fix in Settings", look),
                 )
             } else if view.on {
                 let label = server.live_label.clone().unwrap_or_else(|| "On".to_owned());
@@ -1057,8 +1076,7 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                     .child(sw),
             );
         }
-        content =
-            content.child(col().mb(16.0).child(settings_group("workspace-connectors-set", "", None, items, look)));
+        content = content.child(dialog_field_set("workspace-connectors-set", "", 20.0, items, look));
     }
 
     content

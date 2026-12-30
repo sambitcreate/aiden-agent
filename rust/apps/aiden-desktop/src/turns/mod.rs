@@ -156,6 +156,40 @@ impl LiveTurn {
     pub fn text_streaming(&self, now: f64) -> bool {
         recovery::detached_text_streaming_remaining(self.last_text_delta_at, now, TEXT_STREAMING_IDLE_MS) > 0.0
     }
+
+    /// `resolveAgentActivity`: the live edge's one line (Preparing, Thinking, Trying again…).
+    pub fn agent_activity(
+        &self,
+        pending_approval: bool,
+        now: i64,
+    ) -> Option<aiden_transcript_core::activity::AgentActivity> {
+        let usage_limit_wait = self.usage_limit_wait.as_ref().map(|wait| {
+            let label = aiden_limits::usage_limits::usage_limit_wait_label(
+                &wait.provider_label,
+                wait.next_try_at,
+                wait.trying,
+                now,
+                &crate::turns::limits::IanaLocalZone::system(),
+            );
+            aiden_transcript_core::activity::UsageLimitWait {
+                trying: wait.trying,
+                next_try_at: wait.next_try_at,
+                label,
+            }
+        });
+        aiden_transcript_core::activity::resolve_agent_activity(&aiden_transcript_core::activity::AgentActivityInput {
+            is_starting: !self.received,
+            is_stopping: self.stopping,
+            is_model_loading: self.model_loading,
+            streaming_text: Some(self.text.clone()),
+            text_streaming: self.text_streaming(now as f64) && self.retry.is_none(),
+            pending_approval,
+            tool_activity: self.tool_activity.clone(),
+            usage_limit_wait,
+            model_call_retry: self.retry,
+            now: now as f64,
+        })
+    }
 }
 
 /// Re-syncs when a live reply's text-streaming window closed since the last frame, and wakes the

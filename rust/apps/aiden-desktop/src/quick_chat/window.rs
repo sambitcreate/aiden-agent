@@ -10,34 +10,34 @@
 //! - Shares one source of truth with the main `App` (`Arc<ChatStore>`, `Arc<PortableConfigStores>`,
 //!   and the single desktop turn runner `App::turns.live`) through [`QuickChatBridge`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aiden_chats::store::{AppendMeta, ChatStore, FirstMessageChat};
+use aiden_chats::store::ChatStore;
+use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
-use aiden_json::{Object, Value, json};
+use aiden_json::{Object, Value};
 use aiden_shell_core::quick_chat::{
-    BlurHideInput, NextModeInput, QuickChatExpandRequest, QuickChatExpandResult, QuickChatHandoffCompletePayload,
-    QuickChatOpenSource, QuickChatWindowMode, RectBounds, compute_quick_chat_initial_bounds_with_stage,
-    compute_quick_chat_transition_bounds_with_stage, resolve_next_quick_chat_mode, resolve_quick_chat_mode_on_hide,
-    should_hide_quick_chat_on_blur,
+    BlurHideInput, NextModeInput, QuickChatExpandRequest, QuickChatOpenSource, QuickChatWindowMode, RectBounds,
+    compute_quick_chat_initial_bounds_with_stage, compute_quick_chat_transition_bounds_with_stage,
+    resolve_next_quick_chat_mode, resolve_quick_chat_mode_on_hide, should_hide_quick_chat_on_blur,
 };
-use aiden_shell_core::quick_chat_handlers::{
-    DesktopHandoffTicketStore, QuickChatEventSender, QuickChatHandlerCore, QuickChatHandlerHooks,
-    QuickChatWindowControlPort,
-};
+use aiden_shell_core::quick_chat_handlers::DesktopHandoffTicketStore;
 use aiden_shell_core::route::Route;
+use aiden_theme::apply::AppliedAppearance;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, Key, KeyEvent, ResizeAnchor, Tx, WindowOptions, WindowSpec, el};
 
 use crate::app::{App, AppPaths};
+use crate::attach_workspace::AttachableWorkspace;
+use crate::quick_chat::conversation::{Conversation, LiveReplyDetail};
 use crate::quick_chat::desktop_wiring::{chat_from_store_object, quick_chat_window_options};
+use crate::quick_chat::question::QuestionCard;
 use crate::quick_chat::state::{
-    CreateFirstMessageReq, FloatingChatState, PendingModelSaveOutcome, PendingSliderSaveOutcome, QuickChatAgentSlider,
-    QuickChatAttachment, QuickChatChat, QuickChatHost, QuickChatModels, QuickChatProvider, QuickChatSettingsData,
-    QuickChatWorkspace, StartGenerationReq, StartGenerationResult, drain_queued_follow_up, expand_request_to_json,
-    on_handoff_complete, on_quick_chat_hidden, on_quick_chat_opened, quick_chat_slider, slider_view, sync_from_host,
+    FloatingChatState, FolderUse, QuickChatHost, QuickChatModels, QuickChatProvider, QuickChatSettingsData,
+    QuickChatStage, QuickChatTargetMode, QuickChatVoice, QuickChatVoiceStage, QuickChatWorkspace,
+    drain_queued_follow_up, handle_attach_workspace, on_quick_chat_hidden, on_quick_chat_opened, sync_from_host,
 };
 
 /// Window key for the Quick Chat secondary Rune window (`--window quick-chat`).
@@ -53,10 +53,12 @@ pub const DEFAULT_BLUR_SUPPRESS_MS: i64 = 500;
 pub const MAX_BLUR_SUPPRESS_MS: i64 = 10_000;
 
 /// Mirrored live turn state from the main `App`'s single turn runner (`turns.live`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LiveTurnMirror {
     pub text: String,
     pub stream_id: Option<String>,
+    /// What else the reply shows, for the chat the window has open.
+    pub detail: Option<LiveReplyDetail>,
 }
 
 /// Mirrored pending approval for a chat from the main `App`.
@@ -78,12 +80,18 @@ pub struct QuickChatSnapshot {
     pub slider_shortcuts: [Option<String>; 2],
     pub workspaces: Vec<QuickChatWorkspace>,
     pub look: Option<(Pal, Type, Motion)>,
+    /// The appearance behind `look`, for the conversation's Markdown.
+    pub appearance: Option<Arc<AppliedAppearance>>,
     /// `appearance.pointerCursors`, as the main window follows it.
     pub pointer_cursors: bool,
     pub now: i64,
     pub live_turns: BTreeMap<String, LiveTurnMirror>,
     pub turn_errors: BTreeMap<String, String>,
     pub pending_approvals: BTreeMap<String, PendingApprovalMirror>,
+    /// The question the open chat's agent waits on (`ask_user_question`).
+    pub question: Option<AskUserQuestionPrompt>,
+    /// Voice input into the window's message box, which the main window's recorder runs.
+    pub voice: QuickChatVoice,
     /// Why the main window can't leave its chat now (`navigationBlockedReason`).
     pub main_held: Option<String>,
     pub generation: u64,
@@ -126,6 +134,22 @@ pub enum QuickChatMainCommand {
     DecideApproval {
         reply: aiden_feature_approvals::ApprovalReply,
     },
+    /// `chats:respondQuestion`: the answers to the open question.
+    AnswerQuestion {
+        response: AskUserQuestionResponse,
+    },
+    /// The composer's mic: start listening, or stop and write down what was said.
+    ToggleVoice,
+    /// The window put the message box away: what was being recorded is dropped.
+    DropVoice,
+    /// A link in the conversation.
+    OpenLink {
+        url: String,
+    },
+    /// "Load image" on an external picture in the conversation.
+    LoadPicture {
+        src: String,
+    },
     ExpandToMain {
         request: QuickChatExpandRequest,
     },
@@ -141,13 +165,17 @@ pub enum QuickChatMainCommand {
 }
 
 /// Commands sent from the main `App` (global shortcut / IPC / menu) to the Quick Chat window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickChatWindowCommand {
     Toggle(QuickChatOpenSource),
     Show,
     Hide,
     Blur,
     Refresh,
+    /// What the person said into the message box.
+    Dictated(String),
+    /// Why voice input came to nothing.
+    VoiceFailed(String),
 }
 
 struct BridgeInner {
@@ -165,6 +193,18 @@ struct BridgeInner {
     work_area_override: Option<RectBounds>,
     /// Tracks whether an `ExpandToMain` command requested raising the main window.
     main_window_open_requests: u64,
+    /// The chat the window has open, whose running reply is mirrored in full.
+    shown_chat: String,
+    /// External pictures the person asked for, and the ones that came back.
+    pictures: Pictures,
+}
+
+type LoadedPicture = (String, Result<rune::Image, Option<String>>);
+
+#[derive(Default)]
+struct Pictures {
+    asked: BTreeSet<String>,
+    loaded: Vec<LoadedPicture>,
 }
 
 impl Default for BridgeInner {
@@ -183,6 +223,8 @@ impl Default for BridgeInner {
             bounds: None,
             work_area_override: None,
             main_window_open_requests: 0,
+            shown_chat: String::new(),
+            pictures: Pictures::default(),
         }
     }
 }
@@ -333,6 +375,9 @@ impl QuickChatBridge {
             live_turns,
             turn_errors,
             pending_approvals,
+            question,
+            voice,
+            appearance,
             main_held,
             ..
         } = next;
@@ -347,6 +392,9 @@ impl QuickChatBridge {
                 || g.snapshot.live_turns != live_turns
                 || g.snapshot.turn_errors != turn_errors
                 || g.snapshot.pending_approvals != pending_approvals
+                || g.snapshot.question != question
+                || g.snapshot.voice != voice
+                || g.snapshot.appearance != appearance
                 || g.snapshot.pointer_cursors != pointer_cursors
                 || g.snapshot.main_held != main_held
                 || match (&g.snapshot.look, &look) {
@@ -371,6 +419,9 @@ impl QuickChatBridge {
                 g.snapshot.live_turns = live_turns;
                 g.snapshot.turn_errors = turn_errors;
                 g.snapshot.pending_approvals = pending_approvals;
+                g.snapshot.question = question;
+                g.snapshot.voice = voice;
+                g.snapshot.appearance = appearance;
                 g.snapshot.main_held = main_held;
                 g.snapshot.generation = g.snapshot.generation.wrapping_add(1);
                 g.qc_app_handle.clone()
@@ -404,6 +455,64 @@ impl QuickChatBridge {
 
     fn runtime(&self) -> Option<QuickChatRuntime> {
         self.lock().runtime.clone()
+    }
+
+    pub(super) fn wake_window(&self) {
+        if let Some(handle) = self.app_handle() {
+            handle.wake();
+        }
+    }
+
+    pub(super) fn chats(&self) -> Option<Arc<ChatStore>> {
+        self.runtime().map(|runtime| runtime.chats)
+    }
+
+    /// The saved chat `chat_id`; `None` before it is saved, or when it cannot be read.
+    pub(super) fn saved_chat(&self, chat_id: &str) -> Option<Arc<Object>> {
+        if chat_id.is_empty() {
+            return None;
+        }
+        self.chats()?.get_shared(chat_id).ok().flatten()
+    }
+
+    /// Tells the main window which chat is open here.
+    pub(super) fn show_chat(&self, chat_id: String) {
+        self.lock().shown_chat = chat_id;
+    }
+
+    /// The appearance the conversation draws with.
+    pub(super) fn appearance(&self) -> Option<Arc<AppliedAppearance>> {
+        self.lock().snapshot.appearance.clone()
+    }
+
+    /// The open chat's running reply.
+    pub(super) fn live_detail(&self) -> Option<LiveReplyDetail> {
+        let g = self.lock();
+        g.snapshot.live_turns.get(&g.shown_chat)?.detail.clone()
+    }
+
+    /// The question the open chat's agent waits on.
+    pub(super) fn question(&self) -> Option<AskUserQuestionPrompt> {
+        self.lock().snapshot.question.clone()
+    }
+
+    pub(super) fn ask_for_picture(&self, src: String) {
+        self.lock().pictures.asked.insert(src.clone());
+        self.send_to_main(QuickChatMainCommand::LoadPicture { src }, false);
+    }
+
+    /// An external picture arrived in the main window; hands it over when it was asked for here.
+    pub(crate) fn picture_loaded(&self, src: &str, result: &Result<rune::Image, Option<String>>) {
+        let mut g = self.lock();
+        if g.pictures.asked.remove(src) {
+            g.pictures.loaded.push((src.to_owned(), result.clone()));
+            drop(g);
+            self.wake_window();
+        }
+    }
+
+    pub(super) fn take_loaded_pictures(&self) -> Vec<LoadedPicture> {
+        std::mem::take(&mut self.lock().pictures.loaded)
     }
 
     fn compact_stage(&self) -> bool {
@@ -482,6 +591,12 @@ pub struct QuickChatWindow {
     pub models: Arc<QuickChatModels>,
     /// The window's own Sonner stack (`<Toaster position="bottom-center" offset={16} />`).
     pub toasts: aiden_ui::toast::ToastStack,
+    /// The open chat's transcript.
+    pub(super) conversation: Conversation,
+    /// The question card's answers.
+    pub(super) question: QuestionCard,
+    /// The message box voice input writes into.
+    voice_box: QuickChatStage,
     last_generation: u64,
     turn_seen_live: bool,
     pending_turn_start: bool,
@@ -494,6 +609,9 @@ impl QuickChatWindow {
         Self {
             state: FloatingChatState::default(),
             models: bridge.snapshot().models,
+            conversation: Conversation::new(&bridge),
+            question: QuestionCard::default(),
+            voice_box: QuickChatStage::Starter,
             bridge,
             bounds: None,
             toasts: aiden_ui::toast::ToastStack::new(),
@@ -573,6 +691,10 @@ impl QuickChatWindow {
     /// `hideQuickChat`: hides the window (keeping its state, as Electron's `hide()` does),
     /// resetting `starter-popover` back to `starter` while preserving `modal`.
     pub fn hide_window(&mut self, _tx: Option<&mut Tx>) {
+        // The microphone never stays open behind a hidden window; what was said is written down.
+        if self.state.voice.stage == QuickChatVoiceStage::Recording {
+            self.bridge.send_to_main(QuickChatMainCommand::ToggleVoice, false);
+        }
         self.state.suppress_blur_until_ms = 0;
         let next_mode = resolve_quick_chat_mode_on_hide(self.state.window_mode);
         self.state.window_mode = next_mode;
@@ -650,6 +772,7 @@ impl QuickChatWindow {
             self.last_generation = snap.generation;
             sync_from_host(self);
         }
+        dirty |= self.follow_voice(&snap.voice);
 
         let Some(chat_id) = self.state.chat.as_ref().map(|c| c.id.clone()) else {
             self.turn_seen_live = false;
@@ -721,6 +844,58 @@ impl QuickChatWindow {
         }
 
         dirty
+    }
+
+    /// Shows where voice input stands, and drops it with the message box it was for: the starter's
+    /// and the conversation's are two (`FloatingComposer` unmounts between them).
+    fn follow_voice(&mut self, voice: &QuickChatVoice) -> bool {
+        if self.voice_box != self.state.stage {
+            self.voice_box = self.state.stage;
+            if voice.stage != QuickChatVoiceStage::Idle {
+                self.bridge.send_to_main(QuickChatMainCommand::DropVoice, false);
+            }
+        }
+        let changed = self.state.voice != *voice;
+        if changed {
+            self.state.voice.clone_from(voice);
+        }
+        changed
+    }
+
+    /// The workspace on `folder`: the one already there, else a new one named after it.
+    fn workspace_on(&self, folder: &std::path::Path) -> Result<AttachableWorkspace, String> {
+        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
+        let folder = std::fs::canonicalize(folder).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+        let known = self.bridge.snapshot().workspaces;
+        if let Some(there) = known.into_iter().find(|w| !w.no_workspace && w.folder_path == folder) {
+            return Ok(AttachableWorkspace { id: there.id, name: there.name, folder });
+        }
+        let options =
+            aiden_remote_host::workspace_service::FolderCreationOptions { from_path: false, assert_current: None };
+        let created = rt.workspaces.create_from_folder(&folder, None, options)?;
+        let string = |key: &str| created.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (id, name) = (string("id"), string("name"));
+        // Here at once; the main window's next snapshot says the same.
+        self.bridge.update_snapshot(|snap| {
+            snap.workspaces.push(QuickChatWorkspace {
+                id: id.clone(),
+                name: name.clone(),
+                folder_path: folder.clone(),
+                no_workspace: false,
+            });
+        });
+        self.bridge.send_to_main(QuickChatMainCommand::ReloadWorkspaces, false);
+        Ok(AttachableWorkspace { id, name, folder })
+    }
+
+    fn use_folder(&mut self, usage: FolderUse, target: &AttachableWorkspace) {
+        match usage {
+            FolderUse::Target => {
+                self.state.target_mode_touched = true;
+                self.state.target_mode = QuickChatTargetMode::Workspace { workspace_id: target.id.clone() };
+            }
+            FolderUse::Attach => handle_attach_workspace(self, target),
+        }
     }
 
     /// `settings:set({ pinnedModels | recentModels })` on the shared settings store.
@@ -804,7 +979,11 @@ pub fn view(qc: &QuickChatWindow, cx: &mut rune::Cx<QuickChatWindow>) -> El {
     if !qc.state.visible {
         return el().key("quick-chat-hidden").w_full().h_full();
     }
-    let stage = crate::quick_chat::view::floating_chat_view(qc);
+    let stage = crate::quick_chat::view::floating_chat_view(
+        qc,
+        || super::conversation::view(qc, cx),
+        super::question::view(qc),
+    );
     if qc.toasts.ids().is_empty() {
         return stage;
     }
@@ -853,11 +1032,18 @@ pub fn poll(qc: &mut QuickChatWindow, _dt: f64, tx: &mut Tx) -> bool {
             QuickChatWindowCommand::Refresh => {
                 sync_from_host(qc);
             }
+            QuickChatWindowCommand::Dictated(words) => {
+                crate::quick_chat::state::insert_dictation(&mut qc.state, &words);
+                tx.focus(crate::quick_chat::view::INPUT_KEY, false);
+            }
+            QuickChatWindowCommand::VoiceFailed(message) => qc.qc_toast_error(&message),
         }
     }
     if qc.sync_from_bridge() {
         dirty = true;
     }
+    dirty |= super::question::refresh(qc, tx);
+    dirty |= super::conversation::refresh(qc, tx);
     let before = qc.toasts.clone();
     qc.toasts.tick(qc.bridge.now() as f64);
     dirty |= qc.toasts != before;
@@ -960,363 +1146,6 @@ pub fn launcher_panel_options() -> WindowOptions {
     WindowOptions::launcher_panel().macos(|native| native.shadow(false))
 }
 
-impl QuickChatHost for QuickChatWindow {
-    fn qc_state(&self) -> &FloatingChatState {
-        &self.state
-    }
-
-    fn qc_state_mut(&mut self) -> &mut FloatingChatState {
-        &mut self.state
-    }
-
-    fn qc_settings(&self) -> QuickChatSettingsData {
-        self.bridge.snapshot().settings
-    }
-
-    fn qc_providers(&self) -> Vec<QuickChatProvider> {
-        self.bridge.snapshot().providers
-    }
-
-    fn qc_workspaces(&self) -> Vec<QuickChatWorkspace> {
-        self.bridge.snapshot().workspaces
-    }
-
-    fn qc_look(&self) -> (Pal, Type, Motion) {
-        self.bridge.snapshot().look.unwrap_or_else(|| {
-            let applied =
-                aiden_theme::apply(&aiden_theme::AppearanceConfig::default(), aiden_theme::SystemAppearance::default());
-            (Pal::new(&applied), Type::of(&applied), Motion::new(false))
-        })
-    }
-
-    fn qc_set_mode(&mut self, mode: QuickChatWindowMode) {
-        self.apply_mode(mode);
-    }
-
-    fn qc_hide(&mut self) {
-        self.hide_window(None);
-    }
-
-    fn qc_suppress_blur(&mut self, ms: u64) {
-        self.suppress_blur_hide(i64::try_from(ms).unwrap_or(MAX_BLUR_SUPPRESS_MS));
-    }
-
-    fn qc_expand_to_main(&mut self, req: QuickChatExpandRequest) -> QuickChatExpandResult {
-        // `app:navigate` answers "blocked" (root-view.tsx): the chat stays here, with its text.
-        if let Some(reason) = self.bridge.snapshot().main_held {
-            self.push_toast(aiden_ui::toast::ToastKind::Info, &reason);
-            return QuickChatExpandResult { ok: false };
-        }
-        let tickets = self.bridge.tickets();
-        let nav_target = Arc::new(Mutex::new(None::<String>));
-        let nav_c = Arc::clone(&nav_target);
-
-        struct WindowPort;
-        impl QuickChatWindowControlPort for WindowPort {
-            fn toggle_quick_chat(&self, _: QuickChatOpenSource) -> bool {
-                true
-            }
-            fn hide_quick_chat(&self) {}
-            fn set_quick_chat_mode(&self, _: QuickChatWindowMode) {}
-            fn suppress_quick_chat_blur_hide(&self, _: Option<u64>) {}
-            fn reset_quick_chat_blur_suppression(&self) {}
-            fn notify_quick_chat_handoff_complete(&self, _: QuickChatHandoffCompletePayload) {}
-        }
-        struct WindowHooks {
-            nav: Arc<Mutex<Option<String>>>,
-        }
-        impl QuickChatHandlerHooks for WindowHooks {
-            fn navigate_main_window(&self, path: &str) -> Result<(), String> {
-                *self.nav.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.to_owned());
-                Ok(())
-            }
-        }
-
-        let core =
-            QuickChatHandlerCore::new(Arc::new(WindowPort), Arc::clone(&tickets), Arc::new(WindowHooks { nav: nav_c }));
-        let payload = expand_request_to_json(&req);
-        let Ok(res) = core.expand_to_main(QuickChatEventSender::QuickChat, &payload) else {
-            return QuickChatExpandResult { ok: false };
-        };
-        if !res.ok {
-            return res;
-        }
-
-        let handoff_payload = match &req {
-            QuickChatExpandRequest::Draft { .. } => QuickChatHandoffCompletePayload::Draft,
-            QuickChatExpandRequest::Chat { chat_id, .. } => {
-                let _claimed = tickets.lock().unwrap_or_else(PoisonError::into_inner).claim_chat(chat_id);
-                QuickChatHandoffCompletePayload::Chat { chat_id: chat_id.clone() }
-            }
-        };
-        on_handoff_complete(self, handoff_payload);
-        self.hide_window(None);
-        self.bridge.send_to_main(QuickChatMainCommand::ExpandToMain { request: req }, true);
-        QuickChatExpandResult { ok: true }
-    }
-
-    fn qc_create_no_workspace(&mut self) -> Result<QuickChatWorkspace, String> {
-        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let saved = rt.workspaces.create_no_workspace()?;
-        self.bridge.send_to_main(QuickChatMainCommand::ReloadWorkspaces, false);
-        let saved_id = saved.get("id").and_then(Value::as_str).unwrap_or("default").to_owned();
-        let name = saved.get("name").and_then(Value::as_str).unwrap_or(crate::workspaces::NO_WORKSPACE_NAME).to_owned();
-        let fp = saved.get("folderPath").and_then(Value::as_str).unwrap_or_default().to_owned();
-        Ok(QuickChatWorkspace { id: saved_id, name, folder_path: fp, no_workspace: true })
-    }
-
-    fn qc_create_with_first_message(&mut self, req: CreateFirstMessageReq) -> Result<QuickChatChat, String> {
-        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let chats_dir = rt.paths.user_data.join("chats");
-        crate::write_guard::check(&chats_dir.join("index.json"), &rt.paths);
-        aiden_fs::ensure_private_directory(&chats_dir, aiden_fs::Existing::Harden, &rt.paths.home, &rt.paths.user_data)
-            .map_err(|e| e.to_string())?;
-        let msg_id = rt.ids.uuid();
-        let mut message = json!({
-            "id": msg_id,
-            "role": "user",
-            "content": req.content,
-            "createdAt": rt.clock.now_ms() as f64,
-        });
-        if !req.attachments.is_empty() {
-            let atts: Vec<Value> = req.attachments.iter().map(QuickChatAttachment::to_value).collect();
-            if let Some(obj) = message.as_object_mut() {
-                obj.insert("attachments", Value::Array(atts));
-            }
-        }
-        let created = rt
-            .chats
-            .create_with_first_message(FirstMessageChat {
-                id: req.draft_id.clone(),
-                title: None,
-                workspace_id: req.workspace_id.clone(),
-                ephemeral: req.ephemeral,
-                provider_id: Some(req.provider_id.clone()),
-                model: Some(req.model.clone()),
-                thinking_level: req.thinking_level.clone(),
-                turn_id: msg_id.clone(),
-                fingerprint: msg_id,
-                message,
-                assert_current: &|| Ok(()),
-            })
-            .map_err(|e| e.to_string())?;
-        self.bridge.send_to_main(QuickChatMainCommand::ReloadChats, false);
-        Ok(chat_from_store_object(&created))
-    }
-
-    fn qc_append_message(
-        &mut self,
-        chat_id: &str,
-        content: &str,
-        attachments: &[QuickChatAttachment],
-    ) -> Result<QuickChatChat, String> {
-        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let msg_id = rt.ids.uuid();
-        let mut message = json!({
-            "id": msg_id,
-            "role": "user",
-            "content": content,
-            "createdAt": rt.clock.now_ms() as f64,
-        });
-        if !attachments.is_empty() {
-            let atts: Vec<Value> = attachments.iter().map(QuickChatAttachment::to_value).collect();
-            if let Some(obj) = message.as_object_mut() {
-                obj.insert("attachments", Value::Array(atts));
-            }
-        }
-        let updated = rt.chats.append_message(chat_id, &message, AppendMeta::default()).map_err(|e| e.to_string())?;
-        Ok(chat_from_store_object(&updated))
-    }
-
-    fn qc_promote_ephemeral(&mut self, chat_id: &str) -> Result<Option<QuickChatChat>, String> {
-        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let promoted = rt.chats.promote_ephemeral(chat_id).map_err(|e| e.to_string())?;
-        self.bridge.send_to_main(QuickChatMainCommand::ReloadChats, false);
-        Ok(promoted.as_ref().map(chat_from_store_object))
-    }
-
-    fn qc_attach_workspace(&mut self, chat_id: &str, workspace_id: &str) -> Result<Option<QuickChatChat>, String> {
-        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let attached = super::state::attach_quick_chat(&rt.chat_application, chat_id, workspace_id)?;
-        self.bridge.send_to_main(QuickChatMainCommand::ReloadWorkspaces, false);
-        self.bridge.send_to_main(QuickChatMainCommand::ReloadChats, false);
-        Ok(Some(chat_from_store_object(&attached)))
-    }
-
-    fn qc_remove_chat(&mut self, chat_id: &str) -> Result<(), String> {
-        let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        rt.chats.remove(chat_id).map_err(|e| e.to_string())?;
-        self.bridge.send_to_main(QuickChatMainCommand::ReloadChats, false);
-        Ok(())
-    }
-
-    fn qc_set_chat_model(
-        &mut self,
-        chat_id: &str,
-        provider_id: &str,
-        model: &str,
-        thinking_level: Option<&str>,
-    ) -> PendingModelSaveOutcome {
-        let Some(rt) = self.bridge.runtime() else {
-            return PendingModelSaveOutcome::Immediate(Err("Aiden is still starting.".to_owned()));
-        };
-        let res = rt
-            .chats
-            .set_chat_model_selection(chat_id, provider_id, model, None, Some(thinking_level))
-            .map(|obj| chat_from_store_object(&obj))
-            .map_err(|e| e.to_string());
-        PendingModelSaveOutcome::Immediate(res)
-    }
-
-    fn qc_set_agent_slider(&mut self, slider: QuickChatAgentSlider) -> PendingSliderSaveOutcome {
-        let Some(rt) = self.bridge.runtime() else {
-            return PendingSliderSaveOutcome::Immediate(Err("Aiden is still starting.".to_owned()));
-        };
-        // `settings:setAgentSlider`: the portable `config.json` the main window reads too.
-        match crate::hosts::models::persist_agent_slider(&rt.stores, &slider_view(&slider), false) {
-            Ok(saved) => {
-                self.bridge.update_snapshot(|snap| {
-                    snap.settings.agent_slider = saved.as_ref().map(quick_chat_slider);
-                    Arc::make_mut(&mut snap.models).slider.clone_from(&saved);
-                });
-                self.bridge.send_to_main(QuickChatMainCommand::ReloadAgentSlider, false);
-                PendingSliderSaveOutcome::Immediate(Ok(saved.as_ref().map_or(slider, quick_chat_slider)))
-            }
-            Err(e) => PendingSliderSaveOutcome::Immediate(Err(e)),
-        }
-    }
-
-    fn qc_start_generation(&mut self, req: StartGenerationReq) -> StartGenerationResult {
-        let last_msg = self
-            .state
-            .chat
-            .as_ref()
-            .and_then(|c| c.messages.last())
-            .map(|m| (m.id.clone(), m.content.clone()))
-            .unwrap_or_else(|| {
-                let fallback_id =
-                    self.bridge.runtime().map(|rt| rt.ids.uuid()).unwrap_or_else(|| req.stream_id.clone());
-                (fallback_id, String::new())
-            });
-        self.turn_seen_live = false;
-        self.pending_turn_start = true;
-        self.state.active_stream_id = Some(req.stream_id.clone());
-        self.bridge.send_to_main(
-            QuickChatMainCommand::StartTurn {
-                chat_id: req.chat_id,
-                workspace_id: Some(req.workspace_id),
-                provider_id: req.provider_id,
-                model: req.model,
-                thinking_level: req.thinking_level,
-                text: last_msg.1,
-                message_id: last_msg.0,
-            },
-            false,
-        );
-        StartGenerationResult { stream_id: req.stream_id, accepted: true, started: true, error: None }
-    }
-
-    fn qc_cancel_generation(&mut self, _stream_id: &str) {
-        if let Some(chat_id) = self.state.chat.as_ref().map(|c| c.id.clone()) {
-            self.bridge.send_to_main(QuickChatMainCommand::CancelTurn { chat_id }, false);
-        }
-    }
-
-    fn qc_decide_approval(&mut self, reply: &aiden_feature_approvals::ApprovalReply) {
-        self.bridge.send_to_main(QuickChatMainCommand::DecideApproval { reply: reply.clone() }, false);
-    }
-
-    fn qc_pick_attachments(&mut self) -> Vec<QuickChatAttachment> {
-        Vec::new()
-    }
-
-    fn qc_models(&self) -> &QuickChatModels {
-        &self.models
-    }
-
-    fn qc_refresh_models(&mut self) {
-        self.models = self.bridge.snapshot().models;
-    }
-
-    fn qc_save_pinned_models(&mut self, pinned: Vec<String>) -> Result<Vec<String>, String> {
-        self.save_model_preference("pinnedModels", &pinned)?;
-        self.bridge.update_snapshot(|snap| {
-            Arc::make_mut(&mut snap.models).preferences.pinned_models.clone_from(&pinned);
-        });
-        Ok(pinned)
-    }
-
-    fn qc_save_recent_models(&mut self, recent: Vec<String>) -> Result<(), String> {
-        self.save_model_preference("recentModels", &recent)?;
-        self.bridge.update_snapshot(|snap| {
-            Arc::make_mut(&mut snap.models).preferences.recent_models = recent;
-        });
-        Ok(())
-    }
-
-    fn qc_open_settings(&mut self, section: &str) {
-        // `quickChat:openSettings`: hide Quick Chat, then Settings opens in the main window.
-        self.hide_window(None);
-        self.bridge.send_to_main(QuickChatMainCommand::OpenSettings { section: section.to_owned() }, true);
-    }
-
-    fn qc_toast_error(&mut self, message: &str) {
-        self.push_toast(aiden_ui::toast::ToastKind::Error, message);
-    }
-
-    fn qc_toast(&mut self, message: &str) {
-        self.push_toast(aiden_ui::toast::ToastKind::Normal, message);
-    }
-
-    fn qc_platform(&self) -> aiden_core::Platform {
-        aiden_core::Platform::current()
-    }
-
-    fn qc_compact_stage(&self) -> bool {
-        self.bridge.compact_stage()
-    }
-
-    fn qc_now_ms(&self) -> i64 {
-        self.bridge.now()
-    }
-
-    fn qc_viewport(&self) -> (f32, f32) {
-        match self.bounds {
-            Some(b) => (b.width as f32, b.height as f32),
-            None => {
-                let size = self.state.window_mode.stage_size();
-                (size.width as f32, size.height as f32)
-            }
-        }
-    }
-
-    fn qc_open_attachment_picker(&mut self, tx: &mut Tx) -> bool {
-        let pick = match crate::attachment_intake::admit_quick_chat_pick(&self.bridge, &self.state.attachments) {
-            Ok(pick) => pick,
-            Err(error) => {
-                self.push_toast(aiden_ui::toast::ToastKind::Error, &error);
-                return true;
-            }
-        };
-        tx.open_files(
-            rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
-            move |qc: &mut QuickChatWindow, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
-                let Ok(Some(paths)) = result else { return };
-                match crate::attachment_intake::read_quick_chat_pick(&pick, &paths) {
-                    Ok((attachments, notice)) => {
-                        qc.state.attachments.extend(attachments);
-                        if let Some(notice) = notice {
-                            qc.push_toast(aiden_ui::toast::ToastKind::Normal, &notice);
-                        }
-                    }
-                    Err(error) => qc.push_toast(aiden_ui::toast::ToastKind::Error, &error),
-                }
-            },
-        );
-        true
-    }
-}
-
 crate::impl_quick_chat_models_host!(QuickChatWindow);
 
 /// Drains pending Quick Chat commands on the main [`App`] and pushes a fresh snapshot to the bridge.
@@ -1370,6 +1199,17 @@ pub fn sync_main_bridge(s: &mut App) {
                     aiden_feature_approvals::ApprovalsHost::send_decision(s, &reply);
                 }
             }
+            QuickChatMainCommand::AnswerQuestion { response } => {
+                aiden_feature_composer::ComposerHost::answer_question(s, response);
+            }
+            QuickChatMainCommand::ToggleVoice => crate::dictation::toggle_quick_chat(s),
+            QuickChatMainCommand::DropVoice => crate::dictation::drop_quick_chat(s),
+            QuickChatMainCommand::OpenLink { url } => {
+                if let Err(error) = crate::links::open_external(s, &url) {
+                    s.toast_error_now("The link could not be opened.", Some(&error));
+                }
+            }
+            QuickChatMainCommand::LoadPicture { src } => s.load_transcript_image(&src),
             QuickChatMainCommand::ExpandToMain { request } => match request {
                 QuickChatExpandRequest::Draft { workspace_id, text, .. } => {
                     s.navigate(Route::Home);
@@ -1410,14 +1250,6 @@ pub fn sync_main_bridge(s: &mut App) {
         }
     }
 
-    let live_turns: BTreeMap<String, LiveTurnMirror> = s
-        .turns
-        .live
-        .iter()
-        .map(|(chat_id, live)| {
-            (chat_id.clone(), LiveTurnMirror { text: live.text.clone(), stream_id: live.stream_id.clone() })
-        })
-        .collect();
     let turn_errors: BTreeMap<String, String> =
         s.turns.turn_errors.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut pending_approvals: BTreeMap<String, PendingApprovalMirror> = BTreeMap::new();
@@ -1438,7 +1270,23 @@ pub fn sync_main_bridge(s: &mut App) {
             pending_approvals.insert(chat_id.clone(), mirror);
         }
     }
+    let shown = s.quick_chat_bridge.lock().shown_chat.clone();
+    let live_turns: BTreeMap<String, LiveTurnMirror> = s
+        .turns
+        .live
+        .iter()
+        .map(|(chat_id, live)| {
+            // Copying a reply's whole timeline every poll is only worth it for the chat on screen.
+            let detail =
+                (*chat_id == shown).then(|| LiveReplyDetail::of(s, chat_id, pending_approvals.contains_key(chat_id)));
+            let mirror =
+                LiveTurnMirror { text: live.text.clone(), stream_id: live.stream_id.clone(), detail: detail.flatten() };
+            (chat_id.clone(), mirror)
+        })
+        .collect();
     let models = mirrored_models(s);
+    let appearance = s.quick_chat_bridge.appearance().filter(|applied| **applied == s.applied);
+    let voice = crate::dictation::quick_chat_voice(s);
     s.quick_chat_bridge.push_snapshot(QuickChatSnapshot {
         settings: s.qc_settings(),
         providers: s.qc_providers(),
@@ -1449,11 +1297,14 @@ pub fn sync_main_bridge(s: &mut App) {
         ],
         workspaces: s.qc_workspaces(),
         look: Some(s.qc_look()),
+        appearance: Some(appearance.unwrap_or_else(|| Arc::new(s.applied.clone()))),
         pointer_cursors: s.appearance.pointer_cursors,
         now: s.now(),
         live_turns,
         turn_errors,
         pending_approvals,
+        question: s.turns.pending_questions.get(&shown).cloned(),
+        voice,
         main_held: aiden_feature_models::ModelsHost::settings_blocked_reason(s),
         generation: 0,
     });
@@ -1487,5 +1338,6 @@ fn mirrored_models(s: &App) -> Arc<QuickChatModels> {
     })
 }
 
+mod host;
 #[cfg(test)]
 mod tests;

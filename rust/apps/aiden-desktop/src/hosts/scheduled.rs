@@ -653,27 +653,8 @@ impl ScheduledViewHost for App {
         crate::scheduled::rotate_task_trigger_link(self, task_id)
     }
 
-    /// `schedule:trigger-connector:find-sources`: the foreground Find sources step over the open
-    /// connections (`scheduled-task-connector-main.ts` `findTaskConnectorSources`).
-    fn scheduled_find_connector_sources(
-        &mut self,
-    ) -> Result<aiden_feature_scheduled::editor::ConnectorSourceList, String> {
-        let found = crate::scheduled_handlers::schedule_find_connector_sources(self)?;
-        Ok(aiden_feature_scheduled::editor::ConnectorSourceList {
-            choices: found
-                .choices
-                .into_iter()
-                .map(|choice| aiden_feature_scheduled::editor::ConnectorSourceChoice {
-                    id: choice.id,
-                    template_id: choice.template_id,
-                    provider_label: choice.provider_label,
-                    account_label: choice.account_label,
-                    resource_label: choice.resource_label,
-                    available: choice.available,
-                })
-                .collect(),
-            unavailable_reasons: found.unavailable_reasons,
-        })
+    fn scheduled_start_find_connector_sources(&mut self) {
+        crate::scheduled_ext::view::start_find_sources(self);
     }
 
     fn scheduled_start_codemode_test(&mut self, target: CodemodeTarget, run: u64, input: AppTestCodemodeInput) {

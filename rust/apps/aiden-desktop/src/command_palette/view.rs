@@ -225,6 +225,12 @@ pub fn view(s: &App) -> Option<El> {
         if item.current {
             r = r.current(rune::Current::True);
         }
+        if item.gap_before {
+            r = r.mt(4.0);
+        }
+        if item.gap_after {
+            r = r.mb(4.0);
+        }
         if let Some(icon) = item_icon(item, &p) {
             r = r.child(icon);
         } else if let Some(glyph) = item.glyph {
@@ -266,7 +272,8 @@ pub fn view(s: &App) -> Option<El> {
         if item.chevron {
             r = r.child(rune::icon(&aiden_icons::lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden());
         }
-        if item.current {
+        // The current workspace says "current" in words.
+        if item.current && state.mode != PaletteMode::Workspaces {
             r = r.child(rune::icon(&aiden_icons::lucide::CHECK, 16.0).color(p.accent_text).a11y_hidden());
         }
         list = list.child(r);
@@ -293,7 +300,6 @@ pub fn view(s: &App) -> Option<El> {
     // The corners clip inside the surface: Rune clips an element's own shadow with it.
     let mut body = col()
         .w_full()
-        .grow(1.0)
         .clip_rounded(RADII.dialog)
         .child(live_region)
         .child(header)
@@ -313,7 +319,8 @@ pub fn view(s: &App) -> Option<El> {
     }
     Some(
         popup_motion(
-            el().key("command-palette-overlay")
+            col()
+                .key("command-palette-overlay")
                 .absolute(0.0, 0.0)
                 .size(viewport.0, viewport.1)
                 .fill(aiden_ui::pal::CLEAR)

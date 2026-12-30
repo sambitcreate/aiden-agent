@@ -338,7 +338,7 @@ impl QuickChatHost for App {
     }
 
     fn qc_attach_workspace(&mut self, chat_id: &str, workspace_id: &str) -> Result<Option<QuickChatChat>, String> {
-        let attached = super::state::attach_quick_chat(&self.chat_application(), chat_id, workspace_id)?;
+        let attached = super::state::attach_quick_chat(&self.chat_application(), chat_id, workspace_id, None)?;
         self.reload_workspaces();
         self.reload_chats();
         self.sync();

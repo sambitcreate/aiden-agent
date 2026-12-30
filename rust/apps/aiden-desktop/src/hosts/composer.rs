@@ -475,17 +475,23 @@ impl ComposerHost for App {
     // NOTE R-voice: the composer mic records through the dictation runtime and inserts at the caret.
     fn voice_input(&self) -> Option<aiden_feature_composer::ComposerVoiceInput> {
         use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
+        // Quick Chat's mic holds the recorder: this one waits, and shows none of its words.
+        let ours = !self.dictation.quick_chat;
         Some(aiden_feature_composer::ComposerVoiceInput {
-            recording: self.composer_dictation.phase == ComposerDictationPhase::Recording,
-            transcribing: self.composer_dictation.phase == ComposerDictationPhase::Transcribing,
+            recording: ours && self.composer_dictation.phase == ComposerDictationPhase::Recording,
+            transcribing: ours && self.composer_dictation.phase == ComposerDictationPhase::Transcribing,
             loading_model: self.dictation.loading_model(),
-            mic_busy: !aiden_feature_live::composer_live_button::composer_dictation_enabled(self.live.session_active()),
-            previewing: self.composer_dictation.is_textbox_readonly()
+            mic_busy: !ours
+                || !aiden_feature_live::composer_live_button::composer_dictation_enabled(self.live.session_active()),
+            previewing: ours
+                && self.composer_dictation.is_textbox_readonly()
                 && !self.composer_dictation.live_preview.is_empty(),
         })
     }
     fn toggle_voice_input(&mut self, _tx: &mut rune::Tx) {
-        crate::dictation::toggle_composer(self);
+        if !self.dictation.quick_chat {
+            crate::dictation::toggle_composer(self);
+        }
     }
     fn extra_banner_slots(&self, p: &Pal, t: &Type) -> Vec<aiden_ui::components::banner_stack::BannerSlot> {
         use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot};

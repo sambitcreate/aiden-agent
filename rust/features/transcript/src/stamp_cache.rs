@@ -853,13 +853,24 @@ mod tests {
         h.focus(crate::chat_find_bar::CHAT_FIND_INPUT_KEY);
         h.type_text("release");
         h.settle();
-        assert_eq!(marks(&h), ["release"], "the prompt's match is painted");
+        assert_eq!(marks(&h), ["release", "Release"], "the prompt's and the reply's matches are painted");
         h.type_text(" notes");
         h.settle();
-        assert_eq!(marks(&h), ["release notes"], "a longer query repaints the row");
+        assert_eq!(marks(&h), ["release notes", "Release notes"], "a longer query repaints the rows");
         h.update(|s, tx| s.ui.find.close(tx));
         h.settle();
         assert!(marks(&h).is_empty(), "closing Find clears every row's paint");
+    }
+
+    #[test]
+    fn find_marks_the_matches_of_a_reply_drawn_before_find_opened() {
+        let mut h = mount(conversation());
+        idle_frame(&mut h);
+        h.update(|s, tx| s.ui.find.open(tx));
+        h.focus(crate::chat_find_bar::CHAT_FIND_INPUT_KEY);
+        h.type_text("about the build");
+        h.settle();
+        assert_eq!(marks(&h), ["about the build"], "the kit's kept paragraph is marked too");
     }
 
     #[test]

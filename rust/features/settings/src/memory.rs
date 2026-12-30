@@ -49,7 +49,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             "Workspace",
             Some("Facts Aiden can recall in this workspace's chats."),
             workspace_select(host, &workspaces, &workspace.name, look),
-            FieldLayout::Trailing,
+            FieldLayout::Split,
             look,
         ));
         let facts = host.memory_facts(&workspace.id).unwrap_or_default();
@@ -270,8 +270,9 @@ fn workspace_select<H: SettingsHost + 'static>(
         p,
         t,
     );
-    // `className="max-w-56"`.
-    let mut control = row().max_w(224.0).child(trigger);
+    // The settings page fills the column over the trigger's own `max-w-56`
+    // (`.settings-field-control > *`, settings.css:85).
+    let mut control = row().w_full().min_w(0.0).child(trigger.grow(1.0).min_w(0.0));
     if open {
         let entries: Vec<MenuEntry> = workspaces
             .iter()

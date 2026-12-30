@@ -24,7 +24,7 @@ use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, menu,
+    alert_dialog, dialog, dialog_footer, dialog_with_icon, menu,
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout};
 use aiden_ui::components::skeleton::page_skeleton;
@@ -1362,11 +1362,11 @@ fn setup_dialog<H: SettingsHost + 'static>(
         p,
         t,
     );
-    let description = format!(
-        "Image keys are encrypted on this {} and used only for image generation, never for chat.",
-        computer_noun(host)
-    );
-    dialog(
+    let noun = computer_noun(host);
+    let description =
+        format!("Image keys are encrypted on this {noun} and used only for image generation, never for chat.");
+    dialog_with_icon(
+        Some(mark_tile(mark(provider.id.as_str()), name, (32.0, 18.0), look).fill(p.well)),
         DialogFrame {
             key: SETUP_DIALOG_KEY,
             title: name,

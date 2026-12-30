@@ -890,7 +890,8 @@ pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<Option<El>
         open,
         now_s: (app.now() as f64) / 1_000.0,
     };
-    let theme = aiden_markdown::MarkdownTheme::new(&app.applied, app.applied.reduce_motion);
+    let theme = aiden_markdown::MarkdownTheme::new(&app.applied, app.applied.reduce_motion)
+        .searched(app.transcript_ui.find.open);
     let anchor = summary.after_message_id.clone();
     Some(Some(aiden_feature_transcript::fork_summary::view(
         &summary,
@@ -1460,7 +1461,8 @@ pub fn view(
     };
     let lead = remote_load_older(pane, handlers().on_load_older, &p, &t);
     let dock = remote_chat_dock_with_cause::<App>(pane, cause, Some(composer_slot), handlers(), &p, &t);
-    let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: Some(header), footer: Some(dock), lead };
+    let chrome =
+        aiden_feature_transcript::TranscriptChrome { toolbar: Some(header), footer: Some(frame.dock.wrap(dock)), lead };
     Some(
         col().key(aiden_feature_peers::remote_chat_view::REMOTE_CHAT_VIEW_KEY).w_full().h_full().min_h(0.0).child(
             crate::view::conversation_region()

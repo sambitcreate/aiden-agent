@@ -2,6 +2,7 @@
 //! (`remote-pairing-lifecycle.ts`), polling cadence (`queries.ts`), and the pairing request
 //! approval sheet (`remote-pairing-request-sheet.tsx`, `remote-connection-requests-field.tsx`).
 
+mod dialogs;
 pub mod lifecycle;
 mod live_poll;
 pub mod peer_hosts;
@@ -16,6 +17,7 @@ use aiden_ui::components::overlay::DialogState;
 use aiden_ui::components::settings::DisclosureOpenState;
 use rune::TextEdit;
 
+pub use dialogs::overlays;
 pub use lifecycle::{
     PairingBadgeTone, REMOTE_DEVICE_ACTIVE_WINDOW_MS, RemoteConnectionMode, RemoteDeviceGroups, RemoteDeviceView,
     RemotePairingLifecycle, RemotePairingPresentation, RemotePairingStatusState, RemotePairingStatusView,
@@ -27,7 +29,7 @@ pub use live_poll::tick_live_poll;
 pub use peer_hosts::{
     PEER_ADD_DEVICE_BTN_KEY, PEER_ADD_SHEET_KEY, PEER_HOSTS_PAGE_KEY, PEER_LINK_INPUT_KEY, PEER_RENAME_INPUT_KEY,
     PEER_SETUP_ADDRESS_KEY, PEER_SETUP_CODE_KEY, PeerAddDeviceStep, PeerAddRetryTarget, PeerHostsUi, PickedPeerDevice,
-    page as peer_hosts_page,
+    body as peer_hosts_body, overlays as peer_hosts_overlays, page as peer_hosts_page,
 };
 pub use polling::{
     AIDEN_REMOTE_IDLE_POLL_MS, AIDEN_REMOTE_LIVE_POLL_MS, RemoteSettingsPollOptions, RemoteSettingsPoller,
@@ -38,7 +40,7 @@ pub use request_sheet::{
     format_countdown, format_pairing_match_code, next_pairing_request, pairing_request_overlay,
     pairing_request_seconds_left, pairing_request_sheet_body, parse_iso_timestamp_ms, sync_pairing_request_sheet,
 };
-pub use view::{close_open_pairing, page, sync_remote_snapshot};
+pub use view::{body, close_open_pairing, page, sync_remote_snapshot};
 
 /// Approved folder root (`AidenRemoteApprovedRootView`).
 #[derive(Debug, Clone, PartialEq, Eq)]

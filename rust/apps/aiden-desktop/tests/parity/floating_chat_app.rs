@@ -318,9 +318,17 @@ impl QuickChatHost for FakeQuickChatHost {
 
 aiden_desktop::impl_quick_chat_models_host!(FakeQuickChatHost);
 
+/// The conversation's words. The window draws them with the main transcript; these tests only read them.
+fn messages(s: &FakeQuickChatHost) -> El {
+    let st = &s.state;
+    let said = st.chat.iter().flat_map(|chat| chat.messages.iter().map(|m| m.content.clone()));
+    rune::col()
+        .children(said.chain(st.streaming_text.clone()).chain(st.error.clone()).map(rune::text).collect::<Vec<_>>())
+}
+
 fn mount(host: FakeQuickChatHost) -> Harness<FakeQuickChatHost> {
     fn view(s: &FakeQuickChatHost, _cx: &mut Cx<FakeQuickChatHost>) -> El {
-        floating_chat_view(s)
+        floating_chat_view(s, || messages(s), None)
     }
     Harness::mount(host, view, (640.0, 720.0), false)
 }
@@ -375,7 +383,8 @@ fn is_disabled(h: &Harness<FakeQuickChatHost>, key: &str) -> bool {
 fn state_1_starter_defaults_to_temporary_omits_share_screen_and_morphs_to_state_2_modal_on_send() {
     let mut h = mount(FakeQuickChatHost::new());
     assert!(h.by_key(INPUT_KEY).is_some());
-    assert_eq!(h.by_key(TARGET_CHIP_KEY).unwrap().name(), Some("Temporary"));
+    // `aria-label={`Chat mode: ${targetChipLabel(…)}`}` (`floating-composer.tsx:488`).
+    assert_eq!(h.by_key(TARGET_CHIP_KEY).unwrap().name(), Some("Chat mode: Temporary"));
     assert!(!all_text(&h).to_lowercase().contains("share screen"));
 
     set_input(&mut h, "Explain event loop");
@@ -1004,4 +1013,65 @@ fn the_starter_expand_button_shares_the_input_row() {
     assert!(ex >= ix + iw, "right of the input: input ends {}, expand at {ex}", ix + iw);
     assert!((ey - iy).abs() < 1.0, "top-aligned with the input: input {iy}, expand {ey}");
     assert!(ey + eh <= sy, "above the action row: expand ends {}, send at {sy}", ey + eh);
+}
+
+/// Rust-only (`floating-composer.tsx`: `generating && !text.trim() && attachments.length === 0`):
+/// Stop takes Send's place while a reply runs, until there is a follow-up to queue.
+#[test]
+fn stop_stands_where_send_was_until_there_is_a_follow_up() {
+    let mut h = mount(FakeQuickChatHost::new());
+    set_input(&mut h, "Explain event loop");
+    let send = h.by_key(SEND_BTN_KEY).expect("Send").info.rect;
+    assert!(h.by_key(STOP_BTN_KEY).is_none(), "nothing to stop yet");
+    assert!(h.click(SEND_BTN_KEY));
+    let stop = h.by_key(STOP_BTN_KEY).expect("Stop");
+    assert_eq!(stop.name(), Some("Stop response"));
+    assert_eq!(stop.info.rect[2..], send[2..], "Stop is Send's size");
+    assert!(h.by_key(SEND_BTN_KEY).is_none(), "one of the two at a time");
+
+    set_input(&mut h, "And then?");
+    assert_eq!(h.by_key(SEND_BTN_KEY).expect("Send").name(), Some("Queue follow-up"));
+    assert!(h.by_key(STOP_BTN_KEY).is_none());
+}
+
+/// Rust-only: a file on the draft shows as a pill in the composer, and its X takes it off.
+#[test]
+fn a_file_on_the_draft_is_a_pill_with_its_own_remove_button() {
+    let mut h = mount(FakeQuickChatHost::new());
+    h.update(|s, _| {
+        s.state.attachments = ["notes.txt", "plan.md"]
+            .map(|name| aiden_desktop::quick_chat::state::QuickChatAttachment {
+                id: name.to_owned(),
+                name: name.to_owned(),
+                mime_type: "text/plain".to_owned(),
+                size: 4,
+                text: Some("text".to_owned()),
+                kind: "text".to_owned(),
+                data: None,
+            })
+            .to_vec();
+    });
+    assert!(all_text(&h).contains("notes.txt"));
+    let remove = h.by_role("button", "Remove notes.txt").expect("its Remove button");
+    h.click_node(&remove);
+    let left: Vec<_> = h.state().state.attachments.iter().map(|a| a.name.clone()).collect();
+    assert_eq!(left, ["plan.md"]);
+    assert!(!all_text(&h).contains("notes.txt"));
+}
+
+/// Rust-only: the target menu says what each destination means and opens above its chip.
+#[test]
+fn the_target_menu_explains_each_destination_above_its_chip() {
+    let mut h = mount(FakeQuickChatHost::new());
+    assert!(h.click(TARGET_CHIP_KEY));
+    let words = all_text(&h);
+    for said in
+        ["Hidden from sidebar until saved or attached", "Saved to Chats without a project folder", "Open folder…"]
+    {
+        assert!(words.contains(said), "{said}: {words}");
+    }
+    let menu = h.by_key(TARGET_POPOVER_KEY).expect("the menu").info.rect;
+    let chip = h.by_key(TARGET_CHIP_KEY).expect("the chip").info.rect;
+    assert!(menu[1] + menu[3] <= chip[1], "menu {menu:?} above chip {chip:?}");
+    assert!((menu[0] - chip[0]).abs() < 1.0, "and at its start edge");
 }

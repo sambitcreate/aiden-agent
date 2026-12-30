@@ -42,7 +42,7 @@ pub use panel::{
     devices_panel, ingest_foreground_chunk,
 };
 pub use settings::{
-    SshHostRowState, simulator_dialogs, simulator_settings, simulator_settings_visible,
+    SshHostRowState, simulator_dialogs, simulator_settings, simulator_settings_around, simulator_settings_visible,
     simulator_ssh_hosts_section_with_host, ssh_host_editor_form, ssh_install_description,
 };
 pub use tools_panel::{duo_fold_commands, duo_fold_icon, duo_fold_label, parse_coordinates};

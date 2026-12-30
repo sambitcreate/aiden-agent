@@ -5,7 +5,7 @@ use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, DialogSize, dialog, dialog_footer};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field_set};
-use rune::{El, Tx, col, el, text};
+use rune::{El, Tx, col, el, row, text};
 
 use super::controls::MENUS;
 use super::controls::{red_callout, row_field};
@@ -79,12 +79,14 @@ fn review_body<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorState, look: 
             "sched-review-name",
             &d.name,
             Some(&when),
-            Button::<H>::new("sched-review-edit", "Edit choices")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .on_press(|h, _| h.scheduled_editor_back_to_edit())
-                .build(p, t),
-            FieldLayout::Trailing,
+            row().w_full().child(
+                Button::<H>::new("sched-review-edit", "Edit choices")
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .on_press(|h, _| h.scheduled_editor_back_to_edit())
+                    .build(p, t),
+            ),
+            FieldLayout::Split,
             look,
         ),
         row_field(

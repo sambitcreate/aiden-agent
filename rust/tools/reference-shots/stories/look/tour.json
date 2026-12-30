@@ -1,131 +1,126 @@
 {
- "about": "Stops of the picture walk; see tour.mjs.",
- "size": "1280x1700",
- "now": 1767225600000,
- "stops": [
-  {
-   "name": "settings-providers",
-   "path": "/settings?section=providers"
-  },
-  {
-   "name": "settings-agentSlider",
-   "path": "/settings?section=agentSlider"
-  },
-  {
-   "name": "settings-limits",
-   "path": "/settings?section=limits"
-  },
-  {
-   "name": "settings-subagentModels",
-   "path": "/settings?section=subagentModels"
-  },
-  {
-   "name": "settings-subagents",
-   "path": "/settings?section=subagents"
-  },
-  {
-   "name": "settings-subagentWatchdog",
-   "path": "/settings?section=subagentWatchdog"
-  },
-  {
-   "name": "settings-memory",
-   "path": "/settings?section=memory"
-  },
-  {
-   "name": "settings-skills",
-   "path": "/settings?section=skills"
-  },
-  {
-   "name": "settings-mcp",
-   "path": "/settings?section=mcp"
-  },
-  {
-   "name": "settings-hooks",
-   "path": "/settings?section=hooks"
-  },
-  {
-   "name": "settings-websearch",
-   "path": "/settings?section=websearch"
-  },
-  {
-   "name": "settings-imageGeneration",
-   "path": "/settings?section=imageGeneration"
-  },
-  {
-   "name": "settings-voice",
-   "path": "/settings?section=voice"
-  },
-  {
-   "name": "settings-tts",
-   "path": "/settings?section=tts"
-  },
-  {
-   "name": "settings-geminiLive",
-   "path": "/settings?section=geminiLive"
-  },
-  {
-   "name": "settings-approvals",
-   "path": "/settings?section=approvals"
-  },
-  {
-   "name": "settings-appControls",
-   "path": "/settings?section=appControls"
-  },
-  {
-   "name": "settings-scheduledTasks",
-   "path": "/settings?section=scheduledTasks"
-  },
-  {
-   "name": "settings-computerUse",
-   "path": "/settings?section=computerUse"
-  },
-  {
-   "name": "settings-bots",
-   "path": "/settings?section=bots"
-  },
-  {
-   "name": "settings-botComputers",
-   "path": "/settings?section=botComputers"
-  },
-  {
-   "name": "settings-simulator",
-   "path": "/settings?section=simulator"
-  },
-  {
-   "name": "settings-remoteAccess",
-   "path": "/settings?section=remoteAccess"
-  },
-  {
-   "name": "settings-peerHosts",
-   "path": "/settings?section=peerHosts"
-  },
-  {
-   "name": "settings-otherApps",
-   "path": "/settings?section=otherApps"
-  },
-  {
-   "name": "settings-appearance",
-   "path": "/settings?section=appearance"
-  },
-  {
-   "name": "settings-shortcut",
-   "path": "/settings?section=shortcut"
-  },
-  {
-   "name": "settings-notifications",
-   "path": "/settings?section=notifications"
-  },
-  {
-   "name": "settings-experiments",
-   "path": "/settings?section=experiments"
-  },
-  {
-   "name": "settings-storage",
-   "path": "/settings?section=storage"
-  },
-  {
-   "name": "settings-about",
-   "path": "/settings?section=about"
-  }
- ]
+  "about": "Stops of the picture walk; see tour.mjs.",
+  "size": "1280x1700",
+  "now": 1767225600000,
+  "stops": [
+    {"name": "settings-providers", "path": "/settings?section=providers"},
+    {"name": "settings-agentSlider", "path": "/settings?section=agentSlider"},
+    {"name": "settings-limits", "path": "/settings?section=limits"},
+    {"name": "settings-subagentModels", "path": "/settings?section=subagentModels"},
+    {"name": "settings-subagents", "path": "/settings?section=subagents"},
+    {"name": "settings-subagentWatchdog", "path": "/settings?section=subagentWatchdog"},
+    {"name": "settings-memory", "path": "/settings?section=memory"},
+    {"name": "settings-skills", "path": "/settings?section=skills"},
+    {"name": "settings-mcp", "path": "/settings?section=mcp"},
+    {"name": "settings-hooks", "path": "/settings?section=hooks"},
+    {"name": "settings-websearch", "path": "/settings?section=websearch"},
+    {"name": "settings-imageGeneration", "path": "/settings?section=imageGeneration"},
+    {"name": "settings-voice", "path": "/settings?section=voice"},
+    {"name": "settings-tts", "path": "/settings?section=tts"},
+    {"name": "settings-geminiLive", "path": "/settings?section=geminiLive"},
+    {"name": "settings-approvals", "path": "/settings?section=approvals"},
+    {"name": "settings-appControls", "path": "/settings?section=appControls"},
+    {"name": "settings-scheduledTasks", "path": "/settings?section=scheduledTasks"},
+    {"name": "settings-computerUse", "path": "/settings?section=computerUse"},
+    {"name": "settings-bots", "path": "/settings?section=bots"},
+    {"name": "settings-botComputers", "path": "/settings?section=botComputers"},
+    {"name": "settings-simulator", "path": "/settings?section=simulator"},
+    {"name": "settings-remoteAccess", "path": "/settings?section=remoteAccess"},
+    {"name": "settings-peerHosts", "path": "/settings?section=peerHosts"},
+    {"name": "settings-otherApps", "path": "/settings?section=otherApps"},
+    {"name": "settings-appearance", "path": "/settings?section=appearance"},
+    {"name": "settings-shortcut", "path": "/settings?section=shortcut"},
+    {"name": "settings-notifications", "path": "/settings?section=notifications"},
+    {"name": "settings-experiments", "path": "/settings?section=experiments"},
+    {"name": "settings-storage", "path": "/settings?section=storage"},
+    {"name": "settings-about", "path": "/settings?section=about"},
+    {"name": "palette", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+k"}]},
+    {"name": "palette-typed", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+k"}, {"type": "new"}]},
+    {"name": "chat-search", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+shift+F"}, {"type": "notes"}]},
+    {"name": "shortcuts-dialog", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+/"}]},
+    {"name": "chat-row-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"rightClick": ["button", "Summarize the meeting notes"]}]},
+    {"name": "chat-rename", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"rightClick": ["button", "Summarize the meeting notes"]}, {"click": ["menuitem", "Rename"]}]},
+    {"name": "chat-delete", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"rightClick": ["button", "Summarize the meeting notes"]}, {"click": ["menuitem", "Delete"]}]},
+    {"name": "top-bar-more", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "More workspace tools"]}]},
+    {"name": "organize-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Organize sidebar"]}]},
+    {"name": "new-chat-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "New chat in…"]}]},
+    {"name": "scheduled-empty", "path": "/scheduled", "size": "1280x800"},
+    {"name": "scheduled-list", "path": "/scheduled", "seed": "full", "size": "1280x800"},
+    {"name": "scheduled-detail", "path": "/scheduled", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Morning mail…*"]}]},
+    {"name": "scheduled-editor", "path": "/scheduled", "seed": "full", "size": "1280x1500", "steps": [{"click": ["button", "More ways to create a scheduled task"]}, {"click": ["menuitem", "Set up with controls"]}]},
+    {"name": "scheduled-row-menu", "path": "/scheduled", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Actions for Morning mail"]}]},
+    {"name": "profile", "path": "/profile", "seed": "full", "size": "1280x1300"},
+    {"name": "workspace-settings", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+shift+,"}]},
+    {"name": "workspace-settings-skills", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+shift+,"}, {"click": ["tab", "Skills"]}]},
+    {"name": "workspace-settings-connectors", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+shift+,"}, {"click": ["tab", "Connectors"]}]},
+    {"name": "skill-new", "path": "/settings?section=skills", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "New skill"]}]},
+    {"name": "mcp-custom", "path": "/settings?section=mcp", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Add custom connector"]}]},
+    {"name": "mcp-more-menu", "path": "/settings?section=mcp", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "More connector actions"]}]},
+    {"name": "mcp-detail", "path": "/settings?section=mcp", "seed": "full", "size": "1280x900", "steps": [{"click": ["text", "Project Files"], "only": "react"}, {"click": ["button", "Project Files…*"], "only": "rust"}]},
+    {"name": "mcp-preset", "path": "/settings?section=mcp", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Set Up Composio"]}]},
+    {"name": "hook-add", "path": "/settings?section=hooks", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Add hook"]}]},
+    {"name": "hook-what", "path": "/settings?section=hooks", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Show"]}]},
+    {"name": "web-browse", "path": "/settings?section=websearch", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Browse providers"]}]},
+    {"name": "web-routing", "path": "/settings?section=websearch", "seed": "full", "size": "1280x1300", "steps": [{"click": ["button", "Routing options…*"]}]},
+    {"name": "image-model-by-id", "path": "/settings?section=imageGeneration", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Add model by ID…"]}]},
+    {"name": "image-setup", "path": "/settings?section=imageGeneration", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Set up OpenRouter"]}]},
+    {"name": "approval-rule-add", "path": "/settings?section=approvals", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Add rule"]}]},
+    {"name": "voice-models", "path": "/settings?section=voice", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Manage Models"]}]},
+    {"name": "live-readiness", "path": "/settings?section=geminiLive", "seed": "full", "size": "1280x1200", "steps": [{"click": ["text", "Live readiness"], "only": "react"}, {"click": ["button", "Live readiness…*"], "only": "rust"}]},
+    {"name": "peer-add", "path": "/settings?section=peerHosts", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Add device"]}]},
+    {"name": "storage-clear", "path": "/settings?section=storage", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Clear…"]}]},
+    {"name": "provider-connect", "path": "/settings?section=providers", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Connect another AI"]}]},
+    {"name": "palette-empty", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+k"}, {"type": "zzzz qqqq"}]},
+    {"name": "scheduled-editor-once", "path": "/scheduled", "seed": "full", "size": "1280x1300", "steps": [{"click": ["button", "More ways to create a scheduled task"]}, {"click": ["menuitem", "Set up with controls"]}, {"click": ["combobox", "Scheduled task frequency"]}, {"click": ["option", "Once (one-shot)"]}]},
+    {"name": "scheduled-review", "path": "/scheduled", "seed": "full", "size": "1280x1000", "steps": [{"click": ["button", "More ways to create a scheduled task"]}, {"click": ["menuitem", "Set up with controls"]}, {"fill": ["textbox", "Name", "Morning mail"]}, {"fill": ["textbox", "Prompt", "Summarize my unread mail."]}, {"click": ["button", "Review task"]}]},
+    {"name": "terminal", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+j"}]},
+    {"name": "provider-endpoint", "path": "/settings?section=providers", "seed": "full", "size": "1280x900", "steps": [{"click": ["text", "Advanced"], "only": "react"}, {"click": ["button", "Advanced…*"], "only": "rust"}, {"click": ["button", "Add custom endpoint"]}]},
+    {"name": "skill-global-hint", "path": "/settings?section=skills", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "About using skills globally"]}]},
+    {"name": "live-page-open", "path": "/settings?section=geminiLive", "seed": "full", "size": "1280x1700", "steps": [{"click": ["text", "Voice and look"], "only": "react"}, {"click": ["button", "Voice and look…*"], "only": "rust"}, {"click": ["text", "Audio devices"], "only": "react"}, {"click": ["button", "Audio devices…*"], "only": "rust"}]},
+    {"name": "quick-chat-starter", "story": "quick-chat", "seed": "full", "size": "624x240", "window": "quick-chat", "steps": []},
+    {"name": "quick-chat-models", "story": "quick-chat", "seed": "full", "size": "624x600", "window": "quick-chat", "steps": [{"click": ["button", "Selected model…*"]}]},
+    {"name": "quick-chat-target", "story": "quick-chat", "seed": "full", "size": "624x600", "window": "quick-chat", "steps": [{"click": ["button", "Chat mode: Temporary"]}]},
+    {"name": "quick-chat-conversation", "story": "quick-chat", "seed": "full", "size": "572x700", "window": "quick-chat", "steps": [{"fill": ["textbox", "Ask Aiden anything", "What is on my plate today?"]}, {"press": "Enter"}, {"only": "react", "emit": {"channel": "chat:done", "payload": {"streamId": "$lastStreamId", "text": "Deterministic E2E response received.", "chat": {"id": "quick", "workspaceId": "look-scratch", "ephemeral": true, "title": "What is on my plate today?", "createdAt": 1767225600000, "updatedAt": 1767225601000, "messages": [{"id": "quick-m0", "role": "user", "content": "What is on my plate today?", "createdAt": 1767225600000}, {"id": "quick-m1", "role": "assistant", "content": "Deterministic E2E response received.", "createdAt": 1767225601000}]}}}}]},
+    {"name": "quick-chat-conversation-menu", "story": "quick-chat", "seed": "full", "size": "572x700", "window": "quick-chat", "steps": [{"fill": ["textbox", "Ask Aiden anything", "What is on my plate today?"]}, {"press": "Enter"}, {"only": "react", "emit": {"channel": "chat:done", "payload": {"streamId": "$lastStreamId", "text": "Deterministic E2E response received.", "chat": {"id": "quick", "workspaceId": "look-scratch", "ephemeral": true, "title": "What is on my plate today?", "createdAt": 1767225600000, "updatedAt": 1767225601000, "messages": [{"id": "quick-m0", "role": "user", "content": "What is on my plate today?", "createdAt": 1767225600000}, {"id": "quick-m1", "role": "assistant", "content": "Deterministic E2E response received.", "createdAt": 1767225601000}]}}}}, {"click": ["button", "Temporary chat options"]}]},
+    {"name": "quick-chat-attach", "story": "quick-chat", "seed": "full", "size": "572x700", "window": "quick-chat", "steps": [{"fill": ["textbox", "Ask Aiden anything", "What is on my plate today?"]}, {"press": "Enter"}, {"only": "react", "emit": {"channel": "chat:done", "payload": {"streamId": "$lastStreamId", "text": "Deterministic E2E response received.", "chat": {"id": "quick", "workspaceId": "look-scratch", "ephemeral": true, "title": "What is on my plate today?", "createdAt": 1767225600000, "updatedAt": 1767225601000, "messages": [{"id": "quick-m0", "role": "user", "content": "What is on my plate today?", "createdAt": 1767225600000}, {"id": "quick-m1", "role": "assistant", "content": "Deterministic E2E response received.", "createdAt": 1767225601000}]}}}}, {"click": ["button", "Temporary chat options"]}, {"click": ["menuitem", "Attach to workspace…"]}]},
+    {"name": "pill-finalizing", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "finalizing"}}}]},
+    {"name": "pill-pasted", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "pasted"}}}]},
+    {"name": "pill-copied", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "copied"}}}]},
+    {"name": "pill-secure", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "copied", "reason": "secure-input"}}}]},
+    {"name": "pill-error", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "error", "message": "The voice provider did not answer."}}}]},
+    {"name": "pill-error-saved", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "error", "message": "The voice provider did not answer.", "savedToHistory": true}}}]},
+    {"name": "pill-retry", "story": "pill", "size": "280x56", "window": "pill", "steps": [{"only": "react", "emit": {"channel": "dictation:state", "payload": {"state": "error", "message": "The voice provider did not answer.", "retryable": true}}}]},
+    {"name": "live-ui-setup", "story": "live", "path": "/#setup", "size": "900x760", "window": "live"},
+    {"name": "live-ui-setup-lacking", "story": "live", "path": "/#setup-lacking", "size": "900x760", "window": "live"},
+    {"name": "live-ui-picker", "story": "live", "path": "/#picker", "size": "900x700", "window": "live"},
+    {"name": "live-ui-hud", "story": "live", "path": "/#hud", "size": "700x500", "window": "live"},
+    {"name": "live-ui-listening", "story": "live", "path": "/#listening", "size": "700x300", "window": "live"},
+    {"name": "live-ui-captions", "story": "live", "path": "/#captions", "size": "700x300", "window": "live"},
+    {"name": "live-ui-acting", "story": "live", "path": "/#acting", "size": "700x300", "window": "live"},
+    {"name": "live-ui-approval", "story": "live", "path": "/#approval", "size": "700x300", "window": "live"},
+    {"name": "live-ui-confirm", "story": "live", "path": "/#confirm", "size": "700x300", "window": "live"},
+    {"name": "live-ui-error", "story": "live", "path": "/#error", "size": "700x300", "window": "live"},
+    {"name": "live-ui-menu", "story": "live", "path": "/#listening", "size": "700x560", "window": "live", "steps": [{"click": ["button", "Voice, speed and colours"]}]},
+    {"name": "chat-find", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"press": "mod+f"}, {"type": "checklist"}], "channels": {"chats:search": {"totalMatches": 2, "truncated": false, "matches": [{"messageId": "look-launch-m0", "messageIndex": 0, "matchIndexInMessage": 0}, {"messageId": "look-launch-m1", "messageIndex": 1, "matchIndexInMessage": 0}]}}},
+    {"name": "chat-move", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Workspace Aiden"]}, {"click": ["menuitem", "Move to workspace…"]}]},
+    {"name": "voice-history", "path": "/settings?section=voice", "seed": "full", "size": "1280x1100", "channels": {"dictation:historyList": [{"id": "h1", "createdAt": 1767222000000, "status": "completed", "text": "Ask the team to review the launch plan before Friday.", "provider": "openai", "modelId": "gpt-4o-mini-transcribe", "durationSeconds": 4, "starred": false, "outcome": "pasted"}, {"id": "h2", "createdAt": 1767218400000, "status": "failed", "text": "", "provider": "openai", "modelId": "gpt-4o-mini-transcribe", "durationSeconds": 1, "starred": false, "error": "Transcription took too long.", "audio": {"mimeType": "audio/wav", "bytes": 32044}}, {"id": "h3", "createdAt": 1767132000000, "status": "completed", "text": "Buy milk and call the plumber.", "provider": "openai", "modelId": "gpt-4o-mini-transcribe", "durationSeconds": 4, "starred": true, "outcome": "copied"}]}, "steps": [{"click": ["button", "Open"]}]},
+    {"name": "pairing-request", "path": "/", "seed": "full", "size": "1280x800", "window": "settings", "channels": {"remote:listPairingRequests": [{"requestId": "r1", "deviceName": "Studio", "deviceType": "mac", "transport": "lan", "matchCode": "482913", "expiresAt": "2026-01-01T00:02:00.000Z", "approving": false}, {"requestId": "r2", "deviceName": "Laptop", "deviceType": "linux", "transport": "tailscale", "matchCode": "118204", "expiresAt": "2026-01-01T00:02:30.000Z", "approving": false}], "remote:runtimeLoaded": true}, "steps": [{"wait": ["dialog", "Studio wants to control this Mac"]}]},
+    {"name": "update-ready", "path": "/", "seed": "full", "size": "1280x800", "window": "settings", "channels": {"app:getUpdateState": {"status": "ready", "version": "0.76.0"}}},
+    {"name": "update-downloading", "path": "/", "seed": "full", "size": "1280x800", "window": "settings", "channels": {"app:getUpdateState": {"status": "downloading", "version": "0.76.0", "percent": 42, "transferred": 42, "total": 100}}},
+    {"name": "update-error", "path": "/", "seed": "full", "size": "1280x800", "window": "settings", "channels": {"app:getUpdateState": {"status": "error", "version": null, "error": "check-failed"}}},
+    {"name": "link-open", "path": "/", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Why is the login test flaky?"]}, {"click": ["link", "run 812"]}]},
+    {"name": "usage-sent", "channels": {"analytics:registry": {"events": [{"name": "app_opened", "properties": [{"name": "launch_kind", "kind": "enum", "values": ["cold", "after_update", "after_crash"], "optional": false}]}, {"name": "app_active", "properties": []}, {"name": "onboarding_finished", "properties": [{"name": "outcome", "kind": "enum", "values": ["completed", "deferred"], "optional": false}, {"name": "provider_id", "kind": "id", "optional": true}]}, {"name": "app_updated", "properties": [{"name": "from_version", "kind": "version", "optional": false}, {"name": "to_version", "kind": "version", "optional": false}]}, {"name": "analytics_disabled", "properties": []}, {"name": "server_started", "properties": [{"name": "launch", "kind": "enum", "values": ["foreground", "daemon", "service"], "optional": false}]}, {"name": "chat_message_sent", "properties": [{"name": "provider_id", "kind": "id", "optional": false}, {"name": "model_id", "kind": "id", "optional": false}, {"name": "in_workspace", "kind": "boolean", "optional": false}, {"name": "thinking", "kind": "enum", "values": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "other"], "optional": false}, {"name": "origin", "kind": "enum", "values": ["desktop", "phone", "peer", "bot", "schedule"], "optional": false}, {"name": "slider_stop", "kind": "enum", "values": ["1", "2", "3", "4", "5", "6", "7", "custom"], "optional": true}, {"name": "slider_stop_count", "kind": "integer", "optional": true}]}, {"name": "chat_created", "properties": [{"name": "workspace_kind", "kind": "enum", "values": ["folder", "scratch", "worktree", "none"], "optional": false}]}, {"name": "provider_connected", "properties": [{"name": "provider_id", "kind": "id", "optional": false}, {"name": "auth", "kind": "enum", "values": ["key", "oauth", "local"], "optional": false}]}, {"name": "workspace_added", "properties": [{"name": "kind", "kind": "enum", "values": ["folder", "scratch", "path"], "optional": false}]}, {"name": "bot_created", "properties": [{"name": "preset_id", "kind": "id", "optional": false}, {"name": "bot_count", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}, {"name": "source", "kind": "enum", "values": ["new", "template", "onboarding"], "optional": true}]}, {"name": "bot_routine_ran", "properties": [{"name": "trigger", "kind": "enum", "values": ["automatic", "manual", "catch_up", "retry", "file_change", "webhook", "watch"], "optional": false}, {"name": "result", "kind": "enum", "values": ["success", "failed"], "optional": false}]}, {"name": "scheduled_task_ran", "properties": [{"name": "trigger", "kind": "enum", "values": ["automatic", "manual", "catch_up", "retry", "file_change", "webhook", "watch"], "optional": false}, {"name": "result", "kind": "enum", "values": ["success", "silent", "failed"], "optional": false}]}, {"name": "subagent_launched", "properties": [{"name": "role", "kind": "enum", "values": ["scout", "planner", "reviewer", "implementer", "other"], "optional": false}, {"name": "execution", "kind": "enum", "values": ["foreground", "background"], "optional": true}]}, {"name": "subagent_managed", "properties": [{"name": "action", "kind": "enum", "values": ["status", "wait", "stop", "steer", "retry", "resume", "detach"], "optional": false}]}, {"name": "skill_used", "properties": [{"name": "source", "kind": "enum", "values": ["builtin", "user"], "optional": false}, {"name": "skill_id", "kind": "id", "optional": true}]}, {"name": "connector_added", "properties": [{"name": "preset_id", "kind": "id", "optional": false}, {"name": "transport", "kind": "enum", "values": ["stdio", "http"], "optional": false}]}, {"name": "web_search_used", "properties": [{"name": "search_provider", "kind": "id", "optional": false}]}, {"name": "voice_used", "properties": [{"name": "mode", "kind": "enum", "values": ["live", "dictation", "read_aloud"], "optional": false}, {"name": "engine", "kind": "enum", "values": ["local", "cloud"], "optional": false}]}, {"name": "phone_paired", "properties": [{"name": "transport", "kind": "enum", "values": ["lan", "tailscale"], "optional": false}, {"name": "device_count", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}]}, {"name": "mcp_app_connected", "properties": [{"name": "access", "kind": "enum", "values": ["read", "supervised"], "optional": false}]}, {"name": "mcp_chat_started", "properties": [{"name": "model_choice", "kind": "enum", "values": ["default", "chosen"], "optional": false}]}, {"name": "peer_mac_paired", "properties": [{"name": "method", "kind": "enum", "values": ["discovery", "code", "link"], "optional": false}]}, {"name": "computer_use_enabled", "properties": []}, {"name": "bot_computer_set_up", "properties": [{"name": "element_control", "kind": "boolean", "optional": false}]}, {"name": "terminal_opened", "properties": []}, {"name": "git_commit", "properties": []}, {"name": "worktree_created", "properties": []}, {"name": "design_mode_entered", "properties": [{"name": "source", "kind": "enum", "values": ["toggle", "shortcut", "slash", "aiden"], "optional": false}]}, {"name": "design_mode_exited", "properties": []}, {"name": "design_mode_declined", "properties": []}, {"name": "design_comments_sent", "properties": [{"name": "count_bucket", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}]}, {"name": "design_md_linted", "properties": [{"name": "errors_bucket", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}, {"name": "warnings_bucket", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}]}, {"name": "design_md_drafted", "properties": [{"name": "source", "kind": "enum", "values": ["app", "mock"], "optional": false}]}, {"name": "design_app_started", "properties": [{"name": "framework", "kind": "enum", "values": ["next", "react-router", "remix", "remix-3", "tanstack-start", "nuxt", "angular", "astro", "gatsby", "create-react-app", "tanstack-router", "vite"], "optional": false}, {"name": "manager", "kind": "enum", "values": ["npm", "pnpm", "yarn", "bun"], "optional": true}, {"name": "outcome", "kind": "enum", "values": ["running", "crashed", "failed"], "optional": false}]}, {"name": "design_app_frame_added", "properties": [{"name": "source", "kind": "enum", "values": ["person", "aiden"], "optional": false}, {"name": "device_bucket", "kind": "enum", "values": ["phone", "tablet", "laptop", "desktop"], "optional": false}]}, {"name": "design_app_scaffolded", "properties": [{"name": "kind", "kind": "enum", "values": ["react-nonweb", "starter"], "optional": false}, {"name": "outcome", "kind": "enum", "values": ["added", "declined", "failed"], "optional": false}]}, {"name": "design_point_used", "properties": [{"name": "action", "kind": "enum", "values": ["inspect", "ask", "comment"], "optional": false}]}, {"name": "design_drift_checked", "properties": [{"name": "count_bucket", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}]}, {"name": "design_direction_adopted", "properties": []}, {"name": "browser_element_grabbed", "properties": [{"name": "kind", "kind": "enum", "values": ["react", "dom"], "optional": false}, {"name": "source", "kind": "enum", "values": ["toolbar", "shortcut"], "optional": false}]}, {"name": "browser_grab_sent", "properties": [{"name": "count_bucket", "kind": "enum", "values": ["0", "1", "2-3", "4-10", "11+"], "optional": false}, {"name": "with_screenshot", "kind": "boolean", "optional": false}]}, {"name": "goal_started", "properties": [{"name": "source", "kind": "enum", "values": ["slash", "menu", "proposal", "phone", "until"], "optional": false}]}, {"name": "goal_settled", "properties": [{"name": "outcome", "kind": "enum", "values": ["done", "needs_you", "paused", "cleared"], "optional": false}, {"name": "rounds", "kind": "enum", "values": ["1", "2-5", "6-10", "11-20", "21-49", "50"], "optional": false}]}, {"name": "floating_chat_opened", "properties": [{"name": "source", "kind": "enum", "values": ["hotkey", "command"], "optional": false}]}, {"name": "floating_chat_expanded", "properties": [{"name": "during_stream", "kind": "boolean", "optional": false}, {"name": "was_ephemeral", "kind": "boolean", "optional": false}]}, {"name": "floating_chat_promoted", "properties": [{"name": "target", "kind": "enum", "values": ["chats", "workspace"], "optional": false}]}, {"name": "approval_shown", "properties": [{"name": "kind", "kind": "enum", "values": ["command", "file", "computer_use", "form_fill", "schedule", "subagent", "hook", "classifier", "tool"], "optional": false}, {"name": "mode", "kind": "enum", "values": ["ask", "auto", "never", "full", "read_only", "none", "bot"], "optional": false}, {"name": "chat", "kind": "enum", "values": ["workspace", "subagent", "bot"], "optional": false}]}, {"name": "approval_answered", "properties": [{"name": "kind", "kind": "enum", "values": ["command", "file", "computer_use", "form_fill", "schedule", "subagent", "hook", "classifier", "tool"], "optional": false}, {"name": "mode", "kind": "enum", "values": ["ask", "auto", "never", "full", "read_only", "none", "bot"], "optional": false}, {"name": "chat", "kind": "enum", "values": ["workspace", "subagent", "bot"], "optional": false}, {"name": "scope", "kind": "enum", "values": ["once", "chat", "workspace", "bot", "deny"], "optional": false}]}, {"name": "approval_mode_changed", "properties": [{"name": "mode", "kind": "enum", "values": ["ask", "auto", "never", "global"], "optional": false}, {"name": "scope", "kind": "enum", "values": ["global", "workspace"], "optional": false}]}, {"name": "app_crashed", "properties": [{"name": "kind", "kind": "enum", "values": ["renderer", "renderer_loop", "browser_tab", "gpu", "utility", "unclean_exit", "other"], "optional": false}, {"name": "reason", "kind": "enum", "values": ["clean_exit", "abnormal_exit", "killed", "crashed", "oom", "launch_failed", "integrity_failure", "memory_eviction", "other"], "optional": true}, {"name": "exit_code", "kind": "integer", "optional": true}]}], "exceptionProperties": [{"name": "source", "kind": "enum", "values": ["main", "renderer", "server"], "optional": false}, {"name": "level", "kind": "enum", "values": ["fatal", "error"], "optional": false}, {"name": "process_type", "kind": "enum", "values": ["browser", "renderer", "utility", "server"], "optional": true}, {"name": "origin", "kind": "enum", "values": ["uncaught_exception", "unhandled_rejection", "window_error", "pending_crash"], "optional": true}, {"name": "uptime_bucket", "kind": "enum", "values": ["<1m", "1-10m", "10-60m", "1h+"], "optional": true}], "superProperties": [{"name": "app_version", "kind": "version", "optional": false}, {"name": "platform", "kind": "enum", "values": ["darwin", "linux", "win32", "other"], "optional": false}, {"name": "arch", "kind": "enum", "values": ["arm64", "x64", "other"], "optional": false}, {"name": "os_major", "kind": "integer", "optional": false}, {"name": "surface", "kind": "enum", "values": ["desktop", "server"], "optional": false}, {"name": "channel", "kind": "enum", "values": ["release", "beta", "dev"], "optional": false}]}}, "path": "/settings?section=about", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "View"]}]},
+    {"name": "computer-use-enable", "path": "/settings?section=computerUse", "seed": "full", "size": "1280x900", "steps": [{"click": ["switch", "Enable Computer Use beta"]}]},
+    {"name": "app-controls-allow", "path": "/settings?section=appControls", "seed": "full", "size": "1280x900", "steps": [{"click": ["switch", "Paired-device chat controls"]}]},
+    {"name": "scheduled-delete", "path": "/scheduled", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Actions for Morning mail"]}, {"click": ["menuitem", "Delete"]}]},
+    {"name": "profile-save", "path": "/profile", "seed": "full", "size": "1280x900", "steps": [{"only": "react", "click": ["button", "Share profile snapshot"]}, {"only": "rust", "click": ["button", "Save profile snapshot"]}]},
+    {"name": "chat-title-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Hide sidebar"]}, {"click": ["button", "Plan the launch checklist"]}]},
+    {"name": "skill-edit", "path": "/settings?section=skills", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Edit"]}]},
+    {"name": "skill-delete", "path": "/settings?section=skills", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Delete Code Reviewer"]}]},
+    {"name": "mcp-remove", "channels": {"mcp:dependents": {"schedules": [], "bots": []}}, "path": "/settings?section=mcp", "seed": "full", "size": "1280x900", "steps": [{"click": ["text", "Project Files"], "only": "react"}, {"click": ["button", "Project Files…*"], "only": "rust"}, {"click": ["button", "Remove…*"]}]},
+    {"name": "about-reset", "path": "/settings?section=about", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Reset and restart…"]}]},
+    {"name": "diagnostics-delete", "path": "/settings?section=about", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Delete…"]}]},
+    {"name": "workspace-row-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"hover": ["button", "Expand Shop"], "only": "react"}, {"click": ["button", "Actions for Shop"]}]},
+    {"name": "permission-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Approvals…*"]}]}
+  ]
 }

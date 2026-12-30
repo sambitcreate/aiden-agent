@@ -1029,14 +1029,12 @@ pub fn app_controls_overlays(s: &App) -> Vec<El> {
             .gap(8.0)
             .child(
                 Button::<App>::new("app-control-confirm-cancel", "Cancel")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
+                    .variant(Variant::Filled)
                     .on_press(|s: &mut App, _| drop(s.close_card_confirmation()))
                     .build(&p, &t),
             )
             .child(
                 Button::<App>::new("app-control-confirm-apply", "Apply change")
-                    .size(Size::Small)
                     .on_press(|s: &mut App, _| {
                         if let Some(change) = s.close_card_confirmation() {
                             s.apply_card_change(change);

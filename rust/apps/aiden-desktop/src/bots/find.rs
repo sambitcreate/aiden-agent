@@ -20,7 +20,7 @@ const TRANSCRIPT: &str = "bcp-transcript";
 /// The find bar of the Bot chat it was opened in.
 #[derive(Default)]
 pub struct BotFind {
-    ui: ChatFindUi,
+    pub(super) ui: ChatFindUi,
     bot_id: String,
     /// The matches in the conversation as it was last drawn: for each, the key of its row.
     seen: Rc<RefCell<Vec<Option<String>>>>,

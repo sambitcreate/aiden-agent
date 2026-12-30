@@ -555,6 +555,9 @@ fn the_automatic_route_is_an_ordered_list_that_reorders_by_button_and_alt_arrow(
         vec![RouteEntry::new("exa", CredentialMode::Anonymous), RouteEntry::new("brave", CredentialMode::ApiKey)]
     );
 
+    // web-search-settings.test.tsx:587-597: the conditions are folded until asked for.
+    assert!(!has_text(&h, "Temporary provider error"));
+    assert!(h.click("settings-web-search-fallback-toggle"));
     assert!(has_text(&h, "Fallback conditions"));
     assert!(has_text(&h, "Temporary provider error"));
     assert!(has_text(&h, "Quota or rate limit"));

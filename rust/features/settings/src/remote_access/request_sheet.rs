@@ -129,6 +129,19 @@ pub fn format_countdown(seconds: i64) -> String {
     format!("{minutes}:{:02}", clamped % 60)
 }
 
+/// The six digits a person compares on both computers: wide and evenly spaced
+/// (`font-mono text-heading1 tracking-[0.18em]`), read out one by one.
+pub(super) fn match_code_text(key: &str, code: &str, look: &Look) -> El {
+    let digits = code.chars().map(String::from).collect::<Vec<_>>().join(" ");
+    let font = look.t.heading1;
+    text(format_pairing_match_code(code))
+        .key(key.to_owned())
+        .role("img")
+        .label(format!("Match code {digits}"))
+        .font(font.mono().tracking(0.18 * font.size))
+        .color(look.p.text)
+}
+
 /// `PairingRequestSheetBody` (`renderer/components/remote-pairing-request-sheet.tsx:62-106`).
 pub fn pairing_request_sheet_body(
     prompt: &RemotePairingRequestPrompt,
@@ -137,7 +150,6 @@ pub fn pairing_request_sheet_body(
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let digits: String = prompt.match_code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
     let source = format!(
         "{} · {}",
         if prompt.device_type == "linux" { "Linux" } else { "Mac" },
@@ -153,14 +165,7 @@ pub fn pairing_request_sheet_body(
         .px(16.0)
         .py(16.0)
         .child(text("Match code").font(t.small).color(p.text2))
-        .child(
-            text(format_pairing_match_code(&prompt.match_code))
-                .key("pairing-request-match-code")
-                .role("img")
-                .label(format!("Match code {digits}"))
-                .font(t.heading1)
-                .color(p.text),
-        );
+        .child(match_code_text("pairing-request-match-code", &prompt.match_code, look));
     let meta = row()
         .w_full()
         .items_center()
@@ -315,6 +320,9 @@ pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) ->
     let can_allow = armed && !next.busy;
     let host_noun = crate::remote_access::local_computer_noun(s.platform());
     let sheet_title = format!("{} wants to control this {host_noun}", current.device_name);
+    let sheet_words = format!(
+        "Allow only if you started this connection and the intended computer shows the same code. It will be able to use Aiden on this {host_noun} until you remove it in Connections settings."
+    );
     let footer_key = format!("remote-pairing-request-sheet-{}", current.request_id);
     let dialog_key = format!("remote-pairing-request-dialog-{}", current.request_id);
     let dismiss_blocked = ui.pairing_request_dialog.dismiss_blocked();
@@ -352,7 +360,7 @@ pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) ->
         DialogFrame {
             key: &dialog_key,
             title: &sheet_title,
-            description: None,
+            description: Some(&sheet_words),
             size: DialogSize::Default,
             layer: DialogLayer::Modal,
             viewport: (s.viewport_width().max(600.0), s.settings_viewport_height()),

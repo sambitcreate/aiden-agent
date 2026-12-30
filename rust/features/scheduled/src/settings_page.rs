@@ -202,13 +202,14 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
     let disabled = st.loading || st.saving || authoritative_error;
     let red = p.status(Tone::Red);
 
-    let mut root = col().key("scheduled-settings-page").w_full().gap(28.0);
+    let mut root = col().key("scheduled-settings-page").w_full();
 
     if authoritative_error {
         root = root.child(
             row()
                 .key("scheduled-settings-error")
                 .role("alert")
+                .mb(28.0)
                 .padding(12.0)
                 .radius(RADII.card)
                 .fill(red.surface)
@@ -246,7 +247,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 error: &failed.message,
                 can_retry: true,
                 retrying: st.saving,
-                mb: 0.0,
+                mb: 28.0,
             },
             move |h: &mut H, _tx| change.clone().save(h),
             |h: &mut H, _tx| h.scheduled_settings_state_mut().save_error = None,
@@ -346,7 +347,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 },
                 look,
             ),
-            FieldLayout::Trailing,
+            FieldLayout::Split,
             Chrome::Settings,
             p,
             t,
@@ -454,7 +455,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
 
     let mut away = Vec::new();
     if st.keep_awake.supported {
-        let mut description = col().gap(4.0).child(
+        let mut description = col().max_w(544.0).gap(4.0).child(
             text("Stops idle sleep while a chat answers or a build, test or check runs, and, when plugged in, for the hour before a check-back or Bot wake-up is due. After 4 hours with nobody at the computer it lets go, except for a check-back or wake-up that is due. The display can still sleep, and closing a laptop's lid still puts it to sleep.")
                 .font(t.small)
                 .color(p.text2)

@@ -1,7 +1,8 @@
 //! Floating Quick Chat state machine and host trait (`renderer/quick-chat/floating-chat-app.tsx`
 //! and `floating-composer.tsx`).
 
-use aiden_feature_models::{ModelSelection, ModelsUi};
+use aiden_chats::application::{AttachFileAction, InspectAttachFilesResult};
+use aiden_feature_models::ModelsUi;
 use aiden_json::{Value, json};
 use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
 use aiden_provider_prefs::model_picker_data::InfoByProvider;
@@ -13,6 +14,14 @@ use aiden_shell_core::quick_chat::{
 };
 use aiden_ui::{Motion, Pal, Type};
 use rune::TextEdit;
+
+use crate::attach_workspace::AttachableWorkspace;
+
+mod models;
+pub use models::{
+    choose_list_model, close_model_popover, model_popover_open_changed, models_busy, models_selection,
+    reassign_models_stop, save_models_slider, seed_models_slider,
+};
 
 /// Target persistence mode selected in State 1's target chip (`QuickChatTargetMode`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -242,6 +251,42 @@ pub struct PendingStopReassignment {
     pub thinking_level: Option<String>,
 }
 
+/// The "Attach to workspace" dialog: its filter, a refusal, and the step that asks about files.
+#[derive(Debug, Clone, Default)]
+pub struct AttachDialogState {
+    pub query: TextEdit,
+    pub query_focused: bool,
+    pub error: Option<String>,
+    /// The chosen workspace, and the files in the chat's temporary folder to decide about.
+    pub files: Option<(AttachableWorkspace, InspectAttachFilesResult)>,
+}
+
+/// `useVoiceRecorder` in the floating composer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuickChatVoice {
+    pub stage: QuickChatVoiceStage,
+    /// The words heard so far (`liveTranscript`), shown after the draft while they may change.
+    pub live: String,
+}
+
+/// Where voice input into Quick Chat's message box stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuickChatVoiceStage {
+    #[default]
+    Idle,
+    Recording,
+    Transcribing,
+}
+
+/// What an opened folder is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderUse {
+    /// The next new chat (`onTargetModeChange`).
+    Target,
+    /// The open chat (`openFolderAndAttach`).
+    Attach,
+}
+
 /// Complete UI + controller state for `FloatingChatApp`.
 #[derive(Debug, Clone)]
 pub struct FloatingChatState {
@@ -274,7 +319,13 @@ pub struct FloatingChatState {
     /// Shared approval card state (`ChatApprovalCard`) for the active Quick Chat turn.
     pub approvals: Box<aiden_feature_approvals::ApprovalsState>,
     pub status_menu_open: bool,
+    /// The lit row of the open target or status menu.
+    pub menu_row: Option<usize>,
     pub attach_dialog_open: bool,
+    /// What the open "Attach to workspace" dialog holds.
+    pub attach: AttachDialogState,
+    /// Where voice input into the message box stands.
+    pub voice: QuickChatVoice,
     pub promoting: bool,
     pub expanding: bool,
     pub starter_popover_active: bool,
@@ -312,7 +363,10 @@ impl Default for FloatingChatState {
             models_ui: Box::default(),
             approvals: Box::new(quick_chat_approvals()),
             status_menu_open: false,
+            menu_row: None,
             attach_dialog_open: false,
+            attach: AttachDialogState::default(),
+            voice: QuickChatVoice::default(),
             promoting: false,
             expanding: false,
             starter_popover_active: false,
@@ -430,6 +484,23 @@ pub trait QuickChatHost: 'static {
     ) -> Result<QuickChatChat, String>;
     fn qc_promote_ephemeral(&mut self, chat_id: &str) -> Result<Option<QuickChatChat>, String>;
     fn qc_attach_workspace(&mut self, chat_id: &str, workspace_id: &str) -> Result<Option<QuickChatChat>, String>;
+    /// `chats:inspectAttachFiles`: the files in the chat's temporary folder.
+    fn qc_inspect_attach_files(&mut self, _chat_id: &str) -> Result<InspectAttachFilesResult, String> {
+        Ok(InspectAttachFilesResult::default())
+    }
+    /// [`Self::qc_attach_workspace`], with what to do with those files.
+    fn qc_attach_workspace_with(
+        &mut self,
+        chat_id: &str,
+        workspace_id: &str,
+        _files: Option<AttachFileAction>,
+    ) -> Result<Option<QuickChatChat>, String> {
+        self.qc_attach_workspace(chat_id, workspace_id)
+    }
+    /// `workspaces:createFromFolder`: asks for a folder and puts it to `usage`.
+    fn qc_open_folder(&mut self, _usage: FolderUse, _tx: &mut rune::Tx) {}
+    /// Starts voice input into the message box, or stops the recording and writes its words.
+    fn qc_toggle_voice(&mut self) {}
     fn qc_remove_chat(&mut self, chat_id: &str) -> Result<(), String>;
     fn qc_set_chat_model(
         &mut self,
@@ -476,6 +547,10 @@ pub trait QuickChatHost: 'static {
     fn qc_toast(&mut self, message: &str) {
         self.qc_toast_error(message);
     }
+    /// `toast.success`, in the same toaster.
+    fn qc_toast_success(&mut self, message: &str) {
+        self.qc_toast(message);
+    }
     /// The platform, for shortcut labels.
     fn qc_platform(&self) -> aiden_core::Platform {
         aiden_core::Platform::MacOs
@@ -492,156 +567,6 @@ pub trait QuickChatHost: 'static {
     fn qc_viewport(&self) -> (f32, f32) {
         (640.0, 720.0)
     }
-}
-
-/// `isGenerating || sending`: the model trigger and picks wait.
-#[must_use]
-pub fn models_busy<H: QuickChatHost>(host: &H) -> bool {
-    let st = host.qc_state();
-    st.is_generating() || st.sending
-}
-
-/// The popover's pick: Quick Chat's own selection, never the main window's.
-#[must_use]
-pub fn models_selection<H: QuickChatHost>(host: &H) -> ModelSelection {
-    let sel = &host.qc_state().selected_model;
-    ModelSelection {
-        provider_id: sel.provider_id.clone(),
-        model: sel.model.clone(),
-        thinking_level: sel.thinking_level.clone(),
-    }
-}
-
-/// `onModelChange` → `applySelection(providerId, model)`: a model from the list. Before the first
-/// send the pick stays local (it never moves the main window's new-chat model); once the chat
-/// exists, `chats:setModel` with no level keeps the chat's level only while the model stays.
-pub fn choose_list_model<H: QuickChatHost>(host: &mut H, provider_id: &str, model: &str) {
-    if host.qc_state().sending {
-        return;
-    }
-    let selection =
-        QuickChatSelection { provider_id: provider_id.to_owned(), model: model.to_owned(), thinking_level: None };
-    host.qc_state_mut().model_touched = true;
-    host.qc_state_mut().selected_model = selection.clone();
-    let Some(chat) = host.qc_state().chat.clone() else { return };
-    let kept = (chat.provider_id == provider_id && chat.model == model).then_some(chat.thinking_level).flatten();
-    match host.qc_set_chat_model(&chat.id, provider_id, model, kept.as_deref()) {
-        PendingModelSaveOutcome::Immediate(result) => finish_model_save(host, result),
-        PendingModelSaveOutcome::Pending => host.qc_state_mut().pending_model_save = Some(selection),
-    }
-}
-
-/// `settings:setAgentSlider` from the popover.
-pub fn save_models_slider<H: QuickChatHost>(host: &mut H, next: &AgentSliderSettings) -> Result<(), String> {
-    let result = match host.qc_set_agent_slider(quick_chat_slider(next)) {
-        PendingSliderSaveOutcome::Immediate(result) => result.map(|_| ()),
-        PendingSliderSaveOutcome::Pending => Ok(()),
-    };
-    host.qc_refresh_models();
-    result
-}
-
-/// `seedAgentSliderIfAbsent` from Quick Chat's popover: the first-run slider around its pick.
-pub fn seed_models_slider<H: QuickChatHost>(
-    host: &mut H,
-    provider_id: &str,
-    model: &str,
-    thinking_level: Option<&str>,
-    levels: &[&'static str],
-) -> Result<(), String> {
-    if host.qc_models().slider.is_some() {
-        return Ok(());
-    }
-    let selection = aiden_composer_core::agent_slider::AgentSliderSeedSelection {
-        provider_id: provider_id.to_owned(),
-        model: model.to_owned(),
-        thinking_level: thinking_level.map(str::to_owned),
-    };
-    let seeded = aiden_composer_core::agent_slider::seed_agent_slider(
-        &selection,
-        levels,
-        aiden_composer_core::agent_slider::random_stop_id,
-    )
-    .map_err(|error| error.0)?;
-    let view = AgentSliderSettings {
-        stops: seeded
-            .stops
-            .iter()
-            .map(|s| AgentSliderStop {
-                id: s.id.clone(),
-                label: s.label.clone(),
-                provider_id: s.provider_id.clone(),
-                model: s.model.clone(),
-                thinking_level: s.thinking_level.clone(),
-            })
-            .collect(),
-        home_stop_id: seeded.home_stop_id.clone(),
-    };
-    save_models_slider(host, &view)
-}
-
-/// The popover's stop reassignment: save the slider, then (once the save lands) move the pick
-/// to the stop. Send waits on `selection_saving` meanwhile (`onSavingChange`).
-pub fn reassign_models_stop<H: QuickChatHost>(
-    host: &mut H,
-    next: &AgentSliderSettings,
-    provider_id: &str,
-    model: &str,
-    thinking_level: Option<&str>,
-) -> Result<(), String> {
-    let stop_id = next
-        .stops
-        .iter()
-        .find(|s| {
-            s.provider_id.as_deref() == Some(provider_id)
-                && s.model.as_deref() == Some(model)
-                && s.thinking_level.as_deref() == thinking_level
-        })
-        .map(|s| s.id.clone())
-        .unwrap_or_default();
-    host.qc_state_mut().selection_saving = true;
-    host.qc_state_mut().pending_stop_reassignment = Some(PendingStopReassignment {
-        stop_id,
-        provider_id: provider_id.to_owned(),
-        model: model.to_owned(),
-        thinking_level: thinking_level.map(str::to_owned),
-    });
-    let outcome = host.qc_set_agent_slider(quick_chat_slider(next));
-    host.qc_refresh_models();
-    match outcome {
-        PendingSliderSaveOutcome::Immediate(result) => {
-            let error = result.as_ref().err().cloned();
-            finish_slider_reassignment(host, result);
-            error.map_or(Ok(()), Err)
-        }
-        PendingSliderSaveOutcome::Pending => Ok(()),
-    }
-}
-
-/// `onOpenChange` of the model popover (`reportPopover`): the starter window grows to
-/// `starter-popover` while a picker is open and shrinks back once none is.
-pub fn model_popover_open_changed<H: QuickChatHost>(host: &mut H, open: bool) {
-    if host.qc_state().stage != QuickChatStage::Starter {
-        return;
-    }
-    if open {
-        host.qc_state_mut().target_popover_open = false;
-        host.qc_state_mut().starter_popover_active = true;
-        host.qc_state_mut().window_mode = QuickChatWindowMode::StarterPopover;
-        host.qc_set_mode(QuickChatWindowMode::StarterPopover);
-    } else if !host.qc_state().target_popover_open {
-        host.qc_state_mut().starter_popover_active = false;
-        host.qc_state_mut().window_mode = QuickChatWindowMode::Starter;
-        host.qc_set_mode(QuickChatWindowMode::Starter);
-    }
-}
-
-/// Closes the model popover without moving focus (`closeSignal`, a target-chip open).
-pub fn close_model_popover<H: QuickChatHost>(host: &mut H) {
-    let ui = &mut host.qc_state_mut().models_ui.popover;
-    ui.open = false;
-    ui.view = aiden_feature_models::PopoverView::Slider;
-    ui.list.preview = None;
 }
 
 /// Quick Chat's approval card state: React's `FloatingChatApp` renders `ChatApprovalCard`
@@ -952,6 +877,7 @@ pub fn reset_to_starter<H: QuickChatHost>(host: &mut H, cancel_active: bool) {
     st.queued_messages.clear();
     st.error = None;
     st.attach_dialog_open = false;
+    st.attach = AttachDialogState::default();
     st.status_menu_open = false;
     st.stage = QuickChatStage::Starter;
     st.window_mode = QuickChatWindowMode::Starter;
@@ -964,6 +890,7 @@ pub fn toggle_target_popover<H: QuickChatHost>(host: &mut H) {
     if opening {
         close_model_popover(host);
         host.qc_state_mut().target_popover_open = true;
+        host.qc_state_mut().menu_row = None;
         if host.qc_state().stage == QuickChatStage::Starter {
             host.qc_state_mut().starter_popover_active = true;
             host.qc_state_mut().window_mode = QuickChatWindowMode::StarterPopover;
@@ -1460,34 +1387,83 @@ pub fn handle_promote_ephemeral<H: QuickChatHost>(host: &mut H) {
 }
 
 /// Attach active chat to a real project workspace.
-pub fn handle_attach_workspace<H: QuickChatHost>(host: &mut H, workspace_id: &str) {
+pub fn handle_attach_workspace<H: QuickChatHost>(host: &mut H, target: &AttachableWorkspace) {
     let Some(chat) = host.qc_state().chat.clone() else {
         return;
     };
     host.qc_suppress_blur(10_000);
-    match host.qc_attach_workspace(&chat.id, workspace_id) {
-        Ok(Some(attached)) => {
-            host.qc_state_mut().chat = Some(attached);
-            host.qc_state_mut().attach_dialog_open = false;
-            host.qc_state_mut().status_menu_open = false;
-        }
-        Ok(None) => {}
-        Err(message) => host.qc_toast_error(&message),
+    host.qc_state_mut().attach.error = None;
+    match host.qc_inspect_attach_files(&chat.id) {
+        Ok(files) if files.has_files => host.qc_state_mut().attach.files = Some((target.clone(), files)),
+        Ok(_) => commit_attach(host, &target.id, None),
+        Err(message) => refuse_attach(host, message),
     }
 }
 
-/// `chatsApi.attachToWorkspace`: the files in the chat's temporary folder come along, so nothing it
-/// made is lost; an existing file in the project is never overwritten.
+/// `commitAttach`: moves the chat, with `files` for what its temporary folder holds.
+pub fn commit_attach<H: QuickChatHost>(host: &mut H, workspace_id: &str, files: Option<AttachFileAction>) {
+    let Some(chat) = host.qc_state().chat.clone() else {
+        return;
+    };
+    host.qc_suppress_blur(10_000);
+    match host.qc_attach_workspace_with(&chat.id, workspace_id, files) {
+        Ok(Some(attached)) => {
+            let st = host.qc_state_mut();
+            st.chat = Some(attached);
+            st.attach_dialog_open = false;
+            st.status_menu_open = false;
+            host.qc_toast_success("Attached to workspace.");
+        }
+        Ok(None) => {}
+        Err(message) => refuse_attach(host, message),
+    }
+}
+
+/// Says why the chat stays where it is, in the dialog and as a toast.
+pub fn refuse_attach<H: QuickChatHost>(host: &mut H, message: String) {
+    host.qc_toast_error(&message);
+    host.qc_state_mut().attach.error = Some(message);
+}
+
+/// Opens the "Attach to workspace" dialog.
+pub fn open_attach_dialog<H: QuickChatHost>(host: &mut H, tx: &mut rune::Tx) {
+    let st = host.qc_state_mut();
+    st.status_menu_open = false;
+    st.attach = AttachDialogState::default();
+    st.attach_dialog_open = true;
+    tx.focus(crate::quick_chat::view::ATTACH_FILTER_KEY, false);
+}
+
+/// Adds dictated words after the draft (`onTextChange` in `useVoiceRecorder`'s callback).
+pub fn insert_dictation(state: &mut FloatingChatState, words: &str) {
+    let words = words.trim();
+    if words.is_empty() {
+        return;
+    }
+    let draft = state.input.text.trim_end();
+    let next = if draft.trim().is_empty() { words.to_owned() } else { format!("{draft} {words}") };
+    state.input = TextEdit::new(&next);
+    state.input_focused = true;
+}
+
+/// Takes `id` off the next message (`Remove <name>`).
+pub fn remove_attachment<H: QuickChatHost>(host: &mut H, id: &str) {
+    host.qc_state_mut().attachments.retain(|attachment| attachment.id != id);
+}
+
+/// `chatsApi.attachToWorkspace`: unless `files` says otherwise, what is in the chat's temporary
+/// folder comes along, so nothing it made is lost; an existing file in the project is never overwritten.
 pub(crate) fn attach_quick_chat(
     chats: &aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps>,
     chat_id: &str,
     workspace_id: &str,
+    files: Option<AttachFileAction>,
 ) -> Result<aiden_json::Object, String> {
-    use aiden_chats::application::{AttachFileAction, AttachOptions, AttachTarget, ChatMutationOptions};
+    use aiden_chats::application::{AttachOptions, AttachTarget, ChatMutationOptions};
     let has_files = chats.inspect_attach_files(chat_id)?.has_files;
     let options = AttachOptions {
         mutation: ChatMutationOptions { reject_feature_owned: true, ..ChatMutationOptions::default() },
-        file_action: has_files.then_some(AttachFileAction::Copy),
+        file_action: has_files.then(|| files.unwrap_or(AttachFileAction::Copy)),
         owner: None,
     };
     let target = AttachTarget::Workspace(workspace_id.to_owned());

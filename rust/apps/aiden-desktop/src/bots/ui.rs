@@ -5301,7 +5301,8 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
     });
     let avatar_bot_id = bot_id.to_owned();
     let avatar_pal = p;
-    let md_theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+    let md_theme =
+        aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion).searched(s.bots_ui.find.ui.open);
     let hooks = RemoteBotChatViewHooks {
         render_avatar: Some(Rc::new(move |working: bool| {
             let mut props =

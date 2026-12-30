@@ -64,6 +64,8 @@ pub const ORGANIZE_MENU: &str = "organize-menu";
 pub const ADD_WORKSPACE_MENU_KEY: &str = "add-workspace-menu";
 pub const GROUP_MENU: &str = "workspace-menu";
 pub const ROW_MENU: &str = "chat-menu";
+/// Where the pointer opened a row's context menu.
+const ROW_MENU_POINT: &str = "chat-menu-point";
 /// The Settings and Profile rows.
 pub const SETTINGS_KEY: &str = "sidebar-settings";
 pub const PROFILE_KEY: &str = "sidebar-profile";
@@ -2566,24 +2568,28 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             } else {
                 SubmenuWiring::default()
             };
-            let mut m = shell_menu_nested(
+            let menu = shell_menu_nested(
                 h,
                 ROW_MENU,
                 &anchor,
                 &c.title,
                 entries,
-                sidebar_placement(cx.window_layout(&anchor), sidebar_right, vh),
+                sidebar_placement(cx.window_layout(&anchor), sidebar_right, vh).filter(|_| at.is_none()),
                 select,
                 wiring,
                 look,
             );
-            match at {
-                // The context menu keeps `ContextMenuContent`'s own `min-w-48` width.
-                Some((x, y)) => m = m.absolute(x, y),
+            Some(match at {
+                // The context menu opens at the pointer and keeps `ContextMenuContent`'s own
+                // `min-w-48` width.
+                Some((x, y)) => el()
+                    .key("sidebar-row-menu-layer")
+                    .absolute(0.0, 0.0)
+                    .child(el().key(ROW_MENU_POINT).absolute(x, y))
+                    .child(menu.anchored(ROW_MENU_POINT, rune::Side::Bottom, rune::Align::Start, 2.0)),
                 // The row's overflow menu: `contentClassName="w-56"` (sidebar/chat-row.tsx).
-                None => m = m.w(224.0),
-            }
-            Some(m)
+                None => menu.w(224.0),
+            })
         }
         OpenMenu::Title | OpenMenu::WorkspaceChip | OpenMenu::WorkspaceTools => None,
     }

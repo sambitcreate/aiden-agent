@@ -5,33 +5,28 @@ use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{self, ChoiceCard, radio_cards};
-use aiden_ui::components::field::{Focus, ListSearch, SelectSize, input, select_trigger};
-use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
-};
+use aiden_ui::components::field::{Focus, ListSearch, SelectSize, select_trigger};
 use aiden_ui::components::settings::{
-    Chrome, FieldLayout, field, field_row_button_tx, field_set, field_with, settings_card_fill,
+    Chrome, FieldLayout, field, field_rows, field_set, field_with, settings_card_fill,
 };
 use aiden_ui::components::settings_subpage::{
     SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
 };
 use aiden_ui::components::text::{BadgeColor, Ink, Step, badge, callout, empty_state, styled};
 use aiden_ui::pal::Tone;
+use aiden_ui::typo::TABULAR;
 use aiden_web::search::key_pool::web_search_key_pool_supported;
-use aiden_web::search::registry::{
-    Capability, ConfigurationStatus, CostClass, CredentialKind, CredentialMode, ProviderConfig, RouteEntry, Selection,
-};
+use aiden_web::search::registry::{ConfigurationStatus, CostClass, RouteEntry, Selection};
 use rune::{El, Key, TextEdit, Tx, col, icon, row, text};
 
-use crate::web_search::key_pool::{KeyPoolSlot, web_search_key_pool_editor};
 use crate::web_search::model::{
-    DEFAULT_FALLBACK_ON, OPENAI_EXISTING_AUTH_CONSENT_COPY, WebSearchDialogUi, WebSearchFilter, WebSearchProviderView,
-    WebSearchSettingsView, WebSearchSnapshot, cost_label, credential_label, credential_mode_label,
-    default_credential_mode, fallback_label, parse_credential_mode, provider_matches_filter, provider_matches_search,
-    provider_needs_api_key, provider_needs_endpoint, provider_needs_zone, provider_status, route_status_label,
+    DEFAULT_FALLBACK_ON, WebSearchDialogUi, WebSearchFilter, WebSearchProviderView, WebSearchSettingsView,
+    WebSearchSnapshot, cost_label, credential_label, credential_mode_label, default_credential_mode, fallback_label,
+    provider_matches_filter, provider_matches_search, provider_status, route_status_label,
 };
+use crate::web_search::setup_dialog::provider_setup_dialog;
 use crate::web_search::web_page::web_page_settings;
-use crate::widgets::info_hint;
+use crate::widgets::{info_hint, provider_tile, select_popup};
 use crate::{Look, SettingsHost};
 
 pub const WEB_SEARCH_PAGE_KEY: &str = "settings-web-search-page";
@@ -54,16 +49,21 @@ fn catalog_search_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().web_search.search
 }
 
-fn dialog_key_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
+pub(super) fn dialog_key_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().web_search.dialog.get_or_insert_with(WebSearchDialogUi::default).key_draft
 }
 
-fn dialog_endpoint_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
+pub(super) fn dialog_endpoint_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().web_search.dialog.get_or_insert_with(WebSearchDialogUi::default).endpoint_draft
 }
 
-fn dialog_zone_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
+pub(super) fn dialog_zone_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().web_search.dialog.get_or_insert_with(WebSearchDialogUi::default).zone_draft
+}
+
+/// `ProviderOptionLabel`.
+fn provider_option_label(provider: &WebSearchProviderView) -> String {
+    format!("{} · {}", provider.label, cost_label(provider.cost_class))
 }
 
 fn provider_row_key(provider_id: &str) -> String {
@@ -116,7 +116,7 @@ fn open_setup_dialog(
     });
 }
 
-fn close_setup_dialog(host: &mut dyn SettingsHost, tx: &mut Tx) {
+pub(super) fn close_setup_dialog(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let opener = host.settings_ui_mut().web_search.dialog.take().and_then(|d| d.opener);
     if let Some(key) = opener {
         tx.return_focus(key, tx.focus_visible());
@@ -155,8 +155,13 @@ pub(crate) fn providers_open(host: &dyn SettingsHost) -> bool {
     ui.view == WebSearchSettingsView::Providers && loaded()
 }
 
-/// Renders Settings → Web Search (`WebSearchSettings`).
+/// The page with its dialogs in it, for a window that has no Settings shell.
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    body(host, look).children(overlays(host, look))
+}
+
+/// Renders Settings → Web Search (`WebSearchSettings`).
+pub fn body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = &host.settings_ui().web_search;
 
@@ -178,7 +183,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         return empty_state("Web Search is not configured", None, None, true, p, t).key(WEB_SEARCH_PAGE_KEY);
     };
 
-    let mut root = match ui.view {
+    match ui.view {
         WebSearchSettingsView::Providers => {
             if let Some(detail_id) = &ui.browser_provider_id
                 && let Some(provider) = snapshot.shipped_providers().find(|p| &p.id == detail_id)
@@ -189,15 +194,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             }
         }
         WebSearchSettingsView::Overview => overview_view(host, &snapshot, look),
-    };
-
-    if let Some(dialog_ui) = &ui.dialog
-        && let Some(provider) = snapshot.providers.iter().find(|p| p.id == dialog_ui.provider_id)
-    {
-        root = root.child(provider_setup_dialog(host, &snapshot, provider, dialog_ui, look));
     }
+}
 
-    root
+/// The page's dialogs. The Settings shell mounts them at its root, so they centre in the window
+/// and not in the scrolled content column.
+pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Option<El> {
+    let ui = &host.settings_ui().web_search;
+    let dialog_ui = ui.dialog.as_ref()?;
+    let snapshot = if ui.initialized { ui.snapshot.clone()? } else { host.web_search_snapshot().ok()? };
+    let provider = snapshot.providers.iter().find(|p| p.id == dialog_ui.provider_id)?;
+    Some(provider_setup_dialog(host, &snapshot, provider, dialog_ui, look))
 }
 
 fn load_error_view<H: SettingsHost + 'static>(_err: &str, look: &Look) -> El {
@@ -381,8 +388,8 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
         .items_start()
         .justify_between()
         .gap(16.0)
-        .mx(4.0)
-        .mb(16.0)
+        .px(4.0)
+        .mb(20.0)
         .child(col().grow(1.0).min_w(0.0).gap(4.0).child(heading).child(intro))
         .child(row().items_center().gap(8.0).child(status).child(master_switch));
 
@@ -397,7 +404,7 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
         .padding(16.0)
         .radius(aiden_theme::generated::SETTINGS.card_radius)
         .fill(settings_card_fill(p))
-        .gap(14.0)
+        .gap(16.0)
         .child(
             row()
                 .items_start()
@@ -410,7 +417,7 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
                         .justify_center()
                         .radius(RADII.control)
                         .fill(accent.surface)
-                        .child(icon(&lucide::GLOBE, 20.0).color(accent.ink)),
+                        .child(icon(&lucide::EARTH, 20.0).color(accent.ink)),
                 )
                 .child(
                     col()
@@ -474,6 +481,7 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
     let browse_btn = Button::<H>::new(BROWSE_PROVIDERS_KEY, "Browse providers")
         .variant(Variant::Filled)
         .size(Size::Small)
+        .trailing_icon(&lucide::CHEVRON_RIGHT)
         .reduced(look.m.reduced)
         .on_press(|s: &mut H, tx: &mut Tx| {
             s.settings_ui_mut().web_search.open_providers(None);
@@ -481,14 +489,20 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
         })
         .build(p, t);
 
-    let routing_label = format!(
-        "Routing options {} · {}/{} ready",
-        summary.mode_summary, summary.route_ready_count, summary.route_total
-    );
-    let routing_btn = Button::<H>::new(ROUTING_TOGGLE_KEY, routing_label)
+    let routing = format!("{} · {}/{} ready", summary.mode_summary, summary.route_ready_count, summary.route_total);
+    let routing_btn = Button::<H>::new(ROUTING_TOGGLE_KEY, "Routing options")
+        .aria_label(format!("Routing options {routing}"))
+        .content(
+            row()
+                .min_w(0.0)
+                .items_center()
+                .gap(6.0)
+                .child(text("Routing options").font(t.button).color(p.text))
+                .child(text(routing).font(t.small).color(p.text3).min_w(0.0).truncate()),
+        )
         .variant(Variant::Transparent)
         .size(Size::Small)
-        .icon(&lucide::CHEVRON_DOWN)
+        .icon(if ui.routing_expanded { &lucide::CHEVRON_UP } else { &lucide::CHEVRON_DOWN })
         .reduced(look.m.reduced)
         .on_press(|s: &mut H, _tx: &mut Tx| {
             let ws = &mut s.settings_ui_mut().web_search;
@@ -717,6 +731,13 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
         t,
     );
 
+    // `grid gap-2 @[560px]:grid-cols-2`.
+    let policy_radios = if crate::host::content_width(host) >= 560.0 {
+        policy_radios.equal_columns(2).gap(8.0)
+    } else {
+        policy_radios.gap(8.0)
+    };
+
     let mut rows = vec![field_with(
         "web-search-policy-field",
         "Choose a routing policy",
@@ -774,15 +795,16 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                     .hover_fill(p.list_hover)
                     .focus_default(p)
                     .child(
-                        row()
-                            .w(24.0)
-                            .h(24.0)
-                            .items_center()
-                            .justify_center()
-                            .radius(RADII.pill)
-                            .fill(p.control)
-                            .child(text(format!("{}", index + 1)).font(t.small).color(p.text3)),
+                        row().w(24.0).h(24.0).items_center().justify_center().radius(RADII.pill).fill(p.control).child(
+                            text(format!("{}", index + 1)).font(t.small_strong.features(TABULAR)).color(p.text3),
+                        ),
                     )
+                    .child(provider_tile(
+                        provider.map_or("unavailable", |pr| pr.id.as_str()),
+                        &provider_label,
+                        (32.0, 16.0),
+                        look,
+                    ))
                     .child(
                         col()
                             .grow(1.0)
@@ -875,7 +897,8 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
             let remaining: Vec<WebSearchProviderView> =
                 shipped.iter().filter(|pr| !active_route.iter().any(|e| e.provider_id == pr.id)).cloned().collect();
 
-            let mut add_block = col().w_full().gap(6.0);
+            let none_left = remaining.is_empty();
+            let mut add_block = col().w_full().gap(8.0);
             let add_trigger = select_trigger(
                 ADD_ROUTE_SELECT_KEY,
                 "Add provider to automatic route",
@@ -889,45 +912,31 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                 p,
                 t,
             );
-            add_block = add_block.child(add_trigger);
-
-            if ui.add_route_select_open && !remaining.is_empty() {
-                let mut listbox = col()
-                    .key("settings-web-search-add-route-listbox")
-                    .role("listbox")
-                    .label("Add provider to automatic route")
-                    .w_full()
-                    .padding(4.0)
-                    .radius(RADII.card)
-                    .fill(p.popover)
-                    .gap(2.0);
-                for pr in &remaining {
-                    let option_text = format!("{} · {}", pr.label, cost_label(pr.cost_class));
-                    let pr_clone = pr.clone();
-                    let route_clone = active_route.clone();
-                    listbox = listbox.child(
-                        row()
-                            .key(format!("ws-add-route-opt-{}", pr.id))
-                            .role("option")
-                            .label(option_text.clone())
-                            .focusable(true)
-                            .w_full()
-                            .px(10.0)
-                            .py(6.0)
-                            .radius(RADII.control)
-                            .hover_fill(p.list_hover)
-                            .focus_default(p)
-                            .child(styled(option_text, Step::Small, Ink::Primary, p, t))
-                            .on_press(move |s: &mut H| {
-                                s.settings_ui_mut().web_search.add_route_select_open = false;
-                                add_provider_to_route(s, &route_clone, &pr_clone);
-                            }),
-                    );
-                }
-                add_block = add_block.child(listbox);
+            // `@[540px]:max-w-sm`, with the note beside it there.
+            let wide = crate::host::content_width(host) >= 540.0;
+            let mut select = row().w_full().min_w(0.0).child(add_trigger.grow(1.0).min_w(0.0));
+            if wide {
+                select = select.max_w(384.0);
             }
+            if ui.add_route_select_open && !remaining.is_empty() {
+                let options = remaining.iter().map(|pr| (pr.id.clone(), provider_option_label(pr), false)).collect();
+                let route = active_route.clone();
+                select = select.child(select_popup(
+                    host,
+                    ("ws-add-route-opt", ADD_ROUTE_SELECT_KEY),
+                    options,
+                    |ui| Some(&mut ui.web_search.add_route_select_open),
+                    move |s: &mut H, id: &str| {
+                        if let Some(provider) = remaining.iter().find(|pr| pr.id == id) {
+                            add_provider_to_route(s, &route, provider);
+                        }
+                    },
+                    look,
+                ));
+            }
+            add_block = add_block.child(select);
 
-            if remaining.is_empty() {
+            if none_left {
                 add_block = add_block.child(styled(
                     "All shipped providers are already listed.",
                     Step::Small,
@@ -942,32 +951,52 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
             for kind in fallback_on {
                 fallback_badges = fallback_badges.child(badge(fallback_label(kind), BadgeColor::Gray, false, p, t));
             }
-            let fallback_box = col()
+            let fallback_open = ui.fallback_details_open;
+            let mut fallback_box = col()
                 .key("settings-web-search-fallback-details")
                 .w_full()
-                .px(12.0)
-                .py(8.0)
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
                 .radius(RADII.control)
                 .fill(p.well)
-                .gap(8.0)
+                .gap(4.0)
                 .child(
-                    row()
-                        .items_center()
-                        .gap(6.0)
-                        .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text2))
-                        .child(styled("Fallback conditions", Step::SmallStrong, Ink::Secondary, p, t)),
-                )
-                .child(
-                    styled(
-                        "Automatic can continue after these categories. Authentication, invalid configuration, cancellation, and policy failures stop immediately.",
-                        Step::Small,
-                        Ink::Secondary,
-                        p,
-                        t,
-                    )
-                    .wrap(),
-                )
-                .child(fallback_badges);
+                    row().child(
+                        Button::<H>::new("settings-web-search-fallback-toggle", "Fallback conditions")
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .icon(if fallback_open { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT })
+                            .reduced(look.m.reduced)
+                            .on_press(|s: &mut H, _tx: &mut Tx| {
+                                let ws = &mut s.settings_ui_mut().web_search;
+                                ws.fallback_details_open = !ws.fallback_details_open;
+                            })
+                            .build(p, t)
+                            .expanded(fallback_open),
+                    ),
+                );
+            if fallback_open {
+                fallback_box = fallback_box.child(
+                    col()
+                        .w_full()
+                        .px(8.0)
+                        .pt(4.0)
+                        .pb(6.0)
+                        .gap(8.0)
+                        .child(
+                            styled(
+                                "Automatic can continue after these categories. Authentication, invalid configuration, cancellation, and policy failures stop immediately.",
+                                Step::Small,
+                                Ink::Secondary,
+                                p,
+                                t,
+                            )
+                            .wrap(),
+                        )
+                        .child(fallback_badges),
+                );
+            }
 
             rows.push(field_with(
                 "web-search-route-field",
@@ -989,7 +1018,7 @@ Some("Destinations are tried in order on eligible fallback failures."),
             let selected_mode = *credential_mode;
 
             let mut fixed_col = col().w_full().gap(10.0);
-            fixed_col = fixed_col.child(select_trigger(
+            let fixed_trigger = select_trigger(
                 FIXED_PROVIDER_SELECT_KEY,
                 "Fixed Web Search provider",
                 fixed_label,
@@ -1001,46 +1030,29 @@ Some("Destinations are tried in order on eligible fallback failures."),
                 },
                 p,
                 t,
-            ));
-
+            );
+            let mut select = row().w_full().min_w(0.0).child(fixed_trigger.grow(1.0).min_w(0.0));
             if ui.fixed_provider_select_open {
-                let mut listbox = col()
-                    .key("settings-web-search-fixed-provider-listbox")
-                    .role("listbox")
-                    .label("Fixed Web Search provider")
-                    .w_full()
-                    .padding(4.0)
-                    .radius(RADII.card)
-                    .fill(p.popover)
-                    .gap(2.0);
-                for pr in &shipped {
-                    let option_text = format!("{} · {}", pr.label, cost_label(pr.cost_class));
-                    let snap_clone = snapshot.clone();
-                    let pr_id = pr.id.clone();
-                    let chosen = pr.id == *provider_id;
-                    listbox = listbox.child(
-                        row()
-                            .key(format!("ws-fixed-opt-{}", pr.id))
-                            .role("option")
-                            .label(option_text.clone())
-                            .focusable(true)
-                            .w_full()
-                            .px(10.0)
-                            .py(6.0)
-                            .radius(RADII.control)
-                            .hover_fill(p.list_hover)
-                            .focus_default(p)
-                            .child(styled(option_text, Step::Small, Ink::Primary, p, t))
-                            .on_press(move |s: &mut H| {
-                                s.settings_ui_mut().web_search.fixed_provider_select_open = false;
-                                if !chosen {
-                                    apply_fixed_selection(s, &snap_clone, &pr_id);
-                                }
-                            }),
-                    );
-                }
-                fixed_col = fixed_col.child(listbox);
+                let options = shipped
+                    .iter()
+                    .map(|pr| (pr.id.clone(), provider_option_label(pr), pr.id == *provider_id))
+                    .collect();
+                let snap = snapshot.clone();
+                let current = provider_id.clone();
+                select = select.child(select_popup(
+                    host,
+                    ("ws-fixed-opt", FIXED_PROVIDER_SELECT_KEY),
+                    options,
+                    |ui| Some(&mut ui.web_search.fixed_provider_select_open),
+                    move |s: &mut H, id: &str| {
+                        if id != current {
+                            apply_fixed_selection(s, &snap, id);
+                        }
+                    },
+                    look,
+                ));
             }
+            fixed_col = fixed_col.child(select);
 
             let detail_text = if status_color == BadgeColor::Red {
                 "Finish provider setup or choose another shipped destination. Requests fail closed until this provider is ready.".to_owned()
@@ -1048,21 +1060,33 @@ Some("Destinations are tried in order on eligible fallback failures."),
                 format!("Uses {}.", credential_mode_label(selected_mode))
             };
             fixed_col = fixed_col.child(
-                row().w_full().items_start().gap(10.0).padding(12.0).radius(RADII.control).fill(p.well).child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(8.0)
-                                .child(styled(fixed_label, Step::SmallStrong, Ink::Primary, p, t))
-                                .child(badge(status_label, status_color, false, p, t)),
-                        )
-                        .child(styled(detail_text, Step::Small, Ink::Secondary, p, t).wrap()),
-                ),
+                row()
+                    .w_full()
+                    .items_start()
+                    .gap(10.0)
+                    .padding(12.0)
+                    .radius(RADII.control)
+                    .fill(p.well)
+                    .child(if status_color == BadgeColor::Red {
+                        icon(&lucide::TRIANGLE_ALERT, 16.0).color(p.status(Tone::Red).ink).mt(2.0)
+                    } else {
+                        icon(&lucide::CHECK, 16.0).color(p.status(Tone::Green).ink).mt(2.0)
+                    })
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(4.0)
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(8.0)
+                                    .child(styled(fixed_label, Step::SmallStrong, Ink::Primary, p, t))
+                                    .child(badge(status_label, status_color, false, p, t)),
+                            )
+                            .child(styled(detail_text, Step::Small, Ink::Secondary, p, t).wrap()),
+                    ),
             );
 
             rows.push(field(
@@ -1328,7 +1352,10 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
                 .on_press(move |s: &mut H, _tx: &mut Tx| {
                     s.settings_ui_mut().web_search.filter = option;
                 })
-                .build(p, t),
+                // `bg-list-selection text-primary`, else `text-secondary`.
+                .tint(if active { p.text } else { p.text2 })
+                .build(p, t)
+                .fill(if active { p.list_selection } else { rune::Color::TRANSPARENT }),
         );
     }
 
@@ -1368,17 +1395,19 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
             format!("Show {} more providers", more.len())
         };
         groups = groups.child(
-            Button::<H>::new(MORE_PROVIDERS_TOGGLE_KEY, label)
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .icon(&lucide::CHEVRON_DOWN)
-                .reduced(look.m.reduced)
-                .on_press(|s: &mut H, _tx: &mut Tx| {
-                    let ws = &mut s.settings_ui_mut().web_search;
-                    ws.show_more_providers = !ws.show_more_providers;
-                })
-                .build(p, t)
-                .expanded(ui.show_more_providers),
+            row().w_full().child(
+                Button::<H>::new(MORE_PROVIDERS_TOGGLE_KEY, label)
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .icon(if ui.show_more_providers { &lucide::CHEVRON_UP } else { &lucide::CHEVRON_DOWN })
+                    .reduced(look.m.reduced)
+                    .on_press(|s: &mut H, _tx: &mut Tx| {
+                        let ws = &mut s.settings_ui_mut().web_search;
+                        ws.show_more_providers = !ws.show_more_providers;
+                    })
+                    .build(p, t)
+                    .expanded(ui.show_more_providers),
+            ),
         );
     }
 
@@ -1407,10 +1436,8 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
         .w_full()
         .gap(12.0)
         .child(text("Provider catalog").role("heading").level(2).label("Provider catalog").font(t.strong).color(p.text))
-        .child(search_field)
-        .child(filter_group)
-        .child(count_line)
-        .child(groups);
+        .child(col().w_full().gap(8.0).child(search_field).child(filter_group).child(count_line))
+        .child(groups.mt(4.0));
     SettingsSubpage {
         key: WEB_SEARCH_PAGE_KEY.to_owned(),
         back: SubpageBack {
@@ -1442,7 +1469,7 @@ fn provider_list_group<H: SettingsHost + 'static>(
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let mut card = col().w_full().radius(aiden_theme::generated::SETTINGS.card_radius).fill(settings_card_fill(p));
+    let mut rows = Vec::with_capacity(providers.len());
     for pr in providers {
         let in_route = route.iter().any(|e| e.provider_id == pr.id);
         let is_fixed = fixed_provider_id == Some(pr.id.as_str());
@@ -1455,29 +1482,54 @@ fn provider_list_group<H: SettingsHost + 'static>(
             "Setup required"
         };
         let pr_id = pr.id.clone();
-        let mut trailing_row = row().items_center().gap(8.0);
-        if is_fixed {
-            trailing_row = trailing_row.child(badge("Active", BadgeColor::Blue, false, p, t));
+        let in_use = if is_fixed {
+            Some(badge("Active", BadgeColor::Blue, false, p, t))
         } else if in_route {
-            trailing_row = trailing_row.child(badge("In route", BadgeColor::Gray, false, p, t));
-        }
-        trailing_row = trailing_row
-            .child(badge(status_label, status_color, false, p, t))
-            .child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3));
+            Some(badge("In route", BadgeColor::Gray, false, p, t))
+        } else {
+            None
+        };
         let desc = format!("{connection} · {}", cost_label(pr.cost_class));
-        card = card.child(field_row_button_tx(
-            &provider_row_key(&pr.id),
-            None,
-            &pr.label,
-            Some(&desc),
-            Some((trailing_row, status_label)),
-            move |s: &mut H, tx: &mut Tx| {
-                s.settings_ui_mut().web_search.open_providers(Some(pr_id.clone()));
-                enter_settings_subpage(DETAIL_HEADING_KEY, tx);
-            },
-            p,
-            t,
-        ));
+        rows.push(
+            row()
+                .key(provider_row_key(&pr.id))
+                .role("button")
+                .label(format!("{} {desc} {status_label}", pr.label))
+                .focusable(true)
+                .w_full()
+                .min_w(0.0)
+                .min_h(56.0)
+                .items_center()
+                .gap(12.0)
+                .px(16.0)
+                .py(12.0)
+                .hover_fill(p.list_hover)
+                .press_fill(p.list_selection)
+                .focus_inset(p)
+                .child(provider_tile(&pr.id, &pr.label, (36.0, 18.0), look))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .min_w(0.0)
+                                .items_center()
+                                .gap(6.0)
+                                .child(text(pr.label.clone()).font(t.small_strong).color(p.text).truncate().min_w(0.0))
+                                .children(in_use),
+                        )
+                        .child(text(desc).font(t.small).color(p.text2).truncate()),
+                )
+                .child(badge(status_label, status_color, false, p, t))
+                .child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3))
+                .on_press(move |s: &mut H, tx: &mut Tx| {
+                    s.settings_ui_mut().web_search.open_providers(Some(pr_id.clone()));
+                    enter_settings_subpage(DETAIL_HEADING_KEY, tx);
+                })
+                .press_on_return(),
+        );
     }
 
     col()
@@ -1493,10 +1545,19 @@ fn provider_list_group<H: SettingsHost + 'static>(
                 .child(styled(title, Step::SmallStrong, Ink::Secondary, p, t))
                 .child(badge(format!("{}", providers.len()), BadgeColor::Gray, false, p, t)),
         )
-        .child(card)
+        .child(
+            p.apply_shadows(
+                col()
+                    .w_full()
+                    .radius(aiden_theme::generated::SETTINGS.card_radius)
+                    .fill(settings_card_fill(p))
+                    .children(field_rows(rows, p)),
+                p.elevation.control,
+            ),
+        )
 }
 
-fn policy_links<H: SettingsHost + 'static>(provider: &WebSearchProviderView, look: &Look) -> El {
+pub(super) fn policy_links<H: SettingsHost + 'static>(provider: &WebSearchProviderView, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let privacy_url = provider.privacy_url.clone();
     let terms_url = provider.terms_url.clone();
@@ -1616,6 +1677,8 @@ fn provider_detail_view<H: SettingsHost + 'static>(
             .child(styled(v, Step::Small, Ink::Secondary, p, t))
     };
 
+    // `border-t border-separator pt-3`.
+    let hairline = || rune::el().w_full().h(1.0).fill(p.separator).a11y_hidden();
     let card = col()
         .key(format!("ws-provider-card-{}", provider.id))
         .w_full()
@@ -1624,20 +1687,33 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         .fill(settings_card_fill(p))
         .gap(12.0)
         .child(
-            col()
-                .gap(4.0)
-                .child(card_badges)
-                .child(styled(provider.description.clone(), Step::Small, Ink::Secondary, p, t).wrap()),
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(12.0)
+                .child(provider_tile(&provider.id, &provider.label, (40.0, 20.0), look))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(card_badges)
+                        .child(styled(provider.description.clone(), Step::Small, Ink::Secondary, p, t).wrap()),
+                ),
         )
+        .child(hairline())
         .child(
             col()
+                .w_full()
                 .gap(6.0)
                 .child(kv("Cost", cost_label(provider.cost_class).to_owned()))
                 .child(kv("Setup", credential_label(provider.credential_kind).to_owned()))
                 .child(kv("Data recipient", provider.label.clone())),
         )
         .child(policy_links::<H>(provider, look))
-        .child(row().w_full().justify_end().gap(8.0).child(configure_btn).child(action_btn));
+        .child(hairline())
+        .child(row().w_full().flex_wrap().items_center().justify_end().gap(8.0).child(configure_btn).child(action_btn));
 
     let request_free = callout(
         "Setup is request-free",
@@ -1668,666 +1744,4 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         gap: 20.0,
     }
     .build(vec![card, request_free], &look.m, p, t)
-}
-
-fn provider_setup_dialog<H: SettingsHost + 'static>(
-    host: &H,
-    snapshot: &WebSearchSnapshot,
-    provider: &WebSearchProviderView,
-    dialog_ui: &WebSearchDialogUi,
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let has_credential =
-        provider_needs_api_key(provider) && provider.configured_credential_modes.contains(&CredentialMode::ApiKey);
-    let supports_existing_auth =
-        provider.id == "openai" && provider.capabilities.contains(&Capability::ExistingProviderAuth);
-    let existing_auth_option = if supports_existing_auth {
-        snapshot.existing_auth.options.iter().find(|o| o.source_provider_id == "openai")
-    } else {
-        None
-    };
-    let existing_auth_status = &snapshot.existing_auth.status;
-    let existing_auth_ready = supports_existing_auth
-        && existing_auth_status.state == "ready"
-        && existing_auth_status.source_provider_id.as_deref() == Some("openai");
-    let existing_auth_available = existing_auth_option.is_some_and(|o| o.available && !o.models.is_empty());
-
-    let has_config_fields = provider_needs_endpoint(provider) || provider_needs_zone(provider);
-    let config_valid = (!provider_needs_endpoint(provider) || !dialog_ui.endpoint_draft.text.trim().is_empty())
-        && (!provider_needs_zone(provider) || !dialog_ui.zone_draft.text.trim().is_empty());
-
-    let mut body = col().w_full().gap(16.0);
-
-    // Provider summary box
-    let (_st_label, st_color) = provider_status(provider);
-    body = body.child(
-        col()
-            .w_full()
-            .padding(14.0)
-            .radius(RADII.card)
-            .fill(p.well)
-            .gap(8.0)
-            .child(styled(provider.label.clone(), Step::SmallStrong, Ink::Primary, p, t))
-            .child(styled(provider.description.clone(), Step::Small, Ink::Secondary, p, t).wrap())
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(6.0)
-                    .child(badge(cost_label(provider.cost_class), st_color, false, p, t))
-                    .child(badge(credential_label(provider.credential_kind), BadgeColor::Gray, false, p, t))
-                    .child(badge(
-                        if provider.ready { "Ready" } else { "Not ready" },
-                        if provider.ready { BadgeColor::Green } else { BadgeColor::Gray },
-                        false,
-                        p,
-                        t,
-                    )),
-            )
-            .child(
-                row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(12.0)
-                    .child(
-                        row().items_center().gap(6.0).child(icon(&lucide::SHIELD_CHECK, 14.0).color(p.text3)).child(
-                            styled(format!("Queries go to {}", provider.label), Step::Small, Ink::Secondary, p, t),
-                        ),
-                    )
-                    .child(policy_links::<H>(provider, look)),
-            ),
-    );
-
-    // Connection method selector
-    if provider.credential_kind == CredentialKind::OptionalApiKey || supports_existing_auth {
-        let route_mode_desc = match dialog_ui.route_mode {
-            CredentialMode::Anonymous => "No credential is needed for this provider’s free or anonymous connection.",
-            CredentialMode::ExistingProviderAuth => {
-                "Approve the saved OpenAI account below. Approval never changes the active route."
-            }
-            _ => "Save a provider-specific API key below. Saving it never activates or selects this provider.",
-        };
-        let mut method_cards = Vec::new();
-        if provider.credential_kind == CredentialKind::OptionalApiKey {
-            method_cards.push(ChoiceCard {
-                value: "anonymous".to_owned(),
-                title: "Built-in free route".to_owned(),
-                description: "Use anonymous access where this provider supports it; provider rate limits may apply."
-                    .to_owned(),
-                badge: None,
-            });
-        }
-        if provider.credential_kind == CredentialKind::OptionalApiKey || provider_needs_api_key(provider) {
-            method_cards.push(ChoiceCard {
-                value: "api-key".to_owned(),
-                title: "Use my API key".to_owned(),
-                description: "Store a provider-specific key encrypted on this device.".to_owned(),
-                badge: None,
-            });
-        }
-        if supports_existing_auth {
-            method_cards.push(ChoiceCard {
-                value: "existing-provider-auth".to_owned(),
-                title: "Use approved OpenAI account".to_owned(),
-                description: "Approve the saved account below; OpenAI quota and billing apply.".to_owned(),
-                badge: None,
-            });
-        }
-
-        // Build radiogroup manually if existing-provider-auth needs disabled state, or via radio_cards.
-        let group_key = format!("ws-method-{}", provider.id);
-        let group_label = format!("{} connection method", provider.label);
-        let mut rg = col().key(group_key.clone()).role("radiogroup").label(group_label).gap(6.0).focus_group();
-        for card in &method_cards {
-            let checked = card.value == dialog_ui.route_mode.as_str();
-            let disabled = card.value == "existing-provider-auth" && !existing_auth_available;
-            let val = card.value.clone();
-            let name = format!("{} {}", card.title, card.description);
-            let mut opt =
-                row()
-                    .key(format!("{group_key}-{}", card.value))
-                    .role("radio")
-                    .label(name)
-                    .checked(checked)
-                    .focus_selected(checked)
-                    .focusable(!disabled)
-                    .gap(12.0)
-                    .padding(12.0)
-                    .radius(RADII.card)
-                    .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
-                    .hover_fill(if checked { p.list_selection } else { p.list_hover })
-                    .focus_default(p)
-                    .child(aiden_ui::components::controls::radio_dot(checked, p))
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(styled(card.title.clone(), Step::Strong, Ink::Primary, p, t))
-                            .child(styled(card.description.clone(), Step::Small, Ink::Secondary, p, t)),
-                    );
-            if disabled {
-                opt = opt.disabled(true).opacity(0.45);
-            } else {
-                opt = opt.on_press(move |s: &mut H| {
-                    if let (Some(d), Some(mode)) =
-                        (s.settings_ui_mut().web_search.dialog.as_mut(), parse_credential_mode(&val))
-                    {
-                        d.route_mode = mode;
-                    }
-                });
-            }
-            rg = rg.child(opt);
-        }
-
-        body = body.child(field(
-            "ws-dialog-method-field",
-            "Connection method",
-            Some(route_mode_desc),
-            rg,
-            FieldLayout::Vertical,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    }
-
-    // API key input or key pool editor
-    let show_api_key = provider_needs_api_key(provider)
-        && (!supports_existing_auth || dialog_ui.route_mode == CredentialMode::ApiKey)
-        && (provider.credential_kind != CredentialKind::OptionalApiKey
-            || dialog_ui.route_mode == CredentialMode::ApiKey);
-
-    if show_api_key && web_search_key_pool_supported(&provider.id) {
-        body = body.child(web_search_key_pool_editor(
-            host,
-            KeyPoolSlot::SearchDialog,
-            &provider.id,
-            &provider.label,
-            look,
-        ));
-    } else if show_api_key {
-        let key_empty = dialog_ui.key_draft.text.trim().is_empty();
-        let pid_save = provider.id.clone();
-        let pid_remove = provider.id.clone();
-        let key_input = input(
-            DIALOG_KEY_INPUT_KEY,
-            &format!("{} API key", provider.label),
-            &dialog_ui.key_draft,
-            dialog_key_access::<H>,
-            if has_credential { "Enter a new API key to replace the saved key" } else { "Paste your API key" },
-            (false, false),
-            Focus {
-                focused: dialog_ui.key_focused,
-                set: |s: &mut H, on| {
-                    if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                        d.key_focused = on;
-                    }
-                },
-            },
-            p,
-            t,
-        );
-        let save_btn = Button::<H>::new("ws-dialog-save-key", if has_credential { "Replace key" } else { "Save key" })
-            .variant(Variant::Accent)
-            .size(Size::Small)
-            .icon(&lucide::KEY_ROUND)
-            .disabled(key_empty)
-            .reduced(look.m.reduced)
-            .on_press(move |s: &mut H, _tx: &mut Tx| {
-                let value = s
-                    .settings_ui()
-                    .web_search
-                    .dialog
-                    .as_ref()
-                    .map(|d| d.key_draft.text.trim().to_owned())
-                    .unwrap_or_default();
-                if value.is_empty() {
-                    return;
-                }
-                match s.web_search_set_credential(&pid_save, &value) {
-                    Ok(next) => {
-                        let ws = &mut s.settings_ui_mut().web_search;
-                        ws.snapshot = Some(next);
-                        if let Some(d) = ws.dialog.as_mut() {
-                            d.key_draft.clear();
-                            d.error = None;
-                            d.message = Some(
-                                "API key saved. This does not select the provider or send a test request.".to_owned(),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                            d.message = None;
-                            d.error = Some(if e.is_empty() { "Couldn’t save the API key.".to_owned() } else { e });
-                        }
-                    }
-                }
-            })
-            .build(p, t);
-        let remove_btn = Button::<H>::new("ws-dialog-remove-key", "Remove saved key")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&lucide::TRASH_2)
-            .disabled(!has_credential)
-            .reduced(look.m.reduced)
-            .on_press(move |s: &mut H, _tx: &mut Tx| match s.web_search_remove_credential(&pid_remove) {
-                Ok(next) => {
-                    let ws = &mut s.settings_ui_mut().web_search;
-                    ws.snapshot = Some(next);
-                    if let Some(d) = ws.dialog.as_mut() {
-                        d.key_draft.clear();
-                        d.error = None;
-                        d.message = Some(
-                            "API key removed. The provider’s route membership and Web Search switch are unchanged."
-                                .to_owned(),
-                        );
-                    }
-                }
-                Err(e) => {
-                    if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                        d.message = None;
-                        d.error = Some(if e.is_empty() { "Couldn’t remove the API key.".to_owned() } else { e });
-                    }
-                }
-            })
-            .build(p, t);
-
-        body = body.child(field(
-            "ws-dialog-api-key-field",
-            if provider.credential_kind == CredentialKind::OptionalApiKey { "Optional API key" } else { "API key" },
-            Some(if has_credential {
-                "A key is saved. Enter a new value to replace it, or remove it below. Keys are write-only."
-            } else {
-                "Stored encrypted on this device. Saving does not select the provider or verify the key."
-            }),
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(key_input)
-                .child(row().flex_wrap().gap(8.0).child(save_btn).child(remove_btn)),
-            FieldLayout::Vertical,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    }
-
-    // OpenAI existing-account consent section
-    if supports_existing_auth && (dialog_ui.route_mode == CredentialMode::ExistingProviderAuth || existing_auth_ready) {
-        let mut auth_box = col().w_full().padding(12.0).radius(RADII.card).fill(p.well).gap(10.0).child(
-            row().w_full().items_start().gap(10.0).child(icon(&lucide::LOCK, 16.0).color(p.text3)).child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(4.0)
-                    .child(styled(
-                        if existing_auth_ready { "OpenAI account approved" } else { "Approve this saved account" },
-                        Step::SmallStrong,
-                        Ink::Primary,
-                        p,
-                        t,
-                    ))
-                    .child(styled(OPENAI_EXISTING_AUTH_CONSENT_COPY, Step::Small, Ink::Secondary, p, t).wrap()),
-            ),
-        );
-
-        if existing_auth_available {
-            let models = existing_auth_option.map(|o| o.models.as_slice()).unwrap_or(&[]);
-            let selected_label = models
-                .iter()
-                .find(|m| m.id == dialog_ui.existing_auth_model_id)
-                .map(|m| m.label.as_str())
-                .unwrap_or("Choose a Web Search model");
-            let model_trigger = select_trigger(
-                EXISTING_AUTH_MODEL_SELECT_KEY,
-                "OpenAI Web Search model",
-                selected_label,
-                dialog_ui.existing_auth_model_open,
-                (SelectSize::Small, false),
-                |s: &mut H| {
-                    if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                        d.existing_auth_model_open = !d.existing_auth_model_open;
-                    }
-                },
-                p,
-                t,
-            );
-            let approve_btn = Button::<H>::new(
-                "ws-dialog-approve-existing",
-                if existing_auth_ready { "Approve again" } else { "Approve for Web Search" },
-            )
-            .variant(Variant::Accent)
-            .size(Size::Small)
-            .icon(&lucide::SHIELD_CHECK)
-            .disabled(dialog_ui.existing_auth_model_id.is_empty())
-            .reduced(look.m.reduced)
-            .on_press(|s: &mut H, _tx: &mut Tx| {
-                let model_id = s
-                    .settings_ui()
-                    .web_search
-                    .dialog
-                    .as_ref()
-                    .map(|d| d.existing_auth_model_id.clone())
-                    .unwrap_or_default();
-                if model_id.is_empty() {
-                    return;
-                }
-                match s.web_search_consent_existing_auth("openai", &model_id) {
-                    Ok(next) => {
-                        let ws = &mut s.settings_ui_mut().web_search;
-                        ws.snapshot = Some(next);
-                        if let Some(d) = ws.dialog.as_mut() {
-                            d.error = None;
-                            d.message = Some(
-                                "OpenAI account approved for Web Search. Route selection is unchanged.".to_owned(),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                            d.message = None;
-                            d.error = Some(if e.is_empty() {
-                                "Couldn’t approve the saved OpenAI account.".to_owned()
-                            } else {
-                                e
-                            });
-                        }
-                    }
-                }
-            })
-            .build(p, t);
-            auth_box = auth_box
-                .child(col().w_full().gap(8.0).child(model_trigger).child(row().items_center().child(approve_btn)));
-
-            if dialog_ui.existing_auth_model_open {
-                let mut listbox = col()
-                    .role("listbox")
-                    .label("OpenAI Web Search model")
-                    .w_full()
-                    .padding(4.0)
-                    .radius(RADII.card)
-                    .fill(p.popover)
-                    .gap(2.0);
-                for m in models {
-                    let mid = m.id.clone();
-                    listbox = listbox.child(
-                        row()
-                            .key(format!("ws-existing-model-{}", m.id))
-                            .role("option")
-                            .label(m.label.clone())
-                            .focusable(true)
-                            .w_full()
-                            .px(10.0)
-                            .py(6.0)
-                            .radius(RADII.control)
-                            .hover_fill(p.list_hover)
-                            .child(styled(m.label.clone(), Step::Small, Ink::Primary, p, t))
-                            .on_press(move |s: &mut H| {
-                                if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                                    d.existing_auth_model_id = mid.clone();
-                                    d.existing_auth_model_open = false;
-                                }
-                            }),
-                    );
-                }
-                auth_box = auth_box.child(listbox);
-            }
-        } else {
-            auth_box = auth_box.child(
-                styled(
-                    "No saved OpenAI API key is available to approve. Configure OpenAI in Provider Settings first; this panel will not contact OpenAI to check.",
-                    Step::Small,
-                    Ink::Tertiary,
-                    p,
-                    t,
-                )
-                .wrap(),
-            );
-        }
-
-        if existing_auth_ready {
-            let revoke_btn = Button::<H>::new("ws-dialog-revoke-existing", "Revoke approval")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .reduced(look.m.reduced)
-                .on_press(|s: &mut H, _tx: &mut Tx| match s.web_search_revoke_existing_auth() {
-                    Ok(next) => {
-                        let ws = &mut s.settings_ui_mut().web_search;
-                        ws.snapshot = Some(next);
-                        if let Some(d) = ws.dialog.as_mut() {
-                            d.error = None;
-                            d.message = Some(
-                                "OpenAI account approval revoked. The saved provider credential and route are unchanged."
-                                    .to_owned(),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                            d.message = None;
-                            d.error =
-                                Some(if e.is_empty() { "Couldn’t revoke the saved OpenAI account.".to_owned() } else { e });
-                        }
-                    }
-                })
-                .build(p, t);
-            auth_box = auth_box.child(
-                row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(8.0)
-                    .child(badge("Approved", BadgeColor::Green, false, p, t))
-                    .child(styled(
-                        format!("Model: {}", existing_auth_status.model_id.as_deref().unwrap_or("")),
-                        Step::Small,
-                        Ink::Secondary,
-                        p,
-                        t,
-                    ))
-                    .child(revoke_btn),
-            );
-        } else if existing_auth_status.state != "not-consented" {
-            auth_box = auth_box.child(
-                styled(
-                    format!(
-                        "This saved-account approval is unavailable ({}). Approve it again after checking the OpenAI credential above.",
-                        existing_auth_status.state
-                    ),
-                    Step::Small,
-                    Ink::Red,
-                    p,
-                    t,
-                )
-                .role("alert")
-                .wrap(),
-            );
-        }
-
-        body = body.child(field_with(
-            "ws-dialog-existing-auth-field",
-            "Saved OpenAI account",
-            Some(info_hint(
-                host,
-                "ws-dialog-existing-auth-hint",
-                "saved OpenAI account",
-                "Reads local encrypted state only; never sends a request when checking.",
-                look,
-            )),
-            Some("Approval is provider-scoped and separate from route selection."),
-            auth_box,
-            FieldLayout::Vertical,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    }
-
-    // Endpoint field
-    if provider_needs_endpoint(provider) {
-        let endpoint_input = input(
-            DIALOG_ENDPOINT_INPUT_KEY,
-            &format!("{} endpoint", provider.label),
-            &dialog_ui.endpoint_draft,
-            dialog_endpoint_access::<H>,
-            "https://search.example",
-            (false, false),
-            Focus {
-                focused: dialog_ui.endpoint_focused,
-                set: |s: &mut H, on| {
-                    if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                        d.endpoint_focused = on;
-                    }
-                },
-            },
-            p,
-            t,
-        );
-        body = body.child(field(
-            "ws-dialog-endpoint-field",
-            "Provider endpoint",
-            Some("Non-secret endpoint configuration is stored locally. Aiden accepts only the reviewed endpoint shape for this provider."),
-            endpoint_input,
-            FieldLayout::Vertical,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    }
-
-    // Zone field
-    if provider_needs_zone(provider) {
-        let zone_input = input(
-            DIALOG_ZONE_INPUT_KEY,
-            &format!("{} zone", provider.label),
-            &dialog_ui.zone_draft,
-            dialog_zone_access::<H>,
-            "serp_api",
-            (false, false),
-            Focus {
-                focused: dialog_ui.zone_focused,
-                set: |s: &mut H, on| {
-                    if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                        d.zone_focused = on;
-                    }
-                },
-            },
-            p,
-            t,
-        );
-        body = body.child(field_with(
-            "ws-dialog-zone-field",
-            "SERP zone",
-            Some(info_hint(
-                host,
-                "ws-dialog-zone-hint",
-                "SERP zone",
-                "Non-secret provider configuration stored locally.",
-                look,
-            )),
-            Some("Check billing and quota limits before adding this zone to an automatic route."),
-            zone_input,
-            FieldLayout::Vertical,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    }
-
-    if provider.credential_kind == CredentialKind::None {
-        body = body.child(callout(
-            "No credential required",
-            Some("This provider is anonymous. Add it to an explicit route before it can receive a query.".to_owned()),
-            None,
-            p,
-            t,
-        ));
-    }
-
-    if provider.credential_kind == CredentialKind::ExistingProviderAuth {
-        body = body.child(callout(
-            "Existing account setup",
-            Some("This release does not silently reuse an inference-provider login. Any account binding must be explicit and provider-scoped.".to_owned()),
-            None,
-            p,
-            t,
-        ));
-    }
-
-    if let Some(err) = &dialog_ui.error {
-        body = body.child(callout(err.clone(), None, Some(Tone::Red), p, t).role("alert"));
-    }
-    if let Some(msg) = &dialog_ui.message {
-        body = body.child(styled(msg.clone(), Step::Small, Ink::Secondary, p, t).role("status"));
-    }
-
-    let mut dlg_state = DialogState::new();
-    dlg_state.open = true;
-    dlg_state.opener = dialog_ui.opener.clone();
-
-    let pid_cfg = provider.id.clone();
-    let needs_ep = provider_needs_endpoint(provider);
-    let needs_zn = provider_needs_zone(provider);
-    let footer = dialog_footer(
-        DialogActions::<H> {
-            key: SETUP_DIALOG_KEY,
-            cancel_label: None,
-            confirm_label: Some("Save provider settings"),
-            confirm_hidden: !has_config_fields,
-            confirm_disabled: !config_valid,
-            confirm_destructive: false,
-            on_cancel: Box::new(|s: &mut H, tx: &mut Tx| close_setup_dialog(s, tx)),
-            on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                if !has_config_fields {
-                    return;
-                }
-                let config = {
-                    let Some(d) = s.settings_ui().web_search.dialog.as_ref() else { return };
-                    ProviderConfig {
-                        endpoint: needs_ep.then(|| d.endpoint_draft.text.trim().to_owned()),
-                        zone: needs_zn.then(|| d.zone_draft.text.trim().to_owned()),
-                    }
-                };
-                match s.web_search_set_provider_config(&pid_cfg, &config) {
-                    Ok(next) => {
-                        let ws = &mut s.settings_ui_mut().web_search;
-                        ws.snapshot = Some(next);
-                        if let Some(d) = ws.dialog.as_mut() {
-                            d.error = None;
-                            d.message = Some("Provider settings saved. Setup does not send a test request.".to_owned());
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                            d.message = None;
-                            d.error =
-                                Some(if e.is_empty() { "Couldn’t save provider settings.".to_owned() } else { e });
-                        }
-                    }
-                }
-            }),
-        },
-        &dlg_state,
-        p,
-        t,
-    );
-
-    dialog(
-        DialogFrame {
-            key: SETUP_DIALOG_KEY,
-            title: &format!("Set up {}", provider.label),
-            description: Some(
-                "Review what leaves this device, then save only the provider details you choose. Setup performs no network request.",
-            ),
-            size: DialogSize::Large,
-            layer: DialogLayer::Modal,
-            viewport: (host.viewport_width(), host.settings_viewport_height()),
-        },
-        &dlg_state,
-        body,
-        Some(footer),
-        |s: &mut H, tx: &mut Tx| close_setup_dialog(s, tx),
-        &look.m,
-        p,
-        t,
-    )
 }
