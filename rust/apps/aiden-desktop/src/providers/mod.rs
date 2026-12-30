@@ -7,6 +7,7 @@ pub mod account_sign_in;
 pub mod analytics;
 pub mod artwork;
 pub mod book;
+mod choice;
 pub mod codex;
 pub mod codex_sign_in;
 pub mod model_facts;
@@ -1060,30 +1061,6 @@ impl App {
         }
     }
 
-    /// A usable chat model: keep the saved one while its provider lists it, else the first
-    /// provider's default or first model. Only providers that can chat take part (a keyed
-    /// built-in without a key never becomes the selection).
-    fn ensure_selection(&mut self) {
-        let can_chat = |p: &Provider| !p.models.is_empty() && (!p.needs_key || p.has_key);
-        let valid = self.providers.list.iter().any(|p| {
-            can_chat(p)
-                && p.id == self.providers.selection.provider_id
-                && p.models.contains(&self.providers.selection.model)
-        });
-        if valid {
-            return;
-        }
-        if let Some((provider, model)) = self.providers.list.iter().filter(|p| can_chat(p)).find_map(|p| {
-            p.default_model
-                .clone()
-                .filter(|m| p.models.contains(m))
-                .or_else(|| p.models.first().cloned())
-                .map(|m| (p.id.clone(), m))
-        }) {
-            self.providers.selection = ModelSelection { provider_id: provider, model, thinking_level: None };
-        }
-    }
-
     /// Saves the model selection to settings (`lastProviderId`, `lastModel`, `lastThinkingLevel`).
     pub fn save_selection(&mut self) {
         if self.providers.selection.model.is_empty() {
@@ -1368,7 +1345,6 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         )
     ) {
         s.reload_providers();
-        s.save_selection();
     }
     if matches!(request, Some(ProvidersRequest::SetVisibility { .. })) {
         s.reload_settings();
@@ -1402,9 +1378,6 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     aiden_feature_providers::deliver(s, id, *reply, tx);
     if refresh_status {
         s.reload_providers();
-    }
-    if saved.is_some() {
-        s.save_selection();
     }
     crate::hosts::onboarding::handle_onboarding_provider_completion(
         s,

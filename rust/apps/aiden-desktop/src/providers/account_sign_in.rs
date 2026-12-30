@@ -195,7 +195,6 @@ pub(crate) fn apply(app: &mut App, event: AccountUiEvent, tx: &mut rune::Tx) {
             }
             // The list follows every stored sign-in, also one whose surface is gone.
             app.reload_providers();
-            app.save_selection();
             let Some(open) = open else { return };
             let provider = app.providers.list.iter().find(|provider| provider.id == open.provider_id).cloned();
             let reply = match provider {

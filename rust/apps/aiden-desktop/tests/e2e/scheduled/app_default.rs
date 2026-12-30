@@ -63,8 +63,8 @@ fn asked(app: &AppHarness, prompt: &str) -> usize {
     app.provider.requests().iter().filter(|request| aiden_json::to_string(&request.body).contains(prompt)).count()
 }
 
-/// Rust-only: the window shows the next provider when the saved default is gone, but nobody chose that one
-/// for a prompt that runs unattended.
+/// Rust-only: the window keeps the saved default when its provider is gone and shows it as unavailable
+/// (`use-model-selection.ts:304-326`), and nothing runs on a provider nobody chose.
 #[test]
 fn a_task_on_an_app_default_that_is_gone_says_so_and_goes_to_no_other_provider() {
     let mut app = AppHarness::launch(Options::default());
@@ -77,7 +77,7 @@ fn a_task_on_an_app_default_that_is_gone_says_so_and_goes_to_no_other_provider()
     choose(&mut app, "deleted-provider", "some-model");
     let mut app = app.relaunch();
     app.wait_until("the providers", |a| a.state().providers.loaded);
-    assert_eq!(app.state().providers.selection.provider_id, working.provider_id, "the window fell back");
+    assert_eq!(app.state().providers.selection.provider_id, "deleted-provider", "the window keeps the choice");
 
     for task in [&never_ran, &ran] {
         assert_eq!(run(&mut app, task), ("error".to_owned(), "The task provider no longer exists.".to_owned()));
