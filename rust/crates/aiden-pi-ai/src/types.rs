@@ -1,4 +1,4 @@
-//! Port of pi-ai 1.8.0 `types.d.ts`: messages, content blocks, usage, `Model` and options.
+//! Port of pi-ai 1.10.0 `types.d.ts`: messages, content blocks, usage, `Model` and options.
 //!
 //! Serde field names stay camelCase so persisted Pi sessions round-trip. Strings are Rust
 //! strings, so pi's `sanitizeSurrogates` (dropping lone UTF-16 surrogates) has nothing to do.

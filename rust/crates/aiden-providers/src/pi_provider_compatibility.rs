@@ -4,7 +4,7 @@
 //! A pinned provider may catalog an API whose transport it predates.
 //! [`crate::pi_remote_catalog::additional_aiden_pi_apis`] is the catalog half of that
 //! compatibility; this module is the transport half: a provider's streams with a reviewed
-//! implementation per API, and every other API left on the provider's own dispatcher. Pi 1.8.0
+//! implementation per API, and every other API left on the provider's own dispatcher. Pi 1.10.0
 //! needs neither, so both halves are pass-through hooks that
 //! [`crate::runtime::resolve_model_runtime_with`] still applies to every native turn.
 
@@ -86,7 +86,7 @@ pub fn with_provider_stream_overrides(
     ProviderWithStreamOverrides::wrap(provider, overrides)
 }
 
-/// `adaptGoogleXHighStreamOptions`: Pi 1.8.0 maps Google `xhigh` itself on both
+/// `adaptGoogleXHighStreamOptions`: Pi 1.10.0 maps Google `xhigh` itself on both
 /// `google-generative-ai` and `google-vertex` (and falls back to the `high` budget for
 /// budget-based Gemini 2.5 models), so the options pass through unchanged. Kept, as main keeps
 /// it, as the hook the desktop and `aiden serve` call sites share.
@@ -95,8 +95,8 @@ pub fn adapt_google_xhigh_stream_options(_model: &Model, options: &RuntimeStream
 }
 
 /// `withAidenPiCompatibility`: the hook that adds reviewed transports or capabilities over the
-/// pinned dispatcher. Pi 1.8.0 ships `opencode-go`'s `openai-responses` transport and Google
-/// `xhigh` thinking, so no provider needs one on the 1.8.0 line and the stream passes through.
+/// pinned dispatcher. Pi 1.10.0 ships `opencode-go`'s `openai-responses` transport and Google
+/// `xhigh` thinking, so no provider needs one on the 1.10.0 line and the stream passes through.
 pub fn with_aiden_pi_compatibility(_provider_id: &str, stream: Arc<StreamSimple>) -> Arc<StreamSimple> {
     stream
 }

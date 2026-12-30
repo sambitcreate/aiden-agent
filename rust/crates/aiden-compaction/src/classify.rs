@@ -1,4 +1,4 @@
-//! pi-ai 1.8.0 `utils/overflow.js` and `utils/retry.js`: which provider errors are a context
+//! pi-ai 1.10.0 `utils/overflow.js` and `utils/retry.js`: which provider errors are a context
 //! overflow and which are worth retrying.
 
 use std::sync::LazyLock;
@@ -63,6 +63,10 @@ static NON_RETRYABLE_LIMIT: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         "subscription_sharing_usage_limit_exceeded",
         "subscription_sharing_workplace_individual_usage_limit_exceeded",
         "\"code\"\\s*:\\s*\"?1308(?![0-9])",
+        // Google AI Ultra's monthly allowance, and a model its plan does not include (Pi 1.10.0).
+        "reached (?:your monthly|today's) .*?(?:allowance|limit)",
+        "Monthly Google AI Ultra allowance reached",
+        "is not available on the Google AI Ultra plan",
     ]
     .join("|")])
 });
@@ -230,5 +234,11 @@ mod tests {
             assert!(is_retryable_assistant_error(&failed(text)), "{text}");
         }
         assert!(!is_retryable_assistant_error(&failed("400 invalid tool schema")));
+        for text in [
+            "429 You have reached your monthly Gemini allowance. rate limit exceeded",
+            "429 rate limit exceeded: gemini-4-argon is not available on the Google AI Ultra plan",
+        ] {
+            assert!(!is_retryable_assistant_error(&failed(text)), "{text}");
+        }
     }
 }

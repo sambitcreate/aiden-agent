@@ -130,7 +130,7 @@ Every `AGENTS.md` network and privacy rule applies unchanged before, during, and
      - Linux: `${XDG_CONFIG_HOME:-~/.config}/Aiden Agent` and `~/.aiden` (or `Aiden Agent Dev` / `~/.aiden-dev` / `$AIDEN_CONFIG_DIR`)
    - Keep the backup local and private (`0700` dir / `0600` secret files); never share or upload it.
 2. **Rolling back from Rust to Electron:**
-   - Roll back to Electron 0.74 or later. Older builds can't read the shared schedules, run history, tool-effect journal or `-v2` artifact files; for those, restore the full pre-cutover backup.
+   - Roll back to Electron v0.75.0 if you can: it is the version this port matches. Electron 0.74 works with the limits named below. Older builds can't read the shared schedules, run history, tool-effect journal or `-v2` artifact files; for those, restore the full pre-cutover backup.
    - Quit `aiden-desktop` completely (confirm `aiden-rust.lock` is released).
    - Memory needs nothing: the search index works in Electron 0.74 and in later versions. Electron 0.74 does not know archived facts: it lists them again and, with 2,000 or more in one workspace, refuses to save new ones.
    - If an Electron after 0.74 has run on this profile, go back to that version or a later one. It has raised the run history to version 2, which Electron 0.74 can't open: 0.74 would show no earlier runs and save no new ones.

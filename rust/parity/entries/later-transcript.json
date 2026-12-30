@@ -273,9 +273,9 @@
       "rust/crates/aiden-providers/tests/parity/pdf_models.rs",
       "rust/crates/aiden-tools/tests/parity/read_pdf.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. Cases 1 to 3 are in attachments/pdf.rs, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats, cases 5, 8 and 9 are in attachments/pdf_models.rs, case 7 in pdf_models.rs of aiden-providers without Vertex, which this app does not offer; case 6 (read_file) is in read_pdf.rs of aiden-tools, a Bot's in bot_file_tool_router.rs of aiden-bots.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. Cases 1 to 3 are in attachments/pdf.rs, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats, cases 5, 8 and 9 are in attachments/pdf_models.rs, case 7 in pdf_models.rs of aiden-providers without Vertex, which this app does not offer; case 6 (read_file) is in read_pdf.rs of aiden-tools, a Bot's in bot_file_tool_router.rs of aiden-bots.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "c60b9a0fea93bae4c16b7c886965cca5767dcbc9a591453225a88be35518768c"
     }
   },
@@ -289,9 +289,9 @@
     "rust": [
       "rust/crates/aiden-extensions/tests/parity/preview_visual_tool.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "7e1711163a60b9a2591e06c35ebc24929641c2e5f6dfc2c5ac902b7a90472604"
     }
   },
@@ -566,9 +566,9 @@
       "rust/apps/aiden-desktop/tests/e2e/composer_chips/quotes.rs",
       "rust/features/transcript/tests/parity/composer_quotes.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote), the toolbar over selected text in the transcript (parity composer_quotes.rs). The Files tab's Preview and its Quote button run in the app (e2e environment_tools/file_previews.rs).",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote), the toolbar over selected text in the transcript (parity composer_quotes.rs). The Files tab's Preview and its Quote button run in the app (e2e environment_tools/file_previews.rs).",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "c6936b982038eb544d313706e19fee8d0f5b3ff439df272c9e5fd15fb29ec8d6"
     }
   },
@@ -583,9 +583,9 @@
       "rust/features/composer/tests/parity/review_comments.rs",
       "rust/apps/aiden-desktop/tests/e2e/composer_chips/review_comments.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_review_comment).",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_review_comment).",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "e5af09de6c7771ce55f6d23e1de49f6888ab96a2a17143340d292f6dd43d6a4f"
     }
   },
@@ -726,9 +726,9 @@
     "rust": [
       "rust/features/transcript/tests/parity/mcp_app_frame.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "ae602f675588ec432751e36d8a6f29c894635c07b7d56fb100277faf1ee6b8a1"
     },
     "excludedCases": [
@@ -767,9 +767,9 @@
       "rust/features/composer/tests/parity/quote_chip.rs",
       "rust/features/transcript/tests/parity/quote_cards.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer's chips and the cards of a sent message are two views in Rust, each tested in its feature crate.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The composer's chips and the cards of a sent message are two views in Rust, each tested in its feature crate.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "46ab14beccddc41445d5f6bbc3ee1d73ec54907c4487803319edfb35297a7d92"
     }
   },
@@ -973,9 +973,9 @@
     "rust": [
       "rust/features/transcript/tests/parity/mcp_app_host.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "2b5b119204ee3b11e1664002f9601d7dbf9330685d144af4780ef6f5eb1331f1"
     },
     "excludedCases": [
@@ -997,9 +997,9 @@
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/review_comments.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. aiden-composer-core::review_comments: limits, fences and the section a message gets.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. aiden-composer-core::review_comments: limits, fences and the section a message gets.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "766f98a45e7eb23da3c2bdf1a4676ec66701235d0ce874e1f8e70d9659a3bea5"
     }
   },
@@ -1013,9 +1013,9 @@
     "rust": [
       "rust/features/transcript/tests/parity/selection_quote.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The placement cases call the same function; the selection case drags the pointer over a running and a finished reply in the real transcript view.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The placement cases call the same function; the selection case drags the pointer over a running and a finished reply in the real transcript view.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "beb3bbeae1a89b3cc11e443e4e2b5f5227044e6de11a87b4f9e6cfdfa0db07f8"
     }
   },
@@ -1077,9 +1077,9 @@
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/text_quotes.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. aiden-composer-core::text_quotes: limits, the block in front of a message and reading it back.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. aiden-composer-core::text_quotes: limits, the block in front of a message and reading it back.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "2478da985e5e8a07b9465f4da0f6a88dd07aa2842a35f91ea83328b9592da146"
     },
     "excludedCases": [
@@ -1286,9 +1286,9 @@
       "rust/crates/aiden-shared/tests/parity/mcp_apps.rs",
       "rust/apps/aiden-desktop/tests/e2e/visuals/guest_page_engine.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet. The navigation case runs against the real browser engine, which holds the rule main keeps in mcpAppFrameLeavesDocument.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The navigation case runs against the real browser engine, which holds the rule main keeps in mcpAppFrameLeavesDocument.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "3c18ad6e99f0a81b5eb6f657ed46e9ffd5882e43e10c2ccb17a4ad503157ca7e"
     }
   },

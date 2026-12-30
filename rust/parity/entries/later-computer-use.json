@@ -362,6 +362,22 @@
     }
   },
   {
+    "ts": "main/services/browser/idle-lifecycle.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/tab_residency.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The exemption guards are unit tests of aiden-browser's residency.rs, the memory parsers of aiden-core's host_memory.rs. The unsent-text probe is the engine's typed_text (e2e browser_throttling/residency.rs), the check after it a_tab_used_while_its_step_waited_keeps_its_page; there is no timer of its own to stop, and a command in progress holds a lease instead of BrowserActionQueue.busy.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "194a98413fab34faedf013fa7ec8bda9dafb104f0c3517dd95ce986bbe166b45"
+    }
+  },
+  {
     "ts": "main/services/browser/import.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
@@ -633,6 +649,22 @@
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "46651cb59d25d7b585507e741a6d08ed7464c42382fc2e6b7e76d7ab26b1a095"
+    }
+  },
+  {
+    "ts": "main/services/computer-use/state-machine.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/state_machine.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1245: every case is ported.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "07c5b56dcb68cad7cae07a55eab1a1f4f4843a562c8de13f7911f7bfdec7c941"
     }
   },
   {
