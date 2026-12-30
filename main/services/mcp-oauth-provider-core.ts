@@ -18,7 +18,6 @@ import {
   type StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
 import {
-  authorizeMcp,
   McpOAuthAuthorizationRequiredError,
   OAuthError,
   OAuthRegistrationError,
@@ -79,6 +78,7 @@ import {
 } from "./mcp-oauth-session.js";
 import { assertMcpPresetServer } from "./mcp-presets.js";
 import {
+  authorizeMcpWithTenantIssuer,
   createMcpRemoteFetch,
   createMcpRemoteTransport,
   type McpRemoteOAuthProvider,
@@ -996,7 +996,7 @@ export async function authorizeMcpServerWithRuntime(
         let started: string;
         try {
           started = await raceMcpOAuthCancellation(
-            authorizeMcp(candidateProvider, {
+            authorizeMcpWithTenantIssuer(candidateProvider, {
               serverUrl: serviceUrl,
               fetch: candidateFetch(),
               signal,
@@ -1085,7 +1085,7 @@ export async function authorizeMcpServerWithRuntime(
     let exchanged: string;
     try {
       exchanged = await raceMcpOAuthCancellation(
-        authorizeMcp(provider, {
+        authorizeMcpWithTenantIssuer(provider, {
           serverUrl: serviceUrl,
           ...authorization.codeExchange(code),
           fetch: observedExchangeFetch,

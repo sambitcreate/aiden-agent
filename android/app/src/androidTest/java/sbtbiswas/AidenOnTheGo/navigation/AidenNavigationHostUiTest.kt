@@ -318,14 +318,14 @@ class AidenNavigationHostUiTest {
     }
 
     @Test
-    fun aScreenOpenedOverTheListDetailLayoutCoversItAndReturnsToIt() {
+    fun aScreenOpenedOverTheListDetailLayoutStaysInTheDetailPaneAndReturnsToIt() {
         compose.setContent { WideHost() }
         compose.onNodeWithText("tap").performClick()
         compose.onNodeWithText("list c1").performClick()
         compose.onNodeWithText("open bot").performClick()
 
         compose.onNodeWithText("bot b1").assertExists()
-        compose.onNodeWithText("shell taps 1").assertDoesNotExist()
+        compose.onNodeWithText("shell taps 1").assertExists()
 
         dragBack(progress = 0.6f)
         compose.onNodeWithText("chat c1").assertExists()
@@ -335,5 +335,69 @@ class AidenNavigationHostUiTest {
         compose.onNodeWithText("chat c1").assertExists()
         compose.onNodeWithText("shell taps 1").assertExists()
         compose.onNodeWithText("bot b1").assertDoesNotExist()
+    }
+
+    @Test
+    fun pushingAndPoppingAChatSlidesSmoothlyOverTheShellInsteadOfSnapping() {
+        compose.setContent { Host(reduceMotion = false) }
+        compose.onNodeWithText("shell taps 0").assertIsDisplayed()
+
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { navigator.push(AidenScreen.ChatDetail("c1")) }
+            // Advance a few frames into the 320ms layered push transition.
+            repeat(4) { compose.mainClock.advanceTimeByFrame() }
+            compose.mainClock.advanceTimeBy(80L)
+
+            val pushShellBounds = compose.onNodeWithText("shell taps 0").getUnclippedBoundsInRoot()
+            val pushChatBounds = compose.onNodeWithText("chat c1").getUnclippedBoundsInRoot()
+            assertTrue(
+                "incoming chat should still be sliding in mid-flight (left=${pushChatBounds.left})",
+                pushChatBounds.left > 1.dp
+            )
+            assertTrue(
+                "underlying shell should glide into negative parallax mid-flight (left=${pushShellBounds.left})",
+                pushShellBounds.left < 0.dp
+            )
+
+            compose.mainClock.advanceTimeBy(600L)
+            compose.mainClock.advanceTimeByFrame()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+
+        val settledChat = compose.onNodeWithText("chat c1").getUnclippedBoundsInRoot()
+        assertEquals(0f, settledChat.left.value, 1f)
+        compose.onNodeWithText("shell taps 0").assertDoesNotExist()
+
+        // Verify back pop slides the departing chat off to the right while the shell glides back from parallax.
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { navigator.back() }
+            repeat(4) { compose.mainClock.advanceTimeByFrame() }
+            compose.mainClock.advanceTimeBy(80L)
+
+            val popShellBounds = compose.onNodeWithText("shell taps 0").getUnclippedBoundsInRoot()
+            val popChatBounds = compose.onNodeWithText("chat c1").getUnclippedBoundsInRoot()
+            assertTrue(
+                "departing chat should be sliding out right mid-flight (left=${popChatBounds.left})",
+                popChatBounds.left > 1.dp
+            )
+            assertTrue(
+                "returning shell should glide back from negative parallax mid-flight (left=${popShellBounds.left})",
+                popShellBounds.left < 0.dp
+            )
+
+            compose.mainClock.advanceTimeBy(600L)
+            compose.mainClock.advanceTimeByFrame()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+
+        val settledShell = compose.onNodeWithText("shell taps 0").getUnclippedBoundsInRoot()
+        assertEquals(0f, settledShell.left.value, 1f)
+        compose.onNodeWithText("chat c1").assertDoesNotExist()
     }
 }

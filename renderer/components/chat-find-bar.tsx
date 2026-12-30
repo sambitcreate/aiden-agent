@@ -7,6 +7,7 @@ import * as React from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { Button, Input } from "./ui-core";
 import {
+  CHAT_FIND_MATCH_LIMIT,
   chatFindStatus,
   clearChatMatches,
   findChatMatches,
@@ -87,33 +88,50 @@ function findMessageElement(transcript: HTMLElement, messageId: string): HTMLEle
   return null;
 }
 
+export interface ReconciledRemoteMatches {
+  reconciled: ChatSearchMatch[];
+  mountedById: Map<string, HTMLElement>;
+  rangesByMessageId: Map<string, Range[]>;
+}
+
 /**
  * Reconciles main-process match entries for messages currently mounted in the
  * DOM against actual DOM `Range` matches so the displayed match count always
  * matches what can be highlighted and stepped through.
  */
-function reconcileRemoteMatchesWithDom(
+export function reconcileRemoteMatchesWithDom(
   transcript: HTMLElement,
   rawMatches: readonly ChatSearchMatch[],
   activeQuery: string,
-): ChatSearchMatch[] {
-  if (rawMatches.length === 0 || !activeQuery.trim()) return [];
-  const domCountByMessageId = new Map<string, number>();
+): ReconciledRemoteMatches {
+  const mountedById = new Map<string, HTMLElement>();
+  const rangesByMessageId = new Map<string, Range[]>();
+  if (rawMatches.length === 0 || !activeQuery.trim()) {
+    return { reconciled: [], mountedById, rangesByMessageId };
+  }
+  const nodes = transcript.querySelectorAll<HTMLElement>("[data-message-id]");
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    const id = node.dataset.messageId;
+    if (id !== undefined && !mountedById.has(id)) {
+      mountedById.set(id, node);
+    }
+  }
   const reconciled: ChatSearchMatch[] = [];
   const emittedMounted = new Set<string>();
 
-  for (let i = 0; i < rawMatches.length; i++) {
+  for (let i = 0; i < rawMatches.length; i += 1) {
     const entry = rawMatches[i]!;
     if (emittedMounted.has(entry.messageId)) continue;
-    let domCount = domCountByMessageId.get(entry.messageId);
-    if (domCount === undefined) {
-      const el = findMessageElement(transcript, entry.messageId);
-      domCount = el ? findChatMatches(el, activeQuery).length : -1;
-      domCountByMessageId.set(entry.messageId, domCount);
-    }
-    if (domCount >= 0) {
+    const el = mountedById.get(entry.messageId);
+    if (el) {
+      let ranges = rangesByMessageId.get(entry.messageId);
+      if (ranges === undefined) {
+        ranges = findChatMatches(el, activeQuery);
+        rangesByMessageId.set(entry.messageId, ranges);
+      }
       emittedMounted.add(entry.messageId);
-      for (let matchIdx = 0; matchIdx < domCount; matchIdx++) {
+      for (let matchIdx = 0; matchIdx < ranges.length; matchIdx += 1) {
         reconciled.push({
           messageId: entry.messageId,
           messageIndex: entry.messageIndex,
@@ -124,7 +142,7 @@ function reconcileRemoteMatchesWithDom(
       reconciled.push(entry);
     }
   }
-  return reconciled;
+  return { reconciled, mountedById, rangesByMessageId };
 }
 
 function reconcileTurnCardMatchesWithDom(
@@ -222,37 +240,113 @@ export function ChatFindBar({
   }, [getLocalSearch, getTurnDeck, request]);
 
   const highlightLocalMatchInDom = React.useCallback(
-    (target: ChatSearchMatch | null, activeQuery: string, reveal: boolean) => {
+    (
+      target: ChatSearchMatch | null,
+      activeQuery: string,
+      reveal: boolean,
+      precomputed?: Pick<ReconciledRemoteMatches, "mountedById" | "rangesByMessageId">,
+    ) => {
       const transcript = transcriptOf(barRef.current);
       if (!transcript || !activeQuery.trim()) {
         setMatches([]);
         clearChatMatches();
         return false;
       }
-      const domRanges = findChatMatches(transcript, activeQuery);
-      setMatches(domRanges);
-      if (!target) {
-        paintChatMatches(domRanges, 0);
-        return false;
-      }
-      const messageEl = findMessageElement(transcript, target.messageId);
-      if (!messageEl) {
-        paintChatMatches(domRanges, -1);
-        return false;
-      }
-      const inMessageRanges = findChatMatches(messageEl, activeQuery);
-      const chosenInMessage =
-        inMessageRanges[
-          Math.min(target.matchIndexInMessage, Math.max(inMessageRanges.length - 1, 0))
-        ];
+      let domRanges: Range[];
       let activeIndex = -1;
-      if (chosenInMessage) {
-        activeIndex = domRanges.findIndex(
-          (range) =>
-            range.startContainer === chosenInMessage.startContainer &&
-            range.startOffset === chosenInMessage.startOffset &&
-            range.endOffset === chosenInMessage.endOffset,
-        );
+      let messageEl: HTMLElement | null = null;
+      if (precomputed) {
+        domRanges = [];
+        for (const [id] of precomputed.mountedById) {
+          const ranges = precomputed.rangesByMessageId.get(id);
+          if (!ranges || ranges.length === 0) continue;
+          const remaining = CHAT_FIND_MATCH_LIMIT - domRanges.length;
+          if (remaining <= 0) break;
+          if (target && id === target.messageId) {
+            const chosenIdx = Math.min(target.matchIndexInMessage, ranges.length - 1);
+            if (chosenIdx < remaining) {
+              activeIndex = domRanges.length + chosenIdx;
+            }
+          }
+          const count = Math.min(ranges.length, remaining);
+          for (let i = 0; i < count; i += 1) {
+            domRanges.push(ranges[i]!);
+          }
+        }
+        // Include mounted live streaming rows not yet present in main-process
+        // persisted search results so streaming matches still highlight.
+        if (domRanges.length < CHAT_FIND_MATCH_LIMIT) {
+          const streamingRows = transcript.querySelectorAll<HTMLElement>(
+            "[data-streaming-reply='true']",
+          );
+          for (let i = 0; i < streamingRows.length; i += 1) {
+            const row = streamingRows[i]!;
+            const sid = row.dataset.messageId;
+            if (
+              sid !== undefined &&
+              precomputed.mountedById.get(sid) === row &&
+              precomputed.rangesByMessageId.has(sid)
+            ) {
+              continue;
+            }
+            const remaining = CHAT_FIND_MATCH_LIMIT - domRanges.length;
+            if (remaining <= 0) break;
+            const liveRanges = findChatMatches(row, activeQuery, remaining);
+            for (let j = 0; j < liveRanges.length; j += 1) {
+              domRanges.push(liveRanges[j]!);
+            }
+          }
+        }
+        setMatches(domRanges);
+        if (!target) {
+          paintChatMatches(domRanges, 0);
+          return false;
+        }
+        messageEl = precomputed.mountedById.get(target.messageId) ?? null;
+        if (!messageEl) {
+          paintChatMatches(domRanges, -1);
+          return false;
+        }
+        if (activeIndex < 0 && !precomputed.rangesByMessageId.has(target.messageId)) {
+          const inMessageRanges = findChatMatches(messageEl, activeQuery);
+          const chosenInMessage =
+            inMessageRanges[
+              Math.min(target.matchIndexInMessage, Math.max(inMessageRanges.length - 1, 0))
+            ];
+          if (chosenInMessage) {
+            activeIndex = domRanges.findIndex(
+              (range) =>
+                range.startContainer === chosenInMessage.startContainer &&
+                range.startOffset === chosenInMessage.startOffset &&
+                range.endOffset === chosenInMessage.endOffset,
+            );
+          }
+        }
+      } else {
+        domRanges = findChatMatches(transcript, activeQuery);
+        setMatches(domRanges);
+        if (!target) {
+          paintChatMatches(domRanges, 0);
+          return false;
+        }
+        messageEl = findMessageElement(transcript, target.messageId);
+        if (!messageEl) {
+          paintChatMatches(domRanges, -1);
+          return false;
+        }
+        const inMessageRanges = findChatMatches(messageEl, activeQuery);
+        const chosenInMessage =
+          inMessageRanges[
+            Math.min(target.matchIndexInMessage, Math.max(inMessageRanges.length - 1, 0))
+          ];
+        if (chosenInMessage) {
+          activeIndex = domRanges.findIndex(
+            (range) =>
+              range.startContainer === chosenInMessage.startContainer &&
+              range.startOffset === chosenInMessage.startOffset &&
+              range.endOffset === chosenInMessage.endOffset,
+          );
+        }
       }
       paintChatMatches(domRanges, activeIndex);
       if (reveal) {
@@ -268,7 +362,12 @@ export function ChatFindBar({
   );
 
   const navigateToRemoteMatch = React.useCallback(
-    async (target: ChatSearchMatch | undefined, activeQuery: string, expectedSeq: number) => {
+    async (
+      target: ChatSearchMatch | undefined,
+      activeQuery: string,
+      expectedSeq: number,
+      precomputed?: Pick<ReconciledRemoteMatches, "mountedById" | "rangesByMessageId">,
+    ) => {
       if (!target || searchSeqRef.current !== expectedSeq) {
         if (searchSeqRef.current === expectedSeq) {
           pendingJumpRef.current = null;
@@ -278,16 +377,23 @@ export function ChatFindBar({
       }
       pendingJumpRef.current = target;
       const transcript = transcriptOf(barRef.current);
-      const alreadyRendered = transcript
-        ? Boolean(findMessageElement(transcript, target.messageId))
-        : false;
+      const alreadyRendered = precomputed
+        ? precomputed.mountedById.has(target.messageId)
+        : transcript
+          ? Boolean(findMessageElement(transcript, target.messageId))
+          : false;
       const localSearch = getLocalSearch();
       if (!alreadyRendered && localSearch) {
         await localSearch.onJumpToMessage(target.messageId);
       }
       // Re-run after React renders the jumped window, only if this search is still active.
       if (searchSeqRef.current === expectedSeq && pendingJumpRef.current === target) {
-        const revealed = highlightLocalMatchInDom(target, activeQuery, true);
+        const revealed = highlightLocalMatchInDom(
+          target,
+          activeQuery,
+          true,
+          alreadyRendered ? precomputed : undefined,
+        );
         if (revealed) pendingJumpRef.current = null;
       }
     },
@@ -350,9 +456,10 @@ export function ChatFindBar({
             if (cancelled || seq !== searchSeqRef.current || !result) return;
             rawRemoteMatchesRef.current = result.matches;
             const currentTranscript = transcriptOf(barRef.current);
-            const reconciled = currentTranscript
+            const reconciledResult = currentTranscript
               ? reconcileRemoteMatchesWithDom(currentTranscript, result.matches, boundedQuery)
-              : result.matches;
+              : null;
+            const reconciled = reconciledResult ? reconciledResult.reconciled : result.matches;
             setRemoteState({
               query,
               matches: reconciled,
@@ -360,7 +467,12 @@ export function ChatFindBar({
             });
             setCurrent(0);
             if (reconciled.length > 0) {
-              void navigateToRemoteMatch(reconciled[0], boundedQuery, seq);
+              void navigateToRemoteMatch(
+                reconciled[0],
+                boundedQuery,
+                seq,
+                reconciledResult ?? undefined,
+              );
             } else {
               pendingJumpRef.current = null;
               setMatches([]);
@@ -383,23 +495,29 @@ export function ChatFindBar({
           timer = undefined;
           if (cancelled || seq !== searchSeqRef.current) return;
           const currentTranscript = transcriptOf(barRef.current);
+          let precomputed:
+            | Pick<ReconciledRemoteMatches, "mountedById" | "rangesByMessageId">
+            | undefined;
           if (currentTranscript && rawRemoteMatchesRef.current.length > 0) {
-            const reconciled = reconcileRemoteMatchesWithDom(
+            const reconciledResult = reconcileRemoteMatchesWithDom(
               currentTranscript,
               rawRemoteMatchesRef.current,
               boundedQuery,
             );
+            precomputed = reconciledResult;
             setRemoteState((prev) =>
-              prev.query === query ? { ...prev, matches: reconciled } : prev,
+              prev.query === query ? { ...prev, matches: reconciledResult.reconciled } : prev,
             );
-            setCurrent((index) => Math.min(index, Math.max(reconciled.length - 1, 0)));
+            setCurrent((index) =>
+              Math.min(index, Math.max(reconciledResult.reconciled.length - 1, 0)),
+            );
           }
           const target = pendingJumpRef.current;
           if (target) {
-            const revealed = highlightLocalMatchInDom(target, boundedQuery, true);
+            const revealed = highlightLocalMatchInDom(target, boundedQuery, true, precomputed);
             if (revealed) pendingJumpRef.current = null;
           } else {
-            highlightLocalMatchInDom(null, boundedQuery, false);
+            highlightLocalMatchInDom(null, boundedQuery, false, precomputed);
           }
         }, REFRESH_DELAY_MS);
       });

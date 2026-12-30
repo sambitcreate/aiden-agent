@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Revision 70: Agent Slider (chat:agent-slider). -->
+    <string name="agent_slider_title">Agent Slider</string>
+    <string name="agent_slider_done">Done</string>
+    <string name="agent_slider_custom">Custom</string>
+    <string name="agent_slider_custom_value">Custom: %1$s</string>
+    <string name="agent_slider_detail_separator">·</string>
+    <string name="agent_slider_model_on_computer">A model on your computer</string>
+    <string name="agent_slider_no_model_chosen">No model chosen</string>
+    <string name="agent_slider_model_unavailable">Model unavailable</string>
+    <string name="agent_slider_reason_choose_model">Choose a model on your computer</string>
+    <string name="agent_slider_reason_sign_in">Sign in on your computer</string>
+    <string name="agent_slider_reason_sign_in_provider">Sign in to %1$s on your computer</string>
+    <string name="agent_slider_reason_provider_missing">Its provider was removed on your computer</string>
+    <string name="agent_slider_reason_model_missing">Its model isn\'t on your computer</string>
+    <string name="agent_slider_reason_hidden">Hidden in Settings on your computer</string>
+    <string name="agent_slider_reason_computer_only">Only on your computer</string>
+    <string name="agent_slider_reason_unknown">Update Aiden to use this stop</string>
+    <string name="agent_slider_effort_off">Off</string>
+    <string name="agent_slider_effort_minimal">Minimal</string>
+    <string name="agent_slider_effort_low">Low</string>
+    <string name="agent_slider_effort_medium">Medium</string>
+    <string name="agent_slider_effort_high">High</string>
+    <string name="agent_slider_effort_xhigh">Extra high</string>
+    <string name="agent_slider_effort_max">Maximum</string>
+    <string name="agent_slider_other_models">Other models</string>
+    <string name="agent_slider_other_models_title">Model &amp; Thinking</string>
+    <string name="agent_slider_reset_to_home">Reset to home</string>
+    <string name="agent_slider_opens">Opens the Agent Slider</string>
+    <string name="agent_slider_track">Agent Slider</string>
+    <string name="agent_slider_previous_stop">Previous stop</string>
+    <string name="agent_slider_next_stop">Next stop</string>
+    <string name="agent_slider_stop_home_format">%1$s, home stop</string>
+    <string name="agent_slider_thinking_title">Thinking</string>
+    <string name="agent_slider_save_failed">Couldn\'t save that choice. Your previous stop is back.</string>
+
+    <!-- Settings → Agent Slider. -->
+    <string name="agent_slider_settings_footer">New chats start on the stop or model you last chose in a new chat on this phone, or else on the model you last used on your computer. Reset to home returns a chat to the home stop. Change the stops on your computer in Settings → Models &amp; Context → Agent Slider.</string>
+    <string name="agent_slider_settings_unreadable">This version of Aiden can\'t read your computer\'s Agent Slider. Update Aiden on this phone to use it.</string>
+    <string name="agent_slider_settings_not_set_up">Your computer hasn\'t set up the Agent Slider. Set it up there in Settings → Models &amp; Context → Agent Slider.</string>
+    <string name="agent_slider_settings_loading">Loading the Agent Slider</string>
+    <string name="agent_slider_settings_error_not_connected">Connect to your paired computer.</string>
+    <string name="agent_slider_settings_error_failed">Couldn\'t load the Agent Slider from your computer.</string>
+    <string name="agent_slider_settings_try_again">Try again</string>
+    <string name="agent_slider_settings_not_setup_value">Not set up</string>
+    <string name="agent_slider_settings_update_value">Update Aiden</string>
+    <string name="agent_slider_settings_unavailable_value">Unavailable</string>
+</resources>

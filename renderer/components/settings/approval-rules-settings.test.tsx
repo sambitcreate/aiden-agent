@@ -194,18 +194,22 @@ test("in Never ask only Block rules apply: Blocked stays expanded while inert gr
   view({ mode: "never" });
   assert.ok(screen.getByText(/In Never ask, only Block rules apply/u));
   assert.ok(within(group("Blocked")).getByText("bank.example"));
-  const allowTitle = screen.getByText("Always allow");
-  const askTitle = screen.getByText("Always ask");
-  const allow = allowTitle.closest("details") as HTMLDetailsElement;
-  const ask = askTitle.closest("details") as HTMLDetailsElement;
-  assert.equal(allow.open, false);
-  assert.equal(ask.open, false);
+  const allowTrigger = screen.getByRole("button", { name: /^Always allow/u });
+  const askTrigger = screen.getByRole("button", { name: /^Always ask/u });
+  const allow = allowTrigger.closest("[data-state]") as HTMLElement;
+  const ask = askTrigger.closest("[data-state]") as HTMLElement;
+  assert.equal(allowTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(askTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(document.getElementById(allowTrigger.getAttribute("aria-controls")!)?.hidden, true);
+  assert.equal(document.getElementById(askTrigger.getAttribute("aria-controls")!)?.hidden, true);
   within(allow).getByText("2 rules · Not applied in Never ask");
   within(ask).getByText("1 rule · Not applied in Never ask");
-  fireEvent.click(allowTitle);
-  fireEvent.click(askTitle);
-  assert.equal(allow.open, true);
-  assert.equal(ask.open, true);
+  fireEvent.click(allowTrigger);
+  fireEvent.click(askTrigger);
+  assert.equal(allowTrigger.getAttribute("aria-expanded"), "true");
+  assert.equal(askTrigger.getAttribute("aria-expanded"), "true");
+  assert.equal(document.getElementById(allowTrigger.getAttribute("aria-controls")!)?.hidden, false);
+  assert.equal(document.getElementById(askTrigger.getAttribute("aria-controls")!)?.hidden, false);
   const dimmed = (title: string) =>
     screen.getByRole("group", { name: title }).className.includes("opacity-55");
   assert.equal(dimmed("Gmail"), true);
@@ -223,12 +227,12 @@ test("in Never ask an empty Blocked group stays visible while populated inert gr
   const blocked = group("Blocked");
   within(blocked).getByText(/Add a rule to stop something in every mode/u);
   fireEvent.click(within(blocked).getByRole("button", { name: "Add a rule to Blocked" }));
-  const allowTitle = screen.getByText("Always allow");
-  const allow = allowTitle.closest("details") as HTMLDetailsElement;
-  assert.equal(allow.open, false);
+  const allowTrigger = screen.getByRole("button", { name: /^Always allow/u });
+  const allow = allowTrigger.closest("[data-state]") as HTMLElement;
+  assert.equal(allowTrigger.getAttribute("aria-expanded"), "false");
   within(allow).getByText("1 rule · Not applied in Never ask");
-  fireEvent.click(allowTitle);
-  assert.equal(allow.open, true);
+  fireEvent.click(allowTrigger);
+  assert.equal(allowTrigger.getAttribute("aria-expanded"), "true");
   within(allow).getByText("Gmail");
   assert.deepEqual(calls, ["add block"]);
 });
@@ -258,30 +262,63 @@ test("loading and a failed read offer no rule actions; Try again reads again", (
 
 test("with zero standing rules, Rules and Also decides what runs start collapsed while the locked note stays visible", () => {
   const calls = view({ rows: [] });
-  const rulesDetails = screen
-    .getByText("No standing rules yet · Add allow, ask, or block rules")
-    .closest("details") as HTMLDetailsElement;
-  assert.equal(rulesDetails.open, false);
+  const rulesTrigger = screen.getByRole("button", {
+    name: /Rules.*No standing rules yet · Add allow, ask, or block rules/u,
+  });
+  const rulesDisclosure = rulesTrigger.closest("[data-state]") as HTMLElement;
+  assert.equal(rulesTrigger.getAttribute("aria-expanded"), "false");
   // Clicking Add rule in the disclosure header opens the add dialog without expanding the fold.
-  fireEvent.click(within(rulesDetails).getByRole("button", { name: "Add rule" }));
-  assert.equal(rulesDetails.open, false);
+  fireEvent.click(within(rulesDisclosure).getByRole("button", { name: "Add rule" }));
+  assert.equal(rulesTrigger.getAttribute("aria-expanded"), "false");
   assert.deepEqual(calls, ["add ask"]);
 
-  const trustDetails = screen
-    .getByText("Hooks, Approved folders, Paired devices, and Bot messaging")
-    .closest("details") as HTMLDetailsElement;
-  assert.equal(trustDetails.open, false);
-  fireEvent.click(within(trustDetails).getByText("Also decides what runs"));
-  assert.equal(trustDetails.open, true);
-  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Hooks" }));
-  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Bot messaging" }));
-  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Paired devices" }));
+  const trustTrigger = screen.getByRole("button", {
+    name: /Also decides what runs.*Hooks, Approved folders, Paired devices, and Bot messaging/u,
+  });
+  const trustDisclosure = trustTrigger.closest("[data-state]") as HTMLElement;
+  assert.equal(trustTrigger.getAttribute("aria-expanded"), "false");
+  fireEvent.click(trustTrigger);
+  assert.equal(trustTrigger.getAttribute("aria-expanded"), "true");
+  fireEvent.click(within(trustDisclosure).getByRole("button", { name: "Open Hooks" }));
+  fireEvent.click(within(trustDisclosure).getByRole("button", { name: "Open Bot messaging" }));
+  fireEvent.click(within(trustDisclosure).getByRole("button", { name: "Open Paired devices" }));
   assert.deepEqual(calls, ["add ask", "open hooks", "open bots", "open remoteAccess"]);
 
   const lockNote = screen.getByText(
     /Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u,
   );
-  assert.equal(lockNote.closest("details"), null, "the locked note stays outside disclosures");
+  assert.equal(lockNote.closest("[data-state]"), null, "the locked note stays outside disclosures");
+});
+
+test("Add rule header action is a sibling button outside the disclosure trigger and never nested inside another button", () => {
+  const emptyCalls = view({ rows: [] });
+  const rulesTrigger = screen.getByRole("button", { name: /^Rules/u });
+  const rulesAddButton = screen.getByRole("button", { name: "Add rule" });
+  assert.equal(rulesTrigger.contains(rulesAddButton), false);
+  assert.equal(rulesAddButton.parentElement?.closest("button"), null);
+  assert.ok(rulesAddButton.closest("[data-disclosure-action]"));
+  assert.equal(rulesTrigger.getAttribute("aria-expanded"), "false");
+  const rulesPanel = document.getElementById(rulesTrigger.getAttribute("aria-controls")!);
+  assert.ok(rulesPanel);
+  assert.equal(rulesPanel.hidden, true);
+
+  fireEvent.click(rulesAddButton);
+  assert.equal(rulesTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(rulesPanel.hidden, true);
+  assert.deepEqual(emptyCalls, ["add ask"]);
+
+  cleanup();
+  const neverCalls = view({ mode: "never" });
+  const allowTrigger = screen.getByRole("button", { name: /^Always allow/u });
+  const allowAddButton = screen.getByRole("button", { name: "Add a rule to Always allow" });
+  assert.equal(allowTrigger.contains(allowAddButton), false);
+  assert.equal(allowAddButton.parentElement?.closest("button"), null);
+  assert.ok(allowAddButton.closest("[data-disclosure-action]"));
+  assert.equal(allowTrigger.getAttribute("aria-expanded"), "false");
+
+  fireEvent.click(allowAddButton);
+  assert.equal(allowTrigger.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(neverCalls, ["add allow"]);
 });
 
 test("when some rule groups are populated, populated groups stay expanded and empty groups fold behind a compact disclosure", () => {
@@ -289,13 +326,14 @@ test("when some rule groups are populated, populated groups stay expanded and em
   assert.ok(within(group("Always allow")).getByText("Gmail"));
   assert.equal(screen.queryByRole("heading", { name: "Always ask" }), null);
   assert.equal(screen.queryByRole("heading", { name: "Blocked" }), null);
-  const otherDetails = screen
-    .getByText("Always ask, Blocked · No rules yet")
-    .closest("details") as HTMLDetailsElement;
-  assert.equal(otherDetails.open, false);
-  fireEvent.click(within(otherDetails).getByText("Other rule groups"));
-  assert.equal(otherDetails.open, true);
-  fireEvent.click(within(otherDetails).getByRole("button", { name: "Add a rule to Blocked" }));
+  const otherTrigger = screen.getByRole("button", {
+    name: /Other rule groups.*Always ask, Blocked · No rules yet/u,
+  });
+  const otherDisclosure = otherTrigger.closest("[data-state]") as HTMLElement;
+  assert.equal(otherTrigger.getAttribute("aria-expanded"), "false");
+  fireEvent.click(otherTrigger);
+  assert.equal(otherTrigger.getAttribute("aria-expanded"), "true");
+  fireEvent.click(within(otherDisclosure).getByRole("button", { name: "Add a rule to Blocked" }));
   assert.deepEqual(calls, ["add block"]);
 });
 

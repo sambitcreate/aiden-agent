@@ -85,6 +85,7 @@ export const QUICK_CHAT_NOTIFICATION_CHANNELS = new Set([
   // ~/.aiden/config.json changed outside the app: the Agent Slider may have.
   "app:config-externally-changed",
   "aiden:theme:changed",
+  "shortcut:changed",
 
   // Active generation stream notifications
   "chat:delta",

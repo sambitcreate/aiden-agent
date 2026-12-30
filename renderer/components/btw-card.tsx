@@ -2,6 +2,13 @@ import * as React from "react";
 import { ArrowUp, CircleStop, Sparkles, Trash2, X } from "lucide-react";
 import { BTW_LIMITS } from "../shared/btw";
 import type { BtwEventV1 } from "../shared/btw";
+import { useOptionalEffectiveBindings } from "../lib/command-system";
+import {
+  applyTextareaNewline,
+  matchComposerKeyAction,
+  resolveComposerShortcutBindings,
+} from "../lib/composer-shortcuts";
+import { isEscapeKey } from "../lib/dismiss-key";
 import { Badge, Button, Textarea, toast } from "./ui";
 
 export type BtwCardStatus = "starting" | "running" | "completed" | "failed" | "cancelled";
@@ -67,6 +74,7 @@ export function BtwCard({
   onClose(): void | Promise<void>;
 }) {
   const [draft, setDraft] = React.useState("");
+  const composerBindings = resolveComposerShortcutBindings(useOptionalEffectiveBindings());
   const running = view.status === "starting" || view.status === "running";
   const response =
     view.answer ||
@@ -165,15 +173,18 @@ export function BtwCard({
             className="max-h-24 min-h-7 min-w-0 flex-1 resize-none border-0 bg-transparent p-0 py-1 shadow-none focus:bg-transparent"
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
-              // An IME confirms its candidate with Enter; that is not a send.
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                submit();
-              }
-              if (event.key === "Escape") {
+              if (isEscapeKey(event)) {
                 event.preventDefault();
                 void onClose();
+                return;
+              }
+              const action = matchComposerKeyAction(event, composerBindings);
+              if (action === "submit" || action === "submitAlternate") {
+                event.preventDefault();
+                submit();
+              } else if (action === "newline") {
+                event.preventDefault();
+                applyTextareaNewline(event.currentTarget, draft, setDraft);
               }
             }}
           />

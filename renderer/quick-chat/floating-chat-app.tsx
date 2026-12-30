@@ -395,9 +395,13 @@ export function FloatingChatApp() {
       );
     load();
     const offOpened = onNotification("quickChat:opened", load);
+    const offChanged = shortcutApi.onChanged((snapshot) => {
+      if (live) setShortcutBindings(snapshot.effective);
+    });
     return () => {
       live = false;
       offOpened();
+      offChanged();
     };
   }, []);
   const agentSliderState = React.useMemo(
@@ -1208,6 +1212,7 @@ export function FloatingChatApp() {
             onBeforePopoverOpen={prepareStarterPopoverOpen}
             onPopoverOpenChange={handleStarterPopoverOpenChange}
             popoverResetSeq={starterPopoverResetSeq}
+            shortcutBindings={shortcutBindings}
             textareaRef={textareaRef}
           />
         </div>
@@ -1471,6 +1476,7 @@ export function FloatingChatApp() {
             onSend={() => void handleSend()}
             onStop={handleStop}
             textareaRef={textareaRef}
+            shortcutBindings={shortcutBindings}
           />
         </div>
       </div>

@@ -1,11 +1,19 @@
 // Installs happy-dom for the Testing Library cases; must stay the first import.
-import "../main/bots/test-dom";
+import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { afterEach, mock } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { BtwCard, reduceBtwView, type BtwCardView, type BtwLiveView } from "./btw-card.js";
+import { CommandSystemProvider } from "../lib/command-system";
+import { createTestQueryClient } from "../lib/test-harness";
+import {
+  applyKeybindingMutation,
+  detectedKeyboardPlatform,
+  effectiveBindings,
+} from "../shared/keybindings";
 import { toast } from "./ui";
 
 const noop = () => undefined;
@@ -150,4 +158,56 @@ test("BTW slash eligibility is scoped to ordinary chat surfaces", () => {
   assert.match(pane, /Send the first message before asking a side question/u);
   assert.match(pane, /effectiveWorkspaceId === ASSISTANT_WORKSPACE_ID/u);
   assert.match(pane, /sideQuestionBlockedReason=\{sideQuestionBlockedReason\}/u);
+});
+
+test("BTW follow-up respects rebound composer submit/newline keys and Chromium keyCode 229 IME guard", async () => {
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.newline",
+    binding: "Return",
+  });
+  installBotTestIpc({
+    "app:renderer-ready": () => null,
+    "app:setMenuCommands": () => true,
+    "shortcut:get": () => ({ overrides, effective: effectiveBindings(overrides), global: [] }),
+  });
+  const queryClient = createTestQueryClient();
+  const asked: string[] = [];
+  render(
+    <QueryClientProvider client={queryClient}>
+      <CommandSystemProvider>
+        <BtwCard
+          view={answered}
+          onAsk={(question) => void asked.push(question)}
+          onCancel={noop}
+          onClear={noop}
+          onClose={noop}
+        />
+      </CommandSystemProvider>
+    </QueryClientProvider>,
+  );
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+  const textarea = followUp();
+  fireEvent.change(textarea, { target: { value: "Line 1" } });
+  textarea.setSelectionRange(6, 6);
+  fireEvent.keyDown(textarea, { key: "Enter", code: "Enter", keyCode: 229 });
+  assert.equal(textarea.value, "Line 1");
+  assert.deepEqual(asked, []);
+
+  fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+  assert.equal(textarea.value, "Line 1\n");
+  assert.deepEqual(asked, []);
+
+  const mod = detectedKeyboardPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+  fireEvent.keyDown(textarea, { key: "Enter", code: "Enter", ...mod });
+  assert.deepEqual(asked, ["Line 1"]);
+  queryClient.clear();
 });

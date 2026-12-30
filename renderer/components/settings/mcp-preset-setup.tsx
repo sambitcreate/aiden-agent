@@ -350,6 +350,21 @@ function HttpPresetSetupDialog({
         !effectiveUrl ||
         !credentialReady
       }
+      confirmDisabledReason={
+        saving || testing || toggling
+          ? undefined
+          : authorizing
+            ? "Finish signing in before connecting."
+            : !available
+              ? "This connector is unavailable on this computer."
+              : !name.trim()
+                ? "Enter a name to connect."
+                : !effectiveUrl
+                  ? "Enter a server address to connect."
+                  : !credentialReady
+                    ? "Enter the required credentials to connect."
+                    : undefined
+      }
       onConfirm={async () => {
         setSaving(true);
         setConnectionError(null);

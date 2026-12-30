@@ -140,10 +140,15 @@ test("a malformed account ID is not sent; a valid one is saved lowercase", async
   startSetup();
   const field = screen.getByRole("textbox", { name: "Cloudflare account ID" });
   fireEvent.change(field, { target: { value: "acct-123" } });
-  assert.ok(screen.getByText(/32 letters and digits/u));
+  const alert = screen.getByRole("alert");
+  assert.match(alert.textContent ?? "", /32 letters and digits/u);
+  assert.equal(field.getAttribute("aria-invalid"), "true");
+  assert.equal((field.getAttribute("aria-describedby") ?? "").split(/\s+/u)[0], alert.id);
   assert.equal(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"), true);
 
   fireEvent.change(field, { target: { value: ACCOUNT_ID.toUpperCase() } });
+  assert.equal(field.getAttribute("aria-invalid"), null);
+  assert.equal(screen.queryByRole("alert"), null);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   });

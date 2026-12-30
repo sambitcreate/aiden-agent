@@ -33,6 +33,7 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceShellScreen
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceHomeViewModel
+import sbtbiswas.AidenOnTheGo.features.workspaces.rememberAidenInboxPromptCopy
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenProductArea
@@ -63,15 +64,18 @@ fun AidenProductShellScreen(
     onNavigateToWorkspaceGit: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenInstallations: () -> Unit,
-    onNavigateToBotMemory: (String) -> Unit = onNavigateToBotProfile
+    onNavigateToBotMemory: (String) -> Unit = onNavigateToBotProfile,
+    onNavigateToWorkspaceArtifacts: (String) -> Unit = {},
+    onOpenUsage: (() -> Unit)? = null
 ) {
     val activeArea by navigationStore.activeArea.collectAsStateWithLifecycle()
     val activeInstallationId by installationStore.activeInstallationId.collectAsStateWithLifecycle()
     val installations by installationStore.installations.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val palette = AidenTheme.palette
+    val inboxPromptCopy = rememberAidenInboxPromptCopy()
     val workspaceHomeViewModel: AidenWorkspaceHomeViewModel = viewModel(
-        factory = AidenWorkspaceHomeViewModel.factory(coordinator, chatCache)
+        factory = AidenWorkspaceHomeViewModel.factory(coordinator, chatCache, inboxPromptCopy)
     )
 
     val activeInstallation = installations.firstOrNull { it.id == activeInstallationId }
@@ -106,6 +110,8 @@ fun AidenProductShellScreen(
                 onNavigateToChat = onNavigateToChat,
                 onNavigateToFiles = onNavigateToWorkspaceFiles,
                 onNavigateToGit = onNavigateToWorkspaceGit,
+                onNavigateToWorkspaceArtifacts = onNavigateToWorkspaceArtifacts,
+                onOpenUsage = onOpenUsage,
                 productSwitcher = {
                     AidenProductSwitcher(activeArea, botsAvailable, selectArea)
                 },
