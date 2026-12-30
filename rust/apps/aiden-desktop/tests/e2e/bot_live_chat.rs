@@ -14,6 +14,7 @@ mod keyring;
 mod limits;
 mod limits_of_tools;
 mod long_chats;
+mod look;
 mod message_box;
 pub(crate) mod outside_content;
 mod own_routine;
