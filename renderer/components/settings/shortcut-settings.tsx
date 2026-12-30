@@ -82,7 +82,9 @@ function ShortcutRow({
       return;
     }
     event.preventDefault();
-    const next = acceleratorFromKeyboardEvent(event);
+    const next = acceleratorFromKeyboardEvent(event, undefined, {
+      allowBareReturn: command.scope === "composer",
+    });
     if (next) void onApply({ commandId: command.id, binding: next });
   };
 
@@ -143,7 +145,9 @@ function ShortcutRow({
       </div>
       {recording ? (
         <Text as="p" role="status" variant="small" color="secondary" className="mt-2">
-          Press a modifier and key. Escape cancels; Tab moves on.
+          {command.scope === "composer"
+            ? "Press Return or a modifier and key. Escape cancels; Tab moves on."
+            : "Press a modifier and key. Escape cancels; Tab moves on."}
         </Text>
       ) : null}
       {status?.state === "unavailable" && status.message ? (
@@ -317,7 +321,11 @@ export function ShortcutSettings() {
   });
   const groups = [
     { title: "Global shortcuts", commands: visible.filter((command) => command.global) },
-    { title: "In-app shortcuts", commands: visible.filter((command) => !command.global) },
+    { title: "Composer", commands: visible.filter((command) => command.scope === "composer") },
+    {
+      title: "In-app shortcuts",
+      commands: visible.filter((command) => !command.global && command.scope !== "composer"),
+    },
   ];
 
   return (

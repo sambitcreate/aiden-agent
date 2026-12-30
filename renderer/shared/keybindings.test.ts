@@ -3,6 +3,7 @@ import test, { afterEach } from "node:test";
 import {
   acceleratorFromKeyboardEvent,
   applyKeybindingMutation,
+  commandScopesOverlap,
   detectedKeyboardPlatform,
   effectiveBinding,
   effectiveBindings,
@@ -838,4 +839,121 @@ test("4c: rebinding Find a frame onto ⌘. is refused as Stop reply's", () => {
       error.code === "conflict" &&
       /already used by Stop reply/u.test(error.message),
   );
+});
+
+test("composer commands register default bindings and allow bare Return only in composer scope", () => {
+  const defaults = effectiveBindings(undefined);
+  assert.equal(defaults["composer.submit"], "Return");
+  assert.equal(defaults["composer.newline"], "Shift+Return");
+  assert.equal(defaults["composer.submitAlternate"], "Command+Return");
+
+  assert.equal(normalizeAccelerator("Return"), null);
+  assert.equal(normalizeAccelerator("Enter"), null);
+  assert.equal(normalizeAccelerator("Return", { allowBareReturn: true }), "Return");
+  assert.equal(normalizeAccelerator("Enter", { allowBareReturn: true }), "Return");
+  assert.equal(normalizeAccelerator("K", { allowBareReturn: true }), null);
+
+  assert.equal(
+    acceleratorFromKeyboardEvent(
+      {
+        key: "Enter",
+        code: "Enter",
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+      },
+      "darwin",
+    ),
+    null,
+  );
+  assert.equal(
+    acceleratorFromKeyboardEvent(
+      {
+        key: "Enter",
+        code: "Enter",
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+      },
+      "darwin",
+      { allowBareReturn: true },
+    ),
+    "Return",
+  );
+
+  // Non-composer commands still require at least one modifier key.
+  for (const commandId of ["chat.find", "chat.new", "composer.focus", "file.save"] as const) {
+    assert.throws(
+      () => applyKeybindingMutation(undefined, { commandId, binding: "Return" }),
+      (error) => error instanceof KeybindingValidationError && error.code === "invalid",
+      commandId,
+    );
+  }
+});
+
+test("composer commands can be swapped to Cmd/Ctrl+Enter submit and Enter newline and persist cleanly", () => {
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.newline",
+    binding: "Return",
+  });
+
+  const persisted = normalizeKeybindingOverrides(JSON.parse(JSON.stringify(overrides)));
+  const bindings = effectiveBindings(persisted);
+  assert.equal(bindings["composer.submit"], "Command+Return");
+  assert.equal(bindings["composer.newline"], "Return");
+  assert.equal(bindings["composer.submitAlternate"], "Command+Shift+Return");
+});
+
+test("composer scope conflicts with composer, global, and native-menu shortcuts but not Find, terminal, or canvas", () => {
+  const submit = COMMAND_BY_ID["composer.submit"];
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["composer.newline"]), true);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["composer.submitAlternate"]), true);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["composer.focus"]), true);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["chat.new"]), true);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["commandPalette.toggle"]), true);
+
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["chat.find"]), false);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["terminal.toggle"]), false);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["designCanvas.find"]), false);
+  assert.equal(commandScopesOverlap(submit, COMMAND_BY_ID["file.save"]), false);
+
+  // Assigning the same key to composer.newline while composer.submit owns it throws a conflict,
+  // and replace: true atomically reassigns it.
+  assert.throws(
+    () =>
+      applyKeybindingMutation(undefined, {
+        commandId: "composer.newline",
+        binding: "Return",
+      }),
+    (error) =>
+      error instanceof KeybindingValidationError &&
+      error.code === "conflict" &&
+      /already used by Send message/u.test(error.message),
+  );
+
+  const replaced = applyKeybindingMutation(undefined, {
+    commandId: "composer.newline",
+    binding: "Return",
+    replace: true,
+  });
+  assert.equal(effectiveBinding("composer.newline", replaced), "Return");
+  assert.equal(effectiveBinding("composer.submit", replaced), null);
+
+  // Composer can share Command+F with Find in chat without conflict.
+  const sharedWithFind = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+F",
+  });
+  assert.equal(effectiveBinding("composer.submitAlternate", sharedWithFind), "Command+F");
+  assert.equal(effectiveBinding("chat.find", sharedWithFind), "Command+F");
 });

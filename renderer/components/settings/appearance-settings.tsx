@@ -27,7 +27,10 @@ import {
   useSettingsSave,
   useSettingsSaveQueue,
 } from "../../lib/use-settings-save";
+import { useShortcuts } from "../../lib/queries";
 import { useBots } from "../../lib/queries-bots";
+import { resolveComposerShortcutBindings } from "../../lib/composer-shortcuts";
+import { prettyAccelerator } from "../../shared/keybindings";
 import { showsBotToolActivity } from "../../shared/bots";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { useWindowChrome } from "../../lib/window-chrome";
@@ -351,6 +354,14 @@ function systemTitleBarDescription(
 }
 
 export function AppearanceSettings() {
+  const shortcuts = useShortcuts();
+  const composerBindings = resolveComposerShortcutBindings(shortcuts.data?.effective);
+  const submitShortcutLabel = composerBindings.submit
+    ? prettyAccelerator(composerBindings.submit)
+    : null;
+  const alternateBusyShortcutLabel = composerBindings.submitAlternate
+    ? prettyAccelerator(composerBindings.submitAlternate)
+    : null;
   const capabilities = useAppCapabilities();
   const windowChrome = useWindowChrome();
   const [config, setConfig] = React.useState<AppearanceConfig>(
@@ -693,10 +704,16 @@ export function AppearanceSettings() {
           label="Send behavior while busy"
           hint={
             <InfoHint topic="send behavior while busy">
-              Cmd/Ctrl+Enter uses the other action. Steer accepts text only.
+              {alternateBusyShortcutLabel
+                ? `${alternateBusyShortcutLabel} uses the other action. Steer accepts text only.`
+                : "Steer accepts text only."}
             </InfoHint>
           }
-          description="Enter and the Send button use this default while a response runs."
+          description={
+            submitShortcutLabel
+              ? `${submitShortcutLabel} and the Send button use this default while a response runs.`
+              : "The Send button uses this default while a response runs."
+          }
           value={config.busySendBehavior}
           labels={BUSY_SEND_LABELS}
           onChange={(busySendBehavior) => update((current) => ({ ...current, busySendBehavior }))}
