@@ -620,6 +620,55 @@ function orphansToolResultAt(tail: readonly AgentMessage[], cutIndex: number): b
   return false;
 }
 
+/**
+ * Precompute `orphansToolResultAt(tail, cutIndex)` for every `cutIndex` in
+ * `0..tail.length` in O(N) time. A `toolCallId` is orphaned by `cutIndex` iff
+ * its earliest `assistant` `toolCall` appears before `cutIndex` and its latest
+ * `toolResult` appears at or after `cutIndex`.
+ */
+function computeOrphanedCutIndexes(tail: readonly AgentMessage[]): Uint8Array {
+  const firstCallIndex = new Map<string, number>();
+  const lastResultIndex = new Map<string, number>();
+  for (let index = 0; index < tail.length; index += 1) {
+    const message = tail[index];
+    if (message?.role === "assistant" && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (
+          part.type === "toolCall" &&
+          typeof part.id === "string" &&
+          part.id.length > 0 &&
+          !firstCallIndex.has(part.id)
+        ) {
+          firstCallIndex.set(part.id, index);
+        }
+      }
+    } else if (
+      message?.role === "toolResult" &&
+      typeof message.toolCallId === "string" &&
+      message.toolCallId.length > 0
+    ) {
+      lastResultIndex.set(message.toolCallId, index);
+    }
+  }
+  const orphansAt = new Uint8Array(tail.length + 1);
+  if (firstCallIndex.size === 0 || lastResultIndex.size === 0) return orphansAt;
+
+  const diff = new Int32Array(tail.length + 1);
+  for (const [toolCallId, firstCall] of firstCallIndex) {
+    const lastResult = lastResultIndex.get(toolCallId);
+    if (lastResult !== undefined && firstCall < lastResult) {
+      diff[firstCall + 1] += 1;
+      diff[lastResult + 1] -= 1;
+    }
+  }
+  let active = 0;
+  for (let index = 0; index <= tail.length; index += 1) {
+    active += diff[index]!;
+    if (active > 0) orphansAt[index] = 1;
+  }
+  return orphansAt;
+}
+
 /** Whether a summary request would quote this tool result in full. */
 function summaryQuotesToolResultInFull(message: Extract<AgentMessage, { role: "toolResult" }>) {
   let chars = 0;
@@ -741,21 +790,30 @@ export function boundPreparationRetainedTail<T extends BoundableCompactionPrepar
   const tail = preparation.retainedTail;
   if (tail.length === 0) return preparation;
   const retainsSystemUpdates = modelRetainsSystemUpdates(model);
-  const measureTail = (messages: readonly AgentMessage[]) =>
-    estimatedMessageTokens(messages) + retainedTailSystemTokens(messages, { retainsSystemUpdates });
   const maxTailTokens = maxRetainedTailTokensForModel(model.contextWindow, preparation.settings);
-  if (measureTail(tail) <= maxTailTokens) return preparation;
+  const suffixTokens = new Array<number>(tail.length + 1);
+  suffixTokens[tail.length] = 0;
+  for (let index = tail.length - 1; index >= 0; index -= 1) {
+    const message = tail[index]!;
+    const systemTokens =
+      retainsSystemUpdates && message.role === "system"
+        ? retainedTailSystemTokens([message], { retainsSystemUpdates })
+        : 0;
+    suffixTokens[index] = suffixTokens[index + 1]! + estimateTokens(message) + systemTokens;
+  }
+  if (suffixTokens[0]! <= maxTailTokens) return preparation;
 
   const latestCut = unansweredInputStart(tail);
   const lastCandidate = Math.min(latestCut, tail.length - 1);
+  const orphanedCutIndexes = computeOrphanedCutIndexes(tail);
   let cutIndex = -1;
   // Prefer clean turn boundaries: a cut inside a turn needs its own summary of
   // the turn's earlier part. A turn not split yet is only worth one when a fair
   // share of recent work survives.
   for (let index = 1; index <= lastCandidate; index += 1) {
     if (!isRetainedTailTurnStart(tail[index])) continue;
-    if (orphansToolResultAt(tail, index)) continue;
-    if (measureTail(tail.slice(index)) <= maxTailTokens) {
+    if (orphanedCutIndexes[index]) continue;
+    if (suffixTokens[index]! <= maxTailTokens) {
       cutIndex = index;
       break;
     }
@@ -763,8 +821,8 @@ export function boundPreparationRetainedTail<T extends BoundableCompactionPrepar
   if (cutIndex < 0) {
     for (let index = 1; index <= lastCandidate; index += 1) {
       if (tail[index]?.role === "toolResult") continue;
-      if (orphansToolResultAt(tail, index)) continue;
-      const keptTokens = measureTail(tail.slice(index));
+      if (orphanedCutIndexes[index]) continue;
+      const keptTokens = suffixTokens[index]!;
       if (keptTokens > maxTailTokens) continue;
       if (preparation.isSplitTurn || keptTokens >= preparation.settings.keepRecentTokens / 4)
         cutIndex = index;
