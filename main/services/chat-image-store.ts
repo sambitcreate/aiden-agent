@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import {
   syncDirectory as syncDirectoryPath,
   syncFile as syncFilePath,
@@ -22,6 +23,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const SHARD = /^[0-9a-f]{2}$/u;
 /** Leftover staging files from `writeFileAtomic` (`.<sha>.<uuid>.tmp`). */
 const STAGING = /^\.[0-9a-f]{64}\.[0-9a-f-]{36}\.tmp$/u;
+const SWEEP_SHARD_CONCURRENCY = 12;
 
 export function isImageSha256(value: unknown): value is string {
   return typeof value === "string" && SHA256_HEX.test(value);
@@ -207,14 +209,16 @@ export function createChatImageStore(
     },
 
     /**
-     * Remove image files no chat refers to. `referenced` must come from a
-     * scan of every chat that started before this call; files written since
-     * are kept by the grace window and `isProtected`.
+     * Remove image files no chat refers to. `referenced` may be a set from a
+     * scan of every chat that started before this call, or a lazy loader that
+     * is called only when at least one image file is past its grace window and
+     * unprotected; files written since are kept by the grace window and
+     * `isProtected`.
      */
     async sweep(
-      referenced: ReadonlySet<string>,
+      referenced: ReadonlySet<string> | (() => Promise<ReadonlySet<string> | undefined>),
       options: ChatImageSweepOptions,
-    ): Promise<{ removed: number; deferred: number; nextDueInMs?: number }> {
+    ): Promise<{ removed: number; deferred: number; nextDueInMs?: number; incomplete?: true }> {
       const now = options.now ?? Date.now;
       const images = await imagesDirectory();
       let shards: string[];
@@ -233,24 +237,103 @@ export function createChatImageStore(
         deferred += 1;
         nextDueInMs = Math.min(nextDueInMs ?? inMs, inMs);
       };
-      for (const shard of shards) {
-        if (!SHARD.test(shard)) continue;
+
+      const validShards = shards.filter((shard) => SHARD.test(shard));
+      if (validShards.length === 0) return { removed: 0, deferred: 0 };
+
+      const removeEntry = async (
+        directory: string,
+        name: string,
+        target: string,
+        image: boolean,
+        changedDirs: Set<string>,
+      ): Promise<void> => {
+        if (image) durableImages.delete(name);
+        const removal = fs.rm(target, { force: true });
+        if (image)
+          removals.set(
+            name,
+            removal.catch(() => undefined),
+          );
+        try {
+          await removal;
+        } finally {
+          if (image) removals.delete(name);
+        }
+        changedDirs.add(directory);
+        if (image) removed += 1;
+      };
+
+      if (typeof referenced !== "function") {
+        const changedDirs = new Set<string>();
+        for (const shard of validShards) {
+          const directory = path.join(images, shard);
+          let entries: import("node:fs").Dirent[];
+          try {
+            entries = await fs.readdir(directory, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const entry of entries) {
+            if (!entry.isFile()) continue;
+            const name = entry.name;
+            const image = SHA256_HEX.test(name) && name.startsWith(shard);
+            if (!image && !STAGING.test(name)) continue;
+            if (image && referenced.has(name)) continue;
+            if (image && options.isProtected?.(name)) {
+              defer(options.graceMs);
+              continue;
+            }
+            const target = path.join(directory, name);
+            let stat: import("node:fs").Stats;
+            try {
+              stat = await fs.lstat(target);
+            } catch {
+              continue;
+            }
+            // Re-check right before removing: a write may have started using it.
+            const age = now() - stat.mtimeMs;
+            if (
+              age < options.graceMs ||
+              (image && (putsInFlight.has(name) || options.isProtected?.(name)))
+            ) {
+              // A young staging file is kept too, and still needs a later pass.
+              defer(age < options.graceMs ? options.graceMs - age : options.graceMs);
+              continue;
+            }
+            await removeEntry(directory, name, target, image, changedDirs);
+          }
+        }
+        for (const directory of changedDirs) {
+          await syncDirectory(directory).catch(() => undefined);
+        }
+        return nextDueInMs === undefined
+          ? { removed, deferred }
+          : { removed, deferred, nextDueInMs };
+      }
+
+      // Inspect image shards first so we never read chat transcripts when zero
+      // image files are eligible for deletion yet.
+      type Candidate = { directory: string; name: string; target: string };
+      const oldImages: Candidate[] = [];
+      const oldStaging: Candidate[] = [];
+      const deferredImages: Array<{ name: string; dueInMs: number }> = [];
+
+      await mapWithConcurrency(validShards, SWEEP_SHARD_CONCURRENCY, async (shard) => {
         const directory = path.join(images, shard);
         let entries: import("node:fs").Dirent[];
         try {
           entries = await fs.readdir(directory, { withFileTypes: true });
         } catch {
-          continue;
+          return;
         }
-        let changed = false;
         for (const entry of entries) {
           if (!entry.isFile()) continue;
           const name = entry.name;
           const image = SHA256_HEX.test(name) && name.startsWith(shard);
           if (!image && !STAGING.test(name)) continue;
-          if (image && referenced.has(name)) continue;
-          if (image && options.isProtected?.(name)) {
-            defer(options.graceMs);
+          if (image && (putsInFlight.has(name) || options.isProtected?.(name))) {
+            deferredImages.push({ name, dueInMs: options.graceMs });
             continue;
           }
           const target = path.join(directory, name);
@@ -260,32 +343,88 @@ export function createChatImageStore(
           } catch {
             continue;
           }
-          // Re-check right before removing: a write may have started using it.
           const age = now() - stat.mtimeMs;
-          if (
-            age < options.graceMs ||
-            (image && (putsInFlight.has(name) || options.isProtected?.(name)))
-          ) {
-            // A young staging file is kept too, and still needs a later pass.
-            defer(age < options.graceMs ? options.graceMs - age : options.graceMs);
+          if (age < options.graceMs) {
+            const dueInMs = options.graceMs - age;
+            if (image) deferredImages.push({ name, dueInMs });
+            else defer(dueInMs);
             continue;
           }
-          if (image) durableImages.delete(name);
-          const removal = fs.rm(target, { force: true });
-          if (image)
-            removals.set(
-              name,
-              removal.catch(() => undefined),
-            );
-          try {
-            await removal;
-          } finally {
-            if (image) removals.delete(name);
+          if (image && (putsInFlight.has(name) || options.isProtected?.(name))) {
+            deferredImages.push({ name, dueInMs: options.graceMs });
+            continue;
           }
-          changed = true;
-          if (image) removed += 1;
+          if (image) oldImages.push({ directory, name, target });
+          else oldStaging.push({ directory, name, target });
         }
-        if (changed) await syncDirectory(directory).catch(() => undefined);
+      });
+
+      const changedDirs = new Set<string>();
+      if (oldImages.length === 0) {
+        for (const entry of oldStaging) {
+          await removeEntry(entry.directory, entry.name, entry.target, false, changedDirs);
+        }
+        for (const directory of changedDirs) {
+          await syncDirectory(directory).catch(() => undefined);
+        }
+        for (const entry of deferredImages) defer(entry.dueInMs);
+        return nextDueInMs === undefined
+          ? { removed: 0, deferred }
+          : { removed: 0, deferred, nextDueInMs };
+      }
+
+      const resolved = await referenced();
+      if (!resolved) {
+        return { removed: 0, deferred: 0, incomplete: true };
+      }
+
+      for (const entry of deferredImages) {
+        if (!resolved.has(entry.name)) defer(entry.dueInMs);
+      }
+
+      for (const entry of oldStaging) {
+        let stat: import("node:fs").Stats;
+        try {
+          stat = await fs.lstat(entry.target);
+        } catch {
+          continue;
+        }
+        const age = now() - stat.mtimeMs;
+        if (age < options.graceMs) {
+          defer(options.graceMs - age);
+          continue;
+        }
+        await removeEntry(entry.directory, entry.name, entry.target, false, changedDirs);
+      }
+
+      for (const entry of oldImages) {
+        if (resolved.has(entry.name)) continue;
+        if (options.isProtected?.(entry.name)) {
+          defer(options.graceMs);
+          continue;
+        }
+        let stat: import("node:fs").Stats;
+        try {
+          stat = await fs.lstat(entry.target);
+        } catch {
+          continue;
+        }
+        // Re-check right before removing: a write may have started using it
+        // while the chat scan was running.
+        const age = now() - stat.mtimeMs;
+        if (
+          age < options.graceMs ||
+          putsInFlight.has(entry.name) ||
+          options.isProtected?.(entry.name)
+        ) {
+          defer(age < options.graceMs ? options.graceMs - age : options.graceMs);
+          continue;
+        }
+        await removeEntry(entry.directory, entry.name, entry.target, true, changedDirs);
+      }
+
+      for (const directory of changedDirs) {
+        await syncDirectory(directory).catch(() => undefined);
       }
       return nextDueInMs === undefined ? { removed, deferred } : { removed, deferred, nextDueInMs };
     },
