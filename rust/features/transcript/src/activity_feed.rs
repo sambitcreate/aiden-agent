@@ -413,8 +413,8 @@ pub fn view_with_slots<H: TranscriptHost + 'static>(
         // surface fill so scrolled trail text never bleeds through, and draws above its siblings.
         .sticky_top(sticky_inset)
         .fill(p.window_base)
-        .hover_fill(crate::sticky::opaque_over(p.list_hover, p.window_base))
-        .focus_fill(crate::sticky::opaque_over(p.list_selection, p.window_base))
+        .hover_fill(aiden_ui::pal::opaque_over(p.list_hover, p.window_base))
+        .focus_fill(aiden_ui::pal::opaque_over(p.list_selection, p.window_base))
         .no_focus_ring()
         .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0).color(p.text3).a11y_hidden().rotate(if open {
             std::f32::consts::FRAC_PI_2

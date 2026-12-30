@@ -6,7 +6,7 @@
 use aiden_core::Platform;
 use aiden_settings_core::copy::local_computer_noun;
 use aiden_theme::generated::RADII;
-use aiden_ui::pal::to_shadow;
+use aiden_ui::pal::{css_mix, to_shadow};
 use rune::{El, col, el, row, text};
 
 use crate::Look;
@@ -607,21 +607,8 @@ pub fn tile_tint(name: &str, p: &aiden_ui::Pal) -> (rune::Color, rune::Color) {
     // The `--bot-avatar-*` hues live on `:root` only; dark surfaces take them as-is.
     let cascade = aiden_theme::statics::Cascade::fallback(aiden_theme::Scheme::Light);
     let tint = cascade.color(&format!("--bot-avatar-{name}")).map(aiden_ui::pal::to_color).unwrap_or(p.popover);
-    let (rest, hovered) = if p.dark { (0.10, 0.15) } else { (0.12, 0.18) };
-    (srgb_mix(tint, p.popover, rest), srgb_mix(tint, p.popover, hovered))
-}
-
-/// `color-mix(in srgb, a P, b)` on Rune's linear colours: `share` of `a` over `b`, interpolated on
-/// the sRGB-encoded channels as CSS does (`Color::mix` interpolates in linear light).
-fn srgb_mix(a: rune::Color, b: rune::Color, share: f32) -> rune::Color {
-    use rune::color::{srgb_decode, srgb_encode};
-    let channel = |x: f32, y: f32| srgb_decode(srgb_encode(x) * share + srgb_encode(y) * (1.0 - share));
-    rune::Color {
-        r: channel(a.r, b.r),
-        g: channel(a.g, b.g),
-        b: channel(a.b, b.b),
-        a: a.a * share + b.a * (1.0 - share),
-    }
+    let (rest, hovered) = if p.dark { (10.0, 15.0) } else { (12.0, 18.0) };
+    (css_mix(tint, p.popover, rest), css_mix(tint, p.popover, hovered))
 }
 
 /// Packs features into the bento's rows: a feature starts a new row when its span no longer

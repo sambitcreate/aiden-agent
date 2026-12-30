@@ -17,7 +17,7 @@ pub mod workflow_grid;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
-use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 use time::OffsetDateTime;
 
 use crate::host::{Ctx, ImagesHost, Look, act, on};
@@ -98,20 +98,6 @@ impl<S: 'static> Finish for Button<S> {
 
 pub(crate) fn secondary(s: impl Into<String>, p: &Pal, t: &Type) -> El {
     text(s.into()).font(t.small).color(p.text2)
-}
-
-const fn mix(a: f32, b: f32, k: f32) -> f32 {
-    a + (b - a) * k
-}
-
-/// `over` at its alpha on an opaque `under`.
-pub(crate) fn over(over: Color, under: Color) -> Color {
-    Color {
-        r: mix(under.r, over.r, over.a),
-        g: mix(under.g, over.g, over.a),
-        b: mix(under.b, over.b, over.a),
-        a: under.a + over.a * (1.0 - under.a),
-    }
 }
 
 /// How a text field looks: one `Input` line, or a compact `Textarea` of this many rows.

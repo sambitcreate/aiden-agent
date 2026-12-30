@@ -1360,7 +1360,7 @@ fn component_ref_row_view<S: 'static>(
                     .px(space::S3)
                     .py(space::S1)
                     .radius(RADII.button)
-                    .fill(p.control.alpha(0.5))
+                    .fill(p.control.alpha(p.control.a * 0.5))
                     .hover_fill(p.control)
                     .on_focus_change(move |host: &mut S, focused: bool, _| {
                         if focused && let Some(s) = (hooks.state_mut)(host, &lid_focus) {
@@ -1387,7 +1387,7 @@ fn component_ref_row_view<S: 'static>(
                     .px(space::S3)
                     .py(space::S1)
                     .radius(RADII.button)
-                    .fill(p.control.alpha(0.5))
+                    .fill(p.control.alpha(p.control.a * 0.5))
                     .child(text(label).font(t.small_strong).color(p.text))
             }
         }
@@ -1719,7 +1719,7 @@ fn missing_body_view<S: 'static>(
                     .px(space::S3)
                     .py(space::S1)
                     .radius(RADII.button)
-                    .fill(p.control.alpha(0.5))
+                    .fill(p.control.alpha(p.control.a * 0.5))
                     .child(text("Draft DESIGN.md").font(t.small_strong).color(p.text)),
             );
         }

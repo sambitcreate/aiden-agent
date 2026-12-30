@@ -44,18 +44,7 @@ pub(crate) fn sr_only(e: El) -> El {
     e.absolute(0.0, 0.0).w(1.0).h(1.0).clip_rounded(0.0)
 }
 
-/// CSS `color-mix(in srgb, a P%, b)`: premultiplied interpolation of the sRGB-encoded channels
-/// (Rune's own `Color::mix` works in linear light, which is not what the stylesheet computes).
-pub(crate) fn css_mix(a: rune::Color, b: rune::Color, percent_a: f32) -> rune::Color {
-    use rune::color::{srgb_decode, srgb_encode};
-    let p = (percent_a / 100.0).clamp(0.0, 1.0);
-    let alpha = a.a * p + b.a * (1.0 - p);
-    if alpha <= 0.0 {
-        return rune::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-    }
-    let channel = |x: f32, y: f32| srgb_decode((srgb_encode(x) * a.a * p + srgb_encode(y) * b.a * (1.0 - p)) / alpha);
-    rune::Color { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }
-}
+pub(crate) use aiden_ui::pal::css_mix;
 
 /// Adds every layer of an elevation.
 pub(crate) fn shadows(mut e: El, layers: &[aiden_theme::ShadowSpec]) -> El {

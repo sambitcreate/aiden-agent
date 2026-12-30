@@ -9,7 +9,7 @@ use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant, control_shadows};
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
-use aiden_ui::pal::{Pal, Tone, to_shadow};
+use aiden_ui::pal::{Pal, Tone, css_mix, to_shadow};
 use aiden_ui::{FocusExt, Motion, ShapeExt, Type};
 use rune::{Align, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text};
 
@@ -249,7 +249,7 @@ pub fn computer_use_access_card<H: ApprovalsHost + 'static>(
     };
 
     let tinted = state.ui.arrival_until_ms.is_some_and(|until| until > host.now_ms());
-    let fill = if tinted { p.popover.mix(p.status(Tone::Accent).ink, 0.12) } else { p.popover };
+    let fill = if tinted { css_mix(p.popover, p.status(Tone::Accent).ink, 88.0) } else { p.popover };
     let compact = host.window_height().is_some_and(|h| h <= 560.0);
 
     let headline = "Use your Mac with Computer Use?";
