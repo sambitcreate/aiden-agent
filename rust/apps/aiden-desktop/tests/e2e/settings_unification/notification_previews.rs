@@ -1,20 +1,23 @@
 //! One rule for the text of the banners of scheduled tasks, Bots and goals (#1197,
 //! `main/services/os-notification-main.ts` at 949c8031c2), with a recording banner service.
-//! rust-only: main has unit tests of the rule alone. The four senders here are the running app's:
-//! a goal a reviewer ends, a task a person runs, a Bot's message, a routine's result and a hand-off.
+//! rust-only: main has unit tests of the rule alone. The senders here are the running app's:
+//! a goal a reviewer ends, a task a person runs, a Bot's message, a routine's result, a hand-off and an access card.
 
 use std::sync::Arc;
 
+use aiden_bot_runtime::bot_access_requests::{BotAccessChoice, BotAccessRequestInput, BotAccessTarget};
 use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
-use aiden_bot_runtime::contracts::{BotHandoffKind, BotHandoffSource};
+use aiden_bot_runtime::contracts::{BotAccessAuthorization, BotHandoffKind, BotHandoffSource};
 use aiden_bots::BotCreateInput;
 use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryInput, BotDeliveryOutcome};
+use aiden_bots::plans::model::AccessIdentity;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ToolScenario, read_optional_json};
 use aiden_feature_scheduled::ScheduledViewHost as _;
 use aiden_json::Value;
 use aiden_settings_core::SettingsSection;
 use aiden_shell_core::route::Route;
 
+use crate::bot_access_requests::{fresh_owner, spawn_access_request};
 use crate::bots_starter::create_app_bot;
 use crate::goal_loop_wiring::REVIEW_PROMPT;
 use crate::open_settings_section;
@@ -73,8 +76,8 @@ fn task_banner(app: &mut AppHarness) -> Banner {
     app.state().scheduled_notifications()[0].clone()
 }
 
-/// The banners of a Bot's message, its routine's result and its hand-off, in this order.
-fn bot_banners(app: &mut AppHarness) -> [Banner; 3] {
+/// The banners of a Bot's message, its routine's result, its hand-off and its access card, in this order.
+fn bot_banners(app: &mut AppHarness) -> [Banner; 4] {
     let runtime = Arc::clone(&app.state().services.bots.runtime);
     let services = &runtime.services;
     services.set_window_focused(false);
@@ -118,9 +121,42 @@ fn bot_banners(app: &mut AppHarness) -> [Banner; 3] {
             .await
     });
     app.wait_until("the hand-off's banner", |_| services.recorded_banners().len() == 3);
+    // An access card waits in a store of its own and has its own notifier.
+    let card = folder_card(format!("Taxes `{KEY}`"));
+    let asked = spawn_access_request(app, card);
+    app.wait_until("the access card's banner", |_| services.recorded_banners().len() == 4);
     waiting.abort();
+    drop(asked);
     let banners: Vec<Banner> = services.recorded_banners().into_iter().map(|b| (b.title, b.body)).collect();
-    banners.try_into().expect("three banners")
+    banners.try_into().expect("four banners")
+}
+
+fn folder_card(label: String) -> BotAccessRequestInput {
+    let choices = vec![BotAccessChoice::NotNow, BotAccessChoice::Once];
+    BotAccessRequestInput {
+        bot_id: BOT.to_owned(),
+        tool_call_id: "call-taxes".to_owned(),
+        logical_request_id: "logical-taxes".to_owned(),
+        target: BotAccessTarget::Folder,
+        label,
+        place: Some("~/Documents/Taxes".to_owned()),
+        why: "To read the receipts.".to_owned(),
+        choices: choices.clone(),
+        approval_count: None,
+        authorization: BotAccessAuthorization {
+            policy_revision: "revision".to_owned(),
+            request_ids: vec!["call-taxes".to_owned()],
+            target: BotAccessTarget::Folder,
+            root: "/Documents/Taxes".to_owned(),
+            identity: Some(AccessIdentity { device: "1".to_owned(), inode: "2".to_owned() }),
+            root_id: None,
+            choices,
+            inventory_revision: None,
+        },
+        grant: None,
+        owner: Some(fresh_owner()),
+        signal: None,
+    }
 }
 
 fn banner(title: &str, body: &str) -> Banner {
@@ -148,8 +184,8 @@ fn with_message_previews_turned_off_in_settings_every_banner_shows_only_its_phra
     app.click_button("Back to app");
     assert_eq!(goal_banner(&mut app), banner("Goal done", "New update in chat"));
     assert_eq!(task_banner(&mut app), banner("Payroll sync", "New update in chat"));
-    let update = banner("Ada", "New update in chat");
-    assert_eq!(bot_banners(&mut app), [update.clone(), update, banner("Ada", "Needs your input")]);
+    let (update, waits) = (banner("Ada", "New update in chat"), banner("Ada", "Needs your input"));
+    assert_eq!(bot_banners(&mut app), [update.clone(), update, waits.clone(), waits]);
 }
 
 #[test]
@@ -157,7 +193,9 @@ fn with_message_previews_on_no_banner_shows_markdown_or_a_key() {
     let mut app = launched();
     let goal = goal_banner(&mut app);
     let task = task_banner(&mut app);
-    let [message, routine, handoff] = bot_banners(&mut app);
+    let [message, routine, handoff, access] = bot_banners(&mut app);
+    assert!(access.1.starts_with("Ada needs you to: use Taxes [REDACTED"), "{access:?}");
+    assert!(!access.1.contains("1234567890") && !access.1.contains('`'), "{access:?}");
     for ((title, body), (sender, start)) in [goal, task, message, routine, handoff].into_iter().zip([
         ("Goal done", "Rotated with [REDACTED"),
         ("Payroll sync", "Synced with [REDACTED"),
@@ -180,6 +218,6 @@ fn a_damaged_settings_file_leaves_no_text_in_a_banner() {
             .expect("a damaged file");
     });
     app.wait_until("the Bots are ready", |a| a.state().services.bots.access_notice().is_ok());
-    let update = banner("Ada", "New update in chat");
-    assert_eq!(bot_banners(&mut app), [update.clone(), update, banner("Ada", "Needs your input")]);
+    let (update, waits) = (banner("Ada", "New update in chat"), banner("Ada", "Needs your input"));
+    assert_eq!(bot_banners(&mut app), [update.clone(), update, waits.clone(), waits]);
 }
