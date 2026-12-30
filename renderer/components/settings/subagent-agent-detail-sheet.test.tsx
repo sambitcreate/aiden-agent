@@ -146,21 +146,75 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   const openBtn = await screen.findByRole("button", { name: /Memory & refinements/i });
   fireEvent.click(openBtn);
 
-  // Verify memory entry & progressbar load.
-  await screen.findByText("Always check IPC sender validation.");
+  // Verify InfoHint buttons replace raw FieldSet.hint strings.
+  const memoryHintBtn = await screen.findByRole("button", { name: "About agent memory" });
+  fireEvent.click(memoryHintBtn);
+  const memoryTooltip = await screen.findByRole("tooltip");
+  assert.match(memoryTooltip.textContent ?? "", /16 KiB/u);
+  fireEvent.click(memoryHintBtn);
+
+  const refinementHintBtn = screen.getByRole("button", { name: "About refinement overlay" });
+  fireEvent.click(refinementHintBtn);
+  const refinementTooltip = await screen.findByRole("tooltip");
+  assert.match(refinementTooltip.textContent ?? "", /Aiden profile/u);
+  fireEvent.click(refinementHintBtn);
+
+  // Verify progressbar and Saved notes inset disclosure load.
+  await screen.findByText("1 note saved");
   screen.getByRole("progressbar", { name: "Agent memory byte usage" });
+  const savedNotesSummary = screen.getByText("Saved notes").closest("summary");
+  assert.ok(savedNotesSummary, "saved notes are wrapped in an inset disclosure");
+  const savedNotesDetails = savedNotesSummary.closest("details");
+  assert.equal(savedNotesDetails?.open, false, "saved notes start collapsed");
+  fireEvent.click(savedNotesSummary);
+  assert.equal(savedNotesDetails?.open, true);
+  await screen.findByText("Always check IPC sender validation.");
+
+  // Inline edit: Escape cancels editing without closing the detail sheet.
+  fireEvent.click(screen.getByRole("button", { name: "Edit memory note 1" }));
+  const editInput = screen.getByLabelText("Edit memory note");
+  fireEvent.change(editInput, { target: { value: "Unsaved draft text" } });
+  fireEvent.keyDown(editInput, { key: "Escape" });
+  assert.equal(screen.queryByLabelText("Edit memory note"), null, "Escape exits inline edit mode");
+  assert.ok(
+    screen.getByRole("dialog", { name: /reviewer — Memory & Refinements/i }),
+    "outer dialog stays open after Escape cancels inline edit",
+  );
+  assert.ok(screen.getByText("Always check IPC sender validation."));
+
+  // Inline edit: Enter saves non-empty edits.
+  fireEvent.click(screen.getByRole("button", { name: "Edit memory note 1" }));
+  const editInput2 = screen.getByLabelText("Edit memory note");
+  fireEvent.change(editInput2, {
+    target: { value: "Always check IPC sender validation strictly." },
+  });
+  fireEvent.keyDown(editInput2, { key: "Enter" });
+  await screen.findByText("Always check IPC sender validation strictly.");
+  assert.ok(
+    calls.some(
+      (c) =>
+        c.channel === "subagents:memory:edit" &&
+        (c.args[0] as { action?: string })?.action === "update",
+    ),
+  );
 
   // Add a new memory note.
   const input = screen.getByLabelText("New memory note");
   fireEvent.change(input, { target: { value: "Verify exact key guards on IPC." } });
   fireEvent.click(screen.getByRole("button", { name: "Add note" }));
   await screen.findByText("Verify exact key guards on IPC.");
+  await screen.findByText("2 notes saved");
 
   // Clear memory opens destructive AlertDialog before invoking clear IPC.
   fireEvent.click(screen.getByRole("button", { name: "Clear memory…" }));
   const confirmClear = await screen.findByRole("button", { name: "Clear memory" });
   fireEvent.click(confirmClear);
   await screen.findByText("No saved notes yet");
+  assert.equal(
+    screen.queryByText(/agent_memory/u),
+    null,
+    "empty state uses plain language instead of internal tool names",
+  );
   assert.ok(
     calls.some(
       (c) =>
@@ -169,7 +223,7 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
     ),
   );
 
-  // Suggest refinement from recent runs -> review before/after diff -> Apply -> Rollback.
+  // Suggest refinement from recent runs -> review before/after diff -> Apply -> open Saved snapshots -> Rollback.
   fireEvent.click(screen.getByRole("button", { name: "Suggest refinement from recent runs…" }));
   await screen.findByText("Review diff before applying");
   screen.getByText("Before (active overlay)");
@@ -180,6 +234,14 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:apply"));
   });
 
+  await screen.findByText("2 snapshots saved");
+  const snapshotsSummary = screen.getByText("Saved snapshots").closest("summary");
+  assert.ok(snapshotsSummary, "saved snapshots are wrapped in an inset disclosure");
+  const snapshotsDetails = snapshotsSummary.closest("details");
+  assert.equal(snapshotsDetails?.open, false, "saved snapshots start collapsed");
+  fireEvent.click(snapshotsSummary);
+  assert.equal(snapshotsDetails?.open, true);
+
   const rollbackBtn = await screen.findByRole("button", {
     name: /^Rollback to /u,
   });
@@ -187,6 +249,40 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   await waitFor(() => {
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:rollback"));
   });
+});
+
+test("uses plain-language copy when memory and refinement overlays are turned off", async () => {
+  installBotTestIpc({
+    "subagents:agents:list": () => AGENTS_LIST,
+    "subagents:memory:get": () => ({ ...makeMemoryView([]), enabled: false }),
+    "subagents:refinements:get": (): SubagentRefinementView => ({
+      enabled: false,
+      agentName: "reviewer",
+      scopeKey: "user",
+      readable: true,
+      activeText: null,
+      activeRevisionId: null,
+      updatedAt: null,
+      revisions: [],
+      recentRunCount: 0,
+      maxChars: 2_000,
+    }),
+  });
+
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <SubagentAgentsSettings />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: /Memory & refinements/i }));
+  const dialog = await screen.findByRole("dialog", { name: /reviewer — Memory & Refinements/i });
+  await screen.findByText("Per-agent memory is turned off for this launch.");
+  await screen.findByText("Refinement overlays are turned off for this launch.");
+  const text = dialog.textContent ?? "";
+  assert.doesNotMatch(text, /AIDEN_SUBAGENT_/u);
+  assert.doesNotMatch(text, /`/u);
+  assert.doesNotMatch(text, /agent_memory/u);
 });
 
 test("exposes Clear overlay recovery button when stored refinement metadata is unreadable", async () => {
@@ -231,4 +327,48 @@ test("exposes Clear overlay recovery button when stored refinement metadata is u
   await waitFor(() => {
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:clear"));
   });
+});
+
+test("Clear memory AlertDialog stays open while clearing and shows an inline alert on failure", async () => {
+  let rejectClear!: (error: Error) => void;
+  installBotTestIpc({
+    "subagents:agents:list": () => AGENTS_LIST,
+    "subagents:memory:get": () => makeMemoryView([{ id: "m1", text: "Keep PRs focused" }]),
+    "subagents:memory:edit": () =>
+      new Promise<never>((_, reject) => {
+        rejectClear = reject;
+      }),
+    "subagents:refinements:get": () => ({
+      enabled: true,
+      agentName: "reviewer",
+      scopeKey: "user",
+      readable: true,
+      activeText: null,
+      activeRevisionId: null,
+      updatedAt: null,
+      revisions: [],
+      recentRunCount: 0,
+      maxChars: 2_000,
+    }),
+  });
+
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <SubagentAgentsSettings />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: /Memory & refinements/i }));
+  await screen.findByText("Keep PRs focused");
+  fireEvent.click(await screen.findByRole("button", { name: "Clear memory…" }));
+  const confirm = await screen.findByRole("alertdialog", { name: 'Clear memory for "reviewer"?' });
+  const confirmBtn = await screen.findByRole("button", { name: "Clear memory" });
+  fireEvent.click(confirmBtn);
+  assert.equal(confirm.getAttribute("aria-busy"), "true");
+
+  rejectClear(new Error("Memory file read-only"));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Memory file read-only/u);
+  assert.ok(screen.getByRole("alertdialog", { name: 'Clear memory for "reviewer"?' }));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
 });

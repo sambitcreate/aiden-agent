@@ -22,6 +22,7 @@ import {
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { scheduleApi } from "../../lib/ipc-schedule";
+import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
 import {
   useKeepAwakeStatus,
@@ -55,6 +56,8 @@ export function ScheduledTasksSettings() {
   const keepAwake = useKeepAwakeStatus();
   const [saving, setSaving] = React.useState(false);
   const [removing, setRemoving] = React.useState<ScheduledTask | null>(null);
+  const [removeBusy, setRemoveBusy] = React.useState(false);
+  const [removeError, setRemoveError] = React.useState<string | null>(null);
   const [timezone, setTimezone] = React.useState("");
   const [timezoneError, setTimezoneError] = React.useState<string | null>(null);
   const [saveError, setSaveError] = React.useState<{
@@ -442,18 +445,42 @@ export function ScheduledTasksSettings() {
 
       <AlertDialog
         open={removing !== null}
-        onOpenChange={(open) => !open && setRemoving(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRemoving(null);
+            setRemoveError(null);
+          }
+        }}
         title="Delete this scheduled task?"
         description={
-          removing ? `“${removing.name}” and its run history will be removed.` : undefined
+          removing ? (
+            <>
+              “{removing.name}” and its run history will be removed.
+              {removeError ? (
+                <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
+                  Couldn’t delete this scheduled task: {removeError}
+                </Text>
+              ) : null}
+            </>
+          ) : undefined
         }
-        confirmLabel="Delete"
+        confirmLabel={removeBusy ? "Deleting…" : removeError ? "Try again" : "Delete"}
         confirmVariant="destructive"
+        busy={removeBusy}
+        keepOpenOnConfirm
         onConfirm={async () => {
           if (!removing) return;
-          await scheduleApi.remove(removing.id, removing.updatedAt);
-          setRemoving(null);
-          await queryClient.invalidateQueries({ queryKey: queryKeys.scheduledTasks });
+          setRemoveBusy(true);
+          setRemoveError(null);
+          try {
+            await scheduleApi.remove(removing.id, removing.updatedAt);
+            setRemoving(null);
+            await queryClient.invalidateQueries({ queryKey: queryKeys.scheduledTasks });
+          } catch (error) {
+            setRemoveError(errorMessage(error, "Please try again."));
+          } finally {
+            setRemoveBusy(false);
+          }
         }}
       />
     </>

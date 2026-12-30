@@ -22,6 +22,7 @@ import { SettingsSaveBanner } from "./settings-save-banner";
 import { LIST_SEARCH_THRESHOLD, ListSearchField } from "../list-search-field";
 import { FolderGit2, Plus, Trash2 } from "lucide-react";
 import { skillsApi } from "../../lib/ipc-settings";
+import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys, useDiscoveredSkills, useWorkspaces, useSettings } from "../../lib/queries";
 import { useSkills } from "../../lib/queries-settings";
 import { useSettingsSave } from "../../lib/use-settings-save";
@@ -55,6 +56,8 @@ export function SkillsSettings() {
   const globallyEnabled = settings.data?.skillsEnabled !== false;
   const [editing, setEditing] = React.useState<Skill | null>(null);
   const [removing, setRemoving] = React.useState<Skill | null>(null);
+  const [removeBusy, setRemoveBusy] = React.useState(false);
+  const [removeError, setRemoveError] = React.useState<string | null>(null);
   const [discoveredQuery, setDiscoveredQuery] = React.useState("");
 
   const workspaceId = useActiveWorkspaceId();
@@ -256,17 +259,42 @@ export function SkillsSettings() {
 
       <AlertDialog
         open={removing !== null}
-        onOpenChange={(open) => !open && setRemoving(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRemoving(null);
+            setRemoveError(null);
+          }
+        }}
         title="Delete this skill?"
-        description={removing ? `“${removing.name || "Untitled skill"}” will be removed.` : null}
-        confirmLabel="Delete"
+        description={
+          removing ? (
+            <>
+              “{removing.name || "Untitled skill"}” will be removed.
+              {removeError ? (
+                <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
+                  Couldn’t delete this skill: {removeError}
+                </Text>
+              ) : null}
+            </>
+          ) : null
+        }
+        confirmLabel={removeBusy ? "Deleting…" : removeError ? "Try again" : "Delete"}
         confirmVariant="destructive"
+        busy={removeBusy}
+        keepOpenOnConfirm
         onConfirm={async () => {
-          if (removing) {
+          if (!removing) return;
+          setRemoveBusy(true);
+          setRemoveError(null);
+          try {
             await skillsApi.remove(removing.id);
             await invalidate();
+            setRemoving(null);
+          } catch (error) {
+            setRemoveError(errorMessage(error, "Please try again."));
+          } finally {
+            setRemoveBusy(false);
           }
-          setRemoving(null);
         }}
       />
     </div>
@@ -287,14 +315,23 @@ function SkillEditor({
   const [name, setName] = React.useState(skill.name);
   const [description, setDescription] = React.useState(skill.description);
   const [instructions, setInstructions] = React.useState(skill.instructions);
+  const [saving, setSaving] = React.useState(false);
+  const [saveError, setSaveError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) {
       setName(skill.name);
       setDescription(skill.description);
       setInstructions(skill.instructions);
+      setSaveError(null);
     }
   }, [open, skill]);
+
+  const confirmDisabledReason = !name.trim()
+    ? "Enter a skill name to save."
+    : !instructions.trim()
+      ? "Enter instructions to save."
+      : undefined;
 
   return (
     <Dialog
@@ -304,21 +341,31 @@ function SkillEditor({
       title={skill.name ? `Edit ${skill.name}` : "New skill"}
       description="Define when the model should use this skill and the instructions it should follow."
       size="large"
-      confirmLabel="Save"
+      confirmLabel={saving ? "Saving…" : "Save"}
       confirmDisabled={!name.trim() || !instructions.trim()}
+      confirmDisabledReason={confirmDisabledReason}
+      busy={saving}
       onConfirm={async () => {
-        await skillsApi.save({
-          ...skill,
-          name: name.trim(),
-          description: description.trim(),
-          instructions,
-        });
-        onSaved();
-        onOpenChange(false);
+        setSaving(true);
+        setSaveError(null);
+        try {
+          await skillsApi.save({
+            ...skill,
+            name: name.trim(),
+            description: description.trim(),
+            instructions,
+          });
+          onSaved();
+          onOpenChange(false);
+        } catch (error) {
+          setSaveError(errorMessage(error, "Couldn’t save this skill."));
+        } finally {
+          setSaving(false);
+        }
       }}
     >
       <FieldSet>
-        <Field label="Name">
+        <Field label="Name" description="Required.">
           <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -349,6 +396,11 @@ function SkillEditor({
           />
         </Field>
       </FieldSet>
+      {saveError ? (
+        <Text as="p" variant="small" color="status-red" role="alert" className="mt-3">
+          {saveError}
+        </Text>
+      ) : null}
     </Dialog>
   );
 }

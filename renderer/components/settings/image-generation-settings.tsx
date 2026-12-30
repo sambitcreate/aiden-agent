@@ -1031,6 +1031,7 @@ function AddModelDialog({
       description="Add a model not in the lists yet. Aiden checks the ID format here; the provider validates the rest."
       confirmLabel="Add model"
       confirmDisabled={!id.trim()}
+      confirmDisabledReason={!id.trim() ? "Enter a model ID to add this model." : undefined}
       busy={busy}
       submitOnEnter
       returnFocus={returnFocus}

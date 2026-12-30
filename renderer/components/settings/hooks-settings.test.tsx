@@ -724,3 +724,31 @@ test("Delete asks first, then deletes the hook by id", async () => {
   fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
   await waitFor(() => assert.deepEqual(callsTo("hooks:delete"), [["hk_guard"]]));
 });
+
+test("Add hook shows inline timeout validation, links confirmDisabledReason via aria-describedby, and submits on Enter", async () => {
+  const { callsTo } = mount(overview(), {
+    "hooks:save": () => overview(),
+  });
+  const sheet = await openAddSheet();
+  const submit = within(sheet).getByRole("button", { name: "Add hook" });
+  assert.equal(submit.hasAttribute("disabled"), true);
+  const commandReason = within(sheet).getByText("Enter a command to add this hook.");
+  assert.ok((submit.getAttribute("aria-describedby") ?? "").includes(commandReason.id));
+
+  const command = within(sheet).getByLabelText("Command");
+  const timeout = within(sheet).getByLabelText("Timeout");
+  fireEvent.change(command, { target: { value: "~/.aiden/hooks/guard.sh" } });
+  fireEvent.change(timeout, { target: { value: "999" } });
+
+  assert.equal(timeout.getAttribute("aria-invalid"), "true");
+  const timeoutError = within(sheet).getByRole("alert");
+  assert.match(timeoutError.textContent ?? "", /whole number from 1 to 120/u);
+  assert.equal((timeout.getAttribute("aria-describedby") ?? "").split(/\s+/u)[0], timeoutError.id);
+  const timeoutReason = within(sheet).getByText("Fix the timeout value to add this hook.");
+  assert.ok((submit.getAttribute("aria-describedby") ?? "").includes(timeoutReason.id));
+
+  fireEvent.change(timeout, { target: { value: "30" } });
+  assert.equal(submit.hasAttribute("disabled"), false);
+  fireEvent.keyDown(timeout, { key: "Enter" });
+  await waitFor(() => assert.equal(callsTo("hooks:save").length, 1));
+});

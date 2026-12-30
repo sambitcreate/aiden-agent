@@ -776,7 +776,14 @@ function AddHookSheet({
   const events = hookEventsForScope(scopeKind);
   const toolEvent = HOOK_TOOL_EVENTS.has(event);
   const parsedTimeout = parseHookTimeoutField(timeout);
-  const ready = command.trim() !== "" && parsedTimeout !== null;
+  const timeoutInvalid = parsedTimeout === null;
+  const commandMissing = command.trim() === "";
+  const ready = !commandMissing && !timeoutInvalid;
+  const confirmDisabledReason = timeoutInvalid
+    ? "Fix the timeout value to add this hook."
+    : commandMissing
+      ? "Enter a command to add this hook."
+      : undefined;
 
   const save = async () => {
     if (!ready || parsedTimeout === null) return;
@@ -820,7 +827,9 @@ function AddHookSheet({
       description="A hook runs your shell command at one point in every chat it covers. Hooks you add here are approved as you save them."
       confirmLabel={saving ? "Adding…" : "Add hook"}
       confirmDisabled={!ready}
+      confirmDisabledReason={confirmDisabledReason}
       busy={saving}
+      submitOnEnter
       onConfirm={save}
     >
       <div className="@container flex flex-col gap-4">
@@ -898,7 +907,7 @@ function AddHookSheet({
         <FormRow
           label="Command"
           htmlFor={`${ids}-command`}
-          hint="Runs with your shell in the workspace folder, or your home folder for chats outside one. It reads the event as JSON on stdin."
+          hint="Required. Runs with your shell in the workspace folder, or your home folder for chats outside one. It reads the event as JSON on stdin."
         >
           <Textarea
             id={`${ids}-command`}
@@ -929,7 +938,7 @@ function AddHookSheet({
             htmlFor={`${ids}-timeout`}
             hint={`Seconds, up to ${HOOK_MAX_TIMEOUT_SECONDS}.`}
             error={
-              parsedTimeout === null
+              timeoutInvalid
                 ? `Enter a whole number from 1 to ${HOOK_MAX_TIMEOUT_SECONDS}.`
                 : undefined
             }
@@ -940,7 +949,7 @@ function AddHookSheet({
                 value={timeout}
                 inputMode="numeric"
                 placeholder={String(HOOK_DEFAULT_TIMEOUT_SECONDS)}
-                aria-invalid={parsedTimeout === null || undefined}
+                aria-invalid={timeoutInvalid || undefined}
                 aria-describedby={describedBy}
                 onChange={(change) => setTimeoutField(change.target.value)}
               />
