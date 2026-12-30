@@ -146,6 +146,8 @@ fn launch(calls: &std::path::Path) -> (AppHarness, Arc<AppPages>) {
     let mut app = AppHarness::launch(Options::default().with_workspace("Boards"));
     app.finish_lm_studio_onboarding();
     add_fixture_server(&app, &["--apps", &calls.to_string_lossy()]);
+    // A turn goes on without a connector that is not up in time.
+    crate::mcp_turn::connect_as_a_save_does(&mut app, "mcp-fixture");
     let pages = use_pages(&mut app);
     (app, pages)
 }
