@@ -207,6 +207,12 @@ class AidenAppearanceAndAuroraParityTest {
         assertTrue(noFailed.allows(AgentRunActivityStatus.COMPLETE))
         assertTrue(noFailed.allows(AgentRunActivityStatus.CANCELLED))
 
+        // Turning off only finishedRunsEnabled still allows FAILED when runFailedEnabled is on.
+        val noFinished = AidenNotificationPreferences(finishedRunsEnabled = false, runFailedEnabled = true)
+        assertTrue(noFinished.allows(AgentRunActivityStatus.FAILED))
+        assertFalse(noFinished.allows(AgentRunActivityStatus.COMPLETE))
+        assertFalse(noFinished.allows(AgentRunActivityStatus.CANCELLED))
+
         // Legacy JSON missing the new fields decodes cleanly with privacy-safe defaults.
         val dir = tempFolder.newFolder("notif-legacy")
         File(dir, AidenNotificationPreferencesStore.FILE_NAME).writeText(

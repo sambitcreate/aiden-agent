@@ -83,14 +83,19 @@
                 android:layout_weight="1">
 
                 <ImageView
+                    android:id="@+id/widget_quick_inbox"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_gravity="center"
                     android:background="@drawable/widget_pill_bg"
-                    android:contentDescription="@string/widget_quick_camera"
+                    android:clickable="true"
+                    android:contentDescription="@string/widget_quick_inbox"
+                    android:focusable="true"
                     android:padding="13dp"
                     android:scaleType="centerInside"
-                    android:src="@drawable/ic_widget_camera" />
+                    android:src="@drawable/ic_nav_inbox_outlined"
+                    android:tint="@color/widget_text_primary"
+                    tools:ignore="UseAppTint" />
             </FrameLayout>
 
             <FrameLayout
@@ -122,13 +127,13 @@
                 android:layout_weight="1">
 
                 <ImageView
-                    android:id="@+id/widget_quick_inbox"
+                    android:id="@+id/widget_quick_workspaces"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_gravity="center"
                     android:background="@drawable/widget_pill_bg"
                     android:clickable="true"
-                    android:contentDescription="@string/widget_quick_inbox"
+                    android:contentDescription="@string/shell_area_workspaces"
                     android:focusable="true"
                     android:padding="13dp"
                     android:scaleType="centerInside"

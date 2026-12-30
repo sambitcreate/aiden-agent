@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -15,6 +16,8 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -43,6 +46,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -195,6 +199,135 @@ internal class AidenLiveVoicePlaybackQueue(private val maxBytes: Int) {
 }
 
 /**
+ * Atomic generation-fenced lifecycle state for [AndroidAidenLiveVoiceAudioEngine].
+ * Ensures a superseded `start()` can never clear the `active` flag of a newer call.
+ */
+internal class AidenLiveVoiceEngineLifecycle {
+    private data class State(val generation: Long, val active: Boolean)
+
+    private val state = AtomicReference(State(generation = 0L, active = false))
+
+    val generation: Long
+        get() = state.get().generation
+
+    val isActive: Boolean
+        get() = state.get().active
+
+    fun beginStart(): Long {
+        while (true) {
+            val current = state.get()
+            val next = State(generation = current.generation + 1L, active = true)
+            if (state.compareAndSet(current, next)) return next.generation
+        }
+    }
+
+    fun stop(): Long {
+        while (true) {
+            val current = state.get()
+            val next = State(generation = current.generation + 1L, active = false)
+            if (state.compareAndSet(current, next)) return next.generation
+        }
+    }
+
+    /** Clears `active` only when [expectedGeneration] is still the latest generation. */
+    fun deactivateIfCurrent(expectedGeneration: Long): Boolean {
+        while (true) {
+            val current = state.get()
+            if (current.generation != expectedGeneration) return false
+            if (!current.active) return true
+            val next = State(generation = current.generation, active = false)
+            if (state.compareAndSet(current, next)) return true
+        }
+    }
+
+    fun isCurrent(expectedGeneration: Long): Boolean {
+        val current = state.get()
+        return current.active && current.generation == expectedGeneration
+    }
+}
+
+/**
+ * Pure headset detection shared between the hardware engine and JVM unit tests.
+ * Recognizes wired headsets/headphones, USB headsets, Bluetooth SCO/A2DP, and
+ * (on API 31+) BLE headsets.
+ */
+internal fun aidenHasConnectedHeadset(
+    deviceTypes: Iterable<Int>,
+    bleHeadsetType: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        AudioDeviceInfo.TYPE_BLE_HEADSET
+    } else {
+        null
+    }
+): Boolean = deviceTypes.any { type ->
+    type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+        (bleHeadsetType != null && type == bleHeadsetType)
+}
+
+/**
+ * Tracks speakerphone vs headset routing for one active call. When a headset is
+ * already connected at call start, speakerphone defaults to `false` (and the
+ * controller's immediate post-start default `setSpeakerphone(true)` sync does
+ * not override the headset). Plugging or unplugging a headset mid-call re-routes
+ * dynamically.
+ */
+internal class AidenLiveVoiceAudioRouteState {
+    @Volatile
+    var speakerphoneOn: Boolean = true
+        private set
+
+    private var suppressInitialSpeakerTrue: Boolean = false
+    private var restoreSpeakerOnHeadsetDisconnect: Boolean = false
+
+    fun onCallStart(headsetConnected: Boolean) {
+        speakerphoneOn = !headsetConnected
+        suppressInitialSpeakerTrue = headsetConnected
+        restoreSpeakerOnHeadsetDisconnect = false
+    }
+
+    /** Returns true when the audio route should be re-applied. */
+    fun onSetSpeakerphone(enabled: Boolean, headsetConnected: Boolean): Boolean {
+        if (suppressInitialSpeakerTrue && enabled && headsetConnected) {
+            suppressInitialSpeakerTrue = false
+            return false
+        }
+        suppressInitialSpeakerTrue = false
+        restoreSpeakerOnHeadsetDisconnect = false
+        speakerphoneOn = enabled
+        return true
+    }
+
+    /** Returns true so the newly connected headset becomes the active route. */
+    fun onHeadsetConnected(): Boolean {
+        suppressInitialSpeakerTrue = false
+        if (speakerphoneOn) {
+            restoreSpeakerOnHeadsetDisconnect = true
+            speakerphoneOn = false
+        }
+        return true
+    }
+
+    /** Returns true so audio re-routes cleanly away from the removed headset. */
+    fun onHeadsetDisconnected(headsetStillConnected: Boolean): Boolean {
+        suppressInitialSpeakerTrue = false
+        if (!headsetStillConnected && restoreSpeakerOnHeadsetDisconnect) {
+            restoreSpeakerOnHeadsetDisconnect = false
+            speakerphoneOn = true
+        }
+        return true
+    }
+
+    fun reset() {
+        speakerphoneOn = true
+        suppressInitialSpeakerTrue = false
+        restoreSpeakerOnHeadsetDisconnect = false
+    }
+}
+
+/**
  * Full-duplex Live call audio: `AudioRecord` on `VOICE_COMMUNICATION` at
  * 16 kHz with echo cancellation and noise suppression when available, and a
  * low-latency `AudioTrack` at 24 kHz for the computer's replies. Audio focus,
@@ -211,13 +344,11 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     private val _speakerLevel = MutableStateFlow(0f)
     override val speakerLevel: StateFlow<Float> = _speakerLevel.asStateFlow()
 
-    private val engineGeneration = AtomicLong(0)
+    private val lifecycle = AidenLiveVoiceEngineLifecycle()
     private val playbackGeneration = AtomicLong(0)
-    private val active = AtomicBoolean(false)
     private val trackLock = Any()
     @Volatile private var muted = false
     @Volatile private var pausedBySystem = false
-    @Volatile private var speakerphoneOn = true
     @Volatile private var micLevelValue = 0f
     @Volatile private var speakerLevelValue = 0f
     @Volatile private var onAudioFocusLost: (() -> Unit)? = null
@@ -228,10 +359,11 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     @Volatile private var activeTrack: AudioTrack? = null
 
     // Hardware lifecycle, focus and route state are touched only on the serial audio executor.
+    private val routeState = AidenLiveVoiceAudioRouteState()
     private var focusRequest: AudioFocusRequest? = null
     private var previousAudioMode: Int? = null
     private var previousSpeakerphoneOn: Boolean? = null
-    private var previousCommunicationDevice: AudioDeviceInfo? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var bluetoothScoRequested = false
     private var routeApplied = false
 
@@ -239,17 +371,16 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     private val playbackSignal = Channel<Unit>(Channel.CONFLATED)
 
     override suspend fun start(): Flow<ByteArray> {
-        val generation = engineGeneration.incrementAndGet()
-        active.set(true)
+        val generation = lifecycle.beginStart()
         pausedBySystem = false
         return withContext(AUDIO_DISPATCHER) {
             if (!isCurrent(generation)) {
-                active.set(false)
+                lifecycle.deactivateIfCurrent(generation)
                 throw CancellationException("Live voice audio was stopped.")
             }
             teardownOnExecutor()
             if (!isCurrent(generation)) {
-                active.set(false)
+                lifecycle.deactivateIfCurrent(generation)
                 throw CancellationException("Live voice audio was stopped.")
             }
             var pendingRecorder: AudioRecord? = null
@@ -281,12 +412,12 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
                 focusRequest = focus
                 previousAudioMode = manager.mode
                 runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    previousCommunicationDevice = manager.communicationDevice
-                } else {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                     previousSpeakerphoneOn = legacySpeakerphoneOn(manager)
                 }
+                routeState.onCallStart(hasConnectedHeadset(manager))
                 routeApplied = true
+                registerAudioDeviceCallbackOnExecutor(manager, generation)
                 applyRouteOnExecutor(manager)
                 ensureCurrent(generation)
 
@@ -315,22 +446,22 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
                 ensureCurrent(generation)
                 captureFlow(capture, generation)
             } catch (error: CancellationException) {
-                active.set(false)
+                lifecycle.deactivateIfCurrent(generation)
                 if (!runtimeRegistered) cleanupPendingStart(pendingScope, pendingCapture, pendingRecorder, pendingEcho, pendingNoise, pendingTrack)
                 teardownOnExecutor()
                 throw error
             } catch (error: AidenLiveVoiceAudioError) {
-                active.set(false)
+                lifecycle.deactivateIfCurrent(generation)
                 if (!runtimeRegistered) cleanupPendingStart(pendingScope, pendingCapture, pendingRecorder, pendingEcho, pendingNoise, pendingTrack)
                 teardownOnExecutor()
                 throw error
             } catch (_: SecurityException) {
-                active.set(false)
+                lifecycle.deactivateIfCurrent(generation)
                 if (!runtimeRegistered) cleanupPendingStart(pendingScope, pendingCapture, pendingRecorder, pendingEcho, pendingNoise, pendingTrack)
                 teardownOnExecutor()
                 throw AidenLiveVoiceAudioError.PermissionDenied
             } catch (_: Exception) {
-                active.set(false)
+                lifecycle.deactivateIfCurrent(generation)
                 if (!runtimeRegistered) cleanupPendingStart(pendingScope, pendingCapture, pendingRecorder, pendingEcho, pendingNoise, pendingTrack)
                 teardownOnExecutor()
                 throw AidenLiveVoiceAudioError.Unavailable
@@ -344,8 +475,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
      * hardware release and audio-state restoration on the serial audio executor.
      */
     override fun stop() {
-        engineGeneration.incrementAndGet()
-        active.set(false)
+        lifecycle.stop()
         pausedBySystem = false
         playbackGeneration.incrementAndGet()
         playbackQueue.clear()
@@ -370,10 +500,11 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     }
 
     override fun setSpeakerphone(enabled: Boolean) {
-        speakerphoneOn = enabled
         AUDIO_EXECUTOR.execute {
-            if (!active.get() || !routeApplied) return@execute
-            val manager = audioManager ?: return@execute
+            val manager = audioManager
+            val headsetConnected = manager != null && hasConnectedHeadset(manager)
+            if (!routeState.onSetSpeakerphone(enabled, headsetConnected)) return@execute
+            if (!lifecycle.isActive || !routeApplied || manager == null) return@execute
             runCatching { applyRouteOnExecutor(manager) }
         }
     }
@@ -411,7 +542,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
             val track = activeTrack ?: return
             AUDIO_EXECUTOR.execute {
                 synchronized(trackLock) {
-                    if (activeTrack === track && active.get() && !pausedBySystem) {
+                    if (activeTrack === track && lifecycle.isActive && !pausedBySystem) {
                         runCatching { track.play() }
                     }
                 }
@@ -423,7 +554,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
         if (pcm.isEmpty() || pcm.size % 2 != 0) return
         if (pausedBySystem) return
         val current = runtime ?: return
-        if (!active.get() || current.generation != engineGeneration.get()) return
+        if (!lifecycle.isCurrent(current.generation)) return
         playbackQueue.enqueue(pcm, playbackGeneration.get())
         playbackSignal.trySend(Unit)
     }
@@ -640,7 +771,57 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
         }
     }
 
+    private fun hasConnectedHeadset(manager: AudioManager): Boolean {
+        val outputTypes = runCatching {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        }.getOrDefault(emptyList())
+        if (aidenHasConnectedHeadset(outputTypes)) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val communicationTypes = runCatching {
+                manager.availableCommunicationDevices.map { it.type }
+            }.getOrDefault(emptyList())
+            if (aidenHasConnectedHeadset(communicationTypes)) return true
+        }
+        return false
+    }
+
+    private fun registerAudioDeviceCallbackOnExecutor(manager: AudioManager, generation: Long) {
+        audioDeviceCallback?.let { existing ->
+            runCatching { manager.unregisterAudioDeviceCallback(existing) }
+            audioDeviceCallback = null
+        }
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (!aidenHasConnectedHeadset(addedDevices.map { it.type })) return
+                AUDIO_EXECUTOR.execute {
+                    if (!isCurrent(generation) || !routeApplied) return@execute
+                    val currentManager = audioManager ?: return@execute
+                    if (routeState.onHeadsetConnected()) {
+                        runCatching { applyRouteOnExecutor(currentManager) }
+                    }
+                }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (!aidenHasConnectedHeadset(removedDevices.map { it.type })) return
+                AUDIO_EXECUTOR.execute {
+                    if (!isCurrent(generation) || !routeApplied) return@execute
+                    val currentManager = audioManager ?: return@execute
+                    val stillConnected = hasConnectedHeadset(currentManager)
+                    if (routeState.onHeadsetDisconnected(stillConnected)) {
+                        runCatching { applyRouteOnExecutor(currentManager) }
+                    }
+                }
+            }
+        }
+        runCatching {
+            manager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+            audioDeviceCallback = callback
+        }
+    }
+
     private fun applyRouteOnExecutor(manager: AudioManager) {
+        val speakerphoneOn = routeState.speakerphoneOn
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = manager.availableCommunicationDevices
             val preferredTypes = if (speakerphoneOn) {
@@ -650,6 +831,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
                     AudioDeviceInfo.TYPE_BLE_HEADSET,
                     AudioDeviceInfo.TYPE_USB_HEADSET,
                     AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
                     AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
                     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                 )
@@ -661,7 +843,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
                 manager.clearCommunicationDevice()
             }
         } else {
-            applyLegacyRoute(manager)
+            applyLegacyRoute(manager, speakerphoneOn)
         }
     }
 
@@ -669,12 +851,17 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     private fun legacySpeakerphoneOn(manager: AudioManager): Boolean = manager.isSpeakerphoneOn
 
     @Suppress("DEPRECATION")
-    private fun applyLegacyRoute(manager: AudioManager) {
-        val bluetoothAvailable = runCatching {
+    private fun applyLegacyRoute(manager: AudioManager, speakerphoneOn: Boolean) {
+        val outputs = runCatching {
             manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-        }.getOrDefault(false)
-        if (!speakerphoneOn && bluetoothAvailable) {
+        }.getOrDefault(emptyArray())
+        val wiredOrUsbConnected = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        val bluetoothAvailable = outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        if (!speakerphoneOn && !wiredOrUsbConnected && bluetoothAvailable) {
             if (!bluetoothScoRequested) {
                 runCatching { manager.startBluetoothSco() }
                 bluetoothScoRequested = true
@@ -692,7 +879,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     }
 
     private fun isCurrent(generation: Long): Boolean =
-        active.get() && engineGeneration.get() == generation
+        lifecycle.isCurrent(generation)
 
     private fun ensureCurrent(generation: Long) {
         if (!isCurrent(generation)) throw CancellationException("Live voice audio was stopped.")
@@ -755,27 +942,26 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     private fun restoreAudioStateOnExecutor() {
         val manager = audioManager
         if (manager != null) {
+            audioDeviceCallback?.let { callback ->
+                runCatching { manager.unregisterAudioDeviceCallback(callback) }
+            }
             focusRequest?.let { focus -> runCatching { manager.abandonAudioFocusRequest(focus) } }
             previousAudioMode?.let { mode -> runCatching { manager.mode = mode } }
             if (routeApplied) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val previous = previousCommunicationDevice
-                    if (previous != null) {
-                        runCatching { manager.setCommunicationDevice(previous) }
-                    } else {
-                        runCatching { manager.clearCommunicationDevice() }
-                    }
+                    runCatching { manager.clearCommunicationDevice() }
                 } else {
                     restoreLegacyRoute(manager)
                 }
             }
         }
+        audioDeviceCallback = null
         focusRequest = null
         previousAudioMode = null
-        previousCommunicationDevice = null
         previousSpeakerphoneOn = null
         bluetoothScoRequested = false
         routeApplied = false
+        routeState.reset()
     }
 
     @Suppress("DEPRECATION")
@@ -825,8 +1011,8 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     )
 
     companion object {
-        /** Four seconds of 24 kHz mono PCM16 audio. */
-        const val MAX_PLAYBACK_QUEUE_BYTES = 192 * 1024
+        /** ~4.3 minutes (12 MiB) of 24 kHz mono PCM16 audio so unpaced host replies aren't dropped while staying bounded. */
+        const val MAX_PLAYBACK_QUEUE_BYTES = 12 * 1024 * 1024
         private const val CHUNK_MS = 40
         private const val CHUNK_BYTES = AidenLiveVoiceWire.INPUT_SAMPLE_RATE * CHUNK_MS / 1_000 * 2
         private const val CAPTURE_EXIT_TIMEOUT_MS = 1_000L

@@ -13,6 +13,91 @@ import androidx.core.content.ContextCompat
 import sbtbiswas.AidenOnTheGo.AidenOnTheGoApp
 
 /**
+ * Coordinates `startForegroundService()` and `stopService()` so a rapid run
+ * completion right after `startForegroundService()` never stops the service
+ * before `onStartCommand` fulfills Android's `startForeground()` contract.
+ */
+internal class AidenActiveRunServiceCoordinator {
+    private val lock = Any()
+    private var pendingStartCount = 0
+    private var stopPending = false
+    private var isForeground = false
+
+    fun beginStart() {
+        synchronized(lock) {
+            pendingStartCount += 1
+            stopPending = false
+        }
+    }
+
+    fun onStartFailed() {
+        synchronized(lock) {
+            if (pendingStartCount > 0) pendingStartCount -= 1
+            if (pendingStartCount == 0) stopPending = false
+        }
+    }
+
+    /**
+     * Returns `true` when the caller may call `context.stopService()` immediately.
+     * When a `startForegroundService()` call is still pending delivery to
+     * `onStartCommand()`, returns `false` and marks the stop to execute right
+     * after `startForeground()` completes.
+     */
+    fun requestStop(): Boolean = synchronized(lock) {
+        if (pendingStartCount > 0) {
+            stopPending = true
+            false
+        } else {
+            stopPending = false
+            true
+        }
+    }
+
+    fun hasPendingForegroundStart(): Boolean = synchronized(lock) {
+        pendingStartCount > 0
+    }
+
+    /**
+     * Called inside `onStartCommand()` AFTER `startForeground()` succeeds.
+     * Returns `true` when the service should immediately tear down foreground
+     * state and stop itself.
+     */
+    fun onStartCommandHandled(isStopIntent: Boolean): Boolean = synchronized(lock) {
+        isForeground = true
+        if (pendingStartCount > 0) pendingStartCount -= 1
+        if (isStopIntent) stopPending = true
+        val shouldStop = stopPending && pendingStartCount == 0
+        if (shouldStop) {
+            stopPending = false
+            isForeground = false
+        }
+        shouldStop
+    }
+
+    fun onForegroundStartFailed() {
+        synchronized(lock) {
+            isForeground = false
+            if (pendingStartCount > 0) pendingStartCount -= 1
+            if (pendingStartCount == 0) stopPending = false
+        }
+    }
+
+    fun onDestroyed() {
+        synchronized(lock) {
+            isForeground = false
+        }
+    }
+
+    fun resetForTest() {
+        synchronized(lock) {
+            pendingStartCount = 0
+            stopPending = false
+            isForeground = false
+        }
+    }
+}
+
+/**
  * Foreground service that keeps the calm ongoing run notification alive while
  * active runs are being monitored. Starting or updating it from the background
  * without foreground privileges is declined silently instead of crashing.
@@ -26,13 +111,12 @@ class AidenActiveRunService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForegroundAndSelf()
-            return START_NOT_STICKY
-        }
+        val isStopAction = intent?.action == ACTION_STOP
         val activeRuns = intent?.getIntExtra(EXTRA_ACTIVE_RUNS, 0) ?: 0
-        if (activeRuns <= 0) {
-            stopForegroundAndSelf()
+        val isStopIntent = isStopAction || activeRuns <= 0
+        val needsForegroundFulfillment = !isStopIntent || coordinator.hasPendingForegroundStart()
+        if (!needsForegroundFulfillment) {
+            stopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
         val status = intent?.getStringExtra(EXTRA_STATUS)
@@ -44,29 +128,39 @@ class AidenActiveRunService : Service() {
             null
         }
         val notification = liveNotificationManager.buildActiveRunsNotification(
-            activeRuns = activeRuns,
+            activeRuns = activeRuns.coerceAtLeast(1),
             status = status,
             progressPercent = progressPercent
         )
         if (!startForegroundSafely(notification)) {
-            stopForegroundAndSelf()
+            coordinator.onForegroundStartFailed()
+            stopForegroundAndSelf(startId)
             return START_NOT_STICKY
+        }
+        if (coordinator.onStartCommandHandled(isStopIntent = isStopIntent)) {
+            stopForegroundAndSelf(startId)
         }
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopForegroundAndSelf()
+        coordinator.onDestroyed()
+        stopForegroundAndSelf(startId)
     }
 
     override fun onDestroy() {
+        coordinator.onDestroyed()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
-    private fun stopForegroundAndSelf() {
+    private fun stopForegroundAndSelf(startId: Int? = null) {
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (startId != null) {
+            stopSelf(startId)
+        } else {
+            stopSelf()
+        }
     }
 
     private fun startForegroundSafely(notification: Notification): Boolean =
@@ -111,6 +205,7 @@ class AidenActiveRunService : Service() {
         const val EXTRA_STATUS = "sbtbiswas.AidenOnTheGo.notifications.extra.STATUS"
         const val EXTRA_PROGRESS_PERCENT = "sbtbiswas.AidenOnTheGo.notifications.extra.PROGRESS_PERCENT"
         const val NOTIFICATION_ID = AidenRemoteLiveNotificationManager.ACTIVE_RUNS_NOTIFICATION_ID
+        internal val coordinator = AidenActiveRunServiceCoordinator()
 
         fun start(
             context: Context,
@@ -140,6 +235,7 @@ class AidenActiveRunService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!coordinator.requestStop()) return
             try {
                 context.stopService(Intent(context, AidenActiveRunService::class.java))
             } catch (_: RuntimeException) {
@@ -148,30 +244,39 @@ class AidenActiveRunService : Service() {
         }
 
         private fun startSafely(context: Context, intent: Intent) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            coordinator.beginStart()
+            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 startForegroundServiceApi31(context, intent)
             } else {
                 try {
                     ContextCompat.startForegroundService(context, intent)
+                    true
                 } catch (_: IllegalStateException) {
                     // Background launch refused; there is no foreground privilege to monitor runs.
+                    false
                 } catch (_: SecurityException) {
                     // Missing permission or restricted profile; skip the foreground service.
+                    false
                 }
+            }
+            if (!started) {
+                coordinator.onStartFailed()
             }
         }
 
         @RequiresApi(Build.VERSION_CODES.S)
-        private fun startForegroundServiceApi31(context: Context, intent: Intent) {
-            try {
-                ContextCompat.startForegroundService(context, intent)
-            } catch (_: ForegroundServiceStartNotAllowedException) {
-                // The app is in the background without foreground privileges; stay quiet.
-            } catch (_: IllegalStateException) {
-                // Service start restricted; never crash from a notification update.
-            } catch (_: SecurityException) {
-                // Foreground-service permission absent in this profile.
-            }
+        private fun startForegroundServiceApi31(context: Context, intent: Intent): Boolean = try {
+            ContextCompat.startForegroundService(context, intent)
+            true
+        } catch (_: ForegroundServiceStartNotAllowedException) {
+            // The app is in the background without foreground privileges; stay quiet.
+            false
+        } catch (_: IllegalStateException) {
+            // Service start restricted; never crash from a notification update.
+            false
+        } catch (_: SecurityException) {
+            // Foreground-service permission absent in this profile.
+            false
         }
     }
 }

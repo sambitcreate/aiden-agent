@@ -9,6 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.notifications.AidenDeepLink
+import sbtbiswas.AidenOnTheGo.notifications.AidenNavigationDestination
+import sbtbiswas.AidenOnTheGo.widgets.AidenQuickActionsWidgetProvider
 import sbtbiswas.AidenOnTheGo.widgets.AidenWidgetDisplayModel
 import sbtbiswas.AidenOnTheGo.widgets.AidenWidgetLinks
 import sbtbiswas.AidenOnTheGo.widgets.AidenWidgetQuickAction
@@ -214,8 +217,23 @@ class AidenWidgetsTest {
         assertEquals("aiden-otg://new-chat", AidenWidgetLinks.quickActionUri(AidenWidgetQuickAction.NEW_CHAT))
         assertEquals("aiden-otg://live-voice", AidenWidgetLinks.quickActionUri(AidenWidgetQuickAction.LIVE_VOICE))
         assertEquals("aiden-otg://inbox", AidenWidgetLinks.quickActionUri(AidenWidgetQuickAction.INBOX))
+        assertEquals("aiden-otg://workspaces", AidenWidgetLinks.quickActionUri(AidenWidgetQuickAction.WORKSPACES))
         assertEquals("aiden-otg://bots", AidenWidgetLinks.quickActionUri(AidenWidgetQuickAction.BOTS))
-        assertEquals(4, AidenWidgetQuickAction.entries.map { it.uri }.distinct().size)
+        assertEquals(5, AidenWidgetQuickAction.entries.map { it.uri }.distinct().size)
+
+        // Every quick action target bound by the widget provider has a distinct view ID,
+        // distinct request code, and parses into its matching in-app navigation destination.
+        val bindings = AidenQuickActionsWidgetProvider.QUICK_ACTION_BINDINGS
+        assertEquals(AidenWidgetQuickAction.entries.size, bindings.size)
+        assertEquals(bindings.size, bindings.map { it.viewId }.distinct().size)
+        assertEquals(bindings.size, bindings.map { it.requestCode }.distinct().size)
+        assertEquals(AidenWidgetQuickAction.entries.toSet(), bindings.map { it.action }.toSet())
+
+        assertEquals(AidenNavigationDestination.NewChat, AidenDeepLink.parse(AidenWidgetLinks.NEW_CHAT)?.destination)
+        assertEquals(AidenNavigationDestination.LiveVoice(), AidenDeepLink.parse(AidenWidgetLinks.LIVE_VOICE)?.destination)
+        assertEquals(AidenNavigationDestination.Inbox, AidenDeepLink.parse(AidenWidgetLinks.INBOX)?.destination)
+        assertEquals(AidenNavigationDestination.Workspaces, AidenDeepLink.parse(AidenWidgetLinks.WORKSPACES)?.destination)
+        assertEquals(AidenNavigationDestination.Bots, AidenDeepLink.parse(AidenWidgetLinks.BOTS)?.destination)
     }
 
     @Test

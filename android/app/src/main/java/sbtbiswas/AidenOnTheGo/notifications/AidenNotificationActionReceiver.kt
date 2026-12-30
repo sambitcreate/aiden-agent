@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.notifications
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -195,9 +196,17 @@ class AidenNotificationActionDispatcher {
  * actions, validates them, hands them to the shared dispatcher off the main
  * thread, and updates the notification surface only after delivery succeeds.
  */
-class AidenNotificationActionReceiver : BroadcastReceiver() {
+class AidenNotificationActionReceiver internal constructor(
+    private val isDeviceLockedProvider: (Context) -> Boolean
+) : BroadcastReceiver() {
+    constructor() : this({ context ->
+        (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isDeviceLocked == true
+    })
+
     override fun onReceive(context: Context?, intent: Intent?) {
+        val safeContext = context ?: return
         val safeIntent = intent ?: return
+        if (isDeviceLockedProvider(safeContext)) return
         val remoteInput = RemoteInput.getResultsFromIntent(safeIntent)
         val replyText = remoteInput
             ?.getCharSequence(AidenNotificationActionContract.REMOTE_INPUT_REPLY)
@@ -211,7 +220,7 @@ class AidenNotificationActionReceiver : BroadcastReceiver() {
             promptId = safeIntent.getStringExtra(AidenNotificationActionContract.EXTRA_PROMPT_ID),
             replyText = replyText
         ) ?: return
-        val appContext = context?.applicationContext ?: return
+        val appContext = safeContext.applicationContext ?: return
         // Touch the lazy container so its dispatcher handler is registered before dispatch.
         val app = appContext as? AidenOnTheGoApp
         val manager = if (app != null) {

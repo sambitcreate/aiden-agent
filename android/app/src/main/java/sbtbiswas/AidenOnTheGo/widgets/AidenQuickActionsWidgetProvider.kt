@@ -40,10 +40,9 @@ class AidenQuickActionsWidgetProvider : AppWidgetProvider() {
         } else {
             views.setViewVisibility(R.id.widget_quick_badge, View.GONE)
         }
-        bindAction(views, context, R.id.widget_quick_new_chat, REQUEST_NEW_CHAT, AidenWidgetQuickAction.NEW_CHAT)
-        bindAction(views, context, R.id.widget_quick_live_voice, REQUEST_LIVE_VOICE, AidenWidgetQuickAction.LIVE_VOICE)
-        bindAction(views, context, R.id.widget_quick_inbox, REQUEST_INBOX, AidenWidgetQuickAction.INBOX)
-        bindAction(views, context, R.id.widget_quick_bots, REQUEST_BOTS, AidenWidgetQuickAction.BOTS)
+        QUICK_ACTION_BINDINGS.forEach { binding ->
+            bindAction(views, context, binding.viewId, binding.requestCode, binding.action)
+        }
         views.setOnClickPendingIntent(
             R.id.widget_quick_badge,
             aidenWidgetPendingIntent(context, REQUEST_BADGE_INBOX, AidenWidgetLinks.INBOX)
@@ -62,11 +61,26 @@ class AidenQuickActionsWidgetProvider : AppWidgetProvider() {
         views.setOnClickPendingIntent(viewId, intent)
     }
 
-    private companion object {
+    internal data class QuickActionBinding(
+        val viewId: Int,
+        val requestCode: Int,
+        val action: AidenWidgetQuickAction
+    )
+
+    internal companion object {
         const val REQUEST_NEW_CHAT = 0x4101
         const val REQUEST_LIVE_VOICE = 0x4102
         const val REQUEST_INBOX = 0x4103
         const val REQUEST_BOTS = 0x4104
         const val REQUEST_BADGE_INBOX = 0x4105
+        const val REQUEST_WORKSPACES = 0x4106
+
+        val QUICK_ACTION_BINDINGS = listOf(
+            QuickActionBinding(R.id.widget_quick_new_chat, REQUEST_NEW_CHAT, AidenWidgetQuickAction.NEW_CHAT),
+            QuickActionBinding(R.id.widget_quick_inbox, REQUEST_INBOX, AidenWidgetQuickAction.INBOX),
+            QuickActionBinding(R.id.widget_quick_live_voice, REQUEST_LIVE_VOICE, AidenWidgetQuickAction.LIVE_VOICE),
+            QuickActionBinding(R.id.widget_quick_workspaces, REQUEST_WORKSPACES, AidenWidgetQuickAction.WORKSPACES),
+            QuickActionBinding(R.id.widget_quick_bots, REQUEST_BOTS, AidenWidgetQuickAction.BOTS)
+        )
     }
 }

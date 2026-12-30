@@ -913,7 +913,7 @@ class AidenChatViewModel(
                     responseText = text,
                     timeline = timeline,
                     pendingApprovalId = approval?.id,
-                    pendingQuestionId = question?.id
+                    pendingQuestion = question
                 )
             }.throttleLatest(LIVE_NOTIFICATION_PERIOD_MILLIS) { input ->
                 val state = input.state
@@ -1389,7 +1389,7 @@ class AidenChatViewModel(
         val responseText: String,
         val timeline: AidenGenerationTimeline?,
         val pendingApprovalId: String?,
-        val pendingQuestionId: String?
+        val pendingQuestion: AidenPendingQuestion?
     )
 
     private fun publishLiveNotification(input: LiveNotificationInput) {
@@ -1400,7 +1400,7 @@ class AidenChatViewModel(
         val status = when {
             state == AidenStreamState.WAITING_FOR_APPROVAL -> AgentRunBlockingStatus.status(
                 hasPendingApproval = input.pendingApprovalId != null,
-                hasPendingQuestion = input.pendingQuestionId != null
+                hasPendingQuestion = input.pendingQuestion != null
             )
             state == AidenStreamState.DONE -> AgentRunActivityStatus.COMPLETE
             state == AidenStreamState.ERROR || state == AidenStreamState.INTERRUPTED -> AgentRunActivityStatus.FAILED
@@ -1436,7 +1436,7 @@ class AidenChatViewModel(
             responseExcerpt = responseText,
             runId = phoneStreamId ?: foreignRunId,
             approvalId = if (phoneStreamId != null) input.pendingApprovalId else null,
-            questionId = if (phoneStreamId != null) input.pendingQuestionId else null
+            questionId = aidenSingleQuestionQuickReplyId(phoneStreamId, input.pendingQuestion)
         )
     }
 
@@ -4390,6 +4390,20 @@ class AidenChatViewModel(
             }
         }
     }
+}
+
+/**
+ * Only single-question prompts from a phone-initiated stream may attach notification
+ * Quick Reply, matching `main/services/push/push-events.ts` so multi-question prompts
+ * are never prematurely closed after answering only question 0.
+ */
+internal fun aidenSingleQuestionQuickReplyId(
+    phoneStreamId: String?,
+    pendingQuestion: AidenPendingQuestion?
+): String? = if (phoneStreamId != null && pendingQuestion != null && pendingQuestion.questions.size == 1) {
+    pendingQuestion.id
+} else {
+    null
 }
 
 /** The notice under a send the phone could not settle on its own, as the chat screen shows it. */

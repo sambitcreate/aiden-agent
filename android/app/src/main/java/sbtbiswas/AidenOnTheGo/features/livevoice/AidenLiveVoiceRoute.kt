@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -105,6 +106,14 @@ fun aidenLiveVoiceScreenState(
     micLevel = state.micLevel,
     speakerLevel = state.speakerLevel
 )
+
+/**
+ * Keeps the display awake while a Live Voice call is live (connecting, listening,
+ * thinking, speaking, reconnecting, or transiently paused by system focus) so
+ * screen timeout does not trigger `ON_STOP` and drop the call.
+ */
+internal fun aidenLiveVoiceShouldKeepScreenOn(state: AidenLiveVoiceCallState): Boolean =
+    state.phase.isLive
 
 /** Convenience extension for call-state to screen-state adaptation. */
 fun AidenLiveVoiceCallState.toAidenLiveVoiceScreenState(
@@ -255,6 +264,14 @@ fun AidenLiveVoiceRoute(
 
     val fallbackCallState = remember { MutableStateFlow(AidenLiveVoiceCallState()) }
     val callState by (controller?.state ?: fallbackCallState).collectAsStateWithLifecycle()
+    val view = LocalView.current
+    val isCallLive = aidenLiveVoiceShouldKeepScreenOn(callState)
+    DisposableEffect(view, isCallLive) {
+        view.keepScreenOn = isCallLive
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
     val canStart = isDemoMode || microphoneGranted
     LaunchedEffect(controller, canStart, autoStart, isDemoMode) {
         if (controller == null || !canStart) return@LaunchedEffect

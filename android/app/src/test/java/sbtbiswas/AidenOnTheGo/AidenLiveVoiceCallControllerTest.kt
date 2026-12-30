@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo
 
+import android.media.AudioDeviceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,14 +36,17 @@ import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLiveVoiceAudio
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioError
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioIO
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioRouteState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallController
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallState
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEngineLifecycle
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceFailureKind
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceFocusAction
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePhase
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePlaybackQueue
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceSpeaker
 import sbtbiswas.AidenOnTheGo.features.livevoice.AndroidAidenLiveVoiceAudioEngine
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenHasConnectedHeadset
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceFocusAction
 import sbtbiswas.AidenOnTheGo.networking.AidenLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
@@ -945,11 +949,23 @@ class AidenLiveVoiceCallControllerTest {
     }
 
     @Test
-    fun liveVoicePlaybackQueueBoundsBytesAndEvictsOldestChunks() {
+    fun liveVoicePlaybackQueueBuffersLongRepliesAndBoundsEviction() {
+        assertEquals(12 * 1024 * 1024, AndroidAidenLiveVoiceAudioEngine.MAX_PLAYBACK_QUEUE_BYTES)
         val queue = AidenLiveVoicePlaybackQueue(AndroidAidenLiveVoiceAudioEngine.MAX_PLAYBACK_QUEUE_BYTES)
-        val chunkSize = 64 * 1024
+
+        // 60 seconds of unpaced 24 kHz mono PCM16 (48,000 B/s = 2,880,000 B) fits without dropping.
+        val oneSecondChunk = ByteArray(48_000) { 1 }
+        repeat(60) {
+            queue.enqueue(oneSecondChunk, generation = 1L)
+        }
+        assertEquals(60L * 48_000L, queue.totalBytes)
+        queue.clear()
+        assertEquals(0L, queue.totalBytes)
+
+        // Exceeding the 12 MiB cap evicts the oldest chunks first.
+        val fourMiB = 4 * 1024 * 1024
         for (index in 0 until 4) {
-            queue.enqueue(ByteArray(chunkSize) { index.toByte() }, generation = 1L)
+            queue.enqueue(ByteArray(fourMiB) { index.toByte() }, generation = 1L)
         }
         assertEquals(AndroidAidenLiveVoiceAudioEngine.MAX_PLAYBACK_QUEUE_BYTES.toLong(), queue.totalBytes)
         val first = queue.poll()
@@ -970,6 +986,70 @@ class AidenLiveVoiceCallControllerTest {
         )
         assertEquals(0L, queue.totalBytes)
         assertNull(queue.poll())
+    }
+
+    @Test
+    fun audioEngineLifecycleGuardsActiveFlagByGeneration() {
+        val lifecycle = AidenLiveVoiceEngineLifecycle()
+        val firstGen = lifecycle.beginStart()
+        assertTrue(lifecycle.isActive)
+        assertTrue(lifecycle.isCurrent(firstGen))
+
+        // Quick hang-up and retry: a superseded start() must never clear active for the new call.
+        lifecycle.stop()
+        assertFalse(lifecycle.isActive)
+        assertFalse(lifecycle.isCurrent(firstGen))
+
+        val secondGen = lifecycle.beginStart()
+        assertTrue(lifecycle.isActive)
+        assertTrue(lifecycle.isCurrent(secondGen))
+
+        assertFalse(lifecycle.deactivateIfCurrent(firstGen))
+        assertTrue(lifecycle.isActive)
+        assertTrue(lifecycle.isCurrent(secondGen))
+
+        assertTrue(lifecycle.deactivateIfCurrent(secondGen))
+        assertFalse(lifecycle.isActive)
+        assertFalse(lifecycle.isCurrent(secondGen))
+    }
+
+    @Test
+    fun headsetDetectionAndDynamicRoutingRespectConnectedHeadsets() {
+        assertFalse(aidenHasConnectedHeadset(listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE), bleHeadsetType = 26))
+        assertTrue(aidenHasConnectedHeadset(listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET), bleHeadsetType = null))
+        assertTrue(aidenHasConnectedHeadset(listOf(AudioDeviceInfo.TYPE_WIRED_HEADPHONES), bleHeadsetType = null))
+        assertTrue(aidenHasConnectedHeadset(listOf(AudioDeviceInfo.TYPE_USB_HEADSET), bleHeadsetType = null))
+        assertTrue(aidenHasConnectedHeadset(listOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO), bleHeadsetType = null))
+        assertTrue(aidenHasConnectedHeadset(listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP), bleHeadsetType = null))
+        assertFalse(aidenHasConnectedHeadset(listOf(26), bleHeadsetType = null))
+        assertTrue(aidenHasConnectedHeadset(listOf(26), bleHeadsetType = 26))
+
+        // Starting with a headset already connected defaults speakerphone off and ignores the
+        // controller's initial default `setSpeakerphone(true)` sync while preserving manual toggles.
+        val route = AidenLiveVoiceAudioRouteState()
+        route.onCallStart(headsetConnected = true)
+        assertFalse(route.speakerphoneOn)
+        assertFalse(route.onSetSpeakerphone(enabled = true, headsetConnected = true))
+        assertFalse(route.speakerphoneOn)
+        assertTrue(route.onSetSpeakerphone(enabled = true, headsetConnected = true))
+        assertTrue(route.speakerphoneOn)
+
+        // Starting without a headset defaults speakerphone on; plugging in a headset switches
+        // away from speakerphone, and unplugging restores speakerphone.
+        route.onCallStart(headsetConnected = false)
+        assertTrue(route.speakerphoneOn)
+        assertTrue(route.onHeadsetConnected())
+        assertFalse(route.speakerphoneOn)
+        assertTrue(route.onHeadsetDisconnected(headsetStillConnected = true))
+        assertFalse(route.speakerphoneOn)
+        assertTrue(route.onHeadsetDisconnected(headsetStillConnected = false))
+        assertTrue(route.speakerphoneOn)
+
+        // Starting with a headset connected and then unplugging does not unexpectedly blast speakerphone.
+        route.onCallStart(headsetConnected = true)
+        assertFalse(route.speakerphoneOn)
+        assertTrue(route.onHeadsetDisconnected(headsetStillConnected = false))
+        assertFalse(route.speakerphoneOn)
     }
 
     @Test

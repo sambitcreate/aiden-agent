@@ -142,6 +142,8 @@ class AidenRemoteLiveNotificationManager(
     /**
      * Streams a run's live notification. The extra identifiers enable Approve/Deny
      * and quick-reply notification actions when the run is waiting on the person.
+     * Callers must only supply [questionId] for single-question prompts so multi-question
+     * prompts open the full questionnaire in the chat instead of offering Quick Reply.
      */
     fun showAgentProgressNotification(
         instanceId: String,
@@ -357,6 +359,7 @@ class AidenRemoteLiveNotificationManager(
         approvalId: String?,
         questionId: String?
     ) {
+        if (!supportsAuthenticatedNotificationActions(Build.VERSION.SDK_INT)) return
         if (runId == null || !AidenNotificationActionParser.isSafeIdentifier(instanceId) ||
             !AidenNotificationActionParser.isSafeIdentifier(chatId) ||
             !AidenNotificationActionParser.isSafeIdentifier(runId)
@@ -473,6 +476,14 @@ class AidenRemoteLiveNotificationManager(
     companion object {
         const val ACTIVE_RUNS_NOTIFICATION_ID = 0x0A1D
         internal val SMALL_ICON_RES: Int = R.drawable.ic_stat_aiden
+
+        /**
+         * `Notification.Action.Builder.setAuthenticationRequired(true)` is only enforced on
+         * Android 12 (API 31) and later; omit Approve, Deny, and Reply actions on API 26-30
+         * so locked devices cannot trigger sensitive actions without unlocking.
+         */
+        internal fun supportsAuthenticatedNotificationActions(sdkInt: Int): Boolean =
+            sdkInt >= Build.VERSION_CODES.S
 
         /**
          * Uses Android 16's [Notification.ProgressStyle] for ongoing runs when there is no

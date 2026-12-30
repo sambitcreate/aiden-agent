@@ -10,7 +10,9 @@ import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
 import sbtbiswas.AidenOnTheGo.config.AidenFontSize
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAvatarState
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceMicrophoneAccess
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePhase
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceScreenActions
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceScreenState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceUiCaption
@@ -25,6 +27,7 @@ import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceFrameTargetSize
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceInnerRingScale
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceMicrophoneAccess
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceOuterRingScale
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceShouldKeepScreenOn
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceShowsStartCard
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusDetailResFor
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusDetailResForMessage
@@ -451,5 +454,36 @@ class AidenLiveVoiceUiTest {
         assertEquals(768 to 1024, aidenLiveVoiceFrameTargetSize(3024, 4032))
         assertEquals(800 to 600, aidenLiveVoiceFrameTargetSize(800, 600))
         assertEquals(0 to 0, aidenLiveVoiceFrameTargetSize(0, 600))
+    }
+
+    @Test
+    fun keepScreenOnStaysActiveOnlyDuringLiveCallPhases() {
+        for (phase in listOf(
+            AidenLiveVoicePhase.CONNECTING,
+            AidenLiveVoicePhase.LISTENING,
+            AidenLiveVoicePhase.THINKING,
+            AidenLiveVoicePhase.SPEAKING,
+            AidenLiveVoicePhase.RECONNECTING
+        )) {
+            assertTrue(
+                "Expected keepScreenOn=true for $phase",
+                aidenLiveVoiceShouldKeepScreenOn(AidenLiveVoiceCallState(phase = phase))
+            )
+        }
+        assertTrue(
+            aidenLiveVoiceShouldKeepScreenOn(
+                AidenLiveVoiceCallState(phase = AidenLiveVoicePhase.LISTENING, isPausedBySystem = true)
+            )
+        )
+        for (phase in listOf(
+            AidenLiveVoicePhase.IDLE,
+            AidenLiveVoicePhase.ENDED,
+            AidenLiveVoicePhase.ERROR
+        )) {
+            assertFalse(
+                "Expected keepScreenOn=false for $phase",
+                aidenLiveVoiceShouldKeepScreenOn(AidenLiveVoiceCallState(phase = phase))
+            )
+        }
     }
 }

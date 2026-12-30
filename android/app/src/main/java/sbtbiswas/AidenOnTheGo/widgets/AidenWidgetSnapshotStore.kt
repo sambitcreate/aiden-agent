@@ -145,6 +145,7 @@ enum class AidenWidgetQuickAction(val uri: String) {
     NEW_CHAT(AidenWidgetLinks.NEW_CHAT),
     LIVE_VOICE(AidenWidgetLinks.LIVE_VOICE),
     INBOX(AidenWidgetLinks.INBOX),
+    WORKSPACES(AidenWidgetLinks.WORKSPACES),
     BOTS(AidenWidgetLinks.BOTS)
 }
 
@@ -153,6 +154,7 @@ object AidenWidgetLinks {
     const val NEW_CHAT = "$SCHEME://new-chat"
     const val LIVE_VOICE = "$SCHEME://live-voice"
     const val INBOX = "$SCHEME://inbox"
+    const val WORKSPACES = "$SCHEME://workspaces"
     const val BOTS = "$SCHEME://bots"
 
     private val safeIdPattern = Regex("^[A-Za-z0-9._:-]{1,160}$")

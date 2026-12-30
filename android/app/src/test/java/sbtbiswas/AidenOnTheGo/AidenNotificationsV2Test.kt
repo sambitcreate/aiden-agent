@@ -14,20 +14,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.features.chat.aidenSingleQuestionQuickReplyId
+import sbtbiswas.AidenOnTheGo.models.AidenPendingQuestion
+import sbtbiswas.AidenOnTheGo.models.AidenRemoteQuestion
 import sbtbiswas.AidenOnTheGo.notifications.AidenActiveRunService
+import sbtbiswas.AidenOnTheGo.notifications.AidenActiveRunServiceCoordinator
 import sbtbiswas.AidenOnTheGo.notifications.AidenLiveUpdate
 import sbtbiswas.AidenOnTheGo.notifications.AidenLiveUpdateCritical
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationAction
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionContract
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionDispatcher
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionParser
+import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionReceiver
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionResult
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferences
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferencesStore
+import sbtbiswas.AidenOnTheGo.notifications.AidenRemoteLiveNotificationManager
 import sbtbiswas.AidenOnTheGo.notifications.AidenScheduledRunNotifier
 import sbtbiswas.AidenOnTheGo.notifications.AgentRunActivityStatus
 import sbtbiswas.AidenOnTheGo.notifications.aidenRedactedPublicSummary
 import java.io.File
+import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -90,10 +97,23 @@ class AidenNotificationsV2Test {
 
         val noFinished = AidenNotificationPreferences(finishedRunsEnabled = false)
         assertFalse(noFinished.allows(AgentRunActivityStatus.COMPLETE))
-        assertFalse(noFinished.allows(AgentRunActivityStatus.FAILED))
+        assertTrue(noFinished.allows(AgentRunActivityStatus.FAILED))
         assertFalse(noFinished.allows(AgentRunActivityStatus.CANCELLED))
         assertTrue(noFinished.allows(AgentRunActivityStatus.RUNNING_COMMAND))
         assertTrue(noFinished.allows(AgentRunActivityStatus.WAITING_FOR_ANSWER))
+
+        val noFailed = AidenNotificationPreferences(runFailedEnabled = false)
+        assertFalse(noFailed.allows(AgentRunActivityStatus.FAILED))
+        assertTrue(noFailed.allows(AgentRunActivityStatus.COMPLETE))
+        assertTrue(noFailed.allows(AgentRunActivityStatus.CANCELLED))
+
+        val neitherFinishedNorFailed = AidenNotificationPreferences(
+            finishedRunsEnabled = false,
+            runFailedEnabled = false
+        )
+        assertFalse(neitherFinishedNorFailed.allows(AgentRunActivityStatus.COMPLETE))
+        assertFalse(neitherFinishedNorFailed.allows(AgentRunActivityStatus.CANCELLED))
+        assertFalse(neitherFinishedNorFailed.allows(AgentRunActivityStatus.FAILED))
     }
 
     @Test
@@ -527,10 +547,107 @@ class AidenNotificationsV2Test {
 
     @Test
     fun activeRunServiceStopStopsTheServiceWithoutStartingIt() {
+        AidenActiveRunService.coordinator.resetForTest()
         val context = RecordingServiceContext()
         AidenActiveRunService.stop(context)
         assertEquals(1, context.stopped.size)
         assertTrue(context.started.isEmpty())
+    }
+
+    @Test
+    fun activeRunServiceDefersStopUntilPendingForegroundStartFulfillsContract() {
+        val coordinator = AidenActiveRunServiceCoordinator()
+        // Idle stop calls stopService directly.
+        assertTrue(coordinator.requestStop())
+
+        // Rapid start -> stop before onStartCommand runs must defer stopService.
+        coordinator.beginStart()
+        assertTrue(coordinator.hasPendingForegroundStart())
+        assertFalse(coordinator.requestStop())
+        // Once onStartCommand calls startForeground(), it sees the deferred stop and stops immediately.
+        assertTrue(coordinator.onStartCommandHandled(isStopIntent = false))
+        assertFalse(coordinator.hasPendingForegroundStart())
+
+        // After startForeground() already ran, stop() calls stopService directly.
+        coordinator.beginStart()
+        assertFalse(coordinator.onStartCommandHandled(isStopIntent = false))
+        assertTrue(coordinator.requestStop())
+
+        // A second start before onStartCommand cancels the deferred stop.
+        coordinator.beginStart()
+        assertFalse(coordinator.requestStop())
+        coordinator.beginStart()
+        assertFalse(coordinator.onStartCommandHandled(isStopIntent = false))
+        assertFalse(coordinator.onStartCommandHandled(isStopIntent = false))
+
+        // Two starts followed by stop only stops once the final pending start is fulfilled.
+        coordinator.beginStart()
+        coordinator.beginStart()
+        assertFalse(coordinator.requestStop())
+        assertFalse(coordinator.onStartCommandHandled(isStopIntent = false))
+        assertTrue(coordinator.onStartCommandHandled(isStopIntent = false))
+
+        // Failed startForegroundService rolls back pendingStartCount so stop works normally.
+        coordinator.beginStart()
+        coordinator.onStartFailed()
+        assertFalse(coordinator.hasPendingForegroundStart())
+        assertTrue(coordinator.requestStop())
+    }
+
+    @Test
+    fun authenticatedNotificationActionsRequireAndroid12AndRejectLockedDeviceBroadcasts() {
+        for (sdk in 26..30) {
+            assertFalse(
+                "API $sdk does not enforce setAuthenticationRequired(true)",
+                AidenRemoteLiveNotificationManager.supportsAuthenticatedNotificationActions(sdk)
+            )
+        }
+        for (sdk in 31..36) {
+            assertTrue(
+                "API $sdk enforces setAuthenticationRequired(true)",
+                AidenRemoteLiveNotificationManager.supportsAuthenticatedNotificationActions(sdk)
+            )
+        }
+
+        val dispatched = AtomicBoolean(false)
+        AidenNotificationActionDispatcher.shared.setHandler { dispatched.set(true) }
+        try {
+            val receiver = AidenNotificationActionReceiver { true }
+            receiver.onReceive(RecordingServiceContext(), Intent())
+            assertFalse(dispatched.get())
+        } finally {
+            AidenNotificationActionDispatcher.shared.setHandler(null)
+        }
+    }
+
+    @Test
+    fun quickReplyQuestionIdIsSuppliedOnlyForSingleQuestionPhoneStreams() {
+        val q1 = AidenRemoteQuestion(
+            question = "Deploy now?",
+            header = "Deploy",
+            options = emptyList(),
+            multiSelect = false
+        )
+        val q2 = AidenRemoteQuestion(
+            question = "Which region?",
+            header = "Region",
+            options = emptyList(),
+            multiSelect = false
+        )
+        val single = AidenPendingQuestion(
+            id = "prompt-single",
+            questions = listOf(q1),
+            expiresAt = Instant.parse("2030-01-01T00:00:00Z"),
+            canRespond = true
+        )
+        val multi = single.copy(id = "prompt-multi", questions = listOf(q1, q2))
+        val empty = single.copy(id = "prompt-empty", questions = emptyList())
+
+        assertEquals("prompt-single", aidenSingleQuestionQuickReplyId("stream-1", single))
+        assertNull(aidenSingleQuestionQuickReplyId("stream-1", multi))
+        assertNull(aidenSingleQuestionQuickReplyId("stream-1", empty))
+        assertNull(aidenSingleQuestionQuickReplyId(null, single))
+        assertNull(aidenSingleQuestionQuickReplyId("stream-1", null))
     }
 
     // --- LiveUpdate progress and critical text ---

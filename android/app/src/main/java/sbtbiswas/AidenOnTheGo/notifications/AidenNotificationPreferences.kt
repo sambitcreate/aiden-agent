@@ -42,7 +42,7 @@ data class AidenNotificationPreferences(
     fun allows(status: AgentRunActivityStatus): Boolean = when (status) {
         AgentRunActivityStatus.WAITING_FOR_APPROVAL,
         AgentRunActivityStatus.WAITING_FOR_ANSWER -> approvalsAndQuestionsEnabled
-        AgentRunActivityStatus.FAILED -> finishedRunsEnabled && runFailedEnabled
+        AgentRunActivityStatus.FAILED -> runFailedEnabled
         AgentRunActivityStatus.COMPLETE,
         AgentRunActivityStatus.CANCELLED -> finishedRunsEnabled
         else -> liveUpdatesEnabled
