@@ -211,11 +211,11 @@ fn assert_web_search_flow(app: &mut AppHarness) {
     // Each step down focuses the new heading, and each step back the control that led there.
     app.click_starting("button", "Browse providers");
     app.wait_until("Browse providers takes focus", |a| focused_heading(a, "Browse providers"));
-    assert!(heading(app, 2, "Browse providers"));
+    assert!(heading(app, 1, "Browse providers"));
     let exa = app.starting_with("button", "Exa").expect("the Exa row").key().to_owned();
     app.click_key(&exa);
     app.wait_until("Exa takes focus", |a| focused_heading(a, "Exa"));
-    assert!(heading(app, 2, "Exa"));
+    assert!(heading(app, 1, "Exa"));
     app.click_button("All providers");
     app.wait_until("focus returns to Exa", |a| a.h.focused().as_deref() == Some(exa.as_str()));
     app.click_button("Back to Web Search");

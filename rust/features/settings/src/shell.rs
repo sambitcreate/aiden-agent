@@ -44,7 +44,7 @@ pub const SEARCH_LIVE_KEY: &str = "settings-search-live";
 pub const NAV_KEY: &str = "settings-nav";
 /// The sidebar's scroll viewport (back, search and the grouped nav).
 pub const SIDEBAR_SCROLL_KEY: &str = "settings-sidebar-scroll";
-pub const CONTENT_KEY: &str = "settings-content";
+pub const CONTENT_KEY: &str = aiden_ui::components::settings_subpage::SETTINGS_CONTENT_KEY;
 pub const HEADER_KEY: &str = "settings-header";
 pub const PAGE_KEY: &str = "settings-page";
 pub const PAGE_HEADING_KEY: &str = "settings-page-heading";
@@ -299,8 +299,8 @@ pub fn enter_section(host: &mut dyn SettingsHost, section: SettingsSection) {
     let location: SettingsLocation = settings_location(section, true, host.now_ms());
     if host.settings_ui().section == section {
         let ui = host.settings_ui_mut();
-        // Choosing Connectors again returns to its overview (`#1073` M3).
-        ui.mcp.unmount();
+        // Choosing the section again returns to its page (`#1073` M3, #1189).
+        ui.close_subpages();
         ui.workspace_return = None;
         ui.reveal.clear();
         ui.open_select = None;
@@ -962,8 +962,18 @@ pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     col().w_full().h_full().child(header).child(scroll)
 }
 
+/// Whether a subpage is open: a connector, the search providers, or one a registered page has.
+pub fn subpage_open<H: SettingsHost>(host: &H, section: SettingsSection) -> bool {
+    match section {
+        SettingsSection::Mcp => crate::mcp::open_connector(host).is_some(),
+        SettingsSection::Websearch => crate::web_search::view::providers_open(host),
+        _ => host.page_registry().is_some_and(|registry| registry.subpage_open(host, section)),
+    }
+}
+
 /// `SettingsPage`: owns the single shared `<h1>` heading and description catalog for every
-/// destination (#1137), followed by the tab strip and active section body.
+/// destination (#1137), followed by the tab strip and active section body. An open subpage has its
+/// own heading and takes the place of all three (#1189).
 pub fn settings_page<H: SettingsHost + 'static>(
     host: &H,
     page: &SettingsPage,
@@ -973,14 +983,16 @@ pub fn settings_page<H: SettingsHost + 'static>(
     let active_tab = settings_tab_for(&page.tabs, section);
     let description = settings_description(active_tab, host.platform());
     let select: SelectSection<H> = Rc::new(|s: &mut H, next, tx| open_section(s, next, tx));
-    col()
-        .key(PAGE_KEY)
-        .w_full()
-        .min_w(0.0)
-        .pb(28.0)
-        .child(page_heading(PAGE_HEADING_KEY, page.title, Some(&description), look))
-        .child(page_tabs(page, section, section_body(host, page, section, look), select, look))
-        .children(crate::reveal::light(host, look))
+    let body = section_body(host, page, section, look);
+    let column = col().key(PAGE_KEY).w_full().min_w(0.0).pb(28.0);
+    let column = if subpage_open(host, section) {
+        column.child(body)
+    } else {
+        column
+            .child(page_heading(PAGE_HEADING_KEY, page.title, Some(&description), look))
+            .child(page_tabs(page, section, body, select, look))
+    };
+    column.children(crate::reveal::light(host, look))
 }
 
 /// The active section's page (`origin/main` 12-page consolidated dispatch).

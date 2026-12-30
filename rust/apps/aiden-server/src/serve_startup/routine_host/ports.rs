@@ -11,7 +11,7 @@ use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::proactive::{BotWaitStore, RoutineNoUpdateTracker, render_active_bot_waits};
 use aiden_bots::routine_notes::BotRoutineNotesStore;
 use aiden_bots::scheduled_routines::{
-    BotRoutineExecutorPorts, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
+    BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
     BotRoutineSubmissionOutcome, BotSessionState,
 };
 
@@ -96,6 +96,10 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
             block_on_handle(&self.runtime, async move { bots.answer_queued(&bot_id).await });
         }
         Ok(known)
+    }
+
+    fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+        self.sessions.filed_request(bot_id, request_id)
     }
 
     fn send(

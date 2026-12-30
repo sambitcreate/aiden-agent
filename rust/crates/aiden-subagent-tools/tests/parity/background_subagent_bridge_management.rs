@@ -244,8 +244,7 @@ impl BackgroundChildDriver for TestChildDriver {
     fn on_terminal(&self, run: &BackgroundSubagentRunV2) {
         // TS `runtime.onTerminal((run) => notices.onTerminal(run))` (its timer is a no-op).
         if let Some(notices) = self.notices.lock().unwrap().clone() {
-            let run = run.clone();
-            drop(tokio::spawn(async move { notices.on_terminal(&run).await }));
+            notices.on_terminal(run);
         }
         self.settled.notify_waiters();
     }

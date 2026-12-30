@@ -26,6 +26,10 @@ use aiden_ui::pal::to_color;
 use aiden_ui::{FocusExt, Pal};
 use rune::{Color, El, Tx, col, el, icon, row, text};
 
+mod chat;
+
+pub use chat::shows_tool_activity;
+
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost, SidebarView};
 use crate::widgets::SelectValue;
@@ -67,6 +71,7 @@ pub mod copy {
     pub const INLINE_VISUALS: &str = "Inline visuals";
     pub const INLINE_VISUALS_DESCRIPTION: &str =
         "Let Aiden draw charts, diagrams, and interactive explainers in the chat.";
+    pub const CHAT_DETAILS: &str = "Chat details";
     pub const CHAT_WIDTH: &str = "Chat width";
     pub const CHAT_WIDTH_DESCRIPTION: &str = "Sets how wide messages and the composer can grow in the conversation.";
     pub const SIDEBAR: &str = "Sidebar";
@@ -113,6 +118,7 @@ pub const COLLAPSE_KEY: &str = "appearance-collapse";
 pub const BUSY_SEND_KEY: &str = "appearance-busy-send";
 pub const INLINE_VISUALS_KEY: &str = "appearance-inline-visuals";
 pub const BROWSER_LINK_OPENING_KEY: &str = "appearance-browser-link-opening";
+pub const CHAT_DETAILS_KEY: &str = "appearance-chat-details";
 pub const WINDOW_GROUP_KEY: &str = "appearance-window";
 pub const SYSTEM_TITLE_BAR_KEY: &str = "appearance-system-title-bar";
 /// Optional dev/experimental Windfoil text renderer radio group (hidden by default; `W5B-4`).
@@ -344,7 +350,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     // `<QuickChatSettings />` sits between the chat group and the Linux Window group.
     page = page
         .child(theme_section(host, &config, look))
-        .child(chat_group(host, &config, look))
+        .child(chat::chat_group(host, &config, look))
+        .child(chat::chat_details(host, &config, look))
         .child(crate::quick_chat::section(host, look));
     if host.platform() == aiden_core::Platform::Linux {
         page = page.child(window_group(host, &config, look));
@@ -761,97 +768,6 @@ const ACCENT_DOT_SHADOW: [aiden_theme::ShadowSpec; 2] = [
     },
 ];
 
-/// `showsBotToolActivity(config.showToolActivity, bots)`.
-pub fn shows_tool_activity(host: &dyn SettingsHost, config: &AppearanceConfig) -> bool {
-    config.show_tool_activity.unwrap_or_else(|| host.bots_detailed_activity())
-}
-
-fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
-    let p = &look.p;
-    let open = host.settings_ui().open_select;
-    let tool_activity = shows_tool_activity(host, config);
-    let mut rows = vec![
-        select_field(
-            host,
-            OpenSelect::WorkDetails,
-            (WORK_DETAILS_KEY, copy::WORK_DETAILS, copy::WORK_DETAILS_DESCRIPTION),
-            config.work_details.label(),
-            open,
-            look,
-        ),
-        select_field(
-            host,
-            OpenSelect::CollapseTiming,
-            (COLLAPSE_KEY, copy::COLLAPSE, copy::COLLAPSE_DESCRIPTION),
-            config.work_details_collapse_timing.label(),
-            open,
-            look,
-        ),
-        crate::widgets::field(
-            "appearance-tool-activity-row",
-            copy::TOOL_ACTIVITY,
-            Some(copy::TOOL_ACTIVITY_DESCRIPTION),
-            controls::switch(
-                TOOL_ACTIVITY_KEY,
-                copy::TOOL_ACTIVITY,
-                tool_activity,
-                move |s: &mut H| update(s, |c| c.show_tool_activity = Some(!tool_activity)),
-                p,
-            ),
-            FieldLayout::Trailing,
-            look,
-        ),
-    ];
-    if let Some(link_pref) = host.browser_link_opening() {
-        let desc = if host.platform() == aiden_core::Platform::MacOs {
-            copy::LINKS_DESCRIPTION_MAC
-        } else {
-            copy::LINKS_DESCRIPTION_OTHER
-        };
-        rows.push(select_field(
-            host,
-            OpenSelect::BrowserLinkOpening,
-            (BROWSER_LINK_OPENING_KEY, copy::LINKS_EMBEDDED, desc),
-            browser_link_opening_label(link_pref),
-            open,
-            look,
-        ));
-    }
-    rows.extend([
-        select_field(
-            host,
-            OpenSelect::BusySend,
-            (BUSY_SEND_KEY, copy::BUSY_SEND, copy::BUSY_SEND_DESCRIPTION),
-            config.busy_send_behavior.label(),
-            open,
-            look,
-        ),
-        crate::widgets::field(
-            "appearance-context-usage-row",
-            copy::CONTEXT_USAGE,
-            Some(copy::CONTEXT_USAGE_DESCRIPTION),
-            controls::switch(
-                CONTEXT_USAGE_KEY,
-                copy::CONTEXT_USAGE,
-                config.show_composer_context_usage,
-                |s: &mut H| update(s, |c| c.show_composer_context_usage = !c.show_composer_context_usage),
-                p,
-            ),
-            FieldLayout::Trailing,
-            look,
-        ),
-        select_field(
-            host,
-            OpenSelect::InlineVisuals,
-            (INLINE_VISUALS_KEY, copy::INLINE_VISUALS, copy::INLINE_VISUALS_DESCRIPTION),
-            inline_visuals_label(config.inline_visuals),
-            open,
-            look,
-        ),
-    ]);
-    crate::widgets::settings_group("appearance-chat", copy::CHAT, None, rows, look)
-}
-
 fn browser_link_opening_label(value: &str) -> &'static str {
     match value {
         "browser" => "Aiden browser",
@@ -891,10 +807,10 @@ fn window_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, 
     let current_system = host.uses_system_title_bar_chrome();
     let checked = uses_system_title_bar(config.linux_title_bar, current_system);
     let description = system_title_bar_description(config.linux_title_bar, current_system);
-    crate::widgets::settings_group(
-        WINDOW_GROUP_KEY,
-        copy::WINDOW,
-        None,
+    crate::folds::PageFold::Window.view(
+        host,
+        if checked { "System title bar" } else { "Aiden title bar" },
+        false,
         vec![crate::widgets::field(
             "appearance-system-title-bar-row",
             copy::USE_SYSTEM_TITLE_BAR,

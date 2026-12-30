@@ -16,7 +16,7 @@ use rune::{El, Tx, col, row};
 
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost};
-use crate::widgets::{field, settings_group};
+use crate::widgets::field;
 
 /// Element keys for the Quick Chat settings card.
 pub const GROUP_KEY: &str = "quick-chat-settings";
@@ -106,7 +106,7 @@ pub fn save_keep_open_on_blur(host: &mut dyn SettingsHost, checked: bool) {
     );
 }
 
-/// Renders the `Quick Chat` FieldSet card (`<QuickChatSettings />`).
+/// Renders the `Quick Chat` card (`<QuickChatSettings />`), with its save banner above it.
 pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let loading = host.app_settings().is_none();
@@ -199,13 +199,9 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     );
 
-    // `<QuickChatSettings />` is a plain `FieldSet` (`mb-7`); React adds no top margin between the
-    // Chat group and this card, so neither does the port.
-    col().w_full().children(crate::save_banner::save_banner::<H>(host, SAVES, 28.0, look)).child(settings_group(
-        GROUP_KEY,
-        copy::TITLE,
-        None,
-        vec![mode_row, blur_row],
-        look,
-    ))
+    let summary = format!("{mode_label} · {}", if keep_open { "Stays open" } else { "Hides on click outside" });
+    col()
+        .w_full()
+        .children(crate::save_banner::save_banner::<H>(host, SAVES, 28.0, look))
+        .child(crate::folds::PageFold::QuickChat.view(host, &summary, false, vec![mode_row, blur_row], look))
 }

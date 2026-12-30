@@ -473,7 +473,7 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         FieldLayout::Split,
         look,
     );
-    let mut rows = vec![local, crash_capture, destroy];
+    let mut rows = vec![local, crash_capture];
     if status.as_ref().is_some_and(|status| status.sink_failed || status.dropped_writes > 0) {
         rows.push(
             text(copy::SINK_FAILED)
@@ -486,7 +486,25 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .wrap(),
         );
     }
-    crate::widgets::settings_group(DIAGNOSTICS_KEY, copy::DIAGNOSTICS, None, rows, look)
+    let failed = host.diagnostics_load_failed();
+    let storage = if failed {
+        "Storage unavailable".to_owned()
+    } else {
+        status.as_ref().map_or_else(
+            || "Checking local storage…".to_owned(),
+            |status| {
+                let files = if status.file_count == 1 { "file" } else { "files" };
+                format!("{} across {} {files}", format_bytes(status.retained_bytes), status.file_count)
+            },
+        )
+    };
+    let summary = format!("{storage} · {}", if capturing { "Crash capture active" } else { "Crash capture off" });
+    let needs_attention =
+        failed || status.as_ref().is_some_and(|s| s.crash_capture_active || s.sink_failed || s.dropped_writes > 0);
+    col()
+        .w_full()
+        .child(crate::folds::PageFold::Diagnostics.view(host, &summary, needs_attention, rows, look))
+        .child(crate::widgets::settings_group("about-diagnostics-delete-group", "", None, vec![destroy], look))
 }
 
 fn close_crash(host: &mut dyn SettingsHost, tx: &mut Tx) {

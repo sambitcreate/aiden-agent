@@ -14,6 +14,7 @@ mod serve_parity {
         pub mod access_files;
         pub mod connections;
         pub mod cut_short;
+        pub mod electron_files;
         pub mod erase;
         pub mod held_elsewhere;
         pub mod hooks;

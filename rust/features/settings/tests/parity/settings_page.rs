@@ -172,3 +172,108 @@ fn storage_and_connections_descriptions_use_the_host_noun_in_the_rendered_headin
     assert!(says.contains("this computer"));
     assert!(texts(&h).contains(&says));
 }
+
+/// main: SettingsPage subpage slot hides parent heading and tabs, focuses subpage h1, resets scroll,
+/// and restores focus across stacked levels (settings-page.test.tsx:252)
+#[test]
+fn settings_page_subpage_slot_hides_parent_heading_and_tabs_focuses_subpage_h1_resets_scroll_and_restores_focus_across_stacked_levels()
+ {
+    use aiden_feature_settings::registry::PageRegistry;
+    use aiden_feature_settings::shell::CONTENT_KEY;
+    use aiden_settings_core::SettingsPageId;
+    use aiden_ui::components::settings_subpage::{
+        SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
+    };
+
+    thread_local! { static LEVEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    const HEADINGS: [&str; 2] = ["demo-heading-1", "demo-heading-2"];
+    const OPENERS: [&str; 2] = ["open-level-1", "open-level-2"];
+
+    fn opener(level: usize) -> El {
+        let name = format!("Open level {}", level + 1);
+        text(name.clone()).key(OPENERS[level]).role("button").label(name).focusable(true).on_press(
+            move |_: &mut FakeSettingsHost, tx: &mut Tx| {
+                LEVEL.set(level + 1);
+                enter_settings_subpage(HEADINGS[level], tx);
+            },
+        )
+    }
+
+    fn demo(_: &FakeSettingsHost, _: SettingsSection, look: &Look) -> El {
+        let level = LEVEL.get();
+        if level == 0 {
+            return col().w_full().child(opener(0)).child(col().h(1600.0));
+        }
+        let mut body = vec![col().h(1600.0).children((level == 1).then(|| opener(1)))];
+        body.push(col().h(20.0));
+        SettingsSubpage {
+            key: format!("demo-level-{level}"),
+            back: SubpageBack {
+                key: "demo-back",
+                label: if level == 1 { "Back to Overview" } else { "Back to Level 1" },
+                name: None,
+                on_press: Box::new(move |_: &mut FakeSettingsHost, tx: &mut Tx| {
+                    LEVEL.set(level - 1);
+                    leave_settings_subpage(OPENERS[level - 1], tx);
+                }),
+            },
+            heading_key: HEADINGS[level - 1],
+            title: if level == 1 { "Level 1 list" } else { "Level 2 detail" },
+            description: "Drill-down level.",
+            truncate: false,
+            leading: None,
+            meta: None,
+            action: None,
+            gap: 16.0,
+        }
+        .build(body, &look.m, &look.p, &look.t)
+    }
+
+    let h1 = |h: &Harness<FakeSettingsHost>| {
+        let mut names = Vec::new();
+        crate::settings_design::h1_names(&a11y_node(h, "settings-page").expect("the page"), &mut names);
+        names
+    };
+    let focus_on = |h: &Harness<FakeSettingsHost>, key: &str| {
+        let focused = h.focused();
+        assert!(focused.as_deref().is_some_and(|k| k.ends_with(key)), "focus is on {focused:?}, not {key}");
+    };
+    let top = |h: &Harness<FakeSettingsHost>| h.by_key("settings-page").expect("the page").info.rect[1];
+
+    let mut host = FakeSettingsHost::new(SettingsSection::Voice);
+    host.capabilities = all_sections();
+    let mut registry = PageRegistry::new();
+    registry.register(SettingsPageId::VoiceSpeech, demo).register_subpage(SettingsSection::Voice, |_| LEVEL.get() > 0);
+    host.registry = Some(registry);
+    let mut h = crate::mount_shell(host);
+    h.settle();
+    let at_top = top(&h);
+    assert_eq!(h1(&h), ["Voice & Speech"]);
+    assert!(h.by_role("tablist", "Voice & Speech").is_some());
+
+    // Each level has the only heading, no tabs, the focus, and starts at the top.
+    for (level, title) in ["Level 1 list", "Level 2 detail"].into_iter().enumerate() {
+        assert!(h.wheel(CONTENT_KEY, -40.0));
+        h.settle();
+        assert!(top(&h) < at_top - 10.0, "the content must scroll first");
+        h.focus(OPENERS[level]);
+        h.press(" ");
+        h.settle();
+        assert_eq!(h1(&h), [title]);
+        assert!(h.by_role("tablist", "Voice & Speech").is_none());
+        assert!((top(&h) - at_top).abs() < 1.0, "{title} opened at {}, top is {at_top}", top(&h));
+        focus_on(&h, HEADINGS[level]);
+    }
+
+    // Back returns to the control that opened each level.
+    assert!(h.click("demo-back"));
+    h.settle();
+    assert_eq!(h1(&h), ["Level 1 list"]);
+    focus_on(&h, OPENERS[1]);
+    assert!(h.click("demo-back"));
+    h.settle();
+    assert_eq!(h1(&h), ["Voice & Speech"]);
+    assert!(h.by_role("tablist", "Voice & Speech").is_some());
+    focus_on(&h, OPENERS[0]);
+    LEVEL.set(0);
+}

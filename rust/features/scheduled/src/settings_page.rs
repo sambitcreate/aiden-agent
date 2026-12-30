@@ -12,7 +12,9 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, alert_dialog, dialog_footer, menu,
 };
 use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
+use aiden_ui::components::settings::{
+    Chrome, FieldLayout, field, field_rows, field_set, opened_by_itself, settings_disclosure,
+};
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
@@ -56,6 +58,8 @@ pub fn keep_awake_status_line(status: &KeepAwakeStatusView) -> Option<String> {
 
 /// The Default timezone input.
 pub const TIMEZONE_KEY: &str = "sched-default-timezone";
+/// The card with what a new task starts as.
+pub const NEW_TASK_DEFAULTS_KEY: &str = "scheduled-new-task-defaults";
 const MODE_SELECT: &str = "sched-default-mode";
 const PERMISSION_SELECT: &str = "sched-default-permission";
 
@@ -146,6 +150,46 @@ fn trailing_switch<H: ScheduledSettingsHost>(
 ) -> El {
     let s = switch::<H>(key, label, on, toggle, p);
     if disabled { s.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY) } else { s }
+}
+
+/// The New task defaults card (`scheduled-tasks-settings.tsx:129-181`). It opens by itself while new
+/// tasks may change things or the connector list did not load.
+fn new_task_defaults<H: ScheduledSettingsHost>(
+    st: &ScheduledSettingsPageState,
+    rows: Vec<El>,
+    look: &ScheduledLook,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let saved = &st.settings;
+    let mode = if saved.default_mode == ScheduledTaskMode::Script { "Run script" } else { "Ask Aiden" };
+    let full = saved.default_permission == ScheduledTaskPermission::Full;
+    let typed = st.timezone_edit.text.trim();
+    let timezone = if typed.is_empty() { saved.default_timezone.as_str() } else { typed };
+    let mut summary = format!("{mode} · {}", if full { "Full" } else { "Read-only" });
+    if !timezone.is_empty() {
+        summary = format!("{summary} · {timezone}");
+    }
+    let opens = st.mcp_unavailable || full;
+    let card = settings_disclosure(
+        NEW_TASK_DEFAULTS_KEY,
+        "New task defaults",
+        Some(&summary),
+        None,
+        st.defaults_fold.is_open(opens, false),
+        col().w_full().children(field_rows(rows, p)),
+        move |h: &mut H| {
+            h.scheduled_settings_state_mut().defaults_fold.toggle(opens, false);
+        },
+        Chrome::Settings,
+        p,
+        t,
+    );
+    if !opens {
+        return card;
+    }
+    card.child(opened_by_itself(NEW_TASK_DEFAULTS_KEY, |h: &mut H| {
+        h.scheduled_settings_state_mut().defaults_fold.sync_default(true, false);
+    }))
 }
 
 /// Render Settings → Scheduled tasks.
@@ -262,24 +306,24 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
             timezone_control.child(text("Press Enter or leave the field to save.").font(t.small).color(p.text3).wrap());
     }
 
-    let background = vec![
-        field(
-            "sched-enable-row",
+    let background = vec![field(
+        "sched-enable-row",
+        "Enable scheduled tasks",
+        Some("Pause or resume every automatic task without deleting its schedule."),
+        trailing_switch::<H>(
+            "sched-enable",
             "Enable scheduled tasks",
-            Some("Pause or resume every automatic task without deleting its schedule."),
-            trailing_switch::<H>(
-                "sched-enable",
-                "Enable scheduled tasks",
-                enabled,
-                disabled,
-                move |h| ScheduledSettingChange::Enabled(!enabled).save(h),
-                p,
-            ),
-            FieldLayout::Trailing,
-            Chrome::Settings,
+            enabled,
+            disabled,
+            move |h| ScheduledSettingChange::Enabled(!enabled).save(h),
             p,
-            t,
         ),
+        FieldLayout::Trailing,
+        Chrome::Settings,
+        p,
+        t,
+    )];
+    let defaults = vec![
         field(
             "sched-mode-row",
             "Default task mode",
@@ -403,8 +447,9 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
             t,
         ),
     ];
-    root =
-        root.child(field_set("scheduled-background", "Background execution", None, background, Chrome::Settings, p, t));
+    root = root
+        .child(field_set("scheduled-background", "Background execution", None, background, Chrome::Settings, p, t))
+        .child(new_task_defaults::<H>(st, defaults, look));
 
     let mut away = Vec::new();
     if st.keep_awake.supported {

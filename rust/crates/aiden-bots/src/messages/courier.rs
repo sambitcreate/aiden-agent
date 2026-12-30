@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use aiden_json::{Object, Value};
+use aiden_shared::silent_reply::is_silent_reply;
 
 use crate::messages::framing::{bot_message_input_text, bot_reply_input_text};
 use crate::messages::ledger::{
@@ -432,7 +433,7 @@ fn notice(
 }
 
 fn silent(text: &str) -> bool {
-    text.trim() == "[SILENT]" || text.trim().is_empty()
+    is_silent_reply(text) || text.trim().is_empty()
 }
 
 fn acknowledge(effect: &BotMessageEffect, now: i64) -> BotMessageEffect {

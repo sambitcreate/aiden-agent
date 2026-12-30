@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use aiden_core::Platform;
 use aiden_feature_settings::web_search::{
-    ADD_ROUTE_SELECT_KEY, BROWSE_PROVIDERS_KEY, BROWSER_HEADING_KEY, BROWSER_SEARCH_KEY, DIALOG_ENDPOINT_INPUT_KEY,
-    DIALOG_KEY_INPUT_KEY, EXISTING_AUTH_MODEL_SELECT_KEY, FIXED_PROVIDER_SELECT_KEY, MASTER_SWITCH_KEY,
-    MORE_PROVIDERS_TOGGLE_KEY, ROUTING_TOGGLE_KEY, SETUP_DIALOG_KEY, WebFetchSettingsDoc, WebFetchSnapshot,
-    WebSearchExistingAuthModelView, WebSearchExistingAuthOptionView, WebSearchExistingAuthStatusView,
+    ADD_ROUTE_SELECT_KEY, BROWSE_PROVIDERS_KEY, BROWSER_HEADING_KEY, BROWSER_SEARCH_KEY, DETAIL_HEADING_KEY,
+    DIALOG_ENDPOINT_INPUT_KEY, DIALOG_KEY_INPUT_KEY, EXISTING_AUTH_MODEL_SELECT_KEY, FIXED_PROVIDER_SELECT_KEY,
+    MASTER_SWITCH_KEY, MORE_PROVIDERS_TOGGLE_KEY, ROUTING_TOGGLE_KEY, SETUP_DIALOG_KEY, WebFetchSettingsDoc,
+    WebFetchSnapshot, WebSearchExistingAuthModelView, WebSearchExistingAuthOptionView, WebSearchExistingAuthStatusView,
     WebSearchExistingAuthView, WebSearchProviderView, WebSearchRouteReadinessView, WebSearchSnapshot, ensure_loaded,
     page, route_for_selection,
 };
@@ -226,7 +226,7 @@ impl SettingsHost for WebSearchTestHost {
         Look::fallback(false)
     }
     fn settings_capabilities(&self) -> SettingsCapabilities {
-        SettingsCapabilities::v0_1()
+        SettingsCapabilities::electron(true, true, true, true, true)
     }
     fn viewport_width(&self) -> f32 {
         1100.0
@@ -675,6 +675,68 @@ fn a_provider_s_detail_page_links_privacy_and_terms_safely_and_adds_it_to_the_ro
 
     assert!(h.click("settings-web-search-back-all"));
     assert!(h.by_key(BROWSER_HEADING_KEY).is_some());
+}
+
+/// main: Browse providers and provider detail hide parent tabs, render one h1, restore focus across
+/// both levels, and reset on sidebar re-select (web-search-settings.test.tsx:1059)
+#[test]
+fn browse_providers_and_provider_detail_hide_parent_tabs_render_one_h1_restore_focus_across_both_levels_and_reset_on_sidebar_re_select()
+ {
+    use aiden_feature_settings::shell::{nav_key, open_section, shell};
+    fn h1(h: &Harness<WebSearchTestHost>) -> Vec<String> {
+        let mut names = Vec::new();
+        crate::settings_design::h1_names(&crate::a11y_node(h, "settings-page").expect("the page"), &mut names);
+        names
+    }
+    fn focus_on(h: &Harness<WebSearchTestHost>, key: &str) {
+        let focused = h.focused();
+        assert!(focused.as_deref().is_some_and(|k| k.ends_with(key)), "focus is on {focused:?}, not {key}");
+    }
+    const ROW: &str = "settings-web-search-provider-row-duckduckgo";
+    let mut host = WebSearchTestHost::new();
+    host.ui.section = SettingsSection::Websearch;
+    ensure_loaded(&mut host);
+    let mut h = Harness::mount(host, |s, _| shell(s, &s.settings_look()), (1280.0, 900.0), false);
+    h.settle();
+    assert_eq!(h1(&h), ["Web & Media"]);
+    assert!(h.by_role("tablist", "Web & Media").is_some());
+
+    assert!(h.click(BROWSE_PROVIDERS_KEY));
+    h.settle();
+    assert_eq!(h1(&h), ["Browse providers"]);
+    assert!(h.by_role("tablist", "Web & Media").is_none());
+    focus_on(&h, BROWSER_HEADING_KEY);
+
+    h.update(|s, _| s.ui.web_search.search = rune::TextEdit::new("duck"));
+    h.settle();
+    assert!(h.click(ROW));
+    h.settle();
+    assert_eq!(h1(&h), ["DuckDuckGo"]);
+    assert!(h.by_role("tablist", "Web & Media").is_none());
+    focus_on(&h, DETAIL_HEADING_KEY);
+
+    assert!(h.click("settings-web-search-back-all"));
+    h.settle();
+    assert_eq!(h1(&h), ["Browse providers"]);
+    focus_on(&h, ROW);
+
+    // Choosing the section again from a provider goes back to the page itself.
+    assert!(h.click(ROW));
+    h.settle();
+    assert!(h.click(&nav_key(aiden_settings_core::SettingsPageId::WebMedia)));
+    h.settle();
+    assert_eq!(h1(&h), ["Web & Media"]);
+    assert!(h.by_role("tablist", "Web & Media").is_some());
+    assert!(h.by_key(MASTER_SWITCH_KEY).is_some());
+
+    // So does choosing another one: it isn't still open on the way back.
+    assert!(h.click(BROWSE_PROVIDERS_KEY));
+    h.settle();
+    for section in [SettingsSection::Appearance, SettingsSection::Websearch] {
+        h.update(|s, tx| open_section(s, section, tx));
+        h.settle();
+    }
+    assert_eq!(h1(&h), ["Web & Media"]);
 }
 
 /// ts: provider setup keeps API keys write-only and never selects the provider

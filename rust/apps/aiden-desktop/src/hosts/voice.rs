@@ -923,7 +923,7 @@ pub fn voice_speech_page(s: &App, section: SettingsSection, look: &Look) -> rune
         voice_input: save_banner(s, scope::VOICE_INPUT, 16.0, look),
         local_voice: local_voice::LocalVoiceBanners {
             section: save_banner(s, scope::LOCAL_VOICE, BANNER_MARGIN, look),
-            manager: save_banner(s, scope::MODELS, BANNER_MARGIN, look),
+            manager: save_banner(s, scope::MODELS, 0.0, look),
         },
         shortcut: shortcut::DictationShortcutBanners {
             section: save_banner_over(

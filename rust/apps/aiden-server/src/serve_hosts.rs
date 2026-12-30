@@ -1571,7 +1571,7 @@ impl BackgroundChildDriver for CliBackgroundDriver {
         if let Some(notices) = notices {
             let run = run.clone();
             tokio::spawn(async move {
-                if notices.on_terminal(&run).await {
+                if notices.on_terminal(&run) {
                     let chat_id = run.snapshot.chat_id.clone();
                     let group_id = run.group_id.clone().unwrap_or_else(|| run.snapshot.group_id.clone());
                     tokio::time::sleep(Duration::from_millis(
@@ -2182,7 +2182,7 @@ impl CliBackgroundSubagents {
     pub async fn cancel_chat(&self, chat_id: &str) -> Result<usize, String> {
         self.escalation_registry.cancel_chat(chat_id, "Chat deleted.");
         if let Some(notices) = &self.notices {
-            notices.chat_deleted(chat_id).await;
+            notices.chat_deleted(chat_id);
         }
         let cancelled = if let Some(coord) = &self.coordinator { coord.chat_deleted(chat_id).await? } else { 0 };
         lock(&self.active_run_chats).retain(|_, cid| cid != chat_id);
@@ -2401,7 +2401,7 @@ impl CliBackgroundSubagents {
         let mut errors: Vec<String> = Vec::new();
         self.escalation_registry.cancel_chat(chat_id, "Chat deleted.");
         if let Some(notices) = &self.notices {
-            notices.chat_deleted(chat_id).await;
+            notices.chat_deleted(chat_id);
         }
         if let Some(coord) = &self.coordinator
             && let Err(err) = coord.chat_deleted(chat_id).await
