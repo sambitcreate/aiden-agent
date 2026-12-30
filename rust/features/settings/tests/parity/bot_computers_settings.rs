@@ -273,8 +273,8 @@ fn remove_everything_asks_first_then_empties_the_page() {
     h.click(REMOVE_EVERYTHING_KEY);
     h.settle();
     assert!(h.by_role("alertdialog", "Remove every Bot computer?").is_some());
-    assert!(has_text(&h, "download Debian Linux again"));
-    assert!(has_text(&h, "Files in each Bot's Computer folder stay"));
+    assert!(has_text(&h, "Set up redownloads"));
+    assert!(has_text(&h, "Bot Computer folders stay"));
     assert!(h.state().bot_computers_changes.is_empty(), "nothing is removed before confirming");
     h.click(REMOVE_CONFIRM_KEY);
     h.settle();
@@ -384,6 +384,11 @@ fn computers_are_created_renamed_reset_and_deleted_after_asking() {
     assert!(has_text(&h, "Outdated"));
 
     open_running(&mut h);
+    let hint = h.by_role("button", "About shared Bot computers").expect("info button").key().to_owned();
+    h.focus(&hint);
+    h.press("Enter");
+    assert!(has_text(&h, "with separate ~/bots/<dir> folders beside ~/Shared."));
+    h.press("Escape");
     choose(&mut h, "Default for new Bots", "New computer for each Bot");
     assert_eq!(
         h.state().bot_computers_settings_patches,

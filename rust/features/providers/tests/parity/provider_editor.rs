@@ -83,3 +83,24 @@ fn a_chosen_icon_is_normalized_once_and_can_be_dropped_again() {
     click(&mut h, "provider-editor-artwork-default");
     assert_eq!(h.state().ui.editor.as_ref().unwrap().provider.artwork, None);
 }
+
+/// rust-only: llama.cpp classification keeps its second sentence behind an info button (#1180)
+#[test]
+fn llama_cpp_classification_keeps_the_rest_behind_an_info_button() {
+    let mut h = open(FakeProvidersHost::with_providers(vec![lab()]));
+    h.update(|s, _| {
+        let editor = s.ui.editor.as_mut().unwrap();
+        (editor.advanced_open, editor.more_options_open) = (true, true);
+    });
+    h.settle();
+    let rest = "No models are downloaded or loaded by this option.";
+    assert!(has_text(&h, "Makes saved models available to the classifier tool with your approval."));
+    assert!(!has_text(&h, rest));
+    let hint = h.by_role("button", "About llama.cpp classification").expect("info button").key().to_owned();
+    h.focus(&hint);
+    h.press("Enter");
+    assert!(has_text(&h, rest));
+    h.press("Escape");
+    assert!(!has_text(&h, rest));
+    assert!(!h.all_by_role("dialog").is_empty(), "Escape closes the hint, not the editor");
+}

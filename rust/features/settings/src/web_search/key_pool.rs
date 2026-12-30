@@ -11,12 +11,13 @@ use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards};
 use aiden_ui::components::field::{Focus, input};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field};
+use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_with};
 use aiden_ui::components::text::{BadgeColor, Ink, Step, badge, styled};
 use aiden_web::search::key_pool::{RendererEntry, RendererState, move_entry};
 use rune::{El, Key, TextEdit, Tx, col, icon, row, text};
 
 use crate::web_search::model::{WebSearchKeyPoolUi, parse_strategy, strategy_str, web_search_key_pool_entry_status};
+use crate::widgets::info_hint;
 use crate::{Look, SettingsHost};
 
 /// Which pool slot owns an editor instance (`dialog_key_pool` vs `web_page.key_pool`).
@@ -455,10 +456,17 @@ pub fn web_search_key_pool_editor<H: SettingsHost + 'static>(
         ));
     }
 
-    let mut root = col().key(format!("{prefix}-editor")).w_full().gap(16.0).child(field(
+    let mut root = col().key(format!("{prefix}-editor")).w_full().gap(16.0).child(field_with(
         &format!("{prefix}-field"),
         "API keys",
-        Some("Stored encrypted on this device and never shown again. When a key is rejected or hits its quota, Aiden cools it down and tries the next one."),
+        Some(info_hint(
+            host,
+            &format!("{prefix}-hint"),
+            "API key rotation",
+            "When a key is rejected or hits its quota, Aiden cools it down and tries the next one.",
+            look,
+        )),
+        Some("Stored encrypted on this device and never shown again."),
         api_keys_body,
         FieldLayout::Vertical,
         Chrome::Default,

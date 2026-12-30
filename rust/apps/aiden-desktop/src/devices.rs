@@ -4583,7 +4583,9 @@ fn ssh_host_editor_dialog(s: &App) -> El {
         DialogFrame {
             key: "ssh-host-dialog",
             title,
-            description: None,
+            description: Some(
+                "Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped.",
+            ),
             size: DialogSize::Default,
             layer: DialogLayer::Modal,
             viewport: s.viewport(),

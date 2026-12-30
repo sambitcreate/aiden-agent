@@ -46,7 +46,9 @@ pub mod copy {
     pub const CHILD_CHATS_HINT: &str = "Started chats can't do more than the chat that started them.";
     pub const CHILD_CHATS_FAILED: &str = "Couldn't change whether chats can start other chats.";
     pub const BOT_MESSAGING: &str = "Bot messaging";
-    pub const BOT_MESSAGING_DESCRIPTION: &str = "Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab.";
+    pub const BOT_MESSAGING_DESCRIPTION: &str =
+        "Bots can ask each other for help and bring the answer back to their chat.";
+    pub const BOT_MESSAGING_HINT: &str = "You can still turn messaging off for any Bot in its own Settings tab.";
     pub const BOT_MESSAGING_FAILED: &str = "Couldn’t change Bot messaging.";
     pub const LEGACY_ROUTINES_LABEL: &str = "Routines go ahead without asking";
     pub const LEGACY_ROUTINES_ARIA: &str = "Let routines go ahead without asking";
@@ -81,6 +83,7 @@ pub const ADVANCED_GROUP_KEY: &str = "approvals-advanced";
 pub const APPROVAL_MODEL_KEY: &str = "approvals-model";
 pub const BOT_MESSAGING_ROW_KEY: &str = "approvals-bot-messaging-row";
 pub const BOT_MESSAGING_KEY: &str = "approvals-bot-messaging";
+pub const BOT_MESSAGING_HINT_KEY: &str = "approvals-bot-messaging-hint";
 pub const CHILD_CHATS_KEY: &str = "approvals-child-chats";
 pub const LEGACY_ROUTINES_KEY: &str = "approvals-legacy-routines";
 pub const WORKSPACE_APPROVALS_KEY: &str = "workspace-approvals-mode";

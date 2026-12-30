@@ -775,16 +775,32 @@ fn oauth_metadata_field_labels_optional_setup_and_exposes_invalid_addresses_acce
 
     struct FieldHost {
         edit: TextEdit,
+        hint: aiden_ui::info_hint::OpenHint,
         look: Look,
     }
-    let h = Harness::mount(
-        FieldHost { edit: TextEdit::new("http://remote.test/metadata"), look: Look::fallback(false) },
+    let mut h = Harness::mount(
+        FieldHost {
+            edit: TextEdit::new("http://remote.test/metadata"),
+            hint: aiden_ui::info_hint::OpenHint::default(),
+            look: Look::fallback(false),
+        },
         |s: &FieldHost, _cx: &mut Cx<FieldHost>| {
-            mcp_oauth_metadata_field("meta", &s.edit, false, |st: &mut FieldHost| &mut st.edit, |_, _| {}, &s.look)
+            mcp_oauth_metadata_field(
+                "meta",
+                &s.edit,
+                false,
+                |st: &mut FieldHost| &mut st.edit,
+                |_, _| {},
+                (&s.hint, |st: &mut FieldHost| &mut st.hint),
+                &s.look,
+            )
         },
         (600.0, 200.0),
         false,
     );
+    assert!(!has_text(&h, "requires signing in again"));
+    let hint = h.by_role("button", "About authorization metadata URL").expect("info button").key().to_owned();
+    assert!(h.click(&hint));
     assert!(has_text(&h, "requires signing in again"));
     assert!(!h.all_by_role("alert").is_empty());
 }
@@ -830,8 +846,7 @@ fn provider_key_consent_identifies_the_exact_endpoint_and_separates_saving_from_
     assert!(has_text(&h, "https://tools.test/mcp?tenant=one"));
     assert!(has_text(&h, "Allow the key"));
     assert!(has_text(&h, "Saving the server does not grant access"));
-    assert!(has_text(&h, "each device needs your approval"));
-    assert!(has_text(&h, "Only attended workspace chats in Aiden Agent"));
+    assert!(has_text(&h, "Only attended workspace chats can use this connection. Each device needs your approval"));
 
     h.update(|s, _| {
         s.approved = true;

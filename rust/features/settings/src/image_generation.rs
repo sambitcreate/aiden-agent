@@ -1579,7 +1579,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
             key: ADD_DIALOG_KEY,
             title: "Add model by ID",
             description: Some(
-                "Add a model the lists don’t include yet. Aiden checks the ID format here; the provider checks the rest when you generate.",
+                "Add a model not in the lists yet. Aiden checks the ID format here; the provider validates the rest.",
             ),
             size: DialogSize::Default,
             layer: DialogLayer::Modal,

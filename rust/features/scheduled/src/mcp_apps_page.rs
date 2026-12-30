@@ -619,7 +619,7 @@ pub fn overlays<H: McpAppsPageHost>(host: &H, look: &ScheduledLook) -> Vec<El> {
                 key: "aiden-mcp-revoke-dialog",
                 title: &title,
                 description: Some(
-                    "Its token stops working right away, and any runs it started stop. To connect it again, add it again and use the new token.",
+                    "Its token stops working immediately, and its active runs stop. Add it again to issue a new token.",
                 ),
                 layer: DialogLayer::Modal,
                 viewport: look.viewport,

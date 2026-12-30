@@ -14,7 +14,7 @@ use aiden_ui::components::text::{BadgeColor, badge};
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::save_banner::{SaveOptions, save_banner, save_patch};
-use crate::widgets::{field, info_hint, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, settings_group};
 use crate::{Look, SettingsHost};
 
 const SAVE_SCOPE: &str = "skills";
@@ -260,12 +260,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "settings-skills-global-group",
         "",
         None,
-        vec![field(
+        vec![field_with_hint(
             "settings-skills-global-row",
             "Use skills globally",
-            Some(
-                "Allow configured and discovered skills in chats, Bots, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept.",
-            ),
+            Some("Allow skills in chats, Bots, and scheduled tasks. Turning this off stops active replies."),
+            Some(info_hint(
+                host,
+                "settings-skills-global-hint",
+                "using skills globally",
+                "Saved skills and individual choices are kept when turned off.",
+                look,
+            )),
             global_switch,
             FieldLayout::Trailing,
             look,

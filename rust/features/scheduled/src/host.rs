@@ -176,6 +176,8 @@ pub struct ScheduledSettingsPageState {
     /// The open select (`Default task mode` / `Default permission`).
     pub open_select: Option<&'static str>,
     pub menu_highlight: Option<usize>,
+    /// The open "About …" hint.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
     /// The New task defaults card.
     pub defaults_fold: aiden_ui::components::settings::DisclosureOpenState,
 }
@@ -234,6 +236,7 @@ impl Default for ScheduledSettingsPageState {
             tasks_error: false,
             open_select: None,
             menu_highlight: None,
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
             defaults_fold: aiden_ui::components::settings::DisclosureOpenState::default(),
         }
     }
