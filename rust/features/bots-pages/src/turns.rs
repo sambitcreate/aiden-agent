@@ -156,6 +156,50 @@ pub struct BotSkippedRoutineEntry {
     pub count: usize,
 }
 
+/// What a routine did in its own conversation (`routine_report`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRoutineReportEntry {
+    pub routine_id: String,
+    pub routine_name: String,
+    pub run_id: String,
+    pub text: String,
+    /// `text` is only the start of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Tools whose failure the answer does not mention.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+impl BotRoutineReportEntry {
+    /// The report a paired computer sent as a message: its label is the routine's name, and the words say
+    /// what phones have no other place for.
+    pub fn from_message(label: &str, text: &str, at: Option<i64>) -> Self {
+        let text = text.strip_prefix(label).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(text);
+        let claim = text.rsplit_once("\n\nUnverified claim: ");
+        let claim = claim.and_then(|(text, rest)| Some((text, rest.strip_suffix(" failed during this run.")?)));
+        let (text, tools) = claim.unwrap_or((text, ""));
+        Self {
+            routine_id: String::new(),
+            routine_name: label.to_owned(),
+            run_id: String::new(),
+            text: text.to_owned(),
+            truncated: false,
+            unverified_tools: tools.split(", ").filter(|tool| !tool.is_empty()).map(str::to_owned).collect(),
+            at,
+        }
+    }
+
+    /// The warning that the answer does not say which tools failed.
+    pub fn unverified_claim(&self) -> Option<String> {
+        let tools = &self.unverified_tools;
+        (!tools.is_empty()).then(|| format!("Unverified claim: {} failed during this run.", tools.join(", ")))
+    }
+}
+
 /// A durable Bot transcript entry (`BotTranscriptEntry`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -358,6 +402,11 @@ pub enum BotTranscriptEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<i64>,
     },
+    RoutineReport {
+        id: String,
+        #[serde(flatten)]
+        report: BotRoutineReportEntry,
+    },
     Issue {
         id: String,
         #[serde(default)]
@@ -400,6 +449,7 @@ impl BotTranscriptEntry {
             | Self::WakeUp { id, .. }
             | Self::RoutinesSkipped { id, .. }
             | Self::ConnectorsLeftOut { id, .. }
+            | Self::RoutineReport { id, .. }
             | Self::Issue { id, .. } => id,
         }
     }
@@ -431,6 +481,7 @@ impl BotTranscriptEntry {
             | Self::RoutinesSkipped { at, .. }
             | Self::ConnectorsLeftOut { at, .. }
             | Self::Issue { at, .. } => *at,
+            Self::RoutineReport { report, .. } => report.at,
         }
     }
 }

@@ -279,7 +279,7 @@ pub(in crate::serve_startup) fn open_bot_service(
     let (models, registries, opened) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (resolving, limits, readmits) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (preparing, states, erased) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
-    let writers = Arc::clone(host);
+    let (writers, reported) = (Arc::clone(host), Arc::clone(host));
     let bots_dir = host.agent_dir.join("bots");
     let known: Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync> = Arc::new(move || {
         let (bot_store, bots_dir) = (Arc::clone(&bot_store), bots_dir.clone());
@@ -322,6 +322,13 @@ pub(in crate::serve_startup) fn open_bot_service(
             states.tell_state(bot_id, state);
             if let Ok(bots) = states.owner() {
                 bots.follow(bot_id);
+                bots.bot_changed(bot_id);
+            }
+        })),
+        on_routine_report: Some(Arc::new(move |bot_id| {
+            if let Ok(bots) = reported.owner() {
+                // The Bot does what it did, so its state alone would tell nobody.
+                locked(&reported.told).remove(bot_id);
                 bots.bot_changed(bot_id);
             }
         })),

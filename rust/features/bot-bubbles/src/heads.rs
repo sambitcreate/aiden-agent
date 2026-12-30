@@ -1841,15 +1841,7 @@ fn chat_transcript<S: 'static>(
                 lines = lines.child(transcript);
             } else {
                 for entry in &snapshot.entries {
-                    let (id, body, theirs) = match entry {
-                        BotTranscriptEntry::Assistant { id, text, .. } => (id, text.as_str(), false),
-                        BotTranscriptEntry::User { id, text, .. }
-                        | BotTranscriptEntry::QuestionAnswer { id, text, .. }
-                        | BotTranscriptEntry::HandoffResult { id, line: text, .. } => (id, text.as_str(), true),
-                        BotTranscriptEntry::Peer { .. }
-                        | BotTranscriptEntry::Routine { .. }
-                        | BotTranscriptEntry::Issue { .. } => continue,
-                    };
+                    let Some((body, theirs)) = entry.spoken() else { continue };
                     if body.trim().is_empty() {
                         continue;
                     }
@@ -1857,7 +1849,7 @@ fn chat_transcript<S: 'static>(
                     if theirs {
                         line = el().px(12.0).py(8.0).radius(RADII.card).fill(pal.control).child(line);
                     }
-                    let entry = row().key(format!("bot-bubble-entry-{id}")).child(line);
+                    let entry = row().key(format!("bot-bubble-entry-{}", entry.id())).child(line);
                     lines = lines.child(if theirs { entry.justify_end() } else { entry });
                 }
             }

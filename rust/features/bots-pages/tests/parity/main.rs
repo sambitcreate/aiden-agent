@@ -31,6 +31,7 @@ mod linux_computer_cards;
 mod panel_overview;
 mod remote_bot_chat_view;
 mod remote_bot_session;
+mod running_routines;
 
 use aiden_rune_test::Harness;
 use aiden_theme::Scheme;

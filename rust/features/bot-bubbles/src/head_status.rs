@@ -67,6 +67,12 @@ pub enum BotTranscriptEntry {
         open: bool,
         at: Option<i64>,
     },
+    /// What a routine did in its own conversation, with its name before it.
+    RoutineReport {
+        id: String,
+        text: String,
+        at: Option<i64>,
+    },
     /// The person's answer to a question card.
     QuestionAnswer {
         id: String,
@@ -109,8 +115,20 @@ impl BotTranscriptEntry {
             | Self::Peer { id, .. }
             | Self::Routine { id, .. }
             | Self::Issue { id, .. }
+            | Self::RoutineReport { id, .. }
             | Self::QuestionAnswer { id, .. }
             | Self::HandoffResult { id, .. } => id,
+        }
+    }
+
+    /// The words a mini chat shows for it, and whether the person said them.
+    pub(crate) fn spoken(&self) -> Option<(&str, bool)> {
+        match self {
+            Self::Assistant { text, .. } | Self::RoutineReport { text, .. } => Some((text, false)),
+            Self::User { text, .. } | Self::QuestionAnswer { text, .. } | Self::HandoffResult { line: text, .. } => {
+                Some((text, true))
+            }
+            Self::Peer { .. } | Self::Routine { .. } | Self::Issue { .. } => None,
         }
     }
 }
@@ -226,6 +244,9 @@ pub fn bot_last_reply_at(entries: &[BotTranscriptEntry]) -> Option<i64> {
         if let Some((_, Some(at))) = attention.finals.get(entry.id()) {
             return Some(*at);
         }
+        if let BotTranscriptEntry::RoutineReport { at: Some(at), .. } = entry {
+            return Some(*at);
+        }
         if let BotTranscriptEntry::Assistant { id, text, at: Some(at) } = entry
             && !attention.quiet.contains(id)
             && !text.trim().is_empty()
@@ -245,6 +266,8 @@ pub fn bot_recent_reply_times(entries: &[BotTranscriptEntry], limit: usize) -> V
             break;
         }
         if let Some((_, Some(at))) = attention.finals.get(entry.id()) {
+            times.push(*at);
+        } else if let BotTranscriptEntry::RoutineReport { at: Some(at), .. } = entry {
             times.push(*at);
         } else if let BotTranscriptEntry::Assistant { id, text, at: Some(at) } = entry
             && !attention.quiet.contains(id)
@@ -281,6 +304,7 @@ pub fn bot_transcript_preview(entries: &[BotTranscriptEntry]) -> Option<String> 
             }
             BotTranscriptEntry::QuestionAnswer { text, .. } => return Some(one_line(text)),
             BotTranscriptEntry::HandoffResult { line, .. } => return Some(one_line(line)),
+            BotTranscriptEntry::RoutineReport { text, .. } => return Some(one_line(text)),
             BotTranscriptEntry::Routine { label, .. } => return Some(label.clone()),
             _ => {}
         }

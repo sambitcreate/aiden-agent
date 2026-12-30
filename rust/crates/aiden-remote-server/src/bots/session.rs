@@ -44,6 +44,7 @@ use aiden_bot_runtime::bot_session_service::{
 };
 use aiden_bot_runtime::contracts::{BotPendingAccessRequest, BotPendingHandoff};
 use aiden_bot_runtime::live_projection::coalescer::{BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS, LiveUpdateCoalescer};
+use aiden_bot_runtime::live_projection::routines::{routine_report_of, unverified_claim_line};
 use aiden_bot_runtime::live_projection::{connectors_left_out_text, left_out_connectors};
 use aiden_bots::open_work::provenance::{entry_continues_turn, words_to_retry};
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView, PlanFileAccess};
@@ -2088,7 +2089,7 @@ fn rule_handoff_of(record: &SjValue) -> Option<SjValue> {
     Some(sj(&result.to_value()))
 }
 
-const OUTLIVES_SILENT_TURN: [&str; 10] = [
+const OUTLIVES_SILENT_TURN: [&str; 11] = [
     "bot_message_status",
     "connect_card",
     "memory_update",
@@ -2099,6 +2100,7 @@ const OUTLIVES_SILENT_TURN: [&str; 10] = [
     "lesson_learned",
     "memory_tidy",
     "wake_up",
+    "routine_report",
 ];
 
 /// `projectBotTranscript(entries)`: raw durable entries to transcript entries (no cache).
@@ -2223,6 +2225,21 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                                 mapped.push((serde_json::json!({ "id": id, "type": "routines_skipped", "since": since, "routines": parsed }), None));
                             }
                         }
+                    }
+                    Some("routine_report") => {
+                        let report = data.as_object().and_then(routine_report_of);
+                        mapped.extend(report.map(|report| {
+                            let name = trim(&wire_text(&report.routine_name, 120)).to_owned();
+                            // A phone knows no entry for it, so all of it is in the words.
+                            let mut text = format!("{name}: {}", report.text);
+                            if let Some(warning) = unverified_claim_line(&report.unverified_tools) {
+                                text = format!("{text}\n\n{warning}");
+                            }
+                            let entry = serde_json::json!({
+                                "id": id, "type": "routine_report", "label": name, "text": text, "at": report.at,
+                            });
+                            (entry, None)
+                        }));
                     }
                     _ => mapped.extend(left_out_connectors(kind, Some(data)).map(|left_out| {
                         let text = connectors_left_out_text(&left_out);
@@ -2875,12 +2892,16 @@ fn project_single_session_entry(entry: &SjValue, submissions: &HashMap<String, S
                 obj.insert("retryText", retry.into());
             }
         }
-        "question_answer" | "connectors_left_out" => {
+        "question_answer" | "connectors_left_out" | "routine_report" => {
             obj.insert("type", "message".into());
             obj.insert("id", wire_id.into());
             obj.insert("role", if ty == "question_answer" { "user" } else { "assistant" }.into());
             obj.insert("text", bounded_text(sv_str(entry, "text").unwrap_or("")).into());
             with_created(&mut obj, created_at.as_ref());
+            // Tells a paired computer that this is a routine's report. The phones read past it.
+            if let Some(label) = sv_str(entry, "label").filter(|label| !label.is_empty()) {
+                obj.insert("label", label.into());
+            }
         }
         "handoff_result" => {
             let kind = match sv_str(entry, "kind") {
@@ -2999,13 +3020,13 @@ pub fn project_bot_session_entries_detailed(
     let mut output: Vec<Value> = Vec::new();
     let mut cards: HashMap<String, usize> = HashMap::new();
     let mut shared_images: HashMap<String, SjValue> = HashMap::new();
-    let mut left_out: Vec<usize> = Vec::new();
+    let mut no_reply: Vec<usize> = Vec::new();
     for entry in &transcript {
         let ty = sv_str(entry, "type").unwrap_or("");
         let id = sv_str(entry, "id").unwrap_or("");
         let wire_id = wire_entry_id(id);
-        if ty == "connectors_left_out" {
-            left_out.push(output.len());
+        if matches!(ty, "connectors_left_out" | "routine_report") {
+            no_reply.push(output.len());
         }
         if ty == "shared_image" {
             shared_images.insert(wire_id.clone(), entry.clone());
@@ -3014,8 +3035,8 @@ pub fn project_bot_session_entries_detailed(
             if sv_str(entry, "notice") == Some("session_reset") {
                 output.push(json!({ "type": "notice", "id": wire_id, "notice": "session_reset" }));
             } else {
-                // What the Bot went without is no answer that was cut off.
-                for index in (0..output.len()).rev().filter(|index| !left_out.contains(index)) {
+                // What the Bot went without, or a routine did, is no answer that was cut off.
+                for index in (0..output.len()).rev().filter(|index| !no_reply.contains(index)) {
                     let item = &mut output[index];
                     let is_message = item.get("type").and_then(Value::as_str) == Some("message");
                     if is_message {

@@ -679,6 +679,24 @@ fn build_extra_bot_handlers(runtime: &Arc<DesktopBotRuntime>) -> BotHandlerRegis
         );
     }
 
+    // bots:routines:stop
+    {
+        let rt = Arc::clone(runtime);
+        reg.register(
+            "bots:routines:stop",
+            Arc::new(move |_owner, input| {
+                let rt = Arc::clone(&rt);
+                Box::pin(async move {
+                    let bot_id = extract_bot_id(&input)?;
+                    let id = input.get("routineId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    let id = id.ok_or_else(|| "Missing routine id.".to_owned())?;
+                    let state = rt.sessions.stop_routine(&bot_id, id).await.map_err(|error| error.message)?;
+                    Ok(from_serde_value(&serde_json::to_value(state).map_err(|e| e.to_string())?))
+                })
+            }),
+        );
+    }
+
     reg
 }
 
@@ -1180,6 +1198,7 @@ mod tests {
             "bots:routines:update",
             "bots:routines:delete",
             "bots:routines:runNow",
+            "bots:routines:stop",
             "bots:connectorWatches:create",
             "bots:connectorWatches:update",
             "bots:connectorWatches:remove",

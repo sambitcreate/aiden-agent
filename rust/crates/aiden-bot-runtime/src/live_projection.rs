@@ -16,7 +16,7 @@ use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_ENTRY_KIND, BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND, BotRoutineProposalEntryData,
     read_stored_card,
 };
-use aiden_bots::scheduled_routines::bot_routine_prompt_of;
+use aiden_bots::scheduled_routines::{BotRoutineReport, bot_routine_prompt_of};
 use aiden_bots::settings_changes::model::{
     BOT_SETTINGS_CHANGE_ENTRY_KIND, BOT_SETTINGS_CHANGE_STATUS_ENTRY_KIND, BotSettingsChangeEntryData,
     BotSettingsChangeStatus, bot_settings_change_of, bot_settings_change_status_of,
@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 mod cards;
 pub mod coalescer;
+pub mod routines;
 mod sending;
 mod turns;
 
@@ -51,7 +52,7 @@ use crate::bot_input_entry::{
     BOT_MESSAGE_INPUT_KIND, BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, is_bot_input_entry_kind,
 };
 use crate::bot_questions::BotQuestionPrompt;
-use crate::bot_session_service::{BOT_NOTICE_ENTRY_KIND, BotSessionState};
+use crate::bot_session_service::{BOT_NOTICE_ENTRY_KIND, BotActiveRoutine, BotSessionState};
 use crate::contracts::{
     BOT_HANDOFF_RESULT_ENTRY_KIND, BOT_HANDOFF_TOOL_NAME, BOT_SIGN_IN_TOOL_NAME, BotHandoffKind, BotHandoffOutcome,
     BotHandoffResultDetails, BotPendingAccessRequest, BotPendingHandoff, bot_handoff_result_of,
@@ -1292,6 +1293,11 @@ pub enum LiveTranscriptEntry {
         id: String,
         connectors: Vec<BotLeftOutConnector>,
     },
+    /// What a routine did in its own conversation.
+    RoutineReport {
+        id: String,
+        report: BotRoutineReport,
+    },
 }
 
 impl LiveTranscriptEntry {
@@ -1322,7 +1328,8 @@ impl LiveTranscriptEntry {
             | Self::SkillProposal { id, .. }
             | Self::Issue { id, .. }
             | Self::RoutinesSkipped { id, .. }
-            | Self::ConnectorsLeftOut { id, .. } => id,
+            | Self::ConnectorsLeftOut { id, .. }
+            | Self::RoutineReport { id, .. } => id,
         }
     }
 
@@ -1340,6 +1347,7 @@ impl LiveTranscriptEntry {
                 | Self::MemoryTidy { .. }
                 | Self::WakeUp { .. }
                 | Self::RoutinesSkipped { .. }
+                | Self::RoutineReport { .. }
                 | Self::Issue { .. }
         )
     }
@@ -1682,9 +1690,15 @@ pub fn bot_failed_turn_id(assistant_entry_id: &str) -> String {
     format!("{assistant_entry_id}:failed")
 }
 
+/// The newest entry a turn of this chat left. A routine reports while the chat rests, and says nothing of
+/// how the chat's own turn ended.
+fn newest_of_a_turn(entries: &[LiveTranscriptEntry]) -> Option<&LiveTranscriptEntry> {
+    entries.iter().rev().find(|entry| !matches!(entry, LiveTranscriptEntry::RoutineReport { .. }))
+}
+
 /// The failed turn that Retry applies to: the newest entry, when it is a `FailedTurn` with `retry_text`.
 pub fn bot_retryable_failed_turn(entries: &[LiveTranscriptEntry]) -> Option<&LiveTranscriptEntry> {
-    match entries.last()? {
+    match newest_of_a_turn(entries)? {
         entry @ LiveTranscriptEntry::FailedTurn { retry_text: Some(_), .. } => Some(entry),
         _ => None,
     }
@@ -1700,7 +1714,7 @@ pub enum BotLastTurnEnd {
 
 /// How the newest turn ended, read from the newest transcript entry (`botLastTurnEnd`).
 pub fn bot_last_turn_end(entries: &[LiveTranscriptEntry]) -> Option<BotLastTurnEnd> {
-    match entries.last()? {
+    match newest_of_a_turn(entries)? {
         LiveTranscriptEntry::FailedTurn { .. } => Some(BotLastTurnEnd::Failed),
         LiveTranscriptEntry::Assistant { stop_reason, .. } if stop_reason == "aborted" => Some(BotLastTurnEnd::Stopped),
         LiveTranscriptEntry::ToolResult { status: BotToolResultStatus::Stopped, .. } => Some(BotLastTurnEnd::Stopped),
@@ -1789,6 +1803,11 @@ pub fn bot_last_reply_at(entries: &[LiveTranscriptEntry]) -> Option<i64> {
         if let Some((_, Some(at))) = attention.finals.get(entry.id()) {
             return Some(*at);
         }
+        if let LiveTranscriptEntry::RoutineReport { report, .. } = entry
+            && !report.text.trim().is_empty()
+        {
+            return Some(report.at);
+        }
         if let LiveTranscriptEntry::Assistant { id, text, at: Some(at), .. } = entry
             && !attention.quiet.contains(id)
             && !text.trim().is_empty()
@@ -1810,6 +1829,8 @@ pub fn bot_recent_reply_times(entries: &[LiveTranscriptEntry], limit: Option<usi
         }
         if let Some((_, Some(at))) = attention.finals.get(entry.id()) {
             times.push(*at);
+        } else if let LiveTranscriptEntry::RoutineReport { report, .. } = entry {
+            times.extend((!report.text.trim().is_empty()).then_some(report.at));
         } else if let LiveTranscriptEntry::Assistant { id, text, at: Some(at), .. } = entry
             && !attention.quiet.contains(id)
             && !text.trim().is_empty()
@@ -1869,6 +1890,10 @@ pub fn bot_transcript_preview(entries: &[LiveTranscriptEntry]) -> Option<BotTran
                 };
                 let line = bot_handoff_result_line(shared_kind, shared_outcome, action, origin.as_deref());
                 return Some(BotTranscriptPreview { text: one_line(&line), at: *at });
+            }
+            LiveTranscriptEntry::RoutineReport { report, .. } if !report.text.trim().is_empty() => {
+                let text = one_line(&format!("{}: {}", report.routine_name, report.text));
+                return Some(BotTranscriptPreview { text, at: Some(report.at) });
             }
             LiveTranscriptEntry::Routine { label, at, .. } => {
                 return Some(BotTranscriptPreview { text: label.clone(), at: *at });
@@ -2404,6 +2429,11 @@ fn project_range(
                     if let Some(connectors) = left_out_connectors(&record.kind, record.data.as_ref()) {
                         mapped.push((LiveTranscriptEntry::ConnectorsLeftOut { id, connectors }, current_turn));
                     }
+                }
+                Some(routines::ROUTINE_REPORT_NOTICE) => {
+                    // The chat was given it between its own turns: no turn owns it.
+                    let report = routines::routine_report_of(data);
+                    mapped.extend(report.map(|report| (LiveTranscriptEntry::RoutineReport { id, report }, None)));
                 }
                 Some("routines_skipped") => {
                     if let Some(since) = data.get("since").and_then(Value::as_i64)
@@ -3669,6 +3699,8 @@ pub struct BotLiveSnapshot {
     pub plan: Option<BotPlanView>,
     pub activity: Option<BotLiveActivity>,
     pub queued: Vec<BotQueuedMessage>,
+    /// Routines that run now, each in its own conversation.
+    pub active_routines: Vec<BotActiveRoutine>,
 }
 
 /// Body of a [`SessionBotLiveEvent`] (`BotLiveEventBody`).
@@ -3683,6 +3715,7 @@ pub enum SessionBotLiveEventBody {
     Plan { plan: Option<BotPlanView> },
     Activity { activity: Option<BotLiveActivity> },
     Queued { queued: Vec<BotQueuedMessage> },
+    ActiveRoutines { active_routines: Vec<BotActiveRoutine> },
     Snapshot { snapshot: Box<BotLiveSnapshot> },
 }
 
@@ -3743,6 +3776,9 @@ pub fn apply_bot_live_event(snapshot: &BotLiveSnapshot, event: &SessionBotLiveEv
         }
         SessionBotLiveEventBody::Queued { queued } => {
             next.queued = queued.clone();
+        }
+        SessionBotLiveEventBody::ActiveRoutines { active_routines } => {
+            next.active_routines = active_routines.clone();
         }
         SessionBotLiveEventBody::Snapshot { .. } => unreachable!(),
     }
@@ -4065,6 +4101,7 @@ struct FeedState {
     plan: Option<BotPlanView>,
     activity: Option<BotLiveActivity>,
     queued: Vec<BotQueuedMessage>,
+    active_routines: Vec<BotActiveRoutine>,
     started_at: i64,
     stopping: bool,
     resuming: bool,
@@ -4120,6 +4157,7 @@ impl Feed {
             plan: s.plan.clone(),
             activity: s.activity.clone(),
             queued: s.queued.clone(),
+            active_routines: s.active_routines.clone(),
         }
     }
 
@@ -4155,6 +4193,7 @@ struct ProjectionCore {
     classify_retry_ms: i64,
     run_starts: BotRunStarts,
     resuming_bots: Mutex<HashSet<String>>,
+    active_routines: Mutex<HashMap<String, Vec<BotActiveRoutine>>>,
     feeds: Mutex<HashMap<String, Arc<Feed>>>,
     opening: Mutex<HashMap<String, Arc<OpeningCell>>>,
     subscribers: Mutex<HashMap<String, Vec<Arc<Mutex<LiveSubscriber>>>>>,
@@ -4680,6 +4719,7 @@ impl ProjectionCore {
                 plan,
                 activity: None,
                 queued: Vec::new(),
+                active_routines: self.active_routines(bot_id),
                 started_at: self.now(),
                 stopping: false,
                 resuming: false,
@@ -4724,6 +4764,8 @@ impl ProjectionCore {
         feed.inner.lock().unwrap_or_else(|e| e.into_inner()).queued = initial_queued;
 
         self.feeds.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_id.to_owned(), Arc::clone(&feed));
+        // One that began or ended since the feed was made told nobody.
+        self.sync_active_routines(&feed);
 
         // Watch closure cleans up the feed entry.
         let closed_fut = feed.watch.closed();
@@ -5008,6 +5050,7 @@ pub fn create_session_live_projection(deps: SessionLiveProjectionDeps) -> Sessio
             classify_retry_ms,
             run_starts,
             resuming_bots: Mutex::new(HashSet::new()),
+            active_routines: Mutex::default(),
             feeds: Mutex::new(HashMap::new()),
             opening: Mutex::new(HashMap::new()),
             subscribers: Mutex::new(HashMap::new()),

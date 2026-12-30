@@ -362,6 +362,11 @@ fn head_entry(entry: &BotTranscriptEntry, is_final: bool) -> Option<HeadEntry> {
         BotTranscriptEntry::Routine { id, label, at, .. } => {
             HeadEntry::Routine { id: id.clone(), label: label.clone(), at: *at }
         }
+        BotTranscriptEntry::RoutineReport { report, .. } if report.text.trim().is_empty() => return None,
+        BotTranscriptEntry::RoutineReport { id, report } => {
+            let text = format!("{}: {}", report.routine_name, report.text);
+            HeadEntry::RoutineReport { id: id.clone(), text, at: report.at }
+        }
         BotTranscriptEntry::Issue { id, status, at, .. } => {
             HeadEntry::Issue { id: id.clone(), open: status == "open", at: *at }
         }

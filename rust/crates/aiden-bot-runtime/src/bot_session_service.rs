@@ -484,6 +484,8 @@ pub struct BotSessionServiceHooks {
     /// The routines of a Bot that run now in their own conversations, whenever one starts or ends
     /// (`onActiveRoutinesChange`).
     pub on_active_routines: Option<Arc<dyn Fn(&str, &[BotActiveRoutine]) + Send + Sync>>,
+    /// A routine's report is in the Bot's chat. No turn ran there, so nothing else tells its row.
+    pub on_routine_report: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// Optional hook run whenever a Bot's own session opens from disk. A routine's says nothing.
     pub on_session_open: Option<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
     /// How long a pause waits for the running turn to close.
@@ -529,6 +531,8 @@ struct ServiceInner {
     suspending: Mutex<HashSet<String>>,
     /// The routines that run now in their own conversations.
     active_routines: Mutex<Vec<(SessionSlot, BotActiveRoutine)>>,
+    /// Held while [`BotSessionServiceHooks::on_active_routines`] is told.
+    telling_routines: Mutex<()>,
     /// Dismiss outcomes by request id.
     answered: Mutex<Vec<(String, BotSessionState)>>,
     /// One [`BotSessionService::initialize`] at a time, and whether one succeeded.
@@ -800,6 +804,7 @@ pub fn create_bot_session_service_with_hooks(
             blocked: Mutex::new(HashMap::new()),
             suspending: Mutex::new(HashSet::new()),
             active_routines: Mutex::default(),
+            telling_routines: Mutex::default(),
             answered: Mutex::new(Vec::new()),
             initializing: AsyncMutex::default(),
             initialized: AtomicBool::new(false),
