@@ -24,6 +24,17 @@ A category with nothing on disk is not listed. **Manage ›** is shown only when
 
 Two things are deliberately outside the profile and therefore outside the total: scratch workspaces (`~/aiden/<slug>`), which belong to the person's home folder, and Bot memory in `~/.aiden/memory` shared with the CLI.
 
+### Turn checkpoints in Git (Rust port)
+
+For each turn in a workspace folder that belongs to a Git repository, the Rust desktop app records the folder's non-ignored files before the turn's first tool can run and again when the turn ends, however it was started: from the window, a paired phone, the queue, or a goal. The names are those of `main/services/git-turn-checkpoints.ts`: `refs/aiden/checkpoints/<chatId>/<turnId>/{pre,post}` in the person's own repository, and `turnCheckpoint` on the saved reply. Either app reads what the other recorded.
+
+- The person's index, `HEAD`, branch, and files are never touched; the work uses an index of its own. A clean checkout points at its commit instead of making a new one, and nothing is ever pushed by Aiden.
+- Tracked files the person hid from Git (`git update-index --skip-worktree` or `--assume-unchanged`, or files a sparse checkout leaves out) count as unchanged, as they do for `git status`. A restore that would write or delete one of them refuses.
+- The refs of a chat's newest 20 turns are kept. Deleting the chat deletes its refs, also when its worktree's folder is already gone.
+- The objects count as part of the person's repository, so the Storage page does not list them. Git removes the ones no ref names any more in its own maintenance.
+- Recording never makes a turn fail. It has a time limit (5 seconds before, 10 after); a folder that needs longer is left alone for ten minutes, and its turns have no checkpoint. A plain folder, and a repository that holds the whole home folder, have none either.
+- `aiden serve` records no checkpoints.
+
 ## How a scan works
 
 `main/services/storage-usage.ts` owns the scan. A read never waits on it:
