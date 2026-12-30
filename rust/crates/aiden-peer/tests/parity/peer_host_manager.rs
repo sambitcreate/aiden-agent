@@ -1,5 +1,7 @@
 //! port-of: main/services/peer-host-manager.test.ts
 
+mod freeze;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

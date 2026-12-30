@@ -12,7 +12,8 @@
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v04.rs",
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_protocol_host_signals.rs",
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v05.rs",
-      "rust/crates/aiden-remote-proto/tests/parity/push.rs"
+      "rust/crates/aiden-remote-proto/tests/parity/push.rs",
+      "rust/crates/aiden-remote-proto/tests/parity/file_by_path.rs"
     ],
     "portedAgainst": {
       "commit": "eface8d7bb",

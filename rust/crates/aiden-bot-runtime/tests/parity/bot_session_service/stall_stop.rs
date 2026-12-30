@@ -11,6 +11,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotPeerWork, BotReplyOutcome, BotSendInput, BotSessionService, BotSessionState, BotStopOutcome, BotStopTarget,
 };
 use aiden_bot_runtime::durable_harness::ToolReplay;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::health::BotRoutineFailureKind;
 use aiden_bots::scheduled_routines::{ScheduledRun, ScheduledRunTrigger};
 use tokio::sync::Semaphore;
@@ -175,11 +176,13 @@ async fn a_persons_stop_of_a_slow_turn_with_peer_work_still_runs_its_effects() {
     service.shutdown().await.unwrap();
 }
 
-/// A routine whose only tool call hangs until it is stopped, and the watchdog's marks.
+/// A routine whose only tool call hangs until it is stopped, and the watchdog's marks. It runs in its own
+/// conversation (`runSession.send` in `main/services/scheduled-bot-routines-main.ts` of v0.75.0).
 struct StalledRoutine {
     _profile: tempfile::TempDir,
     service: BotSessionService,
     stalls: BotRunStalls,
+    slot: SessionSlot,
     submission_id: String,
     run: tokio::task::JoinHandle<ScheduledRun>,
 }
@@ -194,30 +197,36 @@ impl StalledRoutine {
         let hooks = BotRoutineSessionHooks { stalls: Some(stalls.clone()), ..BotRoutineSessionHooks::default() };
         let routines = Routines::new(&service, hooks);
         let task = routines.task("Briefing", "Brief me.");
+        let slot = SessionSlot::of("bot:a", Some(&task.id));
         let run = tokio::spawn(async move {
             routines.run(&task, None, ScheduledRunTrigger::Manual { key: "stall".to_owned() }).await
         });
         wait_for("the routine's tool", async || hold.executions().len() == 1).await;
-        let BotSessionState::Running { submission_id } = service.state("bot:a").await.unwrap() else {
+        assert_eq!(service.state("bot:a").await.unwrap(), BotSessionState::Idle, "the chat is free");
+        let BotSessionState::Running { submission_id } = service.routine_state_in(&slot).await.unwrap() else {
             panic!("the routine is running");
         };
-        Self { _profile: profile, service, stalls, submission_id, run }
+        Self { _profile: profile, service, stalls, slot, submission_id, run }
+    }
+
+    async fn stop(&self) -> BotStopOutcome {
+        self.service.stop_routine_turn(&self.slot, &self.submission_id).await.unwrap()
     }
 
     async fn stall_stop(&self) -> BotStallStopResult {
-        let stop = async { Ok(stop_only(&self.service, &self.submission_id).await) };
-        stop_bot_run_for_stall("bot:a", &self.submission_id, &self.stalls, stop).await.unwrap()
+        let stop = async { Ok(self.stop().await) };
+        stop_bot_run_for_stall(&self.slot.run_key(), &self.submission_id, &self.stalls, stop).await.unwrap()
     }
 }
 
 /// rust-only: #1145: a preserved follow-up running after a stall stop still leaves the routine stalled mark intact
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_follow_up_running_after_a_stall_stop_still_leaves_the_routine_recorded_as_stalled() {
+async fn a_message_answered_beside_a_stalled_routine_leaves_the_routine_recorded_as_stalled() {
     let routine = StalledRoutine::start(vec![say("Follow-up answer")]).await;
     let service = &routine.service;
     let follow_up = service.send("bot:a", waiting("Person follow-up", "desk-follow-up", "followUp")).await.unwrap();
-    assert_eq!(routine.stall_stop().await, BotStallStopResult::Stopped);
     assert_eq!(reply(service, "bot:a", &follow_up.submission_id).await, completed("Follow-up answer"));
+    assert_eq!(routine.stall_stop().await, BotStallStopResult::Stopped);
     let run = routine.run.await.unwrap();
     assert_eq!(run.result, "error");
     let failure = run.failure.unwrap();
@@ -229,12 +238,15 @@ async fn a_follow_up_running_after_a_stall_stop_still_leaves_the_routine_recorde
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_persons_stop_that_gets_there_first_is_not_reported_as_a_stall() {
     let routine = StalledRoutine::start(Vec::new()).await;
-    // The person's Stop is first in the Bot's queue of commands, and the watchdog's waits behind it.
-    let (person, stall) = tokio::join!(biased; routine.service.stop("bot:a"), routine.stall_stop());
-    person.unwrap();
-    assert_eq!(routine.service.state("bot:a").await.unwrap(), BotSessionState::Idle);
+    // The person's Stop is first in the routine's queue of commands, and the watchdog's waits behind it.
+    let (person, stall) = tokio::join!(biased; routine.stop(), routine.stall_stop());
+    assert_eq!(person, BotStopOutcome::Stopped);
+    assert_eq!(routine.service.routine_state_in(&routine.slot).await.unwrap(), BotSessionState::Idle);
     assert_eq!(stall, BotStallStopResult::Skipped);
-    assert!(!routine.stalls.consume("bot:a", &routine.submission_id).await, "a deliberate Stop leaves no mark");
+    assert!(
+        !routine.stalls.consume(&routine.slot.run_key(), &routine.submission_id).await,
+        "a deliberate Stop leaves no mark"
+    );
     let run = routine.run.await.unwrap();
     assert_ne!(run.failure.map(|failure| failure.kind), Some(BotRoutineFailureKind::Stalled));
     routine.service.shutdown().await.unwrap();
@@ -244,8 +256,8 @@ async fn a_persons_stop_that_gets_there_first_is_not_reported_as_a_stall() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stall_mark_of_an_earlier_submission_does_not_mark_a_later_run() {
     let routine = StalledRoutine::start(Vec::new()).await;
-    routine.stalls.mark("bot:a", "earlier");
-    routine.service.stop("bot:a").await.unwrap();
+    routine.stalls.mark(&routine.slot.run_key(), "earlier");
+    assert_eq!(routine.stop().await, BotStopOutcome::Stopped);
     let run = routine.run.await.unwrap();
     assert_eq!(run.result, "error");
     assert_ne!(run.failure.map(|failure| failure.kind), Some(BotRoutineFailureKind::Stalled));

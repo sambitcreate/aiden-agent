@@ -10,6 +10,7 @@ pub(crate) const MAX_READ_BYTES: usize = 200_000;
 /// How far into a file a line range can reach.
 const MAX_RANGED_READ_BYTES: usize = 16 * 1024 * 1024;
 
+/// `READ_FILE_DESCRIPTION`: the subagents' text; the parent's is in `specs.rs`.
 pub(crate) const READ_FILE_DESCRIPTION: &str = "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.";
 
 /// `READ_FILE_PARAMETERS`.

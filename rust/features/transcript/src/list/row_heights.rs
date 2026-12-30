@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use aiden_composer_core::text_quotes::extract_leading_text_quotes;
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{ChatMessage, ChatRole};
 use rune::{El, Live};
@@ -263,6 +264,9 @@ fn estimate(message: &ChatMessage, column_width: f32, theme: &MarkdownTheme) -> 
         return None;
     }
     let text = message.content.as_str();
+    if message.role == ChatRole::User && !extract_leading_text_quotes(text).0.is_empty() {
+        return None;
+    }
     let wrapped = (text.len() as f32 * BYTE_EM * font.size / measure).ceil();
     let lines = match message.role {
         ChatRole::User => wrapped.min(FOLD_LINES as f32),

@@ -21,19 +21,20 @@ use aiden_bots::routine_models::{
 use aiden_bots::scheduled_routines::{
     BOT_ROUTINE_CATCH_UP_WINDOW_MS, BotRoutineAnalyticsEvent, BotRoutineCatchUp, BotRoutineCatchUpTrigger,
     BotRoutineCreateInput, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput, BotRoutineExecutor,
-    BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineHookEvent, BotRoutineRunNowInput,
-    BotRoutineRunOptions, BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
-    BotRoutineSent, BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineTiming,
-    BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore, ScheduledRun,
-    ScheduledRunTrigger, ScheduledTask, ScheduledTaskSaveInput, ScheduledWakeUp, SkippedWhilePausedCount,
-    bot_routine_execution_input, bot_routine_request_id, count_skipped_while_paused, parse_bot_routine_create,
-    parse_bot_routine_run_now, parse_bot_routine_update,
+    BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineHookEvent, BotRoutineReport,
+    BotRoutineRunNowInput, BotRoutineRunOptions, BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest,
+    BotRoutineSendResult, BotRoutineSent, BotRoutineService, BotRoutineServiceDeps, BotRoutineSession,
+    BotRoutineSubmissionOutcome, BotRoutineTiming, BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore,
+    ScheduleServiceCoreDeps, ScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask, ScheduledTaskSaveInput,
+    ScheduledWakeUp, SkippedWhilePausedCount, bot_routine_execution_input, bot_routine_request_id,
+    count_skipped_while_paused, parse_bot_routine_create, parse_bot_routine_run_now, parse_bot_routine_update,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 mod filed_requests;
+mod own_conversations;
 mod run_ledger;
 mod silent_replies;
 
@@ -93,7 +94,14 @@ struct FakeSessionState {
     replies: VecDeque<ScriptReply>,
     sends: Vec<(String, BotRoutineSendRequest)>,
     silenced: Vec<(String, String)>,
+    /// The requests of the conversation with the person.
     submissions: HashMap<String, String>,
+    /// The requests of the routines' own conversations.
+    own: HashMap<(String, String), String>,
+    reports: Vec<(String, BotRoutineReport)>,
+    /// Reports and deliveries in the order they came.
+    steps: Vec<&'static str>,
+    fail_next_report: bool,
     /// What the routines' own files say about a request.
     filed: HashMap<String, Result<BotRoutineFiled, String>>,
     deliveries: Vec<BotRoutineDeliveryInput>,
@@ -128,6 +136,10 @@ impl FakeSession {
                 sends: Vec::new(),
                 silenced: Vec::new(),
                 submissions: HashMap::new(),
+                own: HashMap::new(),
+                reports: Vec::new(),
+                steps: Vec::new(),
+                fail_next_report: false,
                 filed: HashMap::new(),
                 deliveries: Vec::new(),
                 fail_after_next_admission: false,
@@ -153,6 +165,7 @@ impl FakeSession {
             g.fail_next_delivery = false;
             return Err("The delivery queue is unavailable.".into());
         }
+        g.steps.push("delivery");
         g.deliveries.push(input);
         Ok(())
     }
@@ -171,6 +184,7 @@ impl FakeSession {
         let request = BotRoutineSendRequest {
             text: text.to_owned(),
             request_id: request_id.to_owned(),
+            routine_id: None,
             routine_origin: None,
             routine_timing: None,
             retry_of: None,
@@ -182,7 +196,7 @@ impl FakeSession {
 }
 
 impl BotRoutineExecutorPorts for FakeSession {
-    fn state(&self, bot_id: &str) -> Result<BotSessionState, String> {
+    fn state(&self, BotRoutineSession { bot_id, .. }: BotRoutineSession<'_>) -> Result<BotSessionState, String> {
         let ov = self.st.lock().unwrap().state_override.clone();
         if let Some(f) = ov {
             return f(bot_id);
@@ -190,12 +204,21 @@ impl BotRoutineExecutorPorts for FakeSession {
         Ok(self.st.lock().unwrap().states.get(bot_id).cloned().unwrap_or(BotSessionState::Idle))
     }
 
-    fn submission_for_request(&self, _bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
-        Ok(self.st.lock().unwrap().submissions.get(request_id).cloned())
+    fn submission_for_request(&self, at: BotRoutineSession<'_>, request_id: &str) -> Result<Option<String>, String> {
+        let g = self.st.lock().unwrap();
+        Ok(match at.routine_id {
+            Some(routine_id) => g.own.get(&(routine_id.to_owned(), request_id.to_owned())).cloned(),
+            None => g.submissions.get(request_id).cloned(),
+        })
     }
 
     fn filed_request(&self, _: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
-        self.st.lock().unwrap().filed.get(request_id).cloned().unwrap_or(Ok(BotRoutineFiled::Nowhere))
+        let g = self.st.lock().unwrap();
+        if let Some(filed) = g.filed.get(request_id) {
+            return filed.clone();
+        }
+        let own = g.own.iter().find(|((_, request), _)| request == request_id);
+        Ok(own.map_or(BotRoutineFiled::Nowhere, |(_, id)| BotRoutineFiled::Running { submission_id: id.clone() }))
     }
 
     fn send(&self, bot_id: &str, req: BotRoutineSendRequest, _: &BotAbortSignal) -> BotRoutineSent {
@@ -208,11 +231,16 @@ impl BotRoutineExecutorPorts for FakeSession {
             g.fail_before_next_admission = false;
             return Err(BotRoutineSendError::plain("The Bot profile is unavailable."));
         }
-        if let Some(existing) = g.submissions.get(&req.request_id).cloned() {
+        let own = req.routine_id.clone().map(|routine_id| (routine_id, req.request_id.clone()));
+        let known = own.as_ref().map_or_else(|| g.submissions.get(&req.request_id), |own| g.own.get(own));
+        if let Some(existing) = known.cloned() {
             return Ok(BotRoutineSendResult { submission_id: existing, deduped: true });
         }
-        let sub_id = format!("sub-{}", g.submissions.len() + 1);
-        g.submissions.insert(req.request_id.clone(), sub_id.clone());
+        let sub_id = format!("sub-{}", g.submissions.len() + g.own.len() + 1);
+        match own {
+            Some(own) => g.own.insert(own, sub_id.clone()),
+            None => g.submissions.insert(req.request_id.clone(), sub_id.clone()),
+        };
         g.sends.push((bot_id.to_owned(), req));
         self.cv.notify_all();
         if g.fail_after_next_admission {
@@ -224,7 +252,7 @@ impl BotRoutineExecutorPorts for FakeSession {
 
     fn await_reply(
         &self,
-        bot_id: &str,
+        BotRoutineSession { bot_id, .. }: BotRoutineSession<'_>,
         submission_id: &str,
         signal: &BotAbortSignal,
     ) -> Result<BotRoutineSubmissionOutcome, String> {
@@ -259,8 +287,19 @@ impl BotRoutineExecutorPorts for FakeSession {
         }
     }
 
-    fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
-        self.st.lock().unwrap().silenced.push((bot_id.to_owned(), submission_id.to_owned()));
+    fn mark_silent(&self, at: BotRoutineSession<'_>, submission_id: &str) -> Result<(), String> {
+        self.st.lock().unwrap().silenced.push((at.bot_id.to_owned(), submission_id.to_owned()));
+        Ok(())
+    }
+
+    fn append_routine_report(&self, bot_id: &str, report: BotRoutineReport) -> Result<(), String> {
+        let mut g = self.st.lock().unwrap();
+        if g.fail_next_report {
+            g.fail_next_report = false;
+            return Err("The Bot's chat is unavailable.".into());
+        }
+        g.steps.push("report");
+        g.reports.push((bot_id.to_owned(), report));
         Ok(())
     }
 
@@ -352,7 +391,9 @@ impl Harness {
             store: store.clone(),
             scheduler: scheduler.clone(),
             bot_exists: Arc::new(move |b| bots.contains(b)),
-            is_paused: Some(Arc::new(move |b| Ok(matches!(sess_pause.state(b)?, BotSessionState::Paused { .. })))),
+            is_paused: Some(Arc::new(move |b| {
+                Ok(matches!(sess_pause.state(BotRoutineSession::main(b))?, BotSessionState::Paused { .. }))
+            })),
             default_timezone: Arc::new(|| "UTC".into()),
             notify_changed: None,
             routine_deleted: None,
@@ -1577,45 +1618,6 @@ fn firing_the_same_scheduled_time_twice_submits_once_and_stays_quiet_the_second_
     assert_eq!(h.session.st.lock().unwrap().sends.len(), 2);
 }
 
-/// ts: a [SILENT] reply is kept but produces no notification and is hidden from unread
-#[test]
-fn a_silent_reply_is_kept_but_produces_no_notification_and_is_hidden_from_unread() {
-    let h = Harness::new(None, false, false);
-    let r = h
-        .routines
-        .create(BotRoutineCreateInput {
-            bot_id: "bot-scout".into(),
-            name: "Inbox sweep".into(),
-            schedule: BotRoutineSchedule::Weekdays { time: "07:30".into() },
-            prompt: "Tell me about urgent mail.".into(),
-            timezone: None,
-            source_proposal_id: None,
-            wake_up: None,
-            enabled: None,
-        })
-        .unwrap();
-    let task = h.store.get(&r.id).unwrap();
-    h.session
-        .st
-        .lock()
-        .unwrap()
-        .replies
-        .push_back(ScriptReply::Immediate(BotRoutineSubmissionOutcome::Completed { text: "  [SILENT]\n".into() }));
-    let run = h.run(&task, None, Some(ScheduledRunTrigger::Automatic { fire_time: 1, routine_timing: None }));
-    assert_eq!(run.result, "silent");
-    assert_eq!(h.session.st.lock().unwrap().silenced, vec![("bot-scout".into(), "sub-1".into())]);
-    assert!(h.notifications().is_empty());
-    assert_eq!(h.store.get(&r.id).unwrap().last_result.as_deref(), Some("silent"));
-
-    h.session.st.lock().unwrap().replies.push_back(ScriptReply::Immediate(BotRoutineSubmissionOutcome::Completed {
-        text: "[SILENT] but one thing: rent is due".into(),
-    }));
-    let spoken = h.run(&task, None, Some(ScheduledRunTrigger::Automatic { fire_time: 2, routine_timing: None }));
-    assert_eq!(spoken.result, "success");
-    assert_eq!(h.session.st.lock().unwrap().silenced.len(), 1);
-    assert_eq!(h.notifications().len(), 1);
-}
-
 /// ts: failures always surface, even when the Bot would otherwise stay silent
 #[test]
 fn failures_always_surface_even_when_the_bot_would_otherwise_stay_silent() {
@@ -2733,6 +2735,9 @@ fn a_wake_up_fires_once_into_its_bots_chat_as_the_bots_own_note_then_leaves_the_
     }));
     h.now.store(wu.next_run_at.unwrap(), Ordering::SeqCst);
     h.scheduler.trigger_job(&wu.id).unwrap();
+    // Its answer is in the chat already.
+    assert_eq!(h.session.st.lock().unwrap().sends[0].1.routine_id, None);
+    assert!(h.session.st.lock().unwrap().reports.is_empty());
 
     let sends = h.session.st.lock().unwrap().sends.clone();
     assert_eq!(sends.len(), 1);

@@ -1,5 +1,4 @@
 //! port-of: tests/e2e/chat-shell-interactions.spec.ts
-//!
 //! Shell and composer interactions driven through [`AppHarness`].
 
 use std::path::Path;
@@ -108,6 +107,7 @@ fn menu_row_icon_colors(app: &AppHarness, row_key: &str) -> Vec<rune::Color> {
 }
 
 mod held_modifier;
+mod selection_quote;
 use held_modifier::send_primary_modifier_hold;
 
 fn primary_mods() -> rune::Mods {

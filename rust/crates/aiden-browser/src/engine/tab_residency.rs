@@ -11,12 +11,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{BrowserEngine, BrowserEngineError, BrowserService, EnginePageInfo, SidecarBrowserEngine, UserAction};
-use crate::residency::{ResidencyBlocker, ResidencyStep, TabResidency, is_sign_in_url};
+use crate::residency::{
+    HIBERNATE_AFTER, HIBERNATE_AFTER_LOW_MEMORY, PageRoom, ResidencyBlocker, ResidencyStep, TabResidency, crowded_out,
+    is_sign_in_url,
+};
 use crate::scheduling::lock;
 use crate::types::{BrowserAppearance, BrowserProfileKind, BrowserTab, BrowserViewport, BrowserViewportMode};
 
 /// How often a sweep looks at the tabs. The first step is a minute away.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
+/// How long it counts what the computer said about its memory.
+const MEMORY_KNOWN_FOR: Duration = Duration::from_secs(60);
 
 /// A step for [`BrowserService::take_tab_step`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +39,8 @@ pub struct TabSweep {
     pub steps: Vec<TabStep>,
     /// Tabs whose last painted frame the engine just forgot: the host drops its copy too.
     pub dropped_frames: Vec<String>,
+    /// [`BrowserService::check_memory`] is due, on another thread.
+    pub check_memory: bool,
     /// Look again no later than this, even if nothing else happens.
     pub next: Option<Duration>,
 }
@@ -57,10 +64,31 @@ struct Popup {
     signs_in: bool,
 }
 
+/// Whether this computer is short of memory; [`aiden_core::host_memory::host_memory_is_low`] but in
+/// tests.
+type MemoryProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// What the computer last said about its memory.
+#[derive(Default)]
+struct Memory {
+    /// Whether it was low, and when it said so.
+    said: Option<(Duration, bool)>,
+    /// Another thread asks it.
+    asking: bool,
+}
+
+impl Memory {
+    fn known(&self, now: Duration) -> Option<bool> {
+        self.said.filter(|(at, _)| now.saturating_sub(*at) < MEMORY_KNOWN_FOR).map(|(_, low)| low)
+    }
+}
+
 /// Every tab's residency.
 pub(super) struct TabResidencies {
     clock: Mutex<Arc<dyn aiden_core::Clock>>,
     swept: Mutex<Option<Duration>>,
+    memory: Mutex<Memory>,
+    memory_probe: Mutex<MemoryProbe>,
     tabs: Mutex<HashMap<String, Entry>>,
     /// Popups still open, by tab.
     popups: Mutex<HashMap<String, Popup>>,
@@ -73,6 +101,8 @@ impl Default for TabResidencies {
         Self {
             clock: Mutex::new(Arc::new(aiden_core::SystemClock::new())),
             swept: Mutex::default(),
+            memory: Mutex::default(),
+            memory_probe: Mutex::new(Arc::new(aiden_core::host_memory::host_memory_is_low)),
             tabs: Mutex::default(),
             popups: Mutex::default(),
             slots: Mutex::default(),
@@ -163,6 +193,18 @@ impl BrowserService {
         *lock(&self.residency.clock) = clock;
     }
 
+    /// What says whether this computer is short of memory; tests give their own.
+    pub fn set_memory_probe(&self, probe: impl Fn() -> bool + Send + Sync + 'static) {
+        *lock(&self.residency.memory_probe) = Arc::new(probe);
+    }
+
+    /// Ask this computer whether it is short of memory, for the next sweep. Waits for the answer.
+    pub fn check_memory(&self) {
+        let probe = Arc::clone(&lock(&self.residency.memory_probe));
+        let low = probe();
+        *lock(&self.residency.memory) = Memory { said: Some((self.residency.now(), low)), asking: false };
+    }
+
     /// Where `tab_id` is between shown and hibernated.
     pub fn tab_residency(&self, tab_id: &str) -> TabResidency {
         self.residency.state(tab_id)
@@ -196,6 +238,7 @@ impl BrowserService {
             (B::Private, tab.profile_id == "incognito"),
             (B::BotTab, bot),
             (B::NoAddress, tab.url.is_empty() || tab.url == "about:blank"),
+            (B::LocalPreview, self.files.get().is_some_and(|files| files.is_preview_url(&tab.url))),
         ];
         Facts {
             awake: tab.visible == Some(true)
@@ -250,19 +293,60 @@ impl BrowserService {
         let engine = self.engine();
         let running = engine.is_running();
         let mut sweep = TabSweep::default();
-        for (workspace_id, tab) in tabs {
-            let mut facts = self.facts(&workspace_id, &tab);
-            facts.blockers.extend(held.iter().filter(|(id, _)| *id == tab.id).map(|(_, blocker)| *blocker));
+        let looks: Vec<(String, BrowserTab, Facts)> = tabs
+            .into_iter()
+            .map(|(workspace_id, tab)| {
+                let mut facts = self.facts(&workspace_id, &tab);
+                facts.blockers.extend(held.iter().filter(|(id, _)| *id == tab.id).map(|(_, blocker)| *blocker));
+                (workspace_id, tab, facts)
+            })
+            .collect();
+        // The tabs that could lose their page, and since when. One the engine kept is not counted.
+        let idle: Vec<(String, Duration)> = {
+            let entries = lock(&self.residency.tabs);
+            let since = |tab_id: &str| {
+                let Some(entry) = entries.get(tab_id) else { return Some(now) };
+                entry.state.idle_since(now).filter(|_| entry.blockers.is_empty())
+            };
+            let could_go = looks.iter().filter(|(_, _, facts)| running && !facts.awake && facts.blockers.is_empty());
+            could_go.filter_map(|(_, tab, _)| Some((tab.id.clone(), since(&tab.id)?))).collect()
+        };
+        // Whether memory is low matters only to a tab between the two limits.
+        let mut memory_matters_in = idle
+            .iter()
+            .map(|(_, since)| now.saturating_sub(*since))
+            .filter(|idle_for| *idle_for < HIBERNATE_AFTER)
+            .map(|idle_for| HIBERNATE_AFTER_LOW_MEMORY.saturating_sub(idle_for))
+            .min();
+        let low_memory = {
+            let mut memory = lock(&self.residency.memory);
+            let known = memory.known(now);
+            if memory_matters_in == Some(Duration::ZERO) {
+                memory_matters_in = Some(if known.is_some() { MEMORY_KNOWN_FOR } else { SWEEP_EVERY });
+                sweep.check_memory = known.is_none() && !std::mem::replace(&mut memory.asking, known.is_none());
+            }
+            known == Some(true)
+        };
+        sweep.next = memory_matters_in.map(|wait| wait.max(SWEEP_EVERY));
+        let crowded = crowded_out(idle);
+        for (workspace_id, tab, facts) in looks {
+            let room = if crowded.contains(&tab.id) {
+                PageRoom::Crowded
+            } else if low_memory {
+                PageRoom::LowMemory
+            } else {
+                PageRoom::Enough
+            };
             let step = {
                 let mut entries = lock(&self.residency.tabs);
                 let entry = entries.entry(tab.id.clone()).or_default();
                 if entry.in_flight || !(running || entry.state.is_hibernated()) {
                     continue;
                 }
-                let step = entry.state.step(now, facts.awake, &facts.blockers);
+                let step = entry.state.step(now, facts.awake, &facts.blockers, room);
                 entry.in_flight =
                     matches!(step, Some(ResidencyStep::Freeze | ResidencyStep::Hibernate | ResidencyStep::Wake));
-                let next = entry.state.next_step_in(now).map(|wait| wait.max(SWEEP_EVERY));
+                let next = entry.state.next_step_in(now, room).map(|wait| wait.max(SWEEP_EVERY));
                 sweep.next = [sweep.next, next].into_iter().flatten().min();
                 step
             };
@@ -310,6 +394,13 @@ impl BrowserService {
         if step.step == ResidencyStep::Wake {
             // A command may have opened it while this step waited.
             return !self.residency.is_hibernated(&step.tab_id) || self.open_hibernated(&step.tab_id, false).is_ok();
+        }
+        if let Some(entry) = lock(&self.residency.tabs).get_mut(&step.tab_id)
+            && entry.state == TabResidency::Active
+        {
+            // A command used the page while this step waited.
+            entry.in_flight = false;
+            return false;
         }
         let closing = step.step == ResidencyStep::Hibernate;
         let Some((workspace_id, tab)) = self.find_tab(&step.tab_id) else { return false };

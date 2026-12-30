@@ -45,7 +45,10 @@ fn with_model(s: &mut App) {
     {
         provider.models.push(SCENE_MODEL.to_owned());
     }
-    s.providers.models_info = Some(crate::providers::model_info(&s.services.provider_services, &s.providers.list));
+    // A scene is a still picture: it waits for the model list.
+    aiden_providers::bundled_catalog::shipped_catalog();
+    s.providers.models_info =
+        Some(crate::providers::model_facts::model_info(&s.services.provider_services, &s.providers.list));
     s.providers.selection.provider_id = SCENE_PROVIDER.to_owned();
     s.providers.selection.model = SCENE_MODEL.to_owned();
 }

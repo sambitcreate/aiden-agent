@@ -5,6 +5,7 @@ use super::sending::unless_stopped;
 use super::{BotResumeResult, BotSessionFailure, BotSessionService, ServiceInner, lock};
 use crate::bot_resume_operations::BotResumeOperationOptions;
 use crate::durable_harness::DurableConversation;
+use crate::harness_host::SessionSlot;
 
 impl ServiceInner {
     /// Waits for what an interrupted turn needs to go on. False when the person stopped the Bot meanwhile.
@@ -23,7 +24,7 @@ impl ServiceInner {
         if self.assert_not_paused(bot_id).is_err() {
             return Ok(true);
         }
-        let stop = self.stops_sending(bot_id, None);
+        let stop = self.stops_sending(&SessionSlot::main(bot_id), None);
         let ready = execution.prepare_to_resume(bot_id, conversation, submission_id, stop.clone());
         let ready = unless_stopped(&stop, ready).await;
         if stop.aborted() { Ok(false) } else { ready.map(|()| true) }

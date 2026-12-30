@@ -24,7 +24,7 @@ pub(crate) use compactions::compaction;
 pub(crate) use docs::{read_doc_key, scoped_docs, set_doc_key};
 pub(crate) use open::{BOT_SQLITE_MAX_PAGE_COUNT, open_session, open_session_with_max_pages, prepare, save_partial_at};
 pub(crate) use records::{Names, entry_page, submission_input, submission_record};
-pub(crate) use request_lookup::{SavedRequest, saved_request};
+pub(crate) use request_lookup::{SavedRequest, has_unfinished_input, saved_request};
 pub(crate) use resend::resent_entries;
 pub(crate) use runs::{Outcome, ResumePoint, park, running_task};
 pub use serve_import::{ServeSessionImport, import_serve_session};

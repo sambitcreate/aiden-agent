@@ -11,6 +11,7 @@ aiden-core.workspace = true
 aiden-fs.workspace = true
 aiden-json.workspace = true
 aiden-approvals.workspace = true
+aiden-shared.workspace = true
 aiden-web.workspace = true
 # validateDisplayImageDimensions for MCP raster results (one implementation, GIF included).
 aiden-chats.workspace = true

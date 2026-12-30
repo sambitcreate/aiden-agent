@@ -8,8 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use aiden_bot_runtime::bot_execution::{BotExecutionError, BotExecutionErrorKind, bot_execution_runtime};
+use aiden_bot_runtime::bot_execution_scope::bot_execution_slot;
 use aiden_bot_runtime::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::live_projection::{BotLeftOutConnector, connectors_left_out_notice};
 use aiden_bots::capability::bindings::BoundBotCustomSelection;
 use aiden_bots::mcp_inventory::UNUSABLE_TOOL_LIST;
@@ -26,12 +28,12 @@ use super::tools::DesktopBotToolContext;
 /// Why a stopped run has no connectors, when its Stop gave no reason.
 const STOPPED: &str = "This Bot reply was stopped.";
 
-/// The connectors of each Bot's run.
+/// The connectors of each run of a Bot: a routine can run beside its chat.
 #[derive(Default)]
 pub(super) struct BotRunConnectors {
-    runs: Mutex<HashMap<String, RunConnectors>>,
-    /// Bots whose turn has just ended at a connector.
-    missing: Mutex<HashSet<String>>,
+    runs: Mutex<HashMap<SessionSlot, RunConnectors>>,
+    /// Conversations whose turn has just ended at a connector.
+    missing: Mutex<HashSet<SessionSlot>>,
 }
 
 /// Bound once, in the run's first round (main builds a Bot's tools when a message is sent and when a
@@ -65,8 +67,8 @@ impl BotRunConnectors {
         bot_id: &str,
         servers: &[String],
     ) -> Result<McpTurnTools, String> {
-        let claim_id = current_claim();
-        if let Some(bound) = locked(&self.runs).get(bot_id)
+        let (claim_id, slot) = (current_claim(), bot_execution_slot(bot_id));
+        if let Some(bound) = locked(&self.runs).get(&slot)
             && claim_id.as_ref() == Some(&bound.claim_id)
             && servers.iter().all(|server| bound.servers.contains(server))
         {
@@ -80,15 +82,15 @@ impl BotRunConnectors {
                 biased;
                 () = stop.cancelled() => return Err(stop.reason_or(STOPPED)),
                 tools = manager.strict_tools_or_drop(Some(servers), None) => tools.inspect_err(|_| {
-                    locked(&self.missing).insert(bot_id.to_owned());
+                    locked(&self.missing).insert(slot.clone());
                 })?,
             }
         };
         if let Some(claim_id) = claim_id {
             let mut runs = locked(&self.runs);
-            let told = runs.get(bot_id).is_some_and(|bound| bound.claim_id == claim_id && bound.told);
+            let told = runs.get(&slot).is_some_and(|bound| bound.claim_id == claim_id && bound.told);
             let bound = RunConnectors { claim_id, servers: servers.to_vec(), tools: tools.clone(), told };
-            runs.insert(bot_id.to_owned(), bound);
+            runs.insert(slot, bound);
         }
         Ok(tools)
     }
@@ -106,7 +108,8 @@ impl BotRunConnectors {
         if bot_connector_inventory_server().is_some() {
             return;
         }
-        match locked(&self.runs).get_mut(bot_id) {
+        let slot = bot_execution_slot(bot_id);
+        match locked(&self.runs).get_mut(&slot) {
             Some(run) if !run.told => run.told = true,
             _ => return,
         }
@@ -119,7 +122,12 @@ impl BotRunConnectors {
         let away = left_out.into_iter().filter(|(_, left_out)| left_out.reason != UNUSABLE_TOOL_LIST);
         let ids: Vec<String> = away.map(|(id, _)| id).collect();
         let notice = connectors_left_out_notice(&connectors);
-        if let Err(error) = ctx.sessions.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await {
+        let told = ctx.sessions.conversation_in(&slot).await.and_then(|conversation| {
+            conversation
+                .append_entry(BOT_NOTICE_ENTRY_KIND, Some(notice), Vec::new())
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = told {
             eprintln!("aiden-desktop: Bot {bot_id} could not say which connectors it went without: {error}");
         }
         let manager = Arc::clone(manager);
@@ -138,8 +146,8 @@ impl BotRunConnectors {
     }
 
     /// What a failed tool build does to the run: a missing connector ends the turn.
-    pub(super) fn turn_error(&self, bot_id: &str, message: String) -> BotExecutionError {
-        let kind = if locked(&self.missing).remove(bot_id) {
+    pub(super) fn turn_error(&self, slot: &SessionSlot, message: String) -> BotExecutionError {
+        let kind = if locked(&self.missing).remove(slot) {
             BotExecutionErrorKind::ConnectorUnavailable
         } else {
             BotExecutionErrorKind::Unavailable
@@ -147,8 +155,8 @@ impl BotRunConnectors {
         BotExecutionError::new(kind, message)
     }
 
-    pub(super) fn run_ended(&self, bot_id: &str) {
-        locked(&self.runs).remove(bot_id);
+    pub(super) fn run_ended(&self, slot: &SessionSlot) {
+        locked(&self.runs).remove(slot);
     }
 }
 

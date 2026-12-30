@@ -6,7 +6,9 @@
 use aiden_compaction::is_context_overflow;
 
 use super::*;
+use crate::bot_execution_scope::bot_execution_slot;
 use crate::durable_harness::{EntryRecord, ModelFailures};
+use crate::harness_host::SessionSlot;
 use crate::model_requests::retry::{may_pass, wait_before_retry};
 use crate::model_requests::shortening::{
     KEEP_RECENT_TOKENS, Limits, OVERFLOW, RESERVE_TOKENS, Range, Summary, THRESHOLD, context_tokens,
@@ -57,7 +59,8 @@ impl BotExecutionCompactionConfig {
 /// A compaction about to run, as `beforeCompact` hooks read it.
 #[derive(Clone)]
 pub struct BotBeforeCompact {
-    pub bot_id: String,
+    /// The conversation that is shortened.
+    pub slot: SessionSlot,
     /// `threshold`, `overflow` or `manual`.
     pub reason: String,
     /// Whether `bot_memory` is offered on the turn.
@@ -72,10 +75,10 @@ pub struct BotBeforeCompact {
 }
 
 impl BotBeforeCompact {
-    /// A compaction of everything `conversation` holds now.
+    /// A compaction of everything `conversation` holds now, in the run that goes on.
     pub fn of(conversation: &DurableConversation, bot_id: &str, reason: &str) -> Self {
         Self {
-            bot_id: bot_id.to_owned(),
+            slot: bot_execution_slot(bot_id),
             reason: reason.to_owned(),
             memory_offered: false,
             conversation: Some(conversation.clone()),
@@ -90,16 +93,16 @@ impl ExecutionInner {
     /// Shorten the conversation when the next request would leave too little room for its answer.
     pub(super) async fn make_room(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         signal: BotSignal,
     ) -> Result<(), String> {
         if !self.compaction.enabled {
             return Ok(());
         }
-        let run = match self.ensure_active_run(bot_id, conversation, signal.clone()).await {
+        let run = match self.ensure_active_run(slot, conversation, signal.clone()).await {
             Ok(run) => run,
-            Err(OpError::Blocked(error)) => return self.wait_unclaimed(bot_id, conversation, error, &signal).await,
+            Err(OpError::Blocked(error)) => return self.wait_unclaimed(slot, conversation, error, &signal).await,
             // The request says what is wrong, in the words the person knows.
             Err(OpError::Fatal(_)) => return Ok(()),
         };
@@ -139,16 +142,16 @@ impl ExecutionInner {
     /// passing failure. `false` leaves the failure as the turn's end.
     pub(super) async fn recover(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         failed: &AssistantMessage,
         before: ModelFailures,
         signal: BotSignal,
     ) -> Result<bool, String> {
-        if !self.may_recover(failed) || self.ended_deferred(bot_id) {
+        if !self.may_recover(failed) || self.ended_deferred(slot) {
             return Ok(false);
         }
-        let run = self.run_for(bot_id, conversation, signal.clone()).await?;
+        let run = self.run_for(slot, conversation, signal.clone()).await?;
         if self.too_long(failed) {
             return self.recover_overflow(&run, conversation, failed, signal).await;
         }
@@ -195,7 +198,7 @@ impl ExecutionInner {
     /// Now the failure is the turn's answer, for the person and for whoever waits.
     async fn report_refusal(&self, run: &ActiveRun, failed: &AssistantMessage) {
         self.report_provider_error(&run.bot_id, &run.claim, failed);
-        self.report_reply(&run.bot_id, failed).await;
+        self.report_reply(&run.slot, failed).await;
     }
 
     async fn shorten_after_refusal(
@@ -217,14 +220,14 @@ impl ExecutionInner {
 
     pub(super) async fn run_for(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         signal: BotSignal,
     ) -> Result<Arc<ActiveRun>, String> {
-        match self.ensure_active_run(bot_id, conversation, signal.clone()).await {
+        match self.ensure_active_run(slot, conversation, signal.clone()).await {
             Ok(run) => Ok(run),
             Err(OpError::Blocked(error)) => {
-                self.wait_unclaimed(bot_id, conversation, error, &signal).await?;
+                self.wait_unclaimed(slot, conversation, error, &signal).await?;
                 Err("aborted".to_owned())
             }
             Err(OpError::Fatal(error)) => Err(error),
@@ -233,12 +236,12 @@ impl ExecutionInner {
 
     async fn wait_unclaimed(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         error: BotExecutionError,
         signal: &BotSignal,
     ) -> Result<(), String> {
-        self.block_and_wait(bot_id, conversation, None, &empty_claim(bot_id), error, signal).await
+        self.block_and_wait(slot, conversation, None, &empty_claim(slot.bot_id()), error, signal).await
     }
 
     /// The configured budgets, smaller for a window that cannot hold them.
@@ -261,7 +264,7 @@ impl ExecutionInner {
         let _tidying = conversation.tidying();
         // The Bot's hooks and memory belong to its tools, which this turn may not have opened yet.
         let tool_names = self.refresh_tools_for_run(run, conversation, Vec::new()).await.map_err(OpError::from)?;
-        self.wrap_registry_tools(&run.bot_id);
+        self.wrap_registry_tools(&run.slot);
         let mut env = self.env_for(run, conversation, run.runtime.clone(), "pi.compaction", "compact", tool_names);
         env.attempt = u32::try_from(round).unwrap_or(u32::MAX).saturating_add(1);
         let summary = self.summarize(&env, reason, range, room).await?;
@@ -403,7 +406,7 @@ impl ExecutionInner {
         let Some(hook) = self.before_compact.clone() else { return Ok(None) };
         let handle = Arc::new(BotExecutionRuntimeHandle::new(
             Arc::clone(self),
-            env.bot_id.clone(),
+            env.slot.clone(),
             env.conversation.clone(),
             env.claim.clone(),
             env.runtime.clone(),
@@ -417,6 +420,7 @@ impl ExecutionInner {
         ));
         let scope = BotExecutionScope {
             bot_id: env.bot_id.clone(),
+            routine_id: env.slot.routine_id().map(str::to_owned),
             claim: BotExecutionClaimScope {
                 id: env.claim.id.clone(),
                 bot_id: env.claim.bot_id.clone(),
@@ -429,7 +433,7 @@ impl ExecutionInner {
             scope_id: Some(env.scope_id.clone()),
         };
         let asked = hook(BotBeforeCompact {
-            bot_id: env.bot_id.clone(),
+            slot: env.slot.clone(),
             reason: reason.to_owned(),
             memory_offered: false,
             conversation: Some(env.conversation.clone()),

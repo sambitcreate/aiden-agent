@@ -688,7 +688,7 @@ impl OnboardingHost for App {
             .or_else(|| self.providers.list.iter().find(|p| p.id == provider_id));
         // `models:info` for this model, read now through the offline reader (no network).
         let reasoning = provider.and_then(|provider| {
-            crate::providers::model_info(&self.services.provider_services, std::slice::from_ref(provider))
+            crate::providers::model_facts::model_info(&self.services.provider_services, std::slice::from_ref(provider))
                 .remove(provider_id)?
                 .remove(model)?
                 .reasoning

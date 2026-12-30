@@ -2,7 +2,7 @@
 //! hibernated tab comes back as it was, and no background-throttling lease outlives its operation.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_browser::background_throttling::{
@@ -13,6 +13,7 @@ use aiden_browser::engine::{
     BrowserEngine, BrowserEngineError, BrowserHistoryStep, BrowserPopupOutcome, BrowserService, EnginePageInfo,
     EnginePageUpdate, EnginePopup, TabStep, UserAction,
 };
+use aiden_browser::files::{BrowserFileService, BrowserFileServiceOptions, BrowserFileWorkspace};
 use aiden_browser::residency::{ResidencyBlocker, ResidencyStep, TabResidency};
 use aiden_browser::tools::BrowserAbortSignal;
 use aiden_browser::types::{BrowserAppearance, BrowserHoldReason, BrowserSnapshot, BrowserTab, BrowserViewport};
@@ -29,6 +30,8 @@ struct Pages {
     calls: Mutex<Vec<String>>,
     /// What it answers a freeze or hibernation with.
     refuses: Mutex<Vec<String>>,
+    /// The same for one tab's hibernation.
+    keeps: Mutex<HashMap<String, String>>,
     updates: Mutex<HashMap<String, EnginePageUpdate>>,
     popups: Mutex<Vec<EnginePopup>>,
     /// Aborted the moment a tab's throttling is lifted.
@@ -139,8 +142,13 @@ impl BrowserEngine for Pages {
         }
         Ok(())
     }
-    fn tab_step(&self, _tab_id: &str, step: ResidencyStep) -> Result<Vec<String>, BrowserEngineError> {
+    fn tab_step(&self, tab_id: &str, step: ResidencyStep) -> Result<Vec<String>, BrowserEngineError> {
         self.note(format!("{step:?}"));
+        if step == ResidencyStep::Hibernate
+            && let Some(reason) = self.keeps.lock().unwrap().get(tab_id)
+        {
+            return Ok(vec![reason.clone()]);
+        }
         Ok(match step {
             ResidencyStep::Freeze | ResidencyStep::Hibernate => self.refuses.lock().unwrap().clone(),
             _ => Vec::new(),
@@ -152,6 +160,9 @@ struct Fixture {
     engine: Arc<Pages>,
     service: Arc<BrowserService>,
     clock: FakeClock,
+    /// What this computer says about its memory, and how often it was asked.
+    low_memory: Arc<AtomicBool>,
+    asked: Arc<AtomicUsize>,
 }
 
 impl Fixture {
@@ -160,7 +171,13 @@ impl Fixture {
         let service = Arc::new(BrowserService::new(Arc::clone(&engine) as Arc<dyn BrowserEngine>));
         let clock = FakeClock::new(0);
         service.set_residency_clock(Arc::new(clock.clone()));
-        Self { engine, service, clock }
+        let (low_memory, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (low, count) = (Arc::clone(&low_memory), Arc::clone(&asked));
+        service.set_memory_probe(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            low.load(Ordering::SeqCst)
+        });
+        Self { engine, service, clock, low_memory, asked }
     }
 
     fn open_in(&self, ws: &str, url: &str, profile: Option<&str>, show: bool) -> String {
@@ -177,7 +194,11 @@ impl Fixture {
     }
 
     fn sweep_holding(&self, held: &[(String, ResidencyBlocker)]) -> Vec<TabStep> {
-        let steps = self.service.sweep_tabs(held).steps;
+        let sweep = self.service.sweep_tabs(held);
+        let steps = sweep.steps;
+        if sweep.check_memory {
+            self.service.check_memory();
+        }
         for step in &steps {
             self.service.take_tab_step(step);
         }
@@ -239,6 +260,146 @@ fn a_hidden_tab_drops_its_frame_then_freezes_then_hibernates_and_keeps_its_place
     assert_eq!(f.engine.take_calls(), ["DropSnapshot", "Freeze", "Hibernate"]);
     let kept = f.tab(&tab);
     assert_eq!((kept.url.as_str(), kept.loading, kept.error), (PAGE, false, None));
+}
+
+/// main: main/services/browser/idle-lifecycle.test.ts:161 (v0.75.0) "enforces global 3-tab awake LRU
+/// cap after the 2-minute grace period"
+#[test]
+fn beyond_three_idle_tabs_the_ones_used_longest_ago_close_after_two_minutes() {
+    let f = Fixture::new();
+    let closed = |tabs: &[String]| -> Vec<bool> {
+        tabs.iter().map(|tab| f.service.tab_residency(tab).is_hibernated()).collect()
+    };
+    let shown = f.open_in(WS, PAGE, None, true);
+    let tabs: Vec<String> = (0..5)
+        .map(|_| {
+            f.clock.advance(10_000);
+            f.hidden_tab()
+        })
+        .collect();
+    f.service.present_tab(WS, &shown, true, None, None);
+    // The oldest was hidden 40 s before the newest.
+    f.clock.advance(70_000);
+    f.sweep();
+    assert_eq!(closed(&tabs), [false; 5], "nothing closes in its first two minutes");
+    for _ in 0..3 {
+        f.clock.advance(10_000);
+        f.sweep();
+    }
+    assert_eq!(closed(&tabs), [true, true, false, false, false]);
+    f.idle(5);
+    assert_eq!(closed(&tabs), [true, true, false, false, false], "three stay");
+    assert_eq!(f.service.tab_residency(&shown), TabResidency::Active);
+}
+
+/// Bot tabs, private tabs and tabs the engine keeps never close, and take nobody's place.
+#[test]
+fn a_tab_that_is_kept_for_a_reason_is_not_one_of_the_three() {
+    let f = Fixture::new();
+    register_bot_browser_workspace("residency-crowd-ws", "residency-crowd").unwrap();
+    let typed = f.hidden_tab();
+    f.engine.keeps.lock().unwrap().insert(typed.clone(), "typed_text".to_owned());
+    let mut kept = vec![typed.clone()];
+    f.clock.advance(10_000);
+    for _ in 0..3 {
+        kept.push(f.hidden_tab());
+    }
+    for _ in 0..4 {
+        kept.push(f.open_in(WS, PAGE, Some("incognito"), false));
+        kept.push(f.open_in("residency-crowd-ws", PAGE, None, false));
+    }
+    f.idle(14);
+    let frozen: Vec<bool> = kept.iter().map(|tab| f.is_frozen(tab)).collect();
+    let blockers = f.service.tab_residency_blockers(&typed);
+    forget_bot_browser_workspace("residency-crowd");
+    assert_eq!(frozen, [true; 12]);
+    assert_eq!(blockers, [ResidencyBlocker::TypedText]);
+}
+
+/// main: main/services/browser/idle-lifecycle.ts:118 (v0.75.0), `canUnload` of a local preview.
+#[test]
+fn a_local_preview_freezes_but_never_closes() {
+    let f = Fixture::new();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("index.html"), "<p>Preview</p>").unwrap();
+    let root = folder.path().to_path_buf();
+    let files = BrowserFileService::new(BrowserFileServiceOptions {
+        get_workspace: Arc::new(move |id| {
+            (id == WS).then(|| BrowserFileWorkspace {
+                id: WS.to_owned(),
+                folder_path: Some(root.clone()),
+                permission: "full".to_owned(),
+            })
+        }),
+        before_read: None,
+        before_discovery_read: None,
+        on_lifecycle: None,
+    });
+    f.service.attach_files(Arc::clone(&files));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let opened = runtime.block_on(files.open(WS, "index.html", None, None, None)).unwrap();
+    let tab = f.open_in(WS, &opened.url, None, false);
+    f.low_memory.store(true, Ordering::SeqCst);
+    f.idle(30);
+    assert!(f.is_frozen(&tab), "{:?}", f.service.tab_residency(&tab));
+    files.shutdown();
+}
+
+/// main: main/services/browser/idle-lifecycle.test.ts:129 and :141 (v0.75.0) "… skips memory check
+/// outside 5-15m window" and "checks host memory lazily for 5-15m idle tabs and accelerates unload to
+/// 5 minutes when low"
+#[test]
+fn an_idle_tab_closes_after_five_minutes_when_memory_is_short() {
+    let f = Fixture::new();
+    let tab = f.hidden_tab();
+    f.low_memory.store(true, Ordering::SeqCst);
+    f.idle(4);
+    f.clock.advance(50_000);
+    f.sweep();
+    assert_eq!(f.asked.load(Ordering::SeqCst), 0, "nobody asks before it matters");
+    assert!(f.is_frozen(&tab));
+    f.clock.advance(10_000);
+    let sweep = f.service.sweep_tabs(&[]);
+    assert!(sweep.check_memory && sweep.steps.is_empty());
+    assert_eq!(sweep.next, Some(std::time::Duration::from_secs(1)), "the answer is acted on right away");
+    f.clock.advance(1_000);
+    assert!(!f.service.sweep_tabs(&[]).check_memory, "one question at a time");
+    f.service.check_memory();
+    f.clock.advance(1_000);
+    assert_eq!(f.sweep(), [TabStep { tab_id: tab.clone(), step: ResidencyStep::Hibernate }]);
+    assert!(f.service.tab_residency(&tab).is_hibernated());
+
+    // With enough memory it stays its fifteen minutes, and the computer is asked once a minute.
+    let f = Fixture::new();
+    let tab = f.hidden_tab();
+    f.idle(14);
+    assert!(f.is_frozen(&tab));
+    let asked = f.asked.load(Ordering::SeqCst);
+    assert!((8..=10).contains(&asked), "{asked}");
+
+    // Memory gets short while it waits: the next answer counts.
+    let f = Fixture::new();
+    let tab = f.hidden_tab();
+    f.idle(8);
+    assert!(f.is_frozen(&tab));
+    f.low_memory.store(true, Ordering::SeqCst);
+    f.idle(2);
+    assert!(f.service.tab_residency(&tab).is_hibernated());
+}
+
+#[test]
+fn a_tab_used_while_its_step_waited_keeps_its_page() {
+    let f = Fixture::new();
+    let tab = f.hidden_tab();
+    f.idle(3);
+    f.clock.advance(12 * 60_000);
+    let steps = f.service.sweep_tabs(&[]).steps;
+    assert_eq!(steps, [TabStep { tab_id: tab.clone(), step: ResidencyStep::Hibernate }]);
+    f.service.wake_tab(&tab, true).unwrap();
+    assert!(!f.service.take_tab_step(&steps[0]));
+    assert_eq!(f.service.tab_residency(&tab), TabResidency::Active);
+    f.idle(3);
+    assert!(f.is_frozen(&tab), "it can freeze again");
 }
 
 #[test]

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use aiden_agent_core::AgentTool;
+use aiden_agent_core::{AgentTool, SpecTool};
 use aiden_agent_runtime::SessionPort;
 use aiden_agent_runtime::session::MemorySession;
 use aiden_agent_testkit::{
@@ -32,6 +32,7 @@ use aiden_hooks::{
 use aiden_json::{JsString, Object, Value, json};
 use aiden_pi_ai::Model;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
+use aiden_tools::coding::{CodingToolsOptions, build_coding_tools};
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 
@@ -357,6 +358,52 @@ async fn a_pre_tool_use_deny_blocks_the_call_and_the_model_reads_why() {
     let (_, payload, _) = seen.iter().find(|(e, _, _)| *e == HookEvent::PreToolUse).unwrap();
     assert_eq!(payload.tool_name.as_deref(), Some("Bash"), "Claude's tool name for run_command");
     assert_eq!(payload.aiden_tool_name.as_deref(), Some("run_command"));
+}
+
+/// A hook that checks what an edit writes reads Claude's names. Main hands it pi's as they came
+/// (`workspace-chat-hooks.ts:379`) while its tool writes them all the same.
+#[tokio::test]
+async fn an_edit_under_pi_names_reaches_the_hooks_under_claudes_and_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("a.ts");
+    std::fs::write(&file, "one two three").unwrap();
+    let tools = build_coding_tools(folder.path(), CodingToolsOptions::new(Vec::new(), clock()));
+    let edit = tools.into_iter().find(|spec| spec.name == "edit_file").unwrap();
+    let hooks = Arc::new(ScriptedHooks::default())
+        .on(HookEvent::PreToolUse, HookOutcome::default())
+        .on(HookEvent::PostToolUse, HookOutcome::default());
+    let alone = json!({ "path": "a.ts", "oldText": "one", "newText": "1" });
+    let beside = json!({
+        "path": "a.ts", "oldText": "two", "newText": "2", "edits": [{ "old_string": "three", "new_string": "3" }],
+    });
+    let mut rig = rig(
+        vec![
+            FauxStep::Reply(tool_reply(&[("c1", "edit_file", alone)])),
+            FauxStep::Reply(tool_reply(&[("c2", "edit_file", beside)])),
+            FauxStep::Reply(text_reply("Done.")),
+        ],
+        vec![Arc::new(SpecTool(edit))],
+        hooks.clone(),
+    );
+
+    rig.start("s1", "chat-edit", "edit it").await;
+    rig.until_settled().await;
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "1 2 3");
+    let seen = hooks.seen.lock().unwrap();
+    for event in [HookEvent::PreToolUse, HookEvent::PostToolUse] {
+        let inputs: Vec<_> = seen
+            .iter()
+            .filter(|(e, _, _)| *e == event)
+            .map(|(_, payload, _)| serde_json::Value::Object(payload.tool_input.clone().unwrap()))
+            .collect();
+        let expected = serde_json::json!([
+            { "path": "a.ts", "file_path": "a.ts", "old_string": "one", "new_string": "1" },
+            { "path": "a.ts", "file_path": "a.ts", "old_string": "two", "new_string": "2",
+              "edits": [{ "old_string": "three", "new_string": "3" }] },
+        ]);
+        assert_eq!(serde_json::Value::Array(inputs), expected, "{event:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

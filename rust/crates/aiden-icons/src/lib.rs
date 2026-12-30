@@ -13,6 +13,14 @@ pub mod marks;
 pub use marks::{AIDEN, IMAGE_MODEL_LOGOS, Logo, MEMORY_CARD, PROVIDER_LOGOS};
 pub use rune::Icon;
 
+/// Lucide's `Quote`. The renderer imports it since v0.75.0, so the next run of `icons.mjs` against
+/// that renderer writes it into [`lucide`].
+pub static QUOTE: Icon = Icon {
+    name: "quote",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></g>"#,
+};
+
 /// The glyph a React component name (`Check`, `ChevronDown`, alias `AlertTriangle`) draws.
 pub fn by_component(name: &str) -> Option<&'static Icon> {
     lucide::BY_COMPONENT

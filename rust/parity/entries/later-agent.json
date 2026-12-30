@@ -464,6 +464,22 @@
     }
   },
   {
+    "ts": "main/services/bot-routine-events/connector-discovery.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/apps/aiden-desktop/src/bots/routine_events/tests/connector_discovery.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The Bot source search runs over the real desktop host with real loopback MCP servers; the task source search shares ask_servers with it.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "e592ea1206078789b9f7644e767e58eb729802ff3748f8ac9ef3a05969d4221a"
+    }
+  },
+  {
     "ts": "main/services/chat-attach-workspace.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
@@ -991,6 +1007,22 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "1c67b44c36feefaa5672ab107eaf82f80bd75265a2700172097d6912bfa9adff"
+    }
+  },
+  {
+    "ts": "main/services/git-turn-checkpoints.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-git/tests/parity/turn_checkpoints.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The rollback guard of case 8 is ported at the restore; the rest of rollbackChatTurnCheckpoint belongs to V75-CHECKPOINTS-ROLLBACK.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "ce5c06db8e81f6583eba9956cf153217dff979158e96d82957b4fce563be77a4"
     }
   },
   {
@@ -1823,6 +1855,22 @@
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "7a61c3eb2a2dba2a2b3c6930caa490155c176f0f4082b2e099b882e91798e545"
+    }
+  },
+  {
+    "ts": "main/services/mcp-push-events.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/mcp_push_events.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The codemode watches and event subscriptions run in codemode/triggers.rs, and the stop of a listing in the desktop: a_stopped_listing_ends_at_once_and_asks_no_further_server.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "14d316efd1ece14fa1fd998eb2196e58a7c7d91958143578d65b1f3a3cda8326"
     }
   },
   {
@@ -2981,6 +3029,22 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "241f9af24594b811b0e2501639b819da015b68f32ac9d1e9804fbabef0c15f04"
+    }
+  },
+  {
+    "ts": "main/shared/concurrency.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/server_requests.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. mapWithConcurrency is aiden_schedule::server_requests::ask_servers with its one limit, 4: the limit, the order and an empty list are ported. A limit of 0, a fraction or NaN does not exist for a const usize; a failure is an answer (Result), and a stop is checked by each question.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "0fe1ff0c98c1e767c46accb0a8f2fe13ccf7941baecd2a88a19a79d850466ad3"
     }
   },
   {

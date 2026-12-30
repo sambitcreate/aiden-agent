@@ -43,6 +43,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSendInput, BotSessionFailure, BotSessionService, BotSessionState as RuntimeBotSessionState, BotWithdrawResult,
 };
 use aiden_bot_runtime::contracts::{BotPendingAccessRequest, BotPendingHandoff};
+use aiden_bot_runtime::live_projection::coalescer::{BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS, LiveUpdateCoalescer};
 use aiden_bot_runtime::live_projection::{connectors_left_out_text, left_out_connectors};
 use aiden_bots::open_work::provenance::{entry_continues_turn, words_to_retry};
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView, PlanFileAccess};
@@ -89,10 +90,13 @@ use super::ux::{bot_approval_card_for_audience, bot_template_fields, project_bot
 use super::{BotImageContent, BotNotificationAudience, BotSessionAudience, RemoteBotSessionHost};
 use replay::{LegacyFrame, SessionReplay};
 use turns::{TurnState, continue_turn, input_answered, is_silent_answer};
+pub use updates::BOT_SESSION_MAX_PENDING_BYTES;
+use updates::Subscriber;
 
 mod replay;
 mod routines;
 mod turns;
+mod updates;
 use crate::sse::SseCursor;
 pub use replay::{BOT_SESSION_REPLAY_MAX_BYTES, BOT_SESSION_REPLAY_MAX_FRAMES};
 
@@ -116,8 +120,6 @@ const MAX_SESSION_JSON_BYTES: usize = 768 * 1024;
 const SNAPSHOT_BUDGET_BYTES: usize = MAX_SSE_FRAME_BYTES - 64 * 1024;
 /// `MAX_QUEUED_JSON_BYTES`.
 const MAX_QUEUED_JSON_BYTES: usize = 256 * 1024;
-/// `MAX_PENDING_FRAMES`.
-const MAX_PENDING_FRAMES: usize = 256;
 /// `PROJECTOR_IDLE_MS`.
 const PROJECTOR_IDLE_MS: u64 = 60_000;
 /// `CLASSIFY_RETRY_MS`.
@@ -1199,6 +1201,10 @@ pub struct AidenRemoteBotSessionOptions {
     pub routine_notifications: Option<Arc<dyn RoutineNotificationsPort>>,
     pub now: Option<NowFn>,
     pub projector_idle_ms: Option<u64>,
+    /// How long `partial` and `activity` are held before they become a frame; 0 sends them at once.
+    pub coalesce_window_ms: Option<u64>,
+    /// Bytes one phone may leave waiting before its stream is closed.
+    pub max_pending_bytes: Option<usize>,
 }
 
 impl AidenRemoteBotSessionOptions {
@@ -1234,6 +1240,8 @@ impl AidenRemoteBotSessionOptions {
             routine_notifications: None,
             now: None,
             projector_idle_ms: None,
+            coalesce_window_ms: None,
+            max_pending_bytes: None,
         }
     }
 
@@ -3517,6 +3525,8 @@ struct ActivityDeps {
 struct ProjectorDeps {
     bot_id: String,
     idle_ms: u64,
+    coalesce_window_ms: u64,
+    max_pending_bytes: usize,
     read_state: Arc<dyn Fn() -> BoxFut<'static, HostResult<Value>> + Send + Sync>,
     resolve_entries: Arc<dyn Fn(Vec<Value>) -> BoxFut<'static, HostResult<Vec<Value>>> + Send + Sync>,
     read_question: Arc<dyn Fn() -> Option<Value> + Send + Sync>,
@@ -3527,27 +3537,6 @@ struct ProjectorDeps {
     read_access: Arc<dyn Fn() -> BoxFut<'static, HostResult<Option<ProjectedAccess>>> + Send + Sync>,
     read_plan: Arc<dyn Fn() -> BoxFut<'static, HostResult<(Option<Value>, bool)>> + Send + Sync>,
     on_closed: Arc<dyn Fn() + Send + Sync>,
-}
-
-struct Subscriber {
-    audience: Audience,
-    frames: Mutex<VecDeque<String>>,
-    overflowed: AtomicBool,
-    wake: Arc<tokio::sync::Notify>,
-}
-
-impl Subscriber {
-    fn new(audience: Audience) -> Arc<Self> {
-        Arc::new(Self {
-            audience,
-            frames: Mutex::new(VecDeque::new()),
-            overflowed: AtomicBool::new(false),
-            wake: Arc::new(tokio::sync::Notify::new()),
-        })
-    }
-    fn wake(&self) {
-        self.wake.notify_waiters();
-    }
 }
 
 struct ClassifierState {
@@ -3598,6 +3587,8 @@ struct ProjectorInner {
     resumed_from: Option<String>,
     resume_requested: bool,
     classifier: Option<Mutex<ClassifierState>>,
+    /// Text and activity without a `seq` yet; `partial` and `activity` are what phones were sent.
+    updates: LiveUpdateCoalescer<Option<String>, Option<Value>>,
 }
 
 /// `BotLiveProjector`: one per Bot, shared by every client.
@@ -3623,6 +3614,7 @@ impl BotLiveProjector {
                 armed: false,
             })
         });
+        let updates = LiveUpdateCoalescer::new(deps.coalesce_window_ms);
         Arc::new(Self {
             deps,
             inner: Mutex::new(ProjectorInner {
@@ -3665,6 +3657,7 @@ impl BotLiveProjector {
                 resumed_from: None,
                 resume_requested: false,
                 classifier,
+                updates,
             }),
             lane: tokio::sync::Mutex::new(()),
             emit: Mutex::new(()),
@@ -3772,13 +3765,14 @@ impl BotLiveProjector {
         self.publish(view, false).await
     }
 
-    /// Re-project the latest view and re-read the state.
+    /// Re-project the latest view and re-read the state. What it finds is told at once.
     pub async fn refresh(self: &Arc<Self>) -> HostResult<()> {
         let _lane = self.lane.lock().await;
         let view = self.lock().view.clone();
         if let Some(view) = view {
             self.publish(view, false).await?;
         }
+        self.send_updates(None);
         Ok(())
     }
 
@@ -3801,6 +3795,7 @@ impl BotLiveProjector {
         let view = self.lock().view.clone();
         if let Some(view) = view {
             self.publish(view, false).await?;
+            self.send_updates(None);
         }
         Ok(())
     }
@@ -4233,7 +4228,12 @@ impl BotLiveProjector {
                 let mut inner = self.lock();
                 inner.entries = next.clone();
                 inner.previous_digests = next_digests.clone();
-                if rewritten_now {
+            }
+            if rewritten_now {
+                let held = self.lock().updates.take();
+                self.frame_updates(held);
+                {
+                    let mut inner = self.lock();
                     inner.partial = partial.clone();
                     inner.state = state.clone();
                     inner.question = question.clone();
@@ -4250,8 +4250,6 @@ impl BotLiveProjector {
                     let floor = inner.seq + 1;
                     inner.replay.clear(floor);
                 }
-            }
-            if rewritten_now {
                 self.broadcast(|audience| self.snapshot_frame(audience));
                 return Ok(());
             }
@@ -4263,14 +4261,17 @@ impl BotLiveProjector {
                 self.frame("entry", json!({ "entry": entry.clone() }), None);
             }
         }
-        {
+        let hold = {
             let mut inner = self.lock();
-            if partial != inner.partial {
-                inner.partial = partial.clone();
-                let text = partial.clone().unwrap_or_default();
-                drop(inner);
-                self.frame("partial", json!({ "text": text }), None);
+            if &partial == inner.updates.held_partial().unwrap_or(&inner.partial) {
+                None
+            } else {
+                let cleared = partial.as_ref().is_none_or(String::is_empty);
+                Some(inner.updates.hold_partial(partial, cleared))
             }
+        };
+        if let Some(hold) = hold {
+            self.after_hold(hold);
         }
         if state != self.lock().state {
             self.lock().state = state.clone();
@@ -4331,10 +4332,18 @@ impl BotLiveProjector {
             let value = plan.clone().unwrap_or(Value::Null);
             self.frame("plan", json!({ "plan": value }), None);
         }
-        if activity != self.lock().activity {
-            self.lock().activity = activity.clone();
-            let value = activity.clone().unwrap_or(Value::Null);
-            self.frame("activity", json!({ "activity": value }), None);
+        // After the state frame, so a phone never sees a phase for a turn that already ended.
+        let hold = {
+            let mut inner = self.lock();
+            if &activity == inner.updates.held_activity().unwrap_or(&inner.activity) {
+                None
+            } else {
+                let ended = activity.is_none();
+                Some(inner.updates.hold_activity(activity, ended))
+            }
+        };
+        if let Some(hold) = hold {
+            self.after_hold(hold);
         }
         if queued != self.lock().queued {
             self.lock().queued = queued.clone();
@@ -4569,6 +4578,7 @@ impl BotLiveProjector {
                     classifier.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
                 }
                 inner.idle_generation += 1;
+                inner.updates.clear();
             }
             self.frame("closed", json!({}), None);
             self.lock().replay = SessionReplay::default();
@@ -4692,6 +4702,8 @@ struct BotSessionCursor {
     control: Arc<CursorControl>,
     epoch: String,
     ended: bool,
+    /// The last of the subscriber's `changes` this cursor told its stream about.
+    seen: u64,
     notify: Arc<tokio::sync::Notify>,
 }
 
@@ -4702,13 +4714,10 @@ impl SseCursor for BotSessionCursor {
         if self.control.closed.load(Ordering::SeqCst) {
             return Pull::End;
         }
-        if self.subscriber.overflowed.load(Ordering::SeqCst) {
+        if self.subscriber.has_overflowed() {
             return Pull::Abort;
         }
-        let frames: Vec<String> = {
-            let mut queue = self.subscriber.frames.lock().unwrap_or_else(|e| e.into_inner());
-            queue.drain(..).collect()
-        };
+        let frames = self.subscriber.take();
         if frames.is_empty() {
             if self.ended {
                 return Pull::End;
@@ -4730,8 +4739,9 @@ impl SseCursor for BotSessionCursor {
                 let notified = self.notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                let has_frames = !self.subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
-                if has_frames || self.subscriber.overflowed.load(Ordering::SeqCst) || self.ended {
+                let changes = self.subscriber.changes.load(Ordering::SeqCst);
+                if changes != self.seen {
+                    self.seen = changes;
                     return true;
                 }
                 if self.control.closed.load(Ordering::SeqCst) {
@@ -4744,6 +4754,11 @@ impl SseCursor for BotSessionCursor {
 
     fn close(&mut self, _finished: bool) {
         self.control.close();
+    }
+
+    /// A stalled client is let go while it still blocks, not when it reads again.
+    fn is_closed(&self) -> bool {
+        self.control.closed.load(Ordering::SeqCst) || self.subscriber.has_overflowed()
     }
 }
 
@@ -5283,6 +5298,8 @@ impl AidenRemoteBotSessionService {
         let deps = ProjectorDeps {
             bot_id: bot_id_owned.clone(),
             idle_ms: self.options().projector_idle_ms.unwrap_or(PROJECTOR_IDLE_MS),
+            coalesce_window_ms: self.options().coalesce_window_ms.unwrap_or(BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS),
+            max_pending_bytes: self.options().max_pending_bytes.unwrap_or(BOT_SESSION_MAX_PENDING_BYTES),
             read_state,
             resolve_entries,
             read_question,
@@ -7161,6 +7178,7 @@ impl AidenRemoteBotSessionService {
             control,
             epoch: projector.epoch(),
             ended: false,
+            seen: 0,
             notify: cursor_wake,
         }))
     }

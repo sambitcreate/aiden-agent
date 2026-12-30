@@ -17,7 +17,9 @@ use crate::registry::{PeerHostRegistry, PeerRegistryError, PeerRegistryRequestOp
 use crate::route_policy::PeerRoutePolicy;
 use crate::run_subscriptions::PeerRunTimers;
 use crate::transport::{PeerRequest, PeerTransportErrorCode};
-use crate::types::{PeerBlockedReason, PeerHostView, PeerOperationError, PeerOperationOutcome, PeerRunState};
+use crate::types::{
+    PeerBlockedReason, PeerHostEventLoopStall, PeerHostView, PeerOperationError, PeerOperationOutcome, PeerRunState,
+};
 
 /// A feed or run stream that waits to be woken, at the latest when its timer fires.
 pub(crate) struct StreamWaiter {
@@ -42,6 +44,10 @@ pub trait PeerManagerRegistry: Send + Sync {
     async fn list(&self) -> Result<Vec<PeerHostView>, PeerRegistryError>;
     /// Verifies and connects to one enabled host.
     async fn connect(&self, id: &str, signal: Option<CancellationToken>) -> Result<PeerHostView, PeerRegistryError>;
+    /// The pause a host reported during its last `connect`, handed out once.
+    fn take_event_loop_stall(&self, _id: &str) -> Option<PeerHostEventLoopStall> {
+        None
+    }
     /// Whether this registry supports non-disruptive `probe`.
     fn has_probe(&self) -> bool {
         false
@@ -99,6 +105,10 @@ impl PeerManagerRegistry for PeerHostRegistry {
 
     async fn connect(&self, id: &str, signal: Option<CancellationToken>) -> Result<PeerHostView, PeerRegistryError> {
         PeerHostRegistry::connect(self, id, signal).await
+    }
+
+    fn take_event_loop_stall(&self, id: &str) -> Option<PeerHostEventLoopStall> {
+        PeerHostRegistry::take_event_loop_stall(self, id)
     }
 
     fn has_probe(&self) -> bool {

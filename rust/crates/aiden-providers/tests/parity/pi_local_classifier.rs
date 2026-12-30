@@ -13,7 +13,7 @@ use aiden_providers::http::{FetchRequest, FetchResponse};
 use aiden_providers::local_classifier::{
     LlamaCppClassifier, LocalClassification, LocalClassifierModels, LocalClassifierSource, local_classifier_base_url,
 };
-use aiden_providers::runtime::{ResolvedModelRuntime, RuntimeModels, StreamSimple, conservative_limits};
+use aiden_providers::runtime::{ResolvedModelRuntime, RuntimeModels, StreamSimple};
 
 use crate::support::{FakeFetch, json};
 
@@ -65,14 +65,9 @@ impl LocalClassifierSource for Saved {
         self.resolutions.fetch_add(1, Ordering::SeqCst);
         let provider = self.provider.lock().unwrap().clone();
         let key = self.key.lock().unwrap().clone();
-        let catalog = aiden_providers::catalog::CatalogProvider {
-            id: provider.id.clone(),
-            kind: Some(provider.kind.clone()),
-            base_url: provider.base_url.clone(),
-            model_metadata: provider.model_metadata.clone(),
-            deployment: provider.deployment.clone(),
-        };
-        let model = aiden_providers::generation_runtime::build_model(&catalog, model_id, &conservative_limits());
+        let catalog = aiden_providers::catalog::CatalogProvider::from(&provider);
+        let conservative = aiden_providers::catalog::conservative_runtime_limits();
+        let model = aiden_providers::generation_runtime::build_model(&catalog, model_id, &conservative);
         let mut headers = Object::new();
         if provider.needs_key {
             headers.insert("x-fresh-auth", Value::from(key.as_str()));

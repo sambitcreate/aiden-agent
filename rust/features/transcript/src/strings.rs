@@ -20,6 +20,8 @@ pub const COPIED_ANNOUNCEMENT: &str = "Copied to clipboard.";
 /// `fork-message-button.tsx:39`.
 pub const FORK_FROM_HERE: &str = "Fork from here";
 pub const EDIT_IN_FORK: &str = "Edit in fork";
+/// `SelectionQuoteToolbar` and the message menu.
+pub const QUOTE: &str = "Quote";
 /// `VoiceInputLabel` (`CHAT_VOICE_INPUT_LABEL`).
 pub const BY_VOICE: &str = "By voice";
 /// `ask-user-question-recap.tsx`.

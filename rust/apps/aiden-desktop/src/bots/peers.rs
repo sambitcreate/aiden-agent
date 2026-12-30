@@ -23,7 +23,7 @@ use aiden_bots::capability::store::BotCapabilityStore;
 use aiden_bots::delivery::funnel::BotDeliveryInput;
 use aiden_bots::delivery::log::{BotDeliveryClass, BotDeliveryPublication, FnPublication};
 use aiden_bots::open_work::service::BotOpenWorkService;
-use aiden_bots::open_work::stop::{BotLinkedWorkEvidence, BotLinkedWorkStopOutcome};
+use aiden_bots::open_work::stop::{BotLinkedInput, BotLinkedWorkEvidence, BotLinkedWorkStopOutcome};
 use aiden_bots::open_work::store::{PeerReservationInput, PublicationGuard};
 use aiden_bots::peers::authority::{BotPeerInputOrigin, BotPeerSourceFacts, inspect_bot_peer_input_origin};
 use aiden_bots::peers::service::{
@@ -231,7 +231,7 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
         if let Some(p) = publication {
             p.assert_current()?;
         }
-        let outcome = run_sync(self.sessions.stop_linked_work(bot_id, submission_id))?;
+        let outcome = run_sync(self.sessions.stop_linked_work(bot_id, BotLinkedInput::in_chat(submission_id)))?;
         Ok(match outcome {
             BotLinkedWorkStopOutcome::Stopped => "stopped",
             BotLinkedWorkStopOutcome::AlreadyFinished => "already_finished",
@@ -272,7 +272,7 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
     fn evidence(
         &self,
         bot_id: &str,
-        submission_id: &str,
+        input: BotLinkedInput<'_>,
         kind: &str,
         publication: Option<&BotPeerPublication>,
     ) -> Result<Option<BotPeerRuntimeEvidence>, String> {
@@ -285,7 +285,7 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
             _ => return Err("Invalid exchange evidence.".to_owned()),
         };
         let evidence: Option<BotLinkedWorkEvidence> =
-            run_sync(self.sessions.read_linked_work_evidence(bot_id, submission_id, kind))?;
+            run_sync(self.sessions.read_linked_work_evidence(bot_id, input, kind))?;
         if let Some(p) = publication {
             p.assert_current()?;
         }

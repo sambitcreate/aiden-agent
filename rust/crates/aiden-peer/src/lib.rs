@@ -19,6 +19,7 @@ pub mod bootstrap;
 pub mod bot_session_compat;
 pub mod bot_sessions;
 pub mod discovery;
+pub mod event_loop_stall;
 pub mod failure_diagnostics;
 pub mod feed_cache;
 pub mod get_etag_cache;

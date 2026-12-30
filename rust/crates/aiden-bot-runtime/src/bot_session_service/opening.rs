@@ -30,6 +30,12 @@ impl BotSessionService {
                 Err(error) => self.inner.report(&interrupted.bot_id, &error.message),
             }
         }
+        // A routine that can't be cleared up says so. It never keeps the Bots closed.
+        match self.end_cut_off_routines().await {
+            Ok(_) => {}
+            Err(error) if self.inner.is_shut_down() => return Err(error),
+            Err(error) => eprintln!("aiden: routines the app was closed in could not be cleared up: {error}"),
+        }
         self.inner.initialized.store(true, Ordering::SeqCst);
         Ok(report)
     }

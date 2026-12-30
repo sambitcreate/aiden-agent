@@ -86,6 +86,7 @@ pub(super) fn keep_draft(app: &mut App, owner: &str, text: &str) {
 /// a forgotten computer's.
 pub(super) fn forget_drafts(app: &mut App, prefix: &str) {
     app.composer_drafts.retain(|owner, _| !owner.starts_with(prefix));
+    crate::composer::chips::forget(app, |owner| owner.starts_with(prefix));
     app.detached_sends.retain(|owner, _| !owner.starts_with(prefix));
 }
 

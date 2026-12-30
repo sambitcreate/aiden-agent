@@ -70,6 +70,7 @@ mod composer_dictation;
 mod computer_use_status_probe;
 #[path = "computer_use/turn_one.rs"]
 mod computer_use_turn_one;
+mod context_limits;
 mod crash_reporting;
 mod custom_model_options;
 mod cut_off_reply;
@@ -145,10 +146,14 @@ mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
+#[path = "remote/paired_computer_froze.rs"]
+mod remote_paired_computer_froze;
 #[path = "remote/person_turns.rs"]
 mod remote_person_turns;
 #[path = "remote/phone/features.rs"]
 mod remote_phone_features;
+#[path = "remote/phone/files.rs"]
+mod remote_phone_files;
 #[path = "remote/phone/forks.rs"]
 mod remote_phone_forks;
 #[path = "remote/phone/helpers.rs"]
@@ -199,6 +204,7 @@ mod svg_code_preview;
 mod terminal;
 mod transcript_image_consent;
 mod turn_admission;
+mod turn_checkpoints;
 mod usage_data;
 mod usage_limit_wait;
 mod voice_dictation;
@@ -367,6 +373,7 @@ mod chat_renderer_mutations;
 mod chat_terminal_sync;
 mod classifier_approval;
 mod codemode_turn;
+mod composer_chips;
 mod composer_context_bar;
 mod create_images;
 mod design_app_server;
@@ -386,6 +393,7 @@ mod design_live_viewports;
 mod design_mock_app;
 mod design_mode;
 mod design_page_host;
+mod edit_approval_card;
 mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;

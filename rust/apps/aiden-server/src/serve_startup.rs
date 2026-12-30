@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_agent_core::AgentToolResult;
@@ -20,6 +20,7 @@ use aiden_bot_runtime::bot_app_adapters::{
     BotStoreAdapter, ChatStoreAdapter, FileMigrationSealAdapter, LifecycleJournalAdapter, ManagedWorkspaceAdapter,
 };
 use aiden_bot_runtime::bot_session_service::BotSessionService;
+use aiden_bot_runtime::harness_host::{SessionSlot, remove_closed_routine};
 use aiden_bots::application_service::{
     AppBotAccessUpdate, AppBotBinding, AppCatalogPort, AppCatalogSnapshot, AppChatAccessUpdate, AppRetainedProvider,
     BotApplicationDeps, BotApplicationError, BotApplicationService, BotCapabilityStoreAppPort,
@@ -1442,6 +1443,8 @@ pub struct CliScheduler {
     pub(crate) bot_notes: BotRoutineNotesStore,
     /// What each Bot waits for.
     pub(crate) bot_waits: BotWaitStore,
+    /// The Bots whose routines run here. None while only the schedule is open.
+    bots: Mutex<Weak<CliBots>>,
     env: EnvSnapshot,
     stderr: OutputSink,
 }
@@ -1505,6 +1508,7 @@ impl CliScheduler {
             ticker_handle: Mutex::new(None),
             bot_notes,
             bot_waits,
+            bots: Mutex::default(),
             env,
             stderr,
         })
@@ -1558,7 +1562,7 @@ impl CliScheduler {
         self.service.replay_claimed(task_id, async move { execution.cancellable(&id, replay).await }).await
     }
 
-    /// Removes a task. A Bot routine's notes and waits go with it.
+    /// Removes a task. A Bot routine's notes, waits and conversation go with it.
     pub(crate) async fn remove(&self, id: &str, expected_updated_at: Option<i64>) -> Result<(), String> {
         let bot_id = self.store.get(id).await.and_then(|task| task.bot_id);
         let options = ServiceMutationOptions { expected_updated_at, ..ServiceMutationOptions::default() };
@@ -1566,6 +1570,15 @@ impl CliScheduler {
         if let Some(bot_id) = bot_id {
             self.bot_waits.clear_for_routine(&bot_id, id)?;
             self.bot_notes.clear(&bot_id, id)?;
+            let bots = self.bots.lock().unwrap_or_else(PoisonError::into_inner).upgrade();
+            let removed = match bots {
+                Some(bots) => bots.remove_routine_conversation(&bot_id, id).await,
+                None => remove_closed_routine(&self.agent_dir, &SessionSlot::of(&bot_id, Some(id)))
+                    .map_err(|error| error.to_string()),
+            };
+            if let Err(error) = removed {
+                (self.stderr)(&format!("aiden: the conversation of a removed routine is still there: {error}\n"));
+            }
         }
         Ok(())
     }
@@ -5999,6 +6012,8 @@ async fn serve_with_handles(
     let mut lease = acquire_lease(&agent_dir.join("serve"), detached, options.test_hooks.owner_argv.clone())?;
     let mcp_watch = record_serve_mcp_groups(agent_dir);
     let _log_rotation = ServeLogRotation::start(agent_dir);
+    // The first chat turn needs it.
+    aiden_providers::bundled_catalog::preload_shipped_catalog(|| {});
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 

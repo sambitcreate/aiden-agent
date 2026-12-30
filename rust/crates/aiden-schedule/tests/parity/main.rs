@@ -33,6 +33,7 @@ mod scheduled_settings_core;
 mod scheduled_task_application_service;
 mod scheduled_task_triggers;
 mod scheduled_tasks_parse;
+mod server_requests;
 mod shared_storage;
 mod tool_options;
 mod wall_clock;

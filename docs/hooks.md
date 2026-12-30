@@ -157,6 +157,8 @@ Tool matchers match Aiden's name or its Claude Code name. The payload's `tool_na
 
 Every hook gets JSON on stdin: `hook_event_name`, `session_id` and `cwd`, plus the fields its event has: `tool_name`, `aiden_tool_name`, `tool_input`, `tool_use_id`, `tool_response` (`{content, is_error}`), `prompt`, `source`, `stop_hook_active`, `message`, `notification_type`, `trigger`. `session_id` is the chat id; for a Bot, its subagents and its routines it is the Bot's id, and for WorktreeSetup the new worktree's workspace id. PreToolUse and PostToolUse for the same call share one `tool_use_id`. PreCompact adds `aiden_reason`; SessionEnd sends `reason: "other"` with `aiden_reason: "chat_deleted"`; SubagentStop adds `agent_id`, `agent_type`, `aiden_label`, `aiden_status` and `last_assistant_message`; WorktreeSetup adds `worktree_path`, `branch` and `source_root` (the source checkout's top level); routine events add `bot_id`, `routine_id`, `routine_name`, `run_id`, `result` and `trigger`.
 
+The `tool_input` of `edit_file` holds one edit as `old_string` and `new_string`, or several as `edits`, a list of objects with those two fields. A hook that checks what an edit writes has to look at both.
+
 ### Exit codes
 
 | Exit | Meaning |

@@ -83,7 +83,8 @@ impl ApprovalsHost for App {
         }
     }
     fn message_drafts(&self) -> Vec<String> {
-        vec![self.composer.edit.text.clone()]
+        let staged = if self.composer.has_staged_items() { "attached" } else { "" };
+        vec![self.composer.edit.text.clone(), staged.to_owned()]
     }
     fn computer_use_readiness(&self) -> aiden_feature_approvals::ComputerUseReadinessState {
         self.services.computer_use.readiness_state()

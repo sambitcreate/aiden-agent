@@ -4,8 +4,8 @@
 //! workspace summary), and the reviewed mutation surface — review/diff over an authoritative
 //! content snapshot, commit through an isolated index and compare-and-swap ref, push frozen to
 //! the reviewed remote endpoint, branch operations, merge-base comparison, the managed-worktree
-//! creation/deletion journal with snapshot-aware recovery, the restore-deleted checkout, and the
-//! read-identity caches.
+//! creation/deletion journal with snapshot-aware recovery, the restore-deleted checkout, the
+//! read-identity caches, and the checkpoint of what each turn changed.
 //!
 //! Git resolves only from absolute `PATH` entries, never from the workspace, and on macOS never
 //! through Apple's install-on-demand shim. Every command runs with an environment built from an
@@ -32,6 +32,7 @@ pub mod repository_identity;
 pub mod review;
 pub mod runner;
 pub mod service;
+pub mod turn_checkpoints;
 mod worktree_capacity;
 pub mod worktree_states;
 pub mod worktrees;
@@ -59,6 +60,10 @@ pub use crate::review::{CommitState, DiffInput, FileDiff, GitReview, ReviewEntry
 pub use crate::service::{
     GitBranches, GitInfo, GitService, GitServiceOptions, GitServiceTuning, RepositoryPaths, ReviewFsHooks,
     WorkspaceSummary,
+};
+pub use crate::turn_checkpoints::{
+    ChatTurnCheckpoints, RestoreTurnCheckpoint, TurnCheckpointCapture, TurnCheckpointListItem, TurnDiff, TurnDiffInput,
+    TurnStage, turn_checkpoint_chat_ref_prefix, turn_checkpoint_ref,
 };
 pub use crate::worktree_states::{WorktreeState, WorktreeStateTarget};
 pub use crate::worktrees::{

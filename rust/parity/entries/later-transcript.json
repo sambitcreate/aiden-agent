@@ -413,7 +413,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/features/transcript/tests/parity/artifacts_panel.rs"
+      "rust/features/transcript/tests/parity/artifacts_panel.rs",
+      "rust/features/transcript/tests/parity/artifacts_panel/tab.rs"
     ],
     "portedAgainst": {
       "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
@@ -531,6 +532,41 @@
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "9d57f133b098fe88bad9a130f4f5a8f0d84a84ce432be5d0149a7292453c973c"
+    }
+  },
+  {
+    "ts": "renderer/components/composer-quotes.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/features/composer/tests/parity/quotes.rs",
+      "rust/apps/aiden-desktop/tests/e2e/composer_chips/quotes.rs",
+      "rust/features/transcript/tests/parity/composer_quotes.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote), the toolbar over selected text in the transcript (parity composer_quotes.rs). The Files tab's Preview and its Quote button run in the app (e2e environment_tools/file_previews.rs).",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "c6936b982038eb544d313706e19fee8d0f5b3ff439df272c9e5fd15fb29ec8d6"
+    }
+  },
+  {
+    "ts": "renderer/components/composer-review-comments.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/features/composer/tests/parity/review_comments.rs",
+      "rust/apps/aiden-desktop/tests/e2e/composer_chips/review_comments.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_review_comment).",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "e5af09de6c7771ce55f6d23e1de49f6888ab96a2a17143340d292f6dd43d6a4f"
     }
   },
   {
@@ -698,6 +734,23 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "a426e71df13b906e54121a114f24306a351718879a8c1849ecfe75166658dec8"
+    }
+  },
+  {
+    "ts": "renderer/components/quote-chip.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "kind": "view",
+    "rust": [
+      "rust/features/composer/tests/parity/quote_chip.rs",
+      "rust/features/transcript/tests/parity/quote_cards.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer's chips and the cards of a sent message are two views in Rust, each tested in its feature crate.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "46ab14beccddc41445d5f6bbc3ee1d73ec54907c4487803319edfb35297a7d92"
     }
   },
   {
@@ -915,6 +968,38 @@
     ]
   },
   {
+    "ts": "renderer/lib/review-comment-context.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/review_comments.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. aiden-composer-core::review_comments: limits, fences and the section a message gets.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "766f98a45e7eb23da3c2bdf1a4676ec66701235d0ce874e1f8e70d9659a3bea5"
+    }
+  },
+  {
+    "ts": "renderer/lib/selection-quote.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "kind": "unit",
+    "rust": [
+      "rust/features/transcript/tests/parity/selection_quote.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The placement cases call the same function; the selection case drags the pointer over a running and a finished reply in the real transcript view.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "beb3bbeae1a89b3cc11e443e4e2b5f5227044e6de11a87b4f9e6cfdfa0db07f8"
+    }
+  },
+  {
     "ts": "renderer/lib/slash-command-actions.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
@@ -961,6 +1046,30 @@
       "commit": "bc5766395",
       "sha256": "cd6b3e64ed96182a23a110976ea213ec722c31f75e496810ce947c6aaa6f32fa"
     }
+  },
+  {
+    "ts": "renderer/lib/text-quote.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/text_quotes.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. aiden-composer-core::text_quotes: limits, the block in front of a message and reading it back.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "2478da985e5e8a07b9465f4da0f6a88dd07aa2842a35f91ea83328b9592da146"
+    },
+    "excludedCases": [
+      {
+        "title": "ComposerDeliveryRegistry supports workspace capture and chat capture (including no-workspace chats)",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The registry hands React components to each other; Rust asks the app's one composer (aiden_desktop::composer::chips::Recipient). The e2e composer_chips covers the right chat, another chat, a workspace, and a page without a message box."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/ui-visual-transcript.test.ts",

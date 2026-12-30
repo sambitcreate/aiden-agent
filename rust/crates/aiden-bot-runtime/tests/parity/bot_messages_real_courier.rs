@@ -21,6 +21,7 @@ use aiden_bot_runtime::durable_harness::{
     DurableTool, SubmitInput, ToolExecutionResult, ToolReplay,
 };
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::messages::approvals::BotApprovalRegistry;
 use aiden_bots::messages::courier::{
     BotMessageCourier, BotMessageCourierDeps, BotMessageDeliveryInput, BotMessagePost, BotMessagePostResult,
@@ -440,9 +441,9 @@ impl RuntimeCourierFixture {
 
         let scripts_c = scripts.clone();
         let calls_c = model_calls.clone();
-        let models_fn = Arc::new(move |bot_id: &str| -> Arc<dyn DurableModelProvider> {
-            let steps = scripts_c.get(bot_id).cloned().unwrap_or_else(|| Arc::new(Mutex::new(VecDeque::new())));
-            let calls = calls_c.get(bot_id).cloned().unwrap_or_else(|| Arc::new(AtomicUsize::new(0)));
+        let models_fn = Arc::new(move |slot: &SessionSlot| -> Arc<dyn DurableModelProvider> {
+            let steps = scripts_c.get(slot.bot_id()).cloned().unwrap_or_else(|| Arc::new(Mutex::new(VecDeque::new())));
+            let calls = calls_c.get(slot.bot_id()).cloned().unwrap_or_else(|| Arc::new(AtomicUsize::new(0)));
             Arc::new(BotScriptModel { steps, calls })
         });
 
@@ -452,7 +453,8 @@ impl RuntimeCourierFixture {
         let held = Arc::new(HeldMessage::default());
         let shared_courier: SharedCourier = Arc::new(OnceLock::new());
         let (held_tool, courier_tool) = (Arc::clone(&held), Arc::clone(&shared_courier));
-        let build_registry = Arc::new(move |bot_id: &str| {
+        let build_registry = Arc::new(move |slot: &SessionSlot| {
+            let bot_id = slot.bot_id();
             let reg = DurableRegistry::new();
             let be = block_execs_c.get(bot_id).cloned().unwrap_or_else(|| Arc::new(AtomicUsize::new(0)));
             reg.install(DurableExtension {

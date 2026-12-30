@@ -30,9 +30,13 @@ async fn a_phone_lists_reads_and_saves_the_projects_files() {
 
     let id = link(&serving, &phone, "notes.md").await.expect("notes.md is listed");
     assert!(link(&serving, &phone, "src/main.rs").await.is_some());
-    // An updated phone asks for a linked file by its path first, and lists the files only after this answer.
-    let by_path = serving.send(&phone, "GET", &route("files/by-path?path=src%2Fmain.rs"), &[], None).await;
-    assert_eq!((by_path.0, text(&by_path.1, &["error", "code"])), (404, "not_found"));
+    // An updated phone opens a file linked in a chat by its path, and saves it with the id it got.
+    let linked = serving.get(&phone, &route("files/by-path?path=src%2Fmain.rs")).await;
+    assert_eq!((text(&linked, &["displayPath"]), text(&linked, &["content"])), ("src/main.rs", "fn main() {}\n"));
+    let (status, saved) =
+        save(&serving, &phone, text(&linked, &["id"]), "fn main() { run() }\n", text(&linked, &["version"])).await;
+    assert_eq!(status, 200, "{}", aiden_json::to_string(&saved));
+    assert_eq!(std::fs::read_to_string(project.folder().join("src/main.rs")).unwrap(), "fn main() { run() }\n");
     let document = serving.get(&phone, &route(&format!("files/{id}"))).await;
     assert_eq!(text(&document, &["content"]), "first\n");
     let version = text(&document, &["version"]).to_owned();
@@ -65,6 +69,9 @@ async fn a_phone_reaches_nothing_outside_the_project_and_no_protected_file() {
     // A link that leaves the project is not offered, and neither is anything behind one.
     for name in ["way-out.txt", "folder-out", "folder-out/private.txt"] {
         assert_eq!(link(&serving, &phone, name).await, None, "{name}");
+        let by_path = route(&format!("files/by-path?path={name}"));
+        let (status, answer) = serving.send(&phone, "GET", &by_path, &[], None).await;
+        assert_eq!((status, text(&answer, &["error", "code"])), (409, "workspace_unavailable"), "{name}");
     }
     // A file that becomes a link after it was listed.
     let id = link(&serving, &phone, "swapped.txt").await.unwrap();
