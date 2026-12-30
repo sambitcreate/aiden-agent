@@ -413,7 +413,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/features/transcript/tests/parity/artifacts_panel.rs"
+      "rust/features/transcript/tests/parity/artifacts_panel.rs",
+      "rust/features/transcript/tests/parity/artifacts_panel/tab.rs"
     ],
     "portedAgainst": {
       "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",

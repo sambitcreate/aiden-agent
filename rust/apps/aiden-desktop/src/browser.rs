@@ -325,6 +325,10 @@ impl App {
             let service = Arc::clone(&self.services.browser);
             std::thread::spawn(move || service.take_tab_step(&step));
         }
+        if sweep.check_memory {
+            let service = Arc::clone(&self.services.browser);
+            std::thread::spawn(move || service.check_memory());
+        }
         if let Some(next) = sweep.next {
             tx.wake_after(next);
         }
