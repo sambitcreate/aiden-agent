@@ -15,6 +15,8 @@ use aiden_subagents::structured_output::SubagentStructuredOutputCollector;
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
 use aiden_subagents::wire::SubagentRole;
 use aiden_testkit::{assert_published, published_tools};
+use aiden_tools::foreground::ReadScope;
+use aiden_tools::subagent_coding::{SubagentCodingObserver, SubagentToolName, build_subagent_coding_tools};
 
 fn json(value: &serde_json::Value) -> Value {
     parse(&value.to_string()).unwrap()
@@ -138,5 +140,27 @@ fn a_helper_s_granted_tools_are_main_s() {
         for tool in &assembly.tools {
             assert_child_tool(if tool.name == "web_search" { "default" } else { variant }, tool);
         }
+    }
+}
+
+/// `buildSubagentCodingTools`: the searches of a helper take RE2 patterns and say less than the chat's.
+#[test]
+fn a_helper_s_reading_tools_are_main_s() {
+    let folder = tempfile::tempdir().unwrap();
+    let names = [SubagentToolName::ReadFile, SubagentToolName::ListDir, SubagentToolName::Glob, SubagentToolName::Grep];
+    let tools = build_subagent_coding_tools(
+        folder.path().canonicalize().unwrap(),
+        &names,
+        SubagentCodingObserver::default(),
+        ReadScope::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
+        ["read_file", "list_dir", "glob", "grep"]
+    );
+    for tool in &tools {
+        let variant = if tool.name == "list_dir" { "default" } else { "helper" };
+        assert_published(&tool.name, variant, &tool.description, &tool.parameters);
     }
 }
