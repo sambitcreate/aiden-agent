@@ -882,6 +882,28 @@ class AidenUnifiedTabsAndMachinesTest {
                 computersCountLabel = { "$it computers" }
             )
         )
+        assertEquals(
+            "3 Bots sur Studio Mac",
+            aidenBotsSubtitle(
+                botCount = 3,
+                machineNames = listOf("Studio Mac"),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "3 Bots",
+                computersCountLabel = { "$it ordinateurs" },
+                onFormat = "%1\$s sur %2\$s"
+            )
+        )
+        assertEquals(
+            "2 ordinateurs : 5 Bots",
+            aidenBotsSubtitle(
+                botCount = 5,
+                machineNames = listOf("Studio Mac", "MacBook Pro"),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "5 Bots",
+                computersCountLabel = { "$it ordinateurs" },
+                onFormat = "%2\$s : %1\$s"
+            )
+        )
     }
 
     @Test

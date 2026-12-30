@@ -2,10 +2,12 @@ package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -62,11 +65,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import sbtbiswas.AidenOnTheGo.R
@@ -83,6 +88,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
@@ -316,7 +322,9 @@ fun AidenChatsTabScreen(
     onArchiveChat: ((AidenHostObjectId, AidenChatSummary) -> Unit)? = null,
     showSegmentRow: Boolean = true,
     onSegmentChange: ((AidenChatsSegment) -> Unit)? = null,
-    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
+    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
+    showComposeButton: Boolean = true,
+    bottomContentPadding: Dp = 0.dp
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
@@ -377,7 +385,7 @@ fun AidenChatsTabScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .aidenReadableWidth(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp + bottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item(key = "chats-header") {
@@ -393,36 +401,47 @@ fun AidenChatsTabScreen(
                             style = MaterialTheme.typography.headlineLarge,
                             fontWeight = FontWeight.Bold,
                             color = palette.foreground,
-                            modifier = Modifier.weight(1f)
-                        )
-                        val interaction = remember { MutableInteractionSource() }
-                        val newChatCd = stringResource(R.string.unified_new_chat)
-                        val ink = if (newChatEnabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
-                        Surface(
-                            onClick = {
-                                haptics.selection()
-                                onNewChat()
-                            },
-                            enabled = newChatEnabled,
-                            shape = CircleShape,
-                            color = palette.raised,
-                            contentColor = ink,
-                            interactionSource = interaction,
                             modifier = Modifier
-                                .size(48.dp)
-                                .tactilePress(interaction, targetScale = 0.92f)
-                                .semantics {
-                                    role = Role.Button
-                                    contentDescription = newChatCd
+                                .weight(1f)
+                                .semantics { heading() }
+                        )
+                        if (showComposeButton) {
+                            val interaction = remember { MutableInteractionSource() }
+                            val focused by interaction.collectIsFocusedAsState()
+                            val newChatCd = stringResource(R.string.unified_new_chat)
+                            val ink = if (newChatEnabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
+                            val buttonBorder = if (focused) {
+                                BorderStroke(2.dp, palette.focusRing)
+                            } else {
+                                BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+                            }
+                            Surface(
+                                onClick = {
+                                    haptics.selection()
+                                    onNewChat()
+                                },
+                                enabled = newChatEnabled,
+                                shape = CircleShape,
+                                color = palette.raised,
+                                contentColor = ink,
+                                border = buttonBorder,
+                                interactionSource = interaction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .tactilePress(interaction, targetScale = 0.92f)
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = newChatCd
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = null,
+                                        tint = ink,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = null,
-                                    tint = ink,
-                                    modifier = Modifier.size(21.dp)
-                                )
                             }
                         }
                     }
@@ -486,6 +505,11 @@ fun AidenChatsTabScreen(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = palette.raised,
+                            border = if (palette.raised == palette.canvas) {
+                                BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+                            } else {
+                                null
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
@@ -570,15 +594,18 @@ private fun AidenChatsSegmentRow(
                     label = "chats_segment_ink"
                 )
                 val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
                 Surface(
                     shape = CircleShape,
                     color = fill,
                     contentColor = ink,
+                    border = if (focused) BorderStroke(2.dp, palette.focusRing) else null,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = AidenUi.MinimumTouchTarget)
                         .tactilePress(interaction, targetScale = 0.97f)
+                        .clip(CircleShape)
                         .selectable(
                             selected = isSelected,
                             role = Role.Tab,
@@ -599,7 +626,9 @@ private fun AidenChatsSegmentRow(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+                        modifier = Modifier
+                            .then(if (option == AidenChatsSegment.INBOX) Modifier.clearAndSetSemantics {} else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 9.dp)
                     ) {
                         Text(
                             text = stringResource(option.titleRes),

@@ -36,6 +36,7 @@
     <string name="bots_availability_not_granted">Approve Bot access on your paired computer, or pair this phone again.</string>
     <string name="bots_new_tile_supporting">Name it, then tell it what you need</string>
     <string name="bots_more_options_cd">More options for %1$s</string>
+    <string name="bots_subtitle_on">%1$s on %2$s</string>
 
     <!-- Unified Workspaces tab -->
     <string name="workspaces_scope_active">Active</string>
@@ -49,6 +50,7 @@
     <string name="workspaces_folder_none">No folder</string>
     <string name="workspaces_no_chats">No chats</string>
     <string name="workspaces_dirty_cd">Uncommitted: %1$s</string>
+    <string name="workspace_actions_menu_cd">Show workspace actions</string>
     <plurals name="workspaces_changes">
         <item quantity="one">%1$d change</item>
         <item quantity="other">%1$d changes</item>

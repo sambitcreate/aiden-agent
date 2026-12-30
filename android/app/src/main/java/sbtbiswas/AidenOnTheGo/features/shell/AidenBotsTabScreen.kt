@@ -1,16 +1,20 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -63,6 +68,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -289,7 +295,8 @@ fun aidenBotsSubtitle(
     machineNames: List<String>,
     oneBotLabel: String,
     manyBotsLabel: String,
-    computersCountLabel: (Int) -> String
+    computersCountLabel: (Int) -> String,
+    onFormat: String = "%1\$s on %2\$s"
 ): String? {
     if (botCount <= 0) return null
     val botsText = if (botCount == 1) oneBotLabel else manyBotsLabel
@@ -299,8 +306,8 @@ fun aidenBotsSubtitle(
         .distinct()
     return when (distinctNames.size) {
         0 -> botsText
-        1 -> "$botsText on ${distinctNames.first()}"
-        else -> "$botsText on ${computersCountLabel(distinctNames.size)}"
+        1 -> String.format(Locale.getDefault(), onFormat, botsText, distinctNames.first())
+        else -> String.format(Locale.getDefault(), onFormat, botsText, computersCountLabel(distinctNames.size))
     }
 }
 
@@ -315,7 +322,13 @@ private fun AidenBotsRoundIconButton(
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val ink = if (enabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
+    val border = if (focused) {
+        BorderStroke(2.dp, palette.focusRing)
+    } else {
+        BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+    }
     Surface(
         onClick = {
             haptics.selection()
@@ -325,6 +338,7 @@ private fun AidenBotsRoundIconButton(
         shape = CircleShape,
         color = palette.raised,
         contentColor = ink,
+        border = border,
         interactionSource = interaction,
         modifier = modifier
             .size(48.dp)
@@ -409,14 +423,17 @@ private fun AidenUnifiedBotCard(
         }
     }
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val tileShape = RoundedCornerShape(24.dp)
 
     Box(modifier = modifier) {
         Surface(
             shape = tileShape,
             color = wash,
+            border = if (focused) BorderStroke(2.dp, palette.focusRing) else null,
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight()
                 .heightIn(min = 160.dp)
                 .tactilePress(interaction, targetScale = 0.98f)
                 .clip(tileShape)
@@ -542,6 +559,7 @@ private fun AidenNewBotTile(
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val supporting = stringResource(R.string.bots_new_tile_supporting)
     val tileDescription = "${stringResource(R.string.bots_new)}, $supporting"
     Surface(
@@ -552,6 +570,7 @@ private fun AidenNewBotTile(
         enabled = enabled,
         shape = RoundedCornerShape(24.dp),
         color = palette.sidebar,
+        border = if (focused) BorderStroke(2.dp, palette.focusRing) else null,
         interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
@@ -590,7 +609,7 @@ private fun AidenNewBotTile(
             Text(
                 text = supporting,
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.secondary,
+                color = aidenDrawerSecondaryInk(palette),
                 minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -650,10 +669,13 @@ fun AidenBotsTabScreen(
     avatarClient: ((String) -> AidenRemoteClient?)? = null,
     contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
     onOpenDrawer: (() -> Unit)? = null,
-    showTopBar: Boolean = false
+    showTopBar: Boolean = false,
+    bottomContentPadding: Dp = 0.dp
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
+    val effectiveFontScale = LocalDensity.current.fontScale * AidenTheme.config.fontSize.scaleFactor
+    val columnCount = if (effectiveFontScale >= 1.3f) 1 else 2
     val activeInstanceId = if (coordinator != null) {
         coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle().value
     } else {
@@ -705,7 +727,8 @@ fun AidenBotsTabScreen(
         machineNames = botMachineNames,
         oneBotLabel = oneBotLabel,
         manyBotsLabel = manyBotsLabel,
-        computersCountLabel = { computersLabel }
+        computersCountLabel = { computersLabel },
+        onFormat = stringResource(R.string.bots_subtitle_on)
     )
 
     Scaffold(
@@ -754,7 +777,7 @@ fun AidenBotsTabScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .aidenReadableWidth(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp + bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item(key = "bots-title") {
@@ -773,7 +796,8 @@ fun AidenBotsTabScreen(
                                     text = stringResource(R.string.shell_area_bots),
                                     style = MaterialTheme.typography.headlineLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = palette.foreground
+                                    color = palette.foreground,
+                                    modifier = Modifier.semantics { heading() }
                                 )
                                 if (subtitle != null) {
                                     Text(
@@ -886,17 +910,23 @@ fun AidenBotsTabScreen(
                                     }
                                 }
                                 items(
-                                    items = cells.chunked(2).mapIndexed { index, chunk -> index to chunk },
-                                    key = { (index, _) -> "grid-${section.instanceId}-$index" }
+                                    items = cells.chunked(columnCount).mapIndexed { index, chunk -> index to chunk },
+                                    key = { (index, _) -> "grid-${section.instanceId}-$columnCount-$index" }
                                 ) { (_, chunk) ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .then(if (columnCount > 1) Modifier.height(IntrinsicSize.Min) else Modifier)
                                             .padding(horizontal = 16.dp)
                                             .then(if (!reduceMotion) Modifier.animateItem() else Modifier),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
+                                        val tileModifier = if (columnCount > 1) {
+                                            Modifier.weight(1f).fillMaxHeight()
+                                        } else {
+                                            Modifier.fillMaxWidth()
+                                        }
                                         chunk.forEach { cell ->
                                             when (cell) {
                                                 is AidenBotsGridCell.Bot -> {
@@ -913,19 +943,19 @@ fun AidenBotsTabScreen(
                                                         onOpenMemory = onOpenBotMemory?.let { callback -> { callback(row.id, row.bot) } },
                                                         onOpenAdvanced = onOpenBotAdvanced?.let { callback -> { callback(row.id, row.bot) } },
                                                         onDelete = onDeleteBot?.let { callback -> { callback(row.id, row.bot) } },
-                                                        modifier = Modifier.weight(1f)
+                                                        modifier = tileModifier
                                                     )
                                                 }
                                                 AidenBotsGridCell.NewBot -> {
                                                     AidenNewBotTile(
                                                         onClick = onNewBot,
                                                         enabled = projection.canOpenNewBot,
-                                                        modifier = Modifier.weight(1f)
+                                                        modifier = tileModifier
                                                     )
                                                 }
                                             }
                                         }
-                                        if (chunk.size == 1) Spacer(Modifier.weight(1f))
+                                        if (columnCount > 1 && chunk.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }

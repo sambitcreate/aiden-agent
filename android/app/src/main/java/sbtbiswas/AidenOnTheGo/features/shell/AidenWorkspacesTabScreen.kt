@@ -2,9 +2,11 @@ package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +72,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
@@ -80,6 +83,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
@@ -262,7 +266,13 @@ private fun AidenWorkspacesRoundIconButton(
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val ink = if (enabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
+    val border = if (focused) {
+        BorderStroke(2.dp, palette.focusRing)
+    } else {
+        BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+    }
     Surface(
         onClick = {
             haptics.selection()
@@ -272,6 +282,7 @@ private fun AidenWorkspacesRoundIconButton(
         shape = CircleShape,
         color = palette.raised,
         contentColor = ink,
+        border = border,
         interactionSource = interaction,
         modifier = modifier
             .size(48.dp)
@@ -319,25 +330,33 @@ private fun AidenWorkspacesScopeToggle(
             AidenWorkspacesScope.entries.forEach { option ->
                 val isSelected = option == selected
                 val fill by animateColorAsState(
-                    targetValue = if (isSelected) palette.accentFill.fill else Color.Transparent,
+                    targetValue = if (isSelected) palette.raised else Color.Transparent,
                     animationSpec = AidenMotion.nonSpatial(reduceMotion),
                     label = "workspaces_scope_fill"
                 )
                 val ink by animateColorAsState(
-                    targetValue = if (isSelected) palette.accentFill.content else palette.foreground,
+                    targetValue = if (isSelected) palette.foreground else aidenDrawerSecondaryInk(palette),
                     animationSpec = AidenMotion.nonSpatial(reduceMotion),
                     label = "workspaces_scope_ink"
                 )
                 val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val pillBorder = when {
+                    focused -> BorderStroke(2.dp, palette.focusRing)
+                    isSelected -> BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+                    else -> null
+                }
                 Surface(
                     shape = CircleShape,
                     color = fill,
                     contentColor = ink,
+                    border = pillBorder,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = AidenUi.MinimumTouchTarget)
                         .tactilePress(interaction, targetScale = 0.97f)
+                        .clip(CircleShape)
                         .selectable(
                             selected = isSelected,
                             role = Role.Tab,
@@ -394,7 +413,8 @@ fun AidenWorkspacesTabScreen(
     initialScope: AidenWorkspacesScope = AidenWorkspacesScope.ACTIVE,
     contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
     onOpenDrawer: (() -> Unit)? = null,
-    showTopBar: Boolean = false
+    showTopBar: Boolean = false,
+    bottomContentPadding: Dp = 0.dp
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
@@ -476,7 +496,7 @@ fun AidenWorkspacesTabScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .aidenReadableWidth(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp + bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item(key = "workspaces-title") {
@@ -492,7 +512,9 @@ fun AidenWorkspacesTabScreen(
                                 style = MaterialTheme.typography.headlineLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.foreground,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { heading() }
                             )
                             if (!showTopBar) {
                                 AidenWorkspacesRoundIconButton(
@@ -678,9 +700,10 @@ private fun AidenWorkspaceCard(
         pluralStringResource(R.plurals.workspaces_chat_count, row.chatCount, row.chatCount)
     }
     val dirtyCd = changesLabel?.let { resources.getString(R.string.workspaces_dirty_cd, it) }
+    val locationCd = badges.branch?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackFolderLabel
     val cardDescription = listOfNotNull(
         workspace.name,
-        subtitle,
+        locationCd,
         dirtyCd,
         chatCountLabel
     ).joinToString(", ")
@@ -688,6 +711,7 @@ private fun AidenWorkspaceCard(
     val filesLabel = stringResource(R.string.workspace_action_files)
     val gitLabel = stringResource(R.string.workspaces_action_git)
     val artifactsLabel = stringResource(R.string.artifacts_title)
+    val actionsMenuLabel = stringResource(R.string.workspace_actions_menu_cd)
     val accessibilityActions = buildList {
         if (workspace.hasFolder) {
             add(CustomAccessibilityAction(filesLabel) { onFiles(); true })
@@ -697,12 +721,19 @@ private fun AidenWorkspaceCard(
     }
     val folderIcon = if (workspace.isManagedWorktree) Icons.Outlined.Build else Icons.Outlined.FolderOpen
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val cardShape = RoundedCornerShape(16.dp)
+    val cardBorder = when {
+        focused -> BorderStroke(2.dp, palette.focusRing)
+        palette.raised == palette.canvas -> BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+        else -> null
+    }
 
     Box(modifier = modifier.fillMaxWidth()) {
         Surface(
             shape = cardShape,
             color = palette.raised,
+            border = cardBorder,
             modifier = Modifier
                 .fillMaxWidth()
                 .tactilePress(interaction, targetScale = 0.985f)
@@ -715,6 +746,7 @@ private fun AidenWorkspaceCard(
                         haptics.selection()
                         onOpen()
                     },
+                    onLongClickLabel = actionsMenuLabel,
                     onLongClick = {
                         haptics.selection()
                         menuOpen = true

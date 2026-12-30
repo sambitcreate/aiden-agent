@@ -1144,6 +1144,19 @@ class AidenUnifiedInboxAndCatchUpTest {
         assertEquals(listOf("laptop_update", "studio_update"), allSections[3].entries.map { it.id })
         assertEquals(listOf("studio_earlier"), allSections[4].entries.map { it.id })
 
+        // Compact phone floating running accessory omits duplicate Running section in All.
+        val allWithoutRunning = aidenInboxDisplaySections(store.state.value, includeRunningInAll = false)
+        assertEquals(
+            listOf(
+                AidenUnifiedInboxSectionKind.NEEDS_YOU,
+                AidenUnifiedInboxSectionKind.PINNED,
+                AidenUnifiedInboxSectionKind.UPDATES,
+                AidenUnifiedInboxSectionKind.EARLIER
+            ),
+            allWithoutRunning.map { it.kind }
+        )
+        assertTrue(allWithoutRunning.none { it.kind == AidenUnifiedInboxSectionKind.RUNNING })
+
         // Selecting a single machine filters every section under All.
         store.selectMachine("macbook")
         val laptopOnly = aidenInboxDisplaySections(store.state.value)
