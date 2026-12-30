@@ -84,7 +84,7 @@ pub fn workspace_chip(chip: &ChipData, look: &Look) -> El {
         .button_shape()
         .fill(p.control.alpha(p.control.a * 0.5))
         .child(icon(glyph, 14.0).color(p.text2).a11y_hidden())
-        .child(text(chip.name.clone()).font(look.t.small).color(p.text2).truncate().min_w(0.0));
+        .child(text(chip.name.clone()).font(look.t.button).color(p.text2).truncate().min_w(0.0));
     let help = match (&chip.folder_path, chip.status_line()) {
         (None, _) => format!("{} has no folder", chip.name),
         (Some(path), Some(status)) => format!("{path}\n{status}"),
@@ -139,7 +139,7 @@ fn workspace_chip_for<H: ShellHost>(h: &H, chip: &ChipData, look: &Look) -> El {
         .icon(glyph)
         .icon_size(14.0)
         .tint(p.text2)
-        .content(text(chip.name.clone()).font(look.t.small).color(p.text2).truncate().min_w(0.0))
+        .content(text(chip.name.clone()).font(look.t.button).color(p.text2).truncate().min_w(0.0))
         .padding(8.0)
         .gap(4.0)
         .expanded(open)
@@ -423,7 +423,7 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
     // The container query measures the header's content box: its padding only, not the
     // `gap-3` after the (empty) leading slot that `left_pad` also carries.
     let content_w = header_content_width(h, left_pad - 12.0, right_pad);
-    let hide_chip = tools.is_some() && content_w <= HIDE_CHIP_CONTENT_WIDTH;
+    let hide_chip = content_w <= HIDE_CHIP_CONTENT_WIDTH;
     let compact_tools = content_w < COMPACT_TOOLBAR_CONTENT_WIDTH;
     let design = h.design_header().is_some();
     let tight = design && content_w < TIGHT_TOOLBAR_CONTENT_WIDTH;
@@ -478,7 +478,7 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
                     .label(label.clone())
                     .focusable(true)
                     .min_w(0.0)
-                    .radius(RADII.control)
+                    .button_shape()
                     .on_press(move |s: &mut H, tx: &mut Tx| ChatTopBarHost::open_started_by_chat(s, &lead_path, tx))
                     .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0)),
             };
@@ -504,7 +504,7 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
                     .label(label.clone())
                     .focusable(true)
                     .min_w(0.0)
-                    .radius(RADII.control)
+                    .button_shape()
                     .on_press(move |s: &mut H, tx: &mut Tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
                     .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
             };

@@ -1,5 +1,5 @@
 //! One chat in a sidebar list (TS `sidebar/chat-row.tsx`, `chat-row-context.tsx`): a 36 pt row,
-//! radius 12, title, context glyphs, status pill, ⌘-number hint, and the row's actions in a ••• menu
+//! button corners, title, context glyphs, status pill, ⌘-number hint, and the row's actions in a ••• menu
 //! and a context menu. Draft rows read “New chat” in italics.
 
 use std::rc::Rc;
@@ -13,6 +13,7 @@ use aiden_shell_core::sidebar::{
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::{CLEAR, Tone};
+use aiden_ui::shape::ShapeExt;
 use rune::{Color, Current, El, PointerPress, Tx, el, icon, row, text};
 
 use crate::look::Look;
@@ -300,7 +301,7 @@ impl<S: 'static> ChatRow<S> {
             // `group-hover:pr-10 group-focus-within:pr-10`, and while the menu is open.
             .pr(if overflow_shown && (self.menu_open || self.hot) { 40.0 } else { 10.0 })
             .py(6.0)
-            .radius(RADII.control)
+            .button_shape()
             .fill(rest)
             .hover_fill(hover)
             .press_fill(p.list_selection)
@@ -364,7 +365,7 @@ impl<S: 'static> ChatRow<S> {
 }
 
 /// A plain sidebar row (TS `SidebarListItem`): New chat, Show n more, Retry, Settings, the
-/// primary nav. 36 pt, radius 12, list fills, no ring.
+/// primary nav. 36 pt, button corners, list fills, no ring.
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn list_item<S: 'static>(
     key: &str,
@@ -390,7 +391,7 @@ pub fn list_item<S: 'static>(
         .pl(indent.unwrap_or(10.0))
         .pr(10.0)
         .py(6.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(rest)
         .hover_fill(if selected { p.list_selection } else { p.list_hover })
         .press_fill(p.list_selection)

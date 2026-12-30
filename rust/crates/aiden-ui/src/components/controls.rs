@@ -277,7 +277,7 @@ pub fn tabs<S: 'static>(
                 .h(28.0)
                 .px(12.0)
                 .items_center()
-                .radius(RADII.menu)
+                .button_shape()
                 .fill(if selected { p.control } else { crate::pal::CLEAR })
                 .hover_fill(p.control)
                 .focus_default(p)

@@ -42,6 +42,9 @@ pub struct Type {
     pub large_plain: TextStyle,
     pub small: TextStyle,
     pub small_strong: TextStyle,
+    /// `text-small-strong` as a bare utility (the class sets size and line height only):
+    /// `small_strong`'s size at 400. `<Text variant="small-strong">` is `small_strong`.
+    pub small_strong_plain: TextStyle,
     pub mini: TextStyle,
     pub code: TextStyle,
     /// Settings group titles: `--text-strong` at 600.
@@ -68,6 +71,7 @@ impl Type {
             large_plain: style(s.large_strong, weight::REGULAR),
             small: style(s.small, weight::REGULAR),
             small_strong: style(s.small_strong, weight::MEDIUM),
+            small_strong_plain: style(s.small_strong, weight::REGULAR),
             mini: style(s.mini, weight::REGULAR),
             code: TextStyle::new(code_font_size, weight::REGULAR).mono(),
             settings_group: style(s.strong, weight::SEMIBOLD),
@@ -95,6 +99,7 @@ impl Type {
             &mut self.large_plain,
             &mut self.small,
             &mut self.small_strong,
+            &mut self.small_strong_plain,
             &mut self.mini,
             &mut self.settings_group,
             &mut self.settings_h1,

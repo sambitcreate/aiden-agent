@@ -1,0 +1,314 @@
+{
+  "role": "dialog",
+  "name": "Set up Aiden",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Set up Aiden",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Set up Aiden",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Personalize your profile and theme, connect a model provider, and choose your starter workspace approvals.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Set up Aiden",
+      "states": [],
+      "children": [
+        {
+          "role": "sectionheader",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "list",
+              "name": "Setup steps",
+              "states": [],
+              "children": [
+                {
+                  "role": "listitem",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Identity & Theme",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "listitem",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Connect AI",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "listitem",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "3",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Project & Safety",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "main",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "heading",
+              "name": "Project folder & safety",
+              "states": [
+                "focused"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Project folder & safety",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "paragraph",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Configure your starter chat. Future folders follow",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Settings → Approvals & Automation → Approvals",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " unless customized.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "Project folder (optional)",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "No folder selected (general chat)",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Choose folder…",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose folder…",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "Starter workspace approvals",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "radiogroup",
+              "name": "Starter workspace approvals",
+              "states": [],
+              "children": [
+                {
+                  "role": "radio",
+                  "name": "Auto Recommended A model approves routine actions and asks you about the rest.",
+                  "states": [
+                    "checked"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Auto",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Recommended",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "A model approves routine actions and asks you about the rest.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Ask Asks before sending, spending or changing anything.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Ask",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Asks before sending, spending or changing anything.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Never ask Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Never ask",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Chat only Chat without reading files or running commands in this workspace.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Chat only",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Chat without reading files or running commands in this workspace.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "sectionfooter",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "button",
+                      "name": "Back",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Back",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Start using Aiden",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Start using Aiden",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 //! through [`aria_map`], rects within 0.5 px (text widths 1 px) and pixels within ΔE2000 ≤ 2
 //! outside text with SSIM ≥ 0.985 overall. Pixel and rect goldens run on macOS only in v0.1.
 
+mod accepted;
 pub mod aria_map;
 pub mod contract;
 mod pixels;
@@ -24,6 +25,27 @@ pub use story::{
 /// Where a story's React reference lives: `rust/parity/reference/<shard>/<story>/<variant>/`.
 pub fn reference_dir(shard: &str, story: &str, variant: &str) -> PathBuf {
     crate::repo_root().join("rust/parity/reference").join(shard).join(story).join(variant)
+}
+
+/// Where [`assert_story`] looks for a story's React reference: the testing crate's own
+/// `tests/golden/reference/<story>/<variant>/` when that folder has the variant, else
+/// [`reference_dir`]. A crate keeps its own set for the stories whose design changed after
+/// `rust/parity/reference` was captured; both come from `rust/tools/reference-shots`.
+pub fn story_reference_dir(shard: &str, story: &str, variant: &str) -> PathBuf {
+    let own = crate_golden_dir().join("reference").join(story).join(variant);
+    if own.is_dir() { own } else { reference_dir(shard, story, variant) }
+}
+
+/// `tests/golden` of the crate whose test is running (cargo sets `CARGO_MANIFEST_DIR`).
+fn crate_golden_dir() -> PathBuf {
+    let runtime = aiden_core::EnvSnapshot::capture(["CARGO_MANIFEST_DIR"]);
+    PathBuf::from(runtime.get("CARGO_MANIFEST_DIR").unwrap_or(env!("CARGO_MANIFEST_DIR"))).join("tests/golden")
+}
+
+/// The reviewed differences of `story` in the crate whose test is running.
+fn story_accepted(story: &str) -> accepted::Accepted {
+    let update = aiden_core::EnvSnapshot::capture(["AIDEN_UPDATE_GOLDENS"]).get("AIDEN_UPDATE_GOLDENS").is_some();
+    accepted::Accepted::load(crate_golden_dir().join("accepted").join(story), update)
 }
 
 /// A normalised accessibility node: `{role, name, states, children}`.
@@ -202,8 +224,12 @@ pub fn pixel_report(
     reference_dir: &Path,
     mask: Option<&[bool]>,
 ) -> Option<Result<PixelReport, String>> {
-    let path = reference_dir.join("reference.png");
-    let reference = image::open(&path).ok()?.to_rgba8();
+    compare_with_file(actual, &reference_dir.join("reference.png"), mask)
+}
+
+/// [`pixel_report`] against the picture at `path`.
+fn compare_with_file(actual: &crate::Snap, path: &Path, mask: Option<&[bool]>) -> Option<Result<PixelReport, String>> {
+    let reference = image::open(path).ok()?.to_rgba8();
     if (reference.width(), reference.height()) != (actual.width, actual.height) {
         return Some(Err(format!(
             "size {}x{} vs reference {}x{}",

@@ -1,0 +1,20 @@
+{
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "4bd1c782ea5a8716",
+      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+    },
+    "aiden-dark-14-600x800": {
+      "react": "efecc474b4775683",
+      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "98dd5ac6509da2e5",
+      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+    },
+    "aiden-light-14-600x800": {
+      "react": "077c8dd6787d09dc",
+      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+    }
+  }
+}

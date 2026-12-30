@@ -9,6 +9,7 @@ use aiden_shell_core::sidebar::DropPlacement;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::CLEAR;
+use aiden_ui::shape::ShapeExt;
 use rune::{Drag, El, Tx, col, el, icon, row, text};
 
 use crate::chat_row::{ROW_HEIGHT, RowAction};
@@ -78,7 +79,7 @@ pub fn row_group_draggable<S: 'static>(
         .gap(10.0)
         .px(10.0)
         .py(6.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(CLEAR)
         .hover_fill(p.list_hover)
         .press_fill(p.list_selection)
@@ -165,7 +166,7 @@ pub fn section_header_with_accessory<S: 'static>(
                 .focusable(true)
                 .items_center()
                 .gap(4.0)
-                .radius(RADII.control)
+                .button_shape()
                 .child(icon(if expanded { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT }, 14.0).color(p.text3))
                 .child(text(label.to_owned()).font(look.t.small_strong).color(p.text3).truncate())
                 .on_press(move |s: &mut S, tx: &mut Tx| toggle(s, tx));

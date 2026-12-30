@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "69afc7ede6c7f7e4",
+      "reason": "Same layout, colours and text; only the smoothing of provider marks, icons and row corners differs by a pixel."
+    },
+    "aiden-light-14": {
+      "react": "508e251bb39514b8",
+      "reason": "Same layout, colours and text; only the smoothing of provider marks, icons and row corners differs by a pixel."
+    }
+  }
+}

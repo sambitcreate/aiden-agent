@@ -37,13 +37,10 @@ fn appearance_copy_matches_the_react_page() {
             THEMES,
             CHAT,
             WORK_DETAILS,
-            WORK_DETAILS_DESCRIPTION,
             COLLAPSE,
-            COLLAPSE_DESCRIPTION,
             TOOL_ACTIVITY,
             TOOL_ACTIVITY_DESCRIPTION,
             BUSY_SEND,
-            BUSY_SEND_DESCRIPTION,
             CONTEXT_USAGE,
             CONTEXT_USAGE_DESCRIPTION,
             CHAT_WIDTH,
@@ -53,6 +50,18 @@ fn appearance_copy_matches_the_react_page() {
         ],
     );
     assert_all_in("renderer/components/settings/sidebar-view-picker.tsx", &[BY_WORKSPACE, RECENT_ONLY]);
+    // v0.75 moved the second half of three descriptions behind a hint
+    // (`949c8031c2:renderer/components/settings/appearance-settings.tsx:659-685`, :713-721); the
+    // checkout is older.
+    assert_eq!(WORK_DETAILS_DESCRIPTION, "Choose how much tool activity to show.");
+    assert_eq!(
+        WORK_DETAILS_HINT,
+        "Verbose keeps tool activity open in history. Thinking stays one line until you open it."
+    );
+    assert_eq!(BUSY_SEND_DESCRIPTION, "Enter and the Send button use this default while a response runs.");
+    assert_eq!(BUSY_SEND_HINT, "Cmd/Ctrl+Enter uses the other action. Steer accepts text only.");
+    assert_eq!(COLLAPSE_DESCRIPTION, "Choose when to automatically collapse work previews.");
+    assert_eq!(COLLAPSE_HINT, "Verbose keeps previews open; manual choices always take priority.");
 }
 
 #[test]
