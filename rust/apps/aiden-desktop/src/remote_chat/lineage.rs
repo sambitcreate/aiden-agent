@@ -34,6 +34,12 @@ pub(super) fn current_lineage(app: &App, _key: &str, row: Option<&Value>) -> Opt
     lock(&app.peers.remote_ui.lineage).forked_from(listed.as_ref(), messages_window)
 }
 
+/// What the last `sync_composer` of the chat `key` took.
+pub(super) fn shown_lineage<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
+    let ui = &app.peers.remote_ui;
+    ui.shown_lineage.as_ref().filter(|_| ui.key.as_deref() == Some(key))
+}
+
 /// The lineage line: the source chat's title comes from its own feed row, so the line changes when
 /// that row is renamed or gone (`sourceTitle` in `RemoteChatRoute`, `remote-chat-view.tsx:1717`).
 pub(super) fn lineage_view(app: &App, host_id: &str, forked_from: Option<&Value>) -> Option<RemoteChatLineageView> {

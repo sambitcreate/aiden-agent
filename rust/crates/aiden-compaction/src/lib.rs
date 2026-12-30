@@ -82,6 +82,7 @@ pub mod fork_summary_journal;
 mod inspected;
 pub mod legacy_session;
 pub mod migration;
+mod openings;
 pub mod pi_sessions;
 pub mod precompute;
 pub mod prompts;

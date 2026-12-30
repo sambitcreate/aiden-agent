@@ -5,6 +5,7 @@
 
 mod bounded_tail;
 mod chat_attach_workspace;
+mod journal_open_together;
 mod media_recovery;
 mod pi_compaction_core;
 mod pi_compaction_core_journal;

@@ -253,6 +253,11 @@ ETag/304), `POST`/`DELETE` chat attachments, `PATCH`/`DELETE /chats/{chatId}` (`
 (`serve` writes no fork summaries, as TS `createCliChatForks`), `POST /streams/{streamId}/inputs`, the stream question
 and `POST /questions/{questionId}/respond`, and `GET /chats/{chatId}/skills`.
 
+`POST /streams/{streamId}/inputs` and `POST /runs/{runId}/inputs` wait up to 20 seconds for a run that is
+still starting (its files are recorded, its hooks run or its context is compacted) and then hand the
+message to it, in the order they came. main refuses them as `run_not_active` then. A Stop does not wait
+for them. The desktop's Remote host does the same (`GenerationService::wait_for_run_start`).
+
 `aiden serve` (`serve_startup.rs`) also serves `/workspaces/{workspaceId}/files*` and `/git/*` with
 managed worktrees, over the server's own workspaces and its one saved request ledger.
 

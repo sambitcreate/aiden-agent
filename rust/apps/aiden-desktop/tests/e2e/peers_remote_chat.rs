@@ -505,11 +505,13 @@ fn a_fork_shows_where_it_came_from_and_a_pending_summary_holds_the_composer() {
             .as_deref()
             == Some(settled_revision.as_str())
     });
-    // Mac B's settled summary moves its feed row: Mac A's pane reads the ready summary, the
-    // pending card and the hold message go, and Send is offered again.
+    // Mac B's settled summary moves its feed row: Mac A's pane reads the ready summary and
+    // offers Send again. The pending card and the hold message go together, in the same frame
+    // (`remote-chat-view.tsx:868`).
     wait_both(&mut mac_a, &mut mac_b, "Mac A reads the settled summary", |a, _| {
-        !a.has_text_containing("Summarizing the original chat…")
-            && a.has_text_containing(aiden_feature_transcript::fork_summary::FORK_SUMMARY_TITLE)
+        let pending = a.has_text_containing("Summarizing the original chat…");
+        assert_eq!(a.has_text_containing("This fork is waiting for its summary."), pending, "card and hold agree");
+        !pending && a.has_text_containing(aiden_feature_transcript::fork_summary::FORK_SUMMARY_TITLE)
     });
     assert!(!mac_a.has_text_containing("This fork is waiting for its summary."), "the composer is no longer held");
     assert!(!mac_a.is_disabled("button", "Send message"), "a ready summary releases Send");

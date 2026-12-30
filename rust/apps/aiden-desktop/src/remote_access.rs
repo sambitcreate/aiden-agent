@@ -1040,6 +1040,7 @@ impl DesktopRemoteHost {
         // state. Both are built once per runtime and share the lifecycle `RunRecorders` feeds.
         if let Some(runtime) = &desktop_runtime {
             extensions.host_runs = Some(runtime.host_run_service());
+            extensions.run_input_start = Some(runtime.run_input_start());
             // `GET /host/events`: the live host feed, as `aiden serve` serves it.
             extensions.host_feed_live = Some(runtime.host_feed());
             // `GET /inbox/events`: what changed, for paired phones (contract revision 74).
