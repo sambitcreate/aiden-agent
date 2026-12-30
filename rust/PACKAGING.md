@@ -22,7 +22,10 @@ Packaging copies only allowlisted production artifacts from existing build outpu
    - Linux `x64`: `@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so` + `sherpa-onnx-linux-x64/libsherpa-onnx-c-api.so`
    - Linux `arm64`: `@transcribe-cpp/linux-arm64-cpu-vulkan/libtranscribe.so` + `sherpa-onnx-linux-arm64/libsherpa-onnx-c-api.so`
    The phone's visual viewer (`build/renderer/visual-viewer/viewer.{js,css}`, from `npm run build`) and both `THIRD_PARTY_NOTICES.md` files (the repository's and `rust/`'s) are mandatory too.
-4. Build `aiden-desktop` in release mode:
+4. Build `aiden-desktop` in release mode, on macOS through `rust/tools/rustc-release-wrapper.sh`. It keeps the unwind tables within the budget (`package macos` refuses the binary otherwise) and the builder's folders out of the binary. Cargo does not notice when a wrapper is switched on, so it needs a target folder no other build uses. Put this in front of each `cargo build` below on macOS (not in front of the browser engine's, whose script wants the usual folder):
+   ```sh
+   RUSTC_WRAPPER="$PWD/tools/rustc-release-wrapper.sh" CARGO_TARGET_DIR="$PWD/target/shipped" cargo build …
+   ```
    - Non-distribution (zero PostHog key — `package audit` fails closed if any `phc_` key is present):
      ```sh
      cd rust && cargo build --release --locked -p aiden-desktop --bin aiden-desktop
@@ -38,7 +41,7 @@ Run the existing repo scripts on macOS to populate `build/native/`, `build/compu
 - `npm run computer-use:vendor` for Linux arm64 → `build/computer-use/cua-driver-linux-arm64/cua-driver`, the driver a Bot computer (a Linux machine) gets; its SHA-256 must be the one in `resources/computer-use/cua-driver-linux-arm64-artifact.json`
 - `npm run bot-computers:vendor` → `build/bot-computers/lume.app` (pinned upstream Developer ID signature + `vm.networking` provisioning profile; **never re-signed**)
 - `npm run generative-ui:vendor` → `resources/generative-ui/`
-- `npm run build:native` → `build/native/` containing all 7 minimal-entitlement helpers + 2 Swift helper apps:
+- `npm run build:native`, again after every change in `native/` (packaging cannot see that a helper is older than the app) → `build/native/` containing all 7 minimal-entitlement helpers + 2 Swift helper apps:
   - `aiden-imcp-launcher` (installed to both `Contents/Helpers/aiden-imcp-launcher` and `Contents/MacOS/aiden-imcp-launcher` for Rust sibling lookup)
   - `aiden-lease-flock`
   - `aiden-subagent-run-store`
@@ -159,7 +162,7 @@ A copy to try beside an installed Aiden, signed ad hoc, for this Mac only (`rust
 ```sh
 cd rust && cargo xtask package macos \
   --version 0.1.0 --arch arm64 \
-  --binary target/release/aiden-desktop \
+  --binary target/shipped/release/aiden-desktop \
   --output ../build/try-package \
   --sign-identity - --trial --allow-missing-vendor-apps
 ```
@@ -174,7 +177,7 @@ cd rust && cargo xtask package macos \
 cd rust && cargo xtask package macos \
   --version 1.0.0 \
   --arch arm64 \
-  --binary target/release/aiden-desktop \
+  --binary target/shipped/release/aiden-desktop \
   --output ../release/rust-macos \
   --distribution \
   --enable-auto-updates \
@@ -204,7 +207,7 @@ Signing & notarization sequence (fixed absolute paths, no shell; `--distribution
 cd rust && cargo xtask package linux \
   --version 1.0.0 \
   --arch x64 \
-  --binary target/release/aiden-desktop \
+  --binary target/shipped/release/aiden-desktop \
   --output ../release/rust-linux-x64 \
   --distribution \
   --enable-auto-updates \
