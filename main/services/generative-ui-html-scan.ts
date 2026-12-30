@@ -2046,7 +2046,10 @@ interface TokenizerInternals {
   currentToken: Token.Token | null;
   currentAttr?: { name: string; value: string };
   currentCharacterToken?: { chars: string } | null;
+  runStart?: number;
+  runEnd?: number;
   _leaveAttrName(): void;
+  _flushRun?(text: string): void;
 }
 
 /** The parser's insertion mode, which parse5 keeps on the parser without exporting its values. */
@@ -2313,17 +2316,20 @@ export class HtmlScanner {
   findings(): HtmlFindings {
     if (this.complete() || this.committed.limit !== undefined) return { ...this.committed };
     const findings = { ...this.committed };
-    const pending = (this.parser.tokenizer as unknown as TokenizerInternals).currentToken;
+    const tokenizer = this.parser.tokenizer as unknown as TokenizerInternals;
+    const pending = tokenizer.currentToken;
     if (pending?.type === Token.TokenType.START_TAG) {
+      const pendingRun = Math.max(0, (tokenizer.runEnd ?? 0) - (tokenizer.runStart ?? 0));
       const size = pending.attrs.reduce(
         (total, attribute) => total + attribute.name.length + attribute.value.length,
-        pending.tagName.length,
+        pending.tagName.length + pendingRun,
       );
       if (
         pending !== this.pending?.tag ||
         size <= PENDING_TAG_REREAD_SIZE ||
         size >= 2 * this.pending.size
       ) {
+        tokenizer._flushRun?.("");
         const found: HtmlFindings = {};
         this.checkTag(pending.tagName, pending.attrs, found, false);
         this.pending = { tag: pending, size, found };
@@ -2344,7 +2350,9 @@ export class HtmlScanner {
     if (this.finished) return 0;
     const tokenizer = this.parser.tokenizer as unknown as TokenizerInternals;
     const token = tokenizer.currentToken;
-    let size = tokenizer.currentCharacterToken?.chars.length ?? 0;
+    const pendingRun = Math.max(0, (tokenizer.runEnd ?? 0) - (tokenizer.runStart ?? 0));
+    let size =
+      (tokenizer.currentCharacterToken?.chars.length ?? 0) + (token === null ? pendingRun : 0);
     if (token?.type === Token.TokenType.START_TAG || token?.type === Token.TokenType.END_TAG) {
       // The attribute being read is in `attrs` once its name ends; before that only `currentAttr` has it.
       const attributes = token.attrs.reduce(
@@ -2353,10 +2361,10 @@ export class HtmlScanner {
       );
       size = Math.max(
         size,
-        token.tagName.length + attributes + (tokenizer.currentAttr?.name.length ?? 0),
+        token.tagName.length + attributes + (tokenizer.currentAttr?.name.length ?? 0) + pendingRun,
       );
     } else if (token?.type === Token.TokenType.COMMENT) {
-      size = Math.max(size, token.data.length);
+      size = Math.max(size, token.data.length + pendingRun);
     } else if (token?.type === Token.TokenType.DOCTYPE) {
       size = Math.max(
         size,
@@ -2374,12 +2382,14 @@ export class HtmlScanner {
   finish(): HtmlFindings {
     if (!this.finished) {
       const pending = { ...this.committed };
-      const tag = (this.parser.tokenizer as unknown as TokenizerInternals).currentToken;
+      const tokenizer = this.parser.tokenizer as unknown as TokenizerInternals;
+      const tag = tokenizer.currentToken;
       if (
         !this.complete() &&
         this.committed.limit === undefined &&
         tag?.type === Token.TokenType.START_TAG
       ) {
+        tokenizer._flushRun?.("");
         this.checkTag(tag.tagName, tag.attrs, pending, false);
       }
       this.run(() => this.parser.tokenizer.write("", true));

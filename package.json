@@ -330,7 +330,7 @@
     "mdast-util-to-string": "4.0.0",
     "minimatch": "9.0.9",
     "node-pty": "^1.1.0",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "postcss": "8.5.25",
     "postcss-value-parser": "4.2.0",
     "posthog-node": "5.56.1",
@@ -408,6 +408,8 @@
       "openai": "7.19.0"
     },
     "katex": "$katex",
+    "parse5": "$parse5",
+    "axios": "1.23.0",
     "body-parser": "2.4.0",
     "tinypool": "2.1.2",
     "posthog-node@5.56.1": {
