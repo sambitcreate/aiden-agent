@@ -8,6 +8,7 @@
 //!   launch profile and the Dock badge share.
 //! - [`capabilities`] covers `hostPlatformCapabilities`.
 //! - [`allowlist`] covers which profile files the desktop app and `aiden-server` may write (plan 4.7).
+//! - [`electron_storage`] covers a read-only look into the Electron window's `localStorage`.
 //! - [`lease`] covers an exclusive `flock` on `<userData>/aiden-rust.lock` between Rust processes.
 //! - [`singleton`] covers Chromium's `ProcessSingleton`, so Electron and Rust never share a profile;
 //!   the verified wire format is documented there.
@@ -16,6 +17,7 @@
 
 pub mod allowlist;
 pub mod capabilities;
+pub mod electron_storage;
 pub mod lease;
 pub mod runtime;
 pub mod runtime_mode;
@@ -23,6 +25,7 @@ pub mod singleton;
 
 pub use allowlist::{AppRole, Classified, ProfileFile, WriteAllowlist, WriteGrant, classify};
 pub use capabilities::{current_arch, current_host_capabilities, host_platform_capabilities};
+pub use electron_storage::{ElectronLocalStorage, ElectronStorageError, electron_device_id_salt};
 pub use lease::{LEASE_FILE, LeaseError, ProfileLease};
 pub use runtime::{
     AIDEN_CONFIG_DIR_ENV, AIDEN_DEV_GLOBAL_SHORTCUTS_ENV, AIDEN_DIR_NAME, AIDEN_RUNTIME_PROFILE_ENV, Bootstrapped,

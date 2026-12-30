@@ -50,6 +50,8 @@ pub const TERMINAL_CLOSE_DIALOG_KEY: &str = "terminal-close-dialog";
 pub const TERMINAL_RESIZE_HANDLE_KEY: &str = "terminal-resize-handle";
 /// Storage key for persisted bottom drawer height (`HEIGHT_STORAGE_KEY`).
 pub const TERMINAL_HEIGHT_STORAGE_KEY: &str = "aiden-agent.terminal-height-v2";
+/// Preference key for where the terminal shows, `side` or `bottom` (`PLACEMENT_KEY`).
+pub const TERMINAL_PLACEMENT_STORAGE_KEY: &str = "aiden-agent.terminal-placement";
 /// Find bar element keys.
 pub const TERMINAL_FIND_BAR_KEY: &str = "terminal-find-bar";
 pub const TERMINAL_FIND_INPUT_KEY: &str = "terminal-find-input";

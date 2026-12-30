@@ -1361,6 +1361,11 @@ impl App {
     /// background until [`App::start`].
     pub fn new(paths: AppPaths, mut env: LaunchEnv) -> Self {
         crate::step_recaps::install();
+        // Tests have no devices but the ones they bring.
+        let in_test = env.redirect.is_some();
+        crate::launch::electron_data::take_over_view_choices(&paths, || {
+            if in_test { Vec::new() } else { crate::live::system_audio_devices() }
+        });
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
         crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &services.worktree_setup.hooks());
@@ -1489,9 +1494,10 @@ impl App {
         // From here on the window is as large as its zoomed contents.
         let zoom = window_state.zoom.factor();
         env.viewport = (env.viewport.0 / zoom, env.viewport.1 / zoom);
-        let mut shell = ShellUi::new(host, env.viewport, false, 272.0);
-        shell.dark = env.dark;
         let saved_ui_state = crate::ui_state::load_from(&paths.user_data);
+        let (collapsed, width) = crate::ui_state::saved_split(&saved_ui_state);
+        let mut shell = ShellUi::new(host, env.viewport, collapsed, width);
+        shell.dark = env.dark;
         crate::ui_state::restore_sidebar(&mut shell, &saved_ui_state);
         let environment_ui = crate::environment_ui::EnvironmentUi::restore(&saved_ui_state);
         shell.docked_right_panel = environment_ui.is_docked(env.viewport.0);
@@ -1767,7 +1773,7 @@ impl App {
                 &app.services.remote.operations().open_or_refuse(),
             ));
         }
-        app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
+        app.terminal.restore(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
         {
             let pref = match app.appearance.linux_title_bar {

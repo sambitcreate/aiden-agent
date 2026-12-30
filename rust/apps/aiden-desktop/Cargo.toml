@@ -160,6 +160,8 @@ pretty_assertions.workspace = true
 mdns-sd.workspace = true
 # Electron's side of the databases both apps share, and a Bot's session file.
 rusqlite.workspace = true
+# The host hash in front of a cookie in Electron's store.
+sha2.workspace = true
 # The TLS side of a fake paired computer (the freeze notice e2e).
 rustls.workspace = true
 
