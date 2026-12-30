@@ -19,6 +19,7 @@ use rune_kit::syntax::{Syntax, SyntaxTheme};
 
 use super::{Button, REVIEW_DIFF_KEY, Size};
 use crate::app::App;
+use crate::environment_ui::ReviewSubtab;
 use crate::hosts::kit;
 
 /// The `DiffView` inside the "File diff" region; its rows are keyed `df{file}.{side}{line}`.
@@ -262,12 +263,15 @@ pub(super) fn diff_pane(s: &App) -> El {
     let (p, t, _) = kit(s);
     let pane = col().key(REVIEW_DIFF_KEY).role("region").label("File diff").w_full().grow(1.0).min_h(DIFF_MIN_H);
     if let Some(error) = &s.git.diff_error {
+        let of_a_turn = s.environment_ui.review_subtab == ReviewSubtab::Turn;
+        let title = of_a_turn.then(|| text("Could not load file diff").font(t.strong).color(p.text));
         return pane
             .items_center()
             .justify_center()
             .gap(8.0)
             .px(24.0)
             .child(rune::icon(&aiden_icons::lucide::GIT_COMPARE_ARROWS, 20.0).color(p.text3).a11y_hidden())
+            .children(title)
             .child(text(error.clone()).font(t.small).color(p.text2).wrap().align(rune::Align::Center))
             .child(
                 Button::<App>::new(REVIEW_DIFF_RETRY_KEY, "Retry diff")

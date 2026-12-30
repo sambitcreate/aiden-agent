@@ -304,6 +304,8 @@ pub enum ReviewSubtab {
     #[default]
     Changes,
     Compare,
+    /// One recorded turn of the open chat; never the mode a chat comes back in.
+    Turn,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -912,12 +914,14 @@ impl App {
     pub fn set_review_mode(&mut self, mode: ReviewSubtab) {
         self.git.panel.forget_request();
         self.environment_ui.review_subtab = mode;
-        let Some(owner) = self.environment_ui.navigation_owner.clone() else { return };
-        let mut saved = ui_state::load(self);
         let mode = match mode {
             ReviewSubtab::Changes => EnvironmentReviewMode::Changes,
             ReviewSubtab::Compare => EnvironmentReviewMode::Compare,
+            // The saved mode stays what it was.
+            ReviewSubtab::Turn => return,
         };
+        let Some(owner) = self.environment_ui.navigation_owner.clone() else { return };
+        let mut saved = ui_state::load(self);
         save_environment_review_mode(&mut SavedUi(&mut saved), &owner, mode);
         ui_state::replace(self, saved);
     }

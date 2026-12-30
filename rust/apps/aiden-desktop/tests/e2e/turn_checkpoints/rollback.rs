@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use aiden_chats::NewChat;
+use aiden_desktop::environment_ui::ReviewSubtab;
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options};
 use aiden_json::{Value, json};
 
@@ -15,22 +16,22 @@ use crate::follow_through_lifecycle::off_the_window;
 use crate::local_host_adapter::open_chat;
 use crate::managed_worktree::setup_hooks::git;
 
-const MAIN_CHECKOUT: &str = "Rollback is only allowed in an isolated managed worktree so shared repository checkouts \
+pub(super) const MAIN_CHECKOUT: &str = "Rollback is only allowed in an isolated managed worktree so shared repository checkouts \
                              are never overwritten. View the turn diff or copy a reverse patch instead.";
 const DIVERGED: &str = "Rollback is blocked because files or HEAD changed after this turn finished. View the turn \
                         diff or copy a reverse patch instead.";
-const SHARED: &str = "Rollback is blocked because another active chat shares this worktree checkout. View the turn \
+pub(super) const SHARED: &str = "Rollback is blocked because another active chat shares this worktree checkout. View the turn \
                       diff or copy a reverse patch instead.";
 const CHILD: &str = "Rollback is blocked because a child chat with recorded edits shares this worktree. View the turn \
                      diff or copy a reverse patch instead.";
 const GENERATING: &str = "Cannot roll back while this chat is actively generating. Stop or wait for the current turn \
                           to finish first.";
 
-const BEFORE: &str = "one\ntwo\n";
-const AFTER: &str = "one\nchanged by the turn\n";
+pub(super) const BEFORE: &str = "one\ntwo\n";
+pub(super) const AFTER: &str = "one\nchanged by the turn\n";
 
 /// A repository with one file and one that Git ignores.
-fn seed(folder: &Path) {
+pub(super) fn seed(folder: &Path) {
     git(folder, &["init", "-q", "-b", "main"]);
     std::fs::write(folder.join("notes.txt"), BEFORE).unwrap();
     std::fs::write(folder.join(".gitignore"), "*.log\n").unwrap();
@@ -39,7 +40,7 @@ fn seed(folder: &Path) {
 }
 
 /// The app over a repository, the open chat in a worktree Aiden made of it.
-fn in_worktree(options: Options) -> (AppHarness, String, PathBuf) {
+pub(super) fn in_worktree(options: Options) -> (AppHarness, String, PathBuf) {
     let mut app = launched(options.with_workspace("Aiden E2E workspace"));
     seed(app.workspace_dir());
     let made = off_the_window(&mut app, |worktrees| {
@@ -57,7 +58,7 @@ fn in_worktree(options: Options) -> (AppHarness, String, PathBuf) {
 }
 
 /// A turn that changes `notes.txt` and adds a file.
-fn change_files(app: &mut AppHarness, prompt: &str) {
+pub(super) fn change_files(app: &mut AppHarness, prompt: &str) {
     script(app, prompt, vec![write("notes.txt", AFTER), write("docs/new.txt", "new\n")], "Changed both files.");
     app.send(prompt);
     app.wait_for_reply("Changed both files.");
@@ -65,7 +66,7 @@ fn change_files(app: &mut AppHarness, prompt: &str) {
     app.wait_until("the turn's footer", |a| a.button("Rollback").is_some());
 }
 
-fn read(folder: &Path, name: &str) -> String {
+pub(super) fn read(folder: &Path, name: &str) -> String {
     std::fs::read_to_string(folder.join(name)).unwrap_or_default()
 }
 
@@ -139,7 +140,9 @@ fn the_main_checkout_is_never_rolled_back_and_offers_a_patch_instead() {
     assert!(!folder.join("docs/new.txt").exists());
 
     app.click_button("View turn diff");
-    app.wait_until("Review", |a| a.state().environment_ui.tools_open);
+    app.wait_until("Review on the turn", |a| {
+        a.state().environment_ui.review_subtab == ReviewSubtab::Turn && a.has_text("Turn 1 \u{b7} 2 files")
+    });
 }
 
 /// A patch over the limit is cut. The clipboard keeps what it had, and the footer says why.
