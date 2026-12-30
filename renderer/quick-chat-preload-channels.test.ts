@@ -80,8 +80,9 @@ test("createQuickChatPreloadApi enforces invoke, notification, and microphone-on
 
   api.ipc.onNotification("quickChat:opened", () => {});
   api.ipc.onNotification("quickChat:hidden", () => {});
+  api.ipc.onNotification("shortcut:changed", () => {});
   assert.throws(() => api.ipc.onNotification("terminal:data", () => {}), /not available/);
-  assert.deepEqual(subscribed, ["quickChat:opened", "quickChat:hidden"]);
+  assert.deepEqual(subscribed, ["quickChat:opened", "quickChat:hidden", "shortcut:changed"]);
 
   await api.systemPreferences.getMediaAccessStatus("microphone");
   await api.systemPreferences.askForMediaAccess("microphone");
