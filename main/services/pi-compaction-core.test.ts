@@ -1,6 +1,7 @@
 import { InMemorySessionRepo } from "./pi-session-repository-port.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import fsPromises, {
   appendFile,
   chmod,
@@ -15,6 +16,7 @@ import fsPromises, {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -6213,4 +6215,408 @@ test("engine vcc compacts cleanly when boundPreparationRetainedTail trims an ove
     .find((entry) => entry.type === "compaction");
   assert.ok(checkpoint && checkpoint.type === "compaction");
   assert.deepEqual(checkpoint.retainedTail, [followUp]);
+});
+
+test("batched reconcileChats deletes 50 orphans across 500 sessions with O(1) index writes, zero unrelated opens, and preserves dirCache", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-batch-reconcile-huge-");
+  const totalSessions = 500;
+  const orphanCount = 50;
+  const sessionPaths = new Map<string, string>();
+  const indexChats: Record<string, string[]> = {};
+
+  for (let i = 0; i < totalSessions; i++) {
+    const id = `batch-chat-${String(i).padStart(4, "0")}`;
+    const filePath = await seedV4SessionFile(root, id, 10_000 + i);
+    sessionPaths.set(id, filePath);
+    indexChats[id] = [filePath];
+  }
+
+  // Also add an unindexed legacy v3 orphan, an invalid-UTF8 legacy v3 orphan, and auxiliary files.
+  const sessionsDir = path.join(root, "sessions");
+  const legacyMessage = JSON.stringify({
+    type: "message",
+    id: "m1",
+    parentId: null,
+    timestamp: "2026-08-31T12:00:01.000Z",
+    message: { role: "user", content: "legacy body", timestamp: 1 },
+  });
+  const legacyOrphanPath = path.join(sessionsDir, "legacy-batch-orphan.jsonl");
+  await writeFile(
+    legacyOrphanPath,
+    `${JSON.stringify({
+      type: "session",
+      version: 3,
+      id: "legacy-batch-orphan",
+      timestamp: "2026-08-31T12:00:00.000Z",
+      cwd: root,
+      metadata: { kind: "aiden-chat-compaction-v1", chatId: "legacy-batch-orphan" },
+    })}\n${legacyMessage}\n`,
+    { mode: 0o600 },
+  );
+
+  const corruptUtf8OrphanPath = path.join(sessionsDir, "legacy-utf8-orphan.jsonl");
+  const corruptHeader = Buffer.concat([
+    Buffer.from(
+      `{"type":"session","version":3,"id":"legacy-utf8-orphan","timestamp":"2026-08-31T12:00:00.000Z","cwd":"${root}/`,
+      "utf8",
+    ),
+    Buffer.from([0x80]),
+    Buffer.from(
+      `","metadata":{"kind":"aiden-chat-compaction-v1","chatId":"legacy-utf8-orphan"}}`,
+      "utf8",
+    ),
+  ]);
+  await writeFile(
+    corruptUtf8OrphanPath,
+    Buffer.concat([corruptHeader, Buffer.from(`\n${legacyMessage}\n`, "utf8")]),
+    { mode: 0o600 },
+  );
+  // Register only a missing primary path so the unindexed invalid-UTF8 sibling must be caught by lossy fallback.
+  indexChats["legacy-utf8-orphan"] = [path.join(sessionsDir, "legacy-utf8-orphan-missing.jsonl")];
+
+  const auxOrphanPath = path.join(sessionsDir, "aux-batch-orphan.jsonl");
+  await writeFile(
+    auxOrphanPath,
+    `${JSON.stringify({
+      type: "session",
+      version: 3,
+      id: "aux-batch-orphan",
+      timestamp: "2026-08-31T12:00:00.000Z",
+      cwd: root,
+      metadata: { kind: "aiden-chat-compaction-v1", chatId: "aux-batch-orphan" },
+    })}\n${legacyMessage}\n`,
+    { mode: 0o600 },
+  );
+  const auxMigration = await migratePiSessionJournal(auxOrphanPath, "aux-batch-orphan");
+
+  await writeFile(
+    path.join(root, "aiden-journal-index.json"),
+    `${JSON.stringify({ version: 1, chats: indexChats })}\n`,
+    { mode: 0o600 },
+  );
+
+  // Warm dirCache via one valid chat open.
+  const warmup = new PiCompactionSessionStore({ root: async () => root });
+  await warmup.openChat(`batch-chat-${String(orphanCount).padStart(4, "0")}`);
+
+  const validChatIds = new Set<string>();
+  const orphanIds = new Set<string>([
+    "legacy-batch-orphan",
+    "legacy-utf8-orphan",
+    "aux-batch-orphan",
+  ]);
+  for (let i = 0; i < totalSessions; i++) {
+    const id = `batch-chat-${String(i).padStart(4, "0")}`;
+    if (i < orphanCount) orphanIds.add(id);
+    else validChatIds.add(id);
+  }
+
+  let indexAtomicWrites = 0;
+  let lstatCalls = 0;
+  const openedJsonlPaths: string[] = [];
+  const origOpen = fs.promises.open;
+  const origLstat = fs.promises.lstat;
+  const restore = () => {
+    fs.promises.open = origOpen;
+    fs.promises.lstat = origLstat;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+
+  fs.promises.lstat = (async (...args: Parameters<typeof fs.promises.lstat>) => {
+    lstatCalls += 1;
+    return origLstat.apply(fs.promises, args);
+  }) as typeof fs.promises.lstat;
+  fs.promises.open = (async (...args: Parameters<typeof fs.promises.open>) => {
+    const p = String(args[0]);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    if (p.includes(".aiden-journal-index.json.") && p.endsWith(".tmp")) {
+      indexAtomicWrites += 1;
+    }
+    return origOpen.apply(fs.promises, args);
+  }) as typeof fs.promises.open;
+  syncBuiltinESMExports();
+
+  try {
+    const reconciler = new PiCompactionSessionStore({ root: async () => root });
+    await reconciler.reconcileChats(validChatIds);
+  } finally {
+    restore();
+  }
+
+  // Batched deletion performs exactly 2 index writes (pre-scan removal + post-scan dirCache), not 2*K.
+  assert.equal(indexAtomicWrites, 2);
+  // Two tree scans total (before + after), not 2*K + 1.
+  assert.ok(lstatCalls < totalSessions * 3, `expected <= 2 tree scans, got ${lstatCalls} lstats`);
+
+  const allowedOpenedPaths = new Set<string>([
+    path.resolve(corruptUtf8OrphanPath),
+    path.resolve(auxOrphanPath),
+    `${path.resolve(auxOrphanPath)}.pi084-backup`,
+  ]);
+  for (let i = 0; i < orphanCount; i++) {
+    const resolved = path.resolve(sessionPaths.get(`batch-chat-${String(i).padStart(4, "0")}`)!);
+    allowedOpenedPaths.add(resolved);
+    allowedOpenedPaths.add(`${resolved}.pi084-backup`);
+  }
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => !allowedOpenedPaths.has(p)),
+    [],
+  );
+
+  for (const id of orphanIds) {
+    const p = sessionPaths.get(id);
+    if (p) await assert.rejects(() => stat(p), { code: "ENOENT" });
+  }
+  await assert.rejects(() => stat(legacyOrphanPath), { code: "ENOENT" });
+  await assert.rejects(() => stat(corruptUtf8OrphanPath), { code: "ENOENT" });
+  await assert.rejects(() => stat(auxOrphanPath), { code: "ENOENT" });
+  await assert.rejects(() => stat(auxMigration.receipt.backupPath), { code: "ENOENT" });
+  await assert.rejects(() => stat(auxMigration.receiptPath), { code: "ENOENT" });
+
+  // All 450 valid journals stay intact and dirCache is preserved for the next launch.
+  const savedIndex = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as {
+    chats: Record<string, string[]>;
+    dirCache?: { files: Record<string, unknown> };
+  };
+  assert.equal(Object.keys(savedIndex.chats).length, totalSessions - orphanCount);
+  assert.ok(savedIndex.dirCache);
+  assert.equal(Object.keys(savedIndex.dirCache.files).length, totalSessions - orphanCount);
+  for (const id of validChatIds) {
+    assert.ok(savedIndex.chats[id]);
+  }
+});
+
+test("reconcileChats with 0 orphans skips index creation on empty root and warms cold dirCache for zero-open subsequent launches", async (t) => {
+  const emptyRoot = await temporaryDirectory(t, "aiden-pi-reconcile-empty-");
+  const emptyStore = new PiCompactionSessionStore({ root: async () => emptyRoot });
+  await emptyStore.reconcileChats(new Set());
+  await assert.rejects(() => stat(path.join(emptyRoot, "aiden-journal-index.json")), {
+    code: "ENOENT",
+  });
+
+  const root = await temporaryDirectory(t, "aiden-pi-reconcile-zero-orphans-");
+  const validChatIds = new Set<string>();
+  const indexChats: Record<string, string[]> = {};
+  for (let i = 0; i < 20; i++) {
+    const id = `zero-orphan-${String(i).padStart(2, "0")}`;
+    const filePath = await seedV4SessionFile(root, id, 20_000 + i);
+    validChatIds.add(id);
+    indexChats[id] = [filePath];
+  }
+  await writeFile(
+    path.join(root, "aiden-journal-index.json"),
+    `${JSON.stringify({ version: 1, chats: indexChats })}\n`,
+    { mode: 0o600 },
+  );
+
+  // First cold 0-orphan reconcile warms and persists dirCache once.
+  const first = new PiCompactionSessionStore({ root: async () => root });
+  await first.reconcileChats(validChatIds);
+
+  // Second launch must open zero .jsonl files and perform zero index writes.
+  let indexWrites = 0;
+  const openedJsonl: string[] = [];
+  const origOpen = fs.promises.open;
+  const restore = () => {
+    fs.promises.open = origOpen;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+
+  fs.promises.open = (async (...args: Parameters<typeof fs.promises.open>) => {
+    const p = String(args[0]);
+    if (p.includes(".jsonl")) openedJsonl.push(p);
+    if (p.includes(".aiden-journal-index.json.") && p.endsWith(".tmp")) indexWrites += 1;
+    return origOpen.apply(fs.promises, args);
+  }) as typeof fs.promises.open;
+  syncBuiltinESMExports();
+
+  try {
+    const second = new PiCompactionSessionStore({ root: async () => root });
+    await second.reconcileChats(validChatIds);
+  } finally {
+    restore();
+  }
+
+  assert.deepEqual(openedJsonl, []);
+  assert.equal(indexWrites, 0);
+});
+
+test("batched reconcileChats handles ENOENT, preserves failed orphan index/quarantine on partial failure, and commits succeeded removals", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-batch-partial-fail-");
+  const keepPath = await seedV4SessionFile(root, "keep-chat", 30_000);
+  const ok1Path = await seedV4SessionFile(root, "orphan-ok-1", 30_001);
+  const enoentPath = await seedV4SessionFile(root, "orphan-enoent", 30_002);
+  const failPath = await seedV4SessionFile(root, "orphan-bad-backup", 30_003);
+  const ok2Path = await seedV4SessionFile(root, "orphan-ok-2", 30_004);
+
+  // Remove orphan-enoent's file on disk while keeping its index reference.
+  await unlink(enoentPath);
+
+  // Plant a foreign-owned .pi084-backup belonging to a live chat beside orphan-bad-backup so repo.delete fails ownership check.
+  const foreignBackupPath = `${failPath}.pi084-backup`;
+  await writeFile(
+    foreignBackupPath,
+    `${JSON.stringify({
+      kind: "header",
+      version: 4,
+      id: "someone-else",
+      createdAt: 1,
+      cwd: root,
+      metadata: { kind: "aiden-chat-compaction-v1", chatId: "someone-else" },
+    })}\n`,
+    { mode: 0o600 },
+  );
+
+  await writeFile(
+    path.join(root, "aiden-journal-index.json"),
+    `${JSON.stringify({
+      version: 1,
+      chats: {
+        "keep-chat": [keepPath],
+        "orphan-ok-1": [ok1Path],
+        "orphan-enoent": [enoentPath],
+        "orphan-bad-backup": [failPath],
+        "orphan-ok-2": [ok2Path],
+      },
+    })}\n`,
+    { mode: 0o600 },
+  );
+
+  const store = new PiCompactionSessionStore({ root: async () => root });
+  let releasePending!: () => void;
+  store.quarantineChatUntilRecovered(
+    "orphan-ok-1",
+    new Promise<void>((resolve) => {
+      releasePending = resolve;
+    }),
+  );
+  store.quarantineChatUntilRecovered("orphan-bad-backup", Promise.reject(new Error("boom")));
+
+  const validIds = new Set(["keep-chat", "someone-else"]);
+  const reconcilePromise = store.reconcileChats(validIds);
+  releasePending();
+  await assert.rejects(reconcilePromise, /does not belong to this session/u);
+
+  // Succeeded orphans (including ENOENT) are deleted on disk and removed from the index.
+  await assert.rejects(() => stat(ok1Path), { code: "ENOENT" });
+  await assert.rejects(() => stat(ok2Path), { code: "ENOENT" });
+  assert.equal((await stat(keepPath)).isFile(), true);
+  assert.equal((await stat(failPath)).isFile(), true);
+  assert.equal((await stat(foreignBackupPath)).isFile(), true);
+
+  const midIndex = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as { chats: Record<string, string[]> };
+  assert.deepEqual(Object.keys(midIndex.chats).sort(), ["keep-chat", "orphan-bad-backup"]);
+
+  // Failed orphan's quarantine stays fail-closed until deletion actually succeeds.
+  await assert.rejects(store.openChat("orphan-bad-backup"), /indeterminate write/u);
+
+  // Removing the foreign backup lets the retry finish deleting orphan-bad-backup and release quarantine.
+  await unlink(foreignBackupPath);
+  await store.reconcileChats(validIds);
+  await assert.rejects(() => stat(failPath), { code: "ENOENT" });
+  const finalIndex = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as { chats: Record<string, string[]> };
+  assert.deepEqual(Object.keys(finalIndex.chats), ["keep-chat"]);
+});
+
+test("batched reconcileChats enforces root-containment and ownership boundaries across index entries and journal bodies", async (t) => {
+  const parent = await temporaryDirectory(t, "aiden-pi-batch-security-");
+  const root = path.join(parent, "sessions-root");
+  const outsideFile = path.join(parent, "outside-secret.jsonl");
+  await mkdir(root, { recursive: true });
+  await writeFile(outsideFile, "TOP SECRET\n", { mode: 0o600 });
+
+  const store = new PiCompactionSessionStore({ root: async () => root });
+  const validSession = await store.openChat("valid-chat");
+  await validSession.appendMessage(
+    user('{"chatId":"orphan-x","id":"orphan-x","metadata":{"chatId":"orphan-x"}}', 10),
+  );
+  const validPath = (await validSession.getMetadata()).path;
+  const orphanSession = await store.openChat("orphan-x");
+  const orphanPath = (await orphanSession.getMetadata()).path;
+
+  // Inject an out-of-root path and an unsafe chat ID into the index.
+  const indexPath = path.join(root, "aiden-journal-index.json");
+  const index = JSON.parse(await readFile(indexPath, "utf8")) as {
+    version: 1;
+    chats: Record<string, string[]>;
+  };
+  index.chats["orphan-x"] = [...(index.chats["orphan-x"] ?? []), outsideFile];
+  index.chats["../escape-id"] = [outsideFile];
+  await writeFile(indexPath, `${JSON.stringify(index)}\n`, { mode: 0o600 });
+
+  const reconciler = new PiCompactionSessionStore({ root: async () => root });
+  await reconciler.reconcileChats(new Set(["valid-chat"]));
+
+  await assert.rejects(() => stat(orphanPath), { code: "ENOENT" });
+  assert.equal((await stat(validPath)).isFile(), true);
+  assert.equal(await readFile(outsideFile, "utf8"), "TOP SECRET\n");
+});
+
+test("batched reconcileChats stays bounded under simulated slow fsync disk latency", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-batch-slow-disk-");
+  const totalSessions = 60;
+  const orphanCount = 20;
+  const validChatIds = new Set<string>();
+  const indexChats: Record<string, string[]> = {};
+
+  for (let i = 0; i < totalSessions; i++) {
+    const id = `slow-disk-${String(i).padStart(3, "0")}`;
+    const filePath = await seedV4SessionFile(root, id, 40_000 + i);
+    indexChats[id] = [filePath];
+    if (i >= orphanCount) validChatIds.add(id);
+  }
+  await writeFile(
+    path.join(root, "aiden-journal-index.json"),
+    `${JSON.stringify({ version: 1, chats: indexChats })}\n`,
+    { mode: 0o600 },
+  );
+
+  // Warm dirCache before measuring reconciliation under slow fsyncs.
+  const warmup = new PiCompactionSessionStore({ root: async () => root });
+  await warmup.openChat(`slow-disk-${String(orphanCount).padStart(3, "0")}`);
+
+  let indexFsyncCount = 0;
+  const origOpen = fs.promises.open;
+  const restore = () => {
+    fs.promises.open = origOpen;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+
+  fs.promises.open = (async (...args: Parameters<typeof fs.promises.open>) => {
+    const p = String(args[0]);
+    const handle = await origOpen.apply(fs.promises, args);
+    if (p === root || p.includes(".aiden-journal-index.json.")) {
+      const origSync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        indexFsyncCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 8));
+        return origSync();
+      };
+    }
+    return handle;
+  }) as typeof fs.promises.open;
+  syncBuiltinESMExports();
+
+  try {
+    const reconciler = new PiCompactionSessionStore({ root: async () => root });
+    await reconciler.reconcileChats(validChatIds);
+  } finally {
+    restore();
+  }
+
+  // 2 atomic writes × (1 file fsync + 1 dir fsync) = 4 fsyncs total (vs 20 * 4 = 80 before batching).
+  assert.equal(indexFsyncCount, 4);
+  const savedIndex = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as { chats: Record<string, string[]> };
+  assert.equal(Object.keys(savedIndex.chats).length, totalSessions - orphanCount);
 });
