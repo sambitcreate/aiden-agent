@@ -89,6 +89,7 @@ use aiden_bot_runtime::bot_tool_policy::BotToolFacts;
 use aiden_bot_runtime::durable_harness::DurableTool;
 use aiden_bot_runtime::error::BotError;
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::live_projection::{BotLiveRunObservation, SessionBotLiveProjection};
 use aiden_bot_runtime::tool_adapter::{AdaptOptions, AdaptedAgentTool, adapt_aiden_tool};
 use aiden_bot_runtime::tools::host::message_bot_offer_candidate;
@@ -233,6 +234,7 @@ mod helper_ends;
 mod live_approvals;
 mod model_calls;
 mod plan_facts;
+mod routine_runs;
 mod settings;
 
 pub(super) use plan_facts::bot_plans;
@@ -634,21 +636,25 @@ impl ActiveBotRun {
 /// Stop only the routine input that stalled. Messages waiting behind it run next, and the routine's
 /// recovery reads the mark to record why its run ended.
 async fn stop_stalled_run(
-    bot_id: String,
+    slot: SessionSlot,
     sessions: BotSessionService,
     stalls: BotRunStalls,
-    active: Arc<Mutex<HashMap<String, ActiveBotRun>>>,
+    active: Arc<Mutex<HashMap<SessionSlot, ActiveBotRun>>>,
 ) -> Result<BotStallStopResult, String> {
-    let Some(submission_id) = locked(&active).get(&bot_id).map(|run| run.submission_id.clone()) else {
+    let Some(submission_id) = locked(&active).get(&slot).map(|run| run.submission_id.clone()) else {
         return Ok(BotStallStopResult::Skipped);
     };
     let stop = async {
-        let target = BotStopTarget::SubmissionOnly(&submission_id);
-        sessions.stop_with_outcome(&bot_id, target).await.map_err(|error| error.message)
+        let stopped = if slot.is_main() {
+            sessions.stop_with_outcome(slot.bot_id(), BotStopTarget::SubmissionOnly(&submission_id)).await
+        } else {
+            sessions.stop_routine_turn(&slot, &submission_id).await
+        };
+        stopped.map_err(|error| error.message)
     };
-    let result = stop_bot_run_for_stall(&bot_id, &submission_id, &stalls, stop).await?;
+    let result = stop_bot_run_for_stall(&slot.run_key(), &submission_id, &stalls, stop).await?;
     if result == BotStallStopResult::MixedInputs
-        && let Some(run) = locked(&active).get_mut(&bot_id).filter(|run| run.submission_id == submission_id)
+        && let Some(run) = locked(&active).get_mut(&slot).filter(|run| run.submission_id == submission_id)
     {
         run.stall_declined = true;
     }
@@ -1347,7 +1353,7 @@ pub struct DesktopBotServices {
     window_focused: Arc<AtomicBool>,
     attention_hub: Arc<AttentionHub>,
     settings_hub: Arc<SettingsChangesHub>,
-    pub(super) active_runs: Arc<Mutex<HashMap<String, ActiveBotRun>>>,
+    pub(super) active_runs: Arc<Mutex<HashMap<SessionSlot, ActiveBotRun>>>,
     /// Runs the watchdog stopped, until the routine that ran them records it.
     pub run_stalls: BotRunStalls,
     /// Lessons, follow-ups, memory tidying and routine reflection.
@@ -1733,7 +1739,7 @@ impl DesktopBotServices {
         let window_focused = Arc::new(AtomicBool::new(false));
         let attention_hub = Arc::new(AttentionHub::default());
         let settings_hub = Arc::new(SettingsChangesHub::default());
-        let active_runs: Arc<Mutex<HashMap<String, ActiveBotRun>>> = Arc::default();
+        let active_runs: Arc<Mutex<HashMap<SessionSlot, ActiveBotRun>>> = Arc::default();
         let timers = BackgroundTimerRegistry::new();
         let browser_handoff_override: Arc<Mutex<Option<BotBrowserHandoffOpener>>> = Arc::default();
         let browser_handoff_requests: Arc<Mutex<Vec<BrowserHandoffOpenRequest>>> = Arc::default();
@@ -2013,29 +2019,34 @@ impl DesktopBotServices {
         let run_watchdog = create_bot_run_watchdog(BotRunWatchdogDependencies {
             running: {
                 let active = Arc::clone(&active_runs);
-                Arc::new(move || locked(&active).keys().cloned().collect())
+                Arc::new(move || locked(&active).keys().map(SessionSlot::run_key).collect())
             },
-            last_progress_at: Arc::new(move |bot_id| {
-                locked(&progress_active).get(bot_id).map(|run| run.last_progress_at)
+            last_progress_at: Arc::new(move |run| {
+                locked(&progress_active).get(&SessionSlot::from_run_key(run)).map(|run| run.last_progress_at)
             }),
-            run_kind: Arc::new(move |bot_id| locked(&kind_active).get(bot_id).and_then(ActiveBotRun::kind)),
-            is_waiting_on_person: Arc::new(move |bot_id| {
+            run_kind: Arc::new(move |run| {
+                locked(&kind_active).get(&SessionSlot::from_run_key(run)).and_then(ActiveBotRun::kind)
+            }),
+            is_waiting_on_person: Arc::new(move |run| {
+                let slot = SessionSlot::from_run_key(run);
+                let bot_id = slot.bot_id();
                 !waiting_questions.pending(Some(bot_id)).is_empty()
                     || !waiting_approvals.pending(Some(bot_id)).is_empty()
                     || !waiting_handoffs.pending(Some(bot_id)).is_empty()
                     || !waiting_access.pending(Some(bot_id)).is_empty()
             }),
             // Held back only: a test request already sent can still hang, and this catches it.
-            is_waiting_on_usage_limit: Some(Arc::new(move |bot_id| {
+            is_waiting_on_usage_limit: Some(Arc::new(move |run| {
+                let bot_id = SessionSlot::from_run_key(run).bot_id().to_owned();
                 let bridge = locked(&limit_pi_runtime).as_ref().and_then(PiRuntime::usage_limit_bridge);
-                bridge.is_some_and(|bridge| bridge.limits.gate.is_held(&UsageOwner::Bot(bot_id.to_owned())))
+                bridge.is_some_and(|bridge| bridge.limits.gate.is_held(&UsageOwner::Bot(bot_id)))
             })),
-            run_identity: Some(Arc::new(move |bot_id| {
-                locked(&identity_active).get(bot_id).map(|run| run.submission_id.clone())
+            run_identity: Some(Arc::new(move |run| {
+                locked(&identity_active).get(&SessionSlot::from_run_key(run)).map(|run| run.submission_id.clone())
             })),
-            stop_for_stall: Arc::new(move |bot_id: String| {
+            stop_for_stall: Arc::new(move |run: String| {
                 let (sessions, stalls) = (stall_sessions.clone(), stalls_to_mark.clone());
-                Box::pin(stop_stalled_run(bot_id, sessions, stalls, Arc::clone(&stall_active)))
+                Box::pin(stop_stalled_run(SessionSlot::from_run_key(&run), sessions, stalls, Arc::clone(&stall_active)))
             }),
             now: Arc::new(move || progress_clock.now_ms()),
             set_interval: {
@@ -2045,8 +2056,9 @@ impl DesktopBotServices {
                     Box::new(WatchdogTimerHandleImpl { id, timers: Arc::clone(&timers) })
                 })
             },
-            on_error: Some(Arc::new(|bot_id, error| {
-                eprintln!("aiden-desktop: Bot {bot_id} stuck-run check failed: {error}");
+            on_error: Some(Arc::new(|run, error| {
+                let slot = SessionSlot::from_run_key(run);
+                eprintln!("aiden-desktop: Bot {} stuck-run check failed: {error}", slot.bot_id());
             })),
         });
 
@@ -2620,6 +2632,7 @@ impl DesktopBotServices {
             drop(self.issues.resolve(bot_id, RUN_STALL_ISSUE_KEY, BotIssueResolution::Dismissed));
         }
         let BotSessionState::Running { submission_id } = state else { return self.run_ended(bot_id) };
+        let slot = SessionSlot::main(bot_id);
         let run = ActiveBotRun {
             submission_id: submission_id.clone(),
             last_progress_at: self.clock.now_ms(),
@@ -2627,10 +2640,10 @@ impl DesktopBotServices {
         };
         let replaced = {
             let mut runs = locked(&self.active_runs);
-            if runs.get(bot_id).is_some_and(|current| current.submission_id == *submission_id) {
+            if runs.get(&slot).is_some_and(|current| current.submission_id == *submission_id) {
                 return false;
             }
-            runs.insert(bot_id.to_owned(), run)
+            runs.insert(slot.clone(), run)
         };
         // Dropped outside the lock: letting go of a watch reaches back into the live view.
         drop(replaced);
@@ -2640,7 +2653,7 @@ impl DesktopBotServices {
         let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.clone());
         drop(super::peers::runtime_handle().spawn(async move {
             let update = |change: &mut dyn FnMut(&mut ActiveBotRun)| {
-                if let Some(run) = locked(&runs).get_mut(&bot_id).filter(|run| run.submission_id == submission_id) {
+                if let Some(run) = locked(&runs).get_mut(&slot).filter(|run| run.submission_id == submission_id) {
                     change(run);
                 }
             };
@@ -2649,9 +2662,9 @@ impl DesktopBotServices {
             update(&mut |run| run.quiet = quiet);
             let Some(live) = live else { return update(&mut |run| run.unobserved = true) };
             let progress: Arc<dyn Fn(usize) + Send + Sync> = {
-                let (runs, bot_id, submission_id) = (Arc::clone(&runs), bot_id.clone(), submission_id.clone());
+                let (runs, slot, submission_id) = (Arc::clone(&runs), slot.clone(), submission_id.clone());
                 Arc::new(move |queued| {
-                    if let Some(run) = locked(&runs).get_mut(&bot_id).filter(|run| run.submission_id == submission_id) {
+                    if let Some(run) = locked(&runs).get_mut(&slot).filter(|run| run.submission_id == submission_id) {
                         run.last_progress_at = clock.now_ms();
                         run.queued = queued;
                     }
@@ -2676,16 +2689,21 @@ impl DesktopBotServices {
 
     /// The Bot's run is over: the watchdog stops watching it. Returns whether there was one.
     pub fn run_ended(&self, bot_id: &str) -> bool {
-        let ended = locked(&self.active_runs).remove(bot_id);
-        self.connectors.run_ended(bot_id);
+        self.end_run(&SessionSlot::main(bot_id))
+    }
+
+    /// The run of one conversation is over. Returns whether it was watched.
+    fn end_run(&self, slot: &SessionSlot) -> bool {
+        let ended = locked(&self.active_runs).remove(slot);
+        self.connectors.run_ended(slot);
         self.run_watchdog.note_run_ended();
         ended.is_some()
     }
 
     /// Record progress for a running Bot's watchdog window.
-    pub fn note_bot_run_progress(&self, bot_id: &str) {
+    pub fn note_bot_run_progress(&self, slot: &SessionSlot) {
         let now = self.clock.now_ms();
-        if let Some(run) = locked(&self.active_runs).get_mut(bot_id) {
+        if let Some(run) = locked(&self.active_runs).get_mut(slot) {
             run.last_progress_at = now;
         }
     }

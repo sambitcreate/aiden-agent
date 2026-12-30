@@ -8,6 +8,7 @@ use std::time::Duration;
 use aiden_analytics::feature_reports::report_bot_routine_ran;
 use aiden_bot_runtime::bot_message_sessions::block_on_handle;
 use aiden_bot_runtime::bot_routines_tool::BotRoutineServicePort;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::proactive::{BotWaitStore, RoutineNoUpdateTracker};
 use aiden_bots::routine_notes::BotRoutineNotesStore;
@@ -78,6 +79,7 @@ impl CliRoutineHost {
         let (bot_store, pauses) = (Arc::clone(&bots.bot_store), Arc::clone(&bots.pauses));
         let closing = Arc::clone(&bots.host);
         let (removed_waits, removed_notes) = (waits.clone(), notes.clone());
+        let (removed_from, removed_on) = (Arc::downgrade(bots), runtime.clone());
         let routines = BotRoutineService::new(BotRoutineServiceDeps {
             store: store.clone(),
             scheduler: core,
@@ -88,8 +90,14 @@ impl CliRoutineHost {
             default_timezone: Arc::clone(&timezone),
             notify_changed: None,
             routine_deleted: Some(Arc::new(move |bot_id, routine_id| {
+                let (bots, bot, routine) = (removed_from.upgrade(), bot_id.to_owned(), routine_id.to_owned());
+                let removed = block_on_handle(&removed_on, async move {
+                    let Some(bots) = bots else { return Ok(()) };
+                    bots.remove_routine_conversation(&bot, &routine).await
+                });
                 removed_waits.clear_for_routine(bot_id, routine_id)?;
-                removed_notes.clear(bot_id, routine_id)
+                removed_notes.clear(bot_id, routine_id)?;
+                removed
             })),
             routine_resumed: None,
             now: Some(Arc::clone(&now)),
@@ -206,8 +214,12 @@ impl CliRoutineHost {
     /// that was cut short is over.
     async fn settle_cancelled(&self, bot_id: &str, task_id: &str, fire: &str, signal: &BotAbortSignal) {
         let Some(bots) = self.bots.upgrade().filter(|bots| !bots.stopping.is_cancelled()) else { return };
-        if signal.reason() == ROUTINE_EDITED && !bots.was_dismissed(bot_id, fire).await {
-            return;
+        if signal.reason() == ROUTINE_EDITED {
+            // The run is in the routine's own conversation, or in the Bot's with the person.
+            let own = SessionSlot::of(bot_id, Some(task_id));
+            if !bots.was_dismissed(&own, fire).await && !bots.was_dismissed(&SessionSlot::main(bot_id), fire).await {
+                return;
+            }
         }
         let (store, task_id, fire) = (self.store.clone(), task_id.to_owned(), fire.to_owned());
         if let Err(error) = blocking(move || store.settle_routine_fire(&task_id, &fire)).await {
@@ -317,6 +329,14 @@ impl CliBots {
         let host = Arc::new(CliRoutineHost::new(self, scheduler));
         *self.routine_host.lock().unwrap_or_else(PoisonError::into_inner) = Some(host);
         scheduler.set_bot_routine_executor(self.bot_routine_executor());
+        *scheduler.bots.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(self);
+    }
+
+    /// Ends and removes the conversation of a routine that is gone.
+    pub(super) async fn remove_routine_conversation(&self, bot_id: &str, routine_id: &str) -> Result<(), String> {
+        let slot = SessionSlot::of(bot_id, Some(routine_id));
+        self.host.forget_conversations(|other| *other == slot);
+        self.bot_service.destroy_routine(&slot).await
     }
 
     pub(super) fn routine_host(&self) -> Option<Arc<CliRoutineHost>> {

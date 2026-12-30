@@ -66,7 +66,7 @@ use aiden_bot_runtime::bot_execution::{
     BotBeforeCompact, BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService,
     BotExecutionServiceOptions, BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
 };
-use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
+use aiden_bot_runtime::bot_execution_scope::{bot_execution_scope, bot_execution_slot};
 use aiden_bot_runtime::bot_extension::{
     BotExtensionRuntimeConfig, BotExtensionRuntimeHandle, BotRuntimePolicyDecision, MEMORY_SECTION_KEY,
     bot_memory_agent_tool, install_bot_extension_runtime,
@@ -83,7 +83,9 @@ use aiden_bot_runtime::durable_harness::{
     DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, DurableSection,
 };
 use aiden_bot_runtime::error::{BotError, BotSignal};
-use aiden_bot_runtime::harness_host::{BotModelSpec, BotModelStream, BotRuntimeModels, create_bot_runtime_models};
+use aiden_bot_runtime::harness_host::{
+    BotModelSpec, BotModelStream, BotRuntimeModels, SessionSlot, create_bot_runtime_models,
+};
 use aiden_bot_runtime::live_projection::{
     BotLiveSessionState, BotRunStarts, BotTurnIntents, LiveBoxFuture, SessionBotLiveProjection,
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
@@ -212,15 +214,17 @@ impl DesktopBotModelStream {
 impl BotModelStream for DesktopBotModelStream {
     fn generate(
         &self,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
-        self.generate_streaming(model, request, signal, Arc::new(|_| {}))
+        self.generate_streaming(slot, model, request, signal, Arc::new(|_| {}))
     }
 
     fn generate_streaming(
         &self,
+        _slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
@@ -396,10 +400,11 @@ fn bot_registry_builder(
     memory: Arc<dyn BotMemoryRuntime>,
     (app_service, authority): (BotApplicationService, Arc<BotRuntimeAuthorityResolver>),
     (stores, services): (Arc<PortableConfigStores>, ServicesSlot),
-    registries: Arc<Mutex<HashMap<String, DurableRegistry>>>,
-    handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
-) -> Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> {
-    Arc::new(move |bot_id| {
+    registries: Arc<Mutex<HashMap<SessionSlot, DurableRegistry>>>,
+    handles: Arc<Mutex<HashMap<SessionSlot, BotExtensionRuntimeHandle>>>,
+) -> Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> {
+    Arc::new(move |slot| {
+        let bot_id = slot.bot_id();
         let registry = DurableRegistry::new();
         let persona = {
             let (bots, rules, bot_id) = (Arc::clone(&bot_store), Arc::clone(&rule_store), bot_id.to_owned());
@@ -438,8 +443,8 @@ fn bot_registry_builder(
         };
         registry.set_sections(vec![persona, remembered]);
         // What was installed on the registry before this one checks no call of the reopened chat.
-        locked(&handles).remove(bot_id);
-        locked(&registries).insert(bot_id.to_owned(), registry.clone());
+        locked(&handles).remove(slot);
+        locked(&registries).insert(slot.clone(), registry.clone());
         registry
     })
 }
@@ -714,10 +719,10 @@ pub struct DesktopBotRuntime {
     pub(super) tool_ctx: DesktopBotToolContext,
     remote: Arc<LateSlot<Arc<DesktopRemoteHost>>>,
     pub(super) peers: PeersSlot,
-    registries: Arc<Mutex<HashMap<String, DurableRegistry>>>,
+    registries: Arc<Mutex<HashMap<SessionSlot, DurableRegistry>>>,
     #[cfg(any(test, debug_assertions))]
     composio_watch_inspector: Mutex<Option<ComposioWatchInspector>>,
-    extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
+    extension_handles: Arc<Mutex<HashMap<SessionSlot, BotExtensionRuntimeHandle>>>,
     /// The open chats' listener on the connections, which those chats reach themselves.
     connection_listener: Mutex<Option<McpStatusSubscription>>,
     /// The phones' chats, which show the same connect cards.
@@ -738,8 +743,11 @@ impl DesktopBotRuntime {
     }
 
     /// The newest turn's reply checked against its own steps (`botTurnClaims`).
-    pub(super) async fn turn_claims(&self, bot_id: &str) -> Option<aiden_bots::routine_recovery::RoutineClaimCheck> {
-        let conversation = self.sessions.conversation(bot_id).await.ok()?;
+    pub(super) async fn turn_claims(
+        &self,
+        slot: &SessionSlot,
+    ) -> Option<aiden_bots::routine_recovery::RoutineClaimCheck> {
+        let (bot_id, conversation) = (slot.bot_id(), self.sessions.conversation_in(slot).await.ok()?);
         let entries =
             aiden_bot_runtime::live_projection::project_newest_bot_turn_entries(&conversation, 100).await.ok()?;
         let connectors = self.services.connector_tool_names(bot_id);
@@ -1165,8 +1173,8 @@ impl DesktopBotRuntime {
             })));
         let reply_clocks = BotSubagentReplyClocks::new();
         let exec_port = reply_clocks.releasing_with(base_exec_port);
-        let registries: Arc<Mutex<HashMap<String, DurableRegistry>>> = Arc::default();
-        let extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>> = Arc::default();
+        let registries: Arc<Mutex<HashMap<SessionSlot, DurableRegistry>>> = Arc::default();
+        let extension_handles: Arc<Mutex<HashMap<SessionSlot, BotExtensionRuntimeHandle>>> = Arc::default();
         let compaction_slot: Arc<LateSlot<BotCompactionSteering>> = Arc::default();
 
         let build_registry = bot_registry_builder(
@@ -1203,7 +1211,7 @@ impl DesktopBotRuntime {
                 profile_dir: profile_dir.to_path_buf(),
                 config_dir: Some(config_dir.to_path_buf()),
                 service_dir: Some(service_dir.clone()),
-                models: Arc::new(move |bot_id: &str| models_for_sessions.models_for(bot_id)),
+                models: Arc::new(move |slot: &SessionSlot| models_for_sessions.models_for(slot)),
                 build_registry: Some(build_registry),
                 // The Bot's own saved model; none means the Bot needs one chosen.
                 resolve_model: Arc::new(move |bot_id: String| {
@@ -1255,8 +1263,8 @@ impl DesktopBotRuntime {
                 })),
                 on_deleted: Some(Arc::new(move |bot_id: &str| {
                     models_for_session_delete.forget(bot_id);
-                    locked(&registries_for_delete).remove(bot_id);
-                    locked(&handles_for_delete).remove(bot_id);
+                    locked(&registries_for_delete).retain(|slot, _| slot.bot_id() != bot_id);
+                    locked(&handles_for_delete).retain(|slot, _| slot.bot_id() != bot_id);
                     if let Some((_, services)) = tool_ctx_for_delete.get() {
                         services.run_ended(bot_id);
                         services.run_stalls.forget(bot_id);
@@ -1297,7 +1305,7 @@ impl DesktopBotRuntime {
             provider_error: Some(provider_error(&tool_ctx_slot)),
             on_background_compaction_enter: None,
             before_compact: Some(Arc::new(move |compaction: BotBeforeCompact| {
-                let handle = locked(&handles_for_compact).get(&compaction.bot_id).cloned();
+                let handle = locked(&handles_for_compact).get(&compaction.slot).cloned();
                 let steering = compaction_for_exec.get();
                 Box::pin(async move {
                     match (handle, steering) {
@@ -1318,15 +1326,16 @@ impl DesktopBotRuntime {
                         return Ok(Vec::new());
                     };
                     let bot_id = active.claim().bot_id.clone();
-                    let Some(registry) = locked(&registries).get(&bot_id).cloned() else {
+                    let slot = bot_execution_slot(&bot_id);
+                    let Some(registry) = locked(&registries).get(&slot).cloned() else {
                         return Ok(Vec::new());
                     };
                     let Some((ctx, services)) = tool_ctx_slot.get() else {
                         return Ok(Vec::new());
                     };
-                    services.note_bot_run_progress(&bot_id);
-                    let existing = locked(&handles).get(&bot_id).cloned();
-                    let turn_error = |message| services.connectors.turn_error(&bot_id, message);
+                    services.note_bot_run_progress(&slot);
+                    let existing = locked(&handles).get(&slot).cloned();
+                    let turn_error = |message| services.connectors.turn_error(&slot, message);
                     if let Some(handle) = existing {
                         handle.refresh().await.map_err(turn_error)?;
                     } else {
@@ -1342,7 +1351,7 @@ impl DesktopBotRuntime {
                             prepare_bot_turn_runtime_inner(&ctx, &services, steering, &bot_id, &bot_name, &registry)
                                 .await
                                 .map_err(turn_error)?;
-                        locked(&handles).insert(bot_id.clone(), handle);
+                        locked(&handles).insert(slot.clone(), handle);
                     }
                     Ok(registry.tool_names().into_iter().filter_map(|name| registry.tool(&name)).collect())
                 })
@@ -1672,7 +1681,7 @@ impl DesktopBotRuntime {
             registry,
         )
         .await?;
-        locked(&self.extension_handles).insert(bot_id.to_owned(), handle);
+        locked(&self.extension_handles).insert(SessionSlot::main(bot_id), handle);
         Ok(assembly)
     }
 
@@ -1861,7 +1870,7 @@ async fn steer_compaction(steering: BotCompactionSteering, compaction: BotBefore
             conversation: conversation.map(|conversation| Arc::new(conversation) as Arc<dyn MemoryConversation>),
         };
         let context = CompactionContext { abort_signal: Some(work) };
-        steering(&compaction.bot_id, &steered, &offer, &context).ok().flatten().map(|steered| steered.summary)
+        steering(compaction.slot.bot_id(), &steered, &offer, &context).ok().flatten().map(|steered| steered.summary)
     });
     let stopped = async {
         match turn {
@@ -2365,7 +2374,8 @@ mod tests {
                 .prepare_bot_turn_runtime(&bot.id, &bot.name, &registry)
                 .await
                 .expect("prepare_bot_turn_runtime");
-            let handle = locked(&runtime.extension_handles).get(&bot.id).cloned().expect("extension handle");
+            let handle =
+                locked(&runtime.extension_handles).get(&SessionSlot::main(&bot.id)).cloned().expect("extension handle");
             let _ = handle.before_compact(BotBeforeCompact::of(&conv, &bot.id, "threshold")).await;
 
             // 3. Background memory review opens the real Bot conversation and admits (no stub error).
@@ -2466,7 +2476,7 @@ mod tests {
             let mut stalled = crate::bots::tools::ActiveBotRun::default();
             (stalled.last_progress_at, stalled.quiet) = (stalled_at, Some(true));
             stalled.submission_id = "7".to_owned();
-            locked(&runtime.services.active_runs).insert(bot.id.clone(), stalled);
+            locked(&runtime.services.active_runs).insert(SessionSlot::main(&bot.id), stalled);
             runtime.services.run_watchdog.check().await;
             assert!(!runtime.services.run_stalls.consume(&bot.id, "7").await, "nothing was stopped for stalling");
             runtime.services.run_ended(&bot.id);
@@ -2594,7 +2604,7 @@ mod tests {
         // Only a run that was going on can end.
         let running = BotSessionState::Running { submission_id: "submission-1".to_owned() };
         assert!(!services.run_state_changed(&bot.id, &running, &runtime.sessions, None));
-        services.note_bot_run_progress(&bot.id);
+        services.note_bot_run_progress(&SessionSlot::main(&bot.id));
         assert!(services.run_ended(&bot.id));
         assert!(!services.run_ended(&bot.id));
     }

@@ -60,6 +60,12 @@ pub(super) fn check_provenance(bot_id: &str, input: &BotSendInput) -> Outcome<()
     {
         return refuse("The routine input origin could not be verified.");
     }
+    // A routine's own conversation takes that routine's prompts, not another's.
+    if let (Some(routine), Some(origin)) = (&input.routine_id, &input.routine_origin)
+        && *routine != origin.origin.routine_id
+    {
+        return refuse("The routine harness target does not match origin.");
+    }
     // These kinds are provenance the transcript is trusted for; only the typed fields may claim them.
     if input.entry_kind.as_deref().is_some_and(|kind| kind != BOT_PERSON_INPUT_KIND) {
         return refuse("The input origin could not be verified.");

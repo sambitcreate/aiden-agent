@@ -15,7 +15,7 @@ use aiden_bot_runtime::durable_harness::{
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
     BOT_SESSION_FILE, BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, BotHarnessOpenResult,
-    BotInterruption, BotSuspendOutcome, create_bot_harness_host, create_deferred_bot_harness_host,
+    BotInterruption, BotSuspendOutcome, SessionSlot, create_bot_harness_host, create_deferred_bot_harness_host,
 };
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, Usage};
 use rusqlite::Connection;
@@ -420,8 +420,8 @@ async fn the_scan_leaves_a_bot_open_that_was_asked_for_while_it_looked() {
     // The scan holds the Bot's lock here, so one poll puts the chat's request next in line for it.
     host.set_on_open({
         let (host, asked) = (host.clone(), Arc::clone(&asked));
-        Arc::new(move |bot_id| {
-            let (host, bot_id) = (host.clone(), bot_id.to_owned());
+        Arc::new(move |slot| {
+            let (host, bot_id) = (host.clone(), slot.bot_id().to_owned());
             let mut opening: Opening = Box::pin(async move { host.open(&bot_id).await.unwrap().conversation });
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(opening.as_mut().poll(&mut context).is_pending(), "the scan holds the lock");
@@ -1035,6 +1035,7 @@ async fn a_bots_requests_to_openrouter_carry_no_pi_attribution_headers() {
     impl BotModelStream for OpenRouterBotStream {
         fn generate(
             &self,
+            _: &SessionSlot,
             model: &BotModelSpec,
             _request: DurableModelRequest,
             _signal: BotSignal,
@@ -1061,7 +1062,7 @@ async fn a_bots_requests_to_openrouter_carry_no_pi_attribution_headers() {
     let host = match create_bot_harness_host(BotHarnessHostOptions {
         profile_dir: profile.path().to_path_buf(),
         build_registry: Arc::new(|_| DurableRegistry::new()),
-        models: Arc::new(move |bot_id| models.models_for(bot_id)),
+        models: Arc::new(move |slot| models.models_for(slot)),
         idle_close_ms: None,
         max_retries: None,
         now: None,

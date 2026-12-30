@@ -3,12 +3,15 @@
 use std::sync::{Arc, Mutex};
 
 use aiden_bots::pause_store::BotPauseOrigin;
+use aiden_core::EnvSnapshot;
 use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_parity::state::atomic_json;
-use aiden_server::serve_startup::{CliScheduler, LegacyBotChatFence, enable_cli_durable_bots};
+use aiden_server::serve_startup::{CliScheduler, LegacyBotChatFence, enable_cli_durable_bots, schedule_admin_command};
 use serde_json::{Value, json};
 
-use crate::serve_parity::bot::setup::{Ticked, accept_notice, create_custom_bot, create_full_bot, tick};
+use crate::serve_parity::bot::electron_files::routine_file;
+use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::setup::{Ticked, accept_notice, create_custom_bot, tick};
 use crate::serve_parity::bots_and_subagents::{mutable_http_mcp_server, open_live_bots};
 use crate::serve_parity::support::{
     LoopbackServer, openai_sse_text, openai_sse_tool_call, temp_dir, write_models_json_for,
@@ -212,93 +215,70 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
     mcp_srv.close();
 }
 
-/// rust-only: a routine that fires while its Bot answers a message waits for that turn, then runs in
-/// the same conversation; a stop while it waits ends the fire without a turn
+/// rust-only: a routine that fires while its Bot answers a message runs at once, in its own conversation.
+/// Stop in the chat leaves it running, and removing the routine removes its folder
+/// (main/services/bot-runtime/harness-host.ts:823, 895 of Electron v0.75.0)
 #[tokio::test(flavor = "multi_thread")]
-async fn a_serve_routine_fire_waits_for_the_bots_running_turn() {
-    use aiden_schedule::service::ScheduledRunTrigger;
-    use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
-    use tokio_util::sync::CancellationToken;
-
+async fn a_serve_routine_runs_beside_the_bots_running_turn() {
     let tmp = temp_dir();
-    let dir = tmp.path().to_path_buf();
-    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
-    let release = Arc::new(tokio::sync::Semaphore::new(0));
-    let (seen, gate) = (Arc::clone(&asked), Arc::clone(&release));
-    let llm_srv = LoopbackServer::start(move |_m, _p, _h, body| {
-        let (seen, gate) = (Arc::clone(&seen), Arc::clone(&gate));
-        async move {
-            let round = {
-                let mut seen = seen.lock().unwrap();
-                seen.push(body);
-                seen.len()
-            };
-            let reply = if round == 1 {
-                gate.acquire().await.unwrap().forget();
-                "Answered the message."
-            } else {
-                "Ran the routine."
-            };
-            (200, "text/event-stream".to_owned(), openai_sse_text(reply, "stop"))
-        }
-    })
-    .await;
-    write_models_json_for(&dir, "cli-test", "openai-completions", &llm_srv.base_url(), "test");
-
-    let daemon = DaemonChats::new(&dir);
-    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
-    let bots = open_live_bots(&dir, daemon.clone()).await;
-    accept_notice(&bots);
-    let bot_id = create_full_bot(&bots, "Busy", "Help").await;
-    let task = ScheduledTask {
-        id: "r-busy".to_owned(),
-        name: "Digest".to_owned(),
-        mode: ScheduledTaskMode::Llm,
-        cron: "0 9 * * *".to_owned(),
-        timezone: "UTC".to_owned(),
-        bot_id: Some(bot_id.clone()),
-        prompt: Some("Write the digest.".to_owned()),
-        ..ScheduledTask::default()
+    let mut host = Host::open(tmp.path()).await;
+    let scheduler = host.scheduler();
+    let routine = Arc::new(tokio::sync::Notify::new());
+    host.script_routine([
+        Reply::Say("First digest."),
+        Reply::After(Arc::clone(&routine), Box::new(Reply::Say("Second digest."))),
+    ]);
+    host.script([Reply::Hold]);
+    let message = host.say("Hello");
+    host.wait_asked(1).await;
+    let run = |scheduler: &Arc<CliScheduler>| {
+        let scheduler = Arc::clone(scheduler);
+        tokio::spawn(async move { scheduler.run_now(TASK, None).await })
     };
-    atomic_json(&dir.join("schedules.json"), &json!({ "tasks": [&task] })).unwrap();
-    bots.attach_scheduler(&CliScheduler::open(dir.clone()));
-    let fire = |fire_time: i64, cancel: &CancellationToken| {
-        tokio::spawn(bots.bot_routine_executor()(
-            task.clone(),
-            None,
-            ScheduledRunTrigger::Automatic { fire_time },
-            cancel.clone(),
-        ))
-    };
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), run(&scheduler));
+    let first = first.await.expect("it does not wait for the chat").unwrap().unwrap();
+    assert_eq!(first.output, "First digest.");
+    assert!(!message.is_finished());
+    assert!(!host.last_asked().contains("Hello"), "{}", host.last_asked());
 
-    let message = {
-        let (bots, bot_id) = (Arc::clone(&bots), bot_id.clone());
-        tokio::spawn(async move { bots.send_durable(&bot_id, "Hello", None, None).await })
-    };
-    while asked.lock().unwrap().is_empty() {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    let stopped = CancellationToken::new();
-    let waiting = [fire(1_700_000_000_000, &CancellationToken::new()), fire(1_700_000_060_000, &stopped)];
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(waiting.iter().all(|fire| !fire.is_finished()), "both fires wait for the message's turn");
-    let [first, second] = waiting;
-    stopped.cancel();
-    // scheduled-bot-routines.ts:730-733: a cancelled fire is blocked, not failed.
-    let stopped = second.await.unwrap().expect("a run to record");
-    assert_eq!(
-        (stopped.result, stopped.error.as_deref()),
-        (ScheduledRunResult::Blocked, Some("Routine was cancelled."))
-    );
-    release.add_permits(1);
+    let second = run(&scheduler);
+    host.wait_asked(3).await;
+    host.stop_bot().await;
+    drop(message.await.unwrap());
+    assert!(!second.is_finished(), "Stop in the chat is about the chat");
+    routine.notify_one();
+    assert_eq!(second.await.unwrap().unwrap().output, "Second digest.");
+    let reports: Vec<_> = host.cards("aiden.bot-notice").await;
+    let reports = reports.iter().filter(|notice| notice["notice"] == "routine_report");
+    assert_eq!(reports.map(|report| &report["text"]).collect::<Vec<_>>(), ["First digest.", "Second digest."]);
 
-    message.await.unwrap().expect("the message is answered");
-    let run = first.await.unwrap().expect("the routine runs");
-    assert_eq!((run.result, run.output.as_str()), (ScheduledRunResult::Success, "Ran the routine."));
-    let asked = asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 2, "the stopped fire never reached the model");
-    assert!(asked[1].contains("Answered the message.") && asked[1].contains("Write the digest."), "{}", asked[1]);
+    // The next server goes on with both conversations.
+    let scheduler = host.restart().await;
+    host.script([Reply::Say("Third digest."), Reply::Say("Hi.")]);
+    assert_eq!(run(&scheduler).await.unwrap().unwrap().output, "Third digest.");
+    let asked = host.last_asked();
+    assert!(asked.contains("Second digest.") && !asked.contains("Hello"), "{asked}");
+    assert_eq!(host.say("Hello again").await.unwrap().unwrap()["reply"], "Hi.");
+    assert!(!host.last_asked().contains("Write the digest."), "{}", host.last_asked());
 
-    bots.stop().await;
-    llm_srv.close();
+    let folder = routine_file(&host.dir, &host.bot_id).parent().unwrap().to_owned();
+    assert!(folder.join("session.sqlite").exists());
+    let _ = scheduler.command(&["remove".to_owned(), TASK.to_owned()]).await.unwrap();
+    assert!(!folder.exists(), "its conversation goes with it");
+    host.close().await;
+}
+
+/// rust-only: `aiden schedule remove` while the server is off removes the routine's conversation too
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_removed_while_the_server_is_off_leaves_no_conversation() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let _scheduler = host.scheduler();
+    host.bots.stop().await;
+    let file = routine_file(&host.dir, &host.bot_id);
+    std::fs::write(&file, "").unwrap();
+    let removed = schedule_admin_command(&host.dir, &["remove".into(), TASK.into()], &EnvSnapshot::default()).await;
+    assert_eq!(removed.unwrap(), json!({ "removed": TASK }));
+    assert!(!file.parent().unwrap().exists());
+    host.close().await;
 }

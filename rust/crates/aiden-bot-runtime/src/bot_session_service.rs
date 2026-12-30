@@ -1,8 +1,9 @@
 //! Production Bot session service (`main/services/bot-runtime/bot-session-service.ts`).
 //!
-//! Every ingress reaches a Bot's one durable conversation through this service. Commands for one Bot
-//! run one at a time; state reads, reply waits and metadata appends stay outside that lane, because
-//! the command holding it may be waiting for them.
+//! Every ingress reaches a Bot's durable conversation with the person, or the one each of its routines
+//! has (`routine_sessions`), through this service. Commands for one conversation run one at a time; state
+//! reads, reply waits and metadata appends stay outside that lane, because the command holding it may be
+//! waiting for them.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -50,8 +51,8 @@ use crate::durable_harness::{
 };
 use crate::error::BotSignal;
 use crate::harness_host::{
-    BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, BotSuspendOutcome, create_bot_harness_host,
-    create_deferred_bot_harness_host,
+    BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, BotSuspendOutcome, SessionSlot,
+    create_bot_harness_host, create_deferred_bot_harness_host,
 };
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
@@ -60,12 +61,14 @@ mod opening;
 mod peer_work;
 mod resuming;
 mod routine_files;
+mod routine_sessions;
 mod sending;
 mod stop;
 
 pub use input_origin::{BotChatBridgeInput, BotRoutineRepairInput};
 use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
 pub use peer_work::BotPeerWork;
+pub use routine_sessions::BotActiveRoutine;
 pub use sending::SEND_STOPPED;
 use sending::unless_stopped;
 pub use stop::{BotStopOutcome, BotStopTarget};
@@ -77,6 +80,7 @@ pub const BOTS_HELD_ELSEWHERE_MESSAGE: &str = "Bots are open in another Aiden wi
 
 const PENDING_DELETES_FILE: &str = "pending-deletes.json";
 const REPLY_LOST_MESSAGE: &str = "The Bot stopped before it could answer this. Send it again.";
+const ROUTINE_REPLY_LOST_MESSAGE: &str = "The Bot stopped before its answer could be saved.";
 const REQUEST_MEMORY: usize = 1_000;
 
 /// Why the service refused (`BotSessionErrorReason`).
@@ -222,6 +226,9 @@ pub struct BotSendInput {
     pub entry_data: Option<serde_json::Value>,
     pub routine_origin: Option<IssuedBotRoutineInputOrigin>,
     pub routine_label: Option<String>,
+    /// The routine whose own conversation this goes to. None is the Bot's conversation with the person,
+    /// where its wake-ups run too.
+    pub routine_id: Option<String>,
     /// Host-issued Bot message facts; must match `request_id`.
     pub bot_message: Option<BotMessageInputMetadata>,
     /// Host-issued proof of a paired Bot's delivery; must match the Bot and `request_id`.
@@ -250,6 +257,7 @@ impl BotSendInput {
             entry_data: None,
             routine_origin: None,
             routine_label: None,
+            routine_id: None,
             bot_message: None,
             peer_origin: None,
             chat_bridge: None,
@@ -334,8 +342,9 @@ pub struct BotSessionServiceOptions {
     pub profile_dir: PathBuf,
     pub config_dir: Option<PathBuf>,
     pub service_dir: Option<PathBuf>,
-    pub models: Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync>,
-    pub build_registry: Option<Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>>,
+    pub models: Arc<dyn Fn(&SessionSlot) -> Arc<dyn DurableModelProvider> + Send + Sync>,
+    /// The tools and sections of one of a Bot's conversations. Each has its own.
+    pub build_registry: Option<Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>>,
     pub resolve_model: ResolveModel,
     pub known_bot_ids: Option<KnownBotIds>,
     pub after_paused: Vec<BotPauseStep>,
@@ -427,11 +436,11 @@ pub trait BotSessionExecution: Send + Sync {
     fn dismissed(&self, bot_id: &str, conversation: &DurableConversation, submission_id: Option<&str>)
     -> BoxFuture<()>;
     /// Wrap the session's model provider with execution semantics.
-    fn wrap_models(&self, bot_id: &str, base: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider>;
+    fn wrap_models(&self, slot: &SessionSlot, base: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider>;
     /// Install execution registry hooks.
-    fn install_registry(&self, bot_id: &str, registry: &DurableRegistry);
+    fn install_registry(&self, slot: &SessionSlot, registry: &DurableRegistry);
     /// Wrap the registry's tools for the active execution scope after tool preparation.
-    fn prepare_registry(&self, bot_id: &str);
+    fn prepare_registry(&self, slot: &SessionSlot);
 }
 
 /// Why a Bot may not spend more. The request ids are those of the running turn, and empty for a message that
@@ -473,8 +482,11 @@ pub struct BotSessionServiceHooks {
     /// in the TS session). The turn argument is the input whose ingress is preparing the tools:
     /// ordinary sends and queued replies always prepare the attended set (`None`); each run's own
     /// ingress is enforced on its calls instead.
-    pub prepare_tools: Option<Arc<dyn Fn(String, Option<String>) -> BoxFuture<Result<(), String>> + Send + Sync>>,
-    /// Optional hook run whenever a Bot's session opens from disk.
+    pub prepare_tools: Option<Arc<dyn Fn(SessionSlot, Option<String>) -> BoxFuture<Result<(), String>> + Send + Sync>>,
+    /// The routines of a Bot that run now in their own conversations, whenever one starts or ends
+    /// (`onActiveRoutinesChange`).
+    pub on_active_routines: Option<Arc<dyn Fn(&str, &[BotActiveRoutine]) + Send + Sync>>,
+    /// Optional hook run whenever a Bot's own session opens from disk. A routine's says nothing.
     pub on_session_open: Option<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
     /// How long a pause waits for the running turn to close.
     pub suspend_timeout_ms: Option<u64>,
@@ -505,18 +517,20 @@ struct ServiceInner {
     on_deleted: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     hooks: BotSessionServiceHooks,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
-    lanes: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    lanes: Mutex<HashMap<SessionSlot, Arc<AsyncMutex<()>>>>,
     pending_deletes: PathBuf,
     pending_deletes_lane: AsyncMutex<()>,
     /// Request ids sent with `quiet` or `hidden` in this process; durable prefixes cover restarts.
     quiet_inputs: Mutex<HashMap<String, HashSet<String>>>,
-    /// What stops the inputs that are not accepted yet, by Bot.
-    sending: Mutex<HashMap<String, BotSignal>>,
+    /// What stops the inputs that are not accepted yet, by conversation.
+    sending: Mutex<HashMap<SessionSlot, BotSignal>>,
     deleted: Mutex<HashSet<String>>,
     /// Interrupted turns whose Resume was refused because the Bot's access changed.
     blocked: Mutex<HashMap<String, String>>,
     /// Bots a pause could not close within its bound: the close keeps running, so reads skip them.
     suspending: Mutex<HashSet<String>>,
+    /// The routines that run now in their own conversations.
+    active_routines: Mutex<Vec<(SessionSlot, BotActiveRoutine)>>,
     /// Dismiss outcomes by request id.
     answered: Mutex<Vec<(String, BotSessionState)>>,
     /// One [`BotSessionService::initialize`] at a time, and whether one succeeded.
@@ -665,10 +679,10 @@ pub fn create_bot_session_service_with_hooks(
     let spending_refusal = hooks.spending_refusal.clone();
     // Checked again before every model request: queued, resumed and continued work passes no send.
     let registry_execution = execution.clone();
-    let build_registry: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> = Arc::new(move |bot_id| {
-        let registry = base_registry(bot_id);
+    let build_registry: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> = Arc::new(move |slot| {
+        let registry = base_registry(slot);
         if let Some(refusal) = spending_refusal.clone() {
-            let bot_id = bot_id.to_owned();
+            let bot_id = slot.bot_id().to_owned();
             registry.on_before_request(Arc::new(move |conversation, request, _| {
                 let running = conversation.running_inputs().into_iter();
                 let rows = running.map(|id| conversation.submission_by_id(id).ok().flatten());
@@ -694,16 +708,16 @@ pub fn create_bot_session_service_with_hooks(
             })
         }));
         if let Some(execution) = &registry_execution {
-            execution.install_registry(bot_id, &registry);
+            execution.install_registry(slot, &registry);
         }
         registry
     });
     let base_models = opts.models;
     let models_execution = execution.clone();
-    let models: Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync> = Arc::new(move |bot_id| {
-        let base = base_models(bot_id);
+    let models: Arc<dyn Fn(&SessionSlot) -> Arc<dyn DurableModelProvider> + Send + Sync> = Arc::new(move |slot| {
+        let base = base_models(slot);
         match &models_execution {
-            Some(execution) => execution.wrap_models(bot_id, base),
+            Some(execution) => execution.wrap_models(slot, base),
             None => base,
         }
     });
@@ -737,14 +751,15 @@ pub fn create_bot_session_service_with_hooks(
     if hooks.defer_profile_lock {
         // Read once the profile is ours: another window may have deleted a Bot since this one started.
         let pending = host.bots_dir().join(PENDING_DELETES_FILE);
-        host.set_on_open(Arc::new(move |bot_id| {
+        host.set_on_open(Arc::new(move |slot| {
+            let bot_id = slot.bot_id();
             if read_pending_deletes(&pending)?.iter().any(|id| id == bot_id) {
                 return Err(format!("Bot {bot_id} is being deleted."));
             }
-            session_open.as_ref().map_or(Ok(()), |hook| hook(bot_id))
+            session_open.as_ref().filter(|_| slot.is_main()).map_or(Ok(()), |hook| hook(bot_id))
         }));
     } else if let Some(hook) = session_open {
-        host.set_on_open(hook);
+        host.set_on_open(Arc::new(move |slot| if slot.is_main() { hook(slot.bot_id()) } else { Ok(()) }));
     }
 
     let pause_dir = roots.service_dir.clone();
@@ -786,6 +801,7 @@ pub fn create_bot_session_service_with_hooks(
             deleted: Mutex::new(deleted),
             blocked: Mutex::new(HashMap::new()),
             suspending: Mutex::new(HashSet::new()),
+            active_routines: Mutex::default(),
             answered: Mutex::new(Vec::new()),
             initializing: AsyncMutex::default(),
             initialized: AtomicBool::new(false),
@@ -959,9 +975,9 @@ impl AgentTool for BoundSuggestConnectionTool {
 }
 
 impl ServiceInner {
-    /// Wait for this Bot's earlier commands to finish.
-    async fn lane(&self, bot_id: &str) -> OwnedMutexGuard<()> {
-        let lane = Arc::clone(lock(&self.lanes).entry(bot_id.to_owned()).or_default());
+    /// Wait for the earlier commands of this conversation to finish.
+    async fn lane(&self, slot: &SessionSlot) -> OwnedMutexGuard<()> {
+        let lane = Arc::clone(lock(&self.lanes).entry(slot.clone()).or_default());
         lane.lock_owned().await
     }
 
@@ -1000,28 +1016,29 @@ impl ServiceInner {
         }
     }
 
-    /// Open the Bot and tell its transcript when a damaged session was set aside.
-    async fn open(&self, bot_id: &str) -> Outcome<DurableConversation> {
-        self.assert_open(bot_id)?;
-        let opened = self.host.open(bot_id).await.map_err(BotSessionFailure::plain)?;
+    /// Open the conversation and tell its transcript when a damaged session was set aside.
+    async fn open(&self, slot: &SessionSlot) -> Outcome<DurableConversation> {
+        self.assert_open(slot.bot_id())?;
+        let opened = self.host.open_slot(slot).await.map_err(BotSessionFailure::plain)?;
         if let Some(moved_to) = opened.recovered_corrupt_file {
             write_notice(&opened.conversation, json!({ "notice": "session_reset", "movedTo": moved_to }))?;
         }
         Ok(opened.conversation)
     }
 
-    /// What is unfinished now, without opening a closed Bot.
-    async fn unfinished(&self, bot_id: &str) -> Outcome<Option<BotSessionState>> {
-        if lock(&self.suspending).contains(bot_id) || !self.host.is_open(bot_id) {
+    /// What is unfinished now, without opening a closed conversation.
+    async fn unfinished(&self, slot: &SessionSlot) -> Outcome<Option<BotSessionState>> {
+        if lock(&self.suspending).contains(slot.bot_id()) || !self.host.is_slot_open(slot) {
             return Ok(None);
         }
-        let inspection = self.host.inspect(bot_id).await.map_err(BotSessionFailure::plain)?;
+        let inspection = self.host.inspect_slot(slot).await.map_err(BotSessionFailure::plain)?;
         Ok(unfinished(&inspection))
     }
 
-    /// Current state without taking the Bot's lane. Without `resolve_model` a Bot with no usable model
-    /// reads as idle.
-    async fn current_state(&self, bot_id: &str, resolve_model: bool) -> Outcome<BotSessionState> {
+    /// Current state without taking the conversation's lane. Without `resolve_model` a Bot with no usable
+    /// model reads as idle.
+    async fn current_state(&self, slot: &SessionSlot, resolve_model: bool) -> Outcome<BotSessionState> {
+        let bot_id = slot.bot_id();
         if self.is_deleted(bot_id) {
             return Ok(BotSessionState::Idle);
         }
@@ -1030,7 +1047,7 @@ impl ServiceInner {
             self.report(bot_id, &error.to_string());
             None
         });
-        let unfinished = match self.unfinished(bot_id).await {
+        let unfinished = match self.unfinished(slot).await {
             Ok(state) => state,
             Err(error) if pause.is_some() => {
                 self.report(bot_id, &error.message);
@@ -1080,7 +1097,8 @@ impl ServiceInner {
 
     fn publish(&self, bot_id: &str, state: BotSessionState) -> BotSessionState {
         if state.ends_run() {
-            self.run_access.clear_bot(bot_id);
+            // A routine that runs beside this conversation keeps what it was allowed.
+            self.run_access.end_run(bot_id, &self.routine_requests(bot_id));
         }
         if let Some(on_state_change) = &self.hooks.on_state_change {
             on_state_change(bot_id, &state);
@@ -1089,14 +1107,15 @@ impl ServiceInner {
     }
 
     async fn publish_current(&self, bot_id: &str) -> Outcome<BotSessionState> {
-        let state = self.current_state(bot_id, self.hooks.execution.is_none()).await?;
+        let main = SessionSlot::main(bot_id);
+        let state = self.current_state(&main, self.hooks.execution.is_none()).await?;
         Ok(self.publish(bot_id, state))
     }
 
     /// Bind an already admitted model, prepare tools, and configure the conversation.
     async fn prepare_run_with_model(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         conversation: &DurableConversation,
         model: DurableModelRef,
     ) -> Outcome<()> {
@@ -1104,19 +1123,19 @@ impl ServiceInner {
         if let Some(prepare_tools) = &self.hooks.prepare_tools {
             // Attended preparation: never the request id of the input being sent, so a queued
             // Bot reply cannot replace the tool inventory of the person's active turn.
-            prepare_tools(bot_id.to_owned(), None).await.map_err(BotSessionFailure::plain)?;
+            prepare_tools(slot.clone(), None).await.map_err(BotSessionFailure::plain)?;
         }
         let agent = DurableAgentConfig { model: Some(model), system_prompt: conversation.system_prompt() };
         conversation.configure(agent).map_err(BotSessionFailure::plain)?;
         if let Some(execution) = &self.hooks.execution {
-            execution.prepare_registry(bot_id);
+            execution.prepare_registry(slot);
         }
         Ok(())
     }
 
     /// Bind the Bot's current model before anything runs.
-    async fn prepare_to_run(&self, bot_id: &str, conversation: &DurableConversation) -> Outcome<DurableModelRef> {
-        let model = match self.model(bot_id).await {
+    async fn prepare_to_run(&self, slot: &SessionSlot, conversation: &DurableConversation) -> Outcome<DurableModelRef> {
+        let model = match self.model(slot.bot_id()).await {
             Ok(Some(model)) => model,
             Ok(None) => return Err(BotSessionFailure::of(BotSessionErrorReason::NeedsModel)),
             Err(BotModelFailure { message, authority }) => {
@@ -1126,7 +1145,7 @@ impl ServiceInner {
                 });
             }
         };
-        self.prepare_run_with_model(bot_id, conversation, model.clone()).await?;
+        self.prepare_run_with_model(slot, conversation, model.clone()).await?;
         Ok(model)
     }
 
@@ -1208,7 +1227,7 @@ impl BotSessionService {
 
     /// [`Self::conversation`] with the reason a refusal carries.
     pub async fn try_conversation(&self, bot_id: &str) -> Result<DurableConversation, BotSessionFailure> {
-        self.inner.open(bot_id).await
+        self.inner.open(&SessionSlot::main(bot_id)).await
     }
 
     /// Current visible state of `bot_id`.
@@ -1218,12 +1237,12 @@ impl BotSessionService {
 
     /// [`Self::state`] with the reason a refusal carries.
     pub async fn try_state(&self, bot_id: &str) -> Result<BotSessionState, BotSessionFailure> {
-        self.inner.current_state(bot_id, true).await
+        self.inner.current_state(&SessionSlot::main(bot_id), true).await
     }
 
     /// [`Self::state`] for routine admission: never resolves the Bot's default model.
     pub async fn routine_state(&self, bot_id: &str) -> Result<BotSessionState, String> {
-        self.inner.current_state(bot_id, false).await.map_err(|error| error.message)
+        self.inner.current_state(&SessionSlot::main(bot_id), false).await.map_err(|error| error.message)
     }
 
     /// Why this Bot's interrupted turn may not resume, after a Resume was refused for it.
@@ -1242,7 +1261,7 @@ impl BotSessionService {
         bot_id: &str,
         request_id: &str,
     ) -> Result<Option<String>, BotSessionFailure> {
-        let _lane = self.inner.lane(bot_id).await;
+        let _lane = self.inner.lane(&SessionSlot::main(bot_id)).await;
         let conversation = self.try_conversation(bot_id).await?;
         let record = conversation.submission_by_request(request_id).map_err(BotSessionFailure::plain)?;
         Ok(record.map(|record| record.id.to_string()))
@@ -1292,43 +1311,7 @@ impl BotSessionService {
         data: Option<Value>,
         dedup_key: Option<&str>,
     ) -> Result<bool, String> {
-        let conversation = self.conversation(bot_id).await?;
-        let mut data = data;
-        if let Some(key) = dedup_key {
-            let entry = data.get_or_insert_with(|| json!({}));
-            let Some(entry) = entry.as_object_mut() else {
-                return Err("An entry written once needs object data.".to_owned());
-            };
-            entry.insert("effectId".to_owned(), json!(key));
-        }
-        self.inner.assert_open(bot_id).map_err(|error| error.message)?;
-        let effect_id = data.as_ref().and_then(|data| data.get("effectId")).and_then(Value::as_str).map(str::to_owned);
-        match effect_id {
-            Some(id) => conversation.append_entry_for_effect(&id, kind, data).map_err(|e| e.to_string()),
-            None => conversation.append_entry(kind, data, Vec::new()).map(|_| true).map_err(|e| e.to_string()),
-        }
-    }
-
-    /// Keep a submission's answer for audit but hide it from the chat, preview and unread.
-    pub async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
-        let mut notice = json!({ "notice": "silent", "submissionId": submission_id });
-        if let Some(id) = parse_submission_id(submission_id)
-            && let Ok(conv) = self.inner.host.peek(bot_id).await
-            && let Ok(Some(record)) = conv.submission_by_id(id)
-            && let Some(entry_id) = record.entry
-        {
-            notice["entryId"] = json!(entry_id.to_string());
-        }
-        self.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await.map(|_| ())
-    }
-
-    /// Atomically consume a durable `routine_no_update` marker for `request_id` (one-shot across restarts).
-    pub async fn consume_routine_no_update(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
-        if self.inner.is_deleted(bot_id) || request_id.is_empty() {
-            return Ok(false);
-        }
-        let conversation = self.conversation(bot_id).await?;
-        crate::bot_proactive_tools::consume_routine_no_update_in_conversation(&conversation, request_id)
+        self.append_entry_in(&SessionSlot::main(bot_id), kind, data, dedup_key).await
     }
 
     /// Submit an input message to `bot_id`.
@@ -1344,9 +1327,10 @@ impl BotSessionService {
         let peer = verified_peer(bot_id, &input, inner.hooks.execution.is_some())?;
         let releases_claim = input.routine_origin.is_none() && peer.is_none();
         let mut input = input;
-        let stop = inner.stops_sending(bot_id, input.stop.take());
-        let _lane = unless_stopped(&stop, async { Ok(inner.lane(bot_id).await) }).await?;
-        let conversation = inner.open(bot_id).await?;
+        let slot = &SessionSlot::of(bot_id, input.routine_id.as_deref());
+        let stop = inner.stops_sending(slot, input.stop.take());
+        let _lane = unless_stopped(&stop, async { Ok(inner.lane(slot).await) }).await?;
+        let conversation = inner.open(slot).await?;
         if inner.hooks.execution.is_some() && input.when_busy.as_deref() == Some("steer") {
             // Each message is bound to its own model choice, so it can't join a turn that is bound to
             // another. Electron refuses it here; the message goes next instead.
@@ -1382,7 +1366,11 @@ impl BotSessionService {
         }
 
         let resolve_default = inner.hooks.execution.is_none();
-        let before = inner.current_state(bot_id, resolve_default).await?;
+        if !slot.is_main() {
+            // Nobody can press Resume there, so what the app was closed in never holds up the next run.
+            inner.settle_cut_off(slot, &conversation).await?;
+        }
+        let before = inner.current_state(slot, resolve_default).await?;
         let unattended = input.if_not_interrupted
             || peer.is_some()
             || input.routine_origin.is_some()
@@ -1404,7 +1392,7 @@ impl BotSessionService {
                     return Err(error);
                 }
             };
-            let prepared = inner.prepare_run_with_model(bot_id, &conversation, admitted.model.clone());
+            let prepared = inner.prepare_run_with_model(slot, &conversation, admitted.model.clone());
             if let Err(error) = unless_stopped(&stop, prepared).await {
                 if releases_claim {
                     let _ = execution.release_unsubmitted(bot_id, input.request_id.as_deref()).await;
@@ -1414,7 +1402,7 @@ impl BotSessionService {
             execution_claim_id = Some(admitted.claim_id);
             admitted.model
         } else {
-            unless_stopped(&stop, inner.prepare_to_run(bot_id, &conversation)).await?
+            unless_stopped(&stop, inner.prepare_to_run(slot, &conversation)).await?
         };
         if let BotSessionState::Interrupted { submission_id } = &before
             && let Err(error) = inner.dismiss_before_send(bot_id, &conversation, submission_id).await
@@ -1496,8 +1484,20 @@ impl BotSessionService {
         if let (true, Some(on_person_message)) = (persons_own, &inner.hooks.on_person_message) {
             on_person_message(bot_id, &model);
         }
-        inner.host.touch(bot_id).map_err(BotSessionFailure::plain)?;
-        inner.publish_current(bot_id).await?;
+        inner.host.touch_slot(slot).map_err(BotSessionFailure::plain)?;
+        if slot.is_main() {
+            inner.publish_current(bot_id).await?;
+        } else if !handle.deduped {
+            let routine_id = slot.routine_id().unwrap_or_default().to_owned();
+            let run = BotActiveRoutine {
+                name: input.routine_label.clone().unwrap_or_else(|| routine_id.clone()),
+                routine_id,
+                submission_id: handle.record.id.to_string(),
+                request_id: input.request_id.clone().unwrap_or_default(),
+                started_at: (inner.now)(),
+            };
+            self.follow_routine(slot, &conversation, run);
+        }
         Ok(BotSendResult { submission_id: handle.record.id.to_string(), deduped: handle.deduped })
     }
 
@@ -1510,14 +1510,25 @@ impl BotSessionService {
         submission_id: &str,
         signal: BotSignal,
     ) -> Result<BotReplyOutcome, String> {
-        let inner = &self.inner;
+        self.reply_outcome_in(&SessionSlot::main(bot_id), submission_id, signal).await
+    }
+
+    /// [`Self::reply_outcome`] for any of a Bot's conversations.
+    pub async fn reply_outcome_in(
+        &self,
+        slot: &SessionSlot,
+        submission_id: &str,
+        signal: BotSignal,
+    ) -> Result<BotReplyOutcome, String> {
+        let (inner, bot_id) = (&self.inner, slot.bot_id());
         if inner.is_deleted(bot_id) {
             return Ok(BotReplyOutcome::Interrupted { settled: true });
         }
         let failed = |error: &str| Ok(BotReplyOutcome::Failed { error: error.to_owned(), reason: None, detail: None });
-        let conversation = match self.conversation(bot_id).await {
+        let lost = if slot.is_main() { REPLY_LOST_MESSAGE } else { ROUTINE_REPLY_LOST_MESSAGE };
+        let conversation = match self.conversation_in(slot).await {
             Ok(conversation) => conversation,
-            Err(error) if error.starts_with("Storage error:") => return failed(REPLY_LOST_MESSAGE),
+            Err(error) if error.starts_with("Storage error:") => return failed(lost),
             Err(error) => return Err(error),
         };
         let Some(id) = parse_submission_id(submission_id) else {
@@ -1525,7 +1536,7 @@ impl BotSessionService {
         };
         let exists = match conversation.submission_by_id(id) {
             Ok(record) => record.is_some(),
-            Err(DurableError::Storage(_)) => return failed(REPLY_LOST_MESSAGE),
+            Err(DurableError::Storage(_)) => return failed(lost),
             Err(error) => return Err(error.to_string()),
         };
         if !exists {
@@ -1544,10 +1555,10 @@ impl BotSessionService {
             Ok(Some(record)) => (conversation, record),
             Ok(None) | Err(_) if inner.is_shut_down() => return Ok(BotReplyOutcome::Interrupted { settled: false }),
             Ok(None) | Err(_) => {
-                let Ok(reopened) = inner.host.peek(bot_id).await else { return failed(REPLY_LOST_MESSAGE) };
+                let Ok(reopened) = inner.host.peek_slot(slot).await else { return failed(lost) };
                 match reopened.submission_by_id(id) {
                     Ok(Some(record)) => (reopened, record),
-                    _ => return failed(REPLY_LOST_MESSAGE),
+                    _ => return failed(lost),
                 }
             }
         };
@@ -1558,7 +1569,7 @@ impl BotSessionService {
                     Ok(answer) => answer.flatten(),
                     // A storage failure after the settlement committed can fail the read-back on the
                     // old session: reopen from disk once and deliver the answer that was saved.
-                    Err(_) => match inner.host.peek(bot_id).await {
+                    Err(_) => match inner.host.peek_slot(slot).await {
                         Ok(reopened) => match reopened.submission_by_id(id) {
                             Ok(Some(settled)) if settled.status == "done" => settled
                                 .answer
@@ -1575,7 +1586,8 @@ impl BotSessionService {
                 Ok(BotReplyOutcome::Completed { text: assistant_text(answer.as_ref().and_then(|e| e.model.first())) })
             }
             "unanswered" if record.reason.as_deref() == Some("aborted") => {
-                Ok(BotReplyOutcome::Interrupted { settled: true })
+                let cut_short = inner.cut_short(slot, &conversation, &record);
+                Ok(cut_short.unwrap_or(BotReplyOutcome::Interrupted { settled: true }))
             }
             "unanswered" => Ok(BotReplyOutcome::Failed {
                 error: record.reason.clone().unwrap_or_else(|| "The reply failed.".to_owned()),
@@ -1589,15 +1601,17 @@ impl BotSessionService {
                     return Ok(BotReplyOutcome::Completed { text });
                 }
                 if was_running && conversation.last_failure().is_some() && !inner.is_shut_down() {
-                    return failed(REPLY_LOST_MESSAGE);
+                    return failed(lost);
+                }
+                if !slot.is_main() && !inner.is_shut_down() {
+                    return self.end_routine_turn(slot, id).await;
                 }
                 Ok(BotReplyOutcome::Interrupted { settled: false })
             }
             // The run ended under this wait because its answer could not be saved. Say so, rather than
             // leave whoever asked waiting for a Resume.
-            _ if was_running && conversation.last_failure().is_some() && !inner.is_shut_down() => {
-                failed(REPLY_LOST_MESSAGE)
-            }
+            _ if was_running && conversation.last_failure().is_some() && !inner.is_shut_down() => failed(lost),
+            _ if !slot.is_main() && !inner.is_shut_down() => self.end_routine_turn(slot, id).await,
             _ => Ok(BotReplyOutcome::Interrupted { settled: false }),
         }
     }
@@ -1650,7 +1664,7 @@ impl BotSessionService {
         submission_id: &str,
         person_only: bool,
     ) -> Result<BotWithdrawResult, BotSessionFailure> {
-        let _lane = self.inner.lane(bot_id).await;
+        let _lane = self.inner.lane(&SessionSlot::main(bot_id)).await;
         let Some(id) = parse_submission_id(submission_id) else { return Ok(BotWithdrawResult::Gone) };
         let conversation = self.try_conversation(bot_id).await?;
         let record = conversation.submission_by_id(id).map_err(BotSessionFailure::plain)?;
@@ -1666,7 +1680,7 @@ impl BotSessionService {
 
     /// Start a durable compaction task for `bot_id`. Refuses while the Bot is paused.
     pub async fn compact(&self, bot_id: &str) -> Result<u64, BotSessionFailure> {
-        let _lane = self.inner.lane(bot_id).await;
+        let _lane = self.inner.lane(&SessionSlot::main(bot_id)).await;
         self.inner.assert_open(bot_id)?;
         if self.inner.pause_store.get(bot_id).map_err(BotSessionFailure::plain)?.is_some() {
             return Err(BotSessionFailure::of(BotSessionErrorReason::PausedByPerson));
@@ -1691,22 +1705,25 @@ impl BotSessionService {
     /// [`Self::pause`] with the reason a refusal carries.
     pub async fn try_pause(&self, bot_id: &str, by: BotPauseOrigin) -> Result<(), BotSessionFailure> {
         let inner = &self.inner;
-        inner.stop_sending(bot_id);
-        let _lane = inner.lane(bot_id).await;
+        inner.stop_all_sending(bot_id);
+        let main = SessionSlot::main(bot_id);
+        let _lane = inner.lane(&main).await;
         inner.assert_open(bot_id)?;
         inner.pause_store.pause(bot_id, by).map_err(BotSessionFailure::plain)?;
         if let Some(on_paused) = &inner.hooks.on_paused {
             on_paused(bot_id);
         }
-        match inner.unfinished(bot_id).await {
-            Ok(Some(BotSessionState::Running { .. })) => {
+        let routines = inner.running_routines(bot_id).await;
+        match inner.unfinished(&main).await {
+            Ok(state) if matches!(state, Some(BotSessionState::Running { .. })) || !routines.is_empty() => {
                 match inner.host.suspend(bot_id, inner.hooks.suspend_timeout_ms).await {
-                    Ok(BotSuspendOutcome::TimedOut) => self.reopen_after_suspend(bot_id),
+                    Ok(BotSuspendOutcome::TimedOut) => self.reopen_after_suspend(bot_id, routines),
                     // Reopened: the closed turn reads back as interrupted and nothing is scheduled.
                     Ok(BotSuspendOutcome::Closed) => {
                         if let Err(error) = inner.host.inspect(bot_id).await {
                             inner.report(bot_id, &error.to_string());
                         }
+                        inner.settle_routines(&routines).await;
                     }
                     Ok(_) => {}
                     Err(error) => inner.report(bot_id, &error.to_string()),
@@ -1727,7 +1744,7 @@ impl BotSessionService {
 
     /// A pause whose close outlived its bound: reopen once the close finishes (the host queues the open
     /// behind it) and publish the interrupted turn then.
-    fn reopen_after_suspend(&self, bot_id: &str) {
+    fn reopen_after_suspend(&self, bot_id: &str, routines: Vec<SessionSlot>) {
         lock(&self.inner.suspending).insert(bot_id.to_owned());
         let service = self.clone();
         let bot_id = bot_id.to_owned();
@@ -1744,6 +1761,7 @@ impl BotSessionService {
             if let Err(error) = inner.publish_current(&bot_id).await {
                 inner.report(&bot_id, &error.message);
             }
+            inner.settle_routines(&routines).await;
         });
     }
 
@@ -1755,7 +1773,7 @@ impl BotSessionService {
     /// [`Self::unpause`] with the reason a refusal carries.
     pub async fn try_unpause(&self, bot_id: &str) -> Result<bool, BotSessionFailure> {
         let record = {
-            let _lane = self.inner.lane(bot_id).await;
+            let _lane = self.inner.lane(&SessionSlot::main(bot_id)).await;
             let record = self.inner.pause_store.unpause(bot_id).map_err(BotSessionFailure::plain)?;
             self.inner.publish_current(bot_id).await?;
             record
@@ -1779,8 +1797,8 @@ impl BotSessionService {
         options: Option<&BotResumeOperationOptions>,
         automatic: bool,
     ) -> Result<BotResumeResult, BotSessionFailure> {
-        let inner = &self.inner;
-        let _lane = inner.lane(bot_id).await;
+        let (inner, main) = (&self.inner, SessionSlot::main(bot_id));
+        let _lane = inner.lane(&main).await;
         let conversation = self.try_conversation(bot_id).await?;
         // Read past the pause: the receipt names the turn this decision was about.
         let inspection = inner.host.inspect(bot_id).await.map_err(BotSessionFailure::plain)?;
@@ -1823,7 +1841,7 @@ impl BotSessionService {
                 .prepare_resume(bot_id, &conversation, submission_id, operation_id, options, automatic)
                 .await?;
             lock(&inner.blocked).remove(bot_id);
-            inner.prepare_run_with_model(bot_id, &conversation, model).await?;
+            inner.prepare_run_with_model(&main, &conversation, model).await?;
             inner.assert_open(bot_id)?;
             let opened = inner.host.open(bot_id).await.map_err(BotSessionFailure::plain)?;
             opened.harness.resume().await.map_err(BotSessionFailure::plain)?;
@@ -1838,8 +1856,8 @@ impl BotSessionService {
             return Ok(refused);
         }
         lock(&inner.blocked).remove(bot_id);
-        let stop = inner.stops_sending(bot_id, None);
-        let prepared = unless_stopped(&stop, inner.prepare_to_run(bot_id, &conversation)).await;
+        let stop = inner.stops_sending(&main, None);
+        let prepared = unless_stopped(&stop, inner.prepare_to_run(&main, &conversation)).await;
         if stop.aborted() {
             return Ok(BotResumeResult { resumed: false, replayed: false, blocked: None });
         }
@@ -1868,7 +1886,7 @@ impl BotSessionService {
         F: FnOnce(),
     {
         let inner = &self.inner;
-        let _lane = inner.lane(bot_id).await;
+        let _lane = inner.lane(&SessionSlot::main(bot_id)).await;
         self.dismiss_locked(bot_id, on_stopped).await.map(|(dismissed, _)| dismissed).map_err(|error| error.message)
     }
 
@@ -1880,8 +1898,9 @@ impl BotSessionService {
         let inner = &self.inner;
         inner.assert_not_paused(bot_id)?;
         // Opened first: the turn may have been interrupted by an earlier run of the app.
-        let conversation = inner.open(bot_id).await?;
-        let before = inner.current_state(bot_id, inner.hooks.execution.is_none()).await?;
+        let main = SessionSlot::main(bot_id);
+        let conversation = inner.open(&main).await?;
+        let before = inner.current_state(&main, inner.hooks.execution.is_none()).await?;
         let BotSessionState::Interrupted { submission_id } = &before else { return Ok((false, before)) };
         inner.dismiss_interrupted_with_execution(bot_id, &conversation, submission_id).await?;
         if let Some(on_stopped) = on_stopped {
@@ -1913,7 +1932,7 @@ impl BotSessionService {
         request_id: &str,
     ) -> Result<BotSessionState, BotSessionFailure> {
         let key = format!("dismiss:{bot_id}:{request_id}");
-        let _lane = self.inner.lane(bot_id).await;
+        let _lane = self.inner.lane(&SessionSlot::main(bot_id)).await;
         if let Some((_, state)) = lock(&self.inner.answered).iter().find(|(known, _)| *known == key) {
             return Ok(state.clone());
         }
@@ -1931,14 +1950,15 @@ impl BotSessionService {
     /// opens again meanwhile.
     pub async fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
         let inner = &self.inner;
-        inner.stop_sending(bot_id);
-        let _lane = inner.lane(bot_id).await;
+        inner.stop_all_sending(bot_id);
+        let _lane = inner.lane(&SessionSlot::main(bot_id)).await;
         if inner.is_shut_down() {
             return Err("The Bot runtime is shutting down.".to_owned());
         }
         crate::harness_host::assert_bot_id(bot_id).map_err(|e| e.to_string())?;
         lock(&inner.deleted).insert(bot_id.to_owned());
         lock(&inner.blocked).remove(bot_id);
+        inner.forget_active_routines(bot_id);
         inner.record_pending_delete(bot_id, true).await.map_err(|error| error.message)?;
         // Nothing of the Bot goes while another Aiden has it.
         inner.host.hold_profile().map_err(|error| error.to_string())?;
@@ -2018,8 +2038,8 @@ impl BotSessionService {
         let Some(execution) = &self.inner.hooks.execution else {
             return Ok(BotExecutionResumeStatus::default());
         };
-        let opened = self.inner.open(bot_id).await?;
-        let before = self.inner.current_state(bot_id, false).await?;
+        let opened = self.inner.open(&SessionSlot::main(bot_id)).await?;
+        let before = self.inner.current_state(&SessionSlot::main(bot_id), false).await?;
         let _ = opened;
         let interrupted = match before {
             BotSessionState::Interrupted { submission_id } => Some(submission_id),
@@ -2031,23 +2051,6 @@ impl BotSessionService {
     /// [`Self::try_execution_resume_status`] with the plain failure message.
     pub async fn execution_resume_status(&self, bot_id: &str) -> Result<BotExecutionResumeStatus, String> {
         self.try_execution_resume_status(bot_id).await.map_err(|error| error.message)
-    }
-
-    /// Suspend a Bot's harness so a blocked turn stays interrupted until Resume (`executionBlocked`).
-    pub async fn suspend_for_execution(&self, bot_id: &str) -> Result<(), String> {
-        let inner = &self.inner;
-        let timeout = inner.hooks.suspend_timeout_ms.unwrap_or(5_000);
-        match inner.host.suspend(bot_id, Some(timeout)).await {
-            Ok(_) => {}
-            Err(error) => inner.report(bot_id, &error.to_string()),
-        }
-        if !inner.is_deleted(bot_id) && !inner.is_shut_down() {
-            let _ = inner.host.open(bot_id).await;
-            if let Err(error) = inner.publish_current(bot_id).await {
-                inner.report(bot_id, &error.message);
-            }
-        }
-        Ok(())
     }
 
     /// Shares the app's [`QuitFence`]. The first one stays.
@@ -2067,8 +2070,8 @@ impl BotSessionService {
     /// Shut down all harnesses and release the profile lock.
     pub async fn shutdown(&self) -> Result<(), String> {
         self.inner.shut_down.store(true, Ordering::SeqCst);
-        let sending: Vec<String> = lock(&self.inner.sending).keys().cloned().collect();
-        sending.iter().for_each(|bot_id| self.inner.stop_sending(bot_id));
+        let sending: Vec<SessionSlot> = lock(&self.inner.sending).keys().cloned().collect();
+        sending.iter().for_each(|slot| self.inner.stop_sending(slot));
         self.inner.run_access.clear_all();
         self.inner.host.shutdown().await.map_err(|e| e.to_string())
     }

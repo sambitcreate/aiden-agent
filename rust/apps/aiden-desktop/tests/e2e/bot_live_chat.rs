@@ -16,6 +16,7 @@ mod limits_of_tools;
 mod long_chats;
 mod message_box;
 pub(crate) mod outside_content;
+mod own_routine;
 pub(crate) mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;
