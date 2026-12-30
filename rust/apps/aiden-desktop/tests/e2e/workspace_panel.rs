@@ -515,6 +515,7 @@ fn context_is_available_with_the_composer_meter_hidden_and_preference_survives_r
 
     app.click_button("Settings");
     open_appearance(&mut app);
+    crate::open_settings_card(&mut app, aiden_feature_settings::appearance::CHAT_DETAILS_KEY);
 
     let pref = app.role("switch", "Show context usage in composer").expect("context meter switch");
     assert!(app.has_state("switch", "Show context usage in composer", "checked"));
@@ -566,6 +567,7 @@ fn context_is_available_with_the_composer_meter_hidden_and_preference_survives_r
     );
     app.click_button("Settings");
     open_appearance(&mut app);
+    crate::open_settings_card(&mut app, aiden_feature_settings::appearance::CHAT_DETAILS_KEY);
     assert!(app.role("switch", "Show context usage in composer").is_some());
     assert!(!app.has_state("switch", "Show context usage in composer", "checked"));
 }
