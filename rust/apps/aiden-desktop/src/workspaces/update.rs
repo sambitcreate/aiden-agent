@@ -8,6 +8,13 @@ use aiden_json::{Object, Value};
 
 use crate::app::App;
 
+/// A change of a workspace's access or memory that is under way.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceChange {
+    chosen: Object,
+    pub permission_before: String,
+}
+
 impl App {
     /// `workspacesApi.update(id, patch)` on the calling thread, for a change that stops nothing.
     pub(crate) fn update_workspace(&mut self, workspace_id: &str, patch: &Value) -> Result<Object, String> {
@@ -44,8 +51,11 @@ impl App {
             done(app, saved);
             app.sync();
         };
-        let chosen = patch.as_object().cloned().unwrap_or_default();
-        self.environment_ui.workspaces_changing.insert(workspace_id.to_owned(), chosen);
+        let change = WorkspaceChange {
+            chosen: patch.as_object().cloned().unwrap_or_default(),
+            permission_before: self.workspace_permission_for(workspace_id),
+        };
+        self.environment_ui.workspaces_changing.insert(workspace_id.to_owned(), change);
         let id = workspace_id.to_owned();
         if let Err(error) = self.run_apart(move || service.update(&id, &patch, Default::default()).map(drop), landed) {
             self.environment_ui.workspaces_changing.remove(workspace_id);
@@ -61,7 +71,7 @@ impl App {
 
     /// What was chosen for `key` in the change under way, shown before it is saved.
     pub(crate) fn chosen_for_workspace(&self, workspace_id: &str, key: &str) -> Option<&Value> {
-        self.environment_ui.workspaces_changing.get(workspace_id)?.get(key)
+        self.environment_ui.workspaces_changing.get(workspace_id)?.chosen.get(key)
     }
 
     /// Changes a workspace's folder access through `workspaceApplicationService.update`: replies,

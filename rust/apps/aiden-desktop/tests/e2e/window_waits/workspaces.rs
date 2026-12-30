@@ -62,7 +62,7 @@ fn changing_a_workspaces_access_leaves_the_window_free() {
     assert!(app.is_disabled("switch", "Use memory in this workspace"));
     app.wait_until("the new access", |a| a.state().workspace_permission_for(E2E_WORKSPACE_ID) == "none");
     assert!(!job_runs(&app, &job));
-    assert!(!app.is_disabled("combobox", "Folder access"));
+    app.wait_until("the choice to be free again", |a| !a.is_disabled("combobox", "Folder access"));
 }
 
 /// The settings card of a chat changes the same workspace.

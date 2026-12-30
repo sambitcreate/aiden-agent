@@ -5,9 +5,10 @@ use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::remote_access::work::{finish, start};
 use aiden_feature_settings::remote_access::{
     RemoteAnswer, RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
-    RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
-    RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview, RemoteWork, close_open_pairing,
-    page as remote_access_page, setup_review, sync_remote_snapshot, tick_live_poll, view,
+    RemotePairingBootstrapView, RemotePairingRequestPrompt, RemotePairingStatusState, RemotePairingStatusView,
+    RemotePairingTransport, RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview,
+    RemoteWork, close_open_pairing, page as remote_access_page, pairing_request_overlay, setup_review,
+    sync_remote_snapshot, tick_live_poll, view,
 };
 use aiden_feature_settings::{Look, SettingsHost, SettingsUi};
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
@@ -106,6 +107,8 @@ fn make_bootstrap(session_id: &str, endpoint: &str) -> RemotePairingBootstrapVie
 
 struct RemoteTestHost {
     inner: FakeSettingsHost,
+    /// Computers that ask to connect.
+    requests: Vec<RemotePairingRequestPrompt>,
     platform: Platform,
     bots: bool,
     snapshot: RemoteSettingsSnapshot,
@@ -161,6 +164,7 @@ impl RemoteTestHost {
             setup_pairing_override: None,
             takeover_override: None,
             refuse_drifted_setup: false,
+            requests: vec![],
             hold_work: false,
             held_work: vec![],
         }
@@ -298,6 +302,9 @@ impl SettingsHost for RemoteTestHost {
     fn remote_access_bots_enabled(&self) -> bool {
         self.bots
     }
+    fn remote_pairing_requests(&self) -> Vec<RemotePairingRequestPrompt> {
+        self.requests.clone()
+    }
     fn remote_start(&mut self, work: RemoteWork) -> Result<(), String> {
         let answer = self.answer(&work);
         if self.hold_work {
@@ -308,7 +315,7 @@ impl SettingsHost for RemoteTestHost {
         Ok(())
     }
     fn remote_choose_approved_root(&mut self, _tx: &mut Tx) {
-        start(self, RemoteWork::AddRoot("/Users/sam/Notes".into()));
+        start(self, RemoteWork::AddRoot("/Volumes/Notes".into()));
     }
     fn remote_copy_to_clipboard(&mut self, text: &str, _tx: &mut Tx) -> Result<(), String> {
         self.clipboard.push(text.to_owned());
@@ -337,6 +344,7 @@ impl RemoteTestHost {
                 self.remote_begin_pairing(*transport).map(RemoteAnswer::Pairing)
             }
             RemoteWork::ClosePairing { session, .. } => self.remote_close_pairing(session).map(|_| RemoteAnswer::Done),
+            RemoteWork::AnswerRequest { allow, .. } => Ok(RemoteAnswer::Request { approved: *allow, failed: false }),
             _ => Err("Remote Access is unavailable.".to_owned()),
         }
     }
@@ -344,6 +352,9 @@ impl RemoteTestHost {
     /// The oldest work held back has its answer.
     fn let_go(&mut self) {
         let (work, answer) = self.held_work.remove(0);
+        if let RemoteWork::AnswerRequest { id, .. } = &work {
+            self.requests.retain(|request| request.request_id != *id);
+        }
         finish(self, work, answer);
     }
 
@@ -1307,5 +1318,45 @@ mod while_it_waits {
         h.update(|s, _| s.let_go());
         assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
         assert_eq!(h.state().toasts, ["Sam's iPhone connected."]);
+    }
+
+    /// `PairingRequestSheet`: `respond` keeps the request until its answer has settled.
+    #[test]
+    fn a_connection_request_is_answered_once_and_says_when_it_is_connected() {
+        let asks = |id: &str| RemotePairingRequestPrompt {
+            request_id: id.to_owned(),
+            device_name: "Studio".to_owned(),
+            device_type: "mac".to_owned(),
+            transport: "lan".to_owned(),
+            match_code: "123456".to_owned(),
+            expires_at: "2099-10-03T12:05:00.000Z".to_owned(),
+            approving: false,
+        };
+        let mut host = RemoteTestHost::new(default_snapshot());
+        (host.hold_work, host.requests) = (true, vec![asks("one"), asks("two")]);
+        host.settings_ui_mut().remote.pairing_request_armed = vec!["one".to_owned(), "two".to_owned()];
+        host.settings_ui_mut().remote.pairing_request_dialog.open = true;
+        let mut h = Harness::mount(
+            host,
+            |s: &RemoteTestHost, _cx| col().children(pairing_request_overlay(s, &s.settings_look())),
+            (900.0, 2400.0),
+            false,
+        );
+        let sheet = |id: &str, button: &str| format!("remote-pairing-request-sheet-{id}-{button}");
+        h.click(&sheet("one", "confirm"));
+        assert!(h.by_role("button", "Allowing…").is_some());
+        assert!(is_disabled(&h, &sheet("one", "confirm")) && is_disabled(&h, &sheet("one", "cancel")));
+        h.click(&sheet("one", "cancel"));
+        assert_eq!(h.state().held_work.len(), 1, "one answer for a request");
+
+        h.update(|s, _| s.let_go());
+        let said: Vec<_> =
+            h.state().toasts.iter().map(|toast| toast.split(" this ").next().unwrap_or_default()).collect();
+        assert_eq!(said, ["Studio can now control"]);
+        h.click(&sheet("two", "cancel"));
+        assert!(h.by_role("button", "Allowing…").is_none(), "a denied request is not being allowed");
+        assert!(is_disabled(&h, &sheet("two", "cancel")));
+        h.update(|s, _| s.let_go());
+        assert_eq!(h.state().toasts.len(), 1, "{:?}", h.state().toasts);
     }
 }

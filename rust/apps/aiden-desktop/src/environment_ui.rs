@@ -448,7 +448,7 @@ pub struct EnvironmentUi {
     pub workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi,
     pub workspace_settings_dialog: DialogState,
     /// Access and memory changes under way, by workspace.
-    pub(crate) workspaces_changing: HashMap<String, Object>,
+    pub(crate) workspaces_changing: HashMap<String, crate::workspaces::update::WorkspaceChange>,
     pub workspace_settings_access_open: bool,
     /// The workspace approvals mode chooser is open (`WorkspaceApprovalFields`' `Select`).
     pub workspace_settings_approvals_open: bool,
@@ -946,6 +946,10 @@ impl App {
     /// Returns the workspace permission (`"full"`, `"ask"`, `"none"`) for `workspace_id`; one with
     /// no saved permission is `"ask"` (`config-store-core.ts` `normalizeWorkspace`).
     pub fn workspace_permission_for(&self, workspace_id: &str) -> String {
+        // The whole window takes a new access at once, when the change has landed.
+        if let Some(change) = self.environment_ui.workspaces_changing.get(workspace_id) {
+            return change.permission_before.clone();
+        }
         self.services
             .stores
             .local

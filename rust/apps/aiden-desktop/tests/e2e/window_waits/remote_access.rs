@@ -8,7 +8,7 @@ use aiden_feature_settings::remote_access::RemoteConnectionMode;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::tailscale::TailscaleCommandRunner;
 
-use super::Held;
+use super::{Held, timed};
 
 struct Tailscale(Arc<Held>);
 
@@ -40,6 +40,7 @@ fn open_page() -> (AppHarness, Arc<Held>) {
 fn the_remote_access_page_refreshes_while_the_window_goes_on() {
     let _ports = aiden_e2e::hold_remote_port_range();
     let (mut app, held) = open_page();
+    timed(&mut app, "Remote Access page refresh, Tailscale answers at once", |app| app.advance_clock(11_000));
     held.hold();
     held.window_goes_on(&mut app, "Remote Access page refresh", |app| {
         app.advance_clock(11_000);

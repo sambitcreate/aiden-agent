@@ -4243,6 +4243,9 @@ pub fn owner() -> GenerationOwner {
 /// `AppSpec::poll`: drains background events, expires toasts, ticks the approval tint.
 pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     let mut changed = crate::navigation_queue::poll(s, tx);
+    while let Ok(event) = s.services.events.try_recv() {
+        changed |= s.apply_event_tracked(event, tx);
+    }
     // A focused workspace tool that lost its availability (folder access off) hands focus to
     // its neighbour before the frame that paints it leaving (`handOffFocus`).
     if let Some(focused) = s.shell.top_bar_focused_tool.clone()
@@ -4252,9 +4255,6 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         aiden_shell::top_bar::handoff_leaving_tool_focus(Some(&focused), &tools, tx);
         s.shell.top_bar_focused_tool = None;
         changed = true;
-    }
-    while let Ok(event) = s.services.events.try_recv() {
-        changed |= s.apply_event_tracked(event, tx);
     }
     // Queued follow-ups deliver when their chat is idle; Steer receipts settle the composer
     // (DT-queue). Runs after the events above so a just-finished reply is already saved.
