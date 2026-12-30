@@ -62,6 +62,7 @@ aiden-shell.workspace = true
 aiden-markdown.workspace = true
 aiden-transcript-core.workspace = true
 aiden-composer-core.workspace = true
+aiden-pdf.workspace = true
 aiden-slash.workspace = true
 aiden-app-proposals.workspace = true
 aiden-approvals.workspace = true
@@ -159,7 +160,8 @@ pretty_assertions.workspace = true
 mdns-sd.workspace = true
 # Electron's side of the databases both apps share, and a Bot's session file.
 rusqlite.workspace = true
-
+# The TLS side of a fake paired computer (the freeze notice e2e).
+rustls.workspace = true
 
 [lints]
 workspace = true

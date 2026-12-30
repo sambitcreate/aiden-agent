@@ -155,7 +155,7 @@ impl App {
     /// Takes `prompt` out of its chat and puts it back into the composer (`restoreUnsentMessage`).
     /// A prompt that cannot come back whole stays where it is saved.
     pub(super) fn take_prompt_back(&mut self, chat_id: &str, prompt: SubmittedPrompt) {
-        let Some(chat) = self.services.chats.get(chat_id).ok().flatten() else { return };
+        let Some(chat) = self.services.chats.get_with_all_files(chat_id).ok().flatten() else { return };
         let Some(message) =
             trailing_user_message(&chat).filter(|message| id_of(message) == Some(prompt.message_id.as_str()))
         else {
@@ -168,8 +168,8 @@ impl App {
                 Err(_) => return,
             },
         };
-        // `attachmentsWithBytes`: an image whose file is gone cannot be sent again.
-        if attachments.iter().any(|a| a.kind == AttachmentKind::Image && a.data.is_none()) {
+        // `attachmentsWithBytes`: an image or a PDF whose file is gone cannot be sent again.
+        if attachments.iter().any(|a| a.kind != AttachmentKind::Text && a.data.is_none()) {
             return;
         }
         let owner = Arc::clone(&self.renderer_owner);

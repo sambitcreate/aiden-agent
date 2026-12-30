@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::bot_execution::{BotBeforeCompact, BotBeforeCompactHook};
 use crate::durable_harness::{DurableConversation, DurableModelRequest, ModelFailures};
 use crate::error::BotSignal;
-use crate::harness_host::BotModelRuntime;
+use crate::harness_host::{BotModelRuntime, SessionSlot};
 use crate::model_requests::retry::wait_before_retry;
 use crate::model_requests::shortening::{
     KEEP_RECENT_TOKENS, Limits, OVERFLOW, RESERVE_TOKENS, Range, Summary, THRESHOLD, context_tokens,
@@ -38,7 +38,7 @@ impl BotModelCompaction {
 
 /// Shortens `conversation` when the next request would leave too little room for its answer.
 pub(crate) async fn make_room(
-    bot_id: &str,
+    slot: &SessionSlot,
     runtime: Arc<BotModelRuntime>,
     conversation: DurableConversation,
     signal: BotSignal,
@@ -49,12 +49,12 @@ pub(crate) async fn make_room(
         return Ok(());
     }
     let Some((range, room)) = limits.before_request(entries) else { return Ok(()) };
-    shorten(bot_id, &runtime, &conversation, THRESHOLD, range, room, signal).await.map(drop)
+    shorten(slot, &runtime, &conversation, THRESHOLD, range, room, signal).await.map(drop)
 }
 
 /// See [`crate::durable_harness::DurableModelProvider::recover`].
 pub(crate) async fn recover(
-    bot_id: &str,
+    slot: &SessionSlot,
     runtime: Arc<BotModelRuntime>,
     conversation: DurableConversation,
     failed: AssistantMessage,
@@ -66,11 +66,12 @@ pub(crate) async fn recover(
         let Some(limits) = limits else { return Ok(false) };
         let entries = conversation.context(None).map_err(|error| error.to_string())?.entries;
         let Some((range, room)) = limits.after_refusal(entries) else { return Ok(false) };
-        let shorter = shorten(bot_id, &runtime, &conversation, OVERFLOW, range, room, signal).await;
+        let shorter = shorten(slot, &runtime, &conversation, OVERFLOW, range, room, signal).await;
         // The refusal itself is what the person is told.
         return Ok(shorter.unwrap_or_else(|error| {
             // The provider's own words can be in it.
-            eprintln!("aiden-bot-runtime: Bot {bot_id}: {}", aiden_shared::redaction::redact_diagnostic_text(&error));
+            let error = aiden_shared::redaction::redact_diagnostic_text(&error);
+            eprintln!("aiden-bot-runtime: Bot {}: {error}", slot.bot_id());
             false
         }));
     }
@@ -81,7 +82,7 @@ pub(crate) async fn recover(
 
 /// Whether `conversation` is shorter now.
 async fn shorten(
-    bot_id: &str,
+    slot: &SessionSlot,
     runtime: &BotModelRuntime,
     conversation: &DurableConversation,
     reason: &str,
@@ -93,7 +94,7 @@ async fn shorten(
     let _tidying = conversation.tidying();
     let Range { entries, first_kept } = range;
     let asked = (compaction.before_compact)(BotBeforeCompact {
-        bot_id: bot_id.to_owned(),
+        slot: slot.clone(),
         reason: reason.to_owned(),
         memory_offered: false,
         conversation: Some(conversation.clone()),
@@ -111,7 +112,7 @@ async fn shorten(
             let mut text: Option<String> = None;
             for piece in transcript_pieces(conversation, &entries, room) {
                 let request = summary_request(&piece, text.as_deref());
-                let answer = ask_for_summary(runtime, conversation, request, &signal).await;
+                let answer = ask_for_summary(slot, runtime, conversation, request, &signal).await;
                 let summary = answer.and_then(|message| summary_text(&message));
                 text = Some(summary.map_err(|error| format!("Compaction failed: {error}"))?);
             }
@@ -124,6 +125,7 @@ async fn shorten(
 
 /// One summary request, sent again after a passing failure (`compaction.js:138-143`).
 async fn ask_for_summary(
+    slot: &SessionSlot,
     runtime: &BotModelRuntime,
     conversation: &DurableConversation,
     request: String,
@@ -138,7 +140,7 @@ async fn ask_for_summary(
     };
     let mut retries = 0;
     loop {
-        let message = runtime.stream.generate(&runtime.model, request.clone(), signal.clone()).await?;
+        let message = runtime.stream.generate(slot, &runtime.model, request.clone(), signal.clone()).await?;
         let Some(wait) = wait_before_retry(&MODEL_CALL_RETRY_POLICY, &message, retries) else { return Ok(message) };
         retries += 1;
         tokio::time::sleep(wait).await;

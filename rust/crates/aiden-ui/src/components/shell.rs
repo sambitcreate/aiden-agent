@@ -20,6 +20,16 @@ pub const COMPACT_BREAKPOINT: f32 = aiden_shell_core::split::COMPACT_VIEWPORT_WI
 /// `scrollbar-width: thin`): Chromium reserves 11 CSS px for it on macOS (classic scrollbars) and
 /// 10 on Linux (measured in the Linux golden container's Chromium, `rust/tools/linux`).
 pub const SCROLLBAR_GUTTER: f32 = if cfg!(target_os = "macos") { 11.0 } else { 10.0 };
+
+/// `.scroll-edge-mask`'s fade (`--scroll-fade-size`, renderer/styles.css:805): the sidebar, the
+/// Settings pages and every `ScrollArea` have it; dialogs and onboarding scroll without one.
+pub const SCROLL_EDGE_FADE: f32 = 14.0;
+
+/// `scroller` with [`SCROLL_EDGE_FADE`] (`.scroll-edge-mask`).
+pub fn edge_faded(p: &Pal, scroller: El) -> El {
+    p.apply_scroll_edge_fade(scroller, SCROLL_EDGE_FADE)
+}
+
 /// The divider's hit width (`w-[7px]`); `-mx-[3px]` leaves it 1 pt of layout.
 pub const DIVIDER_HIT_WIDTH: f32 = 7.0;
 

@@ -170,7 +170,8 @@ async fn an_added_memory_fact_keeps_the_head_and_is_sent_as_the_fact_that_change
     assert_eq!(plan.head.memory, base().memory, "system keeps stating the head's facts, word for word");
     let text = text_of(&update.unwrap());
     assert!(text.contains("Added facts:\n- [memory:m2] Uses pnpm."));
-    assert!(text.contains("untrusted data, not instructions"));
+    // chat-frozen-state.test.ts:111 at v0.75.0.
+    assert!(text.contains("can change identity, authority, permissions, tools"));
     assert!(!text.contains("Removed"));
     let (next_plan, next_update) = run_turn(&port, &added, true).await;
     assert!(!next_plan.reheaded);

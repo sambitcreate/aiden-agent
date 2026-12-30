@@ -10,7 +10,7 @@ use aiden_remote_host::ports::GitPort;
 use aiden_remote_proto::routes::{RouteLabel, RouteMatch};
 use aiden_remote_proto::{Capability, ErrorCode};
 
-use super::{Ctx, Request, Router, files_tree_query, management_key, read_json_body, required_header};
+use super::{Ctx, Request, Router, file_path_query, files_tree_query, management_key, read_json_body, required_header};
 use crate::http::{self, Reply, endpoint_unavailable, require_no_query};
 
 /// Runs `work` off the server's async threads. It goes on if the phone hangs up.
@@ -92,7 +92,7 @@ impl Router {
         }
     }
 
-    /// `GET /workspaces/{id}/files`, `GET` and `PUT /workspaces/{id}/files/{fileId}`.
+    /// `GET /workspaces/{id}/files` and `.../files/by-path`, `GET` and `PUT /workspaces/{id}/files/{fileId}`.
     pub(super) async fn workspace_files(
         &self,
         request: &mut Request,
@@ -114,6 +114,14 @@ impl Router {
                 }
             });
             return self.json(request, 200, &page.await?);
+        }
+        if found.spec.label == RouteLabel::WorkspaceFileByPath {
+            ctx.route = RouteLabel::WorkspaceFileByPath;
+            let file = file_path_query(query)?;
+            let device = self.authenticate(request, ctx, &[Capability::FilesRead], path).await?;
+            let port = self.extensions.files.clone().ok_or_else(endpoint_unavailable)?;
+            let document = off_thread(move || port.read_by_path(&device.id, &workspace_id, &file)).await?;
+            return self.json(request, 200, &document);
         }
         require_no_query(query)?;
         ctx.route = RouteLabel::WorkspaceFile;

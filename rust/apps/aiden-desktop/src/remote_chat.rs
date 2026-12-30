@@ -1170,7 +1170,7 @@ fn select_menu_row(app: &mut App, which: RemoteMenu, id: &str, tx: &mut Tx) {
         RemoteMenu::ChatActions => match id {
             "rename" => {
                 let title = app.peers.remote_ui.pane.as_ref().map(|p| p.title.clone()).unwrap_or_default();
-                app.peers.remote_ui.rename_edit = rune::TextEdit::new(&title);
+                app.peers.remote_ui.rename_edit = aiden_ui::components::field::selected_text(&title);
                 app.peers.remote_ui.rename_focused = true;
                 open_dialog(app, RemoteDialog::Rename);
                 tx.focus(RENAME_INPUT, false);

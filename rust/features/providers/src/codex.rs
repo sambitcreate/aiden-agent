@@ -11,6 +11,7 @@ use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog, dialog_footer};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
+use aiden_ui::shape::ShapeExt;
 use rune::{El, LiveRegion, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::Look;
@@ -502,7 +503,7 @@ pub(crate) fn choice(key: String, option: &CodexChoice, look: &Look) -> El {
         .focusable(true)
         .px(12.0)
         .py(8.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(p.popover)
         .hover_fill(hover)
         .focus_fill(p.list_selection)

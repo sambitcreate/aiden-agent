@@ -266,7 +266,7 @@
       "commit": "fef272760",
       "sha256": "56892cb432bae71c9e99ce9bf4c9d66bfd8ac1e1a972c171c49431af2d3ff108"
     },
-    "reason": "turns/mod.rs index_chat_memory calls memory_metadata_for_chat + replace_chat_metadata; aiden-chat-orchestration start_turn calls ToolCatalog::tools_for_turn with the turn id and owner, and desktop turns/tools.rs builds memory_tools with memory_provenance_for_generation (model_proposal + live turn id, attended renderer only) and a live memory_enabled_for_chat check; memory_tool_approval_summary drives the approval gate; tests/e2e/memory_list.rs runs remember_fact end to end."
+    "reason": "turns/mod.rs index_chat_memory calls memory_metadata_for_chat + replace_chat_metadata; aiden-chat-orchestration start_turn calls ToolCatalog::tools_for_turn with the turn id and owner, and desktop turns/tools.rs builds memory_tools with memory_provenance_for_generation (model_proposal + live turn id, attended renderer only) and a live memory_enabled_for_chat check; memory_tool_approval_summary drives the approval gate; tests/e2e/memory_list.rs runs remember_fact end to end. v0.75.0 (#1246): the changed texts, the save guidance only where a chat can save, and \"an owner's rule or decision is saved and comes back always-on for later chats\"."
   },
   {
     "ts": "main/services/memory-shared.test.ts",

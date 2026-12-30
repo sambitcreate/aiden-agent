@@ -12,7 +12,10 @@ use aiden_shell::host::TopBarToolTab;
 use aiden_shell_core::close_guard_prompt::UnsavedFile;
 use rune::TextEdit;
 
+use super::comments::FileComments;
 use super::index::{FileIndex, FileRows};
+use super::markdown_preview::MarkdownPreview;
+use super::preview::CodePreview;
 use crate::app::{App, ToastKind};
 use crate::environment_ui::{EnvironmentUi, FileSaveError};
 
@@ -37,6 +40,12 @@ pub struct FilesUi {
     /// When "Saved" leaves the editor's header.
     pub(in crate::environment_ui) saved_until: Option<i64>,
     pub(in crate::environment_ui) gutter: Gutter,
+    /// The comment being written, and the lines commented on.
+    pub(super) comments: FileComments,
+    /// The coloured preview of one file.
+    pub code_preview: CodePreview,
+    /// How Markdown files show.
+    pub(super) markdown: MarkdownPreview,
     /// What the other folders left behind.
     sessions: HashMap<PathBuf, FilesSession>,
 }
@@ -63,6 +72,7 @@ struct FilesSession {
     expanded: BTreeSet<String>,
     open_file: Option<String>,
     wrap: bool,
+    comments: FileComments,
     /// Unsaved edits. Without any, the file is read again when its folder comes back.
     draft: Option<FileDraft>,
 }
@@ -90,6 +100,10 @@ impl Default for Gutter {
 }
 
 impl Gutter {
+    pub(in crate::environment_ui) fn lines(&self) -> usize {
+        self.lines
+    }
+
     pub(in crate::environment_ui) fn text(&self) -> Rc<str> {
         Rc::clone(&self.text)
     }
@@ -165,6 +179,7 @@ impl EnvironmentUi {
             expanded: std::mem::take(&mut self.files_expanded),
             open_file: self.open_file.take(),
             wrap: std::mem::take(&mut self.files.wrap),
+            comments: std::mem::take(&mut self.files.comments),
             draft,
         };
         if let Some(folder) = self.files_workspace_folder.take() {
@@ -219,6 +234,7 @@ impl App {
         ui.files_workspace_folder = folder;
         ui.files.query = session.query;
         ui.files.wrap = session.wrap;
+        ui.files.comments = session.comments;
         ui.files_expanded = session.expanded;
         ui.open_file = session.open_file;
         if let Some(draft) = session.draft {
@@ -305,6 +321,11 @@ impl App {
                 self.environment_ui.measure_editor();
                 changed = true;
             }
+        }
+        let colours = self.environment_ui.step_colours(self.files_on_screen());
+        changed |= colours.redraw;
+        if let Some(soon) = colours.again {
+            self.periodic_wakes.ask(tx, "file-colours", soon);
         }
         self.workspace_changes.unsaved.publish(self.environment_ui.unsaved_by_folder());
         let blocked = self.settings_blocked_reason();

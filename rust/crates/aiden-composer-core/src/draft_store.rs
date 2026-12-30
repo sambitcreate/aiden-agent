@@ -512,15 +512,15 @@ impl<S: DraftStorage> DraftStore<S> {
         self.worktree_grabbed.get(draft_id).cloned()
     }
 
-    /// `seedComposerAttachments`: usable attachments (images with bytes, text with a body).
+    /// `seedComposerAttachments`: usable attachments (images and PDFs with bytes, text with a body).
     pub fn seed_attachments(&mut self, chat_id: &str, attachments: &[Attachment]) {
         let usable: Vec<Attachment> = attachments
             .iter()
             .filter(|a| {
-                if a.kind == aiden_protocol::AttachmentKind::Image {
-                    a.data.as_deref().is_some_and(|d| !d.is_empty())
-                } else {
+                if a.kind == aiden_protocol::AttachmentKind::Text {
                     a.text.is_some()
+                } else {
+                    a.data.as_deref().is_some_and(|d| !d.is_empty())
                 }
             })
             .cloned()

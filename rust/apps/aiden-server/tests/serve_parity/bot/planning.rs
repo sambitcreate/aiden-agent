@@ -168,13 +168,17 @@ async fn a_routine_keeps_notes_and_can_stay_quiet_but_plans_nothing() {
     assert!(answers.contains("Only a turn the person started can open a new wait."), "{answers}");
     assert_eq!(host.tasks().len(), 1);
     assert!(host.waits().is_empty());
-    let notices = host.cards("aiden.bot-notice").await;
-    assert!(notices.iter().any(|notice| notice["notice"] == "silent"), "{notices:?}");
+    let kept = host.routine_entries();
+    assert!(kept.iter().any(|entry| entry["data"]["notice"] == "silent"), "{kept:?}");
+    assert!(host.cards("aiden.bot-notice").await.is_empty(), "a quiet run leaves the chat alone");
 
     host.script([Reply::Say("PR 42 landed.")]);
     let run = scheduler.run_now(TASK, None).await.unwrap();
     assert_eq!((run.result, run.output.as_str()), (ScheduledRunResult::Success, "PR 42 landed."), "{run:?}");
     assert!(host.last_asked().contains("PR 42 was open"), "the next run reads the note");
+    let reports = host.cards("aiden.bot-notice").await;
+    assert_eq!((reports.len(), &reports[0]["notice"]), (1, &json!("routine_report")));
+    assert_eq!((&reports[0]["routineId"], &reports[0]["text"]), (&json!(TASK), &json!("PR 42 landed.")));
 
     let answers = host
         .ask(

@@ -6814,9 +6814,8 @@ mod full_assembly {
     /// ts: a Bot declares a rarely used tool only after loading it, and keeps it declared
     #[tokio::test]
     async fn a_bot_declares_a_rarely_used_tool_only_after_loading_it_and_keeps_it_declared() {
-        use aiden_chat_orchestration::prompt::{
-            AdmittedTool, LOAD_TOOLS_TOOL_NAME, create_on_demand_tools, default_on_demand_tool_names,
-        };
+        use aiden_bot_runtime::bot_extension::bot_on_demand_tool_names;
+        use aiden_chat_orchestration::prompt::{AdmittedTool, LOAD_TOOLS_TOOL_NAME, create_on_demand_tools};
         let home = bot_home();
         let state = full(&home);
         state.with(|data| data.supports_images = false);
@@ -6831,7 +6830,7 @@ mod full_assembly {
         );
         let entries = fixture.current_tools(None).await;
         let admitted: Vec<AdmittedTool> = entries.iter().map(|entry| AdmittedTool::new(entry.raw_tool())).collect();
-        let loading = create_on_demand_tools(&admitted, &default_on_demand_tool_names())
+        let loading = create_on_demand_tools(&admitted, &bot_on_demand_tool_names())
             .expect("on-demand tools are configured for this Bot");
         let initial = loading.initial_tools(&[], &[], &[]);
         let initial_names: Vec<String> = initial.iter().map(|tool| tool.name().to_owned()).collect();

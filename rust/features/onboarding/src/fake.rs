@@ -81,6 +81,7 @@ pub struct FakeOnboardingHost {
     pub appearance: AppearanceConfig,
     /// Trailing window-controls inset for Linux Aiden chrome layout tests.
     pub window_controls_inset: f32,
+    pub leading_cluster_offset: f32,
     /// Gemini usage scope (`"transcription_only"` / `"models_and_transcription"`).
     pub gemini_usage_scope: Option<String>,
     /// Active workspace reported to Step 3.
@@ -121,6 +122,7 @@ impl FakeOnboardingHost {
             fail_accept_access: None,
             appearance: AppearanceConfig::default(),
             window_controls_inset: 0.0,
+            leading_cluster_offset: 90.0,
             gemini_usage_scope: None,
             active_workspace: None,
             pick_folder_result: None,
@@ -215,6 +217,9 @@ impl OnboardingHost for FakeOnboardingHost {
 
     fn window_controls_inset(&self) -> f32 {
         self.window_controls_inset
+    }
+    fn leading_cluster_offset(&self) -> f32 {
+        self.leading_cluster_offset
     }
 
     fn onboarding_gemini_usage_scope(&self) -> Option<String> {

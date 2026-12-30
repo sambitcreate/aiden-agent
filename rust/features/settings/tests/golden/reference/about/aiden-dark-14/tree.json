@@ -1,0 +1,886 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "complementary",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "button",
+              "name": "Back to app",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Back to app",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "All settings",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "LabelText",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "searchbox",
+                  "name": "Search settings",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "navigation",
+              "name": "Settings",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Models & AI",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Models & Providers",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Models & Providers",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Subagents",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Subagents",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Memory",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Memory",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Tools & Extensions",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Skills & Connectors",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Skills & Connectors",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Web & Media",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Web & Media",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Voice & Speech",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Voice & Speech",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Automation & Devices",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Approvals & Automation",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Approvals & Automation",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Computer Use",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Computer Use",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Connections",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Connections",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "App",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Preferences",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Preferences",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Experiments",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Experiments",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Storage & About",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Storage & About",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "separator",
+      "name": "Resize sidebar",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "main",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "sectionheader",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "heading",
+                      "name": "Settings",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Settings",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "heading",
+                  "name": "Storage & About",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Storage & About",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "paragraph",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "App information, updates, and diagnostics.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "tablist",
+                  "name": "Storage & About",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "tab",
+                      "name": "Storage",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Storage",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "tab",
+                      "name": "About",
+                      "states": [
+                        "selected"
+                      ],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "About",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "role": "tabpanel",
+                  "name": "About",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Application",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Application",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "heading",
+                              "name": "Aiden Agent",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Aiden Agent",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "paragraph",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Version ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "0.0.0-reference",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": " ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": " Beta",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": " ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": " ",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Production build",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "link",
+                              "name": "Open the Aiden Agent repository on GitHub",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "GitHub",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Onboarding",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Onboarding",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Reopen setup without deleting providers, credentials, preferences, or other app data.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Show onboarding",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Show onboarding",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Software update",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Software update",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Aiden checks automatically and downloads signed updates without interrupting your work.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Check for updates",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Check for updates",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Usage data",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Usage data",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Share anonymous usage and crash data",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Share anonymous usage and crash data",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "App launches, daily use, setup, updates, which big features you use and crash reports, with a random install ID. Never your chats, files, keys or paths.",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": "Turned off by your environment (DO_NOT_TRACK or AIDEN_ANALYTICS)",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "switch",
+                              "name": "Share anonymous usage and crash data",
+                              "states": [
+                                "disabled"
+                              ],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "What’s sent",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "What’s sent",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Every event and field Aiden can send, straight from the app’s own list.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "View",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "View",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "group",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "DisclosureTriangle",
+                          "name": "Diagnostics 0 B across 0 files · Crash capture off",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Diagnostics",
+                              "states": [],
+                              "children": []
+                            },
+                            {
+                              "role": "StaticText",
+                              "name": "0 B across 0 files · Crash capture off",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "group",
+                          "name": "Delete diagnostic data",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Delete diagnostic data",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Removes journals, aggregates, and crash dumps only. Chats, settings, credentials, projects, and models stay untouched.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Delete…",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Delete…",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Reset",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Reset",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Reset profile, providers and preferences",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Reset profile, providers and preferences",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Remove this profile’s setup, saved API keys and sign-ins, then restart Aiden into onboarding. Chats and projects stay.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Reset and restart…",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Reset and restart…",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Hide sidebar",
+          "states": [
+            "pressed"
+          ],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Go back",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        },
+        {
+          "role": "button",
+          "name": "Go forward",
+          "states": [
+            "disabled"
+          ],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

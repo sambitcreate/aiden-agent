@@ -338,6 +338,30 @@ impl BotRunAccess {
         state.declines.remove(bot_id);
     }
 
+    /// A Bot's run is over: forget what it was given, but not what belongs to the inputs of `going_on`,
+    /// which run beside it.
+    pub fn end_run(&self, bot_id: &str, going_on: &[String]) {
+        self.keep(bot_id, |ids| ids.iter().any(|id| going_on.contains(id)));
+    }
+
+    /// Forget what was given to the run of these inputs.
+    pub fn clear_inputs(&self, bot_id: &str, request_ids: &[String]) {
+        self.keep(bot_id, |ids| !ids.iter().any(|id| request_ids.contains(id)));
+    }
+
+    fn keep(&self, bot_id: &str, keep: impl Fn(&[String]) -> bool) {
+        let mut state = lock(&self.state);
+        if let Some(grants) = state.grants.get_mut(bot_id) {
+            grants.retain(|grant| keep(&grant.request_ids));
+        }
+        if state.publications.get(bot_id).is_some_and(|publication| !keep(&publication.grant.request_ids)) {
+            state.publications.remove(bot_id);
+        }
+        if let Some(declines) = state.declines.get_mut(bot_id) {
+            declines.retain(|decline| keep(&decline.request_ids));
+        }
+    }
+
     /// Clear every Bot's grants, publications and declines.
     pub fn clear_all(&self) {
         let mut state = lock(&self.state);

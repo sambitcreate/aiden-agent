@@ -1,0 +1,157 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "status",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Approval needed for Run command",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Run on your Mac?",
+      "states": [],
+      "children": [
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Run on your Mac?",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "paragraph",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "What it will do",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Runs the project's tests once.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "button",
+                  "name": "Show the command",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "list",
+          "name": "What Aiden sees in this command",
+          "states": [],
+          "children": [
+            {
+              "role": "listitem",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Runs scripts",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Aiden is paused until you choose.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "This action needs workspace permission. To allow future actions of this type, choose Allow in this workspace.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Deny",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Deny",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Allow once",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Allow once",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "More ways to allow",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

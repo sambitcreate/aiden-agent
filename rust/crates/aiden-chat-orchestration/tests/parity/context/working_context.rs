@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_agent_core::AgentMessage;
-use aiden_agent_runtime::{CompactionPort as _, SessionPort as _};
 use aiden_agent_runtime::side_call_prefix::{SideCallPrefix, SideCallReplayOptions, side_call_model_key};
+use aiden_agent_runtime::{CompactionPort as _, SessionPort as _};
 use aiden_agent_testkit::{FauxModel, FauxStep, TEST_EPOCH_MS, clock, ids, memory_session, text_reply};
 use aiden_chat_orchestration::generation::context::{GenerationContextOptions, project_chat_context_pressure};
 use aiden_compaction::coordinator::CompactionEvent;

@@ -158,9 +158,14 @@ async fn a_routine_file_that_cannot_be_read_is_an_error_and_is_reported() {
     std::fs::remove_dir_all(newer.parent().unwrap()).unwrap();
     assert_eq!(look("routine:next:9").await, BotRoutineFiled::Nowhere);
     std::fs::write(&broken, "not a database, and long enough to be read as one of them").unwrap();
-    assert_eq!(look("routine:news:event-9").await, BotRoutineFiled::Unreadable);
     assert!(!service.can_retry_routine_request(BOT, "routine:news:event-9").await);
     assert_eq!(look("no-routine-is-named").await, BotRoutineFiled::Unreadable);
+    assert_eq!(look("routine:news:event-9").await, BotRoutineFiled::Unreadable);
+    // It was put aside as a Bot's own damaged conversation is, so the routine goes on from now on.
+    assert_eq!(look("routine:news:event-9").await, BotRoutineFiled::Nowhere);
+    let kept = std::fs::read_dir(broken.parent().unwrap()).unwrap();
+    let kept: Vec<_> = kept.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(kept.iter().any(|name| name.starts_with("session.sqlite.corrupt-")), "{kept:?}");
     // The Bot's other routines go on: their requests were never sent in that file.
     assert_eq!(look("routine:mail:9").await, BotRoutineFiled::Nowhere);
     // What another file has is known all the same.

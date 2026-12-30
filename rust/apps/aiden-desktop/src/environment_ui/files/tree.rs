@@ -48,6 +48,12 @@ impl App {
         resolve_panel_layout(self.environment_ui.width, self.environment_container_width()).width < COMPACT_PANEL_WIDTH
     }
 
+    /// The width beside the tree, or of the whole panel when the two take turns.
+    pub(super) fn editor_pane_width(&self) -> f32 {
+        let panel = resolve_panel_layout(self.environment_ui.width, self.environment_container_width()).width;
+        if self.files_compact() { panel } else { panel - TREE_WIDTH }
+    }
+
     /// Whether the person can see the Files tab.
     pub(in crate::environment_ui) fn files_on_screen(&self) -> bool {
         matches!(self.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. })

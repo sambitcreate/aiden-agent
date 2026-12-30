@@ -14,6 +14,7 @@ use aiden_ui::components::overlay::{
 use aiden_ui::components::text::BadgeColor;
 use aiden_ui::focus::FocusExt;
 use aiden_ui::pal::Tone;
+use aiden_ui::shape::ShapeExt;
 use rune::{El, Tx, col, el, icon, row, text};
 
 use crate::Look;
@@ -26,7 +27,7 @@ use crate::provider::{
 };
 use crate::view::{
     CHECK_SERVER_BUTTON_KEY, GOOGLE_ACCESS_DIALOG_KEY, GOOGLE_REPAIR_KEY, GOOGLE_SCOPE_ERROR_KEY, GOOGLE_SCOPE_KEY,
-    HOSTED_API_KEY_INPUT_KEY, INLINE_AUTH_INPUT_KEY, INLINE_AUTH_SUBMIT_KEY, MORE_PROVIDERS_KEY, NEXT_KEY, OTHER_KEY,
+    HOSTED_API_KEY_INPUT_KEY, INLINE_AUTH_INPUT_KEY, INLINE_AUTH_SUBMIT_KEY, MORE_PROVIDERS_KEY, OTHER_KEY,
     PROVIDER_SEARCH_KEY, SERVER_URL_INPUT_KEY, TTS_PRIVACY_KEY, VALIDATE_KEY_BUTTON_KEY, copy, step_heading,
 };
 
@@ -87,20 +88,58 @@ fn toggle_privacy<H: OnboardingHost>(host: &mut H) {
     ui.privacy_open = !ui.privacy_open;
 }
 
-/// 28x28 rounded provider logo tile matching `#1047` `ProviderChoiceCard`.
-fn provider_mark_box(icon_provider_id: Option<&str>, title: &str, p: &aiden_ui::Pal) -> El {
-    let glyph = icon_provider_id
-        .and_then(|id| resolve_provider_icon_slug(id, None))
-        .and_then(|slug| aiden_ui::components::marks::provider_icon(slug, 16.0, p))
+/// A provider's logo at `size`, or its initial when Aiden has no logo for it (`ProviderIcon`).
+fn provider_glyph(provider_id: &str, label: &str, size: f32, p: &aiden_ui::Pal) -> El {
+    resolve_provider_icon_slug(provider_id, None)
+        .and_then(|slug| aiden_ui::components::marks::provider_icon(slug, size, p))
         .unwrap_or_else(|| {
-            if icon_provider_id.is_some() {
-                let initial: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                text(initial).font(rune::TextStyle::new(11.0, 600.0)).color(p.text2)
-            } else {
-                icon(&aiden_icons::lucide::NETWORK, 16.0).color(p.text2)
-            }
-        });
-    el().size(28.0, 28.0).radius(RADII.menu).fill(p.popover).items_center().justify_center().a11y_hidden().child(glyph)
+            let initial: String = label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            text(initial).font(rune::TextStyle::new(11.0, 600.0)).color(p.text)
+        })
+}
+
+/// The 28 pt raised tile a choice card draws its glyph on.
+fn mark_box(glyph: El, p: &aiden_ui::Pal) -> El {
+    let tile = el().size(28.0, 28.0).radius(RADII.menu).fill(p.popover).items_center().justify_center().a11y_hidden();
+    p.apply_shadows(tile, p.elevation.control).child(glyph)
+}
+
+/// A choice card and, while it is chosen, the panel under it.
+struct ChoiceCardParts {
+    card: El,
+    body: Option<El>,
+}
+
+/// `grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1`: cards fill the columns in
+/// order and an open card's panel takes the whole row below it.
+fn choice_grid(cards: Vec<ChoiceCardParts>, viewport_w: f32) -> El {
+    let columns = if viewport_w <= 560.0 { 1 } else { 2 };
+    let mut grid = col().w_full().gap(8.0);
+    let mut cards = cards.into_iter().peekable();
+    while cards.peek().is_some() {
+        let mut line = row().w_full().equal_columns(columns).gap(8.0);
+        let mut panel = None;
+        for part in cards.by_ref().take(columns) {
+            line = line.child(part.card);
+            panel = panel.or(part.body);
+        }
+        grid = grid.child(line).children(panel);
+    }
+    grid
+}
+
+/// A group of choice cards under its heading.
+fn choice_group(heading: &str, grid: El, look: &Look) -> El {
+    let title = text(heading.to_owned()).role("heading").level(3).font(look.t.small_strong).color(look.p.text3).px(4.0);
+    col().w_full().gap(6.0).child(title).child(grid)
+}
+
+/// Chooses `choice`, or takes the choice back when it is chosen already.
+fn toggle_choice<H: OnboardingHost>(choice: OnboardingProviderChoice) -> impl Fn(&mut H, &mut Tx) {
+    move |s: &mut H, tx: &mut Tx| {
+        let next = (s.onboarding_ui().provider_choice != Some(choice)).then_some(choice);
+        machine::select_provider_choice(s, next, tx);
+    }
 }
 
 #[allow(clippy::too_many_arguments, reason = "mirrors ProviderChoiceCard props directly")]
@@ -115,10 +154,13 @@ fn provider_choice_card<H: OnboardingHost + 'static>(
     on_press: impl Fn(&mut H, &mut Tx) + 'static,
     expanded_body: Option<El>,
     look: &Look,
-) -> El {
+) -> ChoiceCardParts {
     let (p, t) = (&look.p, &look.t);
     let aria = format!("{title} {description}");
-    let wrap_key = format!("{key}-wrap");
+    let glyph = match icon_provider_id {
+        Some(id) => provider_glyph(id, title, 16.0, p),
+        None => icon(&aiden_icons::lucide::NETWORK, 16.0).color(p.text),
+    };
     let mut header_row = row()
         .key(key)
         .role("button")
@@ -126,42 +168,45 @@ fn provider_choice_card<H: OnboardingHost + 'static>(
         .checked(selected)
         .focusable(!disabled)
         .focus_default(p)
-        .w_full()
+        .min_w(0.0)
         .items_center()
         .gap(10.0)
-        .radius(RADII.button)
+        .button_shape()
         .fill(if selected { p.control } else { p.well })
         .hover_fill(p.control)
         .px(12.0)
         .py(8.0)
-        .child(provider_mark_box(icon_provider_id, title, p))
+        .child(mark_box(glyph, p))
         .child(
             col()
                 .min_w(0.0)
                 .grow(1.0)
-                .gap(2.0)
                 .child(text(title.to_owned()).font(t.small_strong).color(p.text).truncate())
-                .child(text(description.to_owned()).font(t.small).color(p.text2).wrap()),
+                .child(text(description.to_owned()).font(t.small).color(p.text2).truncate()),
         );
-    if ready {
-        header_row =
-            header_row.child(icon(&aiden_icons::lucide::CHECK, 14.0).color(p.status(Tone::Green).ink).a11y_hidden());
-    }
+    let check = |size: f32| icon(&aiden_icons::lucide::CHECK, size).a11y_hidden();
+    header_row = header_row.child(if ready && !selected {
+        let green = p.status(Tone::Green);
+        el().size(20.0, 20.0)
+            .circle()
+            .fill(green.surface)
+            .items_center()
+            .justify_center()
+            .child(check(12.0).color(green.ink))
+    } else {
+        // The check keeps its place while the card is not chosen.
+        check(16.0).color(p.accent_text).opacity(if selected { 1.0 } else { 0.0 })
+    });
     if disabled {
         header_row = header_row.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
     } else {
         header_row = header_row.on_press(on_press);
     }
 
-    let mut wrapper = col().key(wrap_key).min_w(if selected { 360.0 } else { 220.0 }).grow(1.0).gap(6.0);
-    if selected {
-        wrapper = wrapper.w_full();
-    }
-    wrapper = wrapper.child(header_row);
-    if selected && let Some(body) = expanded_body {
-        wrapper = wrapper.child(col().w_full().radius(RADII.card).fill(p.well).px(12.0).py(10.0).gap(8.0).child(body));
-    }
-    wrapper
+    let body = expanded_body
+        .filter(|_| selected)
+        .map(|body| col().w_full().radius(RADII.card).fill(p.well).padding(12.0).child(body));
+    ChoiceCardParts { card: header_row, body }
 }
 
 fn green_status_banner(message: String, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
@@ -498,31 +543,35 @@ pub(crate) fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) 
     let ui = host.onboarding_ui();
     let computer = local_computer_noun(host.platform());
     let gemini_scope = host.onboarding_gemini_usage_scope();
+    let viewport_w = host.viewport().0;
+    let privacy_chevron =
+        if ui.privacy_open { &aiden_icons::lucide::CHEVRON_UP } else { &aiden_icons::lucide::CHEVRON_DOWN };
 
-    let header = row()
+    let mut header = row()
         .w_full()
         .items_start()
         .justify_between()
-        .gap(12.0)
+        .gap(8.0)
         .child(step_heading(Step::Provider, copy::PROVIDER_TITLE, Some(copy::PROVIDER_BODY), look))
         .child(
             Button::new(OTHER_KEY, copy::OTHER)
                 .variant(Variant::Transparent)
                 .size(Size::Small)
-                .trailing_icon(if ui.privacy_open {
-                    &aiden_icons::lucide::CHEVRON_UP
-                } else {
-                    &aiden_icons::lucide::CHEVRON_DOWN
-                })
+                .content(
+                    row()
+                        .items_center()
+                        .gap(6.0)
+                        .child(text(copy::OTHER).font(t.button).color(p.text2).nowrap())
+                        .child(icon(privacy_chevron, 14.0).color(p.text3).a11y_hidden()),
+                )
                 .expanded(ui.privacy_open)
                 .on_press(|s: &mut H, _tx: &mut Tx| toggle_privacy(s))
                 .build(p, t),
         );
 
-    let mut step = col().key("onboarding-step-provider").w_full().min_w(0.0).gap(14.0).child(header);
-
+    let mut step = col().key("onboarding-step-provider").w_full().min_w(0.0).gap(12.0);
     if ui.privacy_open {
-        step = step.child(
+        header = col().w_full().gap(8.0).child(header).child(
             col()
                 .key("onboarding-privacy-notes")
                 .w_full()
@@ -538,539 +587,459 @@ pub(crate) fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) 
                 .child(text(copy::IMAGE_KEYS).font(t.small.lh(20.0)).color(p.text2).wrap()),
         );
     }
+    step = step.child(header);
 
-    if let Some(connected) = &ui.connected {
-        step = step.child(
-            col()
-                .key("onboarding-connected")
-                .role("status")
-                .radius(RADII.card)
-                .fill(p.well)
-                .padding(16.0)
-                .gap(4.0)
-                .child(text(copy::ready_for_chat(&connected.label)).font(t.strong).color(p.text))
-                .child(text(connected.model.clone()).font(t.small).color(p.text2))
-                .child(
-                    row().mt(4.0).child(
-                        Button::new("onboarding-choose-another", "Change")
-                            .variant(Variant::Transparent)
+    match host.onboarding_providers() {
+        ProvidersState::Loading => {
+            step = step.child(text("Loading provider catalog…").role("status").font(t.small).color(p.text2));
+        }
+        ProvidersState::Failed => {
+            step = step.child(
+                row()
+                    .role("alert")
+                    .items_center()
+                    .gap(8.0)
+                    .child(text(copy::PROVIDERS_LOAD_FAILED).font(t.small).color(p.text))
+                    .child(
+                        Button::new("onboarding-providers-retry", copy::TRY_AGAIN)
                             .size(Size::Small)
-                            .disabled(ui.saving)
-                            .on_press(|s: &mut H, _tx: &mut Tx| machine::choose_another(s))
+                            .on_press(|s: &mut H, _tx: &mut Tx| s.reload_providers())
                             .build(p, t),
                     ),
-                ),
-        );
-    } else {
-        match host.onboarding_providers() {
-            ProvidersState::Loading => {
-                step = step.child(text("Loading provider catalog…").role("status").font(t.small).color(p.text2));
-            }
-            ProvidersState::Failed => {
-                step = step.child(
-                    row()
-                        .role("alert")
+            );
+        }
+        ProvidersState::Ready(providers) => {
+            // Saved connections row (`data-onboarding-saved-connections`).
+            let saved: Vec<&Provider> = providers
+                .iter()
+                .filter(|pr| {
+                    if pr.id == "openai-codex" {
+                        // Offered only while no OpenAI connection can chat (`showCodexQuickPick`).
+                        return host.available_chat_model(pr).is_some()
+                            && !providers
+                                .iter()
+                                .any(|other| other.id == "openai" && host.available_chat_model(other).is_some());
+                    }
+                    if pr.is_builtin == Some(true) {
+                        return pr.has_key || pr.can_logout == Some(true);
+                    }
+                    if matches!(pr.id.as_str(), "custom:lmstudio" | "custom:ollama")
+                        && pr.models.is_empty()
+                        && !pr.needs_key
+                    {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            if !saved.is_empty() {
+                let mut saved_row =
+                    row().key("onboarding-saved-connections").w_full().flex_wrap().items_center().gap(6.0).child(
+                        text(copy::SAVED_CONNECTIONS)
+                            .role("heading")
+                            .level(3)
+                            .font(t.small_strong)
+                            .color(p.text3)
+                            .mr(4.0),
+                    );
+                for provider in saved {
+                    let chosen = provider.clone();
+                    let ready = host.available_chat_model(provider).is_some();
+                    let review_google = !ready && machine::needs_google_chat_access(host, provider);
+                    let (key, name, note) = if ready {
+                        (format!("onboarding-use-{}", provider.id), copy::use_connection(&provider.label), "")
+                    } else {
+                        (
+                            format!("onboarding-repair-{}", provider.id),
+                            copy::repair_connection(review_google, &provider.label),
+                            if review_google { " · Review" } else { " · Finish" },
+                        )
+                    };
+                    let shown = format!("{}{note}", provider.label);
+                    let content = row()
                         .items_center()
-                        .gap(8.0)
-                        .child(text(copy::PROVIDERS_LOAD_FAILED).font(t.small).color(p.text))
-                        .child(
-                            Button::new("onboarding-providers-retry", copy::TRY_AGAIN)
-                                .size(Size::Small)
-                                .on_press(|s: &mut H, _tx: &mut Tx| s.reload_providers())
-                                .build(p, t),
-                        ),
-                );
-            }
-            ProvidersState::Ready(providers) => {
-                // Saved connections row (`data-onboarding-saved-connections`).
-                let saved: Vec<&Provider> = providers
-                    .iter()
-                    .filter(|pr| {
-                        if pr.id == "openai-codex" {
-                            return host.available_chat_model(pr).is_some();
-                        }
-                        if pr.is_builtin == Some(true) {
-                            return pr.has_key || pr.can_logout == Some(true);
-                        }
-                        if matches!(pr.id.as_str(), "custom:lmstudio" | "custom:ollama")
-                            && pr.models.is_empty()
-                            && !pr.needs_key
-                        {
-                            return false;
-                        }
-                        true
-                    })
-                    .collect();
-                if !saved.is_empty() {
-                    let mut saved_row =
-                        row().key("onboarding-saved-connections").w_full().flex_wrap().items_center().gap(6.0).child(
-                            text(copy::SAVED_CONNECTIONS)
-                                .role("heading")
-                                .level(3)
-                                .font(t.small_strong)
-                                .color(p.text3)
-                                .mr(4.0),
-                        );
-                    for provider in saved {
-                        let chosen = provider.clone();
-                        if host.available_chat_model(provider).is_some() {
-                            saved_row = saved_row.child(
-                                Button::new(format!("onboarding-use-{}", provider.id), provider.label.clone())
-                                    .aria_label(copy::use_connection(&provider.label))
-                                    .variant(Variant::Filled)
-                                    .size(Size::Small)
-                                    .disabled(ui.saving)
-                                    .on_press(move |s: &mut H, _tx: &mut Tx| machine::use_connection(s, &chosen))
-                                    .build(p, t),
-                            );
-                        } else {
-                            let review_google = machine::needs_google_chat_access(host, provider);
-                            let visible =
-                                format!("{}{}", provider.label, if review_google { " · Review" } else { " · Finish" });
-                            saved_row = saved_row.child(
-                                Button::new(format!("onboarding-repair-{}", provider.id), visible)
-                                    .aria_label(copy::repair_connection(review_google, &provider.label))
-                                    .variant(Variant::Filled)
-                                    .size(Size::Small)
-                                    .disabled(ui.saving)
-                                    .on_press(move |s: &mut H, tx: &mut Tx| machine::repair_connection(s, &chosen, tx))
-                                    .build(p, t),
-                            );
-                        }
-                    }
-                    step = step.child(saved_row);
+                        .gap(6.0)
+                        .child(provider_glyph(&provider.id, &provider.label, 14.0, p).a11y_hidden())
+                        .child(text(shown.clone()).font(t.button).color(p.text).nowrap());
+                    saved_row = saved_row.child(
+                        Button::new(key, shown)
+                            .aria_label(name)
+                            .variant(Variant::Filled)
+                            .size(Size::Medium)
+                            .padding(10.0)
+                            .content(content)
+                            .disabled(ui.saving)
+                            .on_press(move |s: &mut H, tx: &mut Tx| {
+                                if ready {
+                                    machine::use_connection(s, &chosen, tx);
+                                } else {
+                                    machine::repair_connection(s, &chosen, tx);
+                                }
+                            })
+                            .build(p, t),
+                    );
                 }
+                step = step.child(saved_row);
+            }
 
-                let antigravity_provider = providers.iter().find(|pr| is_antigravity_provider(pr));
-                let openai_builtin = providers.iter().find(|pr| pr.id == "openai" && pr.is_builtin == Some(true));
+            let antigravity_provider = providers.iter().find(|pr| is_antigravity_provider(pr));
+            let openai_builtin = providers.iter().find(|pr| pr.id == "openai" && pr.is_builtin == Some(true));
 
-                // Group 1 — Sign in (ChatGPT + Google Antigravity)
-                let chatgpt_selected = ui.provider_choice == Some(OnboardingProviderChoice::OpenAiSignIn);
-                let chatgpt_ready = machine::chatgpt_ready_provider(host).is_some();
-                let chatgpt_body = if chatgpt_selected {
-                    let mut inner = col().w_full().gap(8.0);
-                    if let Some(codex_card) = host.onboarding_codex_card() {
-                        inner = inner.child(codex_card(host, look));
-                    }
-                    if let Some(auth) = ui.inline_auth.as_ref().filter(|a| a.provider_id == "openai") {
-                        inner = inner.child(render_active_inline_auth::<H>(auth, ui, look));
-                    } else if let Some(openai) = openai_builtin {
-                        let oauth_methods: Vec<_> =
-                            interactive_auth_methods(openai).into_iter().filter(|m| m.method_type == "oauth").collect();
-                        if !oauth_methods.is_empty() {
-                            let mut row_el = row().w_full().flex_wrap().gap(8.0);
-                            for method in oauth_methods {
-                                let pid = openai.id.clone();
-                                let mtype = method.method_type.clone();
-                                let mlabel = method.label.clone();
-                                row_el = row_el.child(
-                                    Button::new(format!("onboarding-chatgpt-method-{mtype}"), method.label)
-                                        .variant(Variant::Muted)
-                                        .size(Size::Small)
-                                        .disabled(ui.saving)
-                                        .on_press(move |s: &mut H, tx: &mut Tx| {
-                                            machine::start_builtin_auth(s, &pid, &mtype, &mlabel, tx);
-                                        })
-                                        .build(p, t),
-                                );
-                            }
-                            inner = inner.child(row_el);
+            // Group 1 — Sign in (ChatGPT + Google Antigravity)
+            let chatgpt_selected = ui.provider_choice == Some(OnboardingProviderChoice::OpenAiSignIn);
+            let chatgpt_ready = machine::chatgpt_ready_provider(host).is_some();
+            let chatgpt_body = if chatgpt_selected {
+                let mut inner = col().w_full().gap(8.0);
+                if let Some(codex_card) = host.onboarding_codex_card() {
+                    inner = inner.child(codex_card(host, look));
+                }
+                if let Some(auth) = ui.inline_auth.as_ref().filter(|a| a.provider_id == "openai") {
+                    inner = inner.child(render_active_inline_auth::<H>(auth, ui, look));
+                } else if let Some(openai) = openai_builtin {
+                    let oauth_methods: Vec<_> =
+                        interactive_auth_methods(openai).into_iter().filter(|m| m.method_type == "oauth").collect();
+                    if !oauth_methods.is_empty() {
+                        let mut row_el = row().w_full().flex_wrap().gap(8.0);
+                        for method in oauth_methods {
+                            let pid = openai.id.clone();
+                            let mtype = method.method_type.clone();
+                            let mlabel = method.label.clone();
+                            row_el = row_el.child(
+                                Button::new(format!("onboarding-chatgpt-method-{mtype}"), method.label)
+                                    .variant(Variant::Muted)
+                                    .size(Size::Small)
+                                    .disabled(ui.saving)
+                                    .on_press(move |s: &mut H, tx: &mut Tx| {
+                                        machine::start_builtin_auth(s, &pid, &mtype, &mlabel, tx);
+                                    })
+                                    .build(p, t),
+                            );
                         }
+                        inner = inner.child(row_el);
                     }
-                    Some(inner)
-                } else {
-                    None
-                };
+                }
+                Some(inner)
+            } else {
+                None
+            };
 
-                let mut sign_in_grid = row().w_full().flex_wrap().gap(8.0).child(provider_choice_card(
-                    "onboarding-choice-chatgpt".to_owned(),
-                    Some("openai"),
-                    "ChatGPT",
-                    if chatgpt_ready { "Ready to use" } else { "Sign in with OpenAI or Codex" },
-                    chatgpt_selected,
-                    chatgpt_ready,
-                    ui.saving,
+            let mut sign_in = vec![provider_choice_card(
+                "onboarding-choice-chatgpt".to_owned(),
+                Some("openai-codex"),
+                "ChatGPT",
+                "Sign in with OpenAI or Codex",
+                chatgpt_selected,
+                chatgpt_ready,
+                ui.saving,
+                toggle_choice::<H>(OnboardingProviderChoice::OpenAiSignIn),
+                chatgpt_body,
+                look,
+            )];
+
+            if let Some(ag) = antigravity_provider {
+                let ag_id = ag.id.clone();
+                let ag_selected = ui.builtin_choice_id.as_deref() == Some(ag.id.as_str());
+                let ag_avail = host.available_chat_model(ag);
+                let ag_ready = is_onboarding_builtin_provider_ready(ag, ag_avail.as_deref(), gemini_scope.as_deref());
+                let ag_can_config =
+                    can_configure_onboarding_builtin_provider(ag, ag_avail.as_deref(), gemini_scope.as_deref());
+                let ag_desc = onboarding_builtin_provider_setup_label(ag, ag_avail.as_deref(), gemini_scope.as_deref());
+                let ag_body = ag_selected.then(|| inline_builtin_auth_body(host, ag, look));
+                sign_in.push(provider_choice_card(
+                    format!("onboarding-choice-{}", ag.id),
+                    Some(&ag.id),
+                    &ag.label,
+                    ag_desc,
+                    ag_selected,
+                    ag_ready,
+                    ui.saving || !ag_can_config,
                     move |s: &mut H, tx: &mut Tx| {
-                        let next = if s.onboarding_ui().provider_choice == Some(OnboardingProviderChoice::OpenAiSignIn)
-                        {
-                            None
+                        if s.onboarding_ui().builtin_choice_id.as_deref() == Some(ag_id.as_str()) {
+                            machine::select_provider_choice(s, None, tx);
                         } else {
-                            Some(OnboardingProviderChoice::OpenAiSignIn)
-                        };
-                        machine::select_provider_choice(s, next, tx);
+                            machine::select_builtin_provider(s, &ag_id);
+                        }
                     },
-                    chatgpt_body,
+                    ag_body,
                     look,
                 ));
+            }
 
-                if let Some(ag) = antigravity_provider {
-                    let ag_id = ag.id.clone();
-                    let ag_selected = ui.builtin_choice_id.as_deref() == Some(ag.id.as_str());
-                    let ag_avail = host.available_chat_model(ag);
-                    let ag_ready =
-                        is_onboarding_builtin_provider_ready(ag, ag_avail.as_deref(), gemini_scope.as_deref());
-                    let ag_can_config =
-                        can_configure_onboarding_builtin_provider(ag, ag_avail.as_deref(), gemini_scope.as_deref());
-                    let ag_desc =
-                        onboarding_builtin_provider_setup_label(ag, ag_avail.as_deref(), gemini_scope.as_deref());
-                    let ag_body = ag_selected.then(|| inline_builtin_auth_body(host, ag, look));
-                    sign_in_grid = sign_in_grid.child(provider_choice_card(
-                        format!("onboarding-choice-{}", ag.id),
-                        Some(&ag.id),
-                        &ag.label,
-                        ag_desc,
-                        ag_selected,
-                        ag_ready,
-                        ui.saving || !ag_can_config,
+            step = step.child(choice_group(copy::SIGN_IN_GROUP, choice_grid(sign_in, viewport_w), look));
+
+            // Group 2 — API keys
+            let anthropic_selected = ui.provider_choice == Some(OnboardingProviderChoice::Anthropic);
+            let anthropic_ready = machine::active_validated_hosted(ui, OnboardingProviderChoice::Anthropic).is_some();
+            let openai_key_selected = ui.provider_choice == Some(OnboardingProviderChoice::OpenAiKey);
+            let openai_key_ready = machine::active_validated_hosted(ui, OnboardingProviderChoice::OpenAiKey).is_some();
+
+            let mut api_keys = vec![
+                provider_choice_card(
+                    "onboarding-choice-anthropic".to_owned(),
+                    Some("anthropic"),
+                    "Anthropic API key",
+                    "Use Claude with your API key",
+                    anthropic_selected,
+                    anthropic_ready,
+                    ui.saving,
+                    toggle_choice::<H>(OnboardingProviderChoice::Anthropic),
+                    anthropic_selected
+                        .then(|| render_hosted_key_controls(host, OnboardingProviderChoice::Anthropic, look)),
+                    look,
+                ),
+                provider_choice_card(
+                    "onboarding-choice-openai-key".to_owned(),
+                    Some("openai"),
+                    "OpenAI API key",
+                    "Use GPT models with your API key",
+                    openai_key_selected,
+                    openai_key_ready,
+                    ui.saving,
+                    toggle_choice::<H>(OnboardingProviderChoice::OpenAiKey),
+                    openai_key_selected
+                        .then(|| render_hosted_key_controls(host, OnboardingProviderChoice::OpenAiKey, look)),
+                    look,
+                ),
+            ];
+            for featured_id in ["google", "openrouter"] {
+                if let Some(pr) = providers.iter().find(|p| p.id == featured_id && p.is_builtin == Some(true)) {
+                    let pid = pr.id.clone();
+                    let selected = ui.builtin_choice_id.as_deref() == Some(pr.id.as_str());
+                    let avail = host.available_chat_model(pr);
+                    let ready = is_onboarding_builtin_provider_ready(pr, avail.as_deref(), gemini_scope.as_deref());
+                    let can_config =
+                        can_configure_onboarding_builtin_provider(pr, avail.as_deref(), gemini_scope.as_deref())
+                            || machine::needs_google_chat_access(host, pr);
+                    let desc = onboarding_builtin_provider_setup_label(pr, avail.as_deref(), gemini_scope.as_deref());
+                    let body = selected.then(|| inline_builtin_auth_body(host, pr, look));
+                    api_keys.push(provider_choice_card(
+                        format!("onboarding-choice-{featured_id}"),
+                        Some(&pr.id),
+                        &pr.label,
+                        desc,
+                        selected,
+                        ready,
+                        ui.saving || !can_config,
                         move |s: &mut H, tx: &mut Tx| {
-                            if s.onboarding_ui().builtin_choice_id.as_deref() == Some(ag_id.as_str()) {
+                            if s.onboarding_ui().builtin_choice_id.as_deref() == Some(pid.as_str()) {
                                 machine::select_provider_choice(s, None, tx);
                             } else {
-                                machine::select_builtin_provider(s, &ag_id);
+                                machine::select_builtin_provider(s, &pid);
                             }
                         },
-                        ag_body,
+                        body,
                         look,
                     ));
                 }
-
-                step = step.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            text(copy::SIGN_IN_GROUP)
-                                .role("heading")
-                                .level(3)
-                                .font(t.small_strong)
-                                .color(p.text3)
-                                .px(4.0),
-                        )
-                        .child(sign_in_grid),
-                );
-
-                // Group 2 — API keys
-                let anthropic_selected = ui.provider_choice == Some(OnboardingProviderChoice::Anthropic);
-                let anthropic_ready =
-                    machine::active_validated_hosted(ui, OnboardingProviderChoice::Anthropic).is_some();
-                let openai_key_selected = ui.provider_choice == Some(OnboardingProviderChoice::OpenAiKey);
-                let openai_key_ready =
-                    machine::active_validated_hosted(ui, OnboardingProviderChoice::OpenAiKey).is_some();
-
-                let mut api_grid = row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(provider_choice_card(
-                        "onboarding-choice-anthropic".to_owned(),
-                        Some("anthropic"),
-                        "Anthropic API key",
-                        "Use Claude with your API key",
-                        anthropic_selected,
-                        anthropic_ready,
-                        ui.saving,
-                        |s: &mut H, tx: &mut Tx| {
-                            machine::select_provider_choice(s, Some(OnboardingProviderChoice::Anthropic), tx);
-                        },
-                        anthropic_selected
-                            .then(|| render_hosted_key_controls(host, OnboardingProviderChoice::Anthropic, look)),
-                        look,
-                    ))
-                    .child(provider_choice_card(
-                        "onboarding-choice-openai-key".to_owned(),
-                        Some("openai"),
-                        "OpenAI API key",
-                        "Use GPT models with your API key",
-                        openai_key_selected,
-                        openai_key_ready,
-                        ui.saving,
-                        |s: &mut H, tx: &mut Tx| {
-                            machine::select_provider_choice(s, Some(OnboardingProviderChoice::OpenAiKey), tx);
-                        },
-                        openai_key_selected
-                            .then(|| render_hosted_key_controls(host, OnboardingProviderChoice::OpenAiKey, look)),
-                        look,
-                    ));
-                for featured_id in ["google", "openrouter"] {
-                    if let Some(pr) = providers.iter().find(|p| p.id == featured_id && p.is_builtin == Some(true)) {
-                        let pid = pr.id.clone();
-                        let selected = ui.builtin_choice_id.as_deref() == Some(pr.id.as_str());
-                        let avail = host.available_chat_model(pr);
-                        let ready = is_onboarding_builtin_provider_ready(pr, avail.as_deref(), gemini_scope.as_deref());
-                        let can_config =
-                            can_configure_onboarding_builtin_provider(pr, avail.as_deref(), gemini_scope.as_deref())
-                                || machine::needs_google_chat_access(host, pr);
-                        let desc =
-                            onboarding_builtin_provider_setup_label(pr, avail.as_deref(), gemini_scope.as_deref());
-                        let body = selected.then(|| inline_builtin_auth_body(host, pr, look));
-                        api_grid = api_grid.child(provider_choice_card(
-                            format!("onboarding-choice-{featured_id}"),
-                            Some(&pr.id),
-                            &pr.label,
-                            desc,
-                            selected,
-                            ready,
-                            ui.saving || !can_config,
-                            move |s: &mut H, tx: &mut Tx| {
-                                if s.onboarding_ui().builtin_choice_id.as_deref() == Some(pid.as_str()) {
-                                    machine::select_provider_choice(s, None, tx);
-                                } else {
-                                    machine::select_builtin_provider(s, &pid);
-                                }
-                            },
-                            body,
-                            look,
-                        ));
-                    }
-                }
-                step = step.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            text(copy::API_KEYS_GROUP)
-                                .role("heading")
-                                .level(3)
-                                .font(t.small_strong)
-                                .color(p.text3)
-                                .px(4.0),
-                        )
-                        .child(api_grid),
-                );
-
-                // Group 3 — Local & private models
-                let lm_selected = ui.provider_choice == Some(OnboardingProviderChoice::LmStudio);
-                let lm_ready = machine::active_local_server_models(ui, OnboardingProviderChoice::LmStudio).is_some();
-                let ollama_selected = ui.provider_choice == Some(OnboardingProviderChoice::Ollama);
-                let ollama_ready = machine::active_local_server_models(ui, OnboardingProviderChoice::Ollama).is_some();
-
-                let local_grid = row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(provider_choice_card(
-                        "onboarding-choice-lmstudio".to_owned(),
-                        Some("custom:lmstudio"),
-                        "LM Studio",
-                        "Use models running in LM Studio",
-                        lm_selected,
-                        lm_ready,
-                        ui.saving,
-                        |s: &mut H, tx: &mut Tx| {
-                            machine::select_provider_choice(s, Some(OnboardingProviderChoice::LmStudio), tx);
-                        },
-                        lm_selected.then(|| {
-                            render_endpoint_controls(host, OnboardingProviderChoice::LmStudio, &providers, look)
-                        }),
-                        look,
-                    ))
-                    .child(provider_choice_card(
-                        "onboarding-choice-ollama".to_owned(),
-                        Some("custom:ollama"),
-                        "Ollama",
-                        "Use models running in Ollama",
-                        ollama_selected,
-                        ollama_ready,
-                        ui.saving,
-                        |s: &mut H, tx: &mut Tx| {
-                            machine::select_provider_choice(s, Some(OnboardingProviderChoice::Ollama), tx);
-                        },
-                        ollama_selected.then(|| {
-                            render_endpoint_controls(host, OnboardingProviderChoice::Ollama, &providers, look)
-                        }),
-                        look,
-                    ));
-                step = step.child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            text(copy::LOCAL_GROUP)
-                                .role("heading")
-                                .level(3)
-                                .font(t.small_strong)
-                                .color(p.text3)
-                                .px(4.0),
-                        )
-                        .child(local_grid),
-                );
-
-                // Group 4 — More providers & custom endpoints
-                let more_trigger = row()
-                    .key(MORE_PROVIDERS_KEY)
-                    .role("button")
-                    .label(copy::MORE_PROVIDERS)
-                    .expanded(ui.more_providers_open)
-                    .focusable(!ui.saving)
-                    .focus_default(p)
-                    .w_full()
-                    .items_center()
-                    .gap(10.0)
-                    .radius(RADII.button)
-                    .fill(p.well)
-                    .hover_fill(p.control)
-                    .px(12.0)
-                    .py(8.0)
-                    .on_press(|s: &mut H| s.onboarding_ui_mut().more_providers_open ^= true)
-                    .child(
-                        el().size(28.0, 28.0)
-                            .radius(RADII.menu)
-                            .fill(p.popover)
-                            .items_center()
-                            .justify_center()
-                            .a11y_hidden()
-                            .child(icon(&aiden_icons::lucide::BLOCKS, 16.0).color(p.text2)),
-                    )
-                    .child(
-                        col()
-                            .min_w(0.0)
-                            .grow(1.0)
-                            .child(text(copy::MORE_PROVIDERS).font(t.small_strong).color(p.text).truncate())
-                            .child(text(copy::MORE_PROVIDERS_DESC).font(t.small).color(p.text2).truncate()),
-                    )
-                    .child(
-                        icon(
-                            if ui.more_providers_open {
-                                &aiden_icons::lucide::CHEVRON_UP
-                            } else {
-                                &aiden_icons::lucide::CHEVRON_DOWN
-                            },
-                            16.0,
-                        )
-                        .color(p.text3)
-                        .a11y_hidden(),
-                    );
-                let mut more_section = col().w_full().gap(8.0).child(more_trigger);
-                if ui.more_providers_open {
-                    let q = ui.provider_search.text.trim().to_lowercase();
-                    let matches_q =
-                        |terms: &[&str]| q.is_empty() || terms.iter().any(|t| t.to_lowercase().contains(&q));
-                    let search = input(
-                        PROVIDER_SEARCH_KEY,
-                        copy::SEARCH_PROVIDERS,
-                        &ui.provider_search,
-                        provider_search_access::<H>,
-                        copy::SEARCH_PROVIDERS_PLACEHOLDER,
-                        (false, ui.saving),
-                        Focus { focused: ui.provider_search_focused, set: set_provider_search_focus::<H> },
-                        p,
-                        t,
-                    );
-                    let mut more_grid = row().w_full().flex_wrap().gap(8.0);
-                    if matches_q(&["Tailscale custom model", "tailscale", "private"]) {
-                        let ts_selected = ui.provider_choice == Some(OnboardingProviderChoice::Tailscale);
-                        let ts_ready =
-                            machine::active_local_server_models(ui, OnboardingProviderChoice::Tailscale).is_some();
-                        more_grid = more_grid.child(provider_choice_card(
-                            "onboarding-choice-tailscale".to_owned(),
-                            None,
-                            "Tailscale custom model",
-                            "Connect a private model server over your tailnet.",
-                            ts_selected,
-                            ts_ready,
-                            ui.saving,
-                            |s: &mut H, tx: &mut Tx| {
-                                machine::select_provider_choice(s, Some(OnboardingProviderChoice::Tailscale), tx);
-                            },
-                            ts_selected.then(|| {
-                                render_endpoint_controls(host, OnboardingProviderChoice::Tailscale, &providers, look)
-                            }),
-                            look,
-                        ));
-                    }
-                    if matches_q(&["Other Custom Provider", "custom", "endpoint"]) {
-                        let custom_selected = ui.provider_choice == Some(OnboardingProviderChoice::Custom);
-                        let custom_ready =
-                            ui.saved_custom_provider.as_ref().is_some_and(|pr| host.available_chat_model(pr).is_some());
-                        let custom_body = custom_selected.then(|| {
-                            let existing = ui.saved_custom_provider.clone();
-                            let mut inner = col().w_full().gap(8.0);
-                            if let Some(saved) = &ui.saved_custom_provider {
-                                let count = saved.models.len();
-                                let plural = if count == 1 { "" } else { "s" };
-                                inner = inner.child(green_status_banner(
-                                    format!("{} connected — {count} model{plural} available.", saved.label),
-                                    p,
-                                    t,
-                                ));
-                            }
-                            let label = if ui.saved_custom_provider.is_some() { "Edit…" } else { "Configure…" };
-                            inner = inner.child(
-                                row().child(
-                                    Button::new("onboarding-custom-configure", label)
-                                        .variant(Variant::Muted)
-                                        .size(Size::Small)
-                                        .disabled(ui.saving)
-                                        .on_press(move |s: &mut H, tx: &mut Tx| {
-                                            s.open_onboarding_custom_provider(existing.clone(), tx);
-                                        })
-                                        .build(p, t),
-                                ),
-                            );
-                            inner
-                        });
-                        more_grid = more_grid.child(provider_choice_card(
-                            "onboarding-choice-custom".to_owned(),
-                            None,
-                            "Other Custom Provider",
-                            "Connect any OpenAI- or Anthropic-compatible endpoint.",
-                            custom_selected,
-                            custom_ready,
-                            ui.saving,
-                            |s: &mut H, tx: &mut Tx| {
-                                machine::select_provider_choice(s, Some(OnboardingProviderChoice::Custom), tx);
-                            },
-                            custom_body,
-                            look,
-                        ));
-                    }
-                    let ag_id = antigravity_provider.map(|pr| pr.id.as_str());
-                    for pr in providers.iter().filter(|pr| {
-                        if pr.is_builtin != Some(true)
-                            || matches!(pr.id.as_str(), "openai" | "openai-codex" | "anthropic")
-                        {
-                            return false;
-                        }
-                        if q.is_empty()
-                            && (matches!(pr.id.as_str(), "google" | "openrouter") || ag_id == Some(pr.id.as_str()))
-                        {
-                            return false;
-                        }
-                        matches_q(&[&pr.label, &pr.id])
-                    }) {
-                        let pid = pr.id.clone();
-                        let selected = ui.builtin_choice_id.as_deref() == Some(pr.id.as_str());
-                        let avail = host.available_chat_model(pr);
-                        let ready = is_onboarding_builtin_provider_ready(pr, avail.as_deref(), gemini_scope.as_deref());
-                        let can_config =
-                            can_configure_onboarding_builtin_provider(pr, avail.as_deref(), gemini_scope.as_deref())
-                                || machine::needs_google_chat_access(host, pr);
-                        let desc =
-                            onboarding_builtin_provider_setup_label(pr, avail.as_deref(), gemini_scope.as_deref());
-                        let body = selected.then(|| inline_builtin_auth_body(host, pr, look));
-                        more_grid = more_grid.child(provider_choice_card(
-                            format!("onboarding-choice-more-{}", pr.id),
-                            Some(&pr.id),
-                            &pr.label,
-                            desc,
-                            selected,
-                            ready,
-                            ui.saving || !can_config,
-                            move |s: &mut H, tx: &mut Tx| {
-                                if s.onboarding_ui().builtin_choice_id.as_deref() == Some(pid.as_str()) {
-                                    machine::select_provider_choice(s, None, tx);
-                                } else {
-                                    machine::select_builtin_provider(s, &pid);
-                                }
-                            },
-                            body,
-                            look,
-                        ));
-                    }
-                    more_section = more_section.child(search).child(more_grid);
-                }
-                step = step.child(more_section);
             }
+            step = step.child(choice_group(copy::API_KEYS_GROUP, choice_grid(api_keys, viewport_w), look));
+
+            // Group 3 — Local & private models
+            let lm_selected = ui.provider_choice == Some(OnboardingProviderChoice::LmStudio);
+            let lm_ready = machine::active_local_server_models(ui, OnboardingProviderChoice::LmStudio).is_some();
+            let ollama_selected = ui.provider_choice == Some(OnboardingProviderChoice::Ollama);
+            let ollama_ready = machine::active_local_server_models(ui, OnboardingProviderChoice::Ollama).is_some();
+
+            let local = vec![
+                provider_choice_card(
+                    "onboarding-choice-lmstudio".to_owned(),
+                    Some("custom:lmstudio"),
+                    "LM Studio",
+                    "Use models running in LM Studio",
+                    lm_selected,
+                    lm_ready,
+                    ui.saving,
+                    toggle_choice::<H>(OnboardingProviderChoice::LmStudio),
+                    lm_selected
+                        .then(|| render_endpoint_controls(host, OnboardingProviderChoice::LmStudio, &providers, look)),
+                    look,
+                ),
+                provider_choice_card(
+                    "onboarding-choice-ollama".to_owned(),
+                    Some("custom:ollama"),
+                    "Ollama",
+                    "Use models running in Ollama",
+                    ollama_selected,
+                    ollama_ready,
+                    ui.saving,
+                    toggle_choice::<H>(OnboardingProviderChoice::Ollama),
+                    ollama_selected
+                        .then(|| render_endpoint_controls(host, OnboardingProviderChoice::Ollama, &providers, look)),
+                    look,
+                ),
+            ];
+            step = step.child(choice_group(copy::LOCAL_GROUP, choice_grid(local, viewport_w), look));
+
+            // Group 4 — More providers & custom endpoints
+            let more_description = ui
+                .builtin_choice_id
+                .as_deref()
+                .filter(|id| !matches!(*id, "openai" | "anthropic" | "google" | "openrouter"))
+                .and_then(|id| providers.iter().find(|pr| pr.id == id && !is_antigravity_provider(pr)))
+                .map_or_else(|| copy::MORE_PROVIDERS_DESC.to_owned(), |pr| format!("{} selected", pr.label));
+            let more_trigger = row()
+                .key(MORE_PROVIDERS_KEY)
+                .role("button")
+                .label(format!("{} {}", copy::MORE_PROVIDERS, more_description))
+                .expanded(ui.more_providers_open)
+                .focusable(!ui.saving)
+                .focus_default(p)
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .button_shape()
+                .fill(p.well)
+                .hover_fill(p.control)
+                .px(12.0)
+                .py(8.0)
+                .on_press(|s: &mut H| s.onboarding_ui_mut().more_providers_open ^= true)
+                .child(mark_box(icon(&aiden_icons::lucide::BLOCKS, 16.0).color(p.text2), p))
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .child(text(copy::MORE_PROVIDERS).font(t.small_strong).color(p.text).truncate())
+                        .child(text(more_description).font(t.small).color(p.text2).truncate()),
+                )
+                .child(
+                    icon(
+                        if ui.more_providers_open {
+                            &aiden_icons::lucide::CHEVRON_UP
+                        } else {
+                            &aiden_icons::lucide::CHEVRON_DOWN
+                        },
+                        16.0,
+                    )
+                    .color(p.text3)
+                    .a11y_hidden(),
+                );
+            let mut more_section = col().w_full().gap(8.0).child(more_trigger);
+            if ui.more_providers_open {
+                let q = ui.provider_search.text.trim().to_lowercase();
+                let matches_q = |terms: &[&str]| q.is_empty() || terms.iter().any(|t| t.to_lowercase().contains(&q));
+                let search = input(
+                    PROVIDER_SEARCH_KEY,
+                    copy::SEARCH_PROVIDERS,
+                    &ui.provider_search,
+                    provider_search_access::<H>,
+                    copy::SEARCH_PROVIDERS_PLACEHOLDER,
+                    (false, ui.saving),
+                    Focus { focused: ui.provider_search_focused, set: set_provider_search_focus::<H> },
+                    p,
+                    t,
+                );
+                let mut more = Vec::new();
+                if matches_q(&["Tailscale custom model", "tailscale", "private"]) {
+                    let ts_selected = ui.provider_choice == Some(OnboardingProviderChoice::Tailscale);
+                    let ts_ready =
+                        machine::active_local_server_models(ui, OnboardingProviderChoice::Tailscale).is_some();
+                    more.push(provider_choice_card(
+                        "onboarding-choice-tailscale".to_owned(),
+                        Some("tailscale"),
+                        "Tailscale custom model",
+                        "Connect a private model server over your tailnet.",
+                        ts_selected,
+                        ts_ready,
+                        ui.saving,
+                        toggle_choice::<H>(OnboardingProviderChoice::Tailscale),
+                        ts_selected.then(|| {
+                            render_endpoint_controls(host, OnboardingProviderChoice::Tailscale, &providers, look)
+                        }),
+                        look,
+                    ));
+                }
+                if matches_q(&["Other Custom Provider", "custom", "endpoint"]) {
+                    let custom_selected = ui.provider_choice == Some(OnboardingProviderChoice::Custom);
+                    let custom_ready =
+                        ui.saved_custom_provider.as_ref().is_some_and(|pr| host.available_chat_model(pr).is_some());
+                    let custom_body = custom_selected.then(|| {
+                        let existing = ui.saved_custom_provider.clone();
+                        let mut inner = col().w_full().gap(8.0);
+                        if let Some(saved) = &ui.saved_custom_provider {
+                            let count = saved.models.len();
+                            let plural = if count == 1 { "" } else { "s" };
+                            inner = inner.child(green_status_banner(
+                                format!("{} connected — {count} model{plural} available.", saved.label),
+                                p,
+                                t,
+                            ));
+                        }
+                        let label = if ui.saved_custom_provider.is_some() { "Edit…" } else { "Configure…" };
+                        inner = inner.child(
+                            row().child(
+                                Button::new("onboarding-custom-configure", label)
+                                    .variant(Variant::Muted)
+                                    .size(Size::Small)
+                                    .disabled(ui.saving)
+                                    .on_press(move |s: &mut H, tx: &mut Tx| {
+                                        s.open_onboarding_custom_provider(existing.clone(), tx);
+                                    })
+                                    .build(p, t),
+                            ),
+                        );
+                        inner
+                    });
+                    more.push(provider_choice_card(
+                        "onboarding-choice-custom".to_owned(),
+                        None,
+                        "Other Custom Provider",
+                        "Connect any OpenAI- or Anthropic-compatible endpoint.",
+                        custom_selected,
+                        custom_ready,
+                        ui.saving,
+                        |s: &mut H, tx: &mut Tx| {
+                            machine::select_provider_choice(s, Some(OnboardingProviderChoice::Custom), tx);
+                            let existing = s.onboarding_ui().saved_custom_provider.clone();
+                            s.open_onboarding_custom_provider(existing, tx);
+                        },
+                        custom_body,
+                        look,
+                    ));
+                }
+                let ag_id = antigravity_provider.map(|pr| pr.id.as_str());
+                for pr in providers.iter().filter(|pr| {
+                    if pr.is_builtin != Some(true) || matches!(pr.id.as_str(), "openai" | "openai-codex" | "anthropic")
+                    {
+                        return false;
+                    }
+                    if q.is_empty()
+                        && (matches!(pr.id.as_str(), "google" | "openrouter") || ag_id == Some(pr.id.as_str()))
+                    {
+                        return false;
+                    }
+                    matches_q(&[&pr.label, &pr.id])
+                }) {
+                    let pid = pr.id.clone();
+                    let selected = ui.builtin_choice_id.as_deref() == Some(pr.id.as_str());
+                    let avail = host.available_chat_model(pr);
+                    let ready = is_onboarding_builtin_provider_ready(pr, avail.as_deref(), gemini_scope.as_deref());
+                    let can_config =
+                        can_configure_onboarding_builtin_provider(pr, avail.as_deref(), gemini_scope.as_deref())
+                            || machine::needs_google_chat_access(host, pr);
+                    let desc = onboarding_builtin_provider_setup_label(pr, avail.as_deref(), gemini_scope.as_deref());
+                    let body = selected.then(|| inline_builtin_auth_body(host, pr, look));
+                    more.push(provider_choice_card(
+                        format!("onboarding-choice-more-{}", pr.id),
+                        Some(&pr.id),
+                        &pr.label,
+                        desc,
+                        selected,
+                        ready,
+                        ui.saving || !can_config,
+                        move |s: &mut H, tx: &mut Tx| {
+                            if s.onboarding_ui().builtin_choice_id.as_deref() == Some(pid.as_str()) {
+                                machine::select_provider_choice(s, None, tx);
+                            } else {
+                                machine::select_builtin_provider(s, &pid);
+                            }
+                        },
+                        body,
+                        look,
+                    ));
+                }
+                more_section = more_section.child(search).child(choice_grid(more, viewport_w));
+            }
+            step = step.child(more_section);
         }
     }
 
@@ -1094,9 +1063,8 @@ fn close_google_access<H: OnboardingHost>(s: &mut H, tx: &mut Tx) {
     }
     s.onboarding_ui_mut().google_scope_dialog = None;
     let ring = tx.by_keys();
-    if s.onboarding_ui().connected.is_some() {
-        tx.focus(NEXT_KEY, ring);
-    } else {
+    // Allowing chat goes on to the last step, whose heading has the focus already.
+    if machine::step(s) == Step::Provider {
         tx.focus(GOOGLE_REPAIR_KEY, ring);
     }
 }
@@ -1200,7 +1168,7 @@ pub(crate) fn google_access_dialog<H: OnboardingHost + 'static>(host: &H, look: 
             confirm_destructive: false,
             on_cancel: Box::new(close_google_access::<H>),
             on_confirm: Box::new(|s: &mut H, tx: &mut Tx| {
-                machine::save_google_scope(s);
+                machine::save_google_scope(s, tx);
                 if s.onboarding_ui().google_scope_dialog.is_none() {
                     close_google_access(s, tx);
                 }

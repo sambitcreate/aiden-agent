@@ -68,7 +68,7 @@ pub(crate) fn handle_onboarding_provider_completion(
         && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
         && let Some(provider) = s.providers.list.iter().find(|p| p.id == saved).cloned()
     {
-        aiden_feature_onboarding::machine::provider_connected(s, &provider);
+        aiden_feature_onboarding::machine::provider_connected(s, &provider, tx);
     }
 }
 
@@ -216,11 +216,10 @@ pub(crate) fn deliver_inline_provider_reply(
     }
 }
 
-/// The ChatGPT / Codex card shows inside Step 2 until the person collapses it or confirms a connection.
+/// The ChatGPT / Codex card shows inside Step 2 until the person collapses it or goes on.
 pub(crate) fn codex_route_open(s: &App) -> bool {
     s.onboarding_ui.open
         && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
-        && s.onboarding_ui.connected.is_none()
         && (s.onboarding_ui.provider_choice == Some(OnboardingProviderChoice::OpenAiSignIn)
             || (s.providers_ui.chooser.method.is_some() && s.providers_ui.codex.chosen))
 }
@@ -475,6 +474,9 @@ impl OnboardingHost for App {
     }
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
+    }
+    fn leading_cluster_offset(&self) -> f32 {
+        aiden_shell::look::leading_cluster_offset_for(self.window_chrome)
     }
     fn window_controls_inset(&self) -> f32 {
         aiden_shell::look::window_controls_inset(self.window_chrome, self.shell_cores.window.full_screen)

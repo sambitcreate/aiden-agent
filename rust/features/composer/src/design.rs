@@ -151,16 +151,7 @@ pub fn empty_design_comments_sentence(count: usize) -> &'static str {
 
 /// Remaining inline byte budget across `attachments`.
 fn inline_bytes_remaining(attachments: &[Attachment]) -> u64 {
-    let inline: Vec<InlineAttachment<'_>> = attachments
-        .iter()
-        .map(|a| {
-            if a.kind == AttachmentKind::Image {
-                InlineAttachment::Image { size: a.size }
-            } else {
-                InlineAttachment::Text { text: a.text.as_deref() }
-            }
-        })
-        .collect();
+    let inline: Vec<InlineAttachment<'_>> = attachments.iter().map(InlineAttachment::from).collect();
     attachment_inline_bytes_remaining(&inline)
 }
 

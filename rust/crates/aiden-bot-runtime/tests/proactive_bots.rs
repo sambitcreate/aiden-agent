@@ -33,7 +33,8 @@ use aiden_bot_runtime::durable_harness::{
 };
 use aiden_bot_runtime::error::{BotError, BotSignal};
 use aiden_bot_runtime::harness_host::{
-    BOT_SESSION_FILE, BotHarnessHostCreateResult, BotHarnessHostOptions, bot_directory_name, create_bot_harness_host,
+    BOT_SESSION_FILE, BotHarnessHostCreateResult, BotHarnessHostOptions, SessionSlot, bot_directory_name,
+    create_bot_harness_host,
 };
 use aiden_bot_runtime::live_projection::{
     LiveTranscriptEntry, create_bot_transcript_checkpoint, project_bot_transcript_full,
@@ -393,8 +394,8 @@ async fn b20_routine_no_update_await_event_direct_routines_and_projection() {
     assert!(tracker.consume("bot:p1", "routine:r1:100"));
     assert!(!tracker.consume("bot:p1", "routine:r1:100"));
     // Durable consumption works across restart and is strictly one-shot.
-    assert!(service.consume_routine_no_update("bot:p1", "routine:r1:100").await.unwrap());
-    assert!(!service.consume_routine_no_update("bot:p1", "routine:r1:100").await.unwrap());
+    assert!(service.consume_routine_no_update_in(&SessionSlot::main("bot:p1"), "routine:r1:100").await.unwrap());
+    assert!(!service.consume_routine_no_update_in(&SessionSlot::main("bot:p1"), "routine:r1:100").await.unwrap());
 
     // `live_projection`: routine-no-update entries are hidden and a silent notice targeting entry 1 hides
     // the routine turn without hiding a subsequent person turn (entry 3).

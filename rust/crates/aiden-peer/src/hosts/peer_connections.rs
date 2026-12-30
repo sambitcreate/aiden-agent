@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::freeze_notice::peer_host_freeze_notice;
 use crate::routes::PeerRouteKind;
 use crate::types::{
     PeerBlockedReason, PeerConnectionFailure, PeerConnectionState, PeerDiscoveredDevice, PeerFeedState, PeerHostStatus,
@@ -40,7 +41,7 @@ pub struct PeerHostPresentation {
     pub needs_repair: bool,
 }
 
-fn seconds_text(ms: i64) -> String {
+pub(super) fn seconds_text(ms: i64) -> String {
     let value = ((ms as f64) / 1_000.0).ceil() as i64;
     let clamped = value.max(1);
     if clamped == 1 { "1 second".to_owned() } else { format!("{clamped} seconds") }
@@ -127,15 +128,25 @@ pub fn peer_host_presentation(
                 if status.feed != PeerFeedState::Live || status.stale {
                     return idle("Syncing chats", PeerConnectionTone::Blue);
                 }
-                return idle("Ready", PeerConnectionTone::Green);
+                return PeerHostPresentation {
+                    detail: peer_host_freeze_notice(host, status.last_event_loop_stall.as_ref(), now_ms)
+                        .map(|notice| notice.description),
+                    ..idle("Ready", PeerConnectionTone::Green)
+                };
             }
             PeerSupervisorState::Backoff { retry_at, .. } => {
+                let freeze = (status.failure == Some(PeerConnectionFailure::Timeout))
+                    .then(|| peer_host_freeze_notice(host, status.last_event_loop_stall.as_ref(), now_ms))
+                    .flatten();
                 return PeerHostPresentation {
                     label: "Reconnecting".to_owned(),
                     tone: PeerConnectionTone::Warning,
                     detail: Some(format!(
                         "{} Trying again in {}.",
-                        peer_connection_recovery(host, status.failure),
+                        freeze.map_or_else(
+                            || peer_connection_recovery(host, status.failure),
+                            |notice| notice.description
+                        ),
                         seconds_text(retry_at - now_ms)
                     )),
                     can_reconnect: true,

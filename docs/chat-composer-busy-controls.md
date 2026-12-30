@@ -112,3 +112,11 @@ A message takes up to 10 review comments (a note on lines of a file or a diff) a
 ## Desktop question countdown
 
 While a question with a deadline is open, the desktop composer shows one countdown above the question card. Chat updates preserve the current answer and update that countdown in place. Answering or dismissing the question removes the countdown; a later question starts with its own card and countdown.
+
+## Attached PDFs
+
+A PDF up to 8 MB can be picked, dropped or pasted into a message, 16 MB of images and PDFs together. A file without the `.pdf` ending counts as one when it begins like one. An empty, damaged, too large or password-protected PDF is refused with its reason; one that only limits printing or copying is taken. The chip says how the chosen model reads it: **Native PDF** when the catalog lists both image and PDF input, **Text only** when it doesn't, and **PDF** when nothing is known about the model. A draft, a queued message, an early Stop and **Edit in fork** keep the PDF with its words.
+
+In the Rust app `rust/crates/aiden-pdf` recognises a PDF and reads its text: at most 100,000 characters, 200 pages, 16 MiB unpacked (4 MiB from one stream), 20,000 objects and 5 seconds, always off the window's thread, with the last 64 texts kept in memory. The bytes come from strangers, so nothing in it recurses and every scan counts against the time limit. Text of files that are encrypted without a password, and text inside form XObjects, is not read.
+
+`QuickChatBridge::pdf_attachments` is the one switch of the feature for both windows. It stays off, and a PDF is refused like any other unknown file, until models are sent PDFs. Bots answer "Bots take photos and text files for now."; phones and paired computers take images and text only (`docs/aiden-remote-api-v1.md`).

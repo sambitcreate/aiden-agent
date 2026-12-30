@@ -305,6 +305,7 @@ pub fn peer_operation_request(value: &Value) -> Result<PeerRequest, String> {
                 | "resourceId"
                 | "itemId"
                 | "workspaceId"
+                | "filePath"
                 | "cursor"
                 | "before"
                 | "limit"
@@ -390,6 +391,13 @@ pub fn peer_operation_request(value: &Value) -> Result<PeerRequest, String> {
             let ws_raw = input.get("workspaceId").and_then(Value::as_str).unwrap_or_default();
             let ws = encode_uri_component(&host_identifier(ws_raw)?);
             format!("/workspaces/{ws}/files/{}", id()?)
+        }
+        // Revision 77. An older host answers 404 `not_found`; its files are listed instead.
+        "fileByPath" => {
+            let workspace = input.get("workspaceId").and_then(Value::as_str).unwrap_or_default();
+            let workspace = encode_uri_component(&host_identifier(workspace)?);
+            let path = encode_uri_component(&peer_text(input.get("filePath"), 1_024)?);
+            format!("/workspaces/{workspace}/files/by-path?path={path}")
         }
         "git" => format!("/workspaces/{}/git/review", id()?),
         "messagesWindow" => {
@@ -772,6 +780,7 @@ fn operation_id_for(op: &str) -> Option<&'static str> {
         "approval" => "getStreamApproval",
         "files" => "listWorkspaceFiles",
         "file" => "readWorkspaceFile",
+        "fileByPath" => "readWorkspaceFileByPath",
         "git" => "reviewGitWorkspace",
         "createChat" => "createChat",
         "send" => "startTurn",

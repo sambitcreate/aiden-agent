@@ -6,6 +6,8 @@
 //
 // Run from the repository root:
 //   node --import tsx rust/tools/ts-fixtures/agent/orchestration-prefix.mjs
+// `--ts-root <checkout> --ts-commit <sha>` reads another checkout, such as one of `main`. The texts
+// come from its main/ alone; the request bodies are made by this repository's Pi packages.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,19 +18,19 @@ import { createInitialSystemMessage, normalizeContext, toToolDeclaration } from 
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import { preflight, repoRoot } from "../lib/preflight.mjs";
+import { tsRootFor } from "../lib/preflight.mjs";
 import { writeFixture } from "../lib/fixture.mjs";
 
-preflight(["typebox"]);
+const ts = tsRootFor(["typebox", "tsx"]);
 
-const assemblyMod = await import(pathToFileURL(join(repoRoot, "main/services/chat-prompt-assembly.ts")).href);
-const sectionsMod = await import(pathToFileURL(join(repoRoot, "main/services/chat-prompt-sections.ts")).href);
-const secretMod = await import(pathToFileURL(join(repoRoot, "main/services/prompt-section-secret.ts")).href);
-const mcpInstructionsMod = await import(pathToFileURL(join(repoRoot, "main/services/mcp-server-instructions.ts")).href);
-const mcpIdentityMod = await import(pathToFileURL(join(repoRoot, "main/services/mcp-tool-identity.ts")).href);
-const memoryContextMod = await import(pathToFileURL(join(repoRoot, "main/services/memory-context.ts")).href);
-const frozenStateMod = await import(pathToFileURL(join(repoRoot, "main/services/chat-frozen-state.ts")).href);
-const cacheBreakpointsMod = await import(pathToFileURL(join(repoRoot, "main/services/prompt-cache-breakpoints.ts")).href);
+const assemblyMod = await import(pathToFileURL(join(ts, "main/services/chat-prompt-assembly.ts")).href);
+const sectionsMod = await import(pathToFileURL(join(ts, "main/services/chat-prompt-sections.ts")).href);
+const secretMod = await import(pathToFileURL(join(ts, "main/services/prompt-section-secret.ts")).href);
+const mcpInstructionsMod = await import(pathToFileURL(join(ts, "main/services/mcp-server-instructions.ts")).href);
+const mcpIdentityMod = await import(pathToFileURL(join(ts, "main/services/mcp-tool-identity.ts")).href);
+const memoryContextMod = await import(pathToFileURL(join(ts, "main/services/memory-context.ts")).href);
+const frozenStateMod = await import(pathToFileURL(join(ts, "main/services/chat-frozen-state.ts")).href);
+const cacheBreakpointsMod = await import(pathToFileURL(join(ts, "main/services/prompt-cache-breakpoints.ts")).href);
 
 function textTool(name, description) {
   return {

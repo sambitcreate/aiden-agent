@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::open_work::stop::BotLinkedInput;
+
 /// Open work item lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +76,15 @@ impl BotOpenWorkSource {
             Self::Person { submission_id, .. } | Self::Peer { submission_id, .. } => submission_id.as_deref(),
             Self::Routine { submission_id, .. } => Some(submission_id.as_str()),
         }
+    }
+
+    /// The accepted input behind this work, if there is one.
+    pub fn linked_input(&self) -> Option<BotLinkedInput<'_>> {
+        let request_id = match self {
+            Self::Routine { run_id, .. } => Some(run_id.as_str()),
+            Self::Person { .. } | Self::Peer { .. } => None,
+        };
+        self.submission_id().map(|submission_id| BotLinkedInput { submission_id, request_id })
     }
 
     /// Linked entry id if present.

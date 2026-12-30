@@ -76,7 +76,7 @@ async fn profile_host(
     let host = host_for(
         profile,
         faux,
-        Arc::new(move |id| registry_with(handoff_entries(id, &handoffs_for, BotHandoffDeps::default()))),
+        Arc::new(move |id| registry_with(handoff_entries(id.bot_id(), &handoffs_for, BotHandoffDeps::default()))),
         None,
     );
     let opened = host.open(bot_id).await.unwrap();
@@ -120,7 +120,9 @@ fn handoff_scenario_child() {
         let host = host_for(
             Path::new(&profile),
             faux,
-            Arc::new(move |id| registry_with(handoff_entries(id, &handoffs_for_registry, BotHandoffDeps::default()))),
+            Arc::new(move |id| {
+                registry_with(handoff_entries(id.bot_id(), &handoffs_for_registry, BotHandoffDeps::default()))
+            }),
             None,
         );
         let opened = host.open(&bot_id).await.unwrap();

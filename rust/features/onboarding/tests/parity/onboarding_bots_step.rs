@@ -677,11 +677,9 @@ fn google_repair_saves_the_missing_key_requests_chat_access_and_confirms_a_usabl
     assert!(h.click(GOOGLE_SCOPE_SAVE_KEY));
     h.settle();
     assert!(h.by_key(GOOGLE_ACCESS_DIALOG_KEY).is_none());
-    assert!(has_text(&h, "Google is ready for chat"));
 
-    // Continue records provider progress for google and enters Project folder & safety.
-    assert!(h.click(NEXT_KEY));
-    h.settle();
+    // Allowing chat records provider progress for google and enters Project folder & safety
+    // (`949c8031c2:renderer/components/onboarding-flow.tsx:1363-1397`).
     assert!(h.by_role("heading", "Project folder & safety").is_some());
     assert!(
         h.state().onboarding.calls.contains(&FakeCall::Progress(SatisfiedStep::Provider, Some("google".to_owned())))
@@ -710,7 +708,8 @@ fn google_with_a_key_reviews_chat_access_without_a_false_connection() {
     assert!(h.click(GOOGLE_SCOPE_SAVE_KEY));
     h.settle();
     assert!(h.by_key(GOOGLE_ACCESS_DIALOG_KEY).is_none());
-    assert!(h.state().onboarding.ui.connected.is_none());
+    assert_eq!(h.state().onboarding.ui.index, 1);
+    assert_eq!(h.state().onboarding.ui.ready_provider_id, None);
     assert_eq!(h.state().onboarding.ui.provider_error, None);
 
     // A failed save keeps the dialog, its choice and the reason.

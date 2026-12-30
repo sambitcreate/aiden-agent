@@ -31,6 +31,13 @@ pub struct PrimaryNav<S> {
     pub on_navigate: Navigate<S>,
 }
 
+/// `BotSidebarIcon` (`renderer/components/bot-avatar.tsx:205`), 20 px beside the 18 px glyphs.
+static BOT_ICON: rune::Icon = rune::Icon {
+    name: "bot-sidebar",
+    view: 24.0,
+    body: r#"<path d="M12 2.9C14.8 2.9 15.5 5 17.8 5.8C20.1 6.6 21.1 8.8 20 10.9C19.2 12.5 20.5 14.1 19.1 16.5C17.9 18.7 15.9 18.2 13.6 19.6C11.3 21 9.7 19.3 7.3 19.1C4.9 18.8 4.2 16.7 4.4 14.4C4.6 12.4 2.9 11.2 4 8.9C5 6.6 7.1 6.7 8.6 5C9.6 3.7 10.6 2.9 12 2.9Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"/><ellipse cx="9.2" cy="11.3" rx="1.05" ry="1.45" fill="currentColor"/><ellipse cx="14.8" cy="11.3" rx="1.05" ry="1.45" fill="currentColor"/>"#,
+};
+
 /// New Agent's key, and the chevron's.
 pub const NEW_AGENT_KEY: &str = "nav-new-agent";
 pub const NEW_CHAT_IN_KEY: &str = "nav-new-chat-in";
@@ -41,7 +48,7 @@ impl<S: 'static> PrimaryNav<S> {
         let new_agent = list_item(
             NEW_AGENT_KEY,
             "New Agent",
-            Some(&lucide::SQUARE_PEN),
+            Some((&lucide::SQUARE_PEN, 18.0)),
             false,
             self.new_agent_disabled,
             None,
@@ -93,7 +100,7 @@ impl<S: 'static> PrimaryNav<S> {
             nav = nav.child(list_item(
                 "nav-scheduled",
                 "Scheduled",
-                Some(&lucide::CLOCK_3),
+                Some((&lucide::CLOCK_3, 18.0)),
                 path == "/scheduled",
                 false,
                 None,
@@ -107,7 +114,7 @@ impl<S: 'static> PrimaryNav<S> {
             nav = nav.child(list_item(
                 "nav-bots",
                 "Bots",
-                Some(&lucide::BOT),
+                Some((&BOT_ICON, 20.0)),
                 current,
                 false,
                 None,
@@ -121,7 +128,7 @@ impl<S: 'static> PrimaryNav<S> {
             nav = nav.child(list_item(
                 "nav-images",
                 "Images",
-                Some(&lucide::IMAGES),
+                Some((&lucide::IMAGES, 18.0)),
                 current,
                 false,
                 None,

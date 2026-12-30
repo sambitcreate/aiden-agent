@@ -1,7 +1,7 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/remote-foundation/routes.mjs",
-    "tsCommit": "29ecc21cd",
+    "tsCommit": "949c8031c",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures remote-foundation`."
   },
@@ -226,6 +226,9 @@
     "workspaceFiles": [
       "/workspaces/:id/files"
     ],
+    "workspaceFileByPath": [
+      "/workspaces/:id/files/by-path"
+    ],
     "workspaceFile": [
       "/workspaces/:id/files/:fileId"
     ],
@@ -240,6 +243,7 @@
       "/scheduled-tasks/mcp-servers",
       "/scheduled-tasks/settings",
       "/scheduled-tasks/:id/runs",
+      "/scheduled-tasks/:id/test-check",
       "/scheduled-tasks/:id/:action",
       "/scheduled-tasks/:id"
     ],
