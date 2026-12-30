@@ -16,6 +16,8 @@ use aiden_rune_test::Harness;
 use rune::{Cx, El, TextEdit};
 use serde_json::{Value, json};
 
+mod look;
+
 use super::{all_text, field, has_role_name, kit, mount_with, set_text, states, subtree_text};
 
 type Effects = Vec<RemoteBotChatEffect>;
@@ -1229,6 +1231,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
             render_markdown: Some(Rc::new(|key, body, _, _| {
                 el().key(format!("custom-md-{key}")).child(text(format!("MD:{body}")))
             })),
+            ..RemoteBotChatViewHooks::default()
         };
         remote_bot_chat_view_with_hooks(
             &s.view,

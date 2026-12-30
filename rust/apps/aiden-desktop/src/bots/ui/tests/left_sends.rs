@@ -140,3 +140,55 @@ fn a_message_that_may_have_arrived_is_sent_again_under_its_key_after_the_person_
     h.press("Enter");
     assert_eq!(messages(&h), [first]);
 }
+
+/// The saved words of the paired Bot's box, as an Aiden that opens now would read them.
+fn after_a_restart(h: &Harness<App>) -> String {
+    let store =
+        aiden_composer_core::draft_store::DraftStore::new(UiStateDraftStorage::new(h.state().paths.user_data.clone()));
+    store.load(&remote_bot_draft_key("host-studio", "bot-remote-1")).text
+}
+
+/// rust-only (`markComposerSubmission` and `settleComposerSubmission`,
+/// renderer/lib/composer-draft-store.ts:142-165): when Aiden closes before the paired computer has
+/// taken a message, its words are in the box again; once it has them, they are gone.
+#[test]
+fn the_words_on_their_way_outlive_the_app_until_the_paired_computer_has_them() {
+    for left in [false, true] {
+        let (_dir, mut h) = opened("idle");
+        send(&mut h, "What is wrong here?", "Pasted image.png", "image", "AAAA");
+        let [key] = uploads(&h).try_into().expect("one picture on its way");
+        assert_eq!(in_the_box(&h).0, "");
+        assert_eq!(after_a_restart(&h), "What is wrong here?");
+        if left {
+            go(&mut h, BOTS_PATH);
+            assert_eq!(after_a_restart(&h), "What is wrong here?");
+            // Opened again meanwhile, the message shows once: on its way, not in the box.
+            go(&mut h, CHAT);
+            assert_eq!(in_the_box(&h).0, "");
+            go(&mut h, BOTS_PATH);
+        }
+        answer(&mut h, RemoteBotIncoming::PhotoUploaded { send_key: key.clone(), result: Ok(Some("up-1".to_owned())) });
+        assert_eq!(after_a_restart(&h), "What is wrong here?");
+        answer(&mut h, RemoteBotIncoming::SendResult { key, result: Ok(()) });
+        assert_eq!(after_a_restart(&h), "");
+        go(&mut h, CHAT);
+        assert_eq!(in_the_box(&h).0, "");
+    }
+}
+
+/// rust-only (`loadComposerDraft`, renderer/lib/composer-draft-store.ts:121): what was typed since
+/// stays the draft while the message goes, and after it arrived.
+#[test]
+fn words_typed_while_a_message_goes_stay_the_draft() {
+    let (_dir, mut h) = opened("idle");
+    send(&mut h, "Read this", "note.txt", "text", "Lentils");
+    let [(key, _)] = messages(&h).try_into().expect("one message on its way");
+    h.type_text("And then?");
+    assert_eq!(after_a_restart(&h), "And then?");
+    go(&mut h, BOTS_PATH);
+    go(&mut h, CHAT);
+    assert_eq!(in_the_box(&h).0, "And then?");
+    answer(&mut h, RemoteBotIncoming::SendResult { key, result: Ok(()) });
+    assert_eq!(in_the_box(&h).0, "And then?");
+    assert_eq!(after_a_restart(&h), "And then?");
+}

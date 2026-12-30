@@ -9,14 +9,14 @@ use super::*;
 const BOX: &str = "bcp-composer";
 const CARD: &str = "bcp-composer-card";
 
-fn launch(workspace: &str) -> AppHarness {
+pub(super) fn launch(workspace: &str) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace(workspace));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
     app
 }
 
-fn new_bot(app: &mut AppHarness, name: &str) -> String {
+pub(super) fn new_bot(app: &mut AppHarness, name: &str) -> String {
     let id = create_bot(app, name);
     app.wait_until("the self-intro finished", |a| {
         let pane = &a.state().bots_ui.chat_pane;
@@ -147,18 +147,45 @@ fn each_bot_keeps_what_was_typed_and_attached_and_the_words_outlive_a_restart() 
 
 /// ⌘↩ as a window host delivers it, its repeats while it is held down too.
 fn hold_allow(app: &mut AppHarness, repeat: bool) {
+    answer_key(app, true, repeat);
+}
+
+/// ⌘↩ (`allow`) or ⌘⌫.
+pub(super) fn answer_key(app: &mut AppHarness, allow: bool, repeat: bool) {
     let mac = cfg!(target_os = "macos");
     let mods = rune::Mods { cmd: true, logo: mac, ctrl: !mac, ..rune::Mods::default() };
+    let (code, key) = if allow {
+        (rune::PhysicalKeyCode::Enter, rune::Key::Enter)
+    } else {
+        (rune::PhysicalKeyCode::Backspace, rune::Key::Backspace)
+    };
     let input = rune::PhysicalInput::Key {
-        key: rune::PhysicalKeyCode::Enter,
+        key: code,
         mods,
         pressed: true,
         repeat,
         text: None,
         consumed_mods: rune::Mods::default(),
     };
-    app.h.rt.physical_key_input(input, rune::KeyEvent { key: rune::Key::Enter, mods }, None);
+    app.h.rt.physical_key_input(input, rune::KeyEvent { key, mods }, None);
     app.pump();
+}
+
+/// The Bot waits for an answer to one tool call, on a thread of its own.
+pub(super) fn ask(
+    app: &AppHarness,
+    bot_id: &str,
+    wait: &str,
+    command: &str,
+) -> std::thread::JoinHandle<BotApprovalAnswer> {
+    let mut request = BotApprovalRequest::new(bot_id, wait, wait, "shell", command, command);
+    request.arguments_hash = Some(wait.to_owned());
+    request.run_hash = Some("run".to_owned());
+    let answer = app.state().services.bots.runtime.approvals.request(request);
+    std::thread::spawn(move || {
+        let waits = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        waits.block_on(answer).expect("answered").answer
+    })
 }
 
 /// rust-only (`approvalShortcutForKey` refuses a repeat, renderer/lib/approval-shortcuts.ts:24): a held
@@ -168,19 +195,8 @@ fn a_held_key_answers_only_the_card_it_was_pressed_on() {
     let mut app = launch("Bot Held Key E2E");
     let bot_id = new_bot(&mut app, "Meal Planner");
     let runtime = std::sync::Arc::clone(&app.state().services.bots.runtime);
-    let ask = |wait: &str, command: &str| {
-        let mut request = BotApprovalRequest::new(&bot_id, wait, wait, "shell", command, command);
-        request.arguments_hash = Some(wait.to_owned());
-        request.run_hash = Some("run".to_owned());
-        let answer = runtime.approvals.request(request);
-        // The Bot waits for its answer on a thread of its own.
-        std::thread::spawn(move || {
-            let waits = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-            waits.block_on(answer).expect("answered").answer
-        })
-    };
-    let first = ask("wait-1", "List the pantry");
-    let second = ask("wait-2", "Delete the pantry");
+    let first = ask(&app, &bot_id, "wait-1", "List the pantry");
+    let second = ask(&app, &bot_id, "wait-2", "Delete the pantry");
     let on_show = |a: &AppHarness| a.state().bots_ui.chat_pane.approval_on_keys();
     app.wait_until("the first card", |a| on_show(a).as_deref() == Some("wait-1"));
     app.h.focus(BOX);
@@ -201,4 +217,62 @@ fn a_held_key_answers_only_the_card_it_was_pressed_on() {
     assert!(waiting().is_empty(), "a new press answers it");
     let answers = [first, second].map(|answer| answer.join().expect("answered"));
     assert_eq!(answers, [BotApprovalAnswer::Allow, BotApprovalAnswer::Allow]);
+}
+
+/// rust-only (`useApprovalShortcuts` listens on the window, `approvalShortcutTargetIsFree`,
+/// renderer/lib/approval-shortcuts.ts:67-79): ⌘↩ and ⌘⌫ answer the Bot from the whole page, but never
+/// from another text field, over an open menu, or while the message box holds something.
+#[test]
+fn the_approval_keys_answer_from_the_whole_page() {
+    let mut app = launch("Bot Page Keys E2E");
+    let bot_id = new_bot(&mut app, "Meal Planner");
+    let on_show = |a: &AppHarness| a.state().bots_ui.chat_pane.approval_on_keys();
+    let waits = |a: &AppHarness| a.state().services.bots.runtime.approvals.pending(Some(&bot_id)).len();
+
+    // Nothing has the keyboard.
+    let first = ask(&app, &bot_id, "wait-1", "List the pantry");
+    app.wait_until("the first card", |a| on_show(a).is_some());
+    app.h.update(|_, tx| tx.blur());
+    app.pump();
+    assert_eq!(app.h.focused(), None);
+    answer_key(&mut app, true, false);
+    app.wait_until("the first answer", |a| waits(a) == 0);
+    assert_eq!(first.join().expect("answered"), BotApprovalAnswer::Allow);
+
+    // A button of the header has it.
+    let second = ask(&app, &bot_id, "wait-2", "Delete the pantry");
+    app.wait_until("the second card", |a| on_show(a).is_some());
+    app.h.focus("bot-more-trigger");
+    assert!(app.h.focused().is_some_and(|key| key.contains("bot-more-trigger")));
+    app.click_key("bot-more-trigger");
+    assert!(app.state().bots_ui.chat_header.menu_open);
+    answer_key(&mut app, false, false);
+    assert_eq!(waits(&app), 1, "the open menu has the keys");
+    app.press("Escape");
+    app.pump();
+
+    app.press("mod+f");
+    app.pump();
+    app.type_text("pantry");
+    answer_key(&mut app, false, false);
+    answer_key(&mut app, true, false);
+    assert_eq!(waits(&app), 1, "the find field has the keys");
+    app.press("Escape");
+    app.pump();
+
+    app.h.focus(BOX);
+    app.type_text("And lemons");
+    app.h.focus("bot-more-trigger");
+    answer_key(&mut app, false, false);
+    assert_eq!(waits(&app), 1, "the message box holds words");
+    app.h.focus(BOX);
+    for _ in 0.."And lemons".len() {
+        app.press("Backspace");
+    }
+    app.pump();
+    assert_eq!(boxed(&app), "");
+    app.h.focus("bot-more-trigger");
+    answer_key(&mut app, false, false);
+    app.wait_until("the second answer", |a| waits(a) == 0);
+    assert_eq!(second.join().expect("answered"), BotApprovalAnswer::Deny);
 }

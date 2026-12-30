@@ -1,0 +1,291 @@
+{
+ "about": "bot-chat/bot-chat-events: main's Bot chat, state events.",
+ "now": 1767225660000,
+ "channels": {
+  "bots:list": [
+   {
+    "id": "bot-planner",
+    "revision": "rev-1",
+    "name": "Planner",
+    "description": "Plans meals",
+    "instructions": "Plans meals.",
+    "avatar": {
+     "version": 1,
+     "shape": "wisp",
+     "color": "lilac"
+    },
+    "createdAt": 1,
+    "updatedAt": 1767225600000
+   },
+   {
+    "id": "bot-inbox",
+    "revision": "rev-1",
+    "name": "Inbox Helper",
+    "description": "Reads mail",
+    "instructions": "Reads mail.",
+    "avatar": {
+     "version": 1,
+     "shape": "wisp",
+     "color": "lilac"
+    },
+    "createdAt": 1,
+    "updatedAt": 1767225600000
+   }
+  ],
+  "bots:get": {
+   "$byArg": {
+    "bot-planner": {
+     "id": "bot-planner",
+     "revision": "rev-1",
+     "name": "Planner",
+     "description": "Plans meals",
+     "instructions": "Plans meals.",
+     "avatar": {
+      "version": 1,
+      "shape": "wisp",
+      "color": "lilac"
+     },
+     "createdAt": 1,
+     "updatedAt": 1767225600000
+    },
+    "bot-inbox": {
+     "id": "bot-inbox",
+     "revision": "rev-1",
+     "name": "Inbox Helper",
+     "description": "Reads mail",
+     "instructions": "Reads mail.",
+     "avatar": {
+      "version": 1,
+      "shape": "wisp",
+      "color": "lilac"
+     },
+     "createdAt": 1,
+     "updatedAt": 1767225600000
+    }
+   }
+  },
+  "bots:live:subscribe": {
+   "botId": "bot-planner",
+   "epoch": "epoch-1",
+   "seq": 0,
+   "entries": [
+    {
+     "id": "s1",
+     "type": "user",
+     "text": "Every Monday, send me the plan at 8.",
+     "imageCount": 0,
+     "at": 1767225600000
+    },
+    {
+     "id": "p1",
+     "type": "routine_proposal",
+     "status": "pending",
+     "proposal": {
+      "proposalId": "prop-1",
+      "name": "Monday meal plan",
+      "prompt": "Plan dinners for the week and post them here.",
+      "summary": "Plan the week’s dinners and post them here",
+      "schedule": {
+       "kind": "cron",
+       "cron": "0 8 * * 1",
+       "timezone": "UTC"
+      },
+      "when": "Every Monday at 8:00 AM"
+     },
+     "at": 1767225600000
+    },
+    {
+     "id": "m1",
+     "type": "memory_update",
+     "targets": [
+      "user"
+     ],
+     "source": "turn",
+     "text": "Cooks on weeknights.",
+     "at": 1767225600000
+    },
+    {
+     "id": "l1",
+     "type": "lesson_learned",
+     "status": "active",
+     "lesson": {
+      "lessonId": "les-1",
+      "lesson": "Keep Tuesdays light"
+     },
+     "at": 1767225600000
+    },
+    {
+     "id": "w1",
+     "type": "wake_up",
+     "wakeUpId": "wake-1",
+     "fireAt": 1767229200000,
+     "at": 1767225600000
+    },
+    {
+     "id": "cc",
+     "type": "connect_card",
+     "card": {
+      "type": "connect_card",
+      "pluginId": "notion",
+      "reason": "Your recipes are in Notion, and I can’t read them yet.",
+      "status": "pending"
+     }
+    },
+    {
+     "id": "set",
+     "type": "settings_change",
+     "status": "pending",
+     "change": {
+      "changeId": "chg-1",
+      "mode": "applied",
+      "fields": [
+       "name"
+      ],
+      "lines": [
+       "Name: Chef → Planner"
+      ]
+     },
+     "at": 1767225600000
+    },
+    {
+     "id": "rep",
+     "type": "routine_report",
+     "routineId": "rt-1",
+     "routineName": "Pantry check",
+     "runId": "run-1",
+     "text": "Rice and eggs are running low. I added both to the list.",
+     "at": 1767225600000
+    },
+    {
+     "id": "skip",
+     "type": "routines_skipped",
+     "since": 1767139200000,
+     "routines": [
+      {
+       "routineId": "rt-1",
+       "name": "Pantry check",
+       "count": 2
+      }
+     ],
+     "at": 1767225600000
+    },
+    {
+     "id": "n1",
+     "type": "notice",
+     "notice": "session_reset"
+    },
+    {
+     "id": "ho",
+     "type": "handoff_result",
+     "kind": "action",
+     "outcome": "done",
+     "action": "Pick a delivery slot",
+     "note": "Thursday, 6 pm",
+     "at": 1767225600000
+    },
+    {
+     "id": "peer",
+     "type": "peer",
+     "exchangeId": "ex-1",
+     "direction": "sent",
+     "peerBotId": "bot-inbox",
+     "peerName": "Inbox Helper",
+     "messageKind": "question",
+     "at": 1767225600000
+    },
+    {
+     "id": "fail",
+     "type": "failed_turn",
+     "retryText": "Try the shop again",
+     "errorMessage": "The provider closed the connection.",
+     "at": 1767225600000
+    }
+   ],
+   "partial": null,
+   "state": {
+    "kind": "idle"
+   },
+   "question": null,
+   "handoff": null,
+   "accessRequest": null,
+   "plan": null,
+   "activity": null,
+   "queued": [],
+   "activeRoutines": []
+  },
+  "bots:live:unsubscribe": null,
+  "bots:live:summary": {
+   "$byArg": {
+    "bot-planner": {
+     "botId": "bot-planner",
+     "preview": "Done. Breakfasts are at the end of the list.",
+     "updatedAt": 1767225600000,
+     "state": {
+      "kind": "idle"
+     },
+     "needsYou": false,
+     "lastReplyAt": 1767225600000
+    },
+    "bot-inbox": {
+     "botId": "bot-inbox",
+     "preview": null,
+     "updatedAt": null,
+     "state": {
+      "kind": "idle"
+     },
+     "needsYou": false,
+     "lastReplyAt": null
+    }
+   }
+  },
+  "bots:pendingApprovals": [],
+  "profile:get": {
+   "name": "E2E Local User"
+  },
+  "mcp:list": [],
+  "mcp:presets": [],
+  "bots:getCanonicalPhoto": null,
+  "bots:browser:workspace": null,
+  "bots:routines:list": [],
+  "botComputers:status": {
+   "setup": {
+    "kind": "not_set_up"
+   },
+   "settings": {
+    "maxRunning": 2,
+    "idleStopMinutes": 10,
+    "defaultComputerMode": "shared"
+   },
+   "diskUsedBytes": 0,
+   "vms": [],
+   "computers": [],
+   "requirements": {
+    "downloadBytes": 1,
+    "baseDiskBytes": 1,
+    "setupFreeBytes": 1,
+    "memoryPerComputerBytes": 1,
+    "baseVersion": "13",
+    "maxRunningLimit": 2
+   }
+  },
+  "providers:list": [
+   {
+    "id": "custom:lmstudio",
+    "kind": "openai",
+    "label": "LM Studio (local)",
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "deployment": "local",
+    "models": [
+     "aiden-e2e-vision"
+    ],
+    "defaultModel": "aiden-e2e-vision",
+    "needsKey": false,
+    "hasKey": false
+   }
+  ],
+  "providers:refreshIfStale": {
+   "providers": [],
+   "errors": []
+  }
+ }
+}

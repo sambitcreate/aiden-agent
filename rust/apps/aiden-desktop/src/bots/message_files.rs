@@ -189,7 +189,7 @@ fn stage_remote(app: &mut App, host_id: &str, bot_id: &str, files: Vec<Attachmen
     let active = app.bots_ui.remote_bot.as_mut();
     if let Some(active) = active.filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id) {
         active.state.add_attachments(incoming.collect());
-        save_remote_draft(app, host_id, bot_id);
+        save_remote_draft(app);
     }
     show_remote_bot_notices(app);
     app.sync();

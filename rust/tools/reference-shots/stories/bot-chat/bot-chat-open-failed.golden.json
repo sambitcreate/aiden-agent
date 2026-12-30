@@ -1,0 +1,25 @@
+{
+  "comment": "Main's Bot chat (renderer/main/bots/bot-chat-pane.tsx), compared by eye; the same fixture feeds rust/apps/aiden-desktop/tests/e2e/bot_live_chat/look.rs.",
+  "story": "bot-chat-open-failed",
+  "path": "/bots/bot-planner/chat",
+  "rune": {
+    "story": "bot-chat-open-failed",
+    "test": "rust/apps/aiden-desktop/tests/e2e/bot_live_chat/look.rs"
+  },
+  "sizes": [
+    "1280x900"
+  ],
+  "desktopHost": true,
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  },
+  "expect": {
+    "alert": true
+  }
+}

@@ -9,7 +9,7 @@ rust/apps/aiden-desktop/src/bots/remote.rs 3164
 rust/apps/aiden-desktop/src/bots/routine_events.rs 4829
 rust/apps/aiden-desktop/src/bots/runtime.rs 3094
 rust/apps/aiden-desktop/src/bots/tools.rs 6153
-rust/apps/aiden-desktop/src/bots/ui.rs 7604
+rust/apps/aiden-desktop/src/bots/ui.rs 7399
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
@@ -258,9 +258,8 @@ rust/crates/aiden-worktrees/src/file_io.rs 1506
 rust/crates/aiden-worktrees/src/remover.rs 1923
 rust/crates/aiden-worktrees/tests/parity/managed_worktree_lifecycle.rs 1875
 rust/features/bot-bubbles/src/heads.rs 2020
-rust/features/bots-pages/src/chat_pane.rs 3696
-rust/features/bots-pages/src/chat_pane_view.rs 2886
-rust/features/bots-pages/src/remote_bot_chat_view.rs 3900
+rust/features/bots-pages/src/chat_pane.rs 3662
+rust/features/bots-pages/src/remote_bot_chat_view.rs 2140
 rust/features/bots-pages/tests/parity/bot_chat_pane.rs 4324
 rust/features/bots/src/bot_create_flow.rs 1900
 rust/features/bots/src/bot_sidebar.rs 3198

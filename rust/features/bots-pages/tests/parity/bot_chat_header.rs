@@ -19,7 +19,7 @@ struct State {
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
     let (p, t, _) = kit();
-    let pill = bot_chat_name_pill(&s.header.bot_name, |st: &mut State, _tx| st.calls.push("profile"), &p, &t);
+    let pill = bot_chat_name_pill(&s.header.bot_name, None, |st: &mut State, _tx| st.calls.push("profile"), &p, &t);
     let actions = bot_chat_actions(
         &s.header,
         Rc::new(|st: &mut State, open: bool| {
