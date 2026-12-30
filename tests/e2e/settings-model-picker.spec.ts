@@ -175,7 +175,7 @@ test("every Settings destination renders and a one-model local inventory stays u
   const modelTrigger = page.getByRole("button", { name: /^Selected model:/u });
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settingsNavigation = page.getByRole("navigation", { name: "Settings" });
-  const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  const settingsSearch = page.getByRole("combobox", { name: "Search settings" });
   await expect(settingsSearch).toBeVisible();
 
   await settingsSearch.fill("not-a-real-settings-section");
