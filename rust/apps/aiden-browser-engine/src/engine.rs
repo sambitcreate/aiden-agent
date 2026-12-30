@@ -26,6 +26,7 @@ mod deferred;
 mod design_page;
 mod lifecycle;
 mod page_icon;
+mod pdf_page;
 mod profiles;
 
 const BASE_BG_COLOR: u32 = 0xFFFF_FFFF;
@@ -129,6 +130,9 @@ pub struct EngineManager {
     queued_loads: Vec<(String, String)>,
     /// The design canvas pages ([`design_page`]).
     design: design_page::DesignPages,
+    /// The session of the PDF pages ([`pdf_page`]), and how many there were.
+    pdf_context: Option<RequestContext>,
+    pdf_pages: u64,
     lifecycle: lifecycle::Lifecycle,
 }
 
@@ -210,6 +214,8 @@ impl EngineManager {
             cdp_scripts: HashMap::new(),
             queued_loads: Vec::new(),
             design: design_page::DesignPages::default(),
+            pdf_context: None,
+            pdf_pages: 0,
             lifecycle: lifecycle::Lifecycle::default(),
         }
     }
@@ -522,6 +528,7 @@ impl EngineManager {
                 )
             }
             "create_page" => (self.cmd_create_page(params), true),
+            "create_pdf_page" => (self.cmd_create_pdf_page(&params), true),
             "create_design_page" => (self.cmd_create_design_page(&params), true),
             "design_net_reply" | "design_fetch_reply" | "design_headers_reply" | "design_post" | "design_own_ports" => {
                 (self.cmd_design_message(method, &params), true)

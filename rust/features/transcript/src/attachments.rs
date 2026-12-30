@@ -11,11 +11,14 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{
     DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, dialog, menu,
 };
-use rune::{El, Key, KeyEvent, PointerEvent, Tx, col, el, icon, row, text};
+use aiden_ui::typo::weight;
+use std::rc::Rc;
+
+use rune::{El, Key, KeyEvent, PointerEvent, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::host::{AttachmentImage, TranscriptHost};
 use crate::strings::open_preview;
-use crate::ui::{ExpandedImage, ImageContextMenu};
+use crate::ui::{ExpandedImage, ExpandedImageItem, FullViewBody, ImageContextMenu};
 
 /// `VISUAL_SNAPSHOT_ID_PREFIX` (`renderer/shared/visual-snapshots.ts`).
 pub const VISUAL_SNAPSHOT_ID_PREFIX: &str = "visual-snapshot_";
@@ -104,26 +107,40 @@ pub use aiden_shared::attachment_contract::format_attachment_size as file_size;
 fn card(key: String, attachment: &Attachment, theme: &MarkdownTheme) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
+    let is_document = attachment.kind == AttachmentKind::Document;
     let glyph = if attachment.kind == AttachmentKind::Image {
         &aiden_icons::lucide::FILE_IMAGE
     } else {
         &aiden_icons::lucide::FILE_TEXT
     };
+    let size = file_size(attachment.size);
+    let (mark, name_font, detail) = if is_document {
+        let tile = row()
+            .size(32.0, 32.0)
+            .items_center()
+            .justify_center()
+            .radius(aiden_theme::generated::RADII.sm)
+            .fill(p.accent.alpha(0.15))
+            .child(icon(glyph, 16.0).color(p.accent_text));
+        (tile, TextStyle { weight: weight::MEDIUM, ..t.small }, format!("{size} · PDF"))
+    } else {
+        (row().child(icon(glyph, 16.0).color(p.text3)), t.small, size)
+    };
     row()
         .key(key)
         .min_w(0.0)
         .items_center()
-        .gap(8.0)
+        .gap(if is_document { 10.0 } else { 8.0 })
         .radius(aiden_theme::generated::RADII.menu)
         .fill(p.control)
         .px(10.0)
         .py(8.0)
-        .child(icon(glyph, 16.0).color(p.text3).a11y_hidden())
+        .child(mark.a11y_hidden())
         .child(
             col()
                 .min_w(0.0)
-                .child(text(attachment.name.as_str().to_owned()).font(t.small).color(p.text).truncate().max_w(224.0))
-                .child(text(file_size(attachment.size)).font(t.mini).color(p.text3)),
+                .child(text(attachment.name.as_str().to_owned()).font(name_font).color(p.text).truncate().max_w(224.0))
+                .child(text(detail).font(t.mini).color(p.text3)),
         )
 }
 
@@ -175,6 +192,15 @@ fn caption_row(item_key: &str, attachment: &Attachment, theme: &MarkdownTheme) -
         )
 }
 
+fn full_view_item(attachment: &Attachment, body: FullViewBody) -> ExpandedImageItem {
+    ExpandedImageItem {
+        attachment_id: attachment.id.clone(),
+        name: attachment.name.as_str().to_owned(),
+        size: attachment.size,
+        body,
+    }
+}
+
 /// An image's natural shape within the box its message gives it: 22.5rem by 20rem for an
 /// assistant image, 10rem tall for one the person sent. It is never upscaled.
 fn inline_box(width: f32, height: f32, user: bool) -> (f32, f32) {
@@ -202,8 +228,8 @@ pub fn view<H: TranscriptHost + 'static>(
         return None;
     }
     let p = &theme.pal;
-    // Pre-collect deduplicated ready inline images for lightbox carousel navigation (`#1128`).
-    let mut gallery_items: Vec<crate::ui::ExpandedImageItem> = Vec::new();
+    // Pre-collect deduplicated ready inline images and the PDFs that open for lightbox carousel navigation (`#1128`).
+    let mut gallery_items: Vec<ExpandedImageItem> = Vec::new();
     let mut seen_gallery = std::collections::BTreeSet::new();
     let resolved_pictures: Vec<Option<AttachmentImage>> = visible
         .iter()
@@ -212,12 +238,9 @@ pub fn view<H: TranscriptHost + 'static>(
             if let Some(AttachmentImage::Ready(img)) = &pic
                 && seen_gallery.insert(a.id.clone())
             {
-                gallery_items.push(crate::ui::ExpandedImageItem {
-                    attachment_id: a.id.clone(),
-                    name: a.name.as_str().to_owned(),
-                    size: a.size,
-                    image: img.clone(),
-                });
+                gallery_items.push(full_view_item(a, FullViewBody::Image(img.clone())));
+            } else if host.document_opens(a) && seen_gallery.insert(a.id.clone()) {
+                gallery_items.push(full_view_item(a, FullViewBody::Document(Rc::new((*a).clone()))));
             }
             pic
         })
@@ -245,12 +268,7 @@ pub fn view<H: TranscriptHost + 'static>(
                     e = e.w(w).h(h);
                 }
                 let preview_key = format!("{item_key}-preview");
-                let single_item = crate::ui::ExpandedImageItem {
-                    attachment_id: a.id.clone(),
-                    name: a.name.as_str().to_owned(),
-                    size: a.size,
-                    image: image.clone(),
-                };
+                let single_item = full_view_item(a, FullViewBody::Image(image.clone()));
                 let full_view = ExpandedImage::from_gallery(
                     image_chat.filter(|_| !user).map(str::to_owned),
                     gallery_items.clone(),
@@ -364,7 +382,23 @@ pub fn view<H: TranscriptHost + 'static>(
                 any_image = true;
             }
             Some(AttachmentImage::Failed) | None => {
-                files = files.child(card(item_key, a, theme));
+                let full_view = host
+                    .document_opens(a)
+                    .then(|| {
+                        let chat = image_chat.filter(|_| !user).map(str::to_owned);
+                        ExpandedImage::from_gallery(chat, gallery_items.clone(), &a.id)
+                    })
+                    .flatten();
+                files = files.child(match full_view {
+                    Some(full_view) => card(format!("{item_key}-preview"), a, theme)
+                        .role("button")
+                        .label(open_preview(a.name.as_str()))
+                        .focusable(true)
+                        .press_on_return()
+                        .hover_fill(p.control_hover)
+                        .on_press(move |h: &mut H| open_full_view(h, full_view.clone())),
+                    None => card(item_key, a, theme),
+                });
                 any_file = true;
             }
         }
@@ -487,9 +521,9 @@ pub fn image_context_menu_overlay<H: TranscriptHost + 'static>(host: &H, theme: 
     )
 }
 
-/// The full view of an image (`MessageAttachmentPreviewProvider`'s `Dialog`): titled with the
-/// image's name, its size (and gallery position when multiple images are present) as the
-/// description, no confirm button, full size; the image keeps its natural size up to the
+/// The full view of an image or a PDF (`MessageAttachmentPreviewProvider`'s `Dialog`): titled with the
+/// file's name, its size (and gallery position when the message has more) as the
+/// description, no confirm button, full size. A PDF fills the dialog's body; an image keeps its natural size up to the
 /// dialog's body and is never upscaled.
 pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
     host: &H,
@@ -520,21 +554,42 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
     let max_w =
         (DialogSize::Full.width(viewport.0) - 48.0 - 4.0 - aiden_ui::components::shell::SCROLLBAR_GUTTER).max(0.0);
     let max_h = (viewport.1 * 0.94 - 40.0 - 156.0).max(0.0);
-    let mut img = el()
-        .key(format!("{IMAGE_FULL_VIEW_KEY}-image"))
-        .role("image")
-        .label(exp.name.clone())
-        .squircle(aiden_theme::generated::RADII.card)
-        .pixels(exp.image.pixels());
-    if let Some([w, h]) = exp.image.size() {
-        let (w, h) = (w as f32, h as f32);
-        let scale = (max_w / w).min(max_h / h).min(1.0);
-        img = img.w(w * scale).h(h * scale);
-    }
+    let shown = match &exp.body {
+        FullViewBody::Image(image) => {
+            let mut img = el()
+                .key(format!("{IMAGE_FULL_VIEW_KEY}-image"))
+                .role("image")
+                .label(exp.name.clone())
+                .squircle(aiden_theme::generated::RADII.card)
+                .pixels(image.pixels());
+            if let Some([w, h]) = image.size() {
+                let (w, h) = (w as f32, h as f32);
+                let scale = (max_w / w).min(max_h / h).min(1.0);
+                img = img.w(w * scale).h(h * scale);
+            }
+            img
+        }
+        FullViewBody::Document(attachment) => row()
+            .key(format!("{IMAGE_FULL_VIEW_KEY}-document"))
+            .role("group")
+            .label(exp.name.clone())
+            .grow(1.0)
+            .min_w(0.0)
+            .h(max_h)
+            .clip_rounded(aiden_theme::generated::RADII.card)
+            .fill(theme.pal.background)
+            .children(host.document_surface(attachment)),
+    };
+    // main steps from a PDF with the arrow keys only.
+    let (prev_label, next_label) = if exp.gallery.iter().all(|item| matches!(item.body, FullViewBody::Image(_))) {
+        ("Previous image", "Next image")
+    } else {
+        ("Previous file", "Next file")
+    };
     let mut stage = row().w_full().grow(1.0).min_h(0.0).items_center().justify_center().gap(12.0);
     if has_carousel {
         stage = stage.child(
-            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-prev"), "Previous image")
+            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-prev"), prev_label)
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::CHEVRON_LEFT)
@@ -546,13 +601,13 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
                     }
                 })
                 .build(&theme.pal, &theme.ty)
-                .help("Previous image (←)"),
+                .help(format!("{prev_label} (←)")),
         );
     }
-    stage = stage.child(img);
+    stage = stage.child(shown);
     if has_carousel {
         stage = stage.child(
-            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-next"), "Next image")
+            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-next"), next_label)
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::CHEVRON_RIGHT)
@@ -564,7 +619,7 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
                     }
                 })
                 .build(&theme.pal, &theme.ty)
-                .help("Next image (→)"),
+                .help(format!("{next_label} (→)")),
         );
     }
     let mut body = col().w_full().h_full().min_h(0.0).items_center().justify_center().gap(12.0).on_key_preview(
@@ -598,7 +653,7 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
         );
     }
     body = body.child(stage);
-    if let Some(chat_id) = &exp.chat_id {
+    if let Some(chat_id) = exp.chat_id.as_ref().filter(|_| matches!(exp.body, FullViewBody::Image(_))) {
         let copy_chat = chat_id.clone();
         let copy_att = exp.attachment_id.clone();
         let save_chat = chat_id.clone();
@@ -829,5 +884,68 @@ mod tests {
             )),
             "lightbox Copy dispatches for active gallery image"
         );
+    }
+
+    fn has_text(h: &Harness<FakeHost>, text: &str) -> bool {
+        h.by_label(text).is_some()
+    }
+
+    fn sent(attachments: serde_json::Value) -> FakeHost {
+        let message = json!([{ "id": "m1", "role": "user", "content": "Read these", "createdAt": 1, "attachments": attachments }]);
+        let mut host = FakeHost::new("pdf-chat", FakeHost::messages(message));
+        host.reduced = true;
+        host.opens_documents = true;
+        host
+    }
+
+    fn pdf(id: &str, name: &str) -> serde_json::Value {
+        json!({ "id": id, "kind": "document", "name": name, "mimeType": "application/pdf", "size": 2048, "sha256": "ab" })
+    }
+
+    #[test]
+    fn the_full_view_steps_from_a_pdf_to_an_image_and_back() {
+        let mut host = sent(json!([
+            pdf("doc", "report.pdf"),
+            { "id": "pic", "kind": "image", "name": "chart.png", "mimeType": "image/png", "size": 1024, "url": "aiden-attachment://pic" }
+        ]));
+        host.images.insert("pic".to_owned(), Some(solid_image(4, 4)));
+        crate::sync(&mut host);
+        let mut h = Harness::mount(host, |s, cx| crate::view(s, cx), (900.0, 600.0), false);
+        assert!(has_text(&h, "2 KB · PDF"));
+
+        let card = h.by_role("button", "Open report.pdf preview").expect("the card opens the PDF");
+        h.focus(card.key());
+        h.press("Enter");
+        h.settle();
+        assert!(h.by_role("dialog", "report.pdf").is_some());
+        assert!(has_text(&h, "the pages of report.pdf") && has_text(&h, "1 of 2 · 2 KB"));
+        assert!(h.by_role("button", "Copy").is_none(), "Copy is for images");
+
+        let next = h.by_role("button", "Next file").expect("a way on with the pointer");
+        h.click_node(&next);
+        h.settle();
+        assert!(h.by_role("dialog", "chart.png").is_some());
+        assert!(h.by_key(&format!("{}-image", super::IMAGE_FULL_VIEW_KEY)).is_some());
+        assert!(!has_text(&h, "the pages of report.pdf"));
+
+        h.press("Left");
+        h.settle();
+        assert!(h.by_role("dialog", "report.pdf").is_some() && has_text(&h, "the pages of report.pdf"));
+        h.press("Escape");
+        h.settle();
+        assert!(h.by_role("dialog", "report.pdf").is_none());
+    }
+
+    #[test]
+    fn a_pdf_whose_bytes_are_not_here_is_a_plain_card() {
+        let elsewhere = json!({
+            "id": "far", "kind": "document", "name": "far.pdf", "mimeType": "application/pdf", "size": 2048,
+            "url": "https://example.org/far.pdf"
+        });
+        let mut host = sent(json!([elsewhere]));
+        crate::sync(&mut host);
+        let h = Harness::mount(host, |s, cx| crate::view(s, cx), (900.0, 600.0), false);
+        assert!(has_text(&h, "far.pdf") && has_text(&h, "2 KB · PDF"));
+        assert!(h.by_role("button", "Open far.pdf preview").is_none());
     }
 }

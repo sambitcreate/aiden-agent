@@ -18,7 +18,7 @@ use super::{OUTCOME_SHELF_KEY, WORK_TRACE_POPOVER_KEY};
 use crate::attachments::{file_size, open_full_view, shows_inline};
 use crate::host::{AttachmentImage, TranscriptHost};
 use crate::strings::open_preview;
-use crate::ui::{ExpandedImage, ExpandedImageItem};
+use crate::ui::{ExpandedImage, ExpandedImageItem, FullViewBody};
 
 /// `stepBy(±220)`.
 const SCROLL_STEP: f32 = 220.0;
@@ -150,7 +150,7 @@ fn items<H: TranscriptHost + 'static>(host: &H, props: &ShelfProps<'_>) -> Vec<I
                     attachment_id: attachment.id.clone(),
                     name: attachment.name.as_str().to_owned(),
                     size: attachment.size,
-                    image,
+                    body: FullViewBody::Image(image),
                 }),
                 _ => None,
             },

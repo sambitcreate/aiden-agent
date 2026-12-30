@@ -41,7 +41,7 @@ pub(crate) fn bundled_browser_engine() -> std::path::PathBuf {
 pub(crate) struct Reply {
     status: u16,
     headers: Vec<(&'static str, String)>,
-    body: String,
+    body: Vec<u8>,
     /// Leave the connection open after the body (a streaming draft).
     keep_open: bool,
 }
@@ -51,9 +51,13 @@ impl Reply {
         Self {
             status: 200,
             headers: vec![("content-type", "text/html; charset=utf-8".to_owned())],
-            body: body.into(),
+            body: body.into().into_bytes(),
             keep_open: false,
         }
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn bytes(content_type: &str, body: Vec<u8>) -> Self {
+        Self { status: 200, headers: vec![("content-type", content_type.to_owned())], body, keep_open: false }
     }
     fn html_with_csp(body: impl Into<String>, csp: &str) -> Self {
         let mut reply = Self::html(body);
@@ -61,7 +65,7 @@ impl Reply {
         reply
     }
     fn status(status: u16) -> Self {
-        Self { status, headers: Vec::new(), body: String::new(), keep_open: false }
+        Self { status, headers: Vec::new(), body: Vec::new(), keep_open: false }
     }
 }
 
@@ -141,7 +145,7 @@ fn serve_one(mut stream: TcpStream, handler: &Handler, held: &Mutex<Vec<TcpStrea
         head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", reply.body.len()));
     }
     drop(stream.write_all(head.as_bytes()));
-    drop(stream.write_all(reply.body.as_bytes()));
+    drop(stream.write_all(&reply.body));
     drop(stream.flush());
     if reply.keep_open {
         held.lock().unwrap_or_else(|e| e.into_inner()).push(stream);
@@ -165,6 +169,14 @@ impl Page {
     pub(crate) fn unopened() -> Self {
         let turn = ONE_PAGE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         Self { engine: SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral(), _turn: turn }
+    }
+
+    /// [`Self::unopened`] whose engine answers the `test_*` hooks.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_test_hooks() -> Self {
+        let turn = ONE_PAGE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral().with_test_hooks();
+        Self { engine, _turn: turn }
     }
 
     pub(crate) fn new() -> Self {
@@ -494,7 +506,7 @@ fn parent_frame_src_does_not_load_arbitrary_https_frames() {
 document.addEventListener("securitypolicyviolation", (event) => {
   window.__csp.push(event.effectiveDirective + " " + event.blockedURI);
 });"#
-                    .to_owned(),
+                    .into(),
                 keep_open: false,
             };
         }

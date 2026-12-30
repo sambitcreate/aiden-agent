@@ -558,6 +558,12 @@ impl TranscriptHost for App {
         };
         self.shell_cores.picture(image)
     }
+    fn document_opens(&self, attachment: &aiden_protocol::Attachment) -> bool {
+        crate::html_guests::document_opens(self, attachment)
+    }
+    fn document_surface(&self, attachment: &aiden_protocol::Attachment) -> Option<El> {
+        Some(crate::html_guests::document_surface(self, attachment))
+    }
     /// The card docks above the composer (`ScrollAreaFooterStack`), never in the scrolled
     /// transcript as well: see the composer's `ApprovalCard` slot.
     fn approval_slot(&self) -> Option<El> {

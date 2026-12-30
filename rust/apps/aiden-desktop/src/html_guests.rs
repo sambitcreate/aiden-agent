@@ -29,6 +29,8 @@
 //!   cannot run here at all (no binary) disables every visual. Tabs from an engine process that
 //!   died are re-created in the new one, as a reloaded iframe would be.
 
+mod pdf_preview;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -44,6 +46,8 @@ use aiden_genui_core::html::{
     GenerativeUiWrapOptions, inline_generative_ui_host_libraries, parse_generative_ui_theme, wrap_generative_ui_html,
 };
 use aiden_mcp::apps::document::{PendingMcpAppDocument, take_mcp_app_document};
+use pdf_preview::PdfSource;
+pub use pdf_preview::{document_opens, document_surface};
 use rune::native_surface::{ByteFrame, ColorInfo, Format};
 use rune::{El, NativeSurface, Tx};
 
@@ -67,11 +71,12 @@ struct AppDocument {
     document: Option<PendingMcpAppDocument>,
 }
 
-/// A frame of the transcript that shows a guest page.
+/// A frame of the transcript that shows a guest page, or the PDF open in the full view.
 struct Wanted {
     owner: String,
     src: String,
     title: String,
+    pdf: Option<PdfSource>,
 }
 
 struct GuestTab {
@@ -80,6 +85,7 @@ struct GuestTab {
     surface: NativeSurface,
     frame_id: u64,
     size: (f32, f32),
+    scale: f32,
     /// The engine process the tab was created in ([`BrowserEngine::process_generation`]).
     generation: u64,
 }
@@ -90,6 +96,7 @@ struct Created {
     tab_id: String,
     src: String,
     size: (f32, f32),
+    scale: f32,
     result: Result<(), BrowserEngineError>,
     /// The engine's process generation right after the attempt.
     generation: u64,
@@ -134,6 +141,8 @@ pub struct HtmlGuests {
     tabs: HashMap<String, GuestTab>,
     /// The size each frame's slot was laid out at (owner -> CSS px).
     sizes: HashMap<String, (f32, f32)>,
+    /// Device pixels for each CSS px of a PDF. The other guests are drawn at one.
+    pdf_scale: f32,
     background: String,
     next_tab: u64,
     /// Why this engine cannot draw any guest page (no engine binary here), shown as React's
@@ -263,6 +272,9 @@ pub fn post(app: &App, owner: &str, message: &serde_json::Value) {
 
 /// Tells `owner`'s frame that its guest page exists or is gone.
 fn set_guest_attached(app: &mut App, owner: &str, attached: bool) {
+    if pdf_preview::is_pdf(owner) {
+        return;
+    }
     match mcp_app_frame::app_id_of_owner(owner) {
         Some(app_id) => mcp_app_frame::set_guest_attached(app, app_id, attached),
         None => html_frame::set_guest_attached(app, owner, attached),
@@ -282,6 +294,9 @@ pub fn note_keydown(app: &mut App, key: &rune::Key) {
 
 /// `noteBlur`: `owner`'s guest page took or lost the keyboard.
 fn guest_focus_changed(app: &mut App, owner: &str, focused: bool) {
+    if pdf_preview::is_pdf(owner) {
+        return;
+    }
     let now = aiden_feature_transcript::TranscriptClock::now_ms(app);
     let app_id = mcp_app_frame::app_id_of_owner(owner);
     let (visuals, apps) = (&mut app.transcript_ui.html_frames, &mut app.transcript_ui.mcp_apps);
@@ -299,11 +314,11 @@ fn guest_focus_changed(app: &mut App, owner: &str, focused: bool) {
 /// has the address, because the address works once and only for a minute.
 fn wanted_guests(app: &mut App) -> Vec<Wanted> {
     let visuals = app.transcript_ui.html_frames.frames.iter().filter_map(|(media, frame)| {
-        Some(Wanted { owner: media.clone(), src: frame.src.clone()?, title: frame.title.clone() })
+        Some(Wanted { owner: media.clone(), src: frame.src.clone()?, title: frame.title.clone(), pdf: None })
     });
     let apps = app.transcript_ui.mcp_apps.frames.values().filter_map(mcp_app_frame::McpAppFrameState::guest_frame);
     let apps: Vec<Wanted> =
-        apps.map(|frame| Wanted { owner: frame.owner, src: frame.src, title: frame.title }).collect();
+        apps.map(|frame| Wanted { owner: frame.owner, src: frame.src, title: frame.title, pdf: None }).collect();
     let mut wanted: Vec<Wanted> = visuals.collect();
     let documents = &mut app.html_guests.apps;
     documents.retain(|owner, held| apps.iter().any(|one| one.owner == *owner && one.src == held.src));
@@ -313,6 +328,7 @@ fn wanted_guests(app: &mut App) -> Vec<Wanted> {
             .or_insert_with(|| AppDocument { src: one.src.clone(), document: take_mcp_app_document(&one.src) });
     }
     wanted.extend(apps);
+    wanted.extend(pdf_preview::wanted(app));
     wanted
 }
 
@@ -329,6 +345,21 @@ fn guest_page(
     }
     let preview = guests.previews.get(wanted.src.strip_prefix(PREVIEW_PREFIX)?)?;
     Some(Ok(GuestPage::visual(tab_id, preview.document.clone(), &wanted.title, background)))
+}
+
+/// What the worker opens in a tab.
+enum Page {
+    Guest(GuestPage),
+    Pdf(pdf_preview::PdfRequest),
+}
+
+impl Page {
+    fn open(&self, engine: &dyn BrowserEngine) -> Result<(), BrowserEngineError> {
+        match self {
+            Self::Guest(page) => engine.create_guest_page(page),
+            Self::Pdf(request) => request.open(engine),
+        }
+    }
 }
 
 /// Fold in the guest pages the worker finished opening.
@@ -362,6 +393,7 @@ fn fold_created(app: &mut App, engine: &Arc<dyn BrowserEngine>) -> bool {
                         surface: NativeSurface::new(),
                         frame_id: 0,
                         size: created.size,
+                        scale: created.scale,
                         generation: created.generation,
                     },
                 );
@@ -433,6 +465,7 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         if app.html_guests.failed.contains_key(&owner) {
             continue;
         }
+        let scale = if one.pdf.is_some() { app.html_guests.pdf_scale } else { 1.0 };
         let current = app.html_guests.tabs.get(&owner).map(|t| t.src.clone());
         let opening = app.html_guests.pending.get(&owner).map(|(_, s)| s.clone());
         if current.as_deref() != Some(src.as_str()) && opening.as_deref() != Some(src.as_str()) {
@@ -444,8 +477,13 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
                     format!("genui-guest-{}", app.html_guests.next_tab)
                 }
             };
-            let page = match guest_page(&app.html_guests, &one, &tab_id, &background) {
-                Some(Ok(page)) => page.sized(width, height),
+            let page = one.pdf.as_ref().map(|pdf| Ok(Page::Pdf(pdf.page(&tab_id, (width, height), scale))));
+            let page = page.or_else(|| {
+                let page = guest_page(&app.html_guests, &one, &tab_id, &background)?;
+                Some(page.map(|page| Page::Guest(page.sized(width, height))))
+            });
+            let page = match page {
+                Some(Ok(page)) => page,
                 Some(Err(message)) => {
                     app.html_guests.failed.insert(owner, Failed { src, message, generation });
                     changed = true;
@@ -458,13 +496,14 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
                 (Arc::clone(&engine), Arc::clone(&app.html_guests.created), app.services.ui.clone());
             let owner_for_job = owner.clone();
             app.html_guests.enqueue(Box::new(move || {
-                let result = job_engine.create_guest_page(&page);
+                let result = page.open(job_engine.as_ref());
                 let generation = job_engine.process_generation();
                 created.lock().unwrap_or_else(|e| e.into_inner()).push(Created {
                     owner: owner_for_job,
                     tab_id,
                     src,
                     size: (width, height),
+                    scale,
                     result,
                     generation,
                 });
@@ -473,9 +512,11 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
             changed = true;
         }
         let Some(tab) = app.html_guests.tabs.get_mut(&owner) else { continue };
-        let resize = (tab.size.0 - width).abs() > 0.5 || (tab.size.1 - height).abs() > 0.5;
+        let resize =
+            (tab.size.0 - width).abs() > 0.5 || (tab.size.1 - height).abs() > 0.5 || (tab.scale - scale).abs() > 0.01;
         if resize {
             tab.size = (width, height);
+            tab.scale = scale;
         }
         if let Some(frame) = engine.latest_frame_if_changed(&tab.tab_id, Some(tab.frame_id).filter(|id| *id > 0))
             && frame.frame_id > tab.frame_id
@@ -499,9 +540,9 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         }
         let tab_id = tab.tab_id.clone();
         if resize {
-            app.html_guests.on_tab(&engine, &owner, move |engine, tab| drop(engine.resize(tab, width, height, 1.0)));
+            app.html_guests.on_tab(&engine, &owner, move |engine, tab| drop(engine.resize(tab, width, height, scale)));
         }
-        if repaint {
+        if repaint && one.pdf.is_none() {
             let expression = guest_background_expression(&background);
             app.html_guests.on_tab(&engine, &owner, move |engine, tab| {
                 drop(engine.interact(tab, "evaluate", serde_json::json!({ "expression": expression })));
@@ -563,7 +604,6 @@ fn tab_of(app: &App, owner: &str) -> Option<String> {
 /// laid out at the slot's size, taking pointer, wheel and keys. `None` when the browser engine
 /// cannot run here or cannot draw guest pages (the frame then says why).
 pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
-    use rune::{Align, Drag, KeyEvent, Phase, PointerEvent, SurfaceFit, WheelEvent};
     app.services.browser.engine().availability().ok()?;
     if app.html_guests.error.is_some() {
         return None;
@@ -590,87 +630,95 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
                 ),
         );
     }
-    let owner = frame.owner.clone();
+    Some(live_surface(app, &frame.owner, if is_app { "Loading app" } else { "Loading visualization" }))
+}
+
+/// `owner`'s tab where it is on screen, or `loading` until it is open.
+fn live_surface(app: &App, owner: &str, loading: &'static str) -> El {
+    use rune::{Align, Drag, KeyEvent, Phase, PointerEvent, SurfaceFit, WheelEvent};
+    let owner = owner.to_owned();
     let mut view = rune::el().key(format!("html-guest-surface-{owner}")).w_full().h_full().min_w(0.0).focusable(true);
     if let Some(tab) = app.html_guests.tabs.get(&owner) {
         view = view.native_surface(&tab.surface, SurfaceFit::Fill).surface_anchor(Align::Start, Align::Start);
     } else {
         // React's loading well while the guest page is still being opened.
         let theme = aiden_feature_transcript::TranscriptHost::markdown_theme(app);
-        view = view.fill(theme.pal.well).busy(true).items_center().justify_center().child(
-            rune::text(if is_app { "Loading app" } else { "Loading visualization" })
-                .font(theme.ty.small)
-                .color(theme.pal.text3),
-        );
+        view = view
+            .fill(theme.pal.well)
+            .busy(true)
+            .items_center()
+            .justify_center()
+            .child(rune::text(loading).font(theme.ty.small).color(theme.pal.text3));
     }
     let (o_layout, o_move, o_drag, o_wheel, o_key, o_key_up, o_focus) =
         (owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner);
-    Some(
-        view.on_layout_tx(move |h: &mut App, [_, _, w, h_px], tx| {
-            if w >= 1.0 && h_px >= 1.0 {
-                let previous = h.html_guests.sizes.insert(o_layout.clone(), (w, h_px));
-                if previous.is_none() {
-                    tx.wake_after(std::time::Duration::from_millis(1));
-                }
+    view.on_layout_tx(move |h: &mut App, [_, _, w, h_px], tx| {
+        if w >= 1.0 && h_px >= 1.0 {
+            h.html_guests.pdf_scale = (tx.scale() * h.zoom_factor()).clamp(1.0, 3.0);
+            let previous = h.html_guests.sizes.insert(o_layout.clone(), (w, h_px));
+            if previous.is_none() {
+                tx.wake_after(std::time::Duration::from_millis(1));
             }
-            tx.live_only();
-        })
-        .on_focus_change(move |h: &mut App, focused: bool, _| guest_focus_changed(h, &o_focus, focused))
-        .on_pointer_move_local(move |h: &mut App, p: PointerEvent, tx| {
-            h.html_guests.on_tab(&h.services.browser.engine(), &o_move, move |engine, tab| {
-                drop(engine.post_input(
-                    tab,
-                    EngineInput::Mouse { kind: "move", x: p.x, y: p.y, button: "left", modifiers: 0, clicks: 0 },
-                ));
-            });
-            tx.live_only();
-        })
-        .on_drag(move |h: &mut App, d: &mut Drag, tx| {
-            let kind = match d.phase {
-                Phase::Down => "down",
-                Phase::Move => "move",
-                Phase::Up => "up",
-            };
-            let (x, y, clicks) = (d.x, d.y, d.clicks.clamp(1, 3) as i32);
-            h.html_guests.on_tab(&h.services.browser.engine(), &o_drag, move |engine, tab| {
-                drop(engine.post_input(tab, EngineInput::Mouse { kind, x, y, button: "left", modifiers: 0, clicks }));
-            });
-            tx.live_only();
-        })
-        .on_wheel(move |h: &mut App, w: WheelEvent, tx| {
-            let (x, y, dx, dy) = (w.x, w.y, w.dx.round() as i32, w.dy.round() as i32);
-            h.html_guests.on_tab(&h.services.browser.engine(), &o_wheel, move |engine, tab| {
-                drop(engine.post_input(tab, EngineInput::Wheel { x, y, dx, dy, modifiers: 0 }));
-            });
-            tx.live_only();
-            true
-        })
-        .on_key(move |h: &mut App, ev: &KeyEvent, tx| {
-            if tab_of(h, &o_key).is_none() {
-                return false;
-            }
-            let (key, text) = key_name_and_text(&ev.key);
-            let mods = crate::design::page_host::modifier_bits(ev.mods);
-            h.html_guests.on_tab(&h.services.browser.engine(), &o_key, move |engine, tab| {
-                drop(engine.post_input(
+        }
+        tx.live_only();
+    })
+    .on_focus_change(move |h: &mut App, focused: bool, _| guest_focus_changed(h, &o_focus, focused))
+    .on_pointer_move_local(move |h: &mut App, p: PointerEvent, tx| {
+        h.html_guests.on_tab(&h.services.browser.engine(), &o_move, move |engine, tab| {
+            drop(engine.post_input(
+                tab,
+                EngineInput::Mouse { kind: "move", x: p.x, y: p.y, button: "left", modifiers: 0, clicks: 0 },
+            ));
+        });
+        tx.live_only();
+    })
+    .on_drag(move |h: &mut App, d: &mut Drag, tx| {
+        let kind = match d.phase {
+            Phase::Down => "down",
+            Phase::Move => "move",
+            Phase::Up => "up",
+        };
+        let (x, y, clicks) = (d.x, d.y, d.clicks.clamp(1, 3) as i32);
+        h.html_guests.on_tab(&h.services.browser.engine(), &o_drag, move |engine, tab| {
+            drop(engine.post_input(tab, EngineInput::Mouse { kind, x, y, button: "left", modifiers: 0, clicks }));
+        });
+        tx.live_only();
+    })
+    .on_wheel(move |h: &mut App, w: WheelEvent, tx| {
+        let (x, y, dx, dy) = (w.x, w.y, w.dx.round() as i32, w.dy.round() as i32);
+        h.html_guests.on_tab(&h.services.browser.engine(), &o_wheel, move |engine, tab| {
+            drop(engine.post_input(tab, EngineInput::Wheel { x, y, dx, dy, modifiers: 0 }));
+        });
+        tx.live_only();
+        true
+    })
+    .on_key(move |h: &mut App, ev: &KeyEvent, tx| {
+        if tab_of(h, &o_key).is_none() || pdf_preview::dialog_takes(&o_key, ev) {
+            return false;
+        }
+        let (key, text) = key_name_and_text(&ev.key);
+        let mods = crate::design::page_host::modifier_bits(ev.mods);
+        h.html_guests.on_tab(&h.services.browser.engine(), &o_key, move |engine, tab| {
+            drop(
+                engine.post_input(
                     tab,
                     EngineInput::Key { kind: "down", key: &key, text: text.as_deref(), modifiers: mods },
-                ));
-            });
-            tx.live_only();
-            true
-        })
-        .on_key_up(move |h: &mut App, ev: &KeyEvent, tx| {
-            if tab_of(h, &o_key_up).is_none() {
-                return false;
-            }
-            let (key, _) = key_name_and_text(&ev.key);
-            let mods = crate::design::page_host::modifier_bits(ev.mods);
-            h.html_guests.on_tab(&h.services.browser.engine(), &o_key_up, move |engine, tab| {
-                drop(engine.post_input(tab, EngineInput::Key { kind: "up", key: &key, text: None, modifiers: mods }));
-            });
-            tx.live_only();
-            true
-        }),
-    )
+                ),
+            );
+        });
+        tx.live_only();
+        true
+    })
+    .on_key_up(move |h: &mut App, ev: &KeyEvent, tx| {
+        if tab_of(h, &o_key_up).is_none() {
+            return false;
+        }
+        let (key, _) = key_name_and_text(&ev.key);
+        let mods = crate::design::page_host::modifier_bits(ev.mods);
+        h.html_guests.on_tab(&h.services.browser.engine(), &o_key_up, move |engine, tab| {
+            drop(engine.post_input(tab, EngineInput::Key { kind: "up", key: &key, text: None, modifiers: mods }));
+        });
+        tx.live_only();
+        true
+    })
 }

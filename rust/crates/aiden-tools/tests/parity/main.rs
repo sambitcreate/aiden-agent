@@ -10,6 +10,7 @@ mod coding_tools;
 mod coding_tools_subagent;
 mod foreground_reads;
 mod process_group;
+mod read_pdf;
 mod run_command_output;
 mod search_reach;
 mod side_by_side_tools;

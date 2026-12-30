@@ -1,5 +1,6 @@
 //! Rust-only: PDFs in a message (v0.75.0, #1202), from the file to the saved message and back.
 
+mod preview;
 mod requests;
 
 use std::path::{Path, PathBuf};
