@@ -1,23 +1,13 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/tool-schemas/declarations.mjs",
-    "tsCommit": "fd52ad2a0",
+    "tsCommit": "c99113fb0",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures tool-schemas`.",
     "parts": {
       "workspace": {
         "by": "rust/tools/ts-fixtures/tool-schemas/coding-tools.mjs",
         "tsCommit": "c99113fb0",
-        "node": "v22.23.4"
-      },
-      "prompt": {
-        "by": "rust/tools/ts-fixtures/tool-schemas/prompt-tools.mjs",
-        "tsCommit": "949c8031c",
-        "node": "v22.23.4"
-      },
-      "settings-paths": {
-        "by": "rust/tools/ts-fixtures/tool-schemas/settings-path-tools.mjs",
-        "tsCommit": "949c8031c",
         "node": "v22.23.4"
       }
     }
