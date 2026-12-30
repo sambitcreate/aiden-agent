@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -301,6 +302,18 @@ object AidenChatBadges {
         summary.unread && !summary.lastRunFailed
 }
 
+/** Grouped card corner shape for an individual lazy chat row at [index] of [count]. */
+internal fun aidenChatsListRowShape(index: Int, count: Int): RoundedCornerShape {
+    val isFirst = index == 0
+    val isLast = index == count - 1
+    return RoundedCornerShape(
+        topStart = if (isFirst) 16.dp else 0.dp,
+        topEnd = if (isFirst) 16.dp else 0.dp,
+        bottomStart = if (isLast) 16.dp else 0.dp,
+        bottomEnd = if (isLast) 16.dp else 0.dp
+    )
+}
+
 /** The Chats tab root: Home / Inbox / All over every paired computer's chats. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -386,7 +399,7 @@ fun AidenChatsTabScreen(
                     .fillMaxSize()
                     .aidenReadableWidth(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp + bottomContentPadding),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.Top
             ) {
                 item(key = "chats-header") {
                     Row(
@@ -394,7 +407,7 @@ fun AidenChatsTabScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.chats_title),
@@ -452,18 +465,20 @@ fun AidenChatsTabScreen(
                             selected = segment,
                             needsYouCount = projection.needsYouCount,
                             onSelect = selectSegment,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
                         )
                     }
                 }
                 if (projection.showsMachineStrip) {
                     item(key = "chats-machine-strip") {
-                        AidenUnifiedMachineStrip(
-                            labels = projection.machines,
-                            offlineIds = projection.offlineIds,
-                            filter = activeFilter,
-                            onFilterChange = selectFilter
-                        )
+                        Box(modifier = Modifier.padding(bottom = 10.dp)) {
+                            AidenUnifiedMachineStrip(
+                                labels = projection.machines,
+                                offlineIds = projection.offlineIds,
+                                filter = activeFilter,
+                                onFilterChange = selectFilter
+                            )
+                        }
                     }
                 }
                 when {
@@ -501,9 +516,13 @@ fun AidenChatsTabScreen(
                             )
                         }
                     }
-                    else -> item(key = "chats-card-group") {
+                    else -> itemsIndexed(
+                        items = projection.entries,
+                        key = { _, entry -> "${entry.id.instanceId}\u001f${entry.id.deviceId}\u001f${entry.id.objectId}" }
+                    ) { index, entry ->
+                        val shape = aidenChatsListRowShape(index, projection.entries.size)
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = shape,
                             color = palette.raised,
                             border = if (palette.raised == palette.canvas) {
                                 BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
@@ -516,23 +535,21 @@ fun AidenChatsTabScreen(
                                 .then(if (!reduceMotion) Modifier.animateItem() else Modifier)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                projection.entries.forEachIndexed { index, entry ->
-                                    if (index > 0) {
-                                        HorizontalDivider(
-                                            color = MaterialTheme.colorScheme.outlineVariant,
-                                            modifier = Modifier.padding(horizontal = 16.dp)
-                                        )
-                                    }
-                                    AidenChatCard(
-                                        entry = entry,
-                                        now = now,
-                                        onOpen = { onOpenChat(entry.id, entry.summary) },
-                                        canRename = onRenameChat != null,
-                                        canArchive = onArchiveChat != null,
-                                        onRename = { renaming = entry },
-                                        onArchive = { onArchiveChat?.invoke(entry.id, entry.summary) }
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
                                     )
                                 }
+                                AidenChatCard(
+                                    entry = entry,
+                                    now = now,
+                                    onOpen = { onOpenChat(entry.id, entry.summary) },
+                                    canRename = onRenameChat != null,
+                                    canArchive = onArchiveChat != null,
+                                    onRename = { renaming = entry },
+                                    onArchive = { onArchiveChat?.invoke(entry.id, entry.summary) }
+                                )
                             }
                         }
                     }
@@ -834,26 +851,28 @@ private fun AidenChatCard(
             onDismissRequest = { menuOpen = false },
             containerColor = palette.raised
         ) {
-            DropdownMenuItem(
-                text = { Text(renameLabel) },
-                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                enabled = canRename,
-                onClick = {
-                    menuOpen = false
-                    onRename()
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            )
-            DropdownMenuItem(
-                text = { Text(archiveLabel) },
-                leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
-                enabled = canArchive,
-                onClick = {
-                    menuOpen = false
-                    onArchive()
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            )
+            if (canRename) {
+                DropdownMenuItem(
+                    text = { Text(renameLabel) },
+                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onRename()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+            if (canArchive) {
+                DropdownMenuItem(
+                    text = { Text(archiveLabel) },
+                    leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onArchive()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
         }
     }
 }

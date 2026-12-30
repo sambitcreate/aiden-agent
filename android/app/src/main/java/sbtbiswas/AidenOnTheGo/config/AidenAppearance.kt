@@ -13,6 +13,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -458,7 +461,27 @@ class AidenAppearanceStore(private val storageDir: File) {
     private fun save() {
         try {
             storageDir.mkdirs()
-            configFile.writeText(json.encodeToString(_config.value), Charsets.UTF_8)
+            val encoded = json.encodeToString(_config.value)
+            val temporary = File.createTempFile("appearance_config.", ".tmp", storageDir)
+            try {
+                temporary.writeText(encoded, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        temporary.toPath(),
+                        configFile.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        temporary.toPath(),
+                        configFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } finally {
+                if (temporary.exists()) temporary.delete()
+            }
         } catch (_: Exception) {}
     }
 

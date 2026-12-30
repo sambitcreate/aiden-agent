@@ -136,11 +136,18 @@ fun rememberAidenNavigator(): AidenNavigator {
  * list-detail layout (see [aidenNavigationScene]); chat changes then animate, and
  * predictive back scrubs, inside the detail pane while the shell stays put.
  */
+/** Whether [AidenNavigationHost] handles system back presses right now. */
+internal fun aidenNavigationHostBackEnabled(
+    backEnabled: Boolean,
+    canPop: Boolean
+): Boolean = backEnabled && canPop
+
 @Composable
 fun AidenNavigationHost(
     navigator: AidenNavigator,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
+    backEnabled: Boolean = true,
     content: @Composable (AidenScreen) -> Unit
 ) {
     val adaptiveLayout = currentAidenAdaptiveLayout()
@@ -209,7 +216,7 @@ fun AidenNavigationHost(
         if (!gesture.inProgress && gesture.inDetailPane) gesture.reset()
     }
 
-    PredictiveBackHandler(enabled = navigator.stack.canPop) { events ->
+    PredictiveBackHandler(enabled = aidenNavigationHostBackEnabled(backEnabled, navigator.stack.canPop)) { events ->
         val origin = navigator.stack
         val from = aidenNavigationScene(origin, currentAdaptiveLayout)
         val to = origin.pop()?.let { aidenNavigationScene(it, currentAdaptiveLayout) }

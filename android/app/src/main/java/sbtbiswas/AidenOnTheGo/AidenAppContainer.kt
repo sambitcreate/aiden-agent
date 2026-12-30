@@ -7,6 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -30,6 +33,7 @@ import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientSettings
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsStore
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCopy
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentBotRecord
+import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogSnapshot
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogStore
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentChatRecord
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentInstallationRecord
@@ -112,6 +116,11 @@ class AidenAppContainer(
         if (demoSession == null) AidenWidgetSnapshotStore(filesDir) else null
     val networkAvailability = sharedNetworkAvailability ?: AidenConnectivityNetworkAvailability(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    /** Process-lifetime coroutine scope for work that must outlive leaving a screen. */
+    val applicationScope: CoroutineScope get() = scope
+    internal val homeChatSendCache = AidenIdempotentChatSendCache()
+    internal val scheduledAskAidenCache = AidenIdempotentChatSendCache()
+    private val appInForeground = MutableStateFlow(false)
     val coordinator = AidenRemoteCoordinator(
         installationStore = installationStore,
         storageDir = filesDir,
@@ -346,8 +355,17 @@ class AidenAppContainer(
         }
     }
 
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        appInForeground.value = inForeground
+        hostRegistry.onForegroundChanged(inForeground)
+        if (!inForeground && demoSession == null) {
+            AidenActiveRunService.stop(appContext)
+        }
+    }
+
     private fun observeLauncherShortcuts() {
         val catalogStore = intentCatalogStore ?: return
+        val catalogSink = AidenIntentCatalogStoreSink(catalogStore)
         scope.launch(Dispatchers.IO) {
             combine(
                 hostRegistry.hostStates,
@@ -358,59 +376,27 @@ class AidenAppContainer(
                 AidenShortcutInput(hostStates, preferences, activeId, archived)
             }
                 .map { input ->
-                    val hostStates = input.hostStates
-                    if (hostStates.isEmpty()) return@map emptyList<AidenLauncherShortcutSpec>()
-                    val installations = hostStates.map { host ->
-                        AidenIntentInstallationRecord(host.instanceId, host.installation.name)
-                    }
-                    val activeInstallationId = input.activeInstallationId
-                        ?.takeIf { id -> hostStates.any { it.instanceId == id } }
-                    for (host in hostStates) {
-                        val workspaces = AidenNoWorkspace.grouped(host.workspaces).map { workspace ->
-                            AidenIntentWorkspaceRecord(workspace.id, host.instanceId, workspace.name)
-                        }
-                        val recentChats = host.chats
-                            .sortedByDescending { it.updatedAt }
-                            .map { chat ->
-                                AidenIntentChatRecord(
-                                    id = chat.id,
-                                    instanceId = host.instanceId,
-                                    title = chat.title,
-                                    workspaceId = chat.workspaceId,
-                                    updatedAtEpochMs = chat.updatedAt.toEpochMilli()
-                                )
-                            }
-                        val bots = host.bots.map { bot ->
-                            AidenIntentBotRecord(
-                                id = bot.id,
-                                instanceId = host.instanceId,
-                                name = bot.name,
-                                isFavorite = false,
-                                lastActiveAtEpochMs = (bot.lastActiveAt ?: bot.updatedAt).toEpochMilli()
-                            )
-                        }
-                        catalogStore.update(
-                            installations = installations,
-                            activeInstallationId = activeInstallationId,
-                            workspaces = workspaces,
-                            forInstanceId = host.instanceId,
-                            recentChats = recentChats,
-                            bots = bots,
-                            archivedWorkspaceIdsByInstance = mapOf(
-                                host.instanceId to input.archivedWorkspaceIds[host.instanceId].orEmpty().toList()
-                            )
-                        )
-                    }
-                    AidenLauncherShortcutPlanner.plan(
-                        catalogStore.load(),
+                    val specs = aidenSyncShortcutCatalog(
+                        catalogStore = catalogSink,
+                        hostStates = input.hostStates,
+                        activeInstallationId = input.activeInstallationId,
+                        archivedWorkspaceIdsByInstance = input.archivedWorkspaceIds,
                         redactSensitive = input.preferences.hideSensitiveOnLockScreen,
                         chatFallbackLabel = appContext.getString(R.string.shortcut_fallback_chat),
                         botFallbackLabel = appContext.getString(R.string.shortcut_fallback_bot)
                     )
+                    if (input.hostStates.isEmpty()) {
+                        AidenLauncherShortcuts.clear(appContext)
+                    }
+                    specs
                 }
                 .distinctUntilChanged()
                 .collect { specs ->
-                    AidenLauncherShortcuts.publish(appContext, specs)
+                    if (specs.isEmpty()) {
+                        AidenLauncherShortcuts.clear(appContext)
+                    } else {
+                        AidenLauncherShortcuts.publish(appContext, specs)
+                    }
                 }
         }
     }
@@ -420,11 +406,16 @@ class AidenAppContainer(
         scope.launch {
             combine(
                 hostRegistry.hostStates,
-                notificationPreferencesStore.preferences
-            ) { hostStates, preferences ->
-                hostStates.sumOf { it.activeRunCount.coerceAtLeast(0) } to preferences.liveUpdatesEnabled
-            }.distinctUntilChanged().collect { (activeRuns, liveUpdatesEnabled) ->
-                if (liveUpdatesEnabled && activeRuns > 0) {
+                notificationPreferencesStore.preferences,
+                appInForeground
+            ) { hostStates, preferences, inForeground ->
+                aidenActiveRunServiceCount(
+                    activeRuns = hostStates.sumOf { it.activeRunCount.coerceAtLeast(0) },
+                    liveUpdatesEnabled = preferences.liveUpdatesEnabled,
+                    appInForeground = inForeground
+                )
+            }.distinctUntilChanged().collect { activeRuns ->
+                if (activeRuns > 0) {
                     AidenActiveRunService.update(appContext, activeRuns = activeRuns)
                     serviceShown = true
                 } else if (serviceShown) {
@@ -621,4 +612,245 @@ internal fun aidenPairingMembershipChange(
         removedInstanceIds = removed,
         validInstanceIds = valid
     )
+}
+
+/**
+ * Active run count eligible for [AidenActiveRunService]. When the app moves to the background,
+ * hint streams pause so the ongoing notification stops instead of outliving completed runs.
+ */
+internal fun aidenActiveRunServiceCount(
+    activeRuns: Int,
+    liveUpdatesEnabled: Boolean,
+    appInForeground: Boolean
+): Int = if (appInForeground && liveUpdatesEnabled && activeRuns > 0) activeRuns else 0
+
+internal interface AidenShortcutCatalogSink {
+    fun update(
+        installations: List<AidenIntentInstallationRecord>,
+        activeInstallationId: String?,
+        workspaces: List<AidenIntentWorkspaceRecord>,
+        forInstanceId: String?,
+        recentChats: List<AidenIntentChatRecord>?,
+        bots: List<AidenIntentBotRecord>?,
+        archivedWorkspaceIdsByInstance: Map<String, List<String>>?
+    )
+
+    fun load(): AidenIntentCatalogSnapshot
+}
+
+private class AidenIntentCatalogStoreSink(
+    private val store: AidenIntentCatalogStore
+) : AidenShortcutCatalogSink {
+    override fun update(
+        installations: List<AidenIntentInstallationRecord>,
+        activeInstallationId: String?,
+        workspaces: List<AidenIntentWorkspaceRecord>,
+        forInstanceId: String?,
+        recentChats: List<AidenIntentChatRecord>?,
+        bots: List<AidenIntentBotRecord>?,
+        archivedWorkspaceIdsByInstance: Map<String, List<String>>?
+    ) = store.update(
+        installations = installations,
+        activeInstallationId = activeInstallationId,
+        workspaces = workspaces,
+        forInstanceId = forInstanceId,
+        recentChats = recentChats,
+        bots = bots,
+        archivedWorkspaceIdsByInstance = archivedWorkspaceIdsByInstance
+    )
+
+    override fun load(): AidenIntentCatalogSnapshot = store.load()
+}
+
+/**
+ * Syncs [catalogStore] with [hostStates] and plans launcher shortcuts. When the last paired
+ * computer is removed, clears the persisted catalog so no stale chat titles remain on disk.
+ */
+internal fun aidenSyncShortcutCatalog(
+    catalogStore: AidenShortcutCatalogSink,
+    hostStates: List<AidenHostSummaryState>,
+    activeInstallationId: String?,
+    archivedWorkspaceIdsByInstance: Map<String, Set<String>>,
+    redactSensitive: Boolean,
+    chatFallbackLabel: String,
+    botFallbackLabel: String
+): List<AidenLauncherShortcutSpec> {
+    if (hostStates.isEmpty()) {
+        catalogStore.update(
+            installations = emptyList(),
+            activeInstallationId = null,
+            workspaces = emptyList(),
+            forInstanceId = null,
+            recentChats = emptyList(),
+            bots = emptyList(),
+            archivedWorkspaceIdsByInstance = emptyMap()
+        )
+        return emptyList()
+    }
+    val installations = hostStates.map { host ->
+        AidenIntentInstallationRecord(host.instanceId, host.installation.name)
+    }
+    val resolvedActiveId = activeInstallationId
+        ?.takeIf { id -> hostStates.any { it.instanceId == id } }
+    for (host in hostStates) {
+        val workspaces = AidenNoWorkspace.grouped(host.workspaces).map { workspace ->
+            AidenIntentWorkspaceRecord(workspace.id, host.instanceId, workspace.name)
+        }
+        val recentChats = host.chats
+            .sortedByDescending { it.updatedAt }
+            .map { chat ->
+                AidenIntentChatRecord(
+                    id = chat.id,
+                    instanceId = host.instanceId,
+                    title = chat.title,
+                    workspaceId = chat.workspaceId,
+                    updatedAtEpochMs = chat.updatedAt.toEpochMilli()
+                )
+            }
+        val bots = host.bots.map { bot ->
+            AidenIntentBotRecord(
+                id = bot.id,
+                instanceId = host.instanceId,
+                name = bot.name,
+                isFavorite = false,
+                lastActiveAtEpochMs = (bot.lastActiveAt ?: bot.updatedAt).toEpochMilli()
+            )
+        }
+        catalogStore.update(
+            installations = installations,
+            activeInstallationId = resolvedActiveId,
+            workspaces = workspaces,
+            forInstanceId = host.instanceId,
+            recentChats = recentChats,
+            bots = bots,
+            archivedWorkspaceIdsByInstance = mapOf(
+                host.instanceId to archivedWorkspaceIdsByInstance[host.instanceId].orEmpty().toList()
+            )
+        )
+    }
+    return AidenLauncherShortcutPlanner.plan(
+        catalogStore.load(),
+        redactSensitive = redactSensitive,
+        chatFallbackLabel = chatFallbackLabel,
+        botFallbackLabel = botFallbackLabel
+    )
+}
+
+/** Result of creating (or resuming) a chat for an idempotent quick-send. */
+internal data class AidenStartedChatResult(
+    val chatId: String,
+    val workspaceId: String
+)
+
+/** Cached pending send state reused across timeout retries for the same draft and target. */
+internal data class AidenPendingChatSend(
+    val draftText: String,
+    val instanceId: String,
+    val workspaceId: String,
+    val createKey: UUID,
+    val turnKey: UUID,
+    val chatId: String? = null,
+    val chatWorkspaceId: String? = null
+)
+
+/**
+ * Caches `(draftText, instanceId) -> (chatId, createKey, turnKey)` so retrying after a timeout
+ * reuses the same chat ID and idempotency keys instead of creating a duplicate chat or run.
+ * Cleared on success or whenever the draft text or target computer changes.
+ */
+internal class AidenIdempotentChatSendCache(
+    private val uuidProvider: () -> UUID = UUID::randomUUID
+) {
+    private var pending: AidenPendingChatSend? = null
+    private val _isInFlight = MutableStateFlow(false)
+    val isInFlight: StateFlow<Boolean> = _isInFlight.asStateFlow()
+
+    @Synchronized
+    fun currentPending(): AidenPendingChatSend? = pending
+
+    @Synchronized
+    fun clear() {
+        pending = null
+    }
+
+    @Synchronized
+    fun clearIfMismatch(draftText: String, instanceId: String?) {
+        val current = pending ?: return
+        if (current.draftText != draftText || current.instanceId != instanceId) {
+            pending = null
+        }
+    }
+
+    @Synchronized
+    private fun obtain(
+        draftText: String,
+        instanceId: String,
+        workspaceId: String
+    ): AidenPendingChatSend {
+        val existing = pending
+        if (existing != null &&
+            existing.draftText == draftText &&
+            existing.instanceId == instanceId &&
+            existing.workspaceId == workspaceId
+        ) {
+            return existing
+        }
+        val created = AidenPendingChatSend(
+            draftText = draftText,
+            instanceId = instanceId,
+            workspaceId = workspaceId,
+            createKey = uuidProvider(),
+            turnKey = uuidProvider()
+        )
+        pending = created
+        return created
+    }
+
+    @Synchronized
+    private fun recordCreatedChat(
+        attempt: AidenPendingChatSend,
+        chatId: String,
+        chatWorkspaceId: String
+    ) {
+        if (pending?.createKey == attempt.createKey) {
+            pending = attempt.copy(chatId = chatId, chatWorkspaceId = chatWorkspaceId)
+        }
+    }
+
+    @Synchronized
+    private fun clearIfMatching(attempt: AidenPendingChatSend) {
+        if (pending?.createKey == attempt.createKey) {
+            pending = null
+        }
+    }
+
+    suspend fun send(
+        draftText: String,
+        instanceId: String,
+        workspaceId: String,
+        createChat: suspend (idempotencyKey: UUID) -> AidenStartedChatResult,
+        startTurn: (suspend (chatId: String, idempotencyKey: UUID) -> Unit)? = null
+    ): AidenStartedChatResult {
+        _isInFlight.value = true
+        try {
+            val attempt = obtain(draftText, instanceId, workspaceId)
+            val created = if (attempt.chatId != null && attempt.chatWorkspaceId != null) {
+                AidenStartedChatResult(
+                    chatId = attempt.chatId,
+                    workspaceId = attempt.chatWorkspaceId
+                )
+            } else {
+                val result = createChat(attempt.createKey)
+                recordCreatedChat(attempt, result.chatId, result.workspaceId)
+                result
+            }
+            if (draftText.isNotEmpty() && startTurn != null) {
+                startTurn(created.chatId, attempt.turnKey)
+            }
+            clearIfMatching(attempt)
+            return created
+        } finally {
+            _isInFlight.value = false
+        }
+    }
 }

@@ -65,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,9 +88,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import sbtbiswas.AidenOnTheGo.AidenIdempotentChatSendCache
+import sbtbiswas.AidenOnTheGo.AidenOnTheGoApp
+import sbtbiswas.AidenOnTheGo.AidenStartedChatResult
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotsViewModel
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
@@ -108,6 +114,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
 import sbtbiswas.AidenOnTheGo.models.AidenBotAttention
 import sbtbiswas.AidenOnTheGo.models.AidenBotPreset
+import sbtbiswas.AidenOnTheGo.models.AidenBotRoutineNotification
 import sbtbiswas.AidenOnTheGo.models.AidenBotSemanticAvatar
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
@@ -159,6 +166,37 @@ import sbtbiswas.AidenOnTheGo.ui.theme.rememberAidenFullSheetState
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
 import java.util.UUID
+
+/** Process-lifetime coroutine scope provided by [sbtbiswas.AidenOnTheGo.MainActivity]. */
+internal val LocalAidenAppScope = staticCompositionLocalOf<CoroutineScope?> { null }
+
+/** Process-lifetime idempotent Home quick-send cache provided by [sbtbiswas.AidenOnTheGo.MainActivity]. */
+internal val LocalAidenHomeChatSendCache = staticCompositionLocalOf<AidenIdempotentChatSendCache?> { null }
+
+/**
+ * Refreshes routine feed entries across [targets], preserving a host's previously cached
+ * digest entries whenever that host's fetch fails instead of wiping them out.
+ */
+internal suspend fun aidenRefreshHomeFeed(
+    previousFeed: List<AidenHomeFeedEntry>,
+    targets: List<Pair<String, suspend () -> List<AidenBotRoutineNotification>>>
+): List<AidenHomeFeedEntry> {
+    if (targets.isEmpty()) return emptyList()
+    val previousByHost = previousFeed.groupBy { it.instanceId }
+    val merged = ArrayList<AidenHomeFeedEntry>()
+    targets.forEach { (instanceId, fetch) ->
+        try {
+            fetch().forEach { notification ->
+                merged += AidenHomeFeedEntry(instanceId = instanceId, notification = notification)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            merged += previousByHost[instanceId].orEmpty()
+        }
+    }
+    return merged
+}
 
 /** The shell content chosen from the paired computers and the selected tab/sub-mode. */
 internal sealed interface AidenShellV3Content {
@@ -562,6 +600,13 @@ fun AidenAppShellV3Screen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val pushDrawerState = rememberAidenPushDrawerState()
     val uiScope = rememberCoroutineScope()
+    val appScope = LocalAidenAppScope.current
+        ?: (context.applicationContext as? AidenOnTheGoApp)?.container?.applicationScope
+        ?: uiScope
+    val homeChatSendCache = LocalAidenHomeChatSendCache.current
+        ?: (context.applicationContext as? AidenOnTheGoApp)?.container?.homeChatSendCache
+        ?: remember { AidenIdempotentChatSendCache() }
+    val sendCacheInFlight by homeChatSendCache.isInFlight.collectAsStateWithLifecycle()
     val adaptiveLayout = currentAidenAdaptiveLayout()
     val compact = adaptiveLayout.layoutClass == AidenAdaptiveLayoutClass.COMPACT
     val imeVisible = WindowInsets.isImeVisible
@@ -940,6 +985,7 @@ fun AidenAppShellV3Screen(
     var composerText by rememberSaveable { mutableStateOf("") }
     var composerNotice by remember { mutableStateOf<String?>(null) }
     var isSending by remember { mutableStateOf(false) }
+    var isStartingChat by remember { mutableStateOf(false) }
     var pendingBotDelete by remember { mutableStateOf<Pair<AidenHostObjectId, AidenBotSummary>?>(null) }
     var deletingBot by remember { mutableStateOf(false) }
     var startingPresetId by remember { mutableStateOf<String?>(null) }
@@ -1121,6 +1167,7 @@ fun AidenAppShellV3Screen(
         explicitWorkspaceId: String? = null,
         startsVoice: Boolean = false
     ) {
+        if (isStartingChat || homeChatSendCache.isInFlight.value) return
         val text = prompt?.trim().orEmpty()
         val instanceId = targetInstanceId
             ?: installationStore.activeInstallationId.value
@@ -1151,28 +1198,60 @@ fun AidenAppShellV3Screen(
             return
         }
         val showSending = prompt != null
+        isStartingChat = true
         if (showSending) {
             isSending = true
             composerNotice = resources.getString(R.string.home_composer_starting_on, name)
         } else if (startsVoice) {
             isSending = true
         }
-        uiScope.launch {
+        appScope.launch {
             try {
-                val chat = client.createChat(workspace.id, noWorkspace = workspace.noWorkspace)
-                if (text.isNotEmpty()) {
-                    client.startTurn(chat.id, AidenTurnStart(text = text))
+                val started = if (prompt != null) {
+                    homeChatSendCache.send(
+                        draftText = text,
+                        instanceId = instanceId,
+                        workspaceId = workspace.id,
+                        createChat = { createKey ->
+                            val created = client.createChat(
+                                workspace.id,
+                                noWorkspace = workspace.noWorkspace,
+                                idempotencyKey = createKey
+                            )
+                            AidenStartedChatResult(chatId = created.id, workspaceId = created.workspaceId)
+                        },
+                        startTurn = if (text.isNotEmpty()) {
+                            { chatId, turnKey ->
+                                client.startTurn(
+                                    chatId,
+                                    AidenTurnStart(text = text),
+                                    idempotencyKey = turnKey
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                    )
+                } else {
+                    val created = client.createChat(workspace.id, noWorkspace = workspace.noWorkspace)
+                    AidenStartedChatResult(chatId = created.id, workspaceId = created.workspaceId)
                 }
                 switchActiveHost(instanceId)
-                navigationStore.setSelectedWorkspaceId(instanceId, chat.workspaceId)
+                navigationStore.setSelectedWorkspaceId(instanceId, started.workspaceId)
                 navigationStore.setSelectedArea(instanceId, AidenProductArea.WORKSPACES)
                 hostRegistry?.refresh(instanceId)
-                composerText = ""
-                composerNotice = null
-                if (startsVoice) {
-                    onNavigateToChatWithVoice(chat.id, true)
-                } else {
-                    onNavigateToChat(chat.id)
+                if (showSending && composerText.trim() == text) {
+                    composerText = ""
+                }
+                if (showSending) {
+                    composerNotice = null
+                }
+                if (uiScope.isActive) {
+                    if (startsVoice) {
+                        onNavigateToChatWithVoice(started.chatId, true)
+                    } else {
+                        onNavigateToChat(started.chatId)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1181,6 +1260,7 @@ fun AidenAppShellV3Screen(
                     ?: resources.getString(R.string.shell_v3_error_create_chat, name)
                 if (showSending) composerNotice = message else coordinator.presentError(message)
             } finally {
+                isStartingChat = false
                 if (showSending || startsVoice) isSending = false
             }
         }
@@ -1266,19 +1346,12 @@ fun AidenAppShellV3Screen(
             return@LaunchedEffect
         }
         while (true) {
-            val entries = ArrayList<AidenHomeFeedEntry>()
-            feedTargets.forEach { (instanceId, client) ->
-                try {
-                    client.botRoutineNotifications().notifications.forEach { notification ->
-                        entries += AidenHomeFeedEntry(instanceId = instanceId, notification = notification)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // A failed feed read keeps the last digest visible.
+            homeFeed = aidenRefreshHomeFeed(
+                previousFeed = homeFeed,
+                targets = feedTargets.map { (instanceId, client) ->
+                    instanceId to suspend { client.botRoutineNotifications().notifications }
                 }
-            }
-            homeFeed = entries
+            )
             delay(60_000)
         }
     }
@@ -1328,7 +1401,7 @@ fun AidenAppShellV3Screen(
         inboxNeedsYouCount = inboxState.needsYouCount,
         composerText = composerText,
         composerNotice = composerNotice,
-        isSending = isSending,
+        isSending = isSending || sendCacheInFlight,
         isLoadingBots = homeBots.isEmpty() &&
             registryStates.any { it.connectionState == AidenConnectionState.CONNECTING },
         hiddenMachineIds = hiddenMachineIds,
@@ -1347,6 +1420,7 @@ fun AidenAppShellV3Screen(
         onSelectMachine = { id ->
             selectedMachineId = id
             machinePreferencesStore?.setDefaultRunOn(id)
+            homeChatSendCache.clearIfMismatch(composerText.trim(), id)
         },
         onOpenBot = { item ->
             val recent = aidenShellRecentItemForBot(
@@ -1374,6 +1448,7 @@ fun AidenAppShellV3Screen(
         onComposerTextChange = { value ->
             composerText = value
             composerNotice = null
+            homeChatSendCache.clearIfMismatch(value.trim(), activeRunOnMachineId)
         },
         onSend = { text, machineId ->
             if (text.isNotBlank()) startChat(prompt = text, targetInstanceId = machineId)
@@ -1609,9 +1684,7 @@ fun AidenAppShellV3Screen(
                                                             }
                                                         }
                                                     },
-                                                    onArchiveChat = { hostId, summary ->
-                                                        coordinator.archiveStore.archive(summary.workspaceId, hostId.instanceId)
-                                                    }
+                                                    onArchiveChat = null
                                                 )
                                             }
                                             else -> Unit

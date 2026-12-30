@@ -133,6 +133,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenHomeDigestCopy
 import sbtbiswas.AidenOnTheGo.models.AidenHomeDigestStatus
 import sbtbiswas.AidenOnTheGo.models.AidenHomeFeedEntry
 import sbtbiswas.AidenOnTheGo.models.AidenHomeMachineSummary
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAmbientBackdrop
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
@@ -158,6 +159,8 @@ data class AidenHomeRecentChat(
 )
 
 internal const val AIDEN_HOME_RECENT_CHAT_LIMIT = 5
+internal val AIDEN_HOME_SPRITE_MIN_WIDTH: Dp = 64.dp
+internal val AIDEN_HOME_SPRITE_MAX_WIDTH: Dp = 88.dp
 
 /** The newest few recent chats Home renders below its Bots digest. */
 internal fun aidenHomeRecentChatDisplayRows(
@@ -458,6 +461,7 @@ fun AidenHomeScreen(
             .fillMaxSize()
             .background(palette.canvas)
     ) {
+        AidenAmbientBackdrop(Modifier.matchParentSize())
         if (state.machines.isEmpty()) {
             Column(Modifier.fillMaxSize()) {
                 AidenHomeUnpairedTopBar(
@@ -1006,7 +1010,7 @@ private fun AidenHomeSpriteRow(
             )
             Column(
                 modifier = Modifier
-                    .widthIn(min = 64.dp)
+                    .widthIn(min = AIDEN_HOME_SPRITE_MIN_WIDTH, max = AIDEN_HOME_SPRITE_MAX_WIDTH)
                     .clip(MaterialTheme.shapes.medium)
                     .then(
                         if (focused) {

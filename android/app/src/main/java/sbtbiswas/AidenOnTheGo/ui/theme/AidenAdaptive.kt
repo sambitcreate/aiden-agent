@@ -33,6 +33,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
@@ -42,6 +43,7 @@ import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
+import sbtbiswas.AidenOnTheGo.features.shell.aidenSidebarSecondaryInk
 
 /**
  * Aiden's window width buckets, following the Material 3 window size classes:
@@ -318,14 +320,22 @@ fun AidenNavigationRail(
     }
 }
 
+/** Unselected Navigation Rail ink meeting >= 4.5:1 contrast over `palette.sidebar`. */
+internal fun aidenNavigationRailUnselectedInk(palette: AidenPalette): Color =
+    aidenSidebarSecondaryInk(palette)
+
 @Composable
-private fun aidenRailItemColors() = NavigationRailItemDefaults.colors(
-    selectedIconColor = AidenTheme.palette.accent,
-    selectedTextColor = AidenTheme.palette.foreground,
-    indicatorColor = AidenTheme.palette.accent.copy(alpha = 0.12f),
-    unselectedIconColor = AidenTheme.palette.secondary,
-    unselectedTextColor = AidenTheme.palette.secondary
-)
+private fun aidenRailItemColors(): androidx.compose.material3.NavigationRailItemColors {
+    val palette = AidenTheme.palette
+    val unselectedInk = aidenNavigationRailUnselectedInk(palette)
+    return NavigationRailItemDefaults.colors(
+        selectedIconColor = palette.accent,
+        selectedTextColor = palette.foreground,
+        indicatorColor = palette.accent.copy(alpha = 0.12f),
+        unselectedIconColor = unselectedInk,
+        unselectedTextColor = unselectedInk
+    )
+}
 
 @Composable
 private fun AidenNavigationTabIcon(
@@ -333,7 +343,7 @@ private fun AidenNavigationTabIcon(
     selected: Boolean,
     palette: AidenPalette
 ) {
-    val tint = if (selected) palette.accent else palette.secondary
+    val tint = if (selected) palette.accent else aidenNavigationRailUnselectedInk(palette)
     when (tab) {
         AidenNavigationTab.CHATS -> Icon(
             imageVector = Icons.Outlined.ChatBubbleOutline,

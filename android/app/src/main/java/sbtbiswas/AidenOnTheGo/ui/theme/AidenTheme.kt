@@ -161,10 +161,7 @@ fun AidenTheme(
             // here, onSurface in surfaces, and the solid-fill content color inside filled
             // buttons; containers still supply their own content color.
             CompositionLocalProvider(LocalContentColor provides palette.foreground) {
-                Box {
-                    AidenAmbientBackdrop(Modifier.matchParentSize())
-                    content()
-                }
+                content()
             }
         }
     }

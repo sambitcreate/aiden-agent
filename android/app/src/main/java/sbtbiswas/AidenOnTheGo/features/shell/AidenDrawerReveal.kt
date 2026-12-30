@@ -367,10 +367,6 @@ fun AidenPushDrawerContainer(
         AidenDrawerGeometry.MAX_SYSTEM_GESTURE_EXCLUSION_HEIGHT_DP.dp.toPx()
     }
 
-    BackHandler(enabled = isRevealed) {
-        scope.launch { state.close(currentReduceMotion) }
-    }
-
     val closeDescription = stringResource(R.string.drawer_close_cd)
     val drawerPaneTitle = stringResource(R.string.shell_v3_open_menu)
     val hairlineColor = palette.foreground
@@ -649,6 +645,14 @@ fun AidenPushDrawerContainer(
             ) {
                 drawerContent()
             }
+        }
+    }
+
+    // Registered after main content and only while revealed so pressing Back always closes
+    // the drawer before any nested navigation host or detail screen intercepts it.
+    if (isRevealed) {
+        BackHandler {
+            scope.launch { state.close(currentReduceMotion) }
         }
     }
 }
