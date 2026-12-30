@@ -2349,6 +2349,7 @@ dependencies = [
  "aiden-testkit",
  "async-trait",
  "base64",
+ "futures-util",
  "getrandom 0.4.3",
  "oxc_allocator",
  "oxc_ast",

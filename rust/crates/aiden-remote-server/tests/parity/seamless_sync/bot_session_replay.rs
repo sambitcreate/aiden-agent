@@ -218,7 +218,13 @@ async fn a_replay_crosses_a_settled_handoff_for_holders_and_restarts_legacy_devi
 async fn every_cursor_that_cannot_be_resumed_starts_with_a_snapshot() {
     let history = vec![user(1, "Start")];
     let driven = TestConversation::from_entries(history.clone());
-    let service = session_service(fake_runtime_with_conversation(running(), driven.clone()));
+    let runtime = fake_runtime_with_conversation(running(), driven.clone());
+    // Each text a frame of its own, as main's test asks (aiden-remote-bot-session.test.ts:9052).
+    let service = service_with_options(runtime, bots_harness(None, false).bots, |mut options| {
+        options.coalesce_window_ms = Some(0);
+        options.projector_idle_ms = Some(60_000);
+        options
+    });
     let plain = AudienceOptions::default();
     let cards = AudienceOptions { cards: true, ..plain };
     let expect_snapshot = async |label: &str, device: &str, options: AudienceOptions, cursor: &str| {

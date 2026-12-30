@@ -36,6 +36,8 @@ pub enum Reply {
     After(Arc<Notify>, Box<Reply>),
     /// Writes the first words, and the rest once the test says so.
     Parts(&'static str, Arc<Notify>, &'static str),
+    /// Writes these words one by one, a few milliseconds apart.
+    Words(Vec<String>),
     /// Writes these words, and then the connection breaks.
     Break(&'static str),
     /// Answers, and says that it read this many tokens.
@@ -124,6 +126,12 @@ impl Host {
                     Some(Reply::Calls(calls)) => calls_sse(calls),
                     Some(Reply::Parts(first, told, rest)) => {
                         let body = ServedBody::Gated(first_words(first), told, openai_sse_text(rest, "stop"));
+                        return (200, "text/event-stream".to_owned(), body);
+                    }
+                    Some(Reply::Words(words)) => {
+                        let mut parts: Vec<String> = words.iter().map(|word| first_words(word)).collect();
+                        parts.push(openai_sse_text("", "stop"));
+                        let body = ServedBody::Paced(parts, Duration::from_millis(3));
                         return (200, "text/event-stream".to_owned(), body);
                     }
                     Some(Reply::Break(words)) => {
