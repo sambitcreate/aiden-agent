@@ -119,16 +119,10 @@ fn title_call_options(runtime: &TitleModelRuntime) -> SimpleStreamOptions {
     SimpleStreamOptions {
         api_key: runtime.api_key.clone(),
         temperature: Some(0.2),
-        sampling_params: None,
         max_tokens: Some(48.0),
         cache_retention: Some(CacheRetention::None),
-        session_id: None,
         headers: runtime.headers.clone(),
-        metadata: None,
-        tool_choice: None,
-        reasoning: None,
-        thinking_budgets: None,
-        user_agent: None,
+        ..SimpleStreamOptions::default()
     }
 }
 

@@ -10,6 +10,8 @@ use aiden_json::{Object, Value};
 use aiden_mcp::secret_groups::extract_header_secrets;
 use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
 use aiden_pi_ai::env_api_keys::api_key_env_vars;
+use aiden_pi_ai::provider_env::ProviderEnv;
+use aiden_provider_prefs::helpers::asks_more_than_a_key;
 use aiden_secrets::stored_secrets::{credential_secrets, remember_stored_secrets, retain_stored_secrets};
 
 use super::config_value::variables;
@@ -95,9 +97,21 @@ pub(super) fn remember_configured_secrets(file: &Path, providers: Option<&Object
     }
 }
 
+/// Whether the stored `credential` signs requests to `provider_id`: with a key or an account, or for a
+/// provider that asks for more than a key also by saying where its credentials are.
+pub(super) fn signs_requests(provider_id: &str, credential: &Value) -> bool {
+    super::extract_credential_secret(credential).is_some()
+        || (asks_more_than_a_key(provider_id) && credential.get("type").and_then(Value::as_str) == Some("api_key"))
+}
+
 /// Mask the keys this process got from its environment.
 pub(crate) fn remember_environment_keys(env: &EnvSnapshot) {
+    let environment = Path::new("environment");
     for (name, value) in env.iter().filter(|(name, _)| name.ends_with("_API_KEY") || is_provider_api_key_env(name)) {
-        remember_stored_secrets(Path::new("environment"), name, value, [value]);
+        remember_stored_secrets(environment, name, value, [value]);
+    }
+    let aws = ProviderEnv::of("amazon-bedrock", None, &|name| env.get(name).map(str::to_owned));
+    for (name, value) in aws.environment_secrets() {
+        remember_stored_secrets(environment, name, value, [value]);
     }
 }

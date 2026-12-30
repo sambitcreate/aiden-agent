@@ -10,7 +10,7 @@ use aiden_feature_providers::codex::{CODEX_PROVIDER_ID, CodexChoice};
 use aiden_feature_providers::{
     BuiltinAuthPrompt, BuiltinAuthQuestion, BuiltinAuthUiEvent, ProvidersReply, ProvidersRequest,
 };
-use aiden_providers::auth_flow::AuthPromptKind;
+use aiden_providers::auth_flow::{AuthPromptKind, AuthType};
 use aiden_providers::codex_auth_session::{
     CodexAuthDone, CodexAuthError, CodexAuthSession, CodexAuthSessionHandlers, release_codex_auth_session,
 };
@@ -89,9 +89,9 @@ fn signs_in_here(provider_id: &str) -> bool {
 /// Handles a sign-in request of the setup dialog or card. `false` when `request` is another kind.
 pub(crate) fn handle_request(app: &mut App, id: ProvidersRequestId, request: &ProvidersRequest) -> bool {
     match request {
-        ProvidersRequest::StartBuiltinAuth { provider_id, .. } if signs_in_here(provider_id) => {
+        ProvidersRequest::StartBuiltinAuth { provider_id, method } if signs_in_here(provider_id) => {
             app.providers.requests.insert(id, request.clone());
-            begin(app, id, provider_id);
+            begin(app, id, provider_id, if method == "api_key" { AuthType::ApiKey } else { AuthType::OAuth });
         }
         ProvidersRequest::RespondBuiltinAuth { provider_id, value } if signs_in_here(provider_id) => {
             respond(app, provider_id, value);
@@ -106,12 +106,12 @@ pub(crate) fn handle_request(app: &mut App, id: ProvidersRequestId, request: &Pr
     true
 }
 
-fn begin(app: &mut App, request: ProvidersRequestId, provider_id: &str) {
+fn begin(app: &mut App, request: ProvidersRequestId, provider_id: &str, auth_type: AuthType) {
     release(app);
     let flow = RandomIds.uuid();
     let ui = app.services.ui.clone();
     let handlers = Arc::new(Handlers { flow: flow.clone(), ui: ui.clone() });
-    let session = match app.services.provider_services.sign_in.session(provider_id, flow.clone(), handlers) {
+    let session = match app.services.provider_services.sign_in.session(provider_id, auth_type, flow.clone(), handlers) {
         Ok(session) => session,
         Err(message) => {
             let reply = Box::new(ProvidersReply::Provider(Err(message)));
@@ -195,7 +195,6 @@ pub(crate) fn apply(app: &mut App, event: AccountUiEvent, tx: &mut rune::Tx) {
             }
             // The list follows every stored sign-in, also one whose surface is gone.
             app.reload_providers();
-            app.save_selection();
             let Some(open) = open else { return };
             let provider = app.providers.list.iter().find(|provider| provider.id == open.provider_id).cloned();
             let reply = match provider {

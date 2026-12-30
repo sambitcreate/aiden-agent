@@ -631,20 +631,14 @@ impl GoalReviewerDeps for ReviewDeps {
         let context = Context { system_prompt: Some(request.system_prompt), messages: request.messages, tools: None };
         let options = SimpleStreamOptions {
             api_key: request.options.api_key.clone(),
-            temperature: None,
-            sampling_params: None,
             max_tokens: request.options.max_tokens.map(f64::from),
             cache_retention: Some(match request.options.cache_retention.as_deref() {
                 Some("short") => CacheRetention::Short,
                 _ => CacheRetention::None,
             }),
-            session_id: None,
             headers: self.runtime.headers.clone(),
-            metadata: None,
-            tool_choice: None,
             reasoning: request.options.reasoning.clone(),
-            thinking_budgets: None,
-            user_agent: None,
+            ..SimpleStreamOptions::default()
         };
         let streams = Arc::clone(&self.runtime.streams);
         let model = self.runtime.model.clone();

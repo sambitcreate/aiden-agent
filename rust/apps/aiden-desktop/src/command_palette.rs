@@ -791,6 +791,7 @@ fn items_for_inner(
                     .and_then(aiden_json::Value::as_object);
                 let mut models = Vec::new();
                 let mut unavailable = Vec::new();
+                let selection = aiden_feature_models::ModelsHost::model_selection(s);
                 for provider in &s.providers.list {
                     let has_artwork = provider.artwork.is_some();
                     if provider.needs_key && !provider.has_key {
@@ -825,8 +826,7 @@ fn items_for_inner(
                         item.secondary = Some(provider.label.clone());
                         item.icon_tag = Some(model_icon_tag(&provider.id, model_id, has_artwork));
                         item.disabled = busy;
-                        item.current = s.providers.selection.provider_id == provider.id
-                            && s.providers.selection.model == *model_id;
+                        item.current = selection.provider_id == provider.id && selection.model == *model_id;
                         // Search by name, model id and provider label (never the provider id).
                         models.push(Candidate::new(item, &[model_id.as_str(), provider.label.as_str()]));
                     }
@@ -1195,9 +1195,9 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
                 s.sync();
                 return;
             }
-            s.providers.selection.provider_id = provider_id;
-            s.providers.selection.model = model.clone();
-            s.save_selection();
+            if !s.pick_model(&provider_id, &model, None) {
+                return;
+            }
             remember_command(s, CommandId::ModelChange);
             aiden_kernel::AppFeedback::toast_success(s, &format!("Model changed to {model}"), None);
             s.sync();

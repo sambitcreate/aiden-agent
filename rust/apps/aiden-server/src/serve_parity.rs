@@ -373,7 +373,7 @@ pub mod state {
             Ok(())
         }
 
-        fn failure_message(&self, failure: &aiden_pi_ai::error::RequestFailure) -> String {
+        fn failure_message(&mut self, failure: &aiden_pi_ai::error::RequestFailure) -> String {
             format!("{failure:?}")
         }
     }

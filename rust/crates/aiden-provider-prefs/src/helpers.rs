@@ -98,3 +98,9 @@ pub fn custom_model_thinking_levels(options: Option<&Value>) -> Option<Vec<&'sta
         _ => None,
     }
 }
+
+/// Whether setting built-in `provider_id` up with a key asks more than one question: an account id
+/// beside the key, or which of a computer's own credentials to use.
+pub fn asks_more_than_a_key(provider_id: &str) -> bool {
+    matches!(provider_id, "amazon-bedrock" | "google-vertex" | "cloudflare-workers-ai" | "cloudflare-ai-gateway")
+}

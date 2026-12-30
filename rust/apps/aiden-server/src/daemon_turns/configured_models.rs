@@ -266,7 +266,8 @@ pub(super) fn take_unreachable(providers: &mut Vec<CliRegisteredProvider>) -> Un
     let mut taken = Unreachable::default();
     providers.retain_mut(|provider| {
         let built_in = provider.can_refresh_models;
-        let works = |api: &str, address: &str| can_reach(api, address) || (!built_in && speaks(api));
+        let id = provider.id.clone();
+        let works = |api: &str, address: &str| can_reach(&id, api, address) || (!built_in && speaks(api));
         let models = std::mem::take(&mut provider.models).into_iter();
         let (kept, out): (Vec<Model>, Vec<Model>) = models.partition(|model| works(&model.api, &model.base_url));
         let stays = !kept.is_empty() || works(&provider.api, &provider.base_url);
@@ -293,6 +294,18 @@ impl CliModelRuntime {
     }
 }
 
+/// The model for new work, by the names the catalog reads (`getSettings`, remote-chats.ts:132-138): the
+/// agent profile calls them `defaultProvider` and `defaultModel`.
+fn chosen_model(settings: Option<&Value>) -> Value {
+    let mut chosen = Object::new();
+    for (from, to) in [("defaultProvider", "lastProviderId"), ("defaultModel", "lastModel")] {
+        if let Some(value) = settings.and_then(|settings| settings.get(from)) {
+            chosen.insert(to, value.clone());
+        }
+    }
+    Value::Object(chosen)
+}
+
 /// Builds a live [`RemoteModels`] (`impl ModelsPort`) backed by [`CliModelRuntime`] and
 /// `<agentDir>/settings.json`, returning `{ providers, defaults }` matching
 /// `aiden-remote-server`'s `catalog::models(&providers)`.
@@ -305,7 +318,7 @@ pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
     let runtime = Arc::clone(&open);
     RemoteModels::new(
         Arc::new(move || runtime().map(|runtime| runtime.list_available_providers()).unwrap_or_default()),
-        Arc::new(move || read_json_optional(&settings).ok().flatten().unwrap_or_else(|| Value::Object(Object::new()))),
+        Arc::new(move || chosen_model(read_json_optional(&settings).ok().flatten().as_ref())),
     )
     .with_unsupported(Arc::new(move |provider_id, model_id| {
         open().ok()?.unsupported(provider_id, model_id.unwrap_or_default())

@@ -15,7 +15,6 @@ use aiden_composer_core::agent_slider::{
 };
 use aiden_config::PortableConfigStores;
 use aiden_json::{Object, Value};
-use aiden_pi_ai::catalog::without_transport;
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::remote_models::{
     MAX_REMOTE_MODEL_CATALOG_BYTES, REMOTE_MODEL_CATALOG_TOO_LARGE, RemoteModelService, RemoteModelSettings,
@@ -47,11 +46,10 @@ impl RemoteModels {
         list_providers: Arc<dyn Fn() -> Vec<Provider> + Send + Sync>,
         get_settings: Arc<dyn Fn() -> Value + Send + Sync>,
     ) -> Self {
-        Self { list_providers, get_settings, unsupported: Arc::new(|provider_id, _| without_transport(provider_id)) }
+        Self { list_providers, get_settings, unsupported: Arc::new(|_, _| None) }
     }
 
-    /// For a host where a person may give any provider's id an address of its own, so that the id
-    /// does not decide.
+    /// For a host where a person may set up a provider whose protocol this app doesn't speak.
     #[must_use]
     pub fn with_unsupported(mut self, unsupported: UnsupportedReason) -> Self {
         self.unsupported = unsupported;

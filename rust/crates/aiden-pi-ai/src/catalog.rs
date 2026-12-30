@@ -2,8 +2,6 @@
 //! copied verbatim into `data/providers/`). Nothing here fetches; models.dev and other catalogs
 //! stay manual-only in the app.
 
-use std::sync::LazyLock;
-
 use aiden_json::Value;
 
 use crate::catalog_generated::{BUILTIN_PROVIDERS, BuiltinProvider, builtin_provider, provider_data};
@@ -67,7 +65,7 @@ pub fn provider(id: &str) -> Option<&'static BuiltinProvider> {
 
 /// Whether this app can send to `model`, so that it may be offered.
 pub fn is_reachable(model: &Model) -> bool {
-    can_reach(&model.api, &model.base_url)
+    can_reach(&model.provider, &model.api, &model.base_url)
 }
 
 /// The [`pinned_models`] that this app can send to. Only these are offered; what is saved for the
@@ -78,19 +76,7 @@ pub fn reachable_models(provider: &str) -> Vec<Model> {
     models
 }
 
-/// Pi's providers with no [`reachable_models`]. Nothing offers them.
-static UNREACHABLE_PROVIDERS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    builtin_provider_ids().into_iter().filter(|id| !pinned_models(id).iter().any(is_reachable)).collect()
-});
-
-/// What a person reads who still has a provider chosen that this app can't send to; `None` for
-/// every other provider.
-pub fn without_transport(provider_id: &str) -> Option<String> {
-    let provider = provider(provider_id).filter(|found| UNREACHABLE_PROVIDERS.contains(&found.id))?;
-    Some(provider_not_supported(provider.name))
-}
-
-/// [`without_transport`] by the provider's name.
+/// What a person reads about a provider of their own whose protocol this app doesn't speak.
 pub fn provider_not_supported(name: &str) -> String {
     format!("{name} doesn't work in this version of Aiden yet. Choose another provider.")
 }

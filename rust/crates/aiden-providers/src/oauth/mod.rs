@@ -190,7 +190,11 @@ fn oauth(access: &str, refresh: &str, expires: f64) -> Object {
     credential
 }
 
-fn choose(interaction: &AuthInteraction, message: &str, options: &[(&str, &str)]) -> Result<String, AuthFailure> {
+pub(crate) fn choose(
+    interaction: &AuthInteraction,
+    message: &str,
+    options: &[(&str, &str)],
+) -> Result<String, AuthFailure> {
     let options = options
         .iter()
         .map(|(id, label)| AuthOption { id: (*id).to_owned(), label: (*label).to_owned(), description: None })
