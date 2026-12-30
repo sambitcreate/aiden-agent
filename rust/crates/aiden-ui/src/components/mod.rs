@@ -14,6 +14,7 @@ pub mod notice_card;
 pub mod overlay;
 pub mod save_banner;
 pub mod settings;
+pub mod settings_subpage;
 pub mod shell;
 pub mod skeleton;
 pub mod text;

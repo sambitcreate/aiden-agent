@@ -20,7 +20,7 @@ pub fn leave_section(host: &mut dyn SettingsHost) {
     crate::remote_access::peer_hosts::close_dialogs(host);
     crate::mcp::close_dialogs(host);
     let ui = host.settings_ui_mut();
-    ui.mcp.unmount();
+    ui.close_subpages();
     ui.saves.clear();
     ui.workspace_return = None;
     ui.reveal.clear();
@@ -43,6 +43,12 @@ fn leave_appearance(host: &mut dyn SettingsHost) {
 }
 
 impl SettingsUi {
+    /// Back to the page itself from whatever opened in its place.
+    pub(crate) fn close_subpages(&mut self) {
+        self.mcp.unmount();
+        self.web_search.close_providers();
+    }
+
     /// Whether a page's dialog is open (`hasOpenLayer(isModalLayer)` for the Settings pages).
     #[must_use]
     pub fn modal_open(&self) -> bool {
@@ -151,6 +157,7 @@ impl SettingsUi {
 
     /// Folds follow their own defaults again (`SettingsDisclosure` mounts afresh).
     fn reset_folds(&mut self) {
+        self.folds = crate::folds::PageFolds::default();
         let rules = &mut self.approval_rules;
         let agents = &mut self.subagents;
         for fold in [

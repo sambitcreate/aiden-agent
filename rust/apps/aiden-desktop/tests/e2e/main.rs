@@ -261,8 +261,40 @@ pub(crate) fn open_settings_section(app: &mut aiden_e2e::AppHarness, section: ai
     }
 }
 
-/// On Settings → Connectors, opens a saved connector's page and its Advanced section, which holds
-/// Edit and Remove.
+/// Whether the disclosure whose summary row is `key` is open.
+pub(crate) fn is_expanded(app: &aiden_e2e::AppHarness, key: &str) -> bool {
+    app.h.by_key(key).is_some_and(|node| node.info.expanded == Some(true))
+}
+
+/// Scrolls `key` into view, waits for the page to rest there and clicks it: a click on a page that
+/// still moves only stops it.
+pub(crate) fn click_into_view(app: &mut aiden_e2e::AppHarness, key: &str) {
+    let target = key.to_owned();
+    app.h.update(move |_, tx| tx.scroll_into_view(&target));
+    app.pump();
+    app.h.settle();
+    app.click_key(key);
+}
+
+/// On Settings, opens the card whose summary row is `key` and waits for it.
+pub(crate) fn open_settings_card(app: &mut aiden_e2e::AppHarness, key: &str) {
+    let what = format!("the {key} card");
+    app.wait_until(&what, |a| a.h.by_key(key).is_some());
+    if !is_expanded(app, key) {
+        click_into_view(app, key);
+        app.wait_until(&what, |a| is_expanded(a, key));
+    }
+}
+
+/// Opens Settings → About with its Diagnostics card open.
+pub(crate) fn open_diagnostics(app: &mut aiden_e2e::AppHarness) {
+    open_settings_section(app, aiden_settings_core::SettingsSection::About);
+    open_settings_card(app, aiden_feature_settings::about::DIAGNOSTICS_KEY);
+    app.wait_until("the diagnostics controls", |a| a.has_text_containing("Nothing is uploaded automatically."));
+}
+
+/// On Settings → Connectors, opens a saved connector's page and its Advanced card, which holds
+/// Edit; Remove is under it.
 pub(crate) fn open_connector_advanced(app: &mut aiden_e2e::AppHarness, server_id: &str) {
     use aiden_feature_settings::mcp::{detail::MCP_DETAIL_ADVANCED_KEY, view::connector_tile_key};
 
@@ -276,10 +308,8 @@ pub(crate) fn open_connector_advanced(app: &mut aiden_e2e::AppHarness, server_id
     app.wait_until("the connector's page", |a| a.h.by_key(MCP_DETAIL_ADVANCED_KEY).is_some());
     into_view(app, MCP_DETAIL_ADVANCED_KEY);
     app.click_key(MCP_DETAIL_ADVANCED_KEY);
-    // Remove is the last row, under Edit.
-    let remove = format!("mcp-remove-{server_id}");
-    app.wait_until("Advanced to open", |a| a.h.by_key(&remove).is_some());
-    into_view(app, &remove);
+    app.wait_until("Advanced to open", |a| is_expanded(a, MCP_DETAIL_ADVANCED_KEY));
+    into_view(app, &format!("mcp-remove-{server_id}"));
 }
 mod assistant_scheduled_profile;
 mod attachments_contract;

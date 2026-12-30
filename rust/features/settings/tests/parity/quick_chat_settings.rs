@@ -2,7 +2,7 @@
 
 use aiden_feature_settings::SettingsHost;
 use aiden_feature_settings::fake::FakeSettingsHost;
-use aiden_feature_settings::quick_chat::{self, KEEP_OPEN_KEY, MODE_KEY};
+use aiden_feature_settings::quick_chat::{self, GROUP_KEY, KEEP_OPEN_KEY, MODE_KEY};
 use aiden_json::{Object, json};
 use aiden_rune_test::Harness;
 use aiden_settings_core::{AppSettings, SettingsSection};
@@ -18,7 +18,17 @@ fn mount_quick_chat_settings(stored: Object) -> Harness<FakeSettingsHost> {
         let look = s.settings_look();
         col().w_full().fill(look.p.window_base).padding(24.0).child(quick_chat::section(s, &look))
     }
-    Harness::mount(host, view, (900.0, 600.0), false)
+    let mut h = Harness::mount(host, view, (900.0, 600.0), false);
+    // The card is closed until someone opens it (quick-chat-settings.tsx:78).
+    assert!(h.by_key(MODE_KEY).is_none());
+    assert!(h.click(GROUP_KEY));
+    h.settle();
+    h
+}
+
+/// The card's summary, by its button's name.
+fn says(h: &Harness<FakeSettingsHost>, summary: &str) {
+    assert!(h.by_role("button", &format!("Quick Chat {summary}")).is_some(), "the card says {summary}");
 }
 
 /// ts: QuickChatSettings defaults to Temporary and pinned mini-modal, and persists Switch toggles
@@ -38,7 +48,9 @@ fn quick_chat_settings_defaults_to_temporary_and_pinned_mini_modal_and_persists_
     assert!(states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "checked"), "switch defaults to checked");
     assert!(!states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "disabled"), "switch is enabled once settings load");
 
+    says(&h, "Temporary · Stays open");
     assert!(h.click(blur_switch.key()));
+    says(&h, "Temporary · Hides on click outside");
 
     let saves = &h.state().settings_saves;
     assert_eq!(saves.len(), 1, "expected one settings:set call");
@@ -64,6 +76,7 @@ fn quick_chat_settings_reflects_stored_quick_chat_default_persistence_and_keep_o
     let _blur_switch =
         h.by_role("switch", "Keep mini-modal open when clicking outside").expect("keep open on blur switch");
     assert!(!states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "checked"), "stored false keeps switch unchecked");
+    says(&h, "Last used workspace · Hides on click outside");
 }
 
 /// Rust-only: Quick Chat's own `SettingsSaveBanner`, which its React suite leaves to the app.

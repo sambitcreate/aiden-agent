@@ -79,6 +79,8 @@ pub struct FakeSettingsHost {
     pub reset_answer: Result<bool, String>,
     /// The diagnostics status; `None` is a host without local diagnostics.
     pub diagnostics: Option<DiagnosticsStatusView>,
+    /// The status is still being read.
+    pub diagnostics_checking: bool,
     /// How many times crash capture was confirmed, and what the host answers.
     pub crash_capture_requests: usize,
     pub crash_capture_answer: Result<(), String>,
@@ -280,6 +282,7 @@ impl FakeSettingsHost {
             resets: 0,
             reset_answer: Ok(true),
             diagnostics: None,
+            diagnostics_checking: false,
             crash_capture_requests: 0,
             crash_capture_answer: Ok(()),
             fail_reopen: None,
@@ -747,11 +750,15 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn diagnostics_supported(&self) -> bool {
-        self.diagnostics.is_some()
+        self.diagnostics.is_some() || self.diagnostics_checking
     }
 
     fn diagnostics_status(&self) -> Option<DiagnosticsStatusView> {
         self.diagnostics.clone()
+    }
+
+    fn diagnostics_load_failed(&self) -> bool {
+        self.ui.about.diagnostics_load_failed
     }
 
     fn enable_crash_capture(&mut self) -> Result<(), String> {

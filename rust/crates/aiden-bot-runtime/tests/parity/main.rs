@@ -80,6 +80,7 @@ mod mcp {
 mod profile_lock;
 mod prompt_prefix_stability;
 mod sessions {
+    mod routine_files;
     mod serve_session_import;
 }
 mod subagent_bot_runtime;

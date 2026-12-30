@@ -10,12 +10,20 @@ use aiden_ui::components::overlay::info_hint;
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
 };
+use aiden_ui::components::settings_subpage::{
+    SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
+};
 use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, ShapeExt, Type};
 use rune::{El, col, el, icon, row, text, text_input};
 
 use crate::select::{OpenSelect, SelectProps, select};
+
+/// The button that opens the transcription models.
+pub const MANAGE_MODELS_KEY: &str = "local-manage-models";
+/// The heading of the transcription models.
+pub const MODELS_HEADING_KEY: &str = "local-models-heading";
 
 /// `motion-safe:animate-spin`: one linear turn a second (held still under Reduce Motion).
 const SPIN: &[rune::Beat] = &[
@@ -311,7 +319,7 @@ pub fn local_voice_settings_view<S: 'static>(
     t: &Type,
 ) -> El {
     if state.manager_open {
-        return model_manager_view(state, access, on_action, banners.manager, p, t);
+        return model_manager_view(state, access, on_action, banners.manager, m, p, t);
     }
     let hint = |key: &'static str, topic: &str, body: &str| {
         Some(info_hint(key, (topic, body), &state.open_hint, move |s: &mut S| &mut access(s).open_hint, m, p, t))
@@ -415,11 +423,14 @@ pub fn local_voice_settings_view<S: 'static>(
         "local-models-field",
         "Models",
         Some("Download, remove, and choose your on-device transcription model."),
-        Button::new("local-manage-models", "Manage Models")
+        Button::new(MANAGE_MODELS_KEY, "Manage Models")
             .icon(&lucide::SETTINGS_2)
             .variant(Variant::Filled)
             .size(Size::Small)
-            .on_press(move |s: &mut S, _tx| access(s).manager_open = true)
+            .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+                access(s).manager_open = true;
+                enter_settings_subpage(MODELS_HEADING_KEY, tx);
+            })
             .build(p, t),
         FieldLayout::Trailing,
         Chrome::Settings,
@@ -610,7 +621,7 @@ fn download_progress(id: &str, progress: ModelDownloadProgressView, p: &Pal, t: 
         .child(text(caption).key(format!("model-progress-label-{id}")).font(t.small).color(p.text3))
 }
 
-/// `ModelManagerView`: Back, the heading, the search, then Downloaded Models and Available to
+/// `ModelManagerView`, in place of the whole Voice page: Back, the heading, the search, then Downloaded Models and Available to
 /// Download as cards (name, Active / Recommended, description, languages · size, accuracy and
 /// speed meters, capability chips, Use / Delete / Download / Cancel, the licence, progress).
 #[allow(clippy::too_many_lines, reason = "one view, as the React component")]
@@ -619,6 +630,7 @@ fn model_manager_view<S: 'static>(
     access: impl Fn(&mut S) -> &mut LocalVoiceSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, LocalVoiceAction) + Clone + 'static,
     banner: Option<El>,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -834,36 +846,8 @@ fn model_manager_view<S: 'static>(
         );
     }
 
-    let mut page = col()
-        .key("local-models-list")
-        .gap(16.0)
-        .px(16.0)
-        .py(8.0)
-        .child(
-            row().child(
-                Button::new("local-models-back", "Back")
-                    .icon(&lucide::CHEVRON_LEFT)
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(move |s: &mut S, _tx| access(s).manager_open = false)
-                    .build(p, t),
-            ),
-        )
-        .child(
-            col()
-                .gap(4.0)
-                .child(text("Transcription models").role("heading").level(2).font(t.heading2).color(p.text))
-                .child(
-                    text(
-                        "Download and manage on-device models. Everything runs locally — no audio leaves your device.",
-                    )
-                    .font(t.small)
-                    .color(p.text3)
-                    .wrap(),
-                ),
-        )
-        .children(banner)
-        .child(search);
+    let mut body: Vec<El> = banner.into_iter().collect();
+    body.push(search);
     for (heading, models) in [("Downloaded Models", downloaded), ("Available to Download", available)] {
         if models.is_empty() {
             continue;
@@ -872,7 +856,7 @@ fn model_manager_view<S: 'static>(
         for model in models {
             section = section.child(card(model));
         }
-        page = page.child(section);
+        body.push(section);
     }
     if filtered.is_empty() {
         let message = if query.is_empty() {
@@ -880,7 +864,27 @@ fn model_manager_view<S: 'static>(
         } else {
             format!("No models match “{}”.", state.query.text)
         };
-        page = page.child(text(message).key("local-models-empty").font(t.small).color(p.text3));
+        body.push(text(message).key("local-models-empty").font(t.small).color(p.text3));
     }
-    page
+    SettingsSubpage {
+        key: "local-models-list".to_owned(),
+        back: SubpageBack {
+            key: "local-models-back",
+            label: "Back to Voice",
+            name: None,
+            on_press: Box::new(move |s: &mut S, tx: &mut rune::Tx| {
+                access(s).manager_open = false;
+                leave_settings_subpage(MANAGE_MODELS_KEY, tx);
+            }),
+        },
+        heading_key: MODELS_HEADING_KEY,
+        title: "Transcription models",
+        description: "Download and manage on-device models. Everything runs locally — no audio leaves your device.",
+        truncate: false,
+        leading: None,
+        meta: None,
+        action: None,
+        gap: 16.0,
+    }
+    .build(body, m, p, t)
 }

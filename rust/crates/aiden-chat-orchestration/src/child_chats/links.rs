@@ -576,6 +576,27 @@ impl ChatLinkStore {
         );
     }
 
+    /// [`Self::mark_child_tainted`] for a caller that cannot wait: the mark is there when this
+    /// returns, and its save runs on `runtime`.
+    pub fn mark_child_tainted_now(self: &Arc<Self>, child_chat_id: &str, runtime: &tokio::runtime::Handle) {
+        let (marked, restored) = {
+            let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let link = inner.links.get_mut(child_chat_id).filter(|link| !link.child_tainted);
+            (link.map(|link| link.child_tainted = true).is_some(), inner.restored)
+        };
+        if !marked && restored {
+            return;
+        }
+        let (this, child_chat_id) = (Arc::clone(self), child_chat_id.to_owned());
+        runtime.spawn(async move {
+            if marked {
+                this.persist().await;
+            } else {
+                this.mark_child_tainted(&child_chat_id).await;
+            }
+        });
+    }
+
     /// Changes one link. An edit that would leave the link damaged is refused.
     pub async fn update<F>(&self, child_chat_id: &str, change: F) -> Result<Option<ChatLink>, String>
     where

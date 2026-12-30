@@ -5,7 +5,7 @@ mod background_tray;
 use aiden_core::Platform;
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options, read_json};
-use aiden_feature_settings::appearance::SAVE_DEBOUNCE_MS;
+use aiden_feature_settings::appearance::{SAVE_DEBOUNCE_MS, WINDOW_GROUP_KEY};
 use aiden_json::Value;
 use aiden_shared::window_chrome::WindowChrome;
 use aiden_shell::split::{FORWARD_KEY, MAIN_MENU_KEY, TOGGLE_KEY};
@@ -148,6 +148,8 @@ fn the_system_title_bar_switch_takes_effect_on_the_next_launch() {
     let mut app = AppHarness::launch(linux_options().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
     crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
+    assert!(app.button("Window Aiden title bar").is_some());
+    crate::open_settings_card(&mut app, WINDOW_GROUP_KEY);
 
     assert!(app.role("switch", "Use system title bar").is_some());
     assert!(!app.has_state("switch", "Use system title bar", "checked"), "switch starts unchecked under Aiden chrome");

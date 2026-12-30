@@ -36,6 +36,7 @@ pub mod private_wire_keys;
 pub mod provider_failure;
 pub mod redaction;
 pub mod search_fold;
+pub mod silent_reply;
 pub mod skill_provenance;
 pub mod stderr_diagnostics;
 pub mod text_match;

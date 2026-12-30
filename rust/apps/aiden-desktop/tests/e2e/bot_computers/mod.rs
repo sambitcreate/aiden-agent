@@ -22,7 +22,7 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_feature_bots_pages::computer_section::GIVE_KEY;
 use aiden_feature_settings::bot_computers::{
     CANCEL_KEY, CREATE_NAME_KEY, DISMISS_NOTICE_KEY, NEW_COMPUTER_KEY, REMOVE_CONFIRM_KEY, REMOVE_EVERYTHING_KEY,
-    SET_UP_KEY,
+    RUNNING_KEY, SET_UP_KEY,
 };
 use aiden_settings_core::SettingsSection;
 use serde_json::json;
@@ -95,14 +95,18 @@ fn settings_offers_linux_sizes_and_choices_and_only_set_up_downloads() {
 
     open_page(&mut app);
     app.wait_until("Set up", |a| a.h.by_key(SET_UP_KEY).is_some());
-    for text in ["Set up downloads Debian 13", "base computer of about 8 GB", "4 GB of memory"] {
+    for text in ["Set up downloads Debian 13", "base computer of about 8 GB"] {
         assert!(app.has_text_containing(text), "{text}");
     }
     assert!(app.button("Set up element control").is_none());
 
+    crate::open_settings_card(&mut app, RUNNING_KEY);
+    assert!(app.has_text_containing("4 GB of memory"));
     app.click_role("combobox", "Default for new Bots");
     app.click_role("menuitemradio", "New computer for each Bot");
-    app.wait_until("the new default", |a| a.has_text_containing("New computer for each Bot"));
+    app.wait_until("the new default", |a| {
+        a.button("Running New computer for each Bot · 2 computers · Stop after 10 minutes").is_some()
+    });
     app.click_role("combobox", "Computers running at once");
     app.click_role("menuitemradio", "4 computers");
     app.wait_until("the new limit", |a| status(a).settings.max_running == 4);

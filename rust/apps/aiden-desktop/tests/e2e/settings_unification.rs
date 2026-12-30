@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_feature_composer::COMPOSER_KEY;
 use aiden_feature_settings::appearance::{
-    BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, INLINE_VISUALS_KEY, MODE_GROUP_KEY, THEME_GROUP_KEY,
-    WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
+    BUSY_SEND_KEY, CHAT_DETAILS_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, INLINE_VISUALS_KEY, MODE_GROUP_KEY,
+    THEME_GROUP_KEY, WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
 };
 use aiden_feature_settings::shell::{CONTENT_KEY, SIDEBAR_SCROLL_KEY, nav_key};
 use aiden_feature_transcript::list::{SCROLL_KEY, STACK_KEY};
@@ -17,8 +17,10 @@ use aiden_json::{Object, Value};
 use aiden_settings_core::{SettingsPageId, SettingsSection};
 use aiden_theme::WorkspacePathFormat;
 
+mod folds;
 mod leaving;
 mod save_banners;
+mod subpages;
 
 /// The ten theme presets, in grid order (`PRESETS`).
 const PRESETS: [&str; 10] =
@@ -40,6 +42,14 @@ fn opened_appearance(app: &mut AppHarness) {
 fn saved_appearance(app: &AppHarness) -> Option<Value> {
     let document = aiden_e2e::read_optional_json(&app.paths().user_data.join("settings.json"))?;
     document.get("settings").and_then(|s| s.get("appearance")).cloned()
+}
+
+/// Waits until `settings.json` holds settings that `pred` accepts.
+fn wait_for_settings(app: &mut AppHarness, what: &str, pred: impl Fn(&Value) -> bool) {
+    app.wait_until(what, |a| {
+        aiden_e2e::read_optional_json(&a.paths().user_data.join("settings.json"))
+            .is_some_and(|document| document.get("settings").is_some_and(&pred))
+    });
 }
 
 /// Lets the Appearance page's 220 ms save debounce run and waits for the durable write.
@@ -460,6 +470,7 @@ fn composer_context_usage_visibility_updates_immediately_from_appearance() {
 
     for enabled in [false, true] {
         opened_appearance(&mut app);
+        crate::open_settings_card(&mut app, CHAT_DETAILS_KEY);
         click_revealed(&mut app, CONTEXT_USAGE_KEY);
         app.wait_until("context switch updated", |a| {
             a.has_state("switch", "Show context usage in composer", "checked") == enabled
@@ -481,6 +492,7 @@ fn composer_context_usage_visibility_updates_immediately_from_appearance() {
 fn chat_detail_collapse_busy_send_and_shared_link_preferences_persist_without_overflowing() {
     let mut app = launched();
     opened_appearance(&mut app);
+    crate::open_settings_card(&mut app, CHAT_DETAILS_KEY);
 
     for (key, name, option_id, expected_label) in [
         (WORK_DETAILS_KEY, "Work details", "verbose", "Verbose"),
@@ -524,6 +536,9 @@ fn chat_detail_collapse_busy_send_and_shared_link_preferences_persist_without_ov
     let mut app = app.relaunch();
     opened_appearance(&mut app);
     assert!(combobox_shows(&app, WORK_DETAILS_KEY, "Verbose"));
+    let details = "Chat details On next message · Tool activity off · Context usage shown";
+    assert!(app.button(details).is_some(), "the closed card says what is set");
+    crate::open_settings_card(&mut app, CHAT_DETAILS_KEY);
     assert!(combobox_shows(&app, COLLAPSE_KEY, "On next message"));
     assert!(combobox_shows(&app, BUSY_SEND_KEY, "Steer"));
 }
