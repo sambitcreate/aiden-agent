@@ -3589,8 +3589,10 @@ fn remote_access_card<S: 'static>(
         if state.access_menu_open {
             let cb_always = cb.clone();
             let always = answer("always");
-            let hint =
-                format!("{} can use this folder from now on. Remove it in Settings → Approvals.", state.bot_name);
+            let hint = format!(
+                "{} can use this folder from now on. Remove it in Settings → Approvals & Automation → Approvals.",
+                state.bot_name
+            );
             let item = col()
                 .key("rb-access-always")
                 .role("menuitem")

@@ -27,7 +27,7 @@ pub const LINK_CONTEXT_MENU_KEY: &str = "link-context-menu";
 /// The right-click link context menu anchor key.
 pub const LINK_CONTEXT_MENU_ANCHOR_KEY: &str = "link-context-menu-anchor";
 /// The remember hint text (`renderer/components/link-open-dialog.tsx:77`).
-pub const REMEMBER_HINT: &str = "You can change this in Settings → Appearance.";
+pub const REMEMBER_HINT: &str = "You can change this in Settings → Preferences → Appearance.";
 
 /// `hostOf`: the URL's host (with its port), or the URL itself when it does not parse.
 pub fn host_of(url: &str) -> String {

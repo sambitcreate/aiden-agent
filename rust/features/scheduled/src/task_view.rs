@@ -288,7 +288,9 @@ pub fn scheduled_task_mcp_server_choices(
                     id: s.id.clone(),
                     name: s.name.clone(),
                     enabled: false,
-                    unavailable_reason: Some("Off for the model in Settings → Connectors".to_owned()),
+                    unavailable_reason: Some(
+                        "Off for the model in Settings → Skills & Connectors → Connectors".to_owned(),
+                    ),
                 }
             } else {
                 VisibleMcpServerChoice {
