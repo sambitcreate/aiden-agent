@@ -340,13 +340,13 @@ fn all_text(h: &Harness<FakeQuickChatHost>) -> String {
 /// `trigger.getAttribute("aria-label")`: the model trigger's name, read even while the open
 /// popover makes the rest of the window inert.
 fn trigger_label(h: &Harness<FakeQuickChatHost>) -> String {
-    h.elements()
-        .into_iter()
-        .find(|e| {
-            e.key.as_deref().is_some_and(|k| k == MODEL_TRIGGER_KEY || k.ends_with(&format!("/{MODEL_TRIGGER_KEY}")))
-        })
-        .and_then(|e| e.label)
-        .expect("the model trigger")
+    behind_popover(h, MODEL_TRIGGER_KEY).label.expect("the model trigger")
+}
+
+/// An element of the window that an open popover makes inert.
+fn behind_popover(h: &Harness<FakeQuickChatHost>, key: &str) -> rune::ElementInfo {
+    let named = |k: &str| k == key || k.ends_with(&format!("/{key}"));
+    h.elements().into_iter().find(|e| e.key.as_deref().is_some_and(named)).expect(key)
 }
 
 /// `fireEvent.click(sendButton)`. jsdom's click reaches Send while the Agent Slider popover stays
@@ -990,14 +990,16 @@ fn stop_restores_only_the_first_queued_follow_up_and_preserves_typed_draft() {
     assert_eq!(h.state().state.input.text, "Queued one");
     assert!(h.state().state.queued_messages.is_empty());
 
-    // Case 2: non-empty typed draft + queued follow-ups -> preserves typed draft text.
+    // Case 2: Stop gives way to Send while something is typed (`floating-composer.tsx:488`), so a
+    // draft typed as Stop is pressed is kept.
     let mut h2 = mount(FakeQuickChatHost::new());
     set_input(&mut h2, "First turn");
     assert!(h2.click(SEND_BTN_KEY));
     set_input(&mut h2, "Queued one");
     assert!(h2.click(SEND_BTN_KEY));
     set_input(&mut h2, "Already typing");
-    assert!(h2.click(STOP_BTN_KEY));
+    assert!(h2.by_key(STOP_BTN_KEY).is_none());
+    h2.update(|s, _| aiden_desktop::quick_chat::state::handle_stop(s));
     assert_eq!(h2.state().state.input.text, "Already typing");
     assert!(h2.state().state.queued_messages.is_empty());
 }
@@ -1051,11 +1053,15 @@ fn a_file_on_the_draft_is_a_pill_with_its_own_remove_button() {
             })
             .to_vec();
     });
+    let send = |e: &rune::ElementInfo| e.key.as_deref().is_some_and(|k| k.ends_with(SEND_BTN_KEY));
+    assert_eq!(h.elements().iter().filter(|e| send(e)).count(), 1, "the row below stays one row");
+    h.settle();
     assert!(all_text(&h).contains("notes.txt"));
     let remove = h.by_role("button", "Remove notes.txt").expect("its Remove button");
     h.click_node(&remove);
     let left: Vec<_> = h.state().state.attachments.iter().map(|a| a.name.clone()).collect();
     assert_eq!(left, ["plan.md"]);
+    h.settle();
     assert!(!all_text(&h).contains("notes.txt"));
 }
 
@@ -1071,7 +1077,7 @@ fn the_target_menu_explains_each_destination_above_its_chip() {
         assert!(words.contains(said), "{said}: {words}");
     }
     let menu = h.by_key(TARGET_POPOVER_KEY).expect("the menu").info.rect;
-    let chip = h.by_key(TARGET_CHIP_KEY).expect("the chip").info.rect;
+    let chip = behind_popover(&h, TARGET_CHIP_KEY).rect;
     assert!(menu[1] + menu[3] <= chip[1], "menu {menu:?} above chip {chip:?}");
     assert!((menu[0] - chip[0]).abs() < 1.0, "and at its start edge");
 }

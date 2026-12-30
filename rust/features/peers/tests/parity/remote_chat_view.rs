@@ -453,7 +453,8 @@ fn a_host_that_does_not_grant_run_control_shows_its_prompts_read_only_to_be_answ
     snap.can_answer_question = false;
     let h = mount_chat(snap);
     let txt = all_text(&h);
-    assert!(txt.contains("Review before run_shell"));
+    // remote-chat-view.test.tsx:627: the shared headline, with the tool's name in words.
+    assert!(txt.contains("Review before Run shell"));
     assert!(txt.contains("Run the release script"));
     assert!(txt.contains("Approve or deny it on Studio."));
     assert!(txt.contains("Which branch should I tag?"));
@@ -461,6 +462,37 @@ fn a_host_that_does_not_grant_run_control_shows_its_prompts_read_only_to_be_answ
     assert!(h.by_role("button", "Allow once").is_none());
     assert!(h.by_role("button", "Deny").is_none());
     assert!(h.by_role("button", "main").is_none());
+}
+
+/// rust-only: the waiting cards are the shared approval card's shape (`remote-chat-view.tsx:263-324`):
+/// a tile over a centred headline, the request in its well, and two answers of one width.
+#[test]
+fn an_approval_on_a_paired_computer_has_the_approval_cards_layout() {
+    let mut snap = base_snap(online());
+    snap.run = waiting_run();
+    let mut h = mount_chat(snap);
+    picture(&mut h, "peers-approval-light.png");
+    let card = h.by_role("region", "Approval needed for run_shell").expect("the card").info.rect;
+    let centre = card[0] + card[2] / 2.0;
+    let says = |e: &rune::ElementInfo| e.text.as_deref() == Some("Review before Run shell");
+    let headline = h.elements().into_iter().find(says).expect("the headline").rect;
+    assert!((headline[0] + headline[2] / 2.0 - centre).abs() < 1.0, "{headline:?} in {card:?}");
+    let [deny, allow] = ["Deny", "Allow once"].map(|name| h.by_role("button", name).expect(name).info.rect);
+    assert!((deny[2] - allow[2]).abs() < 1.0 && deny[1] == allow[1], "{deny:?} {allow:?}");
+    assert!((deny[0] - card[0] - 16.0).abs() < 1.0 && (card[0] + card[2] - allow[0] - allow[2] - 16.0).abs() < 1.0);
+
+    let mut snap = base_snap(online());
+    snap.run = waiting_run();
+    snap.can_respond_approval = false;
+    snap.can_answer_question = false;
+    picture(&mut mount_chat(snap), "peers-prompts-read-only-light.png");
+}
+
+/// Writes what is on screen into `AIDEN_SNAP_DIR`, where one is given.
+fn picture(h: &mut Harness<RemoteChatViewSnapshot>, name: &str) {
+    if let Some(dir) = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]).get("AIDEN_SNAP_DIR") {
+        let _ = h.snap_to(std::path::Path::new(dir).join(name));
+    }
 }
 
 /// ts: with run control, the approval and the question are answered from this Mac

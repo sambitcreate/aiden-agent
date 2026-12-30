@@ -11,6 +11,7 @@ use aiden_ui::activity_mark::{ActivityMark, MarkProps, view as activity_mark};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::Focus;
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, MenuTone, menu, menu_trigger};
+use aiden_ui::shape::ShapeExt;
 use aiden_ui::{Motion, Pal, Type, pal::Tone, pal::to_shadow};
 use rune::{Align, El, Key, ScrollSpec, Side, Tx, col, el, icon, row, text, text_input};
 
@@ -93,8 +94,8 @@ fn stage(key: &'static str, compact: bool) -> El {
 }
 
 /// The card's corners and shadow: the compositor draws both on the compact stage.
-fn card_frame(card: El, compact: bool, radius: f32, p: &Pal) -> El {
-    if compact { card } else { with_dialog_shadow(card.radius(radius), p) }
+fn card_frame(card: El, compact: bool, shape: impl FnOnce(El) -> El, p: &Pal) -> El {
+    if compact { card } else { with_dialog_shadow(shape(card), p) }
 }
 
 /// Top-level `FloatingChatApp` view. `transcript` draws the conversation (`MessageList compact`)
@@ -414,7 +415,7 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(
             .child(transcript)
             .child(footer),
         compact,
-        RADII.sheet,
+        |card| card.radius(RADII.sheet),
         p,
     );
     if st.status_menu_open
@@ -481,9 +482,9 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
         .gap(8.0);
     // `shadow-dialog` for the starter, `shadow-composer` inside the window's card.
     let mut shell = if is_starter {
-        card_frame(card, compact, RADII.composer, p)
+        card_frame(card, compact, |card| card.squircle(RADII.composer), p)
     } else {
-        p.elevation.composer.iter().fold(card.radius(RADII.composer), |card, s| card.box_shadow(to_shadow(s)))
+        p.elevation.composer.iter().fold(card.squircle(RADII.composer), |card, s| card.box_shadow(to_shadow(s)))
     };
     if compact {
         shell = shell.h_full();
@@ -614,7 +615,15 @@ fn composer_toolbar<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, p
             .on_press(|s: &mut H, _| handle_send(s))
             .build(p, t)
     };
-    row().w_full().min_w(0.0).items_center().justify_between().gap(8.0).child(left).child(right.child(last))
+    row()
+        .key("quick-chat-actions")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(left)
+        .child(right.child(last))
 }
 
 /// `<Square className="size-3 fill-current" />`.

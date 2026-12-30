@@ -17,6 +17,9 @@ use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, icon, row, text};
 
 use crate::host_recovery::host_recovery_notice;
+use crate::remote_chat_prompts::{
+    interactive_approval_card, interactive_question_card, read_only_approval_card, read_only_question_card,
+};
 use crate::sidebar_remote::remote_host_chip;
 
 pub const REMOTE_CHAT_VIEW_KEY: &str = "remote-chat-view";
@@ -99,132 +102,6 @@ pub struct RemoteChatViewHandlers<S: 'static> {
     pub on_approve: RemoteChatApproveFn<S>,
     /// "I checked <host>" on the unconfirmed-fork notice (`control.dismissFork()`).
     pub on_dismiss_fork: RemoteChatActionFn<S>,
-}
-
-fn read_only_approval_card(prompt: &RemoteRunApprovalPrompt, reason: &str, p: &Pal, t: &Type) -> El {
-    col()
-        .key(format!("remote-ro-approval-{}", prompt.approval_id))
-        .role("region")
-        .label(prompt.tool_name.clone())
-        .w_full()
-        .gap(10.0)
-        .radius(RADII.composer)
-        .fill(p.popover)
-        .padding(16.0)
-        .child(text(format!("Review before {}", prompt.tool_name)).font(t.strong).color(p.text))
-        .child(
-            col()
-                .w_full()
-                .radius(RADII.control)
-                .fill(p.well)
-                .px(16.0)
-                .py(12.0)
-                .child(text(prompt.summary.clone()).font(t.small).color(p.text).wrap()),
-        )
-        .child(text(reason.to_owned()).font(t.small).color(p.text2).wrap())
-}
-
-fn interactive_approval_card<S: 'static>(
-    prompt: &RemoteRunApprovalPrompt,
-    total_count: usize,
-    disabled: bool,
-    on_approve: std::rc::Rc<RemoteChatApproveFn<S>>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let id_deny = prompt.approval_id.clone();
-    let id_allow = prompt.approval_id.clone();
-    let cb_deny = std::rc::Rc::clone(&on_approve);
-    let cb_allow = on_approve;
-    let mut actions = row().gap(8.0).child(
-        Button::<S>::new(format!("remote-approval-deny-{}", prompt.approval_id), "Deny")
-            .variant(Variant::Filled)
-            .size(Size::Small)
-            .disabled(disabled)
-            .on_press(move |s: &mut S, tx: &mut Tx| cb_deny(s, &id_deny, false, tx))
-            .build(p, t),
-    );
-    if prompt.can_allow {
-        actions = actions.child(
-            Button::<S>::new(format!("remote-approval-allow-{}", prompt.approval_id), "Allow once")
-                .variant(Variant::Accent)
-                .size(Size::Small)
-                .disabled(disabled)
-                .on_press(move |s: &mut S, tx: &mut Tx| cb_allow(s, &id_allow, true, tx))
-                .build(p, t),
-        );
-    }
-    let heading = if total_count > 1 {
-        format!("Review before {} · 1 of {total_count}", prompt.tool_name)
-    } else {
-        format!("Review before {}", prompt.tool_name)
-    };
-    col()
-        .key(format!("remote-approval-{}", prompt.approval_id))
-        .role("region")
-        .label(format!("Approval needed for {}", prompt.tool_name))
-        .w_full()
-        .gap(10.0)
-        .radius(RADII.composer)
-        .fill(p.popover)
-        .padding(16.0)
-        .child(text(heading).font(t.strong).color(p.text))
-        .child(
-            col()
-                .w_full()
-                .radius(RADII.control)
-                .fill(p.well)
-                .px(16.0)
-                .py(12.0)
-                .child(text(prompt.summary.clone()).font(t.small).color(p.text).wrap()),
-        )
-        .child(actions)
-}
-
-/// The question's options, drawn in the pane only when no composer is mounted (the app mounts the
-/// shared composer, whose `AskUserQuestionComposer` answers on the host).
-fn interactive_question_card<S: 'static>(prompt: &AskUserQuestionPrompt, p: &Pal, t: &Type) -> El {
-    let mut card = col()
-        .key(format!("remote-question-{}", prompt.prompt_id))
-        .role("region")
-        .label("Aiden is asking a question")
-        .w_full()
-        .gap(8.0)
-        .radius(RADII.composer)
-        .fill(p.popover)
-        .padding(16.0)
-        .child(text("Aiden is asking a question").font(t.small_strong).color(p.text));
-    for (qi, q) in prompt.questions.iter().enumerate() {
-        let mut opts = row().role("group").label(q.header.clone()).flex_wrap().gap(6.0);
-        for (oi, opt) in q.options.iter().enumerate() {
-            opts = opts.child(
-                Button::<S>::new(format!("remote-q-{}-{qi}-{oi}", prompt.prompt_id), opt.label.clone())
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .disabled(true)
-                    .build(p, t),
-            );
-        }
-        card = card.child(text(q.question.clone()).font(t.small).color(p.text).wrap()).child(opts);
-    }
-    card
-}
-
-fn read_only_question_card(prompt: &AskUserQuestionPrompt, reason: &str, p: &Pal, t: &Type) -> El {
-    let mut card = col()
-        .key(format!("remote-ro-question-{}", prompt.prompt_id))
-        .role("region")
-        .label("Aiden is asking a question")
-        .w_full()
-        .gap(6.0)
-        .radius(RADII.composer)
-        .fill(p.popover)
-        .padding(16.0)
-        .child(text("Aiden is asking a question").font(t.small_strong).color(p.text));
-    for q in &prompt.questions {
-        card = card.child(text(q.question.clone()).font(t.small).color(p.text2).wrap());
-    }
-    card.child(text(reason.to_owned()).font(t.small).color(p.text3).wrap())
 }
 
 fn message_row(message: &ChatMessage, p: &Pal, t: &Type) -> El {
@@ -591,10 +468,13 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
     let approve_rc = std::rc::Rc::new(on_approve);
     for (idx, approval) in approvals.iter().enumerate() {
         let card = if idx == 0 && snap.can_respond_approval {
-            let disabled = snap.approval_refusal.is_some()
-                || run_id.is_none()
-                || snap.deciding_approval_id.as_deref() == Some(approval.approval_id.as_str());
-            interactive_approval_card(approval, approvals.len(), disabled, std::rc::Rc::clone(&approve_rc), p, t)
+            let deciding = snap.deciding_approval_id.as_deref() == Some(approval.approval_id.as_str());
+            let refused = snap
+                .approval_refusal
+                .as_deref()
+                .or_else(|| run_id.is_none().then_some("Waiting for the run on that computer."));
+            let approve = std::rc::Rc::clone(&approve_rc);
+            interactive_approval_card(approval, approvals.len(), deciding, refused, approve, p, t)
         } else {
             let reason = if snap.can_respond_approval {
                 "Answer the approval above first.".to_owned()
