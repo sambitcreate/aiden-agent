@@ -2964,6 +2964,7 @@ impl ServiceHooks {
         if let Some(hooks) = &self.chat_hooks {
             hooks.notify(&format!("Aiden needs your permission to use {}", call.tool_call.name), "permission_prompt");
         }
+        let plain_card = ask.details.is_none();
         let approval_id = deps.ids.uuid();
         let (tx, rx) = oneshot::channel();
         let offered = ask.scopes.clone().unwrap_or_else(|| vec![ToolApprovalScope::Once]);
@@ -2981,22 +2982,17 @@ impl ServiceHooks {
                 summary: JsString::from(ask.summary.as_str()),
                 details: ask.details.clone(),
                 // The exact command or change, for a plain card only (`llm-client.ts:9964-9971`).
-                preview: ask
-                    .details
-                    .is_none()
+                preview: plain_card
                     .then(|| tool_approval_preview(&call.tool_call.name, &Value::Object(call.args.clone())))
                     .flatten()
                     .map(|preview| preview.to_value()),
                 // `llm-client.ts` reads the command in plain words at request time, with the
                 // chat's workspace folder and the home directory as context, and only when the
                 // prompt carries no structured details (`approvalDetails ? undefined : ...`).
-                reading: if ask.details.is_some() {
-                    None
-                } else {
-                    deps.approvals
-                        .command_reading(&self.chat_id, &call.tool_call.name, call.args)
-                        .and_then(|reading| aiden_json::to_value(&reading).ok())
-                },
+                reading: plain_card
+                    .then(|| deps.approvals.command_reading(&self.chat_id, &call.tool_call.name, call.args))
+                    .flatten()
+                    .and_then(|reading| aiden_json::to_value(&reading).ok()),
                 scopes: ask.scopes.clone(),
                 // `workspaceAutoWouldJudge(...)`: the Ask card says when Auto would judge it.
                 auto_would_judge: deps.approvals.auto_would_judge(
