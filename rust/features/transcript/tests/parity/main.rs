@@ -10,6 +10,7 @@ mod artifacts_panel;
 mod ask_user_question_recap;
 mod assistant_image_actions;
 mod chat_find_bar;
+mod chat_find_streaming;
 mod composer_quotes;
 mod follow_through_chips;
 mod fork_summary_card;

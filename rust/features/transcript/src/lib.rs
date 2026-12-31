@@ -16,6 +16,7 @@ pub mod callouts;
 pub mod chat_find_bar;
 pub mod command_output_panel;
 pub mod fakes;
+pub mod find_scan;
 pub mod follow;
 pub mod fork_summary;
 pub mod grabbed_chip;
