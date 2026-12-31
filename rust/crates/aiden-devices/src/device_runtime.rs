@@ -23,8 +23,8 @@ use crate::android_device_feature_actions::{
     ANDROID_TEXT_CHUNK_BYTES, AndroidEraseDeps, chunk_device_text, erase_android_emulator,
 };
 use crate::device_actions::{
-    DeviceCommandOptions, DeviceCommandResult, DeviceHostContext, DeviceHostHelpers, read_device_settings,
-    run_device_action,
+    DeviceCommandOptions, DeviceCommandResult, DeviceHostContext, DeviceHostHelpers, TIMED_OUT_EXIT,
+    read_device_settings, run_device_action,
 };
 use crate::device_hub_proxy::{DeviceHubProxyServer, ProxyHubTarget, renderer_proxy_origins};
 use crate::device_recording::{
@@ -59,8 +59,6 @@ pub const SIMCTL_SHUTDOWN_TIMEOUT_MS: u64 = 60_000;
 pub const ANDROID_LIST_TIMEOUT_MS: u64 = 45_000;
 pub const ANDROID_SHUTDOWN_TIMEOUT_MS: u64 = 90_000;
 pub const SSH_STOP_BUDGET_MS: u64 = 5_000;
-/// The exit code of a command that was stopped at its time limit.
-pub const TIMED_OUT_EXIT: i32 = 124;
 pub const STREAMING_OFF: &str = "Set up simulator streaming first.";
 pub const AGENT_ACCESS_OFF: &str = "Agent access to simulators is off. Ask the user to allow it in the Simulator tab.";
 pub const SSH_IDLE_DETAIL: &str = "Not connected. Aiden connects only when you ask.";

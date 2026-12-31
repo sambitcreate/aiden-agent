@@ -757,7 +757,7 @@ fn the_whole_digest_shows_over_the_sheet() {
     h.focus("hooks-detail-digest");
     h.settle();
     let tip = h.by_key("hooks-detail-digest-tip").expect("the whole digest");
-    assert_eq!(tip.name().as_deref(), Some(digest("b").as_str()));
+    assert_eq!(tip.name(), Some(digest("b").as_str()));
     // `#p` is the window's own layer (`El::portal`).
     assert!(tip.info.path.contains("/#p/"), "drawn inside its own row: {}", tip.info.path);
     let short = h.by_key("hooks-detail-digest").expect("the short digest").info.rect;
