@@ -105,7 +105,7 @@ pub struct WatchState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsettled_failure: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub connector_baseline: Option<crate::connector_trigger::ConnectorWatchBaseline>,
+    pub connector_baseline: Option<crate::connector_trigger::TaskConnectorBaseline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connector_item_count: Option<usize>,
 }
@@ -1081,7 +1081,7 @@ fn parse_watch(value: Option<&serde_json::Value>) -> Option<WatchState> {
         unsettled_failure: row.get("unsettledFailure") == Some(&serde_json::Value::Bool(true)),
         connector_baseline: row
             .get("connectorBaseline")
-            .and_then(|baseline| serde_json::from_value(baseline.clone()).ok()),
+            .and_then(crate::connector_trigger::TaskConnectorBaseline::parse),
         connector_item_count: finite(row.get("connectorItemCount")).and_then(|count| usize::try_from(count).ok()),
     })
 }

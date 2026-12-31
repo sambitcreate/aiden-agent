@@ -32,6 +32,7 @@ use aiden_testkit::TempRoot;
 use async_trait::async_trait;
 use tokio::sync::Notify;
 
+mod stray_entries;
 mod unusable_summaries;
 
 fn structured_summary(label: &str) -> String {

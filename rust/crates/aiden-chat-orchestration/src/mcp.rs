@@ -1251,6 +1251,12 @@ impl McpManager {
         self.clients.peek_connected(server_id).is_some()
     }
 
+    /// The configuration `server_id` has now. The lease ends with a save, a removal, a sign-in, a key
+    /// change or a disconnect.
+    pub fn configuration_lease(&self, server_id: &str) -> Result<McpConfigurationLease, String> {
+        self.leases.acquire(server_id)
+    }
+
     /// Returns the already-connected live MCP client for `server_id` without opening a connection.
     pub fn live_client_if_connected(&self, server_id: &str) -> Option<Arc<McpClient>> {
         self.clients.peek_connected(server_id)

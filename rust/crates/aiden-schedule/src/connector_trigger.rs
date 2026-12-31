@@ -134,12 +134,41 @@ pub struct ConnectorWatchItem {
     pub cancelled: Option<bool>,
 }
 
-/// A saved comparison state (`ConnectorWatchBaseline`).
+/// What a Mail watch compares with (`ConnectorWatchBaseline`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorWatchBaseline {
     pub kind: String,
     pub items: Vec<ConnectorWatchItem>,
+}
+
+/// What a calendar watch compares with (`ComposioCalendarBaseline`). Its reader in
+/// `aiden-bot-routine-events` checks the items; here they stay as they were written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalendarWatchBaseline {
+    pub version: u32,
+    pub account_id: String,
+    pub calendar_id: String,
+    pub items: Vec<serde_json::Value>,
+}
+
+/// A task's saved comparison state (`BotConnectorWatchBaseline`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskConnectorBaseline {
+    Calendar(CalendarWatchBaseline),
+    Mail(ConnectorWatchBaseline),
+}
+
+impl TaskConnectorBaseline {
+    /// The part of `parseConnectorBaseline` that needs no calendar reader.
+    pub fn parse(value: &serde_json::Value) -> Option<Self> {
+        serde_json::from_value(value.clone()).ok().filter(|baseline| match baseline {
+            Self::Calendar(calendar) => calendar.version == 1,
+            Self::Mail(_) => true,
+        })
+    }
 }
 
 /// One change a connector read found (`ConnectorWatchChange`).
@@ -154,14 +183,14 @@ pub struct ConnectorWatchChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorRead {
     pub items: Vec<ConnectorWatchItem>,
-    pub baseline: ConnectorWatchBaseline,
+    pub baseline: TaskConnectorBaseline,
     pub changes: Vec<ConnectorWatchChange>,
 }
 
 /// The bounded semantic part of a connector check (`BotWatchCheck.connector`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorCheckResult {
-    pub baseline: ConnectorWatchBaseline,
+    pub baseline: TaskConnectorBaseline,
     pub item_count: usize,
     pub change_count: usize,
     pub payload: String,
@@ -237,7 +266,7 @@ pub trait TaskConnectorPorts: Send + Sync {
         task_id: &str,
         binding: &ConnectorWatchBinding,
         condition: &ConnectorWatchCondition,
-        baseline: Option<&ConnectorWatchBaseline>,
+        baseline: Option<&TaskConnectorBaseline>,
     ) -> Result<ConnectorRead, BotConnectorWatchError>;
     /// The connector as configured now.
     async fn server(&self, server_id: &str) -> Option<ToolMcpServerDetails>;
@@ -456,7 +485,7 @@ impl TaskConnectorTriggers {
         &self,
         task: &crate::types::ScheduledTask,
         source: Option<&TaskConnectorSource>,
-        baseline: Option<&ConnectorWatchBaseline>,
+        baseline: Option<&TaskConnectorBaseline>,
     ) -> ConnectorCheckOutcome {
         let Some(ScheduledTaskTrigger::Connector { condition, .. }) = &task.trigger else {
             return ConnectorCheckOutcome::failed("This task has no connected app.");

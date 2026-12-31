@@ -12,6 +12,7 @@ mod codemode {
     mod scan;
     mod triggers;
 }
+mod connector_discovery;
 mod link_filters;
 mod mcp_push_and_gate;
 mod mcp_push_events;

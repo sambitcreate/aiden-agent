@@ -150,7 +150,8 @@ fn parse_metadata_owner(metadata: &Value) -> Option<&str> {
 
 /// `inspectJournalHistory`: header ownership plus whether any substantive body exists.
 pub fn inspect_journal_history(path: &Path) -> Result<JournalInspection, StoreError> {
-    let bytes = fs::read(path)?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut open_journal(path)?, &mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.split('\n');
     let header_line = lines.next().unwrap_or("");
@@ -219,30 +220,59 @@ pub fn inspect_journal_history(path: &Path) -> Result<JournalInspection, StoreEr
     Ok(JournalInspection { chat_id, has_body })
 }
 
-fn journal_files(root: &Path) -> Result<Vec<PathBuf>, StoreError> {
+/// What a walk of the journals does with an entry that cannot be one: a link, a pipe, or a folder
+/// that cannot be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strays {
+    /// `tolerateInvalidEntries`: leave it where it is and go on.
+    Skip,
+    /// The walk answers a question about every journal, so it fails.
+    Refuse,
+}
+
+/// `scanPiJournalTree`: every file under `root` whose name holds `.jsonl`.
+fn journal_files(root: &Path, strays: Strays) -> Result<Vec<PathBuf>, StoreError> {
     let mut out = Vec::new();
     let mut directories = vec![root.to_path_buf()];
     while let Some(directory) = directories.pop() {
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) if strays == Strays::Skip && directory != root => continue,
             Err(error) => return Err(error.into()),
         };
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
             let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                return Err(message("Pi journal history contains an uninspectable symbolic link."));
-            }
-            if file_type.is_dir() {
+            let refused = if file_type.is_symlink() {
+                "Pi journal history contains an uninspectable symbolic link."
+            } else if file_type.is_dir() {
                 directories.push(path);
-            } else if entry.file_name().to_string_lossy().contains(".jsonl") {
+                continue;
+            } else if !entry.file_name().to_string_lossy().contains(".jsonl") {
+                continue;
+            } else if file_type.is_file() {
                 out.push(path);
+                continue;
+            } else {
+                "Pi journal discovery found a non-regular file."
+            };
+            if strays == Strays::Refuse {
+                return Err(message(refused));
             }
         }
     }
     Ok(out)
+}
+
+/// Opens a journal for reading. A link is not followed and a pipe neither blocks nor counts.
+fn open_journal(path: &Path) -> Result<fs::File, StoreError> {
+    let file = aiden_fs::open_no_follow(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(message("Pi journal discovery found a non-regular file."));
+    }
+    Ok(file)
 }
 
 fn is_backup(path: &Path) -> bool {
@@ -253,7 +283,7 @@ fn is_backup(path: &Path) -> bool {
 /// The first physical line, read at most [`crate::session_migration::JOURNAL_HEADER_SCAN_BYTES`].
 fn read_header_line(path: &Path) -> Option<String> {
     use std::io::Read;
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = open_journal(path).ok()?;
     let mut buffer = vec![0u8; crate::session_migration::JOURNAL_HEADER_SCAN_BYTES as usize];
     let read = file.read(&mut buffer).ok()?;
     let text = String::from_utf8_lossy(&buffer[..read]).to_string();
@@ -336,6 +366,25 @@ impl PiCompactionSessionStore {
     fn assert_not_quarantined(&self, chat_id: &str) -> Result<(), StoreError> {
         if lock(&self.quarantined).contains_key(chat_id) {
             return Err(message("The Pi journal is waiting for an indeterminate write to recover."));
+        }
+        Ok(())
+    }
+
+    /// Opening passes over a stray link, pipe or unreadable file, but not when it stands where this
+    /// chat's own journal was: a new, empty one beside it would lose the conversation so far.
+    fn assert_own_journals_readable(&self, root: &Path, chat_id: &str) -> Result<(), StoreError> {
+        for path in self.read_index(root)?.chats.get(chat_id).into_iter().flatten().map(PathBuf::from) {
+            if !path.starts_with(root) || !path.to_string_lossy().ends_with(".jsonl") {
+                continue;
+            }
+            if fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_symlink()) {
+                return Err(message("Pi journal storage contains an uninspectable symbolic link."));
+            }
+            match open_journal(&path) {
+                Ok(_) => {}
+                Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
@@ -454,11 +503,12 @@ impl PiCompactionSessionStore {
             fs::create_dir_all(&root)?;
         }
         set_mode(&root, 0o700)?;
+        self.assert_own_journals_readable(&root, chat_id)?;
         // `scanMigrationJournalIds`: an owned v3 journal, or a current journal with a pending
         // backup/receipt, is promoted before the current repository is listed.
         let mut migration_paths = Vec::new();
         let mut legacy_v3 = false;
-        for path in journal_files(&root)? {
+        for path in journal_files(&root, Strays::Skip)? {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             if is_backup(&path) {
                 continue;
@@ -500,7 +550,7 @@ impl PiCompactionSessionStore {
         }
         let failed_paths: BTreeSet<PathBuf> = migration_failures.iter().map(|(path, _)| path.clone()).collect();
         let mut candidates = Vec::new();
-        for path in journal_files(&root)? {
+        for path in journal_files(&root, Strays::Skip)? {
             if is_backup(&path) || failed_paths.contains(&path) {
                 continue;
             }
@@ -724,7 +774,7 @@ impl PiCompactionSessionStore {
             for path in index.chats.get(chat_id).cloned().unwrap_or_default() {
                 paths.insert(PathBuf::from(path));
             }
-            let files = journal_files(&root)?;
+            let files = journal_files(&root, Strays::Skip)?;
             self.inspected.keep_only(&files);
             for path in files {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -845,7 +895,7 @@ impl PiCompactionSessionStore {
                 }
             }
         }
-        for path in journal_files(&root)? {
+        for path in journal_files(&root, Strays::Refuse)? {
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             if name.ends_with(MIGRATION_RECEIPT_SUFFIX) {
                 let bytes = fs::read(&path)?;
@@ -899,7 +949,7 @@ impl PiCompactionSessionStore {
             return Ok(());
         }
         let mut owned: BTreeSet<String> = BTreeSet::new();
-        let files = journal_files(&root)?;
+        let files = journal_files(&root, Strays::Skip)?;
         self.inspected.keep_only(&files);
         for path in files {
             if let Some(chat) = self.inspected.owner(&path) {

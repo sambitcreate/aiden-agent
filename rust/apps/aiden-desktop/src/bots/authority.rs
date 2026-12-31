@@ -4,6 +4,8 @@
 //! The catalog is built from the app's own providers and settings, the full-access notice is the one
 //! the person answered, and every turn is admitted against both.
 
+pub(super) mod mcp_identities;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -21,10 +23,9 @@ use aiden_bots::capability::catalog_main::{
     ReconcileCatalogInput, RuntimeSnapshotInput, create_bot_capability_catalog_main_service,
 };
 use aiden_bots::capability::credential_signatures_core::{
-    BotMcpSignIn, BotProviderCredentialSignatureDependencies, WithoutClassifierModels,
-    bot_mcp_credential_signature_core, create_bot_provider_credential_signature_core,
+    BotProviderCredentialSignatureDependencies, WithoutClassifierModels, create_bot_provider_credential_signature_core,
 };
-use aiden_bots::capability::incarnation_store::{BotCapabilityIncarnationStore, StoreIncarnationAdapter};
+use aiden_bots::capability::incarnation_store::StoreIncarnationAdapter;
 use aiden_bots::capability::inventory_ports::{BotCapabilityInventoryPortDeps, create_bot_capability_inventory_ports};
 use aiden_bots::capability::inventory_support::{AppSettings, BotResolvedSkill, ProviderConfig};
 use aiden_bots::capability::shared::{BotCustomSelection, CapResult, CapabilityError};
@@ -33,12 +34,11 @@ use aiden_bots::capability::state_checkpoint::{
     create_bot_capability_state_checkpoint,
 };
 use aiden_bots::capability::store::BotCapabilityStore;
-use aiden_bots::capability::store_core::{BotCapabilityIncarnationInput, BotCapabilityIncarnationNamespace};
 use aiden_bots::capability_key_store::BotCapabilityOpaqueKeyStore;
 use aiden_bots::managed_workspace::{BotManagedWorkspaceCore, BotManagedWorkspaceError};
 use aiden_bots::mcp_inventory::{
-    BotMcpIncarnationRow, BotMcpInventoryDeps, BotMcpRemoteTool, BotMcpScopeCache, BotMcpScopeCacheOptions,
-    BotMcpServer, resolve_bot_mcp_inventory,
+    BotMcpInventoryDeps, BotMcpRemoteTool, BotMcpScopeCache, BotMcpScopeCacheOptions, BotMcpServer,
+    resolve_bot_mcp_inventory,
 };
 use aiden_bots::runtime_authority::{
     BotRuntimeAuthorityDependencies, BotRuntimeAuthorityResolver, BotRuntimeCatalogSnapshotInput, BotRuntimeChatRecord,
@@ -67,6 +67,7 @@ use aiden_web::search::adapters::shipped_adapters;
 use aiden_web::search::registry::ProviderReadiness;
 use serde_json::{Value, json};
 
+use self::mcp_identities::BotMcpIdentities;
 use super::file_access::approved_location_inventory;
 use super::tools::BotHostEnv;
 use crate::bot_computers::DesktopBotComputers;
@@ -130,6 +131,7 @@ pub struct DesktopBotCatalog {
     skill_watcher: Arc<BotSkillContentWatcher>,
     mcp_manager: Arc<Mutex<Option<Arc<McpManager>>>>,
     mcp_scope_cache: BotMcpScopeCache,
+    mcp_identities: Arc<BotMcpIdentities>,
     inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
 }
 
@@ -326,10 +328,14 @@ impl DesktopBotCatalog {
         let stores_for_settings = Arc::clone(&stores);
         let stores_for_mcp_list = Arc::clone(&stores);
         let mcp_for_list = Arc::clone(&mcp_manager);
-        let stores_for_mcp_scopes = Arc::clone(&stores);
         let mcp_for_scopes = Arc::clone(&mcp_manager);
-        let key_store_for_mcp = Arc::clone(&key_store);
-        let cap_store_for_mcp = Arc::clone(&capability_store);
+        let mcp_identities = Arc::new(BotMcpIdentities {
+            manager: Arc::clone(&mcp_manager),
+            stores: Arc::clone(&stores),
+            key_store: Arc::clone(&key_store),
+            capability_store: Arc::clone(&capability_store),
+        });
+        let identities_for_scopes = Arc::clone(&mcp_identities);
         let cache_for_scopes = mcp_scope_cache.clone();
         let stores_for_skills = Arc::clone(&stores);
         let key_store_for_skills = Arc::clone(&key_store);
@@ -374,41 +380,12 @@ impl DesktopBotCatalog {
             })),
             list_mcp_servers: Some(Arc::new(move || configured_mcp_servers(&mcp_for_list, &stores_for_mcp_list))),
             inspect_mcp_scopes: Some(Arc::new(move |signal| {
-                let mcp_list = Arc::clone(&mcp_for_scopes);
-                let stores_list = Arc::clone(&stores_for_mcp_scopes);
-                let mcp_cred = Arc::clone(&mcp_for_scopes);
-                let key_cred = Arc::clone(&key_store_for_mcp);
+                let identities = [(); 3].map(|()| Arc::clone(&identities_for_scopes));
+                let [listed, signed, reconciled] = identities;
                 let mcp_inspect = Arc::clone(&mcp_for_scopes);
-                let cap_inc = Arc::clone(&cap_store_for_mcp);
                 let deps = BotMcpInventoryDeps {
-                    list_servers: Arc::new(move || {
-                        configured_mcp_servers(&mcp_list, &stores_list).map_err(|e| e.to_string())
-                    }),
-                    credential_signature: Arc::new(move |server, sig| {
-                        if sig.aborted() {
-                            return Err(sig.reason());
-                        }
-                        let key = key_cred.load().map_err(|e| e.to_string())?;
-                        let manager = mcp_cred.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        let oauth = manager.as_ref().and_then(|mgr| mgr.oauth());
-                        let session_result = if server.oauth {
-                            oauth.map(|svc| svc.store().get(&server.id, &|| !sig.aborted()))
-                        } else {
-                            None
-                        };
-                        // Replacing a connector's API key is a new grant, so it is part of the signature.
-                        let preset_key = manager
-                            .as_ref()
-                            .and_then(|manager| manager.preset_key_for(server))
-                            .map_or(Value::Null, Value::String);
-                        let sign_in = match &session_result {
-                            None => BotMcpSignIn::None,
-                            Some(Ok(session)) => BotMcpSignIn::Session(session),
-                            Some(Err(err)) if err.is_storage_unavailable() => BotMcpSignIn::Unreadable,
-                            Some(Err(err)) => return Err(err.message().to_owned()),
-                        };
-                        bot_mcp_credential_signature_core(&key, server, &preset_key, sign_in).map_err(|e| e.to_string())
-                    }),
+                    list_servers: Arc::new(move || listed.servers()),
+                    credential_signature: Arc::new(move |server, sig| signed.credential_signature(server, sig)),
                     inspect_tools: Arc::new(move |server, sig| {
                         if sig.aborted() {
                             return Err(sig.reason());
@@ -424,27 +401,7 @@ impl DesktopBotCatalog {
                         }
                         Ok(listed.into_iter().map(BotMcpRemoteTool::from).collect())
                     }),
-                    reconcile_incarnations: Arc::new(move |pairs| {
-                        let inputs: Vec<BotCapabilityIncarnationInput> = pairs
-                            .iter()
-                            .map(|(source_id, sig)| BotCapabilityIncarnationInput {
-                                source_id: source_id.clone(),
-                                credential_signature: sig.clone(),
-                            })
-                            .collect();
-                        StoreIncarnationAdapter(Arc::clone(&cap_inc))
-                            .reconcile_namespace(BotCapabilityIncarnationNamespace::Mcp, &inputs, Some("global"))
-                            .map(|rows| {
-                                rows.into_iter()
-                                    .map(|r| BotMcpIncarnationRow {
-                                        source_id: r.source_id,
-                                        resource_incarnation: r.resource_incarnation,
-                                        credential_incarnation: r.credential_incarnation,
-                                    })
-                                    .collect()
-                            })
-                            .map_err(|e| e.to_string())
-                    }),
+                    reconcile_incarnations: Arc::new(move |pairs| reconciled.incarnations(pairs)),
                     deadline_ms: None,
                     scope_cache: Some(cache_for_scopes.clone()),
                     report_failure: None,
@@ -590,8 +547,14 @@ impl DesktopBotCatalog {
             skill_watcher,
             mcp_manager,
             mcp_scope_cache,
+            mcp_identities,
             inventory_leases,
         }
+    }
+
+    /// The saved connectors as grants know them.
+    pub(super) fn mcp_identities(&self) -> Arc<BotMcpIdentities> {
+        Arc::clone(&self.mcp_identities)
     }
 
     /// Attach the desktop's shared OAuth/secret-aware [`McpManager`] so Bot capability snapshots

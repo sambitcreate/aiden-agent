@@ -62,7 +62,7 @@ pub const OVERLAY_SCOPED_CHANNELS: &[&str] = &[
 ];
 
 enum BotArg {
-    /// Request names no Bot (e.g. tucking chat away, or an approval nobody waits on).
+    /// Request names no Bot (e.g. tucking the chat away).
     OpenNone,
     /// Request names a specific Bot id.
     BotId(String),
@@ -106,7 +106,8 @@ fn extract_channel_bot_arg<E>(channel: &str, args: &[Value], access: &dyn BotBub
             Some(match wait_id {
                 Some(id) => match access.approval_bot_id(id) {
                     Some(bot_id) => BotArg::BotId(bot_id),
-                    None => BotArg::OpenNone,
+                    // Nobody waits on it, so it cannot be shown to be one of this overlay's Bots.
+                    None => BotArg::Invalid,
                 },
                 None => BotArg::Invalid,
             })

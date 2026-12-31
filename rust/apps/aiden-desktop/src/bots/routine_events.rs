@@ -69,7 +69,7 @@ use aiden_bot_routine_events::store::{BotEventRoutine, BotEventRoutineStore};
 use aiden_bot_routine_events::url_watch_authority::{
     BotUrlWatchAuthority, CapabilityUrlWatchPersistence, create_bot_url_watch_authority,
 };
-use aiden_bot_routine_events::util::{AbortSignal, BoxFuture, sha256_bytes};
+use aiden_bot_routine_events::util::{AbortSignal, BoxFuture};
 use aiden_bot_routine_events::watch::{BotWatchDependencies, BotWatches, create_bot_watches};
 use aiden_bot_routine_events::watch_sources::{
     BotWatchCheck, BotWatchScriptGrant, check_bot_watch_source, public_only_watch_fetch,
@@ -117,11 +117,8 @@ use aiden_mcp::config_lease::McpConfigurationLeaseRegistry;
 use aiden_mcp::connection::GenerationBoundConnectionAttempts;
 use aiden_mcp::credentials::resolve_mcp_connection_credentials;
 use aiden_mcp::exposure::{is_mcp_tool_hidden, mcp_server_offers_tools};
-use aiden_mcp::inventory::{
-    McpToolCallParams, McpToolInventoryLimits, call_mcp_tool, list_mcp_tool_inventory, list_mcp_tool_page,
-};
 use aiden_mcp::presets::{McpPresetHost, assert_mcp_preset_server};
-use aiden_mcp::rpc::{CallOptions, McpClient, McpError};
+use aiden_mcp::rpc::McpClient;
 use aiden_mcp::secret_groups::McpServerSecretScope;
 use aiden_mcp::server::McpServer;
 use aiden_remote_host::HostError;
@@ -144,11 +141,29 @@ use crate::bots::panel::BotPanelPart;
 use crate::bots::runtime::DesktopBotRuntime;
 use crate::quit::LateSlot;
 
+mod connector_clients;
 mod session_port;
+pub(crate) use connector_clients::trusted_calendar_server;
+pub use connector_clients::{
+    ConnectionFingerprint, DesktopWithConnectorClient, OpenConnectors, production_with_connector_client,
+};
 pub use session_port::{DesktopBotSessionPort, DesktopRoutineSessionPort};
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) type SchedulesEnabled = Arc<dyn Fn() -> BoxFuture<'static, Result<bool, String>> + Send + Sync>;
+
+/// Whether Settings → Scheduled tasks is on.
+pub(crate) fn schedules_enabled(stores: &Arc<aiden_config::PortableConfigStores>) -> SchedulesEnabled {
+    let stores = Arc::clone(stores);
+    Arc::new(move || {
+        let document = stores.settings.load().ok();
+        let saved = document.as_ref().and_then(|document| document.get("settings")?.get("scheduledTasksEnabled"));
+        let enabled = saved.and_then(JsonValue::as_bool) != Some(false);
+        Box::pin(std::future::ready(Ok(enabled)))
+    })
 }
 
 /// Runs `future` to completion on the app's own tokio runtime, off any runtime worker.
@@ -167,174 +182,6 @@ where
 
 fn app_handle(app: &App) -> Option<tokio::runtime::Handle> {
     app.scheduled.runtime_handle.clone().or_else(|| tokio::runtime::Handle::try_current().ok())
-}
-
-// ---------------------------------------------------------------------------
-// Real MCP clients for the foreground Composio probe and connector watch hosts
-// ---------------------------------------------------------------------------
-
-/// Opens one disposable real MCP client to `server` (never the network except the configured
-/// endpoint; tests drive it against a loopback MCP server).
-async fn open_mcp_client(
-    server: &McpServer,
-    signal: &AbortSignal,
-    secrets: &Option<Arc<dyn McpSecretStore>>,
-    approvals: &Option<Arc<aiden_mcp::approvals::McpStdioApprovalStore>>,
-    environment: &EnvSnapshot,
-    scope: &McpServerSecretScope,
-) -> Result<(Arc<McpClient>, String), String> {
-    let signal = signal.clone();
-    let deps = DesktopCredentialDeps {
-        secrets: secrets.clone(),
-        approvals: approvals.clone(),
-        is_current: {
-            let signal = signal.clone();
-            Arc::new(move || !signal.is_aborted())
-        },
-    };
-    let resolved = resolve_mcp_connection_credentials(server, &deps).await?;
-    scope.replace(&resolved)?;
-    let abort = signal.for_mcp();
-    let current = {
-        let signal = signal.clone();
-        Arc::new(move || !signal.is_aborted())
-    };
-    let transport = build_mcp_transport(&resolved, environment, current)?;
-    let client = Arc::new(McpClient::new("aiden-desktop-bot-routines", "0.5.0"));
-    client.connect(transport).await.map_err(|error| error.message().to_owned())?;
-    if signal.is_aborted() {
-        client.close().await.ok();
-        return Err("This operation was aborted".to_owned());
-    }
-    drop(abort);
-    let fingerprint = connection_fingerprint(&resolved);
-    Ok((client, fingerprint))
-}
-
-/// Deterministic current-connection fingerprint: the resolved connection snapshot (credentials
-/// included, hashed) plus its tool endpoint identity.
-fn connection_fingerprint(resolved: &McpServer) -> String {
-    let snapshot = aiden_mcp::credentials::mcp_credential_connection_snapshot(resolved);
-    let text = aiden_json::to_string(&snapshot);
-    sha256_bytes(format!("bot-connector-connection-v1\n{text}").as_bytes())
-}
-
-/// One real live client wrapped as the connector watch client port.
-struct DesktopMcpClientPort {
-    client: Arc<McpClient>,
-    signal: AbortSignal,
-    fingerprint: String,
-    assert_current: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
-    close_runtime: Option<tokio::runtime::Handle>,
-}
-
-impl Drop for DesktopMcpClientPort {
-    fn drop(&mut self) {
-        let Some(runtime) = self.close_runtime.clone() else { return };
-        let client = Arc::clone(&self.client);
-        drop(runtime.spawn(async move {
-            client.close().await.ok();
-        }));
-    }
-}
-
-impl DesktopMcpClientPort {
-    fn check(&self) -> Result<(), String> {
-        self.signal.check()?;
-        if self.client.is_closed() {
-            return Err("The approved connector session ended.".to_owned());
-        }
-        (self.assert_current)()
-    }
-}
-
-fn mcp_call_options(signal: &AbortSignal, abort: &aiden_mcp::rpc::AbortSignal, timeout_ms: u64) -> CallOptions {
-    CallOptions {
-        timeout_ms: Some(timeout_ms),
-        signal: Some(abort.clone()),
-        on_progress: None,
-        before_send: Some({
-            let signal = signal.clone();
-            Arc::new(move || signal.check().map_err(McpError::io))
-        }),
-    }
-}
-
-#[async_trait]
-impl BotConnectorMcpClientPort for DesktopMcpClientPort {
-    fn assert_current(&self) -> Result<(), String> {
-        self.check()
-    }
-
-    fn connection_fingerprint(&self) -> Option<String> {
-        Some(self.fingerprint.clone())
-    }
-
-    fn attest_connection_fingerprint(&self, _fingerprint: &str) {}
-
-    async fn list(
-        &self,
-        limits: Option<McpToolInventoryLimits>,
-    ) -> Result<Vec<aiden_bots::mcp_inventory::BotMcpRemoteTool>, String> {
-        self.check()?;
-        let abort = self.signal.for_mcp();
-        let client = Arc::clone(&self.client);
-        let list_signal = abort.signal.clone();
-        let assert_current = {
-            let current = self.assert_current.clone();
-            let signal = self.signal.clone();
-            let client = Arc::clone(&self.client);
-            Arc::new(move || -> Result<(), McpError> {
-                signal.check().map_err(McpError::io)?;
-                if client.is_closed() {
-                    return Err(McpError::io("The approved connector session ended."));
-                }
-                current().map_err(McpError::io)
-            })
-        };
-        let list_page_client = Arc::clone(&client);
-        let tools = list_mcp_tool_inventory(aiden_mcp::inventory::McpToolInventoryOptions {
-            list_page: Arc::new(move |cursor, _page_signal| {
-                let client = Arc::clone(&list_page_client);
-                let list_signal = list_signal.clone();
-                Box::pin(async move {
-                    let options = CallOptions {
-                        timeout_ms: Some(15_000),
-                        signal: Some(list_signal.clone()),
-                        on_progress: None,
-                        before_send: None,
-                    };
-                    list_mcp_tool_page(client.as_ref(), cursor, options, None, None).await
-                })
-            }),
-            signal: Some(abort.signal.clone()),
-            assert_current,
-            limits,
-        })
-        .await
-        .map_err(|error| error.message().to_owned())?;
-        tools
-            .into_iter()
-            .map(|tool| {
-                aiden_json::from_value::<aiden_bots::mcp_inventory::BotMcpRemoteTool>(tool).map_err(|e| e.to_string())
-            })
-            .collect()
-    }
-
-    async fn call(&self, name: &str, args: JsonValue) -> Result<JsonValue, String> {
-        self.check()?;
-        let abort = self.signal.for_mcp();
-        let options = mcp_call_options(&self.signal, &abort.signal, 15_000);
-        let result = call_mcp_tool(
-            self.client.as_ref(),
-            McpToolCallParams { name: name.to_owned(), arguments: Some(args) },
-            options,
-        )
-        .await
-        .map_err(|error| error.message().to_owned())?;
-        self.check()?;
-        Ok(result.to_value())
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -854,70 +701,6 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
 // Connector watch hosts (iMCP Mail + Composio Calendar) over real MCP clients
 // ---------------------------------------------------------------------------
 
-/// Opens a live client for one configured connector and runs `action` on its port. The desktop
-/// implementation requires an already-open connection and opens a disposable real client; tests
-/// point the same client port at a loopback MCP server.
-pub type DesktopWithConnectorClient = Arc<
-    dyn Fn(McpServer, AbortSignal, bool, ClientAction) -> BoxFuture<'static, HostResult<ClientOutput>> + Send + Sync,
->;
-
-fn server_connection_snapshot(server: &McpServer) -> JsonValue {
-    aiden_mcp::credentials::mcp_credential_connection_snapshot(server)
-}
-
-/// The production connector client opener: refuses when the person has not connected the server
-/// in the foreground, otherwise resolves the saved credentials, connects a disposable real MCP
-/// client and runs `action` under the live configuration check.
-pub fn production_with_connector_client(
-    configured_servers: Arc<dyn Fn() -> Vec<McpServer> + Send + Sync>,
-    existing_connector: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    secrets: Option<Arc<dyn McpSecretStore>>,
-    approvals: Option<Arc<aiden_mcp::approvals::McpStdioApprovalStore>>,
-    environment: EnvSnapshot,
-) -> DesktopWithConnectorClient {
-    Arc::new(move |server, signal, _foreground, action| {
-        let configured_servers = Arc::clone(&configured_servers);
-        let existing_connector = Arc::clone(&existing_connector);
-        let secrets = secrets.clone();
-        let approvals = approvals.clone();
-        let environment = environment.clone();
-        Box::pin(async move {
-            if !existing_connector(&server.id) {
-                return Err(BotConnectorWatchError::unavailable(
-                    "Connect this connector in Settings → Skills & Connectors → Connectors first. Watches never open a new approval session.",
-                ));
-            }
-            let expected = server_connection_snapshot(&server);
-            let server_id = server.id.clone();
-            let current_servers = Arc::clone(&configured_servers);
-            let check_configured = Arc::new(move || {
-                let found = (current_servers)().into_iter().find(|candidate| candidate.id == server_id);
-                match found {
-                    Some(candidate) if server_connection_snapshot(&candidate) == expected => Ok(()),
-                    _ => Err("This connector's saved configuration changed.".to_owned()),
-                }
-            });
-            // This connection's runtime secrets, removed when the operation ends.
-            let scope = McpServerSecretScope::open(&server.id);
-            let (client, fingerprint) = open_mcp_client(&server, &signal, &secrets, &approvals, &environment, &scope)
-                .await
-                .map_err(BotConnectorWatchError::unavailable)?;
-            if let Err(error) = check_configured() {
-                client.close().await.ok();
-                return Err(BotConnectorWatchError::unavailable(error));
-            }
-            let port: Arc<dyn BotConnectorMcpClientPort> = Arc::new(DesktopMcpClientPort {
-                client,
-                signal: signal.clone(),
-                fingerprint,
-                assert_current: check_configured,
-                close_runtime: tokio::runtime::Handle::try_current().ok(),
-            });
-            action(port).await
-        })
-    })
-}
-
 /// Real hosts built from the connector environment.
 #[derive(Clone)]
 struct DesktopConnectorEnvironment {
@@ -974,22 +757,7 @@ impl DesktopConnectorEnvironment {
     }
 
     fn trusted_calendar_server(&self, server_id: &str) -> HostResult<McpServer> {
-        let review = "Review the saved Composio connection in Settings → Skills & Connectors → Connectors.";
-        let Some(server) = (self.configured_servers)().into_iter().find(|candidate| candidate.id == server_id) else {
-            return Err(BotConnectorWatchError::unavailable(review));
-        };
-        if !server.enabled || !mcp_server_offers_tools(Some(server.exposure)) || !server.hidden_tools.is_empty() {
-            return Err(BotConnectorWatchError::unavailable(review));
-        }
-        if self.validate_presets && !aiden_composio::service_tool::is_composio_service_server(&server) {
-            return Err(BotConnectorWatchError::unavailable("Restore the trusted Composio preset."));
-        }
-        if !(self.existing_connector)(&server.id) {
-            return Err(BotConnectorWatchError::unavailable(
-                "Connect Composio in the foreground first. Calendar watches never reconnect it.",
-            ));
-        }
-        Ok(server)
+        trusted_calendar_server(&self.configured_servers, &self.existing_connector, self.validate_presets, server_id)
     }
 
     fn admit(
@@ -2789,40 +2557,11 @@ impl DesktopBotEventRoutinesHost {
         ));
 
         let mcp = Arc::clone(&app.services.mcp);
-        let configured_servers = {
-            let mcp = Arc::clone(&mcp);
-            Arc::new(move || mcp.configured_servers()) as Arc<dyn Fn() -> Vec<McpServer> + Send + Sync>
-        };
-        let existing_connector = {
-            let mcp = Arc::clone(&mcp);
-            Arc::new(move |server_id: &str| mcp.has_existing_connector(server_id))
-                as Arc<dyn Fn(&str) -> bool + Send + Sync>
-        };
+        let OpenConnectors { configured_servers, existing_connector, with_client } = OpenConnectors::of(app);
         let secrets: Arc<dyn McpSecretStore> = crate::hosts::mcp_controls::mcp_secret_store(app);
         let approvals = Arc::clone(app.services.mcp.approvals());
         let environment = app.env.env_snapshot.clone();
-        let with_client = production_with_connector_client(
-            Arc::clone(&configured_servers),
-            Arc::clone(&existing_connector),
-            Some(Arc::clone(&secrets)),
-            Some(Arc::clone(&approvals)),
-            environment.clone(),
-        );
-
-        let stores = Arc::clone(&app.services.stores);
-        let schedules_enabled = Arc::new(move || {
-            let stores = Arc::clone(&stores);
-            Box::pin(async move {
-                let document = stores.settings.load().ok();
-                let enabled = document
-                    .as_ref()
-                    .and_then(|doc| doc.get("settings"))
-                    .and_then(|settings| settings.get("scheduledTasksEnabled"))
-                    .and_then(JsonValue::as_bool)
-                    != Some(false);
-                Ok(enabled)
-            }) as BoxFuture<'static, Result<bool, String>>
-        }) as Arc<dyn Fn() -> BoxFuture<'static, Result<bool, String>> + Send + Sync>;
+        let schedules_enabled = schedules_enabled(&app.services.stores);
         let canonical_chat = {
             let app_service = runtime.app_service.clone();
             Arc::new(move |bot_id: &str| {
@@ -3455,6 +3194,7 @@ mod tests {
 
     use aiden_bot_runtime::bot_session_service::BotSendResult;
 
+    use super::connector_clients::DesktopMcpClientPort;
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -4720,7 +4460,7 @@ mod tests {
                 let port: Arc<dyn BotConnectorMcpClientPort> = Arc::new(DesktopMcpClientPort {
                     client,
                     signal: signal.clone(),
-                    fingerprint,
+                    fingerprint: Some(fingerprint),
                     assert_current: Arc::new(|| Ok(())),
                     close_runtime: tokio::runtime::Handle::try_current().ok(),
                 });

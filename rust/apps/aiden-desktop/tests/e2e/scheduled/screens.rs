@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 
 use crate::scheduled_storage_mcp::{recorded_runs, run_field, save_scheduled_task, scheduled_snap, stored_tasks};
 
+#[path = "connected_calendar.rs"]
+mod connected_calendar;
+
 pub(super) const MINUTE: i64 = 60_000;
 
 pub(super) fn stored(app: &AppHarness, name: &str) -> Option<Value> {

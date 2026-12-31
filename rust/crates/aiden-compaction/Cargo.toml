@@ -8,6 +8,7 @@ description = "LLM compaction with frozen prompts, token estimation and budgets.
 
 [dependencies]
 aiden-core.workspace = true
+aiden-fs.workspace = true
 aiden-json.workspace = true
 aiden-protocol.workspace = true
 aiden-pi-ai.workspace = true

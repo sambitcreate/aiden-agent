@@ -20,7 +20,7 @@
 //! - Ordinary desktop turns declare `schedule_task` ([`schedule_task_tool`]); its non-list actions
 //!   ask through the chat's approval card ([`review_schedule_tool_call`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -54,7 +54,10 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot, watch};
 
+use self::connectors::DesktopConnectorPorts;
+use self::task_calendar::{CalendarConnections, TaskCalendar, TaskCalendarPorts};
 use crate::app::{App, AppEvent, UiEvent, UiSender};
+use crate::bots::routine_events::{OpenConnectors, schedules_enabled};
 use crate::scheduled_ext::codemode_tools::DesktopChecks;
 use crate::scheduled_ext::mcp_push_driver::{WatchContext, drive_watches};
 use crate::scheduled_ext::triggers::{DesktopBookTasks, DesktopTriggerDeps, land_card};
@@ -94,6 +97,7 @@ pub(crate) struct SchedulerHandle {
     pub(crate) triggers: Arc<aiden_schedule::triggers_runtime::ScheduledTaskTriggers>,
     /// The foreground Find sources step and the saved sources' checks (`taskConnectorTriggers`).
     pub(crate) connectors: Arc<aiden_schedule::connector_trigger::TaskConnectorTriggers>,
+    calendar_connections: Arc<Mutex<CalendarConnections>>,
     /// Wakes the watch driver to re-read the book (a bound source checks right away).
     pub(crate) trigger_rearm: Arc<Notify>,
     /// Runs a check with its task's tools (**Test check**).
@@ -266,8 +270,10 @@ async fn ask<T>(ui: &UiSender, build: impl FnOnce(oneshot::Sender<T>) -> Schedul
     rx.await.ok()
 }
 
+mod connectors;
 mod list_mcp_events;
 mod pending_turns;
+mod task_calendar;
 mod task_model;
 #[cfg(test)]
 mod tests;
@@ -494,10 +500,21 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         aiden_schedule::triggers_runtime::file_trigger_store(&app.paths.user_data, book_tasks, trigger_now);
     // Find sources and the saved sources' checks (`createTaskConnectorTriggers` over the open
     // connections only; it never connects or signs in).
+    let calendar_connections =
+        Arc::new(Mutex::new(CalendarConnections { open: OpenConnectors::of(app), validate_preset: true }));
+    let calendar = TaskCalendar::new(TaskCalendarPorts::new(
+        Arc::clone(&calendar_connections),
+        Arc::clone(&app.services.mcp),
+        schedules_enabled(&app.services.stores),
+        Arc::clone(&core),
+        Arc::clone(&store),
+        clock.clone(),
+    ));
     let connectors =
         Arc::new(aiden_schedule::connector_trigger::TaskConnectorTriggers::new(Arc::new(DesktopConnectorPorts {
             mcp: Arc::clone(&app.services.mcp),
             clock: clock.clone(),
+            calendar,
         })));
     let triggers_deps = Arc::new(DesktopTriggerDeps {
         core: Arc::clone(&core),
@@ -535,6 +552,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         clock: clock.clone(),
         triggers: Arc::clone(&triggers),
         connectors,
+        calendar_connections,
         trigger_rearm: Arc::clone(&watch_rearm),
         checks,
     });
@@ -564,273 +582,13 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
 
 // ── Watch triggers (`scheduled-task-triggers-main.ts`) ───────────────────────────────────────
 
-/// The desktop ports behind Find sources and a connected-app check
-/// (`scheduled-task-connector-main.ts`): connections that are already open only.
-#[derive(Clone)]
-struct DesktopConnectorPorts {
-    mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    clock: Arc<dyn Clock>,
-}
-
-impl DesktopConnectorPorts {
-    fn details(&self) -> Vec<ToolMcpServerDetails> {
-        mcp_details_for(&self.mcp)
+/// Lets a loopback stand-in answer the running app's calendar tasks in place of Composio, whose saved
+/// connector must otherwise be the trusted preset.
+pub fn stand_in_for_composio(app: &App, open: OpenConnectors) {
+    if let Some(scheduler) = scheduler_for(&app.services.stores) {
+        *scheduler.calendar_connections.lock().unwrap_or_else(PoisonError::into_inner) =
+            CalendarConnections { open, validate_preset: false };
     }
-
-    fn call(&self, server_id: &str, tool: &str, arguments: Option<Value>) -> Result<Value, String> {
-        let result = self
-            .mcp
-            .call_existing_tool(server_id, tool, arguments.map(JsonValue::from))
-            .map_err(|error| error.to_string())?;
-        let value = serde_json::to_value(&result).map_err(|error| error.to_string())?;
-        connector_value(&value).ok_or_else(|| "The connector returned an unexpected result.".to_owned())
-    }
-
-    /// The mailboxes this open iMCP connection lists: `(mailbox, account)` pairs.
-    fn mailboxes(&self, server_id: &str) -> Result<Vec<(String, String)>, String> {
-        let value = self.call(server_id, "mail_mailboxes_list", None)?;
-        let rows = value
-            .get("itemListElement")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "The connector returned an unexpected result.".to_owned())?;
-        let mut out = Vec::new();
-        for row in rows {
-            let Some(mailbox) = row.get("@id").and_then(Value::as_str) else { continue };
-            let Some(account) = row.get("account").and_then(|account| account.get("@id")).and_then(Value::as_str)
-            else {
-                continue;
-            };
-            out.push((mailbox.to_owned(), account.to_owned()));
-        }
-        Ok(out)
-    }
-
-    fn binding(
-        &self,
-        server: &ToolMcpServerDetails,
-        mailbox: &str,
-        account: &str,
-    ) -> aiden_schedule::connector_trigger::ConnectorWatchBinding {
-        use aiden_schedule::connector_trigger::{
-            ConnectorWatchBinding, ConnectorWatchConnection, ConnectorWatchToolAuthority,
-        };
-        let fingerprint = aiden_schedule::tool::scheduled_mcp_server_binding_for(server).fingerprint;
-        // TS `ImcpMailWatchBinding`: exactly the two verified read tools.
-        let names: Vec<String> = vec!["mail_mailboxes_list".to_owned(), "mail_messages_search".to_owned()];
-        let tool = |name: &str| ConnectorWatchToolAuthority {
-            name: name.to_owned(),
-            tool_id: name.to_owned(),
-            effect: "read".to_owned(),
-            input_schema_fingerprint: sha256_text(&format!("{name}:in")),
-            output_schema_fingerprint: "no-schema".to_owned(),
-            effect_fingerprint: "read".to_owned(),
-            exact_fingerprint: sha256_text(&format!("{name}:exact")),
-        };
-        let tools: Vec<ConnectorWatchToolAuthority> = names.iter().map(|name| tool(name)).collect();
-        let toolset = sha256_text(&names.join("\n"));
-        ConnectorWatchBinding {
-            adapter: "imcp-mail-v1".to_owned(),
-            server_id: server.server.id.clone(),
-            mailbox: Some(mailbox.to_owned()),
-            account: Some(account.to_owned()),
-            account_id: None,
-            calendar_id: None,
-            connection: ConnectorWatchConnection {
-                source_id: server.server.id.clone(),
-                connection_fingerprint: sha256_text(&format!("{fingerprint}:connection")),
-                toolset_fingerprint: toolset.clone(),
-                exact_fingerprint: sha256_text(&format!("{fingerprint}:{toolset}")),
-                tools: tools.clone(),
-            },
-            tools,
-            labels: aiden_schedule::trigger::ScheduledTaskConnectorSourceLabels {
-                provider_label: server.server.name.clone(),
-                account_label: "Selected Mail account".to_owned(),
-                resource_label: mailbox.to_owned(),
-            },
-            contract: None,
-        }
-    }
-}
-
-#[async_trait]
-impl aiden_schedule::connector_trigger::TaskConnectorPorts for DesktopConnectorPorts {
-    async fn discover(&self) -> aiden_schedule::connector_trigger::ConnectorDiscovery {
-        use aiden_schedule::connector_trigger::ConnectorDiscovery;
-        let mut bindings = Vec::new();
-        let mut unavailable_reasons = Vec::new();
-        let servers = self.details();
-        let mail: Vec<&ToolMcpServerDetails> = servers
-            .iter()
-            .filter(|server| server.server.enabled && server.offers_tools())
-            .filter(|server| server.authority.preset_id.as_deref() == Some("imcp"))
-            // TS `process.platform === "darwin"`: Mail sources are a Mac's own.
-            .filter(|_| cfg!(target_os = "macos"))
-            .collect();
-        let composio: Vec<&ToolMcpServerDetails> = servers
-            .iter()
-            .filter(|server| server.server.enabled && server.offers_tools())
-            .filter(|server| server.authority.preset_id.as_deref() == Some("composio"))
-            .collect();
-        // Each call waits for its server on a thread of its own.
-        let listed = aiden_schedule::server_requests::ask_servers(&mail, |server| {
-            let (ports, server_id) = (self.clone(), server.server.id.clone());
-            async move { tokio::task::spawn_blocking(move || ports.mailboxes(&server_id)).await }
-        })
-        .await;
-        for (server, listed) in mail.iter().zip(listed) {
-            match listed.unwrap_or_else(|error| Err(error.to_string())) {
-                Ok(mailboxes) => {
-                    for (mailbox, account) in mailboxes {
-                        bindings.push(self.binding(server, &mailbox, &account));
-                    }
-                }
-                // Not the connector layer's own message (no open connection, or a transport error).
-                Err(_) => unavailable_reasons
-                    .push("Mail sources are unavailable. Finish existing access in Settings → Skills & Connectors → Connectors.".to_owned()),
-            }
-        }
-        // TS `calendar.available()` is false until the Bot connector-watch transport is installed
-        // (`installElectronConnectorWatchTransport`, Bots startup only: plan §10 v0.5).
-        if !composio.is_empty() {
-            unavailable_reasons.push("Calendar sources aren't available on this computer yet.".to_owned());
-        }
-        if mail.is_empty() && composio.is_empty() {
-            unavailable_reasons.push(
-                if cfg!(target_os = "macos") {
-                    "Connect iMCP or Composio in Settings → Skills & Connectors → Connectors first."
-                } else {
-                    "Connect Composio in Settings → Skills & Connectors → Connectors first."
-                }
-                .to_owned(),
-            );
-        }
-        ConnectorDiscovery { bindings, unavailable_reasons }
-    }
-
-    async fn read(
-        &self,
-        _task_id: &str,
-        binding: &aiden_schedule::connector_trigger::ConnectorWatchBinding,
-        condition: &aiden_schedule::trigger::ConnectorWatchCondition,
-        baseline: Option<&aiden_schedule::connector_trigger::ConnectorWatchBaseline>,
-    ) -> Result<
-        aiden_schedule::connector_trigger::ConnectorRead,
-        aiden_schedule::connector_trigger::BotConnectorWatchError,
-    > {
-        use aiden_schedule::connector_trigger::{
-            BotConnectorWatchError, ConnectorRead, ConnectorWatchItem, compare_imcp_watch,
-        };
-        use aiden_schedule::trigger::ConnectorWatchCondition;
-        let fail = |message: &str| BotConnectorWatchError(message.to_owned());
-        if binding.adapter != "imcp-mail-v1" {
-            return Err(fail("Calendar checks aren't available on this computer yet."));
-        }
-        let ConnectorWatchCondition::Email { unread_only, sender, subject } = condition else {
-            return Err(fail("This task's source doesn't match what it watches."));
-        };
-        if !cfg!(target_os = "macos") {
-            return Err(fail("Mail checks run on a Mac only."));
-        }
-        let mailboxes = self.mailboxes(&binding.server_id).map_err(|_| {
-            fail("The connected app couldn't be read. Check it in Settings → Skills & Connectors → Connectors.")
-        })?;
-        if !mailboxes.iter().any(|(mailbox, account)| {
-            Some(mailbox) == binding.mailbox.as_ref() && Some(account) == binding.account.as_ref()
-        }) {
-            return Err(fail("This mailbox or account changed. Choose it again."));
-        }
-        let mut items: Vec<ConnectorWatchItem> = Vec::new();
-        let mut identities = HashSet::new();
-        let mut cursor: Option<String> = None;
-        let mut cursors = HashSet::new();
-        for _ in 0..5 {
-            let mut arguments = json!({
-                "mailbox": binding.mailbox.clone().unwrap_or_default(),
-                "limit": 50,
-            });
-            if *unread_only {
-                arguments["isRead"] = json!(false);
-            }
-            if let Some(sender) = sender {
-                arguments["sender"] = json!(sender);
-            }
-            if let Some(subject) = subject {
-                arguments["subject"] = json!(subject);
-            }
-            if let Some(cursor) = &cursor {
-                arguments["cursor"] = json!(cursor);
-            }
-            let value = self.call(&binding.server_id, "mail_messages_search", Some(arguments)).map_err(|_| {
-                fail("The connected app couldn't be read. Check it in Settings → Skills & Connectors → Connectors.")
-            })?;
-            let rows = value
-                .get("itemListElement")
-                .and_then(Value::as_array)
-                .ok_or_else(|| fail("The connector returned an unexpected result."))?;
-            for row in rows {
-                let Some(id) = row.get("@id").and_then(Value::as_str) else {
-                    return Err(fail("The connector returned an invalid item."));
-                };
-                if row.get("mailbox").and_then(Value::as_str) != binding.mailbox.as_deref()
-                    || row.get("isRead").and_then(Value::as_bool).is_none()
-                {
-                    return Err(fail("Mail returned a different mailbox or an invalid item."));
-                }
-                if !identities.insert(id.to_owned()) {
-                    return Err(fail("Mail repeated a message across pages."));
-                }
-                let subject = row.get("subject").and_then(Value::as_str);
-                let sender = row.get("sender").and_then(|sender| sender.get("email")).and_then(Value::as_str);
-                let received = row.get("dateReceived").and_then(Value::as_str).unwrap_or_default();
-                let read = row.get("isRead").and_then(Value::as_bool).unwrap_or(false);
-                items.push(ConnectorWatchItem {
-                    id: id.to_owned(),
-                    title: subject.filter(|subject| !subject.is_empty()).unwrap_or("(No subject)").to_owned(),
-                    signature: serde_json::to_string(&(subject, sender, received, read)).unwrap_or_default(),
-                    starts_at: None,
-                    cancelled: None,
-                });
-            }
-            match value.get("nextCursor") {
-                None | Some(Value::Null) => {
-                    let now = i64::try_from(self.now_ms()).unwrap_or(0);
-                    let (baseline, changes) = compare_imcp_watch("email", baseline, &items, now)?;
-                    return Ok(ConnectorRead { items, baseline, changes });
-                }
-                Some(Value::String(next)) => {
-                    if rows.is_empty() || !cursors.insert(next.clone()) {
-                        return Err(fail("Mail repeated a cursor or returned an incomplete page."));
-                    }
-                    cursor = Some(next.clone());
-                }
-                Some(_) => return Err(fail("The connector returned an unexpected result.")),
-            }
-        }
-        Err(fail("The mail result has more pages than this watch can safely read. Narrow its filter."))
-    }
-
-    async fn server(&self, server_id: &str) -> Option<ToolMcpServerDetails> {
-        self.details().into_iter().find(|server| server.server.id == server_id)
-    }
-
-    fn now_ms(&self) -> u64 {
-        u64::try_from(self.clock.now_ms()).unwrap_or(0)
-    }
-}
-
-/// `connectorWatchJson`: the bounded JSON behind one MCP result (structured content, or one text part).
-fn connector_value(result: &Value) -> Option<Value> {
-    let object = result.as_object()?;
-    if let Some(structured) = object.get("structuredContent") {
-        return Some(structured.clone());
-    }
-    let text = object.get("content")?.as_array()?.first()?.get("text")?.as_str()?;
-    serde_json::from_str(text).ok()
-}
-
-fn sha256_text(text: &str) -> String {
-    aiden_fs::sha256::sha256_hex(text.as_bytes())
 }
 
 /// The kill switch (`setGlobalEnabled`): off cancels every run and disarms the timers; on re-arms

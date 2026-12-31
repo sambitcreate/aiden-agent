@@ -676,6 +676,7 @@ dependencies = [
  "aiden-agent-runtime",
  "aiden-agent-testkit",
  "aiden-core",
+ "aiden-fs",
  "aiden-generation-core",
  "aiden-json",
  "aiden-pi-ai",

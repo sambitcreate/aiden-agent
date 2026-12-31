@@ -51,6 +51,8 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+mod identity;
+
 const BOT_MAIL: &str = "bot-mail";
 const BOT_CALENDAR: &str = "bot-calendar";
 const IMCP_SERVER_ID: &str = "preset-imcp";
@@ -381,9 +383,11 @@ impl BotConnectorMcpClientPort for MockMailClient {
     }
 }
 
-struct MockCalendarClient {
-    fingerprint: String,
-    clock: Arc<dyn aiden_core::Clock>,
+pub(crate) struct MockCalendarClient {
+    pub(crate) fingerprint: String,
+    pub(crate) clock: Arc<dyn aiden_core::Clock>,
+    /// How many further events the calendar has.
+    pub(crate) added: usize,
 }
 
 #[async_trait]
@@ -429,15 +433,18 @@ impl BotConnectorMcpClientPort for MockCalendarClient {
                     let now = self.clock.now_ms();
                     let start = js_iso_string(now + 15 * 60_000);
                     let end = js_iso_string(now + 45 * 60_000);
-                    aiden_json_lit!({
-                        "items": [{
-                            "id": "event-team-planning",
+                    let event = |id: String, summary: String| {
+                        aiden_json_lit!({
+                            "id": id,
                             "status": "confirmed",
-                            "summary": "Team planning · 10:00",
-                            "start": { "dateTime": start },
-                            "end": { "dateTime": end }
-                        }]
-                    })
+                            "summary": summary,
+                            "start": { "dateTime": start.clone() },
+                            "end": { "dateTime": end.clone() }
+                        })
+                    };
+                    let mut events = vec![event("event-team-planning".into(), "Team planning · 10:00".into())];
+                    events.extend((1..=self.added).map(|n| event(format!("event-added-{n}"), format!("Added {n}"))));
+                    aiden_json_lit!({ "items": events })
                 };
                 Ok(synthetic_calendar_executor(&read, response))
             }
@@ -611,7 +618,7 @@ fn mount_real_connector_host(
                 return Err(reason.into());
             }
             let port: Arc<dyn BotConnectorMcpClientPort> = if server.id == COMPOSIO_SERVICE_SERVER_ID {
-                Arc::new(MockCalendarClient { fingerprint: cal_fp, clock })
+                Arc::new(MockCalendarClient { fingerprint: cal_fp, clock, added: 0 })
             } else {
                 Arc::new(MockMailClient {
                     fingerprint: mail_fp,

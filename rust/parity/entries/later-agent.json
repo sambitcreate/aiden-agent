@@ -485,19 +485,15 @@
     "milestone": "v0.7",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/src/bots/routine_events/tests/connector_discovery.rs"
+      "rust/apps/aiden-desktop/src/bots/routine_events/tests/connector_discovery.rs",
+      "rust/crates/aiden-schedule/tests/parity/connector_discovery.rs"
     ],
-    "reason": "The Bot source search runs over the real desktop host with real loopback MCP servers; the task source search shares ask_servers with it.",
+    "reason": "The Bot source search runs over the real desktop host with real loopback MCP servers; the task source search is tested over gated stand-ins, and the desktop app calls that same search.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "e592ea1206078789b9f7644e767e58eb729802ff3748f8ac9ef3a05969d4221a"
     },
     "excludedCases": [
-      {
-        "title": "discoverTaskConnectorSources overlaps 6 mail and Composio servers up to concurrency 4, preserves deterministic order, and isolates errors",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
       {
         "title": "discoverTaskConnectorSources rethrows immediately on abort without starting remaining servers",
         "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",

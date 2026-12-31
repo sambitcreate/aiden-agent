@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use aiden_schedule::codemode_triggers::TaskCompletion;
 use aiden_schedule::connector_trigger::{
-    BotConnectorWatchError, ConnectorDiscovery, ConnectorRead, ConnectorSaveHost, ConnectorWatchBaseline,
-    ConnectorWatchBinding, ConnectorWatchConnection, ConnectorWatchItem, ConnectorWatchToolAuthority,
+    BotConnectorWatchError, ConnectorDiscovery, ConnectorRead, ConnectorSaveHost, ConnectorWatchBinding,
+    ConnectorWatchConnection, ConnectorWatchItem, ConnectorWatchToolAuthority, TaskConnectorBaseline,
     TaskConnectorPorts, TaskConnectorSource, TaskConnectorTriggers, connector_trigger_for_save, save_connector_task,
 };
 use aiden_schedule::link_trigger::{LinkAdmission, link_filters_match, signature_matches};
@@ -219,7 +219,7 @@ impl TriggerRuntimeDeps for MockTriggerDeps {
         &self,
         task: &ScheduledTask,
         source: Option<&TaskConnectorSource>,
-        baseline: Option<&ConnectorWatchBaseline>,
+        baseline: Option<&TaskConnectorBaseline>,
     ) -> aiden_schedule::connector_trigger::ConnectorCheckOutcome {
         let connector = self.connectors.lock().unwrap().clone();
         let Some(connector) = connector else {
@@ -359,6 +359,7 @@ async fn a_watch_aiden_proposed_checks_only_public_addresses() {
     assert_eq!(flags, vec![false, true]);
 }
 
+mod calendar_books;
 mod watch_failures;
 
 /// ts: a watched page that changes runs the task once with what changed
@@ -1079,14 +1080,17 @@ impl TaskConnectorPorts for FakeConnectorPorts {
         _task_id: &str,
         _binding: &ConnectorWatchBinding,
         _condition: &ConnectorWatchCondition,
-        baseline: Option<&ConnectorWatchBaseline>,
+        baseline: Option<&TaskConnectorBaseline>,
     ) -> Result<ConnectorRead, BotConnectorWatchError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let items = self.messages.lock().unwrap().clone();
         let now = self.now.load(Ordering::SeqCst) as i64;
-        let (baseline, changes) =
-            aiden_schedule::connector_trigger::compare_imcp_watch("email", baseline, &items, now)?;
-        Ok(ConnectorRead { items, baseline, changes })
+        let before = match baseline {
+            Some(TaskConnectorBaseline::Mail(before)) => Some(before),
+            _ => None,
+        };
+        let (baseline, changes) = aiden_schedule::connector_trigger::compare_imcp_watch("email", before, &items, now)?;
+        Ok(ConnectorRead { items, baseline: TaskConnectorBaseline::Mail(baseline), changes })
     }
     async fn server(&self, server_id: &str) -> Option<ToolMcpServerDetails> {
         self.server.lock().unwrap().clone().filter(|server| server.server.id == server_id)

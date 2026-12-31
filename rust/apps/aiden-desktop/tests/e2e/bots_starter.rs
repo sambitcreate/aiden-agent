@@ -42,6 +42,8 @@ use aiden_theme::ReduceMotionPref;
 use rune::{Key, KeyEvent, Mods, Picked};
 use serde_json::{Value, json};
 
+mod templates;
+
 const QUESTION_WAIT_ID: &str = "5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c";
 const ACTION_WAIT_ID: &str = "7a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const SIGN_IN_WAIT_ID: &str = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";

@@ -366,7 +366,8 @@ pub struct ComposioCalendarItem {
 }
 
 impl ComposioCalendarItem {
-    pub(crate) fn as_watch_item(&self) -> ConnectorWatchItem {
+    /// What a watch keeps and compares of this event.
+    pub fn as_watch_item(&self) -> ConnectorWatchItem {
         ConnectorWatchItem {
             id: self.id.clone(),
             title: self.title.clone(),

@@ -292,6 +292,7 @@
       "rust/crates/aiden-compaction/tests/parity/bounded_tail.rs",
       "rust/crates/aiden-compaction/tests/parity/media_recovery.rs",
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs",
+      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core/stray_entries.rs",
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core/unusable_summaries.rs",
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs"
     ],
@@ -317,11 +318,6 @@
       },
       {
         "title": "aiden.on-demand-declared.v1 written inside a committed turn lease survives a later turn rollback",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "deleteChat and reconcileChats tolerate stray symlinks, FIFOs, and unreadable entries while hasChatHistory stays fail-closed",
         "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
         "milestone": "later"
       },

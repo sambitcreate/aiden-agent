@@ -32,7 +32,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-handlers/tests/parity/bot_access.rs"
+      "rust/crates/aiden-bot-handlers/tests/parity/bot_access.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bots_starter/templates.rs"
     ],
     "portedAgainst": {
       "commit": "c99113fb02",
@@ -49,22 +50,7 @@
         ]
       },
       {
-        "title": "a template Bot given Full access the person confirmed accepts the notice over a review-first choice, as New bot does",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "a template Bot made after a review-first choice starts with only a model, so it can still introduce itself",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
         "title": "onboarding with no Bot access decision reads an unanswered notice and finishing accepts Full access",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "template Bot creation acknowledges Full access for the active desktop document before starting and introducing",
         "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
         "milestone": "later"
       }

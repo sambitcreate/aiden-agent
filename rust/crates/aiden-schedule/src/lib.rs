@@ -14,6 +14,7 @@ pub mod chat_creation;
 pub mod chat_delivery;
 pub mod codemode;
 pub mod codemode_triggers;
+pub mod connector_discovery;
 pub mod connector_trigger;
 pub mod cron;
 pub mod execution;
@@ -52,9 +53,9 @@ pub mod wall_clock;
 
 pub use chat_creation::{ScheduledChatCreateError, create_scheduled_chat_claim};
 pub use connector_trigger::{
-    ConnectorCheckOutcome, ConnectorWatchBaseline, ConnectorWatchBinding, ConnectorWatchItem, TaskConnectorPorts,
-    TaskConnectorSource, TaskConnectorTriggers, compare_imcp_watch, connector_binding_matches_condition,
-    task_connector_authority,
+    CalendarWatchBaseline, ConnectorCheckOutcome, ConnectorWatchBaseline, ConnectorWatchBinding, ConnectorWatchItem,
+    TaskConnectorBaseline, TaskConnectorPorts, TaskConnectorSource, TaskConnectorTriggers, compare_imcp_watch,
+    connector_binding_matches_condition, task_connector_authority,
 };
 pub use cron::{
     CronExpression, MIN_CHAT_TASK_INTERVAL_MS, assert_chat_task_cadence, next_scheduled_run, next_scheduled_runs,

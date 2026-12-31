@@ -71,10 +71,12 @@ use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOut
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
 use aiden_bot_runtime::bot_starter::creation_keys::{BotCreationKeyStore, preset_bots};
-use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
+use aiden_bot_runtime::bot_starter::{BOT_TEMPLATE_STALE_MESSAGE, BotStartOptions, BotStarter, get_bot_preset};
 use aiden_bot_runtime::live_projection::stop_with_intents;
 use aiden_bots::application_service::AppBotAccessUpdate;
-use aiden_bots::capability::shared::{BOT_FULL_ACCESS_NOTICE_VERSION, BotNoticeStatus};
+use aiden_bots::capability::shared::{
+    BOT_FULL_ACCESS_NOTICE_VERSION, BotCustomSelection, BotNoticeDecision, BotNoticeStatus,
+};
 use aiden_bots::types::BotDefinition;
 use aiden_browser::engine::BrowserService;
 use aiden_chats::ChatStore;
@@ -362,13 +364,34 @@ impl DesktopBots {
     }
 
     /// Create (or find) the Bot of a template. Returns whether this call made it.
+    ///
+    /// Without `access` it gets this computer's default, and an unanswered full access notice is
+    /// accepted. After a choice to review access first it gets only a model: it can talk and
+    /// introduce itself, and the person widens it in its Settings tab.
     pub fn create_from_preset(
         &self,
         preset_id: &str,
         version: Option<u32>,
-        access: Option<AppBotAccessUpdate>,
+        mut access: Option<AppBotAccessUpdate>,
     ) -> Result<(BotDefinition, bool), String> {
         self.require_bots()?;
+        // A template that cannot start answers no notice.
+        let preset = get_bot_preset(preset_id).ok_or("That starter Bot isn't available.")?;
+        if version.is_some_and(|shown| shown != preset.version) {
+            return Err(BOT_TEMPLATE_STALE_MESSAGE.to_owned());
+        }
+        if access.as_ref().is_none_or(|access| access.access_mode == "full") {
+            // Full access the person confirmed for this Bot accepts the notice, as New bot does;
+            // only the default keeps an earlier choice to review access first.
+            let notice = self.acknowledge_notice("continue_full", access.is_none())?;
+            let review_first = matches!(
+                notice,
+                BotNoticeStatus::Acknowledged { accepted_decision: BotNoticeDecision::CustomizeFirst, .. }
+            );
+            if access.is_none() && review_first {
+                access = Some(self.review_first_access()?);
+            }
+        }
         let options = BotStartOptions { access, version, introduce: false, create_bot: None };
         let started = self.wait(self.starter.start_from_preset(preset_id, options))?;
         if started.created {
@@ -376,6 +399,42 @@ impl DesktopBots {
         }
         let bot = self.get_bot(&started.bot.id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         Ok((bot, started.created))
+    }
+
+    /// Access to the first model that can be used, and to nothing else.
+    fn review_first_access(&self) -> Result<AppBotAccessUpdate, String> {
+        let catalog = self
+            .runtime
+            .app_service
+            .capability_catalog(DESKTOP_AUDIENCE_ID, None)
+            .map_err(|error| error.to_string())?;
+        let (provider_id, model_id) = catalog
+            .providers
+            .iter()
+            .filter(|provider| provider.available)
+            .find_map(|provider| {
+                let model = provider.models.iter().find(|model| model.available)?;
+                Some((provider.id.clone(), model.id.clone()))
+            })
+            .ok_or("A new Bot requires an available provider and model.")?;
+        Ok(AppBotAccessUpdate {
+            access_mode: "custom".to_owned(),
+            catalog_revision: catalog.revision,
+            confirmed_foreground: None,
+            web_search_enabled: None,
+            provider_id: None,
+            model_id: None,
+            custom: Some(BotCustomSelection {
+                provider_id,
+                model_id,
+                file_scope_ids: Vec::new(),
+                shell_enabled: false,
+                connection_ids: Vec::new(),
+                skill_ids: Vec::new(),
+                other_capability_ids: Vec::new(),
+            }),
+            vision_model: None,
+        })
     }
 
     /// The Bots made from templates, by preset id.

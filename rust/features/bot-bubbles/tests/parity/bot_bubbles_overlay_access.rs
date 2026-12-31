@@ -126,15 +126,15 @@ fn an_overlay_may_act_on_a_bubbled_bot() {
     assert_eq!(h.calls().len(), 7);
 }
 
-/// rust-only: a case main had until v0.75.0, "an approval nobody waits on any more reaches the handler, which decides nothing"
+/// ts: an unresolvable or null approvalBotId fails closed for overlay approvals
 #[test]
-fn an_approval_nobody_waits_on_any_more_reaches_the_handler_which_decides_nothing() {
+fn an_unresolvable_or_null_approval_bot_id_fails_closed_for_overlay_approvals() {
     let h = AccessHarness::new();
-    assert_eq!(
-        h.invoke("bots:approve", OVERLAY, &[json!({ "waitId": "nothing-waits", "decision": "allow" })]).unwrap(),
-        json!("ok")
-    );
-    assert_eq!(h.calls(), vec![r#"bots:approve [{"waitId":"nothing-waits","decision":"allow"}]"#]);
+    for wait_id in [json!("nothing-waits"), json!(null)] {
+        let refused = h.invoke("bots:approve", OVERLAY, &[json!({ "waitId": wait_id, "decision": "allow" })]);
+        assert!(refused.unwrap_err().to_string().contains("only on its own Bots"), "{wait_id}");
+    }
+    assert!(h.calls().is_empty());
 }
 
 /// ts: an overlay can't reach a Bot that isn't bubbled

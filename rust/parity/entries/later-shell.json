@@ -394,11 +394,6 @@
     ],
     "excludedCases": [
       {
-        "title": "an unresolvable or null approvalBotId fails closed for overlay approvals",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
         "title": "every overlay-allowed channel is explicitly mapped and unmapped overlay channels fail closed",
         "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
         "milestone": "n/a",

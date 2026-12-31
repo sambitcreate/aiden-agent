@@ -22,7 +22,7 @@ use crate::codemode::ScheduledCodemodeOutcome;
 use crate::codemode_triggers::{
     CodemodeCheckRequest, CodemodeWatches, TaskCompletion, base36, combine_held, day_key, watch_hash,
 };
-use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
+use crate::connector_trigger::{ConnectorCheckOutcome, TaskConnectorBaseline, TaskConnectorSource};
 use crate::failure_text::mask_failure_text;
 use crate::link_trigger::{LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps};
 use crate::mcp_events::{McpEventSubscribe, McpEventSubscription, McpEvents};
@@ -108,7 +108,7 @@ pub trait TriggerRuntimeDeps: Send + Sync {
         &self,
         task: &ScheduledTask,
         source: Option<&TaskConnectorSource>,
-        baseline: Option<&ConnectorWatchBaseline>,
+        baseline: Option<&TaskConnectorBaseline>,
     ) -> ConnectorCheckOutcome {
         let _ = (task, source, baseline);
         ConnectorCheckOutcome::failed("Connected-app checks aren't available here.")
@@ -1055,12 +1055,6 @@ impl Inner {
         };
         let bytes = check.bytes.clone().unwrap_or_default();
         let hash = watch_hash(&bytes);
-        let had_baseline = routine.watch.as_ref().is_some_and(|watch| watch.connector_baseline.is_some());
-        let outcome = if semantic.change_count == 0 {
-            if had_baseline { WatchCheckOutcome::NoChange } else { WatchCheckOutcome::Baseline }
-        } else {
-            WatchCheckOutcome::Changed
-        };
         let decision = self
             .store
             .mutate(&routine.id, |fresh| {
@@ -1068,6 +1062,13 @@ impl Inner {
                     return Mutation::quiet(None);
                 }
                 let watch = fresh.watch.get_or_insert_with(WatchState::default);
+                // A calendar reports what is already ahead on its first read. A Bot is told of it; a
+                // task's first check only ever records.
+                let outcome = match watch.connector_baseline {
+                    None => WatchCheckOutcome::Baseline,
+                    Some(_) if semantic.change_count == 0 => WatchCheckOutcome::NoChange,
+                    Some(_) => WatchCheckOutcome::Changed,
+                };
                 watch.failures = 0;
                 watch.hash = Some(hash.clone());
                 watch.connector_baseline = Some(semantic.baseline.clone());

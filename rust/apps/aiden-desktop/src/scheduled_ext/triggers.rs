@@ -146,7 +146,7 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         &self,
         task: &ScheduledTask,
         source: Option<&aiden_schedule::connector_trigger::TaskConnectorSource>,
-        baseline: Option<&aiden_schedule::connector_trigger::ConnectorWatchBaseline>,
+        baseline: Option<&aiden_schedule::connector_trigger::TaskConnectorBaseline>,
     ) -> aiden_schedule::connector_trigger::ConnectorCheckOutcome {
         self.connectors.check(task, source, baseline).await
     }
