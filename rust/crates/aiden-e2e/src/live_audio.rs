@@ -140,7 +140,8 @@ impl LiveAudioHost for FakeLiveAudio {
     fn open_voice(&self, spec: rune::VoiceSpec) -> Result<OpenVoice, rune::VoiceError> {
         let mut voices = locked(&self.voices);
         let Some(voices) = voices.as_mut() else { return Err(rune::VoiceError::Unsupported) };
-        let voice = rune::FakeVoice::new();
+        // A real unit gives the app this long to give it up before it moves to other devices.
+        let voice = rune::FakeVoice::new().with_settle_delay(std::time::Duration::from_millis(200));
         let opened = rune::Voice::open_fake(spec, &voice)?;
         if let Some(error) = locked(&self.voice_failure).clone() {
             voice.fail_next_start(error);
