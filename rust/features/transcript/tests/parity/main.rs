@@ -5,6 +5,7 @@
 
 mod activity_feed;
 mod activity_feed_command_output;
+mod activity_feed_files;
 mod aiden_ui_block;
 mod artifacts_panel;
 mod ask_user_question_recap;

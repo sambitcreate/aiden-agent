@@ -7,11 +7,16 @@ use std::collections::BTreeMap;
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{AgentStep, AgentStepStatus, GenerationTimeline, GenerationTimelineStatus};
 use aiden_shared::command_output::is_valid_command_tool_call_id;
+use aiden_transcript_core::activity_files::{actionable_file_target, actionable_produced_file_path};
 use aiden_transcript_core::steps::{
     ActivityLine, ActivityTone, activity_issue_count, activity_line, activity_line_text, is_compact_context_only,
     is_stopped_by_user, summarize_activity,
 };
 use aiden_transcript_core::work_details::{WorkDetailsMode, work_details_open};
+use aiden_ui::components::file_actions::{
+    FileAction, FileActionHooks, FileActionsOffer, FileMenuUi, file_name_link, file_row,
+};
+use aiden_ui::focus::FocusExt as _;
 use aiden_ui::pal::Tone;
 use rune::{El, LiveRegion, col, icon, row, text};
 
@@ -67,6 +72,10 @@ pub struct LineModel {
     pub active: bool,
     /// A `run_command` call's output can be looked at.
     pub command: Option<CommandRef>,
+    /// The workspace file the line names, when it can be opened (`actionableFileTarget`).
+    pub target_path: Option<String>,
+    /// The file the step made, when it can be opened (`actionableProducedFilePath`).
+    pub produced_path: Option<String>,
 }
 
 impl LineModel {
@@ -101,7 +110,9 @@ impl LineModel {
             }
             _ => None,
         };
-        Self { id: step.id().to_owned(), line, changes, produced, active, command }
+        let target_path = actionable_file_target(step, &line);
+        let produced_path = actionable_produced_file_path(step);
+        Self { id: step.id().to_owned(), line, changes, produced, active, command, target_path, produced_path }
     }
 
     /// `activityLineText`.
@@ -211,19 +222,30 @@ fn tone_ink(tone: ActivityTone, theme: &MarkdownTheme) -> rune::Color {
 /// span one colour instead, as `.agent-thinking-shimmer` does (its gradient fills the whole line,
 /// tones included, through `-webkit-text-fill-color`).
 fn step_text(m: &LineModel, theme: &MarkdownTheme, ink: Option<rune::Color>) -> El {
+    step_text_and_object(m, theme, ink, theme.pal.text3).0
+}
+
+/// [`step_text`] with the object in `object_ink`, and where the object stands in it.
+fn step_text_and_object(
+    m: &LineModel,
+    theme: &MarkdownTheme,
+    ink: Option<rune::Color>,
+    object_ink: rune::Color,
+) -> (El, std::ops::Range<usize>) {
     let p = &theme.pal;
     let verb_font = rune::TextStyle { weight: 500.0, ..theme.ty.mini };
     let mut content = m.line.verb.clone();
     let mut spans = vec![
         rune::Span::new(0, content.len()).color(ink.unwrap_or_else(|| tone_ink(m.line.tone, theme))).weight(500.0),
     ];
+    let mut named = 0..0;
     if let Some(object) = &m.line.object {
-        let start = content.len();
         content.push(' ');
+        named = content.len()..content.len() + object.len();
         content.push_str(object);
-        spans.push(rune::Span::new(start, content.len()).color(ink.unwrap_or(p.text3)).weight(400.0));
+        spans.push(rune::Span::new(named.start - 1, named.end).color(ink.unwrap_or(object_ink)).weight(400.0));
     }
-    rune::rich(content, spans).font(verb_font).color(ink.unwrap_or(p.text2))
+    (rune::rich(content, spans).font(verb_font).color(ink.unwrap_or(p.text2)), named)
 }
 
 /// `StepLine`: verb, object, line totals and produced-file provenance.
@@ -236,7 +258,47 @@ fn step_line(
 ) -> El {
     let line = step_text(m, theme, None).key(format!("{key}-text"));
     let line = crate::chat_find_bar::painted(find, if wrap { line.wrap() } else { line.truncate() });
-    step_row(key, m, theme, line, find)
+    step_row(key, m, theme, line, None, find)
+}
+
+/// A trail row whose file can be opened: its name and its badge are buttons (`onOpenFile`).
+fn openable_step_line<H: TranscriptHost + 'static>(
+    key: &str,
+    m: &LineModel,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
+    let p = &theme.pal;
+    let object_ink = if m.target_path.is_some() { p.text2 } else { p.text3 };
+    let (mut line, named) = step_text_and_object(m, theme, None, object_ink);
+    line = line.key(format!("{key}-text"));
+    if let Some(path) = &m.target_path {
+        line = file_name_link::<H>(line, named, path, file_hooks(), p);
+    }
+    let badge_key = format!("{key}-badge");
+    let open_badge = m.produced_path.clone().map(|path| -> PressBadge {
+        Box::new(move |chip: El| {
+            chip.role("button")
+                .key(badge_key)
+                .focusable(true)
+                .press_on_return()
+                .hover_group_pointer()
+                .group_color(p.text)
+                .focus_offset(p, 1.0)
+                .on_press(move |h: &mut H, tx: &mut rune::Tx| h.activity_file_action(FileAction::Open, &path, tx))
+        })
+    });
+    step_row(key, m, theme, crate::chat_find_bar::painted(find, line.wrap()), open_badge, find)
+}
+
+type PressBadge<'a> = Box<dyn FnOnce(El) -> El + 'a>;
+
+/// How the rows of a feed reach the transcript's owner.
+fn file_hooks<H: TranscriptHost + 'static>() -> FileActionHooks<H> {
+    FileActionHooks {
+        menu: |h| &mut h.transcript_ui_mut().file_menu,
+        run: |h, action, path, tx| h.activity_file_action(action, path, tx),
+    }
 }
 
 /// A ticker row's line while it shimmers: the whole line in secondary ink with the primary band
@@ -253,7 +315,7 @@ fn shimmering_step_line(
     let base = crate::chat_find_bar::painted(find, base);
     let lit = step_text(m, theme, Some(p.text)).nowrap();
     let sweep = shimmer_over(key, base, lit, estimate_width(&m.text(), &font)).min_w(0.0).clip_rounded(0.0);
-    step_row(key, m, theme, sweep, find)
+    step_row(key, m, theme, sweep, None, find)
 }
 
 fn step_row(
@@ -261,6 +323,7 @@ fn step_row(
     m: &LineModel,
     theme: &MarkdownTheme,
     line: El,
+    open_badge: Option<PressBadge<'_>>,
     find: Option<&crate::chat_find_bar::FindPaint<'_>>,
 ) -> El {
     let p = &theme.pal;
@@ -287,6 +350,10 @@ fn step_row(
             .radius(aiden_theme::generated::RADII.control)
             .fill(p.list_hover)
             .help(path.clone());
+        let chip = match open_badge {
+            Some(open) => open(chip),
+            None => chip,
+        };
         out = out.child(crate::chat_find_bar::painted(find, chip));
     }
     out
@@ -328,6 +395,8 @@ pub struct FeedSlots<'a> {
     pub sticky_lives: Option<&'a crate::ui::StickyLives>,
     /// The open command output panels. Without them no row offers its output.
     pub command_outputs: Option<&'a BTreeMap<String, CommandOutputPanelUi>>,
+    /// What the trail's rows can do with the files they name, and their open menu.
+    pub files: Option<(FileActionsOffer, &'a FileMenuUi)>,
 }
 
 /// The feed for `timeline`, keyed `key`; the disclosure choice lives in the host's UI state.
@@ -343,7 +412,7 @@ pub fn view_with_slots<H: TranscriptHost + 'static>(
     theme: &MarkdownTheme,
     slots: &FeedSlots<'_>,
 ) -> El {
-    let FeedSlots { find, sticky_top, sticky_lives, command_outputs } = *slots;
+    let FeedSlots { find, sticky_top, sticky_lives, command_outputs, files } = *slots;
     let p = &theme.pal;
     let t = &theme.ty;
     let (header_content, header_label, is_ticker): (El, Option<String>, bool) = match &model.header {
@@ -472,7 +541,20 @@ pub fn view_with_slots<H: TranscriptHost + 'static>(
         if !model.trail.is_empty() {
             let mut list = col().role("list");
             for m in &model.trail {
-                let line = step_line(&format!("{key}-trail-{}", m.id), m, theme, true, find);
+                let line_key = format!("{key}-trail-{}", m.id);
+                let path = m.produced_path.as_deref().or(m.target_path.as_deref());
+                let offered = files.zip(path).filter(|((offer, _), _)| offer.any());
+                let line = match offered {
+                    Some(((offer, _), _)) if offer.open => openable_step_line::<H>(&line_key, m, theme, find),
+                    _ => step_line(&line_key, m, theme, true, find),
+                };
+                if let Some(((offer, menu), path)) = offered {
+                    let motion = aiden_ui::Motion::new(theme.reduced_motion);
+                    let row_key = format!("{key}-file-{}", m.id);
+                    let item = file_row::<H>(&row_key, line, path, offer, menu, file_hooks(), &motion, p, t);
+                    list = list.child(item.min_h(20.0).py(1.0).role("listitem"));
+                    continue;
+                }
                 let item = match m.command.as_ref().zip(command_outputs) {
                     None => row().min_h(20.0).py(1.0).child(line),
                     Some((command, panels)) => {

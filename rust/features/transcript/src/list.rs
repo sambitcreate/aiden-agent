@@ -421,7 +421,8 @@ fn reply_view<H: TranscriptHost + 'static>(
         FeedModel::new(timeline, snap.work_details, retain, choice).map(|m| {
             let lives = (m.disclosure && m.open).then(|| ui.sticky_lives_for(&key));
             let command_outputs = Some(&ui.command_outputs);
-            let slots = FeedSlots { find, sticky_top, sticky_lives: lives.as_ref(), command_outputs };
+            let files = Some((host.activity_file_actions(), &ui.file_menu));
+            let slots = FeedSlots { find, sticky_top, sticky_lives: lives.as_ref(), command_outputs, files };
             activity_feed::view_with_slots::<H>(&key, &m, paused, theme, &slots)
         })
     };

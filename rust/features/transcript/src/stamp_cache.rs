@@ -9,7 +9,7 @@
 //! build ([`crate::list`]'s `settled_row` and everything under it) reads:
 //!
 //! - **Host:** `markdown_theme` (palette, type, syntax colors, reduced motion),
-//!   `reduced_motion`, `window_hidden`, `image_actions_offered`, `body_replacement_slot`
+//!   `reduced_motion`, `window_hidden`, `image_actions_offered`, `activity_file_actions`, `body_replacement_slot`
 //!   (covered hover cards), `fork_summary_slot` / `fork_summary_fingerprint`,
 //!   `attachment_image` (decode state), `svg_drawer` (only for an open code preview),
 //!   `transcript_image*` (only for a Markdown image),
@@ -23,7 +23,7 @@
 //! - **Formulas** still being typeset when the row was built ([`aiden_markdown::math::version`]).
 //! - **View state:** `copied`, `hover`, `unfolded`, `code_previews`, `grabbed_chip_open`,
 //!   `grabbed_chip_details_open`, `open_quote`, `expanded_image`, `image_context_menu`,
-//!   `fork_context_menu` (this row's anchor), `selected_quote` (whether it is this row's), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
+//!   `fork_context_menu` (this row's anchor), `file_menu` (when it is this row's), `selected_quote` (whether it is this row's), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
 //!   `sticky_top`, Find (open, query, current match, this row's first match) and this row's
 //!   `reasoning`, `activity_choice`, `command_outputs`, `sticky_sections` and `sticky_lives` entries (keyed
 //!   `{row}-…`, as [`crate::list::sync`] forgets them).
@@ -285,6 +285,7 @@ impl TimelineRowCtx {
         host.reduced_motion().hash(&mut h);
         host.window_hidden().hash(&mut h);
         host.image_actions_offered().hash(&mut h);
+        host.activity_file_actions().hash(&mut h);
         host.body_replacement_slot().is_some().hash(&mut h);
         let fork_summary_fp = host.fork_summary_fingerprint();
         fork_summary_fp.hash(&mut h);
@@ -366,6 +367,7 @@ pub(crate) fn settled_row_stamp(
     }
     ui.find.open.then(|| ui.find.row_start(key)).hash(&mut h);
     ui.selected_quote.as_ref().is_some_and(|selected| selected.row_key == key).hash(&mut h);
+    Some(&ui.file_menu).filter(|m| m.open.as_deref().is_some_and(|row| row.starts_with(&prefix))).hash(&mut h);
     let anchor = format!("{key}-fork-menu-anchor");
     ui.fork_context_menu
         .as_ref()

@@ -705,8 +705,12 @@ fn work_trace_popover<H: TranscriptHost + 'static>(
     {
         let feed_key = trace_feed_key(card_id);
         if let Some(model) = activity_feed::FeedModel::new(Some(tl), WorkDetailsMode::Verbose, true, Some(true)) {
-            let slots =
-                FeedSlots { command_outputs: Some(&host.transcript_ui().command_outputs), ..FeedSlots::default() };
+            let ui = host.transcript_ui();
+            let slots = FeedSlots {
+                command_outputs: Some(&ui.command_outputs),
+                files: Some((host.activity_file_actions(), &ui.file_menu)),
+                ..FeedSlots::default()
+            };
             body =
                 body.child(activity_feed::view_with_slots::<H>(&feed_key, &model, host.window_hidden(), theme, &slots));
         }

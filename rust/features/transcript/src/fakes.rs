@@ -111,6 +111,9 @@ pub struct FakeHost {
     pub saved_documents: Vec<String>,
     /// Link opener effects recorded by `TranscriptActions::link_opener_effect`.
     pub link_effects: Vec<aiden_browser::link_opener::LinkOpenerEffect>,
+    /// What activity rows offer for the files they name, and what was asked.
+    pub file_offer: aiden_ui::components::file_actions::FileActionsOffer,
+    pub file_actions: Vec<(aiden_ui::components::file_actions::FileAction, String)>,
     /// When set, `OpenInBrowser` fails with this reason and falls back to the system browser.
     pub fail_browser_open: Option<String>,
     /// Subagent run IDs opened via `TranscriptActions::open_subagent`.
@@ -360,6 +363,14 @@ impl TranscriptActions for FakeHost {
         }
         self.link_effects.push(effect);
     }
+    fn activity_file_action(
+        &mut self,
+        action: aiden_ui::components::file_actions::FileAction,
+        path: &str,
+        _tx: &mut rune::Tx,
+    ) {
+        self.file_actions.push((action, path.to_owned()));
+    }
 }
 
 impl TranscriptClock for FakeHost {
@@ -380,6 +391,9 @@ impl TranscriptHost for FakeHost {
     }
     fn mcp_app_environment(&self) -> crate::mcp_app_frame::McpAppEnvironment {
         self.mcp_app_environment.clone()
+    }
+    fn activity_file_actions(&self) -> aiden_ui::components::file_actions::FileActionsOffer {
+        self.file_offer
     }
     fn transcript_ui(&self) -> &TranscriptUi {
         &self.ui
@@ -509,6 +523,14 @@ macro_rules! delegate_transcript_host {
             fn save_document(&mut self, attachment: &aiden_protocol::Attachment, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::save_document(&mut self.$field, attachment, tx)
             }
+            fn activity_file_action(
+                &mut self,
+                action: aiden_ui::components::file_actions::FileAction,
+                path: &str,
+                tx: &mut rune::Tx,
+            ) {
+                $crate::host::TranscriptActions::activity_file_action(&mut self.$field, action, path, tx)
+            }
             fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::link_opener_effect(&mut self.$field, effect, tx)
             }
@@ -519,6 +541,9 @@ macro_rules! delegate_transcript_host {
             }
         }
         impl $crate::host::TranscriptHost for $ty {
+            fn activity_file_actions(&self) -> aiden_ui::components::file_actions::FileActionsOffer {
+                $crate::host::TranscriptHost::activity_file_actions(&self.$field)
+            }
             fn transcript_ui(&self) -> &$crate::ui::TranscriptUi {
                 $crate::host::TranscriptHost::transcript_ui(&self.$field)
             }

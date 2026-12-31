@@ -16,6 +16,7 @@ mod account_sign_in;
 #[path = "account/spending.rs"]
 mod account_spending;
 mod acp_chat;
+mod activity_files;
 mod agent_flows;
 mod agent_slider_settings;
 mod aiden_mcp_settings;
