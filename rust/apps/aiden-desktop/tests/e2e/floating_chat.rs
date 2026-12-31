@@ -852,6 +852,26 @@ fn quick_chat_draws_the_conversation_as_the_main_window_does() {
     assert!(asked[1] < answered[1], "in the order they were said");
 }
 
+/// Rust-only: a formula is typeset off the window's thread, so Quick Chat draws a finished answer
+/// again when it is ready, as the main window does.
+#[test]
+fn quick_chat_typesets_the_formulas_of_an_answer() {
+    const TEX: &str = "\\int_0^{7} \\frac{x}{q} \\neq \\sqrt{7}";
+    let mut app = launch_seeded();
+    app.provider
+        .enqueue_tool_scenario(aiden_e2e::ToolScenario {
+            prompt: "Show me a formula".to_owned(),
+            calls: Vec::new(),
+            final_text: format!("Here it is.\n\n$$\n{TEX}\n$$\n\nThat is all."),
+        })
+        .expect("a scripted reply");
+    open_quick_chat(&mut app);
+    fill_and_enter(&mut app, "Show me a formula");
+    app.wait_until("the typeset formula", |app| {
+        app.quick_chat.elements().iter().any(|e| e.role == "img" && e.label.as_deref() == Some(TEX))
+    });
+}
+
 /// Rust-only: Quick Chat's mic is the main window's recorder. The words go into the box that
 /// asked for them, and the main window's box stays as it was.
 #[test]

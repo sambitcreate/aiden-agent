@@ -12,7 +12,6 @@ use aiden_feature_transcript::{
     TranscriptUi,
 };
 use aiden_markdown::MarkdownTheme;
-use aiden_markdown::math::MathTypesetter;
 use aiden_protocol::{Attachment, GenerationTimeline};
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_transcript_core::activity::{AgentActivity, AgentActivityInput, resolve_agent_activity};
@@ -56,7 +55,8 @@ impl LiveReplyDetail {
 pub(super) struct Conversation {
     snapshot: TranscriptSnapshot,
     ui: TranscriptUi,
-    math: Rc<RefCell<MathTypesetter>>,
+    /// Wakes the window when the formulas it shows are typeset.
+    math: aiden_markdown::math::Client,
     images: Arc<rune::ImageCache>,
     thumbnails: RefCell<HashMap<String, Option<rune::Image>>>,
     drawings: Rc<RefCell<HashMap<String, rune::Image>>>,
@@ -71,17 +71,18 @@ pub(super) struct Conversation {
 impl Conversation {
     pub(super) fn new(bridge: &Arc<QuickChatBridge>) -> Self {
         let bridge = Arc::downgrade(bridge);
-        let math = Rc::new(RefCell::new(MathTypesetter::new()));
-        math.borrow_mut().load();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(bridge) = bridge.upgrade() {
+                bridge.wake_window();
+            }
+        });
+        let math = aiden_markdown::math::Client::default();
+        math.set_waker(wake.clone());
         Self {
             snapshot: TranscriptSnapshot::default(),
             ui: TranscriptUi::default(),
             math,
-            images: Arc::new(rune::ImageCache::new(Arc::new(move || {
-                if let Some(bridge) = bridge.upgrade() {
-                    bridge.wake_window();
-                }
-            }))),
+            images: Arc::new(rune::ImageCache::new(wake)),
             thumbnails: RefCell::default(),
             drawings: Rc::default(),
             decoding: Rc::default(),
@@ -119,7 +120,7 @@ impl Conversation {
 /// Brings the conversation up to date with the window's chat and its running reply. Returns
 /// whether it needs drawing.
 pub(super) fn refresh(qc: &mut QuickChatWindow, tx: &mut Tx) -> bool {
-    let mut dirty = read_chat(qc);
+    let mut dirty = read_chat(qc) | qc.conversation.math.changed();
     qc.bridge.show_chat(qc.conversation.snapshot.chat_id.clone());
     let (detail, appearance) = (qc.bridge.live_detail(), qc.bridge.appearance());
     let state = &qc.state;
@@ -268,9 +269,6 @@ impl TranscriptHost for QuickChatWindow {
             Some(applied) => MarkdownTheme::new(&applied, applied.reduce_motion),
             None => MarkdownTheme::fallback(aiden_theme::Scheme::Light),
         }
-    }
-    fn math_typesetter(&self) -> Option<Rc<RefCell<MathTypesetter>>> {
-        Some(Rc::clone(&self.conversation.math))
     }
     fn attachment_image(&self, attachment: &Attachment) -> AttachmentImage {
         let mut kept = self.conversation.thumbnails.borrow_mut();
