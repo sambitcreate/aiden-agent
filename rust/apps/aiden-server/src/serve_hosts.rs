@@ -3788,7 +3788,7 @@ fn default_cli_acceptance_reviewer(
 mod tests {
     use super::*;
 
-    /// ts: progress_update calls are bounded and acknowledged without blocking (the 33rd is throttled)
+    /// rust-only: main acknowledges the 33rd progress note as throttled instead of refusing it.
     #[test]
     fn a_progress_note_past_the_limit_is_acknowledged_not_refused() {
         let registry = SubagentEscalationRegistryV2::new(None, None);
