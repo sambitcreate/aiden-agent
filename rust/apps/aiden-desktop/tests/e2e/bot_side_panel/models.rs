@@ -43,6 +43,19 @@ fn second_service(app: &mut AppHarness, waits_for_a_key: bool) {
     });
 }
 
+/// Without its key the second service offers nothing, so the local model is the first one, which is the
+/// recommended one, whatever order this profile has.
+fn recommend_the_local_model(app: &mut AppHarness) {
+    second_service(app, true);
+    press(app, MODEL);
+    app.wait_until("its models to leave the list", |a| {
+        let options = a.h.all_by_role("option");
+        !options.is_empty() && !options.iter().any(|option| option.name().is_some_and(|name| name.starts_with("eyes")))
+    });
+    app.press("Escape");
+    app.wait_until("something to change", |a| a.h.by_key(RECOMMENDED).is_some_and(|n| !n.info.disabled));
+}
+
 /// The Bot's model and its model for photos, as saved.
 fn saved(app: &AppHarness) -> (Option<String>, Option<String>) {
     let store = &app.state().services.bots.runtime.capability_store;
@@ -107,15 +120,7 @@ fn use_recommended_takes_the_model_for_photos_away_and_is_done() {
     let mut app = settings();
     pick_and_save(&mut app, MODEL, "words");
     assert_eq!(saved(&app), has("words", Some("eyes")));
-    // Without its key that service offers nothing, so the local model is the first one.
-    second_service(&mut app, true);
-    press(&mut app, MODEL);
-    app.wait_until("its models to leave the list", |a| {
-        let options = a.h.all_by_role("option");
-        !options.is_empty() && !options.iter().any(|option| option.name().is_some_and(|name| name.starts_with("eyes")))
-    });
-    app.press("Escape");
-    app.wait_until("something to change", |a| a.h.by_key(RECOMMENDED).is_some_and(|n| !n.info.disabled));
+    recommend_the_local_model(&mut app);
     press(&mut app, RECOMMENDED);
     save(&mut app);
     assert_eq!(saved(&app), has(E2E_MODEL_ID, None));
@@ -145,7 +150,11 @@ fn a_picked_model_waits_for_save_and_revert_takes_it_back() {
     pick(&mut app, MODEL, "eyes");
     assert!(app.role("region", "Unsaved changes").is_none());
 
+    recommend_the_local_model(&mut app);
+    assert!(app.role("region", "Unsaved changes").is_none(), "nothing is picked yet");
     press(&mut app, RECOMMENDED);
     assert!(app.role("region", "Unsaved changes").is_some());
     assert_eq!(saved(&app), has("eyes", None), "Use recommended waits too");
+    save(&mut app);
+    assert_eq!(saved(&app), has(E2E_MODEL_ID, None));
 }
