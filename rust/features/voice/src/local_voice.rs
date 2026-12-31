@@ -643,6 +643,7 @@ fn model_manager_view<S: 'static>(
             let id = model.id.clone();
             actions = actions.child(
                 Button::new(format!("model-cancel-{}", model.id), "Cancel")
+                    .aria_label(format!("Cancel downloading {}", model.name))
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .on_press(move |s: &mut S, _tx| cb(s, LocalVoiceAction::CancelDownload(id.clone())))
@@ -654,6 +655,7 @@ fn model_manager_view<S: 'static>(
                 let id = model.id.clone();
                 actions = actions.child(
                     Button::new(format!("model-use-{}", model.id), "Use")
+                        .aria_label(format!("Use {}", model.name))
                         .variant(Variant::Filled)
                         .size(Size::Small)
                         .on_press(move |s: &mut S, _tx| {
@@ -688,6 +690,7 @@ fn model_manager_view<S: 'static>(
             let id = model.id.clone();
             actions = actions.child(
                 Button::new(format!("model-download-{}", model.id), "Download")
+                    .aria_label(format!("Download {}", model.name))
                     .icon(&lucide::DOWNLOAD)
                     .variant(Variant::Filled)
                     .size(Size::Small)

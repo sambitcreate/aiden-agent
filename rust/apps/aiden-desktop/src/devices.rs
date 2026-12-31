@@ -84,7 +84,8 @@ use aiden_feature_devices::{
     ssh_host_editor_form,
 };
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, SubmitOnEnter, alert_dialog, dialog,
+    dialog_footer, dialog_footer_explained, dialog_submitting,
 };
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el};
@@ -3846,6 +3847,8 @@ impl DevicesHost for App {
                     self.devices.ui.ssh_editor.error = Some("The host could not be saved.".to_owned());
                     return;
                 };
+                let editor = &mut self.devices.ui.ssh_editor;
+                (editor.saving, editor.error) = (true, None);
                 self.devices.run(
                     move |service| ipc_state(service, "devices:ssh-save", &args),
                     |app, saved, _tx| match saved {
@@ -3854,20 +3857,23 @@ impl DevicesHost for App {
                             app.devices.ui.notice = None;
                             app.devices.apply_snapshot(state);
                         }
-                        Err(error) => app.devices.ui.ssh_editor.error = Some(error),
+                        Err(error) => app.devices.ui.ssh_editor.failed(error),
                     },
                 );
             }
             DevicesCommand::RemoveSshHost { host_id } => {
+                let editor = &mut self.devices.ui.ssh_editor;
+                (editor.saving, editor.error) = (true, None);
                 self.devices.run(
                     move |service| ipc_state(service, "devices:ssh-remove", &[serde_json::json!(host_id)]),
                     |app, removed, _tx| match removed {
                         Ok(state) => {
+                            app.devices.ui.ssh_editor.saving = false;
                             app.devices.ui.ssh_editor.remove_confirm = None;
                             app.devices.ui.ssh_editor.menu_for = None;
                             app.devices.apply_snapshot(state);
                         }
-                        Err(error) => app.devices.ui.ssh_editor.error = Some(error),
+                        Err(error) => app.devices.ui.ssh_editor.failed(error),
                     },
                 );
             }
@@ -4359,6 +4365,8 @@ struct Confirmation<'a> {
     description: &'a str,
     confirm_label: &'a str,
     busy: bool,
+    /// Why the action failed; the question stays open with it.
+    error: Option<&'a str>,
     /// What opened it, for focus return.
     opener: &'a str,
 }
@@ -4373,6 +4381,7 @@ fn confirmation(
     let mut state = DialogState::new();
     state.open = true;
     state.busy = copy.busy;
+    state.error = copy.error.map(str::to_owned);
     state.opener = Some(copy.opener.to_owned());
     let footer = dialog_footer(
         DialogActions::<App> {
@@ -4423,6 +4432,7 @@ pub fn viewer_dialogs(s: &App) -> Vec<El> {
             ),
             confirm_label: "Shut down",
             busy: false,
+            error: None,
             opener: "viewer-shutdown",
         };
         out.push(confirmation(
@@ -4449,6 +4459,7 @@ pub fn viewer_dialogs(s: &App) -> Vec<El> {
             ),
             confirm_label: if busy { "Erasing…" } else { "Erase" },
             busy,
+            error: None,
             opener: "feat-erase",
         };
         // Erasing wipes the device for good: the person's to do, never Aiden Live's.
@@ -4543,17 +4554,30 @@ pub fn ssh_host_dialogs(s: &App) -> Vec<El> {
             title: &format!("Remove {label}?"),
             description: "Aiden disconnects, stops the helpers it started on the host, and forgets it. Helpers installed on the host stay there.",
             confirm_label: "Remove host",
-            busy: false,
+            busy: editor.saving,
+            error: editor.error.as_deref(),
             opener: &format!("ssh-more-{host_id}"),
         };
         out.push(confirmation(
             s,
             &copy,
-            |s| s.devices.ui.ssh_editor.remove_confirm = None,
+            |s| {
+                s.devices.ui.ssh_editor.remove_confirm = None;
+                s.devices.ui.ssh_editor.error = None;
+            },
             move |s, tx| s.on_device_command(DevicesCommand::RemoveSshHost { host_id: host_id.clone() }, tx),
         ));
     }
     out
+}
+
+/// The SSH host dialog's Save: a draft that is not valid shows its problems instead.
+fn save_ssh_host(s: &mut App, tx: &mut Tx) {
+    s.devices.ui.ssh_editor.save_attempted = true;
+    let draft = s.devices.ui.ssh_editor.draft();
+    if validate_ssh_device_host_draft(&draft).is_ok() {
+        s.on_device_command(DevicesCommand::SaveSshHost { draft }, tx);
+    }
 }
 
 fn ssh_host_editor_dialog(s: &App) -> El {
@@ -4561,28 +4585,29 @@ fn ssh_host_editor_dialog(s: &App) -> El {
     let title = if s.devices.ui.ssh_editor.editing_id.is_none() { "Add SSH host" } else { "Edit SSH host" };
     let mut state = DialogState::new();
     state.open = true;
-    let footer = dialog_footer(
+    let editor = &s.devices.ui.ssh_editor;
+    state.busy = editor.saving;
+    let check = editor.checks.get(editor.editing_id.as_deref().unwrap_or_default());
+    let testing = matches!(check, Some(DeviceHostCheck::Pending));
+    let footer = dialog_footer_explained(
         DialogActions::<App> {
             key: "ssh-editor",
             cancel_label: None,
             confirm_label: Some("Save host"),
             confirm_hidden: false,
-            confirm_disabled: false,
+            confirm_disabled: testing,
             confirm_destructive: false,
             on_cancel: Box::new(|s, _tx| s.devices.ui.ssh_editor = Default::default()),
-            on_confirm: Box::new(|s, tx| {
-                s.devices.ui.ssh_editor.save_attempted = true;
-                let draft = s.devices.ui.ssh_editor.draft();
-                if validate_ssh_device_host_draft(&draft).is_ok() {
-                    s.on_device_command(DevicesCommand::SaveSshHost { draft }, tx);
-                }
-            }),
+            on_confirm: Box::new(save_ssh_host),
         },
+        testing.then_some("Wait for the connection test to finish."),
         &state,
         &p,
         &t,
     );
-    dialog::<App>(
+    dialog_submitting::<App>(
+        (!testing).then(|| SubmitOnEnter::new(save_ssh_host)),
+        None,
         DialogFrame {
             key: "ssh-host-dialog",
             title,

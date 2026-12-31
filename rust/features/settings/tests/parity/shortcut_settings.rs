@@ -41,7 +41,7 @@ fn a_conflicting_chord_is_refused_and_can_replace_the_owner_then_reset() {
     assert!(h.state().errors().is_empty());
     assert!(has_text(&h, "⌘N is already used by New chat."));
     assert!(h.by_role("button", "Recording shortcut for Search chats").is_none(), "recording ended");
-    assert!(h.by_role("button", "Reset").is_none(), "nothing was overridden");
+    assert!(h.by_role("button", "Reset shortcut for Search chats").is_none(), "nothing was overridden");
 
     assert!(h.click(aiden_feature_settings::shortcuts::REPLACE_KEY));
     h.settle();
@@ -56,7 +56,7 @@ fn a_conflicting_chord_is_refused_and_can_replace_the_owner_then_reset() {
 
     // Reset puts Search chats back on its default and drops the Reset button.
     let reset = aiden_feature_settings::shortcuts::reset_key(CommandId::ChatSearch);
-    assert!(h.by_key(&reset).is_some());
+    assert_eq!(h.by_role("button", "Reset shortcut for Search chats").map(|b| b.key().to_owned()), Some(reset.clone()));
     assert!(h.click(&reset));
     h.settle();
     assert_eq!(

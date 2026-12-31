@@ -95,6 +95,7 @@ fn each_host_shows_its_destination_status_versions_and_the_one_action_that_fits(
     let mut needs_install = view(state(mini_info(DeviceHostStatus::NeedsConsent, Some(install))));
     assert!(needs_install.shows("Needs install"));
     assert!(needs_install.line("Install…").is_some());
+    assert!(needs_install.has("Install on Mac mini"));
     needs_install.click("ssh-act-ssh-mini01");
     assert!(needs_install.host().commands.is_empty(), "installing asks first");
     assert!(needs_install.shows("Install simulator helpers on Mac mini?"));
@@ -112,6 +113,7 @@ fn each_host_shows_its_destination_status_versions_and_the_one_action_that_fits(
     assert!(ready.shows("Device hub: 0.12.0, running"));
     assert!(ready.shows("Agent tools: Not installed"));
     let label = "Install agent tools…";
+    assert!(ready.has("Install agent tools on Mac mini"));
     assert!(ready.line(label).is_some(), "agent access on and agent tools missing offers their install");
 }
 
@@ -171,6 +173,9 @@ fn the_editor_shows_each_problem_beside_its_field_and_only_tests_a_valid_draft()
     let target = problem(&page, "ssh-editor-target").expect("the target's problem");
     assert!(target.contains("not starting with a dash"));
     assert!(problem(&page, "ssh-editor-identity").expect("the key's problem").contains("absolute path"));
+    let read = |field: &str| page.at(field).expect("the field").description;
+    assert_eq!(read("ssh-editor-target"), target, "a problem is read with its field");
+    assert_eq!(read("ssh-editor-name"), "Shown in the Simulator tab.", "and a hint with its own");
     assert!(page.button("Test connection").disabled());
     assert!(!page.shows("Enter an SSH alias"), "untouched empty fields stay quiet until a save attempt");
 

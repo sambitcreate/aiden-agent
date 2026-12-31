@@ -94,7 +94,39 @@ pub fn input_submitting<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Start, p, t)
+    input_aligned(
+        &field_error_key(key),
+        key,
+        label,
+        edit,
+        access,
+        placeholder,
+        (invalid, disabled),
+        focus,
+        submit,
+        Align::Start,
+        p,
+        t,
+    )
+}
+
+/// [`input_submitting`] read with the element `described_by` instead of an error of its own: a hint,
+/// or an error it shares with the field beside it.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input_described<S: 'static>(
+    described_by: &str,
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    flags: (bool, bool),
+    focus: Focus<S>,
+    submit: Option<fn(&mut S, &mut rune::Tx)>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    input_aligned(described_by, key, label, edit, access, placeholder, flags, focus, submit, Align::Start, p, t)
 }
 
 /// [`input_submitting`] with its words in the middle (`<Input className="text-center">`).
@@ -111,11 +143,25 @@ pub fn input_centred<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Center, p, t)
+    input_aligned(
+        &field_error_key(key),
+        key,
+        label,
+        edit,
+        access,
+        placeholder,
+        (invalid, disabled),
+        focus,
+        submit,
+        Align::Center,
+        p,
+        t,
+    )
 }
 
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 fn input_aligned<S: 'static>(
+    described_by: &str,
     key: &str,
     label: &str,
     edit: &TextEdit,
@@ -146,7 +192,7 @@ fn input_aligned<S: 'static>(
         .color(p.text)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
-        .described_by(field_error_key(key))
+        .described_by(described_by.to_owned())
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let field = match submit {

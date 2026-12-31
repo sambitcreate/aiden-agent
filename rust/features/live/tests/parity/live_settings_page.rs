@@ -73,6 +73,21 @@ fn each_switch_and_button_reports_its_own_action() {
     assert!(!is_checked(&h, "aiden-live-app-control-switch"));
 }
 
+/// rust-only: gemini-live-settings.tsx:214, :257, :307: three Manage buttons, each named for its row
+#[test]
+fn each_manage_button_names_its_row() {
+    let page = AidenLiveSettingsPageState { computer_use_supported: true, ..Default::default() };
+    let mut h = mount(page);
+    click_key(&mut h, "aiden-live-readiness");
+    for (row, section) in
+        [("Google Live model", "providers"), ("Screen and Accessibility", "computerUse"), ("Global shortcut", "shortcut")]
+    {
+        let key = h.by_role("button", &format!("Manage {row}")).unwrap_or_else(|| panic!("no Manage {row}")).key().to_owned();
+        click_key(&mut h, &key);
+        assert_eq!(h.state().actions.last(), Some(&AidenLiveSettingsAction::Navigate(section.to_owned())));
+    }
+}
+
 #[test]
 fn only_the_user_may_change_what_live_controls_in_aiden() {
     let h = mount(AidenLiveSettingsPageState::default());

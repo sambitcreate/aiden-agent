@@ -157,6 +157,10 @@ pub struct BrowserUiState {
     pub synced_url: String,
     /// Settings dialog open.
     pub settings_open: bool,
+    /// BrowserSettings: "Display & links" is unfolded.
+    pub settings_display_open: bool,
+    /// BrowserSettings: "Import browser cookies" is unfolded.
+    pub settings_import_open: bool,
     /// Browser overflow menu open.
     pub more_menu_open: bool,
     /// The active tab the menu belongs to.
@@ -246,6 +250,8 @@ impl Default for BrowserUiState {
             address_focused: false,
             synced_url: String::new(),
             settings_open: false,
+            settings_display_open: false,
+            settings_import_open: false,
             more_menu_open: false,
             menu_tab: None,
             more_menu_highlighted: None,
@@ -318,6 +324,19 @@ impl BrowserUiState {
         if deleted {
             self.manage_profile_id = Some("default".to_owned());
         }
+    }
+
+    /// Opens BrowserSettings with its folds closed.
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.settings_display_open = false;
+        self.settings_import_open = false;
+    }
+
+    /// Manage profile: what was found or imported belonged to the profile chosen before.
+    pub fn manage_profile(&mut self, id: &str) {
+        self.manage_profile_id = Some(id.to_owned());
+        self.import = BrowserImportUi::default();
     }
 
     /// `state.profiles.find(id === profileId) ?? state.profiles[0]`.
