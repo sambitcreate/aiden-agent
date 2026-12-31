@@ -148,6 +148,32 @@ fn skipped_batch(reason: SessionCompactionSkipReason) -> SessionCompactionBatchR
     }
 }
 
+/// Deletes the oldest unreferenced terminal tasks. The owners of all tasks are read once
+/// (`child_owners`): asked for each candidate, a long chat would parse every record again each time.
+const PRUNE_TERMINAL_TASKS_SQL: &str = "
+    DELETE FROM tasks
+    WHERE id IN (
+      WITH child_owners AS MATERIALIZED (
+        SELECT DISTINCT json_extract(child.record, '$.owner.taskId') AS owner_task_id
+        FROM tasks AS child
+        WHERE json_extract(child.record, '$.owner.taskId') IS NOT NULL
+      )
+      SELECT ranked.id
+      FROM (
+        SELECT t.id, ROW_NUMBER() OVER (PARTITION BY t.conversation_id ORDER BY t.id DESC) AS rn
+        FROM tasks AS t
+        WHERE t.status = 'terminal'
+      ) AS ranked
+      WHERE ranked.rn > ?1
+        AND NOT EXISTS (SELECT 1 FROM conversations AS c WHERE c.owner_task_id = ranked.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM documents AS d WHERE d.scope_kind = 'task' AND d.owner_id = ranked.id
+        )
+        AND ranked.id NOT IN (SELECT owner_task_id FROM child_owners)
+      ORDER BY ranked.id ASC
+      LIMIT ?2
+    )";
+
 /// Execute one bounded transactional compaction batch on an idle `session.sqlite` file.
 pub fn compact_session_batch(
     file_path: &Path,
@@ -212,37 +238,7 @@ pub fn compact_session_batch(
         // `retain_terminal_tasks` per `conversation_id`.
         let remaining = batch_size.saturating_sub(pruned_revisions as i64);
         let pruned_tasks = if remaining > 0 {
-            conn.execute(
-                "DELETE FROM tasks
-                 WHERE id IN (
-                   SELECT candidate.id
-                   FROM (
-                     SELECT
-                       t.id,
-                       ROW_NUMBER() OVER (
-                         PARTITION BY t.conversation_id
-                         ORDER BY t.id DESC
-                       ) AS rn
-                     FROM tasks t
-                     WHERE t.status = 'terminal'
-                   ) candidate
-                   WHERE candidate.rn > ?1
-                     AND NOT EXISTS (
-                       SELECT 1 FROM conversations c WHERE c.owner_task_id = candidate.id
-                     )
-                     AND NOT EXISTS (
-                       SELECT 1 FROM documents d
-                       WHERE d.scope_kind = 'task' AND d.owner_id = candidate.id
-                     )
-                     AND NOT EXISTS (
-                       SELECT 1 FROM tasks child
-                       WHERE CAST(json_extract(child.record, '$.owner.taskId') AS INTEGER) = candidate.id
-                     )
-                   ORDER BY candidate.id ASC
-                   LIMIT ?2
-                 )",
-                params![retain_terminal_tasks, remaining],
-            )?
+            conn.execute(PRUNE_TERMINAL_TASKS_SQL, params![retain_terminal_tasks, remaining])?
         } else {
             0
         };
@@ -430,3 +426,6 @@ pub async fn run_session_compaction(
     }
     Ok(totals)
 }
+
+#[cfg(test)]
+mod tests;

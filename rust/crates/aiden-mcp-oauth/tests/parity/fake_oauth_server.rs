@@ -54,6 +54,14 @@ pub struct FakeOAuthServerOptions {
     pub metadata_redirect: Option<MetadataRedirect>,
     /// `/authorize` sends the browser back with this OAuth error instead of a code.
     pub deny_authorization: Option<(String, Option<String>)>,
+    /// The path of the advertised authorization server (`/organizations/v2.0`).
+    pub authorization_server_path: &'static str,
+    /// The path of the `issuer` its metadata names instead of its origin.
+    pub metadata_issuer: Option<&'static str>,
+    /// The path of the `iss` that `/authorize` sends the browser back with.
+    pub callback_issuer: Option<&'static str>,
+    /// Advertise `authorization_response_iss_parameter_supported: true`.
+    pub issuer_parameter_supported: bool,
 }
 
 impl Default for FakeOAuthServerOptions {
@@ -73,6 +81,10 @@ impl Default for FakeOAuthServerOptions {
             empty_challenge_scope: false,
             metadata_redirect: None,
             deny_authorization: None,
+            authorization_server_path: "",
+            metadata_issuer: None,
+            callback_issuer: None,
+            issuer_parameter_supported: false,
         }
     }
 }
@@ -404,7 +416,7 @@ impl FakeOAuthServer {
     fn protected_resource(&self) -> Value {
         let mut metadata = aiden_json::json!({
             "resource": self.service_url,
-            "authorization_servers": [self.base],
+            "authorization_servers": [format!("{}{}", self.base, self.options.authorization_server_path)],
         });
         if let Some(scopes) = &self.options.scopes_supported
             && let Value::Object(object) = &mut metadata
@@ -435,7 +447,7 @@ impl FakeOAuthServer {
 
     fn authorization_server_metadata(&self) -> Value {
         let mut metadata = aiden_json::json!({
-            "issuer": self.base,
+            "issuer": format!("{}{}", self.base, self.options.metadata_issuer.unwrap_or_default()),
             "authorization_endpoint": format!("{}/authorize", self.base),
             "token_endpoint": format!("{}/token", self.base),
             "response_types_supported": ["code"],
@@ -449,6 +461,9 @@ impl FakeOAuthServer {
             );
             if self.options.registration {
                 object.insert("registration_endpoint".to_owned(), Value::from(format!("{}/register", self.base)));
+            }
+            if self.options.issuer_parameter_supported {
+                object.insert("authorization_response_iss_parameter_supported".to_owned(), Value::from(true));
             }
             if let Some(client_id) = &self.options.cimd_client_id {
                 object.insert("client_id_metadata_document_supported".to_owned(), Value::from(true));
@@ -516,6 +531,9 @@ impl FakeOAuthServer {
         }
         let Ok(mut callback) = Url::parse(&redirect_uri) else { return Reply::text(400, "Unknown client") };
         callback.query_pairs_mut().append_pair("state", params.get("state").map(String::as_str).unwrap_or_default());
+        if let Some(issuer) = self.options.callback_issuer {
+            callback.query_pairs_mut().append_pair("iss", &format!("{}{issuer}", self.base));
+        }
         if let Some((error, description)) = &self.options.deny_authorization {
             callback.query_pairs_mut().append_pair("error", error);
             if let Some(description) = description {

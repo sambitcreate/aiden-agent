@@ -24,6 +24,7 @@ use std::time::Duration;
 use aiden_approvals::coordinator::AbortSignal;
 use aiden_core::Clock;
 use aiden_core::EnvSnapshot;
+use aiden_shared::agent_command_environment::{with_non_interactive_defaults, without_aiden_credentials};
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 
 const KILL_GRACE: Duration = Duration::from_millis(1_000);
@@ -43,10 +44,23 @@ pub fn run_command_base_env(env: &EnvSnapshot) -> Vec<(String, String)> {
     RUN_COMMAND_BASE_ENV.iter().filter_map(|k| env.get(k).map(|v| ((*k).to_owned(), v.to_owned()))).collect()
 }
 
-/// The environment `run_command` children get (`agentShellCommandEnvironment()` in
-/// `coding-tools.ts`): the app's environment with the macOS GUI-launch tool folders appended to
-/// `PATH`, minus Aiden's own credentials. Tooling variables (`GH_TOKEN`, `NPM_TOKEN`) stay so
-/// builds and package managers can authenticate. The desktop and `aiden serve` both use this.
+/// The environment of the programs Aiden starts (terminals, Git, connectors): the app's environment
+/// with the macOS GUI-launch tool folders appended to `PATH`, minus Aiden's own credentials. Tooling
+/// variables (`GH_TOKEN`, `NPM_TOKEN`) stay so builds and package managers can authenticate. The
+/// desktop and `aiden serve` both use this.
+pub fn agent_program_env(env: &EnvSnapshot) -> Vec<(String, String)> {
+    let platform = aiden_git::executable::ExecPlatform::current();
+    without_aiden_credentials(aiden_git::env::agent_command_environment(env, platform)).into_iter().collect()
+}
+
+/// `env` as an agent's command gets it, whichever host built it: with the settings that keep it from
+/// waiting for a keyboard (`NON_INTERACTIVE_SHELL_ENV`).
+pub fn non_interactive_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    with_non_interactive_defaults(env.iter().cloned().collect()).into_iter().collect()
+}
+
+/// The environment of a shell command that an agent runs (`agentShellCommandEnvironment()`):
+/// [`agent_program_env`] with the settings that keep a command from waiting for a keyboard.
 pub fn agent_run_command_env(env: &EnvSnapshot) -> Vec<(String, String)> {
     aiden_git::env::agent_shell_command_environment(env, aiden_git::executable::ExecPlatform::current())
         .into_iter()

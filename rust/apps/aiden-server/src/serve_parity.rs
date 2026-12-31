@@ -1740,6 +1740,7 @@ pub mod mcp_and_oauth {
     use aiden_mcp::secret_groups::McpServerSecretScope;
     use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
+    use aiden_mcp_oauth::issuer::accepts_mcp_oauth_callback_issuers;
     use aiden_mcp_oauth::session::ClientInformation;
     use std::sync::PoisonError;
 
@@ -1987,24 +1988,19 @@ pub mod mcp_and_oauth {
             let cb_url = url::Url::parse(&format!("http://127.0.0.1:{bound_port}{path}")).ok();
             let mut got_code = None;
             let mut got_state = None;
-            let mut got_iss = None;
+            let mut issuers = Vec::new();
             if let Some(u) = cb_url {
                 for (k, v) in u.query_pairs() {
                     match k.as_ref() {
                         "code" => got_code = Some(v.into_owned()),
                         "state" => got_state = Some(v.into_owned()),
-                        "iss" => got_iss = Some(v.into_owned()),
+                        "iss" => issuers.push(v.into_owned()),
                         _ => {}
                     }
                 }
             }
             let valid_state = got_state.as_deref() == Some(state_token.as_str());
-            let valid_iss = if require_iss {
-                got_iss.as_deref().map(|s| s.trim_end_matches('/')) == Some(issuer.trim_end_matches('/'))
-            } else {
-                got_iss.is_none()
-                    || got_iss.as_deref().map(|s| s.trim_end_matches('/')) == Some(issuer.trim_end_matches('/'))
-            };
+            let valid_iss = accepts_mcp_oauth_callback_issuers(&issuers, Some(&issuer), require_iss);
             if let Some(code) = got_code.filter(|c| !c.is_empty())
                 && valid_state
                 && valid_iss

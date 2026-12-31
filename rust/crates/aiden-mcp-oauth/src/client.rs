@@ -10,11 +10,12 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
 use crate::http::{HttpClient, HttpRequest, HttpResponse, TRANSPORT_LIMIT_EXCEEDED};
+use crate::issuer::accepts_discovered_mcp_oauth_issuer;
 use crate::metadata::{
     AuthorizationServerMetadata, DiscoveryState, MetadataOverrideOptions, ProtectedResourceMetadata,
     discover_protected_resource_metadata, is_discovery_miss, load_mcp_oauth_metadata_override,
 };
-use crate::session::{McpOAuthSession, OAuthTokens, mcp_oauth_display_text, same_mcp_oauth_issuer};
+use crate::session::{McpOAuthSession, OAuthTokens, mcp_oauth_display_text};
 use crate::urls::parse_mcp_oauth_endpoint_url;
 
 /// `DEFAULT_MCP_OAUTH_CLIENT_NAME`: every registration uses this name.
@@ -399,7 +400,8 @@ fn authorization_server_metadata_urls(authorization_server_url: &str) -> Vec<Str
 
 /// `discoverAuthorizationServerMetadata`: the first document one of the server's places has. A 4xx or
 /// a 502 there means "not here" (`isDiscoveryMiss`), and `None` that no place has one
-/// ([`DiscoveryState::authorization_server`]). An issuer that names another server is refused.
+/// ([`DiscoveryState::authorization_server`]). An issuer that names another server is refused; the
+/// `{tenantid}` template of a multi-tenant server names each of its tenants.
 ///
 /// # Errors
 /// Returns an error for any other answer, and on a network failure: the server may have a document.
@@ -423,7 +425,7 @@ pub fn discover_authorization_server_metadata(
         let Some(metadata) = parse_authorization_server_metadata(&parsed) else {
             return Err(McpOAuthFailure::plain("OAuth metadata document is invalid."));
         };
-        if !same_mcp_oauth_issuer(Some(&metadata.issuer), Some(authorization_server_url)) {
+        if !accepts_discovered_mcp_oauth_issuer(&metadata.issuer, authorization_server_url) {
             return Err(McpOAuthFailure::issuer_mismatch());
         }
         return Ok(Some(metadata));

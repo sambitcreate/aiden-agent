@@ -1,5 +1,6 @@
 //! port-of: main/services/mcp-oauth-session.test.ts
 
+mod entra_issuer;
 mod tool_catalog_marker;
 
 use std::time::Duration;
