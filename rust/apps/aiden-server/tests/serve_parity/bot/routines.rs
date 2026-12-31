@@ -131,8 +131,9 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
     // unapproved (`srv-cal:delete_event`) immediately without waiting for approval.
     bots.attach_scheduler(&CliScheduler::open(dir.clone()));
     let exec = bots.bot_routine_executor();
+    // An approval waits for the person without an end, so any limit finds it; a busy Mac took over 10 s.
     let run = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(60),
         exec(
             routine_task.clone(),
             None,

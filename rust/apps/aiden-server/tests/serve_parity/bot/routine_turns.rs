@@ -32,6 +32,12 @@ use crate::serve_parity::support::{
 pub const TASK: &str = "r-turn";
 const PROMPT: &str = "Write the digest.";
 
+/// What `work` gives. A step that never ends is named instead of holding every other test up.
+pub async fn within<T>(what: &str, work: impl Future<Output = T>) -> T {
+    let done = tokio::time::timeout(Duration::from_secs(30), work).await;
+    done.unwrap_or_else(|_| panic!("{what} did not end"))
+}
+
 pub enum Reply {
     Say(&'static str),
     Call(&'static str, Value),
@@ -367,7 +373,7 @@ impl Host {
     }
 
     pub async fn close(self) {
-        self.bots.stop().await;
+        within("stopping the Bots", self.bots.stop()).await;
         self.model.close();
     }
 }
@@ -384,7 +390,7 @@ async fn a_routine_cut_short_is_never_recorded_as_done() {
         if how == "cancel a waiting wake-up" {
             let set = json!({ "action": "set", "in_minutes": 30, "note": "Check the oven." });
             host.script([Reply::Call("wake_up", set), Reply::Say("I will.")]);
-            host.say("Remind me.").await.unwrap().unwrap();
+            within("the turn that sets the wake-up", host.say("Remind me.")).await.unwrap().unwrap();
             task_id = host.tasks().into_iter().find(|task| task.wake_up.is_some()).expect("a wake-up is saved").id;
         }
         let before = host.asked();
@@ -405,12 +411,15 @@ async fn a_routine_cut_short_is_never_recorded_as_done() {
             host.wait_asked(1).await;
         }
         match how {
-            "pause" => drop(host.bots.pause_bot(&host.bot_id, BotPauseOrigin::Cli).await.unwrap()),
+            "pause" => {
+                let pausing = host.bots.pause_bot(&host.bot_id, BotPauseOrigin::Cli);
+                drop(within("the pause", pausing).await.unwrap());
+            }
             _ => assert!(scheduler.cancel_running(&task_id)),
         }
         let returned = tokio::time::timeout(Duration::from_secs(10), run).await.expect("the run ends").unwrap();
         returned.expect("the run is recorded");
-        let runs = scheduler.store.runs(&task_id, 5).await;
+        let runs = within("reading the runs", scheduler.store.runs(&task_id, 5)).await;
         assert_eq!(runs.len(), 1, "{how}: {runs:?}");
         let expected = match how {
             "pause" => (ScheduledRunResult::Skipped, None, Some("paused_by_person")),
@@ -539,7 +548,8 @@ async fn a_resumed_routine_is_still_that_routine() {
         Reply::Say("Digest."),
     ]);
     let resume = host.bots.resume_durable(&host.bot_id, Some("resume-1"));
-    let resumed = tokio::time::timeout(Duration::from_secs(10), resume).await.expect("nothing waits for an approval");
+    // Four answers of the model with two calls of a connector take 2 s, and over 10 s on a busy Mac.
+    let resumed = tokio::time::timeout(Duration::from_secs(60), resume).await.expect("nothing waits for an approval");
     assert_eq!(resumed.unwrap()["reply"], "Digest.");
     let called: Vec<String> =
         calls.lock().unwrap().iter().filter_map(|call| call["params"]["name"].as_str().map(str::to_owned)).collect();
