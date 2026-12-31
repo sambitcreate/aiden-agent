@@ -360,6 +360,7 @@ fn final_entries(snapshot: &RuntimeSnapshot) -> HashSet<String> {
 
 /// Land the mailbox on the open chat and its panel. Returns whether anything changed.
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
+    super::tool_access::follow_new_bot(app);
     poll_mail(app, tx) | super::side_panel::poll(app, tx)
 }
 

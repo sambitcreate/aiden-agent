@@ -1622,7 +1622,7 @@ pub fn component_node_view_titled<S: 'static>(
     if let Some(ov) = &overlay {
         let mut inner = col().items_center().gap(space::S2).child(text(&ov.title).font(t.strong_plain).color(p.text2));
         if let Some(detail) = &ov.detail {
-            inner = inner.child(text(detail.clone()).font(t.small).color(p.text2).wrap());
+            inner = inner.child(text(detail.clone()).font(t.small).color(p.text2).wrap().align(rune::Align::Center));
         }
         let mut btns = row().flex_wrap().items_center().justify_center().gap(space::S2);
         if ov.action == Some(ComponentOverlayAction::Start) {

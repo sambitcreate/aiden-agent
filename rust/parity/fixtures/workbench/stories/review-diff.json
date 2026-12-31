@@ -1,0 +1,4 @@
+{
+  "about": "workbench/review-diff: Review with one file's changes open",
+  "extends": "review"
+}

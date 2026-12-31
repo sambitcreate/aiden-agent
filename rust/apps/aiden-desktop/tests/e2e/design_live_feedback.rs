@@ -252,7 +252,7 @@ fn thrown_error() {
 
     // I. The minimap tints the erroring frame only.
     let tinted = |a: &AppHarness| {
-        let map = a.role("region", "Minimap")?;
+        let map = a.role("img", "Canvas overview")?;
         let nodes = a.within(&map.info.path, "img");
         Some(nodes.iter().filter(|n| n.name().is_some_and(|n| n.contains("design-minimap-error"))).count())
     };

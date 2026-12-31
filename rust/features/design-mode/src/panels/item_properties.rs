@@ -8,11 +8,11 @@ use aiden_design_core::schema::{
     DesignPrintMode, DesignShapeKind, can_design_guide, design_min_box, is_design_line, is_design_printable,
 };
 use aiden_ui::components::DISABLED_OPACITY;
-use aiden_ui::components::controls::{Choice, segmented};
-use aiden_ui::components::field::{SelectSize, select_trigger};
-use aiden_ui::components::overlay::{MenuEntry, MenuItem};
+use aiden_ui::components::controls::{Choice, segmented_whole};
+use aiden_ui::components::field::{SelectSize, select_trigger_with_mark};
+use aiden_ui::components::overlay::{MenuEntry, MenuItem, color_swatch};
 use aiden_ui::{Motion, Pal, Type};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 
 use super::menu_button::{MenuChoose, menu_button};
 use super::side_panel::{
@@ -20,6 +20,7 @@ use super::side_panel::{
     SIDE_PANEL_Y_KEY, panel_section,
 };
 use super::styled_input_with_key;
+use crate::canvas_shell::drawn_nodes::{design_color, design_fill};
 use crate::canvas_shell::format_bar::COLOR_NAMES;
 
 /// Key of the Radius field.
@@ -250,7 +251,7 @@ fn number_field<S: 'static>(
         ItemNumber::Radius => st.radius_focused,
         ItemNumber::StrokeWidth => st.stroke_focused,
     };
-    styled_input_with_key::<S>(
+    let input = styled_input_with_key::<S>(
         field.key(),
         field.label(),
         None,
@@ -283,7 +284,30 @@ fn number_field<S: 'static>(
         p,
         t,
     )
+    .h(28.0)
+    .min_h(28.0)
     .grow(1.0)
+    .min_w(0.0);
+    // `w-10 shrink-0`: the field's short name before it; the field itself is named in full.
+    let short = match field {
+        ItemNumber::Width => "W",
+        ItemNumber::Height => "H",
+        ItemNumber::StrokeWidth => "Width",
+        ItemNumber::X | ItemNumber::Y | ItemNumber::Radius => field.label(),
+    };
+    row().items_center().gap(8.0).w(0.0).grow(1.0).min_w(0.0).child(field_name(short, p, t)).child(input)
+}
+
+/// The name before a field (`w-10 shrink-0 text-small text-secondary`); a longer one takes its width.
+fn field_name(name: &str, p: &Pal, t: &Type) -> El {
+    text(name.to_owned()).font(t.small).color(p.text2).min_w(40.0).a11y_hidden()
+}
+
+/// One choice of a select: its saved value, its name, and the colour it stands for.
+struct FieldChoice {
+    id: String,
+    name: String,
+    swatch: Option<Color>,
 }
 
 /// A select whose choices carry their saved value, or `none`.
@@ -291,7 +315,7 @@ fn number_field<S: 'static>(
 fn choice_field<S: 'static>(
     key: &'static str,
     label: &'static str,
-    choices: Vec<(String, String)>,
+    choices: Vec<FieldChoice>,
     value: &str,
     st: &DesignSidePanelState,
     hooks: &DesignSidePanelHooks<S>,
@@ -302,20 +326,24 @@ fn choice_field<S: 'static>(
     t: &Type,
 ) -> El {
     let (state_mut, on_item) = (hooks.state_mut, hooks.on_item);
-    let shown = choices.iter().find(|(id, _)| id == value).map_or("", |(_, name)| name.as_str());
-    let trigger = select_trigger(
-        key,
-        label,
-        shown,
+    let shown = choices.iter().find(|choice| choice.id == value);
+    let trigger = select_trigger_with_mark(
+        shown.and_then(|choice| choice.swatch).map(|color| color_swatch(color, p)),
+        (key, label, shown.map_or("", |choice| choice.name.as_str())),
         st.menus.is_open(key),
         (SelectSize::Small, locked),
         move |s: &mut S| state_mut(s).menus.toggle(key),
         p,
         t,
     );
+    let trigger = trigger.w_full();
     let entries = choices
         .iter()
-        .map(|(id, name)| MenuEntry::Radio { item: MenuItem::new(id, name), checked: id == value })
+        .map(|choice| {
+            let mut item = MenuItem::new(&choice.id, &choice.name);
+            item.swatch = choice.swatch;
+            MenuEntry::Radio { item, checked: choice.id == value }
+        })
         .collect();
     let (id, held) = (selected_id(st), value.to_owned());
     let choose: MenuChoose<S> = Rc::new(move |s: &mut S, picked: &str, _: &mut Tx| {
@@ -335,12 +363,10 @@ fn choice_field<S: 'static>(
         p,
         t,
     );
-    row()
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .child(text(label).font(t.small).color(p.text2).w(80.0).a11y_hidden())
-        .child(select.grow(1.0).min_w(0.0))
+    let field = row().w_full().items_center().gap(8.0);
+    // The layout guide's section already names its one select.
+    let field = if key == SIDE_PANEL_GUIDE_KEY { field } else { field.child(field_name(label, p, t)) };
+    field.child(select.grow(1.0).min_w(0.0))
 }
 
 fn selected_id(st: &DesignSidePanelState) -> String {
@@ -353,9 +379,14 @@ fn color_id(color: Option<DesignColor>) -> String {
 }
 
 /// The colours a field offers, with `none` first when it can be empty.
-fn color_choices(none: Option<&str>) -> Vec<(String, String)> {
-    let none = none.map(|label| (NONE.to_owned(), label.to_owned()));
-    none.into_iter().chain(COLOR_NAMES.iter().map(|(_, name)| ((*name).to_owned(), (*name).to_owned()))).collect()
+fn color_choices(none: Option<&str>, sample: fn(DesignColor, &Pal) -> Color, p: &Pal) -> Vec<FieldChoice> {
+    let none = none.map(|label| FieldChoice { id: NONE.to_owned(), name: label.to_owned(), swatch: Some(p.popover) });
+    let colors = COLOR_NAMES.iter().map(|(color, name)| FieldChoice {
+        id: (*name).to_owned(),
+        name: (*name).to_owned(),
+        swatch: Some(sample(*color, p)),
+    });
+    none.into_iter().chain(colors).collect()
 }
 
 fn picked_color(picked: &str) -> Option<DesignColor> {
@@ -380,7 +411,7 @@ fn segments<S: 'static>(
 ) -> El {
     let choices: Vec<Choice> =
         options.iter().map(|(value, label)| Choice { value: (*value).into(), label: (*label).into() }).collect();
-    let control = segmented::<S>(
+    let control = segmented_whole::<S>(
         key,
         label,
         &choices,
@@ -392,7 +423,8 @@ fn segments<S: 'static>(
         },
         p,
         t,
-    );
+    )
+    .w_full();
     if locked { control.disabled(true).opacity(DISABLED_OPACITY) } else { control }
 }
 
@@ -440,7 +472,19 @@ pub(crate) fn item_sections<S: 'static>(
     let fill_field = |label: &'static str, none: &str| {
         let pick = |picked: &str| DesignItemEdit::Fill(picked_color(picked));
         let value = color_id(frame.fill);
-        choice_field(SIDE_PANEL_FILL_KEY, label, color_choices(Some(none)), &value, st, hooks, locked, pick, m, p, t)
+        choice_field(
+            SIDE_PANEL_FILL_KEY,
+            label,
+            color_choices(Some(none), design_fill, p),
+            &value,
+            st,
+            hooks,
+            locked,
+            pick,
+            m,
+            p,
+            t,
+        )
     };
     if artboard || (shape && frame.shape != Some(DesignShapeKind::Oval)) {
         let mut corners = body();
@@ -448,7 +492,7 @@ pub(crate) fn item_sections<S: 'static>(
             corners = corners.child(fill_field("Background", "Plain"));
         }
         let title = if artboard { "Background" } else { "Corners" };
-        let corners = corners.child(number(ItemNumber::Radius));
+        let corners = corners.child(row().w_full().child(number(ItemNumber::Radius)));
         sections.push(panel_section("design-side-panel-corners", title, false, corners, p, t));
     }
 
@@ -462,9 +506,20 @@ pub(crate) fn item_sections<S: 'static>(
         // A line always has a colour: the one it is drawn in until another is picked.
         let rest = if connector { DesignColor::Gray } else { DesignColor::Ink };
         let value = color_id(if shape { frame.color } else { Some(frame.color.unwrap_or(rest)) });
-        let colour =
-            choice_field(SIDE_PANEL_COLOR_KEY, label, color_choices(none), &value, st, hooks, locked, pick, m, p, t);
-        let stroke = stroke.child(colour).child(number(ItemNumber::StrokeWidth));
+        let colour = choice_field(
+            SIDE_PANEL_COLOR_KEY,
+            label,
+            color_choices(none, design_color, p),
+            &value,
+            st,
+            hooks,
+            locked,
+            pick,
+            m,
+            p,
+            t,
+        );
+        let stroke = stroke.child(colour).child(row().w_full().child(number(ItemNumber::StrokeWidth)));
         let title = if shape { "Fill and outline" } else { "Stroke" };
         sections.push(panel_section("design-side-panel-stroke", title, false, stroke, p, t));
     }
@@ -507,8 +562,9 @@ pub(crate) fn item_sections<S: 'static>(
     }
 
     if can_design_guide(frame.kind) {
-        let guides = GUIDES.iter().map(|(_, name)| ((*name).to_owned(), (*name).to_owned()));
-        let choices = std::iter::once((NONE.to_owned(), "None".to_owned())).chain(guides).collect();
+        let plain = |id: &str, name: &str| FieldChoice { id: id.to_owned(), name: name.to_owned(), swatch: None };
+        let guides = GUIDES.iter().map(|(_, name)| plain(name, name));
+        let choices = std::iter::once(plain(NONE, "None")).chain(guides).collect();
         let name = |guide| GUIDES.iter().find(|(entry, _)| Some(*entry) == guide).map_or(NONE, |(_, name)| *name);
         let pick = |picked: &str| {
             DesignItemEdit::Guide(GUIDES.iter().find(|(_, name)| *name == picked).map(|(guide, _)| *guide))

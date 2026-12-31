@@ -3,14 +3,14 @@
 //! Bridges `aiden-feature-bots` (create flow, profile photo) onto [`crate::bots::DesktopBots`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use aiden_bots::application_service::{AppBotAccessUpdate, CreateBotApplicationInput};
 use aiden_bots::avatar_store::BotAvatarSourceMimeType;
-use aiden_bots::capability::shared::BotNoticeStatus;
 use aiden_feature_bots::bot_create_flow::{
-    BOT_FULL_ACCESS_NOTICE_VERSION, BotAccessNotice, BotAccessUpdate, BotCapabilityCatalog, BotCreateHost,
-    BotCreateInput, BotCreateUi, BotDefinition as UiBotDefinition, BotModelOption as UiBotModelOption,
-    BotProviderOption as UiBotProviderOption, CreateFromPresetInput, NoticeAcknowledgement, PresetCreateResult,
+    BOT_FULL_ACCESS_NOTICE_VERSION, BotAccessUpdate, BotCapabilityCatalog, BotCreateHost, BotCreateInput, BotCreateUi,
+    BotDefinition as UiBotDefinition, CreateFromPresetInput, NoticeAcknowledgement, PresetCreateResult,
+    complete_bot_create, complete_create_catalog, complete_create_from_preset,
 };
 use aiden_feature_bots::bot_profile_photo::{
     BotAvatarUploadRequest, BotPhotoUi, BotProfilePhotoHost, BotRendererCanonicalPhoto,
@@ -20,6 +20,7 @@ use aiden_shell_core::route::Route;
 use aiden_theme::AppliedAppearance;
 
 use crate::app::App;
+use crate::bots::tool_access::new_bot;
 
 /// The UI and the store keep one avatar recipe with the same JSON shape.
 fn same_shape<A: serde::Serialize, B: serde::de::DeserializeOwned + Default>(value: &A) -> B {
@@ -57,6 +58,11 @@ fn map_bot_to_ui(bot: &aiden_bots::types::BotDefinition) -> UiBotDefinition {
     }
 }
 
+/// The answer of work that goes on apart from the window: none yet, unless it could not start.
+fn held<T>(started: Result<(), String>) -> Option<Result<T, String>> {
+    started.err().map(Err)
+}
+
 impl BotCreateHost for App {
     fn create_ui(&self) -> &BotCreateUi {
         &self.bots_ui.create
@@ -75,64 +81,27 @@ impl BotCreateHost for App {
     }
 
     fn capability_catalog(&self) -> Option<BotCapabilityCatalog> {
-        let snap = self
-            .services
-            .bots
-            .runtime
-            .capability_catalog_snapshot()
-            .inspect_err(|e| eprintln!("[bots] the capability list could not be read: {e}"))
-            .ok()?;
-        let providers = snap
-            .catalog
-            .providers
-            .into_iter()
-            .map(|p| UiBotProviderOption {
-                id: p.id,
-                label: p.label,
-                available: p.available,
-                models: p
-                    .models
-                    .into_iter()
-                    .map(|m| UiBotModelOption {
-                        id: m.id,
-                        label: m.label,
-                        available: m.available,
-                        supports_images: m.supports_images.unwrap_or(false),
-                    })
-                    .collect(),
-            })
-            .collect();
-        Some(BotCapabilityCatalog {
-            revision: snap.catalog.revision,
-            providers,
-            notice: match self
-                .services
-                .bots
-                .access_notice()
-                .inspect_err(|e| eprintln!("[bots] the access notice could not be read: {e}"))
-                .ok()?
-            {
-                BotNoticeStatus::Pending => BotAccessNotice {
-                    version: BOT_FULL_ACCESS_NOTICE_VERSION.to_owned(),
-                    requires_acknowledgement: true,
-                    accepted_at: None,
-                    accepted_decision: None,
-                },
-                BotNoticeStatus::Acknowledged { accepted_at, accepted_decision } => BotAccessNotice {
-                    version: BOT_FULL_ACCESS_NOTICE_VERSION.to_owned(),
-                    requires_acknowledgement: false,
-                    accepted_at: Some(accepted_at),
-                    accepted_decision: Some(accepted_decision.as_str().to_owned()),
-                },
-            },
-        })
+        self.bots_ui.tool_access.new_bot.last.clone()
+    }
+
+    fn invalidate_capability_catalog(&mut self) {
+        self.bots_ui.tool_access.new_bot.read_again();
+    }
+
+    fn read_capability_catalog(&mut self) -> Option<Result<BotCapabilityCatalog, String>> {
+        held(new_bot::read_apart(self, |app, read| {
+            complete_create_catalog(app, read);
+            app.sync();
+        }))
     }
 
     fn acknowledge_access_notice(&mut self, ack: NoticeAcknowledgement) -> Option<Result<(), String>> {
         if ack.version != BOT_FULL_ACCESS_NOTICE_VERSION || !ack.confirmed_foreground {
             return Some(Err("Review Bot access again before continuing.".to_owned()));
         }
-        Some(self.services.bots.acknowledge_notice(&ack.decision, false).map(|_| ()))
+        let answered = self.services.bots.acknowledge_notice(&ack.decision, false).map(drop);
+        new_bot::show_notice(self);
+        Some(answered)
     }
 
     fn create_bot(
@@ -157,15 +126,12 @@ impl BotCreateHost for App {
             preset_id: None,
             source: Some("new".to_owned()),
         };
-        let res = self
-            .services
-            .bots
-            .runtime
-            .app_service
-            .create_bot(create)
-            .map(|b| {
-                self.bots_ui.recorded_creates.push(crate::bots::ui::RecordedBotCreate {
-                    bot_id: b.id.clone(),
+        let bots = Arc::clone(&self.services.bots);
+        let created = move || bots.runtime.app_service.create_bot(create).map_err(|e| e.to_string());
+        held(self.run_apart(created, move |app, created| {
+            let created = created.map(|bot| {
+                app.bots_ui.recorded_creates.push(crate::bots::ui::RecordedBotCreate {
+                    bot_id: bot.id.clone(),
                     name: input.name,
                     description: input.description,
                     access_mode: access.access_mode,
@@ -173,13 +139,12 @@ impl BotCreateHost for App {
                     provider_id: access.provider_id,
                     model_id: access.model_id,
                 });
-                map_bot_to_ui(&b)
-            })
-            .map_err(|e| e.to_string());
-        if res.is_ok() {
-            self.sync();
-        }
-        Some(res)
+                app.sync();
+                map_bot_to_ui(&bot)
+            });
+            complete_bot_create(app, created);
+            app.sync();
+        }))
     }
 
     fn introduce(&mut self, bot_id: &str) -> bool {
@@ -192,15 +157,17 @@ impl BotCreateHost for App {
     }
 
     fn create_from_preset(&mut self, input: CreateFromPresetInput) -> Option<Result<PresetCreateResult, String>> {
-        let result = self
-            .services
-            .bots
-            .create_from_preset(&input.preset_id, input.version, input.access.map(access_for_service))
-            .map(|(bot, created)| PresetCreateResult { bot: map_bot_to_ui(&bot), created });
-        if result.is_ok() {
-            self.sync();
-        }
-        Some(result)
+        let bots = Arc::clone(&self.services.bots);
+        let create =
+            move || bots.create_from_preset(&input.preset_id, input.version, input.access.map(access_for_service));
+        held(self.run_apart(create, |app, created| {
+            if created.is_ok() {
+                app.sync();
+            }
+            let created = created.map(|(bot, created)| PresetCreateResult { bot: map_bot_to_ui(&bot), created });
+            complete_create_from_preset(app, created);
+            app.sync();
+        }))
     }
 
     fn get_bot(&mut self, bot_id: &str) -> Option<Result<Option<UiBotDefinition>, String>> {

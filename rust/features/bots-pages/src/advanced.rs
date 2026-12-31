@@ -17,7 +17,7 @@ use crate::advanced_tools::{BotToolsState, bot_disable_tool_dialog, bot_file_sco
 use crate::interruptions_page::{BotInterruptions, clock_label};
 use crate::panel_fields::{
     PanelLook, PanelSelect, RowExtras, SelectAccess, SelectField, beside, card, chevron_row, entry, filled, group,
-    select, stacked, words,
+    loading_row, select, stacked, words,
 };
 use crate::panel_overview::first_instruction_line;
 use crate::routine_models::BotRoutineThinkingLevel;
@@ -85,6 +85,7 @@ pub struct UnsavedBotSettingsDraft {
     pub thinking_level: Option<BotRoutineThinkingLevel>,
     /// Tools were switched on or off; [`BotAdvancedState::tools`] shows them so.
     pub tools_changed: bool,
+    /// They were waiting when the page opened, which it says until they are saved or gone.
     pub restored: bool,
 }
 
@@ -413,6 +414,9 @@ fn model_section<S: 'static>(
             .child(retry.build(p, t));
         return group("ba-model", "Model", None, Vec::new(), p, t).children([notice]);
     }
+    if state.tools.loading {
+        return group("ba-model", "Model", None, vec![loading_row("ba-model-loading", "Loading the model", p)], p, t);
+    }
     if parts.none_set_up {
         let set_up = button("ba-model-set-up", "Set up", false, BotAdvancedAction::SetUpModel).build(p, t);
         let row = stacked(
@@ -620,7 +624,7 @@ pub fn bot_advanced_page<S: 'static>(
         let line = text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap();
         root = root.child(row().key("ba-error").role("alert").w_full().justify_center().px(4.0).mb(16.0).child(line));
     }
-    if state.draft.restored {
+    if state.draft.restored && state.draft.is_dirty() {
         let notice = callout("Your unsaved changes are back.", None, None, p, t);
         root = root.child(el().key("ba-restored").role("status").w_full().mb(20.0).child(notice.w_full()));
     }
@@ -748,7 +752,7 @@ pub fn bot_advanced_page<S: 'static>(
             t,
         ));
 
-    if state.tools.error.is_none() {
+    if state.tools.error.is_none() && !state.tools.loading {
         root = root.child(bot_tools_rows(state, &on_action, p, t)).children(bot_file_scopes(state, &on_action, p, t));
     }
     let clears = format!("Opens Memory, where you can clear everything {name} remembers.");

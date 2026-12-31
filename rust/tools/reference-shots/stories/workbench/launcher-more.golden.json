@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the New tab page with all tools.",
+  "story": "launcher-more",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('More tools')"
+    }
+  ]
+}

@@ -9,7 +9,8 @@ use aiden_artifacts::types::{
 };
 use aiden_feature_transcript::artifacts_panel::{
     ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsTabController, ArtifactsWorkspace,
-    artifacts_panel_interval, artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
+    artifacts_panel_dialogs, artifacts_panel_interval, artifacts_panel_sync, artifacts_panel_view,
+    handle_artifact_page_action,
 };
 use aiden_feature_transcript::fakes::FakeHost;
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
@@ -363,12 +364,15 @@ fn panel_view(s: &PanelHost, _cx: &mut Cx<PanelHost>) -> El {
                 .on_edit(|h: &mut PanelHost| &mut h.composer_draft),
         );
     }
-    root
+    // The desktop mounts them over the whole window.
+    root.children(artifacts_panel_dialogs(s, &theme, VIEWPORT))
 }
+
+const VIEWPORT: (f32, f32) = (720.0, 1400.0);
 
 fn mount_panel(mut host: PanelHost) -> Harness<PanelHost> {
     artifacts_panel_sync(&mut host);
-    let mut h = Harness::mount(host, panel_view, (720.0, 1400.0), false);
+    let mut h = Harness::mount(host, panel_view, VIEWPORT, false);
     h.update(|s, _| artifacts_panel_sync(s));
     h
 }

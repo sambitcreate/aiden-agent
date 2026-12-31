@@ -686,20 +686,26 @@ fn kind_icon(frame: &DesignFrame) -> &'static Icon {
 }
 
 pub(super) fn panel_section(key: &str, title: &str, first: bool, body: El, p: &Pal, t: &Type) -> El {
-    let mut section = col().key(key.to_owned()).role("region").label(title.to_owned()).w_full().gap(8.0).py(12.0);
+    // `border-t border-separator py-3 first:border-t-0`
+    let mut section = col().key(key.to_owned()).role("region").label(title.to_owned()).w_full();
     if !first {
         section = section.child(el().w_full().h(1.0).fill(p.separator).a11y_hidden());
     }
-    section
-        .child(
-            text(title.to_owned())
-                .role("heading")
-                .level(3)
-                .label(title.to_owned())
-                .font(t.small_strong_plain)
-                .color(p.text2),
-        )
-        .child(body)
+    section.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .py(12.0)
+            .child(
+                text(title.to_owned())
+                    .role("heading")
+                    .level(3)
+                    .label(title.to_owned())
+                    .font(t.small_strong_plain)
+                    .color(p.text2),
+            )
+            .child(body),
+    )
 }
 
 /// Build the soft semantic `ReadyForDevBadge` Rune `El` (`renderer/design/nodes/ready-for-dev-badge.tsx`).

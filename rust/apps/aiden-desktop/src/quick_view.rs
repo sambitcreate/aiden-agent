@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 
 use aiden_composer_core::context_pressure::context_pressure_percent;
 use aiden_core::{OpenRequest, Platform};
-use aiden_feature_composer::format::{
-    ContextMeterPhase, context_meter_phase, context_percent_label, context_state_text,
-};
+use aiden_feature_composer::format::context_percent_label;
+use aiden_feature_composer::{context_approaching, context_pips};
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
 use aiden_theme::generated::{MOTION, RADII};
@@ -191,6 +190,8 @@ pub struct QuickViewState {
     pub draft: Option<ReorderDraft>,
     pub announcement: String,
     drag: Option<PointerDrag>,
+    /// "MCP tools by server" is unfolded in the Context card.
+    pub context_servers_open: bool,
     pub git_repo: bool,
     pub git_branch: Option<String>,
     pub git_detached: bool,
@@ -526,15 +527,15 @@ pub fn branch_row_shown(s: &App) -> bool {
 
 /// Shown in place of the cards when the workspace has no readable folder (`QuickViewUnavailable`).
 fn unavailable(title: &str, description: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
-    col()
+    let card = col()
         .key("quick-view-unavailable")
         .w_full()
         .min_h(192.0)
         .justify_center()
         .radius(RADII.dialog)
         .fill(p.popover)
-        .border(1.0, p.separator.alpha(p.separator.a * 0.5))
-        .child(aiden_ui::components::text::empty_state(title, Some(description.to_owned()), None, true, p, t))
+        .child(aiden_ui::components::text::empty_state(title, Some(description.to_owned()), None, true, p, t));
+    p.apply_shadows(card, p.elevation.popover)
 }
 
 /// Quick View's live status line and its cards (`environment-panel.tsx` `QuickViewCards`),
@@ -574,39 +575,33 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
         let dragging = drag.is_some_and(|drag| drag.id == id);
         let visible_index = visible.iter().position(|&v| v == id).unwrap_or(0);
 
-        let (summary_text, summary_a11y) = match id {
+        let plain = |summary: String| text(summary).font(t.small).color(p.text3).truncate();
+        // What the collapsed header shows at its end, and how it is read out.
+        let summary: Option<(El, String)> = match id {
             QuickViewSectionId::Environment => {
                 let summary = s.quick_view.environment_summary();
-                (Some(summary.clone()), Some(summary))
+                Some((plain(summary.clone()), summary))
             }
             QuickViewSectionId::Changes => {
                 let probe = &s.environment_ui.git_probe;
-                if probe.is_repo {
-                    let visual = if probe.changed_files == 0 {
-                        "Clean".to_owned()
-                    } else {
-                        format!("+{} \u{2212}{}", probe.additions, probe.deletions)
-                    };
-                    let spoken = changes_summary_label(probe.changed_files, probe.additions, probe.deletions);
-                    (Some(visual), Some(spoken))
-                } else {
-                    (None, None)
-                }
+                let spoken = || changes_summary_label(probe.changed_files, probe.additions, probe.deletions);
+                probe.is_repo.then(|| (changes_meta(probe, &p, &t), spoken()))
             }
-            // `ContextSummaryMeter`: the composer meter's percent of usable input.
-            QuickViewSectionId::Context => s
-                .composer_snap
-                .context
-                .as_ref()
-                .map(|ctx| {
-                    let percent = context_pressure_percent(ctx.percent_of_usable_input);
-                    (Some(context_percent_label(percent, ctx.context_tokens)), Some(format!("{percent} percent used")))
-                })
-                .unwrap_or((None, None)),
+            // `ContextSummaryMeter`: the composer meter's percent of usable input, and its pips.
+            QuickViewSectionId::Context => s.composer_snap.context.as_ref().map(|ctx| {
+                let percent = context_pressure_percent(ctx.percent_of_usable_input);
+                let warning = context_approaching(ctx, s.composer_snap.compacting);
+                let meter = row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(plain(context_percent_label(percent, ctx.context_tokens)))
+                    .child(context_pips(percent, warning, ctx.context_tokens > 0.0, &p));
+                (meter, format!("{percent} percent used"))
+            }),
             QuickViewSectionId::Subagents => {
                 let summary =
                     aiden_transcript_core::subagent_view::subagent_overview_summary(&s.open_chat_subagent_views());
-                (Some(summary.secondary), Some(summary.aria_label))
+                Some((plain(summary.secondary), summary.aria_label))
             }
         };
 
@@ -633,21 +628,15 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
                 next.toggle_expanded(id);
                 commit_layout(s, next);
             })
-            .child(text(id.title()).font(t.strong).color(p.text).truncate().min_w(0.0))
+            .child(text(id.title()).font(t.button).color(p.text).truncate().min_w(0.0))
             .child(
                 icon(if collapsed { &lucide::CHEVRON_RIGHT } else { &lucide::CHEVRON_DOWN }, 14.0)
                     .color(p.text3)
                     .a11y_hidden(),
             );
 
-        if let Some(summary) = &summary_text
-            && collapsed
-        {
-            let spoken = summary_a11y.clone().unwrap_or_else(|| summary.clone());
-            header_btn = header_btn
-                .description(spoken)
-                .child(el().grow(1.0))
-                .child(text(summary.clone()).font(t.small).color(p.text3).truncate().a11y_hidden());
+        if collapsed && let Some((shown, spoken)) = summary {
+            header_btn = header_btn.description(spoken).child(el().grow(1.0)).child(shown.a11y_hidden());
         }
 
         let mut header_row = row()
@@ -668,6 +657,8 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
                 Button::<App>::new(QUICK_VIEW_OPEN_FOLDER_KEY, open_label.clone())
                     .icon(&lucide::ARROW_UP_RIGHT)
                     .icon_only()
+                    .tint(p.text3)
+                    .hover_tint(p.text)
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .reduced(m.reduced)
@@ -688,8 +679,10 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
             use crate::environment_ui::{QV_CHANGES_SIDEBAR_KEY, ReviewSubtab};
             header_row = header_row.child(
                 Button::<App>::new(QV_CHANGES_SIDEBAR_KEY, "Open Changes in sidebar")
-                    .icon(&lucide::PANEL_RIGHT)
+                    .icon(&lucide::PANEL_RIGHT_OPEN)
                     .icon_only()
+                    .tint(p.text3)
+                    .hover_tint(p.text)
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .disabled(s.environment_ui.git_busy)
@@ -710,8 +703,10 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
         if id == QuickViewSectionId::Context {
             header_row = header_row.child(
                 Button::<App>::new(QUICK_VIEW_CONTEXT_OPEN_KEY, "Open Context in sidebar")
-                    .icon(&lucide::PANEL_RIGHT)
+                    .icon(&lucide::PANEL_RIGHT_OPEN)
                     .icon_only()
+                    .tint(p.text3)
+                    .hover_tint(p.text)
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .disabled(s.environment_ui.git_busy)
@@ -732,8 +727,10 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
         if id == QuickViewSectionId::Subagents {
             header_row = header_row.child(
                 Button::<App>::new(QUICK_VIEW_SUBAGENTS_OPEN_KEY, "Open Subagents in sidebar")
-                    .icon(&lucide::PANEL_RIGHT)
+                    .icon(&lucide::PANEL_RIGHT_OPEN)
                     .icon_only()
+                    .tint(p.text3)
+                    .hover_tint(p.text)
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .disabled(s.environment_ui.git_busy)
@@ -831,8 +828,8 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
             .w_full()
             .radius(RADII.dialog)
             .fill(p.popover)
-            .border(1.0, p.separator.alpha(p.separator.a * 0.5))
             .child(header_row);
+        card = p.apply_shadows(card, if dragging { p.elevation.dialog } else { p.elevation.popover });
         if let Some(drag) = drag {
             card = card.offset(0.0, drag.shift(visible_index));
             if dragging {
@@ -854,11 +851,12 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
     let status = text(s.quick_view.announcement.clone())
         .key(QUICK_VIEW_STATUS_KEY)
         .role("status")
-        .font(t.mini)
-        .color(p.text3)
-        .h(0.0);
+        .absolute(0.0, 0.0)
+        .w(1.0)
+        .h(1.0)
+        .clip_rounded(0.0);
 
-    col().key("quick-view-cards-list").w_full().gap(8.0).child(status).child(cards)
+    col().key("quick-view-cards-list").w_full().child(status).child(cards)
 }
 
 /// A card row's icon, label and trailing detail.
@@ -1283,22 +1281,21 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
             Some(body)
         }
         QuickViewSectionId::Changes => changes_rows(s, body),
-        // `ContextBreakdown`'s headline: the composer meter's details (the full category breakdown
-        // ports with `context-breakdown.test.tsx`).
         QuickViewSectionId::Context => {
             let ctx = s.composer_snap.context.as_ref()?;
             let (p, t, _) = kit(s);
-            let phase = context_meter_phase(ctx, s.composer_snap.compacting, s.composer_snap.recently_compacted);
-            let emphasized = matches!(phase, ContextMeterPhase::CompactionPending | ContextMeterPhase::Compacting);
-            let percent = context_pressure_percent(ctx.percent_of_usable_input);
-            Some(body.child(aiden_feature_composer::context_meter_details(
+            let breakdown = aiden_feature_composer::context_breakdown_view::<App>(
                 ctx,
-                percent,
-                emphasized,
-                context_state_text(ctx, phase),
+                s.composer_snap.compacting,
+                aiden_feature_composer::ContextBreakdownLayout::Card,
+                Some(s.now() as f64),
+                s.quick_view.context_servers_open,
+                Some(|s: &mut App, _| s.quick_view.context_servers_open = !s.quick_view.context_servers_open),
                 &p,
                 &t,
-            )))
+            );
+            // `px-2.5 pt-0.5 pb-2`.
+            Some(body.child(col().w_full().px(10.0).pt(2.0).pb(8.0).child(breakdown)))
         }
         // `SubagentStatusGroups`: the run list ticks elapsed time, so it only exists while open.
         QuickViewSectionId::Subagents => {

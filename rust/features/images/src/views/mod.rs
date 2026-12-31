@@ -101,10 +101,11 @@ pub(crate) fn secondary(s: impl Into<String>, p: &Pal, t: &Type) -> El {
     text(s.into()).font(t.small).color(p.text2)
 }
 
-/// How a text field looks: one `Input` line, or a compact `Textarea` of this many rows.
+/// How a text field looks: one `Input` line, or a compact `Textarea`, which is as tall as its
+/// text (`field-sizing-content`).
 pub(crate) enum FieldKind {
     Line,
-    Rows(u16),
+    Area,
 }
 
 /// A text field whose every change runs `changed`. The shared `Input` and `Textarea` reach their
@@ -161,9 +162,9 @@ impl Field<'_> {
                 field = field.single_line();
                 shell = shell.items_center().h(32.0);
             }
-            FieldKind::Rows(rows) => {
+            FieldKind::Area => {
                 field = field.spellcheck(true);
-                shell = shell.py(8.0).min_h(16.0 + f32::from(rows) * t.regular.line_height);
+                shell = shell.py(8.0).min_h(28.0);
             }
         }
         if let Some(icon) = self.icon {

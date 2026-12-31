@@ -118,7 +118,6 @@ use aiden_feature_bots_pages::chat_places::{
 
 use super::panel::BotPanelPart;
 use super::pending_changes::{Attempt, ChangeSlot, NotSent, SavedChange};
-use super::runtime::DESKTOP_AUDIENCE_ID;
 use crate::app::App;
 use crate::hosts::kit;
 
@@ -996,7 +995,7 @@ impl BotsUiState {
         self.active_bot_id = Some(bot_id.to_owned());
         // Deleting a Bot empties its chat, so the panel's files say whose settings and editors these are.
         let of_chat = &self.chat_pane.bot_id;
-        let last = if of_chat.is_empty() { &self.side_panel.library.state.bot_id } else { of_chat };
+        let last = if of_chat.is_empty() { &self.side_panel.library.state.bot_id } else { of_chat }.clone();
         let changed = !last.is_empty() && last != bot_id;
         if changed {
             // Another Bot's conversation, draft and cards never show under this one's name.
@@ -1009,8 +1008,7 @@ impl BotsUiState {
             self.image_preview = None;
             self.peer_exchange = None;
             self.close_editors();
-            self.advanced.draft = UnsavedBotSettingsDraft::default();
-            self.advanced.remembered_daily_limit = 0;
+            tool_access::change_bot(self, &last, bot_id);
             self.advanced.error = None;
             self.chat_places_view = None;
             self.advanced.chat_places_summary = bot_chat_places_summary(None);
@@ -1018,8 +1016,6 @@ impl BotsUiState {
             self.chat_header.paused = false;
             self.composer_mode_bar_open = false;
             self.composer_slash_dismissed = None;
-            self.tool_access = Default::default();
-            self.advanced.tools = Default::default();
             self.model_choice = None;
             self.photo_model_choice = None;
         }
@@ -2752,6 +2748,8 @@ pub(super) fn host_platform(app: &App) -> &'static str {
 pub(super) fn load_settings_view(app: &mut App) {
     app.bots_ui.advanced.tools.picking = false;
     host_platform(app).clone_into(&mut app.bots_ui.advanced.platform);
+    let draft = &mut app.bots_ui.advanced.draft;
+    draft.restored = draft.is_dirty();
     load_bot_settings(app);
 }
 
@@ -2767,44 +2765,9 @@ pub(super) fn load_bot_settings(app: &mut App) {
         }
     };
     show_bot_settings(app, &bot);
-    tool_access::load(app);
-    let runtime = Arc::clone(&app.services.bots.runtime);
     app.bots_ui.advanced.global_bot_messaging_enabled = super::tools::bots_may_message(&app.services.stores);
     app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
-    let choice = runtime.app_service.model_selection(DESKTOP_AUDIENCE_ID, &bot_id).ok().flatten();
-    app.bots_ui.photo_model_choice = runtime
-        .capability_store
-        .get_bot_vision_model_authority(&bot_id)
-        .ok()
-        .flatten()
-        .map(|stored| (stored.selection.provider_id, stored.selection.model_id));
-    let state = &mut app.bots_ui.advanced;
-    state.saved_model_id = String::new();
-    state.saved_model_label = "Choose a model".to_owned();
-    state.saved_model_supports_images = true;
-    state.supported_thinking_levels = None;
-    if let Some((provider_id, model_id)) = &choice {
-        state.saved_model_id.clone_from(model_id);
-        if let Ok(snapshot) = runtime.capability_catalog_snapshot()
-            && let Some(model) = snapshot
-                .catalog
-                .providers
-                .iter()
-                .find(|provider| &provider.id == provider_id)
-                .and_then(|provider| provider.models.iter().find(|model| &model.id == model_id))
-        {
-            state.saved_model_label.clone_from(&model.label);
-            state.saved_model_supports_images = model.supports_images != Some(false);
-        }
-        state.supported_thinking_levels = runtime
-            .app_service
-            .model_thinking_levels(DESKTOP_AUDIENCE_ID, Some(&bot_id), provider_id, model_id)
-            .ok()
-            .flatten()
-            .and_then(|levels| serde_json::from_value(serde_json::json!(levels)).ok())
-            .filter(|levels: &Vec<BotRoutineThinkingLevel>| !levels.is_empty());
-    }
-    app.bots_ui.model_choice = choice;
+    tool_access::load(app);
 }
 
 /// Shows a saved Bot's own settings.
@@ -2874,16 +2837,26 @@ pub(super) fn save_interruptions(app: &mut App, next: &BotInterruptions) {
 
 /// Saves the waiting edits. Each clears only once its own write lands, so a failed Save can be
 /// tried again.
-fn save_bot_settings(app: &mut App) -> Result<(), String> {
-    app.bots_ui.advanced.validate_save()?;
-    tool_access::save_changes(app)?;
-    let draft = app.bots_ui.advanced.draft.clone();
+fn save_bot_settings(app: &mut App) {
+    let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
+    match app.bots_ui.advanced.validate_save() {
+        Ok(()) => tool_access::save_changes(app, |app, bot_id, saved| {
+            let saved = saved.and_then(|()| save_identity(app, bot_id));
+            settings_saved(app, bot_id, saved);
+        }),
+        Err(error) => settings_saved(app, &bot_id, Err(error.to_string())),
+    }
+}
+
+/// Saves the name, description and thinking level that wait in the Settings of `bot_id`.
+fn save_identity(app: &mut App, bot_id: &str) -> Result<(), String> {
+    let Some(draft) = tool_access::unsaved(&mut app.bots_ui, bot_id).cloned() else { return Ok(()) };
     if draft.name.is_some() || draft.description.is_some() || draft.thinking_level.is_some() {
         let thinking = match draft.thinking_level {
             Some(level) => Some(serde_json::from_value(serde_json::json!(level)).map_err(|error| error.to_string())?),
             None => None,
         };
-        update_open_bot(app, |input| {
+        let saved = app.services.bots.update_bot(bot_id, |input| {
             if let Some(name) = &draft.name {
                 input.name = name.trim().to_owned();
             }
@@ -2895,10 +2868,25 @@ fn save_bot_settings(app: &mut App) -> Result<(), String> {
                 input.thinking_level = thinking;
             }
         })?;
+        show_saved_bot(app, &saved);
     }
-    app.bots_ui.advanced.draft = UnsavedBotSettingsDraft::default();
+    if let Some(draft) = tool_access::unsaved(&mut app.bots_ui, bot_id) {
+        *draft = UnsavedBotSettingsDraft::default();
+    }
     app.bots_ui.advanced_edits.sync(&app.bots_ui.advanced);
     Ok(())
+}
+
+/// Says how the Save of `bot_id`'s Settings went. After a failure the unsaved change stays, so it can be
+/// tried again.
+fn settings_saved(app: &mut App, bot_id: &str, saved: Result<(), String>) {
+    match &saved {
+        Ok(()) => app.toast_now(aiden_ui::toast::ToastKind::Success, "Saved", None),
+        Err(error) => app.toast_error_now(error, None),
+    }
+    if app.bots_ui.active_bot_id.as_deref() == Some(bot_id) {
+        app.bots_ui.advanced.error = saved.err();
+    }
 }
 
 pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedAction) {
@@ -2928,6 +2916,8 @@ pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedActio
             if app.bots_ui.advanced.global_schedules_enabled {
                 app.toast_now(aiden_ui::toast::ToastKind::Success, "Scheduled tasks turned on", None);
             }
+            // The Scheduled tasks tool can be used now.
+            tool_access::load(app);
         }
         BotAdvancedAction::Revert => {
             app.bots_ui.advanced.revert();
@@ -2946,19 +2936,7 @@ pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedActio
             app.bots_ui.started_chats_read_at = app.now();
             load_chat_places(app, &[BotPanelPart::ChatPlaces, BotPanelPart::StartedChats]);
         }
-        BotAdvancedAction::Save => {
-            match save_bot_settings(app) {
-                Ok(()) => {
-                    app.bots_ui.advanced.error = None;
-                    app.toast_now(aiden_ui::toast::ToastKind::Success, "Saved", None);
-                }
-                // The unsaved change stays, so it can be tried again.
-                Err(error) => {
-                    app.bots_ui.advanced.error = Some(error.clone());
-                    app.toast_error_now(&error, None);
-                }
-            }
-        }
+        BotAdvancedAction::Save => save_bot_settings(app),
         BotAdvancedAction::OpenView(view) => super::side_panel::open(
             app,
             match view {
@@ -3007,6 +2985,8 @@ pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedActio
             }
         }
     }
+    let draft = &mut app.bots_ui.advanced.draft;
+    draft.restored &= draft.is_dirty();
     app.sync();
 }
 
@@ -3515,41 +3495,57 @@ fn apply_bot_slash_command(app: &mut App, action: BotSlashAction) {
     app.sync();
 }
 
+/// Deleting stops the Bot's work first, which may take a while, so it goes on apart from the window.
 fn confirm_delete_bot(app: &mut App) {
-    let Some(confirm) = app.bots_ui.delete_confirm.clone() else { return };
-    if confirm.busy {
-        return;
-    }
-    match app.services.bots.delete_bot(&confirm.bot_id) {
-        Ok(()) => {
-            app.bots_ui.delete_confirm = None;
-            app.bots_ui.last_views.forget(&confirm.bot_id);
-            let _ = app.bots_ui.sidebar.prefs.forget(&confirm.bot_id);
-            app.bots_ui.sidebar.prefs_snapshot = app.bots_ui.sidebar.prefs.snapshot();
-            app.bots_ui.cached_bots.retain(|bot| bot.id != confirm.bot_id);
-            let open = app.bots_ui.active_bot_id.as_ref().unwrap_or(&app.bots_ui.chat_pane.bot_id);
-            if *open == confirm.bot_id {
-                super::side_panel::memory::drop_deletes(app);
-                app.bots_ui.active_bot_id = None;
-                app.bots_ui.chat_pane = BotChatPaneState::default();
-                app.bots_ui.chat_edits = BotChatPaneEdits::default();
-                app.bots_ui.live_epochs.clear();
-            }
-            app.bots_ui.message_boxes.forget(&confirm.bot_id);
-            app.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
-        }
-        Err(error) => {
-            if let Some(confirm) = &mut app.bots_ui.delete_confirm {
-                confirm.busy = false;
-            }
-            app.toast_error_now(&error, None);
-        }
+    let Some(confirm) = app.bots_ui.delete_confirm.as_mut().filter(|confirm| !confirm.busy) else { return };
+    confirm.busy = true;
+    let (bots, bot_id, deleted) = (Arc::clone(&app.services.bots), confirm.bot_id.clone(), confirm.bot_id.clone());
+    let started = app.run_apart(move || bots.delete_bot(&bot_id), move |app, done| bot_deleted(app, &deleted, done));
+    if let Err(error) = started {
+        delete_failed(app, &error);
     }
     app.sync();
 }
 
+fn bot_deleted(app: &mut App, bot_id: &str, done: Result<(), String>) {
+    if let Err(error) = done {
+        delete_failed(app, &error);
+        return app.sync();
+    }
+    let ui = &mut app.bots_ui;
+    ui.delete_confirm = None;
+    ui.last_views.forget(bot_id);
+    let _ = ui.sidebar.prefs.forget(bot_id);
+    ui.sidebar.prefs_snapshot = ui.sidebar.prefs.snapshot();
+    ui.cached_bots.retain(|bot| bot.id != bot_id);
+    tool_access::forget(ui, bot_id);
+    let open = ui.active_bot_id.as_ref().unwrap_or(&ui.chat_pane.bot_id) == bot_id;
+    if open {
+        super::side_panel::memory::drop_deletes(app);
+        app.bots_ui.active_bot_id = None;
+        app.bots_ui.chat_pane = BotChatPaneState::default();
+        app.bots_ui.chat_edits = BotChatPaneEdits::default();
+        app.bots_ui.live_epochs.clear();
+    }
+    app.bots_ui.message_boxes.forget(bot_id);
+    // The person may have gone elsewhere meanwhile, and stays there.
+    if parse_bots_route(&app.route().path()) == Some(DesktopBotsRoute::Bot { bot_id: bot_id.to_owned() }) {
+        app.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
+    }
+    app.sync();
+}
+
+fn delete_failed(app: &mut App, error: &str) {
+    if let Some(confirm) = &mut app.bots_ui.delete_confirm {
+        confirm.busy = false;
+    }
+    app.toast_error_now(error, None);
+}
+
 fn close_delete_dialog(app: &mut App) {
-    app.bots_ui.delete_confirm = None;
+    if app.bots_ui.delete_confirm.as_ref().is_some_and(|confirm| !confirm.busy) {
+        app.bots_ui.delete_confirm = None;
+    }
     app.sync();
 }
 
@@ -5043,6 +5039,7 @@ mod tests {
     mod paired_bot_look;
     mod remote_bot_composer;
     mod remote_bot_offline;
+    mod settings;
     mod watch_changes;
     mod window_commands;
 
@@ -5127,7 +5124,7 @@ mod tests {
         let bot = runtime
             .app_service
             .create_bot(aiden_bots::application_service::CreateBotApplicationInput {
-                audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
+                audience_id: crate::bots::DESKTOP_AUDIENCE_ID.to_owned(),
                 bot_id: None,
                 bot: aiden_bots::types::BotCreateInput::new("Planner", "Helps plan meals"),
                 access: Some(aiden_bots::application_service::AppBotAccessUpdate {
@@ -5255,6 +5252,9 @@ mod tests {
     fn wait_until(h: &mut Harness<App>, what: &str, done: impl Fn(&Harness<App>) -> bool) {
         for _ in 0..400 {
             h.update(|s, tx| {
+                while let Ok(event) = s.services.events.try_recv() {
+                    s.apply_event_tracked(event, tx);
+                }
                 super::super::live::poll(s, tx);
             });
             h.settle();
@@ -5468,12 +5468,15 @@ mod tests {
         let confirm = app.bots_ui.delete_confirm.clone().expect("delete confirmation");
         assert_eq!(confirm.bot_id, bot_id);
         assert_eq!(confirm.bot_name, "Planner");
-        confirm_delete_bot(&mut app);
-        assert!(app.bots_ui.delete_confirm.is_none());
+        app.open_bot_route(&bot_id);
+        let mut h = Harness::mount(app, |s, cx| route_view(s, cx, &s.route().path()), (1280.0, 800.0), true);
+        h.update(|s, _| confirm_delete_bot(s));
+        wait_for(&mut h, "the Bot is deleted", |s| s.bots_ui.delete_confirm.is_none());
+        let app = h.state();
         assert!(app.services.bots.get_bot(&bot_id).expect("lookup").is_none(), "Bot deleted");
         assert_eq!(app.bots_ui.active_bot_id, None);
         assert_eq!(parse_bots_route(&app.route().path()), Some(DesktopBotsRoute::Home));
-        assert_no_refusal(&app);
+        assert_no_refusal(app);
     }
 
     #[test]

@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the Images home with two workflows.",
+  "story": "images",
+  "path": "/images",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

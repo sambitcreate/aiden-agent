@@ -1,0 +1,242 @@
+{
+  "about": "workbench/artifacts: the Artifacts tab with a page",
+  "extends": "artifacts-empty",
+  "channels": {
+    "workspaces:artifacts:list": [
+      {
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifact": {
+          "version": 1,
+          "id": "art1",
+          "workspaceId": "aiden-e2e-workspace",
+          "visual": {
+            "version": 1,
+            "kind": "ui",
+            "id": "art1",
+            "title": "Open pull requests",
+            "catalogVersion": 1,
+            "tree": {
+              "t": "Visual",
+              "k": "0",
+              "c": [
+                {
+                  "t": "Text",
+                  "k": "0.0",
+                  "c": [
+                    {
+                      "t": "#text",
+                      "k": "0.0.0",
+                      "s": "Three pull requests are open."
+                    }
+                  ]
+                },
+                {
+                  "t": "Text",
+                  "k": "0.1",
+                  "c": [
+                    {
+                      "t": "#text",
+                      "k": "0.1.0",
+                      "s": "#12 Retry five times"
+                    }
+                  ]
+                },
+                {
+                  "t": "Text",
+                  "k": "0.2",
+                  "c": [
+                    {
+                      "t": "#text",
+                      "k": "0.2.0",
+                      "s": "#14 New launch page"
+                    }
+                  ]
+                }
+              ]
+            },
+            "fallbackText": "Three pull requests are open."
+          },
+          "sources": [
+            {
+              "name": "pulls",
+              "kind": "shell",
+              "command": "gh pr list --json number,title",
+              "parse": "json"
+            }
+          ],
+          "actions": [],
+          "refresh": {
+            "onOpen": true
+          },
+          "revision": 1,
+          "createdAt": 1,
+          "updatedAt": 1,
+          "approvedDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "snapshot": {
+          "revision": 1,
+          "refreshedAt": 1764000000000,
+          "sources": {
+            "pulls": {
+              "status": "ok",
+              "at": 1764000000000,
+              "dataJson": "[]"
+            }
+          }
+        }
+      },
+      {
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifact": {
+          "version": 1,
+          "id": "art2",
+          "workspaceId": "aiden-e2e-workspace",
+          "visual": {
+            "version": 1,
+            "kind": "ui",
+            "id": "art2",
+            "title": "Release board",
+            "catalogVersion": 1,
+            "tree": {
+              "t": "Visual",
+              "k": "0",
+              "c": [
+                {
+                  "t": "Text",
+                  "k": "0.0",
+                  "c": [
+                    {
+                      "t": "#text",
+                      "k": "0.0.0",
+                      "s": "Three pull requests are open."
+                    }
+                  ]
+                },
+                {
+                  "t": "Text",
+                  "k": "0.1",
+                  "c": [
+                    {
+                      "t": "#text",
+                      "k": "0.1.0",
+                      "s": "#12 Retry five times"
+                    }
+                  ]
+                },
+                {
+                  "t": "Text",
+                  "k": "0.2",
+                  "c": [
+                    {
+                      "t": "#text",
+                      "k": "0.2.0",
+                      "s": "#14 New launch page"
+                    }
+                  ]
+                }
+              ]
+            },
+            "fallbackText": "Three pull requests are open."
+          },
+          "sources": [
+            {
+              "name": "pulls",
+              "kind": "shell",
+              "command": "gh pr list --json number,title",
+              "parse": "json"
+            }
+          ],
+          "actions": [],
+          "refresh": {
+            "onOpen": true
+          },
+          "revision": 1,
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      }
+    ],
+    "workspaces:artifacts:refresh": {
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifact": {
+        "version": 1,
+        "id": "art1",
+        "workspaceId": "aiden-e2e-workspace",
+        "visual": {
+          "version": 1,
+          "kind": "ui",
+          "id": "art1",
+          "title": "Open pull requests",
+          "catalogVersion": 1,
+          "tree": {
+            "t": "Visual",
+            "k": "0",
+            "c": [
+              {
+                "t": "Text",
+                "k": "0.0",
+                "c": [
+                  {
+                    "t": "#text",
+                    "k": "0.0.0",
+                    "s": "Three pull requests are open."
+                  }
+                ]
+              },
+              {
+                "t": "Text",
+                "k": "0.1",
+                "c": [
+                  {
+                    "t": "#text",
+                    "k": "0.1.0",
+                    "s": "#12 Retry five times"
+                  }
+                ]
+              },
+              {
+                "t": "Text",
+                "k": "0.2",
+                "c": [
+                  {
+                    "t": "#text",
+                    "k": "0.2.0",
+                    "s": "#14 New launch page"
+                  }
+                ]
+              }
+            ]
+          },
+          "fallbackText": "Three pull requests are open."
+        },
+        "sources": [
+          {
+            "name": "pulls",
+            "kind": "shell",
+            "command": "gh pr list --json number,title",
+            "parse": "json"
+          }
+        ],
+        "actions": [],
+        "refresh": {
+          "onOpen": true
+        },
+        "revision": 1,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "approvedDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "snapshot": {
+        "revision": 1,
+        "refreshedAt": 1764000000000,
+        "sources": {
+          "pulls": {
+            "status": "ok",
+            "at": 1764000000000,
+            "dataJson": "[]"
+          }
+        }
+      }
+    }
+  }
+}

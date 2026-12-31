@@ -189,6 +189,7 @@ pub fn design_element_chips_view<S: 'static>(host: &S, hooks: DesignElementChips
             .role("list")
             .label("Design elements for Aiden")
             .w_full()
+            .flex_wrap()
             .gap(8.0)
             .px(6.0)
             .mb(6.0);

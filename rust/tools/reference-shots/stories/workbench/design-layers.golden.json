@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the side panel's Layers.",
+  "story": "design-layers",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Show side panel']"
+    },
+    {
+      "click": "aside button:has-text('Layers'), [aria-label='Side panel'] :text-is('Layers')"
+    }
+  ]
+}

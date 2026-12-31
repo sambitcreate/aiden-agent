@@ -327,7 +327,8 @@ pub fn design_find_view<S: 'static>(host: &S, hooks: DesignFindHooks<S>, m: &Mot
         m,
         p,
     )
-    .label("Find a frame");
+    .label("Find a frame")
+    .anchored(FIND_BUTTON_KEY, rune::Side::Bottom, rune::Align::End, 8.0);
 
     wrap = wrap.child(pop);
     wrap

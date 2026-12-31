@@ -1,0 +1,22 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the Push dialog.",
+  "story": "quick-view-push",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[data-quick-view-section=environment] button"
+    },
+    {
+      "click": "[data-quick-view-section=changes] button"
+    },
+    {
+      "click": "button:has-text('Push')"
+    }
+  ]
+}

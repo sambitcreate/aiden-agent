@@ -304,7 +304,7 @@ pub fn design_consistency_panel_view<S: 'static>(
                 .color(p.text2)
                 .wrap(),
             )
-            .child(check_button(st.running, "Check this page", on_check, p, t));
+            .child(row().child(check_button(st.running, "Check this page", on_check, p, t)));
         return panel.child(intro);
     };
 

@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: Quick View.",
+  "story": "quick-view",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

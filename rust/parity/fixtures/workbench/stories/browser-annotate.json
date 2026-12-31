@@ -1,0 +1,210 @@
+{
+  "about": "workbench/browser-annotate: marking an element of a page",
+  "extends": "browser",
+  "channels": {
+    "browser:command": {
+      "state": {
+        "workspaceId": "aiden-e2e-workspace",
+        "revision": 1,
+        "tabs": [
+          {
+            "id": "t1",
+            "workspaceId": "aiden-e2e-workspace",
+            "profileId": "p1",
+            "url": "http://127.0.0.1:5173/",
+            "title": "Launch page",
+            "loading": false,
+            "canGoBack": true,
+            "canGoForward": false,
+            "crashed": false,
+            "audible": false,
+            "muted": false,
+            "viewport": {
+              "mode": "fill",
+              "width": 1280,
+              "height": 800
+            },
+            "appearance": "system",
+            "zoom": 1,
+            "recording": false,
+            "agentControlling": false,
+            "floating": false,
+            "visible": true
+          },
+          {
+            "id": "t2",
+            "workspaceId": "aiden-e2e-workspace",
+            "profileId": "p1",
+            "url": "https://example.com/docs",
+            "title": "Docs",
+            "loading": false,
+            "canGoBack": false,
+            "canGoForward": false,
+            "crashed": false,
+            "audible": false,
+            "muted": false,
+            "viewport": {
+              "mode": "fill",
+              "width": 1280,
+              "height": 800
+            },
+            "appearance": "system",
+            "zoom": 1,
+            "recording": false,
+            "agentControlling": false,
+            "floating": false,
+            "visible": true
+          }
+        ],
+        "activeTabId": "t1",
+        "profiles": [
+          {
+            "id": "p1",
+            "name": "Default",
+            "kind": "persistent"
+          },
+          {
+            "id": "p2",
+            "name": "Private",
+            "kind": "incognito"
+          }
+        ],
+        "defaults": {
+          "profileId": "p1",
+          "viewport": {
+            "mode": "fill",
+            "width": 1280,
+            "height": 800
+          },
+          "appearance": "system",
+          "zoom": 1,
+          "recordingFps": 30,
+          "linkOpening": "ask",
+          "agentAccess": "allow",
+          "autoShow": true
+        },
+        "agentAccessOverride": "inherit",
+        "agentAccessAllowed": true,
+        "history": [
+          {
+            "url": "http://127.0.0.1:5173/",
+            "title": "Launch page",
+            "visitedAt": 1764000000000
+          }
+        ],
+        "servers": [
+          {
+            "port": 5173,
+            "url": "http://127.0.0.1:5173/",
+            "name": "vite"
+          }
+        ]
+      },
+      "annotation": {
+        "url": "http://127.0.0.1:5173/",
+        "title": "Launch page",
+        "elements": [
+          {
+            "ref": "save",
+            "tag": "button",
+            "text": "Save settings",
+            "selector": "button#save",
+            "bounds": {
+              "x": 40,
+              "y": 120,
+              "width": 140,
+              "height": 32
+            },
+            "attributes": {
+              "style:font-size": "13px",
+              "style:font-weight": "400",
+              "style:color": "rgb(20, 20, 20)",
+              "style:background-color": "#dddddd"
+            }
+          }
+        ],
+        "regions": [],
+        "strokes": [],
+        "image": {
+          "mimeType": "image/png",
+          "width": 600,
+          "height": 400,
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAlgAAAGQCAIAAAD9V4nPAAAFeUlEQVR42u3V0Q0AEAxAQZMYzOzMwgbir5repf+SBq9tACisWQEAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggASUPYgVC+PxBCEEJACEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQgBIYS6IQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQRACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAGgeggX3/M8ACEUQiEEEEIhFEIAIRRCIQQQQiEUQgAhFEIhBBBCIRRCACEUQiEEEEIhFEIAIRRCIQQQQiEUQgAhFEIhBBBCIRRCACEUQiEEEEIhFEIAIRRCIQQQQiEUQgAhFEIhBBBCIRRCACEUQiEEEEKEEEAIEUIAIUQIAYQQIQQQQoQQQAgRQgAhRAgBhBAhBBBChBBACBFCACFECAGEECEEyB9CABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCAIQw6OAxzeO4pgBCKIQACKEQAiCEQgiAEAohAEIohAAIoRACIIRCCIAQCiEAQiiEAAihEAIghEIIgBAKIQBCKIQACKEQAiCEQgiAEAohAEIohAAIoRACIIRCCCCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIgBBaAQBCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCAAXB45PwTuczqvWAAAAAElFTkSuQmCC"
+        },
+        "selectedText": "Save settings"
+      },
+      "snapshot": {
+        "tab": {
+          "id": "t1",
+          "workspaceId": "aiden-e2e-workspace",
+          "profileId": "p1",
+          "url": "http://127.0.0.1:5173/",
+          "title": "Launch page",
+          "loading": false,
+          "canGoBack": true,
+          "canGoForward": false,
+          "crashed": false,
+          "audible": false,
+          "muted": false,
+          "viewport": {
+            "mode": "fill",
+            "width": 600,
+            "height": 400
+          },
+          "appearance": "system",
+          "zoom": 1,
+          "recording": false,
+          "agentControlling": false,
+          "floating": false,
+          "visible": true
+        },
+        "text": "",
+        "elements": [
+          {
+            "ref": "save",
+            "tag": "button",
+            "text": "Save settings",
+            "selector": "button#save",
+            "bounds": {
+              "x": 40,
+              "y": 120,
+              "width": 140,
+              "height": 32
+            },
+            "attributes": {
+              "style:font-size": "13px",
+              "style:font-weight": "400",
+              "style:color": "rgb(20, 20, 20)",
+              "style:background-color": "#dddddd"
+            }
+          },
+          {
+            "ref": "next",
+            "tag": "button",
+            "text": "Next page",
+            "selector": "button#next",
+            "bounds": {
+              "x": 40,
+              "y": 180,
+              "width": 100,
+              "height": 20
+            },
+            "attributes": {
+              "style:font-size": "13px",
+              "style:font-weight": "400",
+              "style:color": "rgb(20, 20, 20)",
+              "style:background-color": "#dddddd"
+            }
+          }
+        ],
+        "diagnostics": [],
+        "image": {
+          "mimeType": "image/png",
+          "width": 600,
+          "height": 400,
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAlgAAAGQCAIAAAD9V4nPAAAFeUlEQVR42u3V0Q0AEAxAQZMYzOzMwgbir5repf+SBq9tACisWQEAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggAQggASUPYgVC+PxBCEEJACEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQiFEIQQhFAIQQhBCIUQhBCEUAhBCEEIhRCEEIRQCEEIQQgBIYS6IQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQQAIQRACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAFACAGgeggX3/M8ACEUQiEEEEIhFEIAIRRCIQQQQiEUQgAhFEIhBBBCIRRCACEUQiEEEEIhFEIAIRRCIQQQQiEUQgAhFEIhBBBCIRRCACEUQiEEEEIhFEIAIRRCIQQQQiEUQgAhFEIhBBBCIRRCACEUQiEEEEKEEEAIEUIAIUQIAYQQIQQQQoQQQAgRQgAhRAgBhBAhBBBChBBACBFCACFECAGEECEEyB9CABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCABBCAIQw6OAxzeO4pgBCKIQACKEQAiCEQgiAEAohAEIohAAIoRACIIRCCIAQCiEAQiiEAAihEAIghEIIgBAKIQBCKIQACKEQAiCEQgiAEAohAEIohAAIoRACIIRCCCCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEACCEAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAAghAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIAEIIgBBaAQBCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCABCCAAXB45PwTuczqvWAAAAAElFTkSuQmCC"
+        }
+      }
+    }
+  }
+}

@@ -159,10 +159,21 @@ impl ProviderBook {
         self.0.send_replace(Some(providers));
     }
 
+    /// As before the providers were read.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.0.send_replace(None);
+    }
+
     /// Every configured provider, once they are read. "Not read yet" is not "there are none": a Bot
     /// whose provider is gone needs its model chosen again.
     pub fn listed(&self) -> Option<Vec<Provider>> {
         self.0.borrow().clone()
+    }
+
+    /// Whether the providers are read.
+    pub(crate) fn is_listed(&self) -> bool {
+        self.0.borrow().is_some()
     }
 
     /// Waits until the providers are read, for at most `limit`.

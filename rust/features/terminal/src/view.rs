@@ -266,6 +266,8 @@ pub(crate) fn pane_screen<H: TerminalHost>(pane: TerminalPaneView, colors: &Term
         .min_w(0.0)
         .min_h(0.0)
         .fill(colors.background)
+        // Cells in the default colour have no colour of their own (`grid::row_plan`).
+        .color(colors.foreground)
         .on_layout_tx(move |h: &mut H, [_, _, w, hgt], tx| h.terminal_resize_pane(pane_id, w, hgt, tx))
         .on_pointer_move_local(move |h: &mut H, ev, tx| {
             let col = (ev.x.max(0.0) / DEFAULT_CELL_W).floor() as usize;
