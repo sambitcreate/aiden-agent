@@ -10,3 +10,5 @@ pub mod preview;
 pub(crate) mod save;
 pub mod session;
 pub mod tree;
+
+pub(crate) use editor::FILE_SCROLL_KEY;

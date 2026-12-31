@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{PEER_MAX_CAPABILITIES, PeerClient, PeerHostRegistry, PeerRegistryError, StoredPeerHost};
 use crate::event_loop_stall::parse_event_loop_stall;
-use crate::pairing::{peer_record, peer_strings};
+use crate::pairing::{parse_iso_ms, peer_record, peer_strings};
 use crate::transport::{PeerRequest, PeerTransportErrorCode};
 use crate::types::PeerHostEventLoopStall;
 
@@ -18,8 +18,22 @@ impl PeerHostRegistry {
         self.lock_state().event_loop_stalls.remove(id)
     }
 
+    /// Reads the `serverTime` of a `/server` answer that just came.
+    pub(super) fn note_clock(&self, id: &str, server: &Object) {
+        let Some(theirs) = server.get("serverTime").and_then(Value::as_str).and_then(parse_iso_ms) else { return };
+        let ahead = theirs.saturating_sub(self.now_ms());
+        self.lock_state().clocks_ahead.insert(id.to_owned(), ahead);
+    }
+
+    /// How far the clock of a computer is ahead of this one's, as far as it told.
+    pub(crate) fn clock_ahead_ms(&self, id: &str) -> i64 {
+        self.lock_state().clocks_ahead.get(id).copied().unwrap_or_default()
+    }
+
     fn note_event_loop_stall(&self, id: &str, stall: Option<PeerHostEventLoopStall>) {
         let mut state = self.lock_state();
+        let clock_ahead_ms = state.clocks_ahead.get(id).copied().unwrap_or_default();
+        let stall = stall.map(|stall| PeerHostEventLoopStall { clock_ahead_ms, ..stall });
         match stall {
             Some(stall) => state.event_loop_stalls.insert(id.to_owned(), stall),
             None => state.event_loop_stalls.remove(id),

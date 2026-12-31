@@ -38,6 +38,8 @@ pub const MAX_CATALOG_MODELS: usize = 10_000;
 const MAX_MODEL_ID_LENGTH: usize = 256;
 const MAX_MODEL_NAME_LENGTH: usize = 256;
 const MAX_TOKEN_LIMIT: f64 = 10_000_000.0;
+/// Pi knows two limits of a request, three of its images and four of their size.
+const MAX_INPUT_LIMITS: usize = 16;
 const MAX_COST_RATE: f64 = 1_000_000.0;
 const UNKNOWN_COST_SENTINEL: f64 = -1_000_000.0;
 const MAX_CATALOG_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
@@ -692,7 +694,22 @@ fn normalize_model(provider_id: &str, value: &Value, policy: &CatalogPolicy) -> 
         sampling_params: None,
         sampling_params_by_thinking_level,
         prompt_cache: cache_lifetimes(model.get("promptCache")),
+        input_limits: input_limits(model.get("inputLimits")),
     })
+}
+
+/// How large a request and its images may be, as pi.dev says it (`ModelInputLimits` of Pi: numbers, in up to
+/// three levels). Limits in another form are left out; the model stays.
+fn input_limits(value: Option<&Value>) -> Option<Object> {
+    fn are_limits(limits: &Object, levels: usize) -> bool {
+        let few = !limits.is_empty() && limits.len() <= MAX_INPUT_LIMITS;
+        few && limits.iter().all(|(_, limit)| match limit {
+            Value::Object(limits) => levels > 1 && are_limits(limits, levels - 1),
+            limit => limit.as_f64().is_some_and(|limit| limit.is_finite() && limit > 0.0),
+        })
+    }
+    let limits = value?.as_object()?;
+    are_limits(limits, 3).then(|| limits.clone())
 }
 
 /// How long the provider keeps a cached prompt, as pi.dev says it: what warms a cache in time asks for it.
@@ -1166,17 +1183,38 @@ impl CatalogProvider for PiRemoteCatalog {
 mod tests {
     use super::*;
 
+    fn model_with(field: &str, value: Value) -> Model {
+        let mut model = aiden_json::json!({
+            "id": "m", "name": "M", "api": "openai-completions", "baseUrl": "https://example.com/v1",
+            "reasoning": false, "input": ["text"], "contextWindow": 1000, "maxTokens": 100,
+            "cost": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0 },
+        });
+        model.as_object_mut().unwrap().insert(field, value);
+        let list = Value::Array(vec![model]);
+        parse_pi_remote_catalog("p", &list, &CatalogPolicy::default()).unwrap().remove(0)
+    }
+
+    /// Pi keeps how large a request and its images may be, and the npm version reads it from the lists that a
+    /// refresh here saves.
+    #[test]
+    fn a_models_input_limits_survive_a_refresh_and_the_file() {
+        let read = |limits: &str| model_with("inputLimits", aiden_json::parse(limits).unwrap());
+        let limits = r#"{"maxRequestBytes":33554432,"images":{"maxPerRequest":100,"resize":{"maxWidth":2000}}}"#;
+        let entry = ModelsStoreEntry { models: vec![read(limits)], ..ModelsStoreEntry::default() };
+        let saved = crate::pi_models_store::entry_to_value(&entry);
+        let again = crate::pi_models_store::entry_from_value(&saved).unwrap();
+        let kept = again.models[0].input_limits.clone().expect("the limits are kept");
+        assert_eq!(aiden_json::to_string(&Value::Object(kept)), limits);
+        for senseless in ["{}", "\"2 MB\"", r#"{"maxRequestBytes":-1}"#, r#"{"images":{"a":{"b":{"c":1}}}}"#] {
+            assert_eq!(read(senseless).input_limits, None, "{senseless}");
+        }
+    }
+
     /// Pi keeps what pi.dev says of a model's cache, and warming a cache in time needs it.
     #[test]
     fn a_models_cache_lifetimes_are_kept_and_senseless_ones_left_out() {
         let read = |lifetimes: Value| {
-            let model = aiden_json::json!([{
-                "id": "m", "name": "M", "api": "openai-completions", "baseUrl": "https://example.com/v1",
-                "reasoning": false, "input": ["text"], "contextWindow": 1000, "maxTokens": 100,
-                "cost": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0 }, "promptCache": lifetimes,
-            }]);
-            let models = parse_pi_remote_catalog("p", &model, &CatalogPolicy::default()).unwrap();
-            models[0].prompt_cache.map(|lifetimes| (lifetimes.short, lifetimes.long))
+            model_with("promptCache", lifetimes).prompt_cache.map(|lifetimes| (lifetimes.short, lifetimes.long))
         };
         let json = |text: &str| aiden_json::parse(text).unwrap();
         assert_eq!(read(json(r#"{"short":300,"long":3600}"#)), Some((Some(300.0), Some(3_600.0))));

@@ -2844,6 +2844,7 @@ async fn run_cli_subagent_with_deadline(
             sampling_params: None,
             sampling_params_by_thinking_level: None,
             prompt_cache: None,
+            input_limits: None,
         }
     };
 

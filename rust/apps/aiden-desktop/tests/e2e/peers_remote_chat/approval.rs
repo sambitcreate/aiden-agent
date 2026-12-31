@@ -33,6 +33,10 @@ fn an_approval_on_another_computer_is_answered_with_the_keys() {
     asks_to_write(&mac_b, "Write them again", "Left as they were.");
     mac_a.send("Write them again");
     wait_both(&mut mac_a, &mut mac_b, "the second card", |a, _| a.button("Allow once").is_some());
+    // The keyboard is on nothing: the whole window hears the keys (approval-shortcuts.ts:107).
+    mac_a.h.update(|_, tx| tx.blur());
+    mac_a.pump();
+    assert_eq!(mac_a.h.focused(), None);
     mac_a.press("Meta+Backspace");
     wait_both(&mut mac_a, &mut mac_b, "Mac B goes on without it", |a, _| a.has_text("Left as they were."));
     let notes = mac_b.workspace_dir().join("build.md");

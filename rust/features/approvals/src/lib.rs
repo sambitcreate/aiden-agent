@@ -31,8 +31,8 @@ use aiden_shared::tool_approval_scope::{ToolApprovalScope, rememberable_approval
 
 pub use aiden_approvals::card_model::ApprovalStatus;
 pub use card::{
-    APPROVAL_ARRIVAL_MS, CARD_KEY, approval_keys, approval_meta, approval_status_text, approval_status_text_with_live,
-    remember_scope_hint, reveal, status_line, view, view_with,
+    APPROVAL_ARRIVAL_MS, CARD_KEY, answer_with_key, approval_keys, approval_meta, approval_status_text,
+    approval_status_text_with_live, remember_scope_hint, reveal, status_line, view, view_with,
 };
 pub use computer_use_access::{
     COMPUTER_USE_ALWAYS_ALLOW_HINT, COMPUTER_USE_RESTART_NOTE, ComputerUseHostKind, ComputerUseReadinessState,

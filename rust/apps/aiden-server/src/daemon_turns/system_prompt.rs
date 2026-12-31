@@ -90,23 +90,28 @@ impl OwnPrompt {
 }
 
 /// The start of a scheduled task's instructions, up to the person's `AGENTS.md`. A task's session loads
-/// the same two files as a chat (`packages/cli/src/scheduled-inference.ts`).
-pub(super) fn scheduled_prompt(own: OwnPrompt) -> String {
-    own.around(|| "You are Aiden executing a scheduled task.".to_owned())
+/// the same two files as a chat, and Pi tells it the model and the folder too
+/// (`packages/cli/src/scheduled-inference.ts:180-210`).
+pub(super) fn scheduled_prompt(own: OwnPrompt, model: &Model, cwd: Option<&Path>) -> String {
+    let start = own.around(|| "You are Aiden executing a scheduled task.".to_owned());
+    with_model_and_folder(start, model, cwd)
 }
 
-/// The start of a chat's instructions, up to the person's `AGENTS.md`. `model` and `cwd` follow as Pi
-/// appends them (`buildSystemPromptSections`).
+/// The start of a chat's instructions, up to the person's `AGENTS.md`.
 pub(super) fn chat_prompt(
     own: OwnPrompt,
     access: Option<WorkspaceAccess>,
     model: &Model,
     cwd: Option<&Path>,
 ) -> String {
+    with_model_and_folder(own.around(|| core_prompt(access)), model, cwd)
+}
+
+/// `prompt` with the model and the folder behind it, as Pi appends them (`buildSystemPromptSections`).
+fn with_model_and_folder(mut prompt: String, model: &Model, cwd: Option<&Path>) -> String {
     let (id, provider) = (&model.id, &model.provider);
     let name = if model.name.is_empty() { id } else { &model.name };
     let details = if name == id { format!("provider: {provider}") } else { format!("id: {id}, provider: {provider}") };
-    let mut prompt = own.around(|| core_prompt(access));
     prompt.push_str(&format!("\n\n<model>\nYou are powered by the model {name} ({details}).\n</model>"));
     if let Some(cwd) = cwd {
         prompt.push_str(&format!("\n\n<cwd>\n{}\n</cwd>", cwd.to_string_lossy()));

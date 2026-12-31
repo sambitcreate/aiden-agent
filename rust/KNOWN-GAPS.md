@@ -307,16 +307,13 @@ Each is short, and Electron does the same work beside its window.
 
 ## Phones, paired computers and Remote Access
 
-- A project behind a linked folder answers 409 for a linked file, and the phone does not list the folder instead (as in Electron). `crates/aiden-remote-host/src/files/by_path.rs`
 - Phones don't hear that a computer had frozen; they show a plain connection error. `crates/aiden-remote-server`
-- A paired computer whose clock runs ahead shows its pause as recent for too long (as in Electron). `crates/aiden-peer/src/hosts/freeze_notice.rs`
 - The read-aloud service wakes every 30 s while Remote Access is on. `D/remote_access.rs`
 - A quit cuts an answer of the Bot computer viewer or the device proxy at once. `crates/aiden-bot-computers/src/viewer_hub.rs`
 
 ## `aiden serve` and the `aiden` commands
 
-- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
-- An exported PDF is named `document.pdf` (as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
+- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter). `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
 - A Bot's summary is written while you wait. `S/serve_startup/bot`
 - A connector sign-in shared with the npm version was never tested in both directions. `S/serve_parity.rs`
 - There is no command that packages the server: its catalog and viewer files have to lie beside it (`README.md`). `crates/aiden-providers/src/bundled_catalog.rs`

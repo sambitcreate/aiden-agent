@@ -19,14 +19,14 @@ use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMANDS, CliModelRuntime, CliWorkspace, DELETED_WORKING_DIRECTORY_MESSAGE,
     DaemonApprovalDecision, DaemonChats, DaemonChatsOptions, DaemonStoragePort, DaemonTurnLease, DaemonTurnOwnerClient,
-    DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, VisualDrawing, WorkspaceAccess,
-    acquire_lease, atomic_json, cli_app_topic_snapshot, create_daemon_chat, read_json_optional, resolve_cli_agent_dir,
-    static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
+    DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, VisualDrawing, WarmingTimer,
+    WorkspaceAccess, acquire_lease, atomic_json, cli_app_topic_snapshot, create_daemon_chat, read_json_optional,
+    resolve_cli_agent_dir, static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
 };
 use aiden_server::serve_lifetime::DaemonLaunchSpec;
 use aiden_server::serve_parity::mcp_and_oauth::migrate_aiden_mcp_config_once;
 use aiden_server::serve_startup::{ServeCommandContext, serve_command};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 /// Scripted HTTP response action for the mock provider.
 pub type StepFn = Box<dyn FnOnce(&mut TcpStream, &Value, &HashMap<String, String>) + Send + 'static>;
@@ -473,6 +473,29 @@ pub struct DaemonFixture {
     pub provider_id: String,
 }
 
+/// The time between two cache refreshes, which passes only when the test says so.
+#[derive(Clone)]
+pub struct WarmingClock(Arc<Semaphore>);
+
+impl WarmingClock {
+    pub fn stopped() -> Self {
+        Self(Arc::new(Semaphore::new(0)))
+    }
+
+    /// Lets the time of `refreshes` refreshes pass.
+    pub fn pass(&self, refreshes: usize) {
+        self.0.add_permits(refreshes);
+    }
+
+    fn timer(&self) -> WarmingTimer {
+        let passed = Arc::clone(&self.0);
+        Arc::new(move |_| {
+            let passed = Arc::clone(&passed);
+            Box::pin(async move { passed.acquire().await.unwrap().forget() })
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct FixtureOptions {
     pub access: Option<WorkspaceAccess>,
@@ -483,7 +506,7 @@ pub struct FixtureOptions {
     pub watchdog_inactivity: Option<Duration>,
     pub watchdog_max_duration: Option<Duration>,
     pub approval_expiry: Option<Duration>,
-    pub warming_delay_override: Option<Duration>,
+    pub warming_clock: Option<WarmingClock>,
     pub env: Option<EnvSnapshot>,
     pub max_retained_run_journals: Option<usize>,
     pub on_diagnostic: Option<DiagnosticLogger>,
@@ -549,8 +572,8 @@ impl DaemonFixture {
         if let Some(expiry) = opts.approval_expiry {
             daemon_opts.approval_expiry = expiry;
         }
-        if let Some(delay) = opts.warming_delay_override {
-            daemon_opts.warming_delay_override = Some(delay);
+        if let Some(clock) = opts.warming_clock {
+            daemon_opts.warming_timer = clock.timer();
         }
         if let Some(env) = opts.env {
             daemon_opts.env = env;

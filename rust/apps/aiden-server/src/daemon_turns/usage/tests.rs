@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::io;
+use std::sync::mpsc;
 
 use aiden_json::json;
 use aiden_limits::usage_store::UsageTokens;
@@ -108,6 +109,55 @@ fn a_turn_recorded_as_one_batch_leaves_the_same_ledger_as_each_message() {
     let empty = tempfile::tempdir().unwrap();
     record_usages(empty.path(), "chat", &[]).unwrap();
     assert!(!empty.path().join("usage.json").exists());
+}
+
+/// rust-only: main's server calls every refresh failed (`usage-ledger.ts:41-44`), its desktop does not.
+#[test]
+fn a_cache_refresh_that_ends_at_its_one_token_did_not_fail() {
+    let cut_off = message("test", "test", StopReason::Length, NOON, 10.0);
+    assert_eq!(usage_record_for("cache-warm", &cut_off).status, UsageRequestStatus::Completed);
+    assert_eq!(usage_record_for("chat", &cut_off).status, UsageRequestStatus::Failed);
+}
+
+/// rust-only: `tails` is a map by `agentDir` (`usage-ledger.ts:21`, `:121`). With one lock for all of
+/// them a stopped chat waited for the disks of every other profile before it was free again.
+#[test]
+fn one_profiles_slow_disk_holds_up_no_other_profile() {
+    struct Slow<'a> {
+        dir: &'a Path,
+        writing: mpsc::Sender<()>,
+        go_on: Mutex<mpsc::Receiver<()>>,
+    }
+    impl LedgerFile for Slow<'_> {
+        fn read(&self) -> Result<Value, String> {
+            AgentLedger(self.dir).read()
+        }
+        fn write(&self, ledger: Value) -> Result<(), String> {
+            self.writing.send(()).unwrap();
+            lock(&self.go_on).recv().unwrap();
+            AgentLedger(self.dir).write(ledger)
+        }
+    }
+    let (slow, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let said = [message("test", "test", StopReason::Stop, NOON, 10.0)];
+    let (writing, is_writing) = mpsc::channel();
+    let (release, go_on) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let (dir, said) = (slow.path(), &said);
+        let go_on = Mutex::new(go_on);
+        scope.spawn(move || {
+            let records = [usage_record_for("chat", &said[0])];
+            assert!(record_batch(dir, &Slow { dir, writing, go_on }, &records).is_ok());
+        });
+        is_writing.recv().unwrap();
+        let (counted, is_counted) = mpsc::channel();
+        let dir = other.path();
+        scope.spawn(move || counted.send(record_usages(dir, "chat", said)).unwrap());
+        let answer = is_counted.recv_timeout(std::time::Duration::from_secs(5));
+        release.send(()).unwrap();
+        assert_eq!(answer, Ok(Ok(())), "the other profile waits for the slow one");
+    });
+    assert_eq!((requests(slow.path()), requests(other.path())), (1.0, 1.0));
 }
 
 /// The ledger of a disk that fails once: at one read, or at the sync after a write.

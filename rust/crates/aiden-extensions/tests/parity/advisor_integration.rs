@@ -115,6 +115,7 @@ async fn foreground_generation_adds_advisor_per_run_before_freezing_runtime_cont
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         prompt_cache: None,
+        input_limits: None,
         thinking_level_map: None,
     };
     let mut streaming = AssistantMessage::pending(&model, 2.0);

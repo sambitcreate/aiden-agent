@@ -3,7 +3,7 @@
 While Aiden was ported to Rust, its Electron code was read line by line and measured. This page keeps what turned out
 to be wrong there, so that somebody can fix it in Electron, or knows why the two apps behave differently.
 Line numbers are those of the version that was read (v0.72.0 to v0.75.0) and may have moved. Nothing here was changed
-in Electron; the third column says what the Rust app does. 263 entries.
+in Electron; the third column says what the Rust app does. 267 entries.
 
 The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.md).
 
@@ -156,6 +156,10 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | main/services/bounded-shell-command.ts `spillShellOutputToTempFile` with packages/cli/src/daemon-chats.ts (v0.75.0, #1246) | The files with the whole output of long commands stay in the temporary folder when `aiden serve` or `aiden run` is killed; nothing removes them later | fixed: a running turn keeps its files locked, and the next start removes the ones nobody holds |
 | main/services/aiden-remote-models.ts:317-331 (v0.75.0) | When the chosen provider can't answer, phones start new chats on the first other provider, in the desktop app and in `aiden serve` | fixed: `defaults` names the chosen provider without a model, so the phone asks for one |
 | packages/cli/src/serve.ts (serveOwned's finally, v0.75.0) | A piece that never ends (a hook, a Bot's turn, usage data) keeps a server in the foreground from ending until a second signal; no step has a limit | fixed: every step has a limit and a name on stderr, and the whole stop ends after 14 s |
+| main/services/aiden-remote-files.ts:88-113 (`assertRoot`) | A project whose folder is a link, or lies below one, answers 409 to a phone for its file list, its files and a file linked in a chat | fixed: the folder the link leads to is served, and nothing below it leads out of it (`aiden-remote-host` `files.rs` `root_identity`) |
+| renderer/lib/peer-connections.ts (`peerHostFreezeNotice`) | The time of another computer's pause is compared with this computer's clock. One whose clock is ahead counts an old pause as recent, one behind never tells a new one | fixed: the time the other computer says it has is taken into account (`aiden-peer` `registry/grants.rs` `note_clock`) |
+| packages/cli/src/sessions.ts:50-75 | A chat exported by `aiden export` has a PDF as a picture called `Image`, as the session keeps no file names | fixed: it is called after the chat, the second one with `(2)` (`S/serve_parity/sessions_usage_cache/transfer.rs`) |
+| packages/cli/src/usage-ledger.ts:41-44 | `aiden serve` counts every cache refresh as a failed request: it asks for one token, so a good one ends with `length` (the desktop's own ledger knows this) | fixed: a refresh that ends there is completed (`S/daemon_turns/usage.rs`) |
 
 ## Browser, web and visuals
 

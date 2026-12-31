@@ -3477,6 +3477,9 @@ const RUN_JOURNAL_RETENTION_MS: i64 = 10 * 60 * 1_000;
 /// failures); defaults to `eprintln!("aiden-server: {msg}")`.
 pub type DiagnosticLogger = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Waits for the time between two cache refreshes.
+pub type WarmingTimer = Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// Configuration and injected ports for [`DaemonChats::with_options`].
 pub struct DaemonChatsOptions {
     /// Environment snapshot used for settings, tools, and transport resolution.
@@ -3498,9 +3501,9 @@ pub struct DaemonChatsOptions {
     pub visual_drawing: VisualDrawing,
     /// Optional diagnostic logger for background failures (defaults to stderr).
     pub on_diagnostic: Option<DiagnosticLogger>,
-    /// Optional explicit background cache-warmer sleep interval for deterministic testing.
+    /// What the cache warmers wait on between two refreshes (the time itself by default).
     #[doc(hidden)]
-    pub warming_delay_override: Option<Duration>,
+    pub warming_timer: WarmingTimer,
     /// Maximum number of settled run journals retained before oldest entries are pruned.
     #[doc(hidden)]
     pub max_retained_run_journals: usize,
@@ -3517,7 +3520,7 @@ impl Default for DaemonChatsOptions {
             approval_expiry: Duration::from_secs(300),
             visual_drawing: VisualDrawing::default(),
             on_diagnostic: None,
-            warming_delay_override: None,
+            warming_timer: Arc::new(|delay| Box::pin(tokio::time::sleep(delay))),
             max_retained_run_journals: MAX_RETAINED_RUN_JOURNALS,
         }
     }
@@ -3762,7 +3765,7 @@ pub struct DaemonChats {
     /// Set once [`Self::stop`] has ended everything.
     stopped: tokio::sync::OnceCell<()>,
     /// Optional constructor-injected warmer delay override for deterministic tests.
-    warming_delay_override: Option<Duration>,
+    warming_timer: WarmingTimer,
     /// Optional Bot runtime.
     bots: Arc<Mutex<Option<DaemonBotAdmission>>>,
     /// Optional HookService for workspace hooks.
@@ -3895,7 +3898,7 @@ impl DaemonChats {
             streaming_warmers: Arc::default(),
             warmers_shutdown: CancellationToken::new(),
             stopped: tokio::sync::OnceCell::new(),
-            warming_delay_override: options.warming_delay_override,
+            warming_timer: options.warming_timer,
             bots: Arc::default(),
             hook_service: Arc::default(),
             background_subagents: Arc::default(),
@@ -4112,7 +4115,7 @@ impl DaemonChats {
     /// Spawns a real background streaming cache-warming timer owned by the active turn.
     fn arm_streaming_warmer(self: &Arc<Self>, params: StreamingWarmerParams) {
         self.cancel_streaming_warmer(&params.chat_id);
-        let delay = self.warming_delay_override.unwrap_or_else(|| Duration::from_millis(params.delay_ms));
+        let (timer, delay) = (Arc::clone(&self.warming_timer), Duration::from_millis(params.delay_ms));
         let cancel = params.parent_cancel.child_token();
         let cancel_bg = cancel.clone();
         lock(&self.streaming_warmers).insert(params.chat_id, StreamingWarmerHandle { cancel });
@@ -4127,7 +4130,7 @@ impl DaemonChats {
                 tokio::select! {
                     biased;
                     () = cancel_bg.cancelled() => break,
-                    () = tokio::time::sleep(delay) => {}
+                    () = timer(delay) => {}
                 }
                 if cancel_bg.is_cancelled() {
                     break;
@@ -4163,27 +4166,16 @@ impl DaemonChats {
     /// Spawns a real background idle cache-warming timer loop (up to [`IDLE_WARM_LIMIT`] refreshes)
     /// attached to a settled attended chat.
     fn arm_idle_warmer(self: &Arc<Self>, params: IdleWarmerParams) {
-        let IdleWarmerParams {
-            chat_id,
-            document_id,
-            provider_id,
-            model_id,
-            settled_updated_at,
-            settled_msg_count,
-            settled_model,
-            replay_context,
-            replay_options,
-            stable_head,
-            told_facts_in_request,
-            workspace_root,
-            delay_ms,
-        } = params;
-        self.cancel_idle_warmer(&chat_id);
-        let delay = self.warming_delay_override.unwrap_or_else(|| Duration::from_millis(delay_ms));
+        self.cancel_idle_warmer(&params.chat_id);
+        let (timer, delay) = (Arc::clone(&self.warming_timer), Duration::from_millis(params.delay_ms));
         let warmer_id = NEXT_WARMER_ID.fetch_add(1, Ordering::SeqCst);
         let cancel = self.warmers_shutdown.child_token();
         let cancel_bg = cancel.clone();
-        lock(&self.idle_warmers).insert(chat_id.clone(), IdleWarmerHandle { id: warmer_id, document_id, cancel });
+        lock(&self.idle_warmers).insert(
+            params.chat_id.clone(),
+            IdleWarmerHandle { id: warmer_id, document_id: params.document_id.clone(), cancel },
+        );
+        let params = Arc::new(params);
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let mut refreshes_sent = 0usize;
@@ -4191,30 +4183,11 @@ impl DaemonChats {
                 tokio::select! {
                     biased;
                     () = cancel_bg.cancelled() => break,
-                    () = tokio::time::sleep(delay) => {}
+                    () = timer(delay) => {}
                 }
                 if cancel_bg.is_cancelled() {
                     break;
                 }
-                let still_valid = this.idle_warmer_still_valid(
-                    &chat_id,
-                    settled_updated_at,
-                    settled_msg_count,
-                    settled_model.as_deref(),
-                    &told_facts_in_request,
-                    workspace_root.as_deref(),
-                );
-                if !still_valid {
-                    break;
-                }
-                let mut opts = replay_options.clone();
-                opts.max_tokens = Some(1.0);
-                let ctx = replay_context.clone();
-                let pid = provider_id.clone();
-                let mid = model_id.clone();
-                let dir = this.agent_dir.clone();
-                let env_c = this.env.clone();
-                let head = stable_head.clone();
                 let abort = AbortHandle::new();
                 let abort_c = abort.clone();
                 let cancel_req = cancel_bg.clone();
@@ -4222,47 +4195,60 @@ impl DaemonChats {
                     cancel_req.cancelled().await;
                     abort_c.abort();
                 });
-                tokio::task::spawn_blocking(move || {
-                    if let Ok(runtime) = CliModelRuntime::open_with_env(&dir, env_c)
-                        && let Ok(resolved) = runtime.resolve_runtime_from_context(&pid, &mid)
-                    {
-                        let on_payload: Option<Box<PayloadFn>> = head.map(|h| {
-                            Box::new(move |payload: &Value, payload_model: &Model| {
-                                with_prompt_cache_breakpoints_payload(
-                                    payload,
-                                    &payload_model.api,
-                                    Some(h.as_str()),
-                                    aiden_generation_core::prompt_cache::CacheModel {
-                                        id: Some(&payload_model.id),
-                                        name: Some(&payload_model.name),
-                                    },
-                                )
-                            }) as Box<PayloadFn>
-                        });
-                        resolved.stream_simple(&ctx, &opts, abort, None, on_payload.as_deref()).ok();
-                    }
-                })
-                .await
-                .ok();
+                let (this_c, params_c) = (Arc::clone(&this), Arc::clone(&params));
+                let refreshed = tokio::task::spawn_blocking(move || this_c.refresh_idle_cache(&params_c, abort)).await;
                 watch.abort();
+                // Nothing went out, or it did not work: no further one is tried.
+                if !refreshed.is_ok_and(|went_well| went_well) {
+                    break;
+                }
                 refreshes_sent += 1;
             }
             let mut map = lock(&this.idle_warmers);
-            if map.get(&chat_id).is_some_and(|h| h.id == warmer_id) {
-                map.remove(&chat_id);
+            if map.get(&params.chat_id).is_some_and(|h| h.id == warmer_id) {
+                map.remove(&params.chat_id);
             }
         });
     }
 
-    fn idle_warmer_still_valid(
-        &self,
-        chat_id: &str,
-        settled_updated_at: Option<f64>,
-        settled_msg_count: usize,
-        settled_model: Option<&str>,
-        told_facts_in_request: &[String],
-        workspace_root: Option<&Path>,
-    ) -> bool {
+    /// One refresh of a settled chat's prompt cache. Returns whether the next one may follow.
+    fn refresh_idle_cache(&self, params: &IdleWarmerParams, abort: AbortHandle) -> bool {
+        if !self.idle_warmer_still_valid(params) {
+            return false;
+        }
+        let Ok(runtime) = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone()) else { return false };
+        let Ok(resolved) = runtime.resolve_runtime_from_context(&params.provider_id, &params.model_id) else {
+            return false;
+        };
+        // Asked again: a fact can be forgotten, or warming turned off, while the keys were read
+        // (`pi-cache-warming.ts` `refresh`).
+        if abort.is_aborted() || !self.idle_warmer_still_valid(params) {
+            return false;
+        }
+        let on_payload: Option<Box<PayloadFn>> = params.stable_head.clone().map(|head| {
+            Box::new(move |payload: &Value, payload_model: &Model| {
+                let sent_to = aiden_generation_core::prompt_cache::CacheModel {
+                    id: Some(&payload_model.id),
+                    name: Some(&payload_model.name),
+                };
+                with_prompt_cache_breakpoints_payload(payload, &payload_model.api, Some(head.as_str()), sent_to)
+            }) as Box<PayloadFn>
+        });
+        let options = SimpleStreamOptions { max_tokens: Some(1.0), ..params.replay_options.clone() };
+        let Ok(reply) = resolved.stream_simple(&params.replay_context, &options, abort, None, on_payload.as_deref())
+        else {
+            return false;
+        };
+        // Paid for like any other request, also when it was stopped or failed.
+        if let Err(error) = record_usages(&self.state_dir, "cache-warm", std::slice::from_ref(&reply)) {
+            self.log_diagnostic(&format!("failed to record a cache refresh for chat {}: {error}", params.chat_id));
+        }
+        !matches!(reply.stop_reason, StopReason::Error | StopReason::Aborted)
+    }
+
+    fn idle_warmer_still_valid(&self, params: &IdleWarmerParams) -> bool {
+        let IdleWarmerParams { chat_id, told_facts_in_request, .. } = params;
+        let workspace_root = params.workspace_root.as_deref();
         if !profile_warms_caches(&self.agent_dir) {
             return false;
         }
@@ -4272,7 +4258,10 @@ impl DaemonChats {
         let now_updated = chat.get("updatedAt").and_then(Value::as_f64);
         let now_count = chat.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
         let now_model = chat.get("model").and_then(Value::as_str);
-        if now_updated != settled_updated_at || now_count != settled_msg_count || now_model != settled_model {
+        if now_updated != params.settled_updated_at
+            || now_count != params.settled_msg_count
+            || now_model != params.settled_model.as_deref()
+        {
             return false;
         }
         if !told_facts_in_request.is_empty() {
@@ -6266,7 +6255,13 @@ where
         None => None,
     };
 
-    let mut system_parts = vec![scheduled_prompt(OwnPrompt::read(agent_dir)?)];
+    let runtime = CliModelRuntime::open_with_env(agent_dir, env.clone())?;
+    let _settings =
+        daemon_settings_manager(workspace_dir.unwrap_or(agent_dir), agent_dir, DaemonSessionWarming::default(), env);
+
+    let model = runtime.resolve_runtime_from_context(&task.provider_id, &task.model)?.model;
+    let folder = workspace_dir.filter(|_| !no_workspace_access);
+    let mut system_parts = vec![scheduled_prompt(OwnPrompt::read(agent_dir)?, &model, folder)];
     if let Ok(global_root) = capture_canonical_directory_identity(agent_dir, false)
         && let Some(global_agents) = read_cli_agents_instructions(&global_root)?
         && !global_agents.trim().is_empty()
@@ -6280,10 +6275,6 @@ where
     {
         system_parts.push(ws_agents);
     }
-
-    let runtime = CliModelRuntime::open_with_env(agent_dir, env.clone())?;
-    let _settings =
-        daemon_settings_manager(workspace_dir.unwrap_or(agent_dir), agent_dir, DaemonSessionWarming::default(), env);
 
     // Wire real workspace coding tools, optional web_search, and approved MCP tools.
     let coding_tools = if no_workspace_access {

@@ -176,12 +176,9 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
             column = column.pt(0.0).child(col().w_full().pb(8.0 + 12.0).child(strip));
         }
     }
-    // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
-    // message box is empty (the card and the message box share this footer).
-    column = column.child(aiden_feature_approvals::approval_keys::<crate::app::App>(
-        // NOTE Fix-H1-live: the composer's Send slot swaps to Aiden Live when the draft is empty.
-        crate::live::composer_with_primary(s, aiden_feature_composer::composer(s, &m, &p, &t), &p, &t),
-    ));
+    // NOTE Fix-H1-live: the composer's Send slot swaps to Aiden Live when the draft is empty.
+    let composer = aiden_feature_composer::composer(s, &m, &p, &t);
+    column = column.child(crate::live::composer_with_primary(s, composer, &p, &t));
     // The dock and the transcript above it share the width beside the scrollbar's gutter.
     let avail_w = (pane_width - qv_inset - aiden_ui::components::shell::SCROLLBAR_GUTTER).max(0.0);
     let mut main = col()
@@ -1158,6 +1155,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
+    // A Bot's page hears its own keys.
+    let page = crate::approval_keys::heard_first(page);
     let cw = s.environment_container_width();
     let page = if is_chat_route && !s.is_open_chat_design_mode_on() && s.environment_ui.is_docked(cw) {
         row()

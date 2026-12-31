@@ -298,7 +298,13 @@ fn connection_recovery_names_the_failing_step_and_suggests_actions_for_the_route
 }
 
 fn stall(detected_at: &str, duration_ms: f64, load_average: Option<f64>) -> PeerHostEventLoopStall {
-    PeerHostEventLoopStall { detected_at: detected_at.to_owned(), duration_ms, load_average, cpu_count: 8 }
+    PeerHostEventLoopStall {
+        detected_at: detected_at.to_owned(),
+        duration_ms,
+        load_average,
+        cpu_count: 8,
+        clock_ahead_ms: 0,
+    }
 }
 
 /// `new Date(NOW + offset).toISOString()`, for offsets within the hour before or after.
@@ -340,6 +346,20 @@ fn host_freeze_notice_distinguishes_cpu_overload_from_a_busy_app_and_enforces_fi
     assert_eq!(said(stall(&at, 4_999.0, None)), None);
     assert!(said(stall(&iso(-300_000), 5_000.0, None)).is_some());
     assert_eq!(said(stall(&iso(-300_001), 6_000.0, None)), None);
+}
+
+/// rust-only (main reads the other computer's time on its own clock, peer-connections.ts): the five
+/// minutes are the same for a computer whose clock is ahead or behind.
+#[test]
+fn a_pause_is_as_old_as_it_is_whatever_the_other_computers_clock_says() {
+    let studio = host(|_| {});
+    for ahead in [-20 * 60_000, 0, 20 * 60_000] {
+        let said = |age_ms: i64| {
+            let paused = PeerHostEventLoopStall { clock_ahead_ms: ahead, ..stall(&iso(ahead - age_ms), 6_000.0, None) };
+            peer_host_freeze_notice(&studio, Some(&paused), NOW).is_some()
+        };
+        assert_eq!((said(10_000), said(6 * 60_000)), (true, false), "a clock {ahead} ms ahead");
+    }
 }
 
 /// ts: host freeze tracker emits at most one warning per (hostId, detectedAt) key

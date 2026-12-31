@@ -6,6 +6,7 @@ use super::{ManagerInner, PEER_HOST_STATE_CHANNEL};
 use crate::event_loop_stall::parse_event_loop_stall;
 use crate::registry::{PeerRegistryRequestOptions, PeerRegistryResponse};
 use crate::transport::PeerRequest;
+use crate::types::PeerHostEventLoopStall;
 
 /// How long the question may take.
 const HOST_STALL_TIMEOUT_MS: u64 = 3_000;
@@ -27,7 +28,9 @@ impl ManagerInner {
             return;
         };
         let Some(health) = health.as_object() else { return };
-        let stall = parse_event_loop_stall(health.get("lastEventLoopStall"));
+        let clock_ahead_ms = self.registry.clock_ahead_ms(host_id);
+        let stall = parse_event_loop_stall(health.get("lastEventLoopStall"))
+            .map(|stall| PeerHostEventLoopStall { clock_ahead_ms, ..stall });
         let status = {
             let mut st = self.lock_state();
             let Some(sup) = st.supervisors.get_mut(host_id).filter(|sup| sup.generation == generation) else {

@@ -146,6 +146,39 @@ fn an_import_keeps_the_pdf_of_a_message_and_an_export_has_it_again() {
     assert_eq!(message["message"]["content"][1], file, "{journal}");
 }
 
+/// rust-only (main calls each one `Image`): a session keeps no file names, so an exported PDF is
+/// called after its chat, in a way both phone apps take.
+#[test]
+fn an_exported_pdf_is_called_after_its_chat() {
+    use base64::Engine as _;
+
+    let cli = Cli::new();
+    let part = |words: &str| {
+        let data = base64::engine::general_purpose::STANDARD.encode(aiden_testkit::pdf::pdf(&[words]));
+        json!({ "type": "image", "data": data, "mimeType": "application/pdf" })
+    };
+    let content = json!([{ "type": "text", "text": "Compare" }, part("One"), part("Two")]);
+    let journal = |name: Option<&str>| {
+        let mut lines = vec![
+            json!({ "type": "session", "version": 3, "id": "s1", "timestamp": "2026-12-01T10:00:00.000Z", "cwd": "/tmp" }),
+            entry("a1", None, "message", json!({ "message": { "role": "user", "content": content, "timestamp": 1 } })),
+        ];
+        lines.extend(name.map(|name| entry("a2", Some("a1"), "session_info", json!({ "name": name }))));
+        lines.iter().map(|line| format!("{line}\n")).collect::<String>()
+    };
+    let names = |name: Option<&str>, target: &str| {
+        let source = cli.dir.path().join(format!("{target}.jsonl"));
+        fs::write(&source, journal(name)).unwrap();
+        let target = cli.project().join(target);
+        cli.json(&["export", source.to_str().unwrap(), target.to_str().unwrap()]);
+        let chat: Value = serde_json::from_str(&fs::read_to_string(target).unwrap()).unwrap();
+        let files = chat["chat"]["messages"][0]["attachments"].as_array().unwrap().clone();
+        files.iter().map(|file| file["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(Some("Rent 2026/27"), "named.aiden-chat.json"), ["Rent 2026 27.pdf", "Rent 2026 27 (2).pdf"]);
+    assert_eq!(names(None, "nameless.aiden-chat.json"), ["document.pdf", "document (2).pdf"]);
+}
+
 #[test]
 fn an_import_refuses_what_it_cannot_carry_over() {
     let cli = Cli::new();

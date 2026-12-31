@@ -13,7 +13,7 @@ use aiden_approvals::classifier_approval::{
     ClassifierApprovalDetails, ClassifierApprovalState, classifier_approval_state,
 };
 use aiden_composer_core::keys::{
-    ApprovalShortcut, approval_aria_key_shortcut, approval_shortcut_for_key, approval_shortcut_label,
+    ApprovalShortcut, ShortcutTarget, approval_aria_key_shortcut, approval_shortcut_for_key, approval_shortcut_label,
     approval_shortcut_target_is_free,
 };
 use aiden_icons::lucide;
@@ -184,6 +184,13 @@ pub fn approval_keys<H: ApprovalsHost + 'static>(content: El) -> El {
 }
 
 fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let target = h.shortcut_target(tx.focused());
+    answer_with_key(h, ev, target, tx)
+}
+
+/// Answers the card when `ev` is one of its two keys and `target`, what the keyboard is on, is free
+/// (`approvalShortcutTargetIsFree`). Whether it did.
+pub fn answer_with_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, mut target: ShortcutTarget, tx: &mut Tx) -> bool {
     if !matches!(ev.key, Key::Enter | Key::Backspace) {
         return false;
     }
@@ -196,7 +203,6 @@ fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let platform = h.platform();
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, platform);
     let Some(shortcut) = approval_shortcut_for_key(&dom.shortcut(), platform) else { return false };
-    let mut target = h.shortcut_target(tx.focused());
     target.overlay_open |= state.ui.menu_open;
     let drafts = h.message_drafts();
     if !approval_shortcut_target_is_free(target, drafts.iter().map(String::as_str)) {

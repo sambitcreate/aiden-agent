@@ -30,5 +30,6 @@ pub fn parse_event_loop_stall(value: Option<&Value>) -> Option<PeerHostEventLoop
         duration_ms: (duration_ms + 0.5).floor(),
         load_average,
         cpu_count: cpu_count as u64,
+        clock_ahead_ms: 0,
     })
 }
