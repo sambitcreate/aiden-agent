@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AlertDialog, toast } from "../../components/ui";
 import { botRouteBotId } from "../../lib/bot-routes";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
 import type { BotDefinition } from "../../shared/bots";
@@ -45,7 +45,8 @@ export function BotDeleteDialog({
     setBusy(true);
     try {
       await botsApi.delete(bot.id);
-      if (!forgetBotPendingChanges(bot.id)) toast.error("The Bot was deleted, but this device couldn’t clear all its saved changes.");
+      if (!forgetBotPendingChanges(bot.id))
+        toast.error("The Bot was deleted, but this device couldn’t clear all its saved changes.");
       // Here, not in a list prune: deleting the last Bot leaves an empty list, which never prunes.
       botSidebarPreferenceActions.forget(bot.id);
       forgetBotLiveView(bot.id);

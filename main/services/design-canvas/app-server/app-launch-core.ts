@@ -37,7 +37,14 @@ type FlagStyle = "vite" | "host-port" | "next" | "gatsby" | "env";
 function flagStyle(command: readonly string[]): FlagStyle {
   const key = command.join(" ");
   if (key === "vite" || key === "react-router dev" || key === "remix vite:dev") return "vite";
-  if (key === "astro dev" || key === "nuxt dev" || key === "nuxi dev" || key === "ng serve" || key === "vinxi dev") return "host-port";
+  if (
+    key === "astro dev" ||
+    key === "nuxt dev" ||
+    key === "nuxi dev" ||
+    key === "ng serve" ||
+    key === "vinxi dev"
+  )
+    return "host-port";
   if (key === "next dev") return "next";
   if (key === "gatsby develop") return "gatsby";
   // Classic `remix dev`, `react-scripts start` and Remix 3's `node --watch` read HOST and PORT.
@@ -45,7 +52,10 @@ function flagStyle(command: readonly string[]): FlagStyle {
 }
 
 /** The framework dev command the script runs, when it runs the framework's own CLI. */
-export function runsFrameworkCli(scriptText: string, framework: FrameworkId | undefined): readonly string[] | undefined {
+export function runsFrameworkCli(
+  scriptText: string,
+  framework: FrameworkId | undefined,
+): readonly string[] | undefined {
   return framework ? scriptDevCommand(scriptText, framework) : undefined;
 }
 
@@ -96,8 +106,14 @@ function scrubbed(name: string): boolean {
  * then scrubbed of `NODE_ENV`, Electron's, Aiden's and npm's own variables,
  * `INIT_CWD` and every provider key pi-ai knows. Tooling tokens stay.
  */
-export function launchEnvironment(env: NodeJS.ProcessEnv, options: LaunchPlanOptions): NodeJS.ProcessEnv {
-  const base = nodeCommandEnvironment(agentShellCommandEnvironment(env, options.platform ?? process.platform), options.binDirs);
+export function launchEnvironment(
+  env: NodeJS.ProcessEnv,
+  options: LaunchPlanOptions,
+): NodeJS.ProcessEnv {
+  const base = nodeCommandEnvironment(
+    agentShellCommandEnvironment(env, options.platform ?? process.platform),
+    options.binDirs,
+  );
   const providerKeys = new Set(options.providerKeys);
   const result: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(base)) {
@@ -158,7 +174,11 @@ export function launchPlan(
       launchEnv.PORT = portText;
       break;
   }
-  return { extraArgs, run: runScriptCommand(app.packageManager, script, extraArgs), env: launchEnv };
+  return {
+    extraArgs,
+    run: runScriptCommand(app.packageManager, script, extraArgs),
+    env: launchEnv,
+  };
 }
 
 /** Provider credentials pi-ai reads without listing them as a provider's key. */
@@ -182,7 +202,11 @@ export function providerKeyNames(
  * holds, else the planned port when held, else its only held port. A port no
  * process of the job holds never counts.
  */
-export function readyPort(input: { owned: readonly number[]; printed: readonly number[]; planned: number }): number | undefined {
+export function readyPort(input: {
+  owned: readonly number[];
+  printed: readonly number[];
+  planned: number;
+}): number | undefined {
   const owned = [...new Set(input.owned)].filter((port) => !NEVER_READY_PORTS.has(port));
   const printed = input.printed.find((port) => owned.includes(port));
   if (printed !== undefined) return printed;
@@ -215,12 +239,15 @@ export function needsInstall(input: {
   forced: boolean;
 }): "install" | "skip" | "outside-workspace" {
   // An asked-for install can't run here, so it says so rather than skip silently.
-  if (input.lockfileLevelsUp >= 1) return input.installed && !input.forced ? "skip" : "outside-workspace";
+  if (input.lockfileLevelsUp >= 1)
+    return input.installed && !input.forced ? "skip" : "outside-workspace";
   if (input.forced || !input.installed) return "install";
   const record = input.record;
   if (!record) return "skip";
   if (record.state === "started") return "install";
-  return record.lockHash !== input.lockHash || record.manager !== input.manager ? "install" : "skip";
+  return record.lockHash !== input.lockHash || record.manager !== input.manager
+    ? "install"
+    : "skip";
 }
 
 /** What a launch consent covers (D5); every value comes from disk and detection, read now. */
@@ -278,16 +305,31 @@ export function launchFingerprintInput(surface: LaunchSurface): Record<string, u
     scripts: Object.keys(surface.scripts)
       .sort()
       .map((name) => [name, surface.scripts[name] ?? null]),
-    packageManager: { app: rawJson(surface.packageManager.app), install: rawJson(surface.packageManager.install) },
-    devEngines: { app: rawJson(surface.devEngines.app), install: rawJson(surface.devEngines.install) },
+    packageManager: {
+      app: rawJson(surface.packageManager.app),
+      install: rawJson(surface.packageManager.install),
+    },
+    devEngines: {
+      app: rawJson(surface.devEngines.app),
+      install: rawJson(surface.devEngines.install),
+    },
     installArgv: surface.installArgv ? [...surface.installArgv] : null,
     runArgv: [...surface.runArgv],
-    files: [...surface.files].map(([name, hash]) => [name, hash]).sort(([left], [right]) => (left! < right! ? -1 : left! > right! ? 1 : 0)),
+    files: [...surface.files]
+      .map(([name, hash]) => [name, hash])
+      .sort(([left], [right]) => (left! < right! ? -1 : left! > right! ? 1 : 0)),
   };
 }
 
 /** The lockfile names an install writes when there is none (R5's names). */
-const LOCKFILE_NAMES: ReadonlySet<string> = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"]);
+const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+]);
 
 /**
  * A-M1: whether `after` differs from `before` only by the lockfile an install
@@ -297,31 +339,46 @@ const LOCKFILE_NAMES: ReadonlySet<string> = new Set(["package-lock.json", "npm-s
  */
 export function installOnlyAddedLockfile(before: LaunchSurface, after: LaunchSurface): boolean {
   if (before.lockfileLevelsUp !== 0 || after.lockfileLevelsUp !== 0) return false;
-  if (!before.installArgv || !after.installArgv || before.installArgv[0] !== after.installArgv[0]) return false;
+  if (!before.installArgv || !after.installArgv || before.installArgv[0] !== after.installArgv[0])
+    return false;
   const previous = new Map(before.files);
-  if (previous.size !== before.files.length || after.files.length !== before.files.length + 1) return false;
+  if (previous.size !== before.files.length || after.files.length !== before.files.length + 1)
+    return false;
   const added = after.files.filter(([name]) => !previous.has(name));
   if (added.length !== 1) return false;
   const [name, hash] = added[0]!;
   const folder = after.installRoot === "." ? "" : `${after.installRoot}/`;
-  if (hash === "missing" || !name.startsWith(folder) || !LOCKFILE_NAMES.has(name.slice(folder.length))) return false;
-  if (after.files.some(([file, value]) => file !== name && previous.get(file) !== value)) return false;
-  const rest = (surface: LaunchSurface) => JSON.stringify(canonical(launchFingerprintInput({ ...surface, files: [], installArgv: null })));
+  if (
+    hash === "missing" ||
+    !name.startsWith(folder) ||
+    !LOCKFILE_NAMES.has(name.slice(folder.length))
+  )
+    return false;
+  if (after.files.some(([file, value]) => file !== name && previous.get(file) !== value))
+    return false;
+  const rest = (surface: LaunchSurface) =>
+    JSON.stringify(canonical(launchFingerprintInput({ ...surface, files: [], installArgv: null })));
   return rest(before) === rest(after);
 }
 
 export function launchFingerprint(surface: LaunchSurface): string {
-  return createHash("sha256").update(JSON.stringify(canonical(launchFingerprintInput(surface)))).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(launchFingerprintInput(surface))))
+    .digest("hex");
 }
 
 /** Node's EADDRINUSE, Vite's "Port … is already in use", CRA's "Something is already running on port". */
 export function isAddressInUse(tail: string): boolean {
-  return /EADDRINUSE|address already in use|is already in use|Something is already running on port/iu.test(tail);
+  return /EADDRINUSE|address already in use|is already in use|Something is already running on port/iu.test(
+    tail,
+  );
 }
 
 /** The hint for a crash that looks like missing dependencies. */
 export function missingModuleHint(tail: string): string | undefined {
-  return /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found|Failed to resolve import/u.test(tail)
+  return /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found|Failed to resolve import/u.test(
+    tail,
+  )
     ? "Try design_app restart with install: true."
     : undefined;
 }

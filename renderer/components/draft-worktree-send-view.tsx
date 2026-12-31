@@ -3,7 +3,7 @@
 // the worktree's progress, or the failure and what the user can do next.
 
 import { AlertCircle, Check } from "lucide-react";
-import { Button, Text } from "./ui";
+import { Button, Text } from "./ui-core";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { MessageBubble } from "./message-bubble";
 import type { Attachment } from "../lib/types";
@@ -72,7 +72,9 @@ export function DraftWorktreeSendStatus({
       <Text
         variant="small"
         color="secondary"
-        ref={view.progress.phase === "ready" && view.status === "running" ? undefined : pauseWhenUnseen}
+        ref={
+          view.progress.phase === "ready" && view.status === "running" ? undefined : pauseWhenUnseen
+        }
         className={
           view.progress.phase === "ready" && view.status === "running"
             ? "min-w-0 truncate"

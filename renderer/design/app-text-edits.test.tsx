@@ -20,7 +20,11 @@ import {
   usePendingAppTextEdit,
   TEXT_EDIT_TOO_LONG,
 } from "./app-text-edits";
-import { clearDesignElementChips, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
+import {
+  clearDesignElementChips,
+  designElementChipTicket,
+  peekDesignElementChips,
+} from "./element-chip-store";
 import { deliverFrameEvent } from "./frame-probe";
 
 afterEach(() => {
@@ -48,7 +52,9 @@ const ELEMENT: DesignElementChip = {
 
 type Record = { said: string[]; left: number; used: number; crops: number };
 
-function start(options: { frameId?: string; pageKey?: string; stale?: () => boolean } = {}): Record & { requestId: string } {
+function start(
+  options: { frameId?: string; pageKey?: string; stale?: () => boolean } = {},
+): Record & { requestId: string } {
   const record: Record = { said: [], left: 0, used: 0, crops: 0 };
   const ticket = designElementChipTicket("chat-1");
   startAppTextEdit({
@@ -57,7 +63,8 @@ function start(options: { frameId?: string; pageKey?: string; stale?: () => bool
     chatId: "chat-1",
     workspaceId: "ws-1",
     ticket,
-    stale: options.stale ?? (() => designElementChipTicket("chat-1").generation !== ticket.generation),
+    stale:
+      options.stale ?? (() => designElementChipTicket("chat-1").generation !== ticket.generation),
     element: async () => ELEMENT,
     crop: async () => {
       record.crops += 1;
@@ -69,13 +76,37 @@ function start(options: { frameId?: string; pageKey?: string; stale?: () => bool
   });
   const requestId = takePendingAppTextEdit(options.frameId ?? "app-1", options.pageKey ?? "page#1");
   assert.ok(requestId);
-  return { ...record, requestId, get said() { return record.said; }, get left() { return record.left; }, get used() { return record.used; }, get crops() { return record.crops; } };
+  return {
+    ...record,
+    requestId,
+    get said() {
+      return record.said;
+    },
+    get left() {
+      return record.left;
+    },
+    get used() {
+      return record.used;
+    },
+    get crops() {
+      return record.crops;
+    },
+  };
 }
 
-const pageElement = { selector: "#forged", text: "Forged", tag: "h1", rect: { x: 0, y: 0, w: 10, h: 10 } };
+const pageElement = {
+  selector: "#forged",
+  text: "Forged",
+  tag: "h1",
+  rect: { x: 0, y: 0, w: 10, h: 10 },
+};
 
 function editStart(requestId: string, frameId = "app-1", pageKey = "page#1") {
-  deliverFrameEvent(frameId, { type: "edit-start", pageKey, message: { type: "edit-start", requestId, element: pageElement } });
+  deliverFrameEvent(frameId, {
+    type: "edit-start",
+    pageKey,
+    message: { type: "edit-start", requestId, element: pageElement },
+  });
 }
 
 function editEnd(
@@ -109,10 +140,20 @@ test("a plain edit-end adds a text-edit chip with its changes and the inspected 
   await settle();
   const [chip] = chips();
   assert.equal(chip?.kind, "text-edit");
-  const { id: _id, ...fields } = chip as unknown as DesignElementChip & { changes: DesignTextChange[] };
+  const { id: _id, ...fields } = chip as unknown as DesignElementChip & {
+    changes: DesignTextChange[];
+  };
   const { id: _inspected, ...inspected } = ELEMENT;
-  assert.deepEqual(fields, { ...inspected, kind: "text-edit", changes: [{ before: "Ship faster", after: "Ship sooner" }] } as unknown as typeof fields);
-  assert.deepEqual(peekDesignElementChips("chat-1")?.crops.get(chip!.id), { mimeType: "image/png", data: "CROP" }, "with the element's picture");
+  assert.deepEqual(fields, {
+    ...inspected,
+    kind: "text-edit",
+    changes: [{ before: "Ship faster", after: "Ship sooner" }],
+  } as unknown as typeof fields);
+  assert.deepEqual(
+    peekDesignElementChips("chat-1")?.crops.get(chip!.id),
+    { mimeType: "image/png", data: "CROP" },
+    "with the element's picture",
+  );
   assert.equal(edit.left, 1);
   assert.equal(edit.used, 1, "a text-edit chip sends ask once");
   assert.deepEqual(edit.said, [TEXT_EDIT_ADDED]);
@@ -141,7 +182,9 @@ test("an edit-end with another request id, from another frame or page load, befo
   editEnd(edit.requestId, { changes: [{ before: "Ship faster", after: "Again" }] });
   await settle();
   assert.equal(chips().length, 1);
-  assert.deepEqual((chips()[0] as { changes: DesignTextChange[] }).changes, [{ before: "Ship faster", after: "Ship sooner" }]);
+  assert.deepEqual((chips()[0] as { changes: DesignTextChange[] }).changes, [
+    { before: "Ship faster", after: "Ship sooner" },
+  ]);
 });
 
 test("a second edit of the same element replaces the chip and sends no second ask", async () => {
@@ -154,7 +197,9 @@ test("a second edit of the same element replaces the chip and sends no second as
   editEnd(second.requestId, { changes: [{ before: "Ship faster", after: "Ship today" }] });
   await settle();
   assert.equal(chips().length, 1);
-  assert.deepEqual((chips()[0] as { changes: DesignTextChange[] }).changes, [{ before: "Ship faster", after: "Ship today" }]);
+  assert.deepEqual((chips()[0] as { changes: DesignTextChange[] }).changes, [
+    { before: "Ship faster", after: "Ship today" },
+  ]);
   assert.equal(first.used, 1);
   assert.equal(second.used, 0, "the person already pointed at that element (S180)");
 });
@@ -243,7 +288,9 @@ test("a pending edit not taken within 1 s, taken on another page load, or outliv
     pointUsed: () => undefined,
   };
   startAppTextEdit(base);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, APP_TEXT_EDIT_ENTER_MS + 100)));
+  await act(
+    async () => new Promise((resolve) => setTimeout(resolve, APP_TEXT_EDIT_ENTER_MS + 100)),
+  );
   assert.equal(takePendingAppTextEdit("app-1", "page#1"), null, "too late");
   startAppTextEdit(base);
   assert.equal(takePendingAppTextEdit("app-1", "page#2"), null, "another page load");

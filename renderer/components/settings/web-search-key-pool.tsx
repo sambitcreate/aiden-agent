@@ -6,8 +6,9 @@
 
 import * as React from "react";
 import { ArrowDown, ArrowUp, KeyRound, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { Badge, Button, Field, Input, RadioChoiceCard, RadioGroup, Text } from "../ui";
-import { webSearchApi } from "../../lib/ipc";
+import { Badge, Button, Field, Input, RadioChoiceCard, RadioGroup, Text, Tooltip } from "../ui";
+import { InfoHint } from "../ui-info-hint";
+import { webSearchApi } from "../../lib/ipc-settings";
 import {
   formatWebSearchKeyPoolCooldown,
   moveWebSearchKeyPoolEntry,
@@ -69,6 +70,7 @@ export function WebSearchKeyPoolList({
   onRemove,
   onResetCooldown,
 }: WebSearchKeyPoolListProps) {
+  const retryHintBaseId = React.useId();
   if (state.entries.length === 0) {
     return (
       <Text as="p" variant="small" color="tertiary" data-web-search-key-pool-empty>
@@ -118,54 +120,64 @@ export function WebSearchKeyPoolList({
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
               {cooling ? (
+                <>
+                  <span id={`${retryHintBaseId}-${index}`} className="sr-only">
+                    Clear the cooldown so the next search may use this key
+                  </span>
+                  <Tooltip content="Clear the cooldown so the next search may use this key">
+                    <Button
+                      size="small"
+                      variant="transparent"
+                      disabled={disabled}
+                      aria-label={`Retry ${entry.label} now`}
+                      aria-describedby={`${retryHintBaseId}-${index}`}
+                      onClick={() => onResetCooldown(entry)}
+                    >
+                      <RotateCcw aria-hidden="true" className="size-3.5" />
+                      Retry now
+                    </Button>
+                  </Tooltip>
+                </>
+              ) : null}
+              <Tooltip content="Move up">
                 <Button
+                  iconOnly
                   size="small"
                   variant="transparent"
-                  disabled={disabled}
-                  aria-label={`Retry ${entry.label} now`}
-                  title="Clear the cooldown so the next search may use this key"
-                  onClick={() => onResetCooldown(entry)}
+                  className="size-7"
+                  disabled={disabled || index === 0}
+                  aria-label={`Move ${entry.label} up`}
+                  onClick={() => onMove(index, -1)}
                 >
-                  <RotateCcw className="size-3.5" />
-                  Retry now
+                  <ArrowUp aria-hidden="true" className="size-3.5" />
                 </Button>
-              ) : null}
-              <Button
-                iconOnly
-                size="small"
-                variant="transparent"
-                className="size-7"
-                disabled={disabled || index === 0}
-                aria-label={`Move ${entry.label} up`}
-                title="Move up"
-                onClick={() => onMove(index, -1)}
-              >
-                <ArrowUp className="size-3.5" />
-              </Button>
-              <Button
-                iconOnly
-                size="small"
-                variant="transparent"
-                className="size-7"
-                disabled={disabled || index === total - 1}
-                aria-label={`Move ${entry.label} down`}
-                title="Move down"
-                onClick={() => onMove(index, 1)}
-              >
-                <ArrowDown className="size-3.5" />
-              </Button>
-              <Button
-                iconOnly
-                size="small"
-                variant="transparent"
-                className="size-7"
-                disabled={disabled}
-                aria-label={`Remove ${entry.label}`}
-                title="Remove key"
-                onClick={() => onRemove(entry)}
-              >
-                <Trash2 className="size-3.5" />
-              </Button>
+              </Tooltip>
+              <Tooltip content="Move down">
+                <Button
+                  iconOnly
+                  size="small"
+                  variant="transparent"
+                  className="size-7"
+                  disabled={disabled || index === total - 1}
+                  aria-label={`Move ${entry.label} down`}
+                  onClick={() => onMove(index, 1)}
+                >
+                  <ArrowDown aria-hidden="true" className="size-3.5" />
+                </Button>
+              </Tooltip>
+              <Tooltip content="Remove key">
+                <Button
+                  iconOnly
+                  size="small"
+                  variant="transparent"
+                  className="size-7"
+                  disabled={disabled}
+                  aria-label={`Remove ${entry.label}`}
+                  onClick={() => onRemove(entry)}
+                >
+                  <Trash2 aria-hidden="true" className="size-3.5" />
+                </Button>
+              </Tooltip>
             </div>
           </li>
         );
@@ -277,7 +289,12 @@ export function WebSearchKeyPoolEditor({
     <div className="grid gap-4">
       <Field
         label="API keys"
-        description="Stored encrypted on this device and never shown again. When a key is rejected or hits its quota, Aiden cools it down and tries the next one."
+        hint={
+          <InfoHint topic="API key rotation">
+            When a key is rejected or hits its quota, Aiden cools it down and tries the next one.
+          </InfoHint>
+        }
+        description="Stored encrypted on this device and never shown again."
         orientation="vertical"
       >
         {state ? (

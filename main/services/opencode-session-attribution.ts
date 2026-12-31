@@ -14,10 +14,12 @@ import type { Api, Model, ProviderHeaders } from "@earendil-works/pi-ai";
  * per-conversation identifier is accepted, and the header is required on
  * every inference request, auxiliary calls included.
  *
- * `@earendil-works/pi-ai` cannot emit this header: its transports only send
- * session-affinity headers for providers that opt in via
- * `compat.sendSessionAffinityHeaders`, and even then they emit different
- * header names. Aiden therefore owns OpenCode attribution here.
+ * Pi 1.8.0 emits `x-opencode-session` from `options.sessionId` on the built-in
+ * `opencode` and `opencode-go` providers. Aiden still attaches the same
+ * lowercase header on the resolved runtime model so auxiliary calls without
+ * `sessionId` (titles, compaction), custom `opencode.ai` connections, and
+ * `opencode-zen` stay attributed too; `model.headers` and `options.headers`
+ * merge under the same lowercase key without duplicating the header.
  *
  * Attach the header to the resolved runtime model rather than to individual
  * call sites. Every pi-ai transport merges `model.headers` into the outgoing

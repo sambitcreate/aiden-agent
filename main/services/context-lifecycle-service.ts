@@ -1,5 +1,11 @@
 import { createModels } from "@earendil-works/pi-ai";
-import { compactionEngineFrom, parseCompactionModelOverrides, resolveCompactionModelBudget, type CompactionEngine, type CompactionModelOverrides } from "../../renderer/shared/compaction.js";
+import {
+  compactionEngineFrom,
+  parseCompactionModelOverrides,
+  resolveCompactionModelBudget,
+  type CompactionEngine,
+  type CompactionModelOverrides,
+} from "../../renderer/shared/compaction.js";
 import { randomUUID } from "node:crypto";
 import { type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { estimateTokens } from "./pi-legacy-harness.js";
@@ -19,7 +25,6 @@ import type { SideCallPrefix } from "./side-call-prefix.js";
 
 export type ContextLifecycleAudience =
   | { kind: "desktop"; ownerId: string }
-  | { kind: "telegram"; profile: string; ownerId: string }
   | { kind: "remote"; ownerId: string };
 
 export type ContextLifecycleSource = "operator" | "automatic-recovery";
@@ -46,7 +51,10 @@ export type CompactChatResult =
 
 export interface ContextLifecycleServiceDeps {
   getCompactionEngine?(): Promise<CompactionEngine>;
-  getCompactionPreferences?(): Promise<{ compactionEngine?: CompactionEngine; compactionModelOverrides?: CompactionModelOverrides }>;
+  getCompactionPreferences?(): Promise<{
+    compactionEngine?: CompactionEngine;
+    compactionModelOverrides?: CompactionModelOverrides;
+  }>;
   resolveLocalModel?(
     providerId: string,
     model: string,
@@ -69,12 +77,12 @@ export interface ContextLifecycleServiceDeps {
     signal?: AbortSignal,
     conversationId?: string,
   ): Promise<ResolvedModelRuntime>;
-  resolveThinkingLevel(
-    chat: Chat,
-    audience: ContextLifecycleAudience,
+  resolveThinkingLevel(chat: Chat, runtime: ResolvedModelRuntime): Promise<ThinkingLevel>;
+  recordUsage?(
+    message: AssistantMessage,
     runtime: ResolvedModelRuntime,
-  ): Promise<ThinkingLevel>;
-  recordUsage?(message: AssistantMessage, runtime: ResolvedModelRuntime, chatId: string): void | Promise<void>;
+    chatId: string,
+  ): void | Promise<void>;
   /**
    * The chat's PreCompact hooks, asked once the compaction starts. Returns
    * extra summary instructions, or nothing. It bounds its own wait; a throw
@@ -82,7 +90,7 @@ export interface ContextLifecycleServiceDeps {
    */
   preCompact?(
     chat: Chat,
-    input: { audience: ContextLifecycleAudience; trigger: "manual" | "auto"; signal: AbortSignal },
+    input: { trigger: "manual" | "auto"; signal: AbortSignal },
   ): Promise<string | undefined>;
   /** A compaction of `chat` finished and was saved. */
   compacted?(chat: Chat, audience: ContextLifecycleAudience): void;
@@ -223,16 +231,15 @@ export class ContextLifecycleService {
             )
           : createModels(),
         model,
-        thinkingLevel: runtime
-          ? await this.deps.resolveThinkingLevel(chat, audience, runtime)
-          : "off",
+        thinkingLevel: runtime ? await this.deps.resolveThinkingLevel(chat, runtime) : "off",
         signal: operationAbort.signal,
-        ...(runtime && cachedPrefix && !skillsProjected ? { cachedPrefix: () => cachedPrefix(chat.id) } : {}),
+        ...(runtime && cachedPrefix && !skillsProjected
+          ? { cachedPrefix: () => cachedPrefix(chat.id) }
+          : {}),
         ...(this.deps.preCompact
           ? {
               summaryInstructions: (_reason: unknown, signal: AbortSignal) =>
                 this.deps.preCompact!(chat, {
-                  audience,
                   trigger: source === "operator" ? "manual" : "auto",
                   signal,
                 }),

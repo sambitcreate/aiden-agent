@@ -17,23 +17,39 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Button, Text } from "../components/ui-core";
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  ScrollArea,
-  Text,
-  toast,
-} from "../components/ui";
+} from "../components/ui-overlays";
+import { ScrollArea } from "../components/ui-scroll-area";
+import { toast } from "../components/ui-toast";
 import { cn } from "../lib/ui-utils";
 import { MessageList } from "../components/message-list";
-import { ChatApprovalCard } from "../components/chat-approval-card";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
-import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
+import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerNoticeText,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
+
+const LazyChatApprovalCard = React.lazy(() =>
+  import("../components/chat-approval-card").then((module) => ({
+    default: module.ChatApprovalCard,
+  })),
+);
+const LazyAttachWorkspaceDialog = React.lazy(() =>
+  import("../components/attach-workspace-dialog").then((module) => ({
+    default: module.AttachWorkspaceDialog,
+  })),
+);
+import { QUICK_CHAT_COMPACT_STARTER_SIZE } from "../shared/quick-chat";
 import {
   chatsApi,
   createChatTurnId,
@@ -48,8 +64,9 @@ import {
   type GenerationHandle,
 } from "../lib/ipc";
 import { animationFrame } from "../lib/hosts/frame-scheduler";
-import { queryKeys } from "../lib/queries";
+import { queryKeys } from "../lib/query-keys";
 import { newChatUuid } from "../shared/chat-identity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import { isNoWorkspace, noWorkspaceHome, workspaceChoices } from "../lib/no-workspace";
@@ -58,22 +75,19 @@ import { isComposingKey, isEscapeKey } from "../lib/dismiss-key";
 import { agentSliderComposerState, agentSliderStepTarget } from "../lib/agent-slider-view";
 import { matchesAccelerator, type KeybindingSnapshot } from "../shared/keybindings";
 import { hasOpenLayer } from "../lib/layer-stack";
-import { reduceVisualDrafts, type VisualDrafts } from "../lib/html-artifact-transcript";
-import { reduceUiDrafts, reduceUiVisuals, type UiDrafts } from "../lib/ui-visual-transcript";
-import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
-import type { ChatArtifactV1 } from "../shared/chat-artifacts";
-import type { GenerationTimeline } from "../shared/generation-timeline";
-import type { AskUserQuestionPromptV1, AskUserQuestionResponseV1 } from "../shared/ask-user-question";
+import { reduceVisualDrafts } from "../lib/html-artifact-transcript";
+import { reduceUiDrafts, reduceUiVisuals } from "../lib/ui-visual-transcript";
+import { LiveTurnStore, NO_STREAMING_ARTIFACTS, useLiveTurnPhase } from "../lib/live-turn-store";
+import type {
+  AskUserQuestionPromptV1,
+  AskUserQuestionResponseV1,
+} from "../shared/ask-user-question";
 import type { HandoffQueuedMessage } from "../shared/chat-handoff";
 import type { Attachment, Chat, Workspace } from "../lib/types";
-import {
-  FloatingComposer,
-  type QuickChatTargetMode,
-} from "./floating-composer";
+import { FloatingComposer, type QuickChatTargetMode } from "./floating-composer";
 
-const NO_VISUAL_DRAFTS: VisualDrafts = new Map();
-const NO_UI_DRAFTS: UiDrafts = new Map();
-const NO_UI_VISUALS: ChatUiVisualV1[] = [];
+const NO_MESSAGES: Chat["messages"] = [];
+const noopOpenSubagent = () => undefined;
 
 function resolveDefaultTargetMode(
   preference: "ephemeral" | "noWorkspace" | "lastWorkspace" | undefined,
@@ -188,14 +202,11 @@ export function FloatingChatApp() {
   }, []);
   const [queuedMessages, setQueuedMessages] = React.useState<HandoffQueuedMessage[]>([]);
 
-  // Live streaming state
-  const [streamingText, setStreamingText] = React.useState<string | null>(null);
-  const [streamingReasoning, setStreamingReasoning] = React.useState<string | null>(null);
-  const [timeline, setTimeline] = React.useState<GenerationTimeline | null>(null);
-  const [streamingArtifacts, setStreamingArtifacts] = React.useState<ChatArtifactV1[]>([]);
-  const [visualDrafts, setVisualDrafts] = React.useState<VisualDrafts>(NO_VISUAL_DRAFTS);
-  const [streamingUiVisuals, setStreamingUiVisuals] = React.useState<readonly ChatUiVisualV1[]>(NO_UI_VISUALS);
-  const [uiDrafts, setUiDrafts] = React.useState<UiDrafts>(NO_UI_DRAFTS);
+  // Live streaming state isolated in per-instance LiveTurnStore so token deltas
+  // update leaf transcript rows without re-rendering FloatingChatApp or FloatingComposer.
+  const [liveTurnStore] = React.useState(() => new LiveTurnStore());
+  React.useEffect(() => () => liveTurnStore.dispose(), [liveTurnStore]);
+  const livePhase = useLiveTurnPhase(liveTurnStore);
   const [approvals, setApprovals] = React.useState<ApprovalPrompt[]>([]);
   const [approvalDeciding, setApprovalDeciding] = React.useState(false);
   const [questionnaire, setQuestionnaire] = React.useState<AskUserQuestionPromptV1 | null>(null);
@@ -234,7 +245,11 @@ export function FloatingChatApp() {
   const chatRef = React.useRef<Chat | null>(null);
   chatRef.current = chat;
 
-  const isGenerating = streamingText !== null;
+  const isGenerating = livePhase.hasStreamingText && !livePhase.settlementResyncPending;
+  const liveTurnContext = React.useMemo(
+    () => ({ pendingApproval: approvals.length > 0 }),
+    [approvals.length],
+  );
 
   const clearPopoverShrinkTimer = React.useCallback(() => {
     if (popoverShrinkTimerRef.current !== null) {
@@ -263,17 +278,11 @@ export function FloatingChatApp() {
     generationRef.current = null;
     streamedTextRef.current = "";
     streamedReasoningRef.current = "";
-    setStreamingText(null);
-    setStreamingReasoning(null);
-    setTimeline(null);
-    setStreamingArtifacts([]);
-    setVisualDrafts(NO_VISUAL_DRAFTS);
-    setStreamingUiVisuals(NO_UI_VISUALS);
-    setUiDrafts(NO_UI_DRAFTS);
+    liveTurnStore.resetForChat();
     setApprovals([]);
     setQuestionnaire(null);
     setQuestionnaireSubmitting(false);
-  }, [cancelStreamFrame]);
+  }, [cancelStreamFrame, liveTurnStore]);
 
   const resetToStarter = React.useCallback(
     (options: { cancelActive?: boolean } = {}) => {
@@ -294,7 +303,7 @@ export function FloatingChatApp() {
       setStage("starter");
       void quickChatApi.setMode("starter").catch(() => undefined);
     },
-    [clearStreamingState, dismissStarterPopovers],
+    [clearStreamingState, dismissStarterPopovers, setSending],
   );
 
   // Listen for main-process `quickChat:opened`, `quickChat:hidden`, and `quickChat:handoff-complete`.
@@ -324,35 +333,35 @@ export function FloatingChatApp() {
       updatedAt?: number;
       ephemeral?: boolean;
       thinkingLevel?: GenerationThinkingLevel | null;
-    }>(
-      "chats:metadata-updated",
-      (payload) => {
-        if (!payload?.chatId || chatRef.current?.id !== payload.chatId) return;
-        // Main reconciled the chat's own level (a clamp): the slider follows the
-        // level that actually ran while this window still has the chat's model.
-        const reconciled = payload.thinkingLevel;
-        if (reconciled !== undefined) {
-          const owned = chatRef.current;
-          setSelectedModel((prev) => {
-            if (!owned || prev.providerId !== owned.providerId || prev.model !== owned.model) return prev;
-            const { thinkingLevel: _previous, ...rest } = prev;
-            return reconciled ? { ...rest, thinkingLevel: reconciled } : rest;
-          });
-        }
-        setChat((prev) =>
-          prev && prev.id === payload.chatId
-            ? applyChatMetadataUpdate(prev, {
-                chatId: payload.chatId,
-                title: payload.title ?? prev.title,
-                ...(payload.workspaceId !== undefined ? { workspaceId: payload.workspaceId } : {}),
-                updatedAt: payload.updatedAt ?? prev.updatedAt,
-                ...(payload.ephemeral !== undefined ? { ephemeral: payload.ephemeral } : {}),
-                ...(payload.thinkingLevel !== undefined ? { thinkingLevel: payload.thinkingLevel } : {}),
-              })
-            : prev,
-        );
-      },
-    );
+    }>("chats:metadata-updated", (payload) => {
+      if (!payload?.chatId || chatRef.current?.id !== payload.chatId) return;
+      // Main reconciled the chat's own level (a clamp): the slider follows the
+      // level that actually ran while this window still has the chat's model.
+      const reconciled = payload.thinkingLevel;
+      if (reconciled !== undefined) {
+        const owned = chatRef.current;
+        setSelectedModel((prev) => {
+          if (!owned || prev.providerId !== owned.providerId || prev.model !== owned.model)
+            return prev;
+          const { thinkingLevel: _previous, ...rest } = prev;
+          return reconciled ? { ...rest, thinkingLevel: reconciled } : rest;
+        });
+      }
+      setChat((prev) =>
+        prev && prev.id === payload.chatId
+          ? applyChatMetadataUpdate(prev, {
+              chatId: payload.chatId,
+              title: payload.title ?? prev.title,
+              ...(payload.workspaceId !== undefined ? { workspaceId: payload.workspaceId } : {}),
+              updatedAt: payload.updatedAt ?? prev.updatedAt,
+              ...(payload.ephemeral !== undefined ? { ephemeral: payload.ephemeral } : {}),
+              ...(payload.thinkingLevel !== undefined
+                ? { thinkingLevel: payload.thinkingLevel }
+                : {}),
+            })
+          : prev,
+      );
+    });
     const offControls = onNotification("settings:controls-changed", () => {
       void qc.invalidateQueries({ queryKey: queryKeys.settings });
     });
@@ -372,7 +381,9 @@ export function FloatingChatApp() {
 
   // The Agent Slider step shortcuts (⌥⌘[ / ⌥⌘] unless rebound). Quick Chat has
   // no command system, so it reads the bindings when the window opens.
-  const [shortcutBindings, setShortcutBindings] = React.useState<KeybindingSnapshot["effective"] | null>(null);
+  const [shortcutBindings, setShortcutBindings] = React.useState<
+    KeybindingSnapshot["effective"] | null
+  >(null);
   React.useEffect(() => {
     let live = true;
     const load = () =>
@@ -414,7 +425,11 @@ export function FloatingChatApp() {
       // the turn and the chat's saved model and effort disagree.
       if (sendingRef.current) return;
       modelTouchedRef.current = true;
-      const picked: QuickChatSelection = { providerId, model, ...(level ? { thinkingLevel: level } : {}) };
+      const picked: QuickChatSelection = {
+        providerId,
+        model,
+        ...(level ? { thinkingLevel: level } : {}),
+      };
       setSelectedModel(picked);
       const owned = chatRef.current;
       if (!owned) return;
@@ -438,7 +453,9 @@ export function FloatingChatApp() {
           return selection ?? picked;
         },
         (error: unknown) => {
-          toast.error(error instanceof Error ? error.message : "Couldn’t change this chat’s model.");
+          toast.error(
+            error instanceof Error ? error.message : "Couldn’t change this chat’s model.",
+          );
           // Main kept the chat's own selection: show that again, not the refused pick.
           const kept = authoritative(chatRef.current ?? owned) ?? picked;
           if (isLatest()) setSelectedModel(kept);
@@ -465,7 +482,11 @@ export function FloatingChatApp() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || isComposingKey(event)) return;
       const direction =
-        next && matchesAccelerator(event, next) ? 1 : previous && matchesAccelerator(event, previous) ? -1 : 0;
+        next && matchesAccelerator(event, next)
+          ? 1
+          : previous && matchesAccelerator(event, previous)
+            ? -1
+            : 0;
       if (direction === 0) return;
       event.preventDefault();
       if (isGenerating || sending) return;
@@ -516,20 +537,23 @@ export function FloatingChatApp() {
           cancel: animationFrame(() => {
             if (streamFrameRef.current === next) streamFrameRef.current = null;
             if (generationIntentRef.current !== intent) return;
-            if (next.text) setStreamingText(streamedTextRef.current);
-            if (next.reasoning) setStreamingReasoning(streamedReasoningRef.current);
+            liveTurnStore.flushStreamFrame(
+              next.text ? streamedTextRef.current : null,
+              next.reasoning ? streamedReasoningRef.current : null,
+              next.text,
+            );
           }),
         };
         streamFrameRef.current = next;
       };
       setError(null);
-      setStreamingText("");
-      setStreamingReasoning(null);
-      setTimeline(null);
-      setStreamingArtifacts([]);
-      setVisualDrafts(NO_VISUAL_DRAFTS);
-      setStreamingUiVisuals(NO_UI_VISUALS);
-      setUiDrafts(NO_UI_DRAFTS);
+      liveTurnStore.clearTextStreamingTimer();
+      liveTurnStore.resetLiveTurnCore("");
+      liveTurnStore.update({
+        canStopGeneration: true,
+        error: null,
+        settlementResyncPending: false,
+      });
       setApprovals([]);
       setQuestionnaire(null);
 
@@ -553,8 +577,8 @@ export function FloatingChatApp() {
             cancelStreamFrame();
             streamedTextRef.current = "";
             streamedReasoningRef.current = "";
-            setStreamingText("");
-            setStreamingReasoning(null);
+            liveTurnStore.clearTextStreaming();
+            liveTurnStore.update({ streamingText: "", streamingReasoning: null });
           },
           onReasoningDelta: (delta) => {
             if (generationIntentRef.current !== intent) return;
@@ -563,36 +587,45 @@ export function FloatingChatApp() {
           },
           onTimeline: (next) => {
             if (generationIntentRef.current !== intent) return;
-            setTimeline(next);
+            liveTurnStore.update({ generationTimeline: next });
           },
           onArtifactEvent: (event) => {
             if (generationIntentRef.current !== intent) return;
-            setVisualDrafts((curr) => reduceVisualDrafts(curr, event));
-            setUiDrafts((curr) => reduceUiDrafts(curr, event));
-            setStreamingUiVisuals((curr) => reduceUiVisuals(curr, event));
-            if (event.operation === "reset") {
-              setStreamingArtifacts([]);
-            } else if (event.operation === "present") {
-              const { artifact } = event;
-              setStreamingArtifacts((curr) => {
+            liveTurnStore.update((curr) => {
+              const visualDrafts = reduceVisualDrafts(curr.visualDrafts, event);
+              const uiDrafts = reduceUiDrafts(curr.uiDrafts, event);
+              const streamingUiVisuals = reduceUiVisuals(curr.streamingUiVisuals, event);
+              if (event.operation === "reset") {
+                return {
+                  visualDrafts,
+                  uiDrafts,
+                  streamingUiVisuals,
+                  streamingArtifacts: NO_STREAMING_ARTIFACTS,
+                };
+              }
+              if (event.operation === "present") {
+                const { artifact } = event;
+                const prevArtifacts = curr.streamingArtifacts;
+                let streamingArtifacts = prevArtifacts;
                 if (artifact.kind === "html") {
-                  const idx = curr.findIndex(
+                  const idx = prevArtifacts.findIndex(
                     (c) => c.kind === "html" && c.mediaId === artifact.mediaId,
                   );
-                  return idx >= 0
-                    ? curr.map((c, i) => (i === idx ? artifact : c))
-                    : [...curr, artifact];
-                }
-                if (
-                  curr.some(
+                  streamingArtifacts =
+                    idx >= 0
+                      ? prevArtifacts.map((c, i) => (i === idx ? artifact : c))
+                      : [...prevArtifacts, artifact];
+                } else if (
+                  !prevArtifacts.some(
                     (c) => c.kind === "image" && c.attachment.id === artifact.attachment.id,
                   )
                 ) {
-                  return curr;
+                  streamingArtifacts = [...prevArtifacts, artifact];
                 }
-                return [...curr, artifact];
-              });
-            }
+                return { visualDrafts, uiDrafts, streamingUiVisuals, streamingArtifacts };
+              }
+              return { visualDrafts, uiDrafts, streamingUiVisuals };
+            });
           },
           onApproval: (prompt) => {
             if (generationIntentRef.current !== intent) return;
@@ -605,31 +638,117 @@ export function FloatingChatApp() {
             setQuestionnaireSubmitting(false);
             setQuestionnaire(prompt);
           },
-          onDone: async (_full, _finalTimeline, updatedChat) => {
+          onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
             if (updatedChat) {
               setChat(updatedChat);
               clearStreamingState();
               return;
             }
+            if (settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                setChat(merged.chat);
+                clearStreamingState();
+                return;
+              }
+            }
+            let refreshed = false;
             try {
               const fresh = await chatsApi.get(activeChat.id);
               if (generationIntentRef.current !== intent) return;
-              if (fresh && chatRef.current?.id === activeChat.id) setChat(fresh);
+              if (fresh && chatRef.current?.id === activeChat.id) {
+                setChat(fresh);
+                refreshed = true;
+              }
             } catch {
               // Keep existing chat state when refresh fails.
             }
-            if (generationIntentRef.current === intent) {
+            if (generationIntentRef.current !== intent) return;
+            if (refreshed || !settlement?.message) {
               clearStreamingState();
+            } else {
+              // Delta merge rejected and fallback read failed: retain visible
+              // reply text instead of wiping it from view.
+              cancelStreamFrame();
+              generationRef.current = null;
+              liveTurnStore.clearTextStreamingTimer();
+              liveTurnStore.update((prev) => ({
+                streamingText: full || prev.streamingText || streamedTextRef.current,
+                ...(finalReasoning?.trim() ? { streamingReasoning: finalReasoning } : {}),
+                ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+                streamComplete: true,
+                settlementResyncPending: true,
+                canStopGeneration: false,
+                textStreaming: false,
+              }));
+              setError("The reply was saved, but Aiden could not refresh this chat.");
             }
           },
-          onError: (message, _partial, _finalTimeline, updatedChat) => {
+          onError: (message, partial, finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
-            clearStreamingState();
-            if (updatedChat) setChat(updatedChat);
+            let resolvedChat: Chat | undefined = updatedChat;
+            let resyncInFlight = false;
+            if (!resolvedChat && settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                resolvedChat = merged.chat;
+              } else {
+                resyncInFlight = true;
+                cancelStreamFrame();
+                generationRef.current = null;
+                liveTurnStore.clearTextStreamingTimer();
+                liveTurnStore.update({
+                  canStopGeneration: false,
+                  textStreaming: false,
+                  streamComplete: true,
+                  ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+                });
+                const retainFallbackPartial = () => {
+                  if (generationIntentRef.current !== intent) return;
+                  if (partial?.trim()) {
+                    liveTurnStore.clearTextStreamingTimer();
+                    liveTurnStore.update((prev) => ({
+                      settlementResyncPending: true,
+                      streamComplete: true,
+                      canStopGeneration: false,
+                      textStreaming: false,
+                      streamingText: partial || prev.streamingText || streamedTextRef.current,
+                      ...(finalReasoning?.trim() ? { streamingReasoning: finalReasoning } : {}),
+                    }));
+                  } else if (finalReasoning?.trim()) {
+                    liveTurnStore.clearTextStreamingTimer();
+                    liveTurnStore.update({
+                      settlementResyncPending: true,
+                      streamComplete: true,
+                      canStopGeneration: false,
+                      textStreaming: false,
+                      streamingReasoning: finalReasoning,
+                    });
+                  } else {
+                    clearStreamingState();
+                  }
+                };
+                void chatsApi
+                  .get(activeChat.id)
+                  .then((fresh) => {
+                    if (generationIntentRef.current !== intent) return;
+                    if (fresh && chatRef.current?.id === activeChat.id) {
+                      setChat(fresh);
+                      clearStreamingState();
+                    } else if (chatRef.current?.id === activeChat.id) {
+                      retainFallbackPartial();
+                    }
+                  })
+                  .catch(retainFallbackPartial);
+              }
+            }
+            if (!resyncInFlight) clearStreamingState();
+            if (resolvedChat) setChat(resolvedChat);
+            const settledAssistant =
+              settlement?.message ?? resolvedChat?.messages[resolvedChat.messages.length - 1];
             const persistedFailure =
-              updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-              updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+              settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
             setError(persistedFailure ? null : message);
           },
         },
@@ -644,13 +763,14 @@ export function FloatingChatApp() {
         }
       });
     },
-    [cancelStreamFrame, clearStreamingState],
+    [cancelStreamFrame, clearStreamingState, liveTurnStore],
   );
 
   // Drain next queued follow-up automatically once idle and without errors.
   const drainingQueueRef = React.useRef(false);
   React.useEffect(() => {
-    if (isGenerating || sending || selectionSaving || error || !chat || queuedMessages.length === 0) return;
+    if (isGenerating || sending || selectionSaving || error || !chat || queuedMessages.length === 0)
+      return;
     if (drainingQueueRef.current) return;
     drainingQueueRef.current = true;
     const drainIntent = generationIntentRef.current;
@@ -690,7 +810,16 @@ export function FloatingChatApp() {
       .finally(() => {
         drainingQueueRef.current = false;
       });
-  }, [chat, error, isGenerating, queuedMessages, selectedModel, selectionSaving, sending, startTurnStream]);
+  }, [
+    chat,
+    error,
+    isGenerating,
+    queuedMessages,
+    selectedModel,
+    selectionSaving,
+    sending,
+    startTurnStream,
+  ]);
 
   const handleSend = async () => {
     const content = text.trim();
@@ -794,7 +923,8 @@ export function FloatingChatApp() {
         // and the chat's stored model and effort agree.
         const pendingSelection = pendingSelectionRef.current;
         const choice = pendingSelection ? await pendingSelection : selectedModel;
-        if (generationIntentRef.current !== sendIntent || chatRef.current?.id !== activeChatId) return;
+        if (generationIntentRef.current !== sendIntent || chatRef.current?.id !== activeChatId)
+          return;
         const turnId = createChatTurnId();
         const updated = await chatsApi.appendMessage(
           activeChatId,
@@ -938,7 +1068,10 @@ export function FloatingChatApp() {
 
   const handleApprovalDecision = async (
     decision: "allow" | "deny",
-    options?: { formFillExcludedOrders?: number[]; scope?: "once" | "chat" | "always" | "workspace" },
+    options?: {
+      formFillExcludedOrders?: number[];
+      scope?: "once" | "chat" | "always" | "workspace";
+    },
   ) => {
     const current = approvals[0];
     if (!current || approvalDeciding) return;
@@ -1019,17 +1152,30 @@ export function FloatingChatApp() {
     [clearPopoverShrinkTimer],
   );
 
+  const compactStage =
+    typeof window !== "undefined" &&
+    (window as { aidenAPI?: { window?: { compactStage?: unknown } } }).aidenAPI?.window
+      ?.compactStage === true;
+  const stageClassName = compactStage
+    ? "flex h-screen w-screen flex-col items-center justify-end bg-transparent p-0"
+    : "flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]";
+
   // State 1: Compact floating starter bar anchored to the bottom of the stage
   // so opening popovers expands the window upward without shifting the bar.
   if (stage === "starter") {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]"
+        className={stageClassName}
+        data-compact-stage={compactStage ? "true" : undefined}
         data-testid="quick-chat-stage-starter"
       >
-        <div className="w-full max-w-[512px]">
+        <div
+          className={compactStage ? "flex w-full shrink-0" : "w-full max-w-[512px]"}
+          style={compactStage ? { height: QUICK_CHAT_COMPACT_STARTER_SIZE.height } : undefined}
+        >
           <FloatingComposer
             variant="starter"
+            compactStage={compactStage}
             text={text}
             onTextChange={setText}
             attachments={attachments}
@@ -1076,11 +1222,15 @@ export function FloatingChatApp() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]"
+      className={stageClassName}
+      data-compact-stage={compactStage ? "true" : undefined}
       data-testid="quick-chat-stage-modal"
     >
       <div
-        className="qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background shadow-dialog"
+        className={cn(
+          "qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background",
+          compactStage ? "qc-compact-card shadow-none" : "shadow-dialog",
+        )}
         role="dialog"
         aria-label="Aiden Quick Chat"
         data-testid="quick-chat-mini-modal"
@@ -1096,7 +1246,6 @@ export function FloatingChatApp() {
               aria-label="Hide Quick Chat"
               title="Hide (Esc)"
               onClick={() => void quickChatApi.hide().catch(() => undefined)}
-              data-testid="quick-chat-close-btn"
             >
               <X className="size-4" />
             </Button>
@@ -1116,11 +1265,7 @@ export function FloatingChatApp() {
                           ? "bg-status-warning-surface text-status-warning hover:bg-status-warning-surface/80 active:bg-status-warning-surface/70 focus-visible:bg-status-warning-surface/80"
                           : "text-secondary hover:text-primary",
                       )}
-                      aria-label={
-                        chat.ephemeral
-                          ? "Temporary chat options"
-                          : "Chats options"
-                      }
+                      aria-label={chat.ephemeral ? "Temporary chat options" : "Chats options"}
                       title={chat.title || (chat.ephemeral ? "Temporary chat" : "Saved to Chats")}
                       data-testid="quick-chat-status-pill"
                     >
@@ -1135,12 +1280,7 @@ export function FloatingChatApp() {
                       <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="center"
-                    sideOffset={8}
-                    className="w-60"
-                    data-testid="quick-chat-status-menu"
-                  >
+                  <DropdownMenuContent align="center" sideOffset={8} className="w-60">
                     <div className="px-2.5 py-1.5">
                       <Text variant="small-strong" className="block truncate">
                         {chat.title || "Quick Chat"}
@@ -1211,7 +1351,6 @@ export function FloatingChatApp() {
               aria-label="New quick chat"
               title="New quick chat"
               onClick={() => void handleNewChat()}
-              data-testid="quick-chat-new-btn"
             >
               <SquarePen className="size-3.5" />
             </Button>
@@ -1235,29 +1374,23 @@ export function FloatingChatApp() {
         <ScrollArea
           className="min-h-0 flex-1 bg-transparent"
           autoScrollToBottom
-          autoScrollDeps={[chat?.messages.length, streamingText, approvals.length, questionnaire?.promptId]}
+          autoScrollDeps={[
+            chat?.messages.length,
+            livePhase.hasStreamingText,
+            approvals.length,
+            questionnaire?.promptId,
+          ]}
           streaming={isGenerating}
           showScrollToBottomButton
         >
           <MessageList
             compact
             chatId={chat?.id ?? "quick-chat"}
-            messages={chat?.messages ?? []}
-            streamingText={streamingText}
-            streamingReasoning={streamingReasoning}
-            streamingArtifacts={streamingArtifacts}
-            streamingVisualDrafts={visualDrafts}
-            streamingUiVisuals={streamingUiVisuals}
-            streamingUiDrafts={uiDrafts}
-            timeline={timeline}
-            liveSubagents={[]}
+            messages={chat?.messages ?? NO_MESSAGES}
+            liveTurnStore={liveTurnStore}
+            liveTurnContext={liveTurnContext}
             subagentsEnabled={false}
-            onOpenSubagent={() => undefined}
-            agentActivity={
-              isGenerating && !streamingText
-                ? { phase: "thinking", label: "Thinking…", mark: "helix-calm" }
-                : null
-            }
+            onOpenSubagent={noopOpenSubagent}
             error={error}
             storedImageActions={false}
             forkBeforeFirstPrompt={false}
@@ -1266,39 +1399,53 @@ export function FloatingChatApp() {
 
         {/* Footer stack: approvals, questions, queued indicator, docked composer */}
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-3 pt-2">
-          {currentApproval ? (
-            <ChatApprovalCard
-              pending={currentApproval}
-              deciding={approvalDeciding}
-              pendingCount={approvals.length}
-              onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
-            />
-          ) : null}
+          <ComposerBannerStack layout="detached">
+            {queuedMessages.length > 0 ? (
+              <ComposerBannerSlot key="queued-messages" group="status">
+                <ComposerBanner tone="neutral" role="status" className="items-center py-1.5">
+                  <ComposerBannerContent>
+                    <ComposerBannerNoticeText className="tabular-nums">
+                      {queuedMessages.length === 1
+                        ? "1 follow-up queued"
+                        : `${queuedMessages.length} follow-ups queued`}
+                    </ComposerBannerNoticeText>
+                  </ComposerBannerContent>
+                  <ComposerBannerActions>
+                    <Button
+                      variant="transparent"
+                      size="small"
+                      onClick={() => setQueuedMessages([])}
+                    >
+                      Clear
+                    </Button>
+                  </ComposerBannerActions>
+                </ComposerBanner>
+              </ComposerBannerSlot>
+            ) : null}
 
-          {questionnaire ? (
-            <AskUserQuestionComposer
-              prompt={questionnaire}
-              submitting={questionnaireSubmitting}
-              onRespond={(response) => void handleQuestionnaireRespond(response)}
-            />
-          ) : null}
+            {currentApproval ? (
+              <ComposerBannerSlot key="floating-approval" group="attention">
+                <React.Suspense fallback={null}>
+                  <LazyChatApprovalCard
+                    pending={currentApproval}
+                    deciding={approvalDeciding}
+                    pendingCount={approvals.length}
+                    onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
+                  />
+                </React.Suspense>
+              </ComposerBannerSlot>
+            ) : null}
 
-          {queuedMessages.length > 0 ? (
-            <div className="flex items-center justify-between gap-2 rounded-control bg-well px-3 py-1.5 text-small text-secondary">
-              <span className="tabular-nums">
-                {queuedMessages.length === 1
-                  ? "1 follow-up queued"
-                  : `${queuedMessages.length} follow-ups queued`}
-              </span>
-              <Button
-                variant="transparent"
-                size="small"
-                onClick={() => setQueuedMessages([])}
-              >
-                Clear
-              </Button>
-            </div>
-          ) : null}
+            {questionnaire ? (
+              <ComposerBannerSlot key="floating-questionnaire" group="attention">
+                <AskUserQuestionComposer
+                  prompt={questionnaire}
+                  submitting={questionnaireSubmitting}
+                  onRespond={(response) => void handleQuestionnaireRespond(response)}
+                />
+              </ComposerBannerSlot>
+            ) : null}
+          </ComposerBannerStack>
 
           <FloatingComposer
             variant="modal"
@@ -1328,26 +1475,30 @@ export function FloatingChatApp() {
         </div>
       </div>
 
-      {chat ? (
-        <AttachWorkspaceDialog
-          open={attachDialogOpen}
-          onOpenChange={setAttachDialogOpen}
-          chatId={chat.id}
-          workspaces={workspaces}
-          {...(() => {
-            const source = workspaces.find((ws) => ws.id === persistedChatWorkspaceId(chat.workspaceId));
-            return source ? { sourceWorkspace: source } : {};
-          })()}
-          beforeAttach={() => void quickChatApi.suppressBlur(10_000).catch(() => undefined)}
-          onWorkspaceCreated={() => {
-            void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-          }}
-          onAttached={(result) => {
-            setChat(result.chat);
-            void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-            toast.success("Attached to workspace.");
-          }}
-        />
+      {chat && attachDialogOpen ? (
+        <React.Suspense fallback={null}>
+          <LazyAttachWorkspaceDialog
+            open={attachDialogOpen}
+            onOpenChange={setAttachDialogOpen}
+            chatId={chat.id}
+            workspaces={workspaces}
+            {...(() => {
+              const source = workspaces.find(
+                (ws) => ws.id === persistedChatWorkspaceId(chat.workspaceId),
+              );
+              return source ? { sourceWorkspace: source } : {};
+            })()}
+            beforeAttach={() => void quickChatApi.suppressBlur(10_000).catch(() => undefined)}
+            onWorkspaceCreated={() => {
+              void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+            }}
+            onAttached={(result) => {
+              setChat(result.chat);
+              void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+              toast.success("Attached to workspace.");
+            }}
+          />
+        </React.Suspense>
       ) : null}
     </div>
   );

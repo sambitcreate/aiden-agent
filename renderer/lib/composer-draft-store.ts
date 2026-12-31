@@ -1,5 +1,9 @@
 import type { Attachment } from "./types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
+import type { ChatInputSourceV1 } from "../shared/chat-input-source";
+import type { ReviewCommentContext } from "./review-comment-context";
+import type { SelectedSkillInvocation } from "./slash-command-core";
+import type { TextQuote } from "./text-quote";
 
 /** Device-local text drafts. Attachment bytes stay in the attachment picker. */
 interface StoredComposerDraft {
@@ -16,12 +20,19 @@ function key(chatId: string): string {
 
 function readStored(chatId: string): StoredComposerDraft {
   try {
-    const value = JSON.parse(localStorage.getItem(key(chatId)) ?? "null") as Partial<StoredComposerDraft> | null;
-    if (value?.version === 1 && typeof value.text === "string" &&
-        (value.unresolvedText === undefined || typeof value.unresolvedText === "string")) {
+    const value = JSON.parse(
+      localStorage.getItem(key(chatId)) ?? "null",
+    ) as Partial<StoredComposerDraft> | null;
+    if (
+      value?.version === 1 &&
+      typeof value.text === "string" &&
+      (value.unresolvedText === undefined || typeof value.unresolvedText === "string")
+    ) {
       return { version: 1, text: value.text, unresolvedText: value.unresolvedText };
     }
-  } catch { /* Corrupt or unavailable storage is treated as an empty draft. */ }
+  } catch {
+    /* Corrupt or unavailable storage is treated as an empty draft. */
+  }
   return { version: 1, text: "" };
 }
 
@@ -29,18 +40,48 @@ function writeStored(chatId: string, record: StoredComposerDraft): void {
   try {
     if (!record.text && !record.unresolvedText) localStorage.removeItem(key(chatId));
     else localStorage.setItem(key(chatId), JSON.stringify(record));
-  } catch { /* Sending remains available when browser storage is unavailable. */ }
+  } catch {
+    /* Sending remains available when browser storage is unavailable. */
+  }
 }
 
 /**
- * Typing changes the draft on every keystroke. Those edits wait here and reach
- * localStorage at most once per COMPOSER_DRAFT_WRITE_DELAY_MS, and immediately
- * on pagehide, beforeunload, a chat switch or any other draft write.
+ * Typing changes the draft on every keystroke. Those edits wait here until the
+ * user pauses for COMPOSER_DRAFT_WRITE_DELAY_MS (or at most
+ * COMPOSER_DRAFT_WRITE_MAX_WAIT_MS during sustained typing), and flush
+ * immediately on blur, pagehide, beforeunload, a chat switch, or any other
+ * draft write.
  */
 export const COMPOSER_DRAFT_WRITE_DELAY_MS = 400;
+export const COMPOSER_DRAFT_WRITE_MAX_WAIT_MS = 2_000;
 const pendingDrafts = new Map<string, StoredComposerDraft>();
+const draftRevisions = new Map<string, number>();
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Current monotonic edit revision for a chat's composer draft. */
+export function getComposerDraftRevision(chatId: string): number {
+  return draftRevisions.get(chatId) ?? 0;
+}
+
+/** Record a draft mutation (text, attachment, grabbed element, mention, or skill). */
+export function bumpComposerDraftRevision(chatId: string): number {
+  const next = (draftRevisions.get(chatId) ?? 0) + 1;
+  draftRevisions.set(chatId, next);
+  return next;
+}
+let pendingMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let unloadListenersInstalled = false;
+
+function clearPendingTimers(): void {
+  if (pendingTimer !== null) {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+  }
+  if (pendingMaxWaitTimer !== null) {
+    clearTimeout(pendingMaxWaitTimer);
+    pendingMaxWaitTimer = null;
+  }
+}
 
 function installUnloadFlush(): void {
   if (unloadListenersInstalled || typeof window === "undefined") return;
@@ -52,10 +93,7 @@ function installUnloadFlush(): void {
 
 /** Write every pending typed draft to localStorage now. */
 export function flushComposerDrafts(): void {
-  if (pendingTimer !== null) {
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
-  }
+  clearPendingTimers();
   const entries = [...pendingDrafts];
   pendingDrafts.clear();
   for (const [chatId, record] of entries) writeStored(chatId, record);
@@ -67,10 +105,7 @@ export function flushComposerDraft(chatId: string): void {
   if (!record) return;
   pendingDrafts.delete(chatId);
   writeStored(chatId, record);
-  if (pendingDrafts.size === 0 && pendingTimer !== null) {
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
-  }
+  if (pendingDrafts.size === 0) clearPendingTimers();
 }
 
 function read(chatId: string): StoredComposerDraft {
@@ -80,6 +115,7 @@ function read(chatId: string): StoredComposerDraft {
 
 function write(chatId: string, record: StoredComposerDraft): void {
   pendingDrafts.delete(chatId);
+  if (pendingDrafts.size === 0) clearPendingTimers();
   writeStored(chatId, record);
 }
 
@@ -91,13 +127,19 @@ export function loadComposerDraft(chatId: string): StoredComposerDraft {
 export function saveComposerDraftText(chatId: string, text: string): void {
   const current = pendingDrafts.get(chatId) ?? readStored(chatId);
   if (pendingDrafts.has(chatId) && current.text === text) return;
+  bumpComposerDraftRevision(chatId);
   pendingDrafts.set(chatId, { ...current, text });
   installUnloadFlush();
-  if (pendingTimer === null) {
-    pendingTimer = setTimeout(() => {
-      pendingTimer = null;
+  if (pendingTimer !== null) {
+    clearTimeout(pendingTimer);
+  }
+  pendingTimer = setTimeout(() => {
+    flushComposerDrafts();
+  }, COMPOSER_DRAFT_WRITE_DELAY_MS);
+  if (pendingMaxWaitTimer === null) {
+    pendingMaxWaitTimer = setTimeout(() => {
       flushComposerDrafts();
-    }, COMPOSER_DRAFT_WRITE_DELAY_MS);
+    }, COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
   }
 }
 
@@ -105,12 +147,17 @@ export function markComposerSubmission(chatId: string, text: string): void {
   try {
     localStorage.setItem(key(chatId), JSON.stringify({ version: 1, text, unresolvedText: text }));
     pendingDrafts.delete(chatId);
+    if (pendingDrafts.size === 0) clearPendingTimers();
   } catch {
     throw new Error("Aiden could not save this draft here. Free local storage before sending.");
   }
 }
 
-export function settleComposerSubmission(chatId: string, accepted: boolean, currentText: string): void {
+export function settleComposerSubmission(
+  chatId: string,
+  accepted: boolean,
+  currentText: string,
+): void {
   const record = read(chatId);
   write(chatId, {
     version: 1,
@@ -119,15 +166,27 @@ export function settleComposerSubmission(chatId: string, accepted: boolean, curr
 }
 
 export function discardComposerDraft(chatId: string): void {
+  bumpComposerDraftRevision(chatId);
   attachmentSeeds.delete(chatId);
   grabbedElementDrafts.delete(chatId);
+  reviewCommentDrafts.delete(chatId);
+  textQuoteDrafts.delete(chatId);
+  skillSeeds.delete(chatId);
+  inputSourceSeeds.delete(chatId);
   pendingDrafts.delete(chatId);
-  try { localStorage.removeItem(key(chatId)); } catch { /* Deletion still proceeds. */ }
+  if (pendingDrafts.size === 0) clearPendingTimers();
+  try {
+    localStorage.removeItem(key(chatId));
+  } catch {
+    /* Deletion still proceeds. */
+  }
 }
 
 // One-shot, in-memory attachment seeds for a composer that is about to open
 // (Edit in fork). Never persisted: attachment bytes stay out of storage.
 const attachmentSeeds = new Map<string, Attachment[]>();
+const skillSeeds = new Map<string, SelectedSkillInvocation>();
+const inputSourceSeeds = new Map<string, ChatInputSourceV1>();
 
 // Per-chat in-memory grabbed browser element drafts (and their linked cropped
 // thumbnails). Never persisted to localStorage.
@@ -135,6 +194,57 @@ const grabbedElementDrafts = new Map<
   string,
   { elements: GrabbedElementContextV1[]; thumbnails: Attachment[] }
 >();
+
+const cloneDraftItems = <T>(items: readonly T[]): T[] => items.map((item) => structuredClone(item));
+
+// Per-chat in-memory inline review comment drafts from Review and Files panels.
+// Never persisted to localStorage so raw code excerpts stay in memory only.
+const reviewCommentDrafts = new Map<string, ReviewCommentContext[]>();
+
+export function saveComposerDraftReviewComments(
+  chatId: string,
+  comments: readonly ReviewCommentContext[],
+): void {
+  bumpComposerDraftRevision(chatId);
+  if (comments.length === 0) {
+    reviewCommentDrafts.delete(chatId);
+    return;
+  }
+  reviewCommentDrafts.set(chatId, cloneDraftItems(comments));
+}
+
+export function loadComposerDraftReviewComments(chatId: string): ReviewCommentContext[] {
+  const entry = reviewCommentDrafts.get(chatId);
+  return entry ? cloneDraftItems(entry) : [];
+}
+
+// Per-chat in-memory quoted text excerpts staged above the composer input.
+const textQuoteDrafts = new Map<string, TextQuote[]>();
+
+export function saveComposerDraftQuotes(chatId: string, quotes: readonly TextQuote[]): void {
+  bumpComposerDraftRevision(chatId);
+  if (quotes.length === 0) {
+    textQuoteDrafts.delete(chatId);
+    return;
+  }
+  textQuoteDrafts.set(
+    chatId,
+    quotes.map((quote) => ({
+      ...quote,
+      source: { ...quote.source },
+    })),
+  );
+}
+
+export function loadComposerDraftQuotes(chatId: string): TextQuote[] {
+  const saved = textQuoteDrafts.get(chatId);
+  return saved
+    ? saved.map((quote) => ({
+        ...quote,
+        source: { ...quote.source },
+      }))
+    : [];
+}
 
 // In-memory grabbed elements attached to an in-flight worktree first-send so
 // DraftWorktreeSendView keeps showing them if the user leaves and returns.
@@ -145,12 +255,15 @@ export function saveComposerDraftGrabbedElements(
   elements: readonly GrabbedElementContextV1[],
   thumbnails: readonly Attachment[] = [],
 ): void {
+  bumpComposerDraftRevision(chatId);
   if (elements.length === 0) {
     grabbedElementDrafts.delete(chatId);
     return;
   }
   const thumbnailIds = new Set(
-    elements.map((element) => element.thumbnailAttachmentId).filter((id): id is string => Boolean(id)),
+    elements
+      .map((element) => element.thumbnailAttachmentId)
+      .filter((id): id is string => Boolean(id)),
   );
   const matchingThumbnails = thumbnails
     .filter((attachment) => thumbnailIds.has(attachment.id) && Boolean(attachment.data))
@@ -189,7 +302,11 @@ export function setActiveWorktreeGrabbedElements(
   elements: readonly GrabbedElementContextV1[] | undefined,
 ): void {
   if (!elements || elements.length === 0) activeWorktreeGrabbedElements.delete(draftId);
-  else activeWorktreeGrabbedElements.set(draftId, elements.map((element) => structuredClone(element)));
+  else
+    activeWorktreeGrabbedElements.set(
+      draftId,
+      elements.map((element) => structuredClone(element)),
+    );
 }
 
 export function getActiveWorktreeGrabbedElements(
@@ -200,16 +317,44 @@ export function getActiveWorktreeGrabbedElements(
 }
 
 export function seedComposerAttachments(chatId: string, attachments: readonly Attachment[]): void {
+  bumpComposerDraftRevision(chatId);
   const usable = attachments.filter((attachment) =>
-    attachment.kind === "image" ? Boolean(attachment.data) : attachment.text !== undefined,
+    attachment.kind === "image" || attachment.kind === "document"
+      ? Boolean(attachment.data)
+      : attachment.text !== undefined,
   );
-  if (usable.length > 0) attachmentSeeds.set(chatId, usable.map((attachment) => ({ ...attachment })));
+  if (usable.length > 0)
+    attachmentSeeds.set(
+      chatId,
+      usable.map((attachment) => ({ ...attachment })),
+    );
   else attachmentSeeds.delete(chatId);
 }
 
 export function takeComposerAttachmentSeed(chatId: string): Attachment[] | undefined {
   const seed = attachmentSeeds.get(chatId);
   attachmentSeeds.delete(chatId);
+  return seed;
+}
+
+export function seedComposerSkill(chatId: string, selectedSkill: SelectedSkillInvocation): void {
+  bumpComposerDraftRevision(chatId);
+  skillSeeds.set(chatId, structuredClone(selectedSkill));
+}
+
+export function takeComposerSkillSeed(chatId: string): SelectedSkillInvocation | undefined {
+  const seed = skillSeeds.get(chatId);
+  skillSeeds.delete(chatId);
+  return seed;
+}
+
+export function seedComposerInputSource(chatId: string, inputSource: ChatInputSourceV1): void {
+  inputSourceSeeds.set(chatId, inputSource);
+}
+
+export function takeComposerInputSourceSeed(chatId: string): ChatInputSourceV1 | undefined {
+  const seed = inputSourceSeeds.get(chatId);
+  inputSourceSeeds.delete(chatId);
   return seed;
 }
 
@@ -252,6 +397,7 @@ export function mergeRestoredGuidance(current: string, guidance: readonly string
  */
 export function restoreUndeliveredGuidance(chatId: string, guidance: readonly string[]): void {
   if (guidance.length === 0) return;
+  bumpComposerDraftRevision(chatId);
   const listeners = restoreListeners.get(chatId);
   if (listeners?.size) {
     for (const listener of [...listeners]) listener(guidance);
@@ -288,8 +434,13 @@ const stagedTextListeners = new Map<string, Set<StagedTextListener>>();
  * mounted composer merges it into its live text; otherwise the saved draft is
  * extended so the text is there when the chat is reopened.
  */
-export function stageComposerText(chatId: string, text: string, options: StageComposerTextOptions = {}): void {
+export function stageComposerText(
+  chatId: string,
+  text: string,
+  options: StageComposerTextOptions = {},
+): void {
   if (!text.trim()) return;
+  bumpComposerDraftRevision(chatId);
   const listeners = stagedTextListeners.get(chatId);
   if (listeners?.size) {
     for (const listener of [...listeners]) listener(text, options);
@@ -338,27 +489,42 @@ export function subscribeGuidanceRestore(
   };
 }
 
+export interface RestoreUnsentMessageOptions {
+  selectedSkill?: SelectedSkillInvocation;
+  inputSource?: ChatInputSourceV1;
+  reviewComments?: readonly ReviewCommentContext[];
+}
+
 type RestoredMessageListener = (restored: {
   text: string;
   attachments: Attachment[];
   grabbedElements?: GrabbedElementContextV1[];
+  reviewComments?: ReviewCommentContext[];
+  selectedSkill?: SelectedSkillInvocation;
+  inputSource?: ChatInputSourceV1;
 }) => void;
 const restoredMessageListeners = new Map<string, Set<RestoredMessageListener>>();
 
 /**
- * Give an unsent message back to its draft: text, attachments, and grabbed
- * browser elements. A mounted composer takes all now; otherwise the text is
- * saved and attachments / grabbed elements are seeded in memory for the
- * composer that opens next.
+ * Give an unsent message back to its draft: text, attachments, grabbed browser
+ * elements, review comments, selected skill, and input source. A mounted composer
+ * takes all now and flushes text to storage immediately; otherwise the text is
+ * saved now and attachments / grabbed elements / review comments / skill / input
+ * source are seeded in memory for the composer that opens next.
  */
 export function restoreUnsentMessage(
   chatId: string,
   text: string,
   attachments: readonly Attachment[],
   grabbedElements: readonly GrabbedElementContextV1[] = [],
+  options?: RestoreUnsentMessageOptions,
 ): void {
+  bumpComposerDraftRevision(chatId);
   const copy = attachments.map((attachment) => ({ ...attachment }));
-  const elementsCopy = grabbedElements.map((element) => structuredClone(element));
+  const elementsCopy = cloneDraftItems(grabbedElements);
+  const reviewCommentsCopy = cloneDraftItems(options?.reviewComments ?? []);
+  const skillCopy = options?.selectedSkill ? structuredClone(options.selectedSkill) : undefined;
+  const inputSource = options?.inputSource;
   const listeners = restoredMessageListeners.get(chatId);
   if (listeners?.size) {
     for (const listener of [...listeners]) {
@@ -366,8 +532,12 @@ export function restoreUnsentMessage(
         text,
         attachments: copy,
         ...(elementsCopy.length > 0 ? { grabbedElements: elementsCopy } : {}),
+        ...(reviewCommentsCopy.length > 0 ? { reviewComments: reviewCommentsCopy } : {}),
+        ...(skillCopy ? { selectedSkill: skillCopy } : {}),
+        ...(inputSource ? { inputSource } : {}),
       });
     }
+    flushComposerDraft(chatId);
     return;
   }
   if (text.trim()) {
@@ -377,6 +547,9 @@ export function restoreUnsentMessage(
   }
   if (copy.length > 0) seedComposerAttachments(chatId, copy);
   if (elementsCopy.length > 0) saveComposerDraftGrabbedElements(chatId, elementsCopy, copy);
+  if (reviewCommentsCopy.length > 0) saveComposerDraftReviewComments(chatId, reviewCommentsCopy);
+  if (skillCopy) seedComposerSkill(chatId, skillCopy);
+  if (inputSource) seedComposerInputSource(chatId, inputSource);
 }
 
 export function subscribeRestoredUnsentMessage(

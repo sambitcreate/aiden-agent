@@ -30,7 +30,8 @@ export function excerpt(text: string, others: readonly string[], cap = SPLIT_VAL
     if (other === text) continue;
     const theirs = Array.from(other);
     let index = 0;
-    while (index < chars.length && index < theirs.length && chars[index] === theirs[index]) index += 1;
+    while (index < chars.length && index < theirs.length && chars[index] === theirs[index])
+      index += 1;
     at = Math.min(at, index);
   }
   if (at < cap - 1) return `${chars.slice(0, cap - 1).join("")}…`;
@@ -54,7 +55,11 @@ const SOURCE_WORDS: Record<TokenSource, string> = {
  * separators a name joins these with, so this never promises uniqueness:
  * `uniqueNames` on the rendered strings does (S286).
  */
-export function splitSuffixes<T>(items: readonly T[], nameOf: (item: T) => string, fields: readonly Field<NoInfer<T>>[]): string[][] {
+export function splitSuffixes<T>(
+  items: readonly T[],
+  nameOf: (item: T) => string,
+  fields: readonly Field<NoInfer<T>>[],
+): string[][] {
   const byName = new Map<string, T[]>();
   for (const item of items) byName.set(nameOf(item), [...(byName.get(nameOf(item)) ?? []), item]);
   return items.map((item) => {
@@ -100,7 +105,11 @@ export const DRIFT_FIELDS: readonly Field<DriftFields>[] = [
   { of: (drift) => drift.appRoot, words: (_drift, shown) => `in ${shown}` },
 ];
 
-type GroupFields = { appRoot: string; source: TokenSource; nearest?: { name: string; text: string } };
+type GroupFields = {
+  appRoot: string;
+  source: TokenSource;
+  nearest?: { name: string; text: string };
+};
 
 /**
  * An off-scale group's split key past its value and property (S281): the

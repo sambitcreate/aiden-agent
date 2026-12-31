@@ -6,7 +6,11 @@
 // marks never come over. The attaching chat claims the first page it brought
 // (in the same write); at a full `chatPages` only that claim is skipped.
 
-import { ChatPagesFullError, claimPage, type IsChatLive } from "../../../renderer/shared/design-canvas/chat-pages.js";
+import {
+  ChatPagesFullError,
+  claimPage,
+  type IsChatLive,
+} from "../../../renderer/shared/design-canvas/chat-pages.js";
 import { appendCanvasPages } from "../../../renderer/shared/design-canvas/pages.js";
 import { DESIGN_CANVAS_LIMITS } from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignCanvasStore, DesignCanvasUpdated } from "./store.js";
@@ -60,7 +64,11 @@ export function createDesignCanvasCarry(deps: {
       }
       try {
         const doc = await deps.store.update(input.toWorkspaceId, (target) => {
-          const merged = appendCanvasPages(target, source, { label: input.label, pathMap, newId: deps.newId });
+          const merged = appendCanvasPages(target, source, {
+            label: input.label,
+            pathMap,
+            newId: deps.newId,
+          });
           if (merged === null) {
             outcome = "too-large";
             throw STOP;
@@ -75,11 +83,16 @@ export function createDesignCanvasCarry(deps: {
             throw error;
           }
         });
-        deps.broadcast?.({ workspaceId: input.toWorkspaceId, chatId: input.chatId, revision: doc.revision });
+        deps.broadcast?.({
+          workspaceId: input.toWorkspaceId,
+          chatId: input.chatId,
+          revision: doc.revision,
+        });
       } catch (error) {
         if (error !== STOP) throw error;
       }
-      if (firstPage !== undefined) await deps.views.showPage(input.chatId, input.toWorkspaceId, firstPage);
+      if (firstPage !== undefined)
+        await deps.views.showPage(input.chatId, input.toWorkspaceId, firstPage);
       return outcome;
     },
   };

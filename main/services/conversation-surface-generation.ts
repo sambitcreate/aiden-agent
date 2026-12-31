@@ -1,6 +1,10 @@
 import type { InlineVisualsMode } from "../../renderer/shared/appearance.js";
 import type { ChatGenerationOwner } from "./chat-generation-owner.js";
-import type { ChatStartParams, ScheduledMcpServerBinding, ScheduledTaskPermission } from "./types.js";
+import type {
+  ChatStartParams,
+  ScheduledMcpServerBinding,
+  ScheduledTaskPermission,
+} from "./types.js";
 
 export interface ScheduledGenerationSurfaceInput {
   chatId: string;
@@ -71,6 +75,12 @@ export interface RemoteGenerationSurfaceInput {
    */
   questionPromptsUnavailable?: boolean;
   /**
+   * The surface has no approval channel of its own (an outside MCP app): the
+   * turn gets recall-only memory instead of offering write tools it could
+   * never approve.
+   */
+  approvalsUnavailable?: boolean;
+  /**
    * The turn was sent by the lead chat that started this chat (Phase 5): its
    * approval cards and questions stay open 30 minutes, not 5.
    */
@@ -105,7 +115,10 @@ export function remoteGenerationSurface(input: RemoteGenerationSurfaceInput) {
       visualAudience: "remote" as const,
       ...(input.botAudienceId ? { botAudienceId: input.botAudienceId } : {}),
       ...(input.excludeToolNames ? { excludeToolNames: input.excludeToolNames } : {}),
-      ...(input.questionPromptsUnavailable === true ? { questionPromptsUnavailable: true as const } : {}),
+      ...(input.questionPromptsUnavailable === true
+        ? { questionPromptsUnavailable: true as const }
+        : {}),
+      ...(input.approvalsUnavailable === true ? { approvalsUnavailable: true as const } : {}),
       ...(input.leadChatTurn === true ? { leadChatTurn: true as const } : {}),
       onTurnAccepted: input.onTurnAccepted,
     },

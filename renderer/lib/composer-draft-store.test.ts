@@ -2,19 +2,25 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import {
+  bumpComposerDraftRevision,
   COMPOSER_DRAFT_WRITE_DELAY_MS,
+  COMPOSER_DRAFT_WRITE_MAX_WAIT_MS,
   discardComposerDraft,
   flushComposerDraft,
   flushComposerDrafts,
+  getComposerDraftRevision,
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
   restoreUnsentMessage,
   saveComposerDraftGrabbedElements,
   saveComposerDraftText,
+  seedComposerAttachments,
   stageComposerText,
   subscribeRestoredUnsentMessage,
   subscribeStagedComposerText,
+  takeComposerInputSourceSeed,
+  takeComposerSkillSeed,
 } from "./composer-draft-store";
 import {
   GRABBED_ELEMENT_SCHEMA_VERSION,
@@ -33,17 +39,26 @@ function storedText(chatId: string): string | undefined {
   return raw === null ? undefined : (JSON.parse(raw) as { text: string }).text;
 }
 
+let activeWriteCounter: { count: number } | null = null;
+const storageProto = Object.getPrototypeOf(localStorage) as Storage;
+const originalSetItem = storageProto.setItem;
+// happy-dom's Storage proxy caches bound methods on first property access, so
+// install one delegating wrapper before any test runs and swap the counter.
+storageProto.setItem = function (this: Storage, name: string, value: string) {
+  if (activeWriteCounter) activeWriteCounter.count += 1;
+  originalSetItem.call(this, name, value);
+};
+
 function countStorageWrites(): { readonly count: number; restore: () => void } {
-  const proto = Object.getPrototypeOf(localStorage) as Storage;
-  const original = proto.setItem;
   const counter = { count: 0 };
-  proto.setItem = function (this: Storage, name: string, value: string) {
-    counter.count += 1;
-    original.call(this, name, value);
-  };
+  activeWriteCounter = counter;
   return {
-    get count() { return counter.count; },
-    restore: () => { proto.setItem = original; },
+    get count() {
+      return counter.count;
+    },
+    restore: () => {
+      if (activeWriteCounter === counter) activeWriteCounter = null;
+    },
   };
 }
 
@@ -53,7 +68,8 @@ test("typing coalesces keystrokes into one storage write per delay, and the late
   mock.timers.enable({ apis: ["setTimeout"] });
   const writes = countStorageWrites();
   try {
-    for (const text of ["H", "He", "Hel", "Hell", "Hello"]) saveComposerDraftText("chat-typing", text);
+    for (const text of ["H", "He", "Hel", "Hell", "Hello"])
+      saveComposerDraftText("chat-typing", text);
     assert.equal(writes.count, 0, "no keystroke writes synchronously");
     assert.equal(loadComposerDraft("chat-typing").text, "Hello", "reads see the pending draft");
 
@@ -185,4 +201,192 @@ test("grabbed elements and thumbnails stay in memory per chat and never write to
   restoreUnsentMessage("chat-closed", "Later", [thumb], [element]);
   assert.equal(loadComposerDraftGrabbedElements("chat-closed")[0]?.id, "el-1");
   discardComposerDraft("chat-closed");
+});
+
+test("sustained typing delays trailing debounce until pause or max-wait cap", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const writes = countStorageWrites();
+  try {
+    saveComposerDraftText("chat-debounce", "a");
+    mock.timers.tick(200);
+    assert.equal(writes.count, 0, "does not write before trailing delay");
+
+    saveComposerDraftText("chat-debounce", "ab");
+    mock.timers.tick(200);
+    assert.equal(writes.count, 0, "typing at 200ms pushes trailing delay past 400ms");
+
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
+    assert.equal(writes.count, 1, "writes once after pause");
+    assert.equal(storedText("chat-debounce"), "ab");
+  } finally {
+    writes.restore();
+  }
+});
+
+test("sustained typing flushes at COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const writes = countStorageWrites();
+  try {
+    let draft = "";
+    const stepMs = 200;
+    const stepsBeforeMaxWait = Math.floor(COMPOSER_DRAFT_WRITE_MAX_WAIT_MS / stepMs) - 1;
+    for (let step = 0; step <= stepsBeforeMaxWait; step += 1) {
+      draft += String(step);
+      saveComposerDraftText("chat-max-wait", draft);
+      if (step < stepsBeforeMaxWait) {
+        mock.timers.tick(stepMs);
+        assert.equal(writes.count, 0, `no write yet before max-wait at step ${step}`);
+      }
+    }
+    mock.timers.tick(stepMs);
+    assert.equal(writes.count, 1, "max-wait caps starvation under continuous typing");
+    assert.equal(storedText("chat-max-wait"), draft);
+
+    // Flushing or discarding cancels both trailing and max-wait timers for the chat.
+    saveComposerDraftText("chat-max-wait", `${draft}!`);
+    flushComposerDraft("chat-max-wait");
+    assert.equal(writes.count, 2);
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
+    assert.equal(writes.count, 2, "no duplicate timer write after flush");
+
+    saveComposerDraftText("chat-max-wait", `${draft}!!`);
+    discardComposerDraft("chat-max-wait");
+    mock.timers.tick(COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
+    assert.equal(writes.count, 2, "no timer write after discard");
+  } finally {
+    writes.restore();
+  }
+});
+
+test("per-chat draft revision increments on text, attachment, grabbed-element, and manual edits", () => {
+  const chatA = "chat-rev-a";
+  const chatB = "chat-rev-b";
+  const initialA = getComposerDraftRevision(chatA);
+  const initialB = getComposerDraftRevision(chatB);
+
+  saveComposerDraftText(chatA, "hello");
+  const afterText = getComposerDraftRevision(chatA);
+  assert.ok(afterText > initialA);
+  assert.equal(getComposerDraftRevision(chatB), initialB, "other chats stay isolated");
+
+  seedComposerAttachments(chatA, [
+    {
+      id: "att-1",
+      kind: "text",
+      name: "note.txt",
+      mimeType: "text/plain",
+      size: 5,
+      text: "hello",
+    },
+  ]);
+  const afterAttachment = getComposerDraftRevision(chatA);
+  assert.ok(afterAttachment > afterText);
+
+  saveComposerDraftGrabbedElements(chatA, [
+    {
+      version: GRABBED_ELEMENT_SCHEMA_VERSION,
+      id: "el-1",
+      label: "Button",
+      framework: "react",
+      tagName: "button",
+      selector: "button.save",
+      htmlSnippet: "<button>Save</button>",
+      boundingBox: { x: 0, y: 0, width: 80, height: 32 },
+      pageUrl: "https://example.com",
+      capturedAt: 1,
+    },
+  ]);
+  const afterGrabbed = getComposerDraftRevision(chatA);
+  assert.ok(afterGrabbed > afterAttachment);
+
+  const afterManualBump = bumpComposerDraftRevision(chatA);
+  assert.equal(afterManualBump, afterGrabbed + 1);
+  assert.equal(getComposerDraftRevision(chatA), afterManualBump);
+  assert.equal(getComposerDraftRevision(chatB), initialB);
+});
+
+test("restoreUnsentMessage flushes mounted drafts immediately and seeds skill and inputSource when unmounted", () => {
+  const mountedChat = "chat-restore-flush";
+  const unmountedChat = "chat-restore-seeds";
+  const selectedSkill = {
+    workspaceId: "ws-1",
+    invocation: {
+      version: 1 as const,
+      invocationId: "skill-1",
+      displayName: "Review",
+      source: "workspace" as const,
+    },
+  };
+
+  // Mounted composer listener writes via saveComposerDraftText (normally debounced 400ms);
+  // restoreUnsentMessage flushes it synchronously to localStorage with zero debounce window.
+  const unsubscribe = subscribeRestoredUnsentMessage(mountedChat, (restored) => {
+    saveComposerDraftText(mountedChat, restored.text);
+  });
+  try {
+    restoreUnsentMessage(mountedChat, "Taken back prompt", [], [], {
+      selectedSkill,
+      inputSource: "voice",
+    });
+    const raw = localStorage.getItem(`aiden:composer-draft:${mountedChat}`);
+    assert.ok(raw, "restored draft is persisted synchronously without waiting for debounce");
+    assert.equal(JSON.parse(raw).text, "Taken back prompt");
+  } finally {
+    unsubscribe();
+    discardComposerDraft(mountedChat);
+  }
+
+  // Unmounted composer stores text synchronously and seeds skill + inputSource in memory.
+  restoreUnsentMessage(unmountedChat, "Unmounted voice prompt", [], [], {
+    selectedSkill,
+    inputSource: "voice",
+  });
+  assert.equal(loadComposerDraft(unmountedChat).text, "Unmounted voice prompt");
+  assert.deepEqual(takeComposerSkillSeed(unmountedChat), selectedSkill);
+  assert.equal(takeComposerSkillSeed(unmountedChat), undefined);
+  assert.equal(takeComposerInputSourceSeed(unmountedChat), "voice");
+  assert.equal(takeComposerInputSourceSeed(unmountedChat), undefined);
+  discardComposerDraft(unmountedChat);
+});
+
+test("review comment drafts stay in memory per chat, clear on discard, and restore on failed send", async () => {
+  const { loadComposerDraftReviewComments, saveComposerDraftReviewComments } =
+    await import("./composer-draft-store");
+  const chatA = "chat-rc-a";
+  const chatB = "chat-rc-b";
+  const commentA = {
+    id: "rc-a",
+    source: "diff" as const,
+    filePath: "renderer/components/review-panel.tsx",
+    rangeLabel: "L10-L12",
+    comment: "Check truncation",
+    excerpt: "+const a = 1;",
+    fenceLanguage: "diff",
+  };
+  const commentB = {
+    id: "rc-b",
+    source: "file" as const,
+    filePath: "renderer/components/files-panel.tsx",
+    rangeLabel: "L40",
+    comment: "Simplify handler",
+    excerpt: "const b = 2;",
+    fenceLanguage: "tsx",
+  };
+
+  saveComposerDraftReviewComments(chatA, [commentA]);
+  saveComposerDraftReviewComments(chatB, [commentB]);
+
+  assert.deepEqual(loadComposerDraftReviewComments(chatA), [commentA]);
+  assert.deepEqual(loadComposerDraftReviewComments(chatB), [commentB]);
+  assert.equal(localStorage.getItem(`aiden:composer-draft:${chatA}`), null);
+  assert.equal(localStorage.getItem(`aiden:composer-draft:${chatB}`), null);
+
+  discardComposerDraft(chatA);
+  assert.deepEqual(loadComposerDraftReviewComments(chatA), []);
+  assert.deepEqual(loadComposerDraftReviewComments(chatB), [commentB]);
+
+  restoreUnsentMessage(chatA, "Retry comment", [], [], { reviewComments: [commentA] });
+  assert.deepEqual(loadComposerDraftReviewComments(chatA), [commentA]);
+  discardComposerDraft(chatA);
+  discardComposerDraft(chatB);
 });

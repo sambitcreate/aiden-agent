@@ -29,7 +29,7 @@ import { buildSubagentCapabilityTools } from "./subagents/capability-tools.js";
 import type { SubagentCapabilityRequest } from "./subagents/capability-profile.js";
 import { createAssistantProjectTool } from "./assistant/project-tool.js";
 import { createAssistantMcpServerTool } from "./assistant/mcp-tool.js";
-import { buildTelegramAgentTools } from "./telegram/telegram-agent-tools.js";
+import { createListMcpEventsTool, type ListMcpEventsToolDependencies } from "./mcp-push-events.js";
 import { createShareImageTool } from "./share-image-tool.js";
 
 /** Context describing where and how much the agent may act. */
@@ -96,9 +96,6 @@ export interface ToolContext {
    * constructs only the resolved child capability intersection.
    */
   capabilityProfile?: SubagentCapabilityRequest | unknown;
-  interactionSurface?: "telegram";
-  /** Explicitly expose cross-target Telegram delivery to attended local agents. */
-  allowTelegramDirect?: boolean;
   /** Generation-scoped sink for assistant images that become durable with the final response. */
   shareImage?: (attachment: Attachment, toolCallId: string) => void;
   /** Main-owned Bot assembly supplies its own exact multi-root file tools. */
@@ -119,6 +116,8 @@ export interface AgentToolSources {
   skillsEnabled(): Promise<boolean>;
   /** Workspace skill snapshot used when the generation did not supply one. */
   skillSnapshot(workspaceId: string): Promise<SkillRegistrySnapshot | undefined>;
+  /** Optional read-only listing of already-connected MCP servers for push-event discovery. */
+  listConnectedMcpServers?: ListMcpEventsToolDependencies["listConnectedServers"];
 }
 
 export function buildSchedulingTools(
@@ -136,10 +135,20 @@ export function buildSchedulingTools(
   });
 }
 
+function readOwnerKey(
+  ctx: Pick<ToolContext, "scheduleOriginChatId" | "workspaceId" | "workspaceRoot">,
+): string | undefined {
+  if (ctx.scheduleOriginChatId) return `chat:${ctx.scheduleOriginChatId}`;
+  if (ctx.workspaceId) return `workspace:${ctx.workspaceId}`;
+  if (ctx.workspaceRoot) return `workspace-root:${ctx.workspaceRoot}`;
+  return undefined;
+}
+
 export async function assembleAgentTools(
   ctx: ToolContext,
   sources: AgentToolSources,
 ): Promise<AgentTool[]> {
+  const ownerKey = readOwnerKey(ctx);
   const hasCapabilityProfile = Object.prototype.hasOwnProperty.call(ctx, "capabilityProfile");
   if (ctx.mode === "subagent" || hasCapabilityProfile) {
     if (ctx.mode !== "subagent") {
@@ -149,6 +158,7 @@ export async function assembleAgentTools(
       workspaceRoot: ctx.workspaceRoot,
       permission: ctx.permission,
       capabilityProfile: ctx.capabilityProfile,
+      ownerKey,
     }).tools;
   }
   if (ctx.mode !== undefined && ctx.mode !== "assistant" && ctx.mode !== "assistant-automation") {
@@ -169,9 +179,6 @@ export async function assembleAgentTools(
             ...buildSchedulingTools(ctx),
           ];
     if (ctx.allowMcpTools === true) tools.push(...(await sources.configuredMcpTools(ctx)));
-    if (ctx.interactionSurface === "telegram" || ctx.allowTelegramDirect === true) {
-      tools.push(...buildTelegramAgentTools());
-    }
     return tools;
   }
 
@@ -182,17 +189,13 @@ export async function assembleAgentTools(
     if (ctx.allowMcpTools === true || (ctx.mcpServerIds?.length ?? 0) > 0) {
       throw new Error("Assistant project automations cannot use MCP connectors.");
     }
-    const tools =
-      ctx.workspaceRoot && ctx.permission !== "none" ? buildCodingTools(ctx.workspaceRoot) : [];
-    if (ctx.interactionSurface === "telegram" || ctx.allowTelegramDirect === true) {
-      tools.push(...buildTelegramAgentTools());
-    }
-    return tools;
+    return ctx.workspaceRoot && ctx.permission !== "none"
+      ? buildCodingTools(ctx.workspaceRoot, undefined, { ownerKey })
+      : [];
   }
 
   const tools: AgentTool[] = [];
   if (ctx.imageInspectionTool) tools.push(ctx.imageInspectionTool);
-  if (ctx.allowTelegramDirect === true) tools.push(...buildTelegramAgentTools());
   if (ctx.computerUse) tools.push(createComputerUseAgentTool(ctx.computerUse));
   if (ctx.computerUse && ctx.formFill) tools.push(createFormFillAgentTool(ctx.formFill));
   if (ctx.permission !== "none" && ctx.browserTools) tools.push(...ctx.browserTools);
@@ -200,8 +203,25 @@ export async function assembleAgentTools(
   if (ctx.allowScheduling !== false) {
     tools.push(
       createAssistantProjectTool(),
-      createAssistantMcpServerTool(undefined, ctx.disabledMcpServerIds),
+      createAssistantMcpServerTool(undefined, ctx.disabledMcpServerIds, ctx.workspaceId),
     );
+    if (
+      sources.listConnectedMcpServers &&
+      ctx.allowMcpTools !== false &&
+      ctx.permission !== "none"
+    ) {
+      const disabled = new Set(ctx.disabledMcpServerIds ?? []);
+      tools.push(
+        createListMcpEventsTool({
+          listConnectedServers: async () => {
+            const entries = await sources.listConnectedMcpServers!();
+            return disabled.size === 0
+              ? entries
+              : entries.filter((entry) => !disabled.has(entry.serverId));
+          },
+        }),
+      );
+    }
   }
   tools.push(...buildSchedulingTools(ctx));
   if (ctx.allowSubagents === true) {
@@ -214,6 +234,7 @@ export async function assembleAgentTools(
     const codingToolOptions = {
       ...(ctx.shellPathPrefix ? { pathPrefix: ctx.shellPathPrefix } : {}),
       ...(ctx.shellLeftovers ? { leftovers: ctx.shellLeftovers } : {}),
+      ...(ownerKey ? { ownerKey } : {}),
     };
     tools.push(
       ...(ctx.pinnedWorkspaceIdentity
@@ -226,27 +247,39 @@ export async function assembleAgentTools(
         : buildCodingTools(ctx.workspaceRoot, undefined, codingToolOptions)),
     );
     if (ctx.shareImage) {
-      tools.push(createShareImageTool({ workspaceRoot: ctx.workspaceRoot, share: ctx.shareImage }));
+      tools.push(
+        createShareImageTool({
+          workspaceRoot: ctx.workspaceRoot,
+          share: ctx.shareImage,
+          ownerKey,
+        }),
+      );
     }
   }
 
-  const webSearchTool = await sources.webSearchToolForGeneration();
-  if (webSearchTool) tools.push(webSearchTool);
-
   // Every skill consumer uses this exact authoritative snapshot.
   const skillsEnabled = () => sources.skillsEnabled();
-  const skillSnapshot =
-    ctx.includeSkillTools !== false && (await skillsEnabled())
-      ? (ctx.skillSnapshot ??
-        (ctx.workspaceId ? await sources.skillSnapshot(ctx.workspaceId) : undefined))
-      : undefined;
+  const [webSearchTool, skillSnapshot, configuredMcpTools] = await Promise.all([
+    sources.webSearchToolForGeneration(),
+    ctx.includeSkillTools !== false
+      ? skillsEnabled().then((enabled) =>
+          enabled
+            ? (ctx.skillSnapshot ??
+              (ctx.workspaceId ? sources.skillSnapshot(ctx.workspaceId) : undefined))
+            : undefined,
+        )
+      : Promise.resolve(undefined),
+    ctx.allowMcpTools !== false ? sources.configuredMcpTools(ctx) : Promise.resolve([]),
+  ]);
+  if (webSearchTool) tools.push(webSearchTool);
+
   if (ctx.includeSkillTools !== false && skillSnapshot) {
     tools.push(...buildSkillTools(skillSnapshot, ctx.permission !== "none", skillsEnabled));
   }
 
   // MCP server tools.
   if (ctx.allowMcpTools !== false) {
-    tools.push(...(await sources.configuredMcpTools(ctx)));
+    tools.push(...configuredMcpTools);
   }
 
   return tools;

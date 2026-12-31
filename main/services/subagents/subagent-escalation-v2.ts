@@ -105,10 +105,7 @@ export function parseSubagentEscalationReply(value: unknown): string | undefined
 
 /** Strictly parse and sanitize `contact_supervisor` tool arguments (fail-closed exact keys). */
 export function parseContactSupervisorParams(value: unknown): ParsedContactSupervisorParams {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(value, ["kind", "summary"], ["options", "blocking"])
-  ) {
+  if (!isRecord(value) || !hasExactKeys(value, ["kind", "summary"], ["options", "blocking"])) {
     throw new Error("Invalid contact_supervisor arguments.");
   }
   const kind = value.kind;
@@ -203,7 +200,10 @@ export function formatNeedDecisionParentNotice(view: SubagentPendingEscalationVi
     });
   }
   const detail = [
-    fenceAsData(`Decision request from helper "${safeLabel}" (${view.runId})`, bodyLines.join("\n")),
+    fenceAsData(
+      `Decision request from helper "${safeLabel}" (${view.runId})`,
+      bodyLines.join("\n"),
+    ),
     `Reply to this helper using subagent({ action: "steer", runId: "${view.runId}", instruction: "<your decision>" }) so it can resume.`,
   ].join("\n\n");
   return { title, summary, detail };
@@ -309,7 +309,10 @@ export class SubagentEscalationRegistryV2 {
     readonly signal?: AbortSignal;
     readonly timeoutMs?: number;
   }):
-    | { readonly accepted: false; readonly reason: "escalation_limit_reached" | "escalation_already_pending" }
+    | {
+        readonly accepted: false;
+        readonly reason: "escalation_limit_reached" | "escalation_already_pending";
+      }
     | {
         readonly accepted: true;
         readonly view: SubagentPendingEscalationView;
@@ -352,7 +355,9 @@ export class SubagentEscalationRegistryV2 {
       kind: input.kind,
       summary: input.summary,
       activity,
-      ...(input.options && input.options.length > 0 ? { options: Object.freeze([...input.options]) } : {}),
+      ...(input.options && input.options.length > 0
+        ? { options: Object.freeze([...input.options]) }
+        : {}),
       createdAt,
       expiresAt: createdAt + waitTimeoutMs,
     });
@@ -466,7 +471,9 @@ export class SubagentEscalationRegistryV2 {
     readonly runId: string;
     readonly escalationId: string;
     readonly reply: string;
-  }): { readonly resolved: true; readonly view: SubagentPendingEscalationView } | { readonly resolved: false; readonly reason: "invalid_reply" | "not_found" | "stale" } {
+  }):
+    | { readonly resolved: true; readonly view: SubagentPendingEscalationView }
+    | { readonly resolved: false; readonly reason: "invalid_reply" | "not_found" | "stale" } {
     const reply = parseSubagentEscalationReply(input.reply);
     if (!reply) return { resolved: false, reason: "invalid_reply" };
     if (
@@ -551,10 +558,7 @@ export class SubagentEscalationRegistryV2 {
     readonly chatId: string;
     readonly workspaceId: string;
   }): SubagentPendingEscalationView[] {
-    if (
-      !isSafeSubagentIdentifier(scope.chatId) ||
-      !isSafeSubagentIdentifier(scope.workspaceId)
-    ) {
+    if (!isSafeSubagentIdentifier(scope.chatId) || !isSafeSubagentIdentifier(scope.workspaceId)) {
       return [];
     }
     const items: SubagentPendingEscalationView[] = [];
@@ -708,8 +712,7 @@ const CONTACT_SUPERVISOR_SCHEMA = Type.Object(
       Type.Array(Type.String(), {
         minItems: MIN_SUBAGENT_ESCALATION_OPTIONS,
         maxItems: MAX_SUBAGENT_ESCALATION_OPTIONS,
-        description:
-          "Optional 2-5 short, distinct choices for need_decision or interview_request.",
+        description: "Optional 2-5 short, distinct choices for need_decision or interview_request.",
       }),
     ),
     blocking: Type.Optional(

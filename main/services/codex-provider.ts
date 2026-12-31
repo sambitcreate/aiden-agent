@@ -26,6 +26,7 @@ import {
   type CodexProviderSnapshot,
 } from "../../renderer/shared/ipc-provider-contracts.js";
 import type { ModelInfo } from "./types.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { OPENAI_CODEX_PROVIDER_ID, type CodexModelSummary, type CodexProviderSnapshot };
 export const OPENAI_CODEX_PROVIDER_LABEL = "ChatGPT / Codex";
@@ -454,7 +455,7 @@ export class CodexProviderService {
     ) {
       const controller = new AbortController();
       const operationGeneration = attempt.credentialGeneration;
-      let operationTimeout: ReturnType<typeof setTimeout> | undefined;
+      const operationTimeoutRef: { current?: ReturnType<typeof setTimeout> } = {};
       // Reconciliation intentionally outlives the bounded public operation.
       // Pi's refresh callback may omit the signal, so a token server can still rotate
       // a one-time token after our deadline. Preserve that valid result only if
@@ -498,7 +499,7 @@ export class CodexProviderService {
       // remains guarded and observed after timeout so a late one-time rotation
       // is not discarded, while this shared slot is released for recovery.
       const promise = waitForAbort(completion, [controller.signal]).finally(() => {
-        if (operationTimeout) clearTimeout(operationTimeout);
+        if (operationTimeoutRef.current) clearTimeout(operationTimeoutRef.current);
         if (this.refreshOperation?.controller === controller) this.refreshOperation = null;
       });
       // Pi may not forward the signal into Codex's refresh fetch. The
@@ -506,7 +507,7 @@ export class CodexProviderService {
       // cannot pin every later retry to the same promise forever. This longer
       // operation deadline is deliberately separate from each caller's short
       // wait below; callers may leave while a healthy shared rotation finishes.
-      operationTimeout = setTimeout(
+      operationTimeoutRef.current = setTimeout(
         () =>
           controller.abort(
             new CodexAuthTimedOutError("ChatGPT credential refresh operation timed out."),
@@ -599,7 +600,7 @@ export class CodexProviderService {
           this.updateLocalAttention(attempt, false);
           throw new CodexRuntimeError(
             "sign_in_required",
-            "Sign in with ChatGPT in Settings → Providers to use Codex.",
+            `Sign in with ChatGPT in ${settingsPathLabel("providers")} to use Codex.`,
           );
         }
         this.updateLocalAttention(attempt, false);
@@ -631,7 +632,7 @@ export class CodexProviderService {
         throw new CodexRuntimeError(
           requiresSignIn ? "sign_in_needs_attention" : "temporarily_unavailable",
           requiresSignIn
-            ? "Your ChatGPT sign-in needs attention. Sign in again in Settings → Providers."
+            ? `Your ChatGPT sign-in needs attention. Sign in again in ${settingsPathLabel("providers")}.`
             : "ChatGPT sign-in could not be refreshed right now. Check your connection and try again.",
         );
       }
@@ -675,10 +676,6 @@ export class CodexProviderService {
 
     await this.prepareRuntimeAuth(model, signal);
     return model;
-  }
-
-  async getAvailableModels(): Promise<readonly Model<Api>[]> {
-    return this.models.getAvailable(OPENAI_CODEX_PROVIDER_ID);
   }
 
   /**
@@ -787,7 +784,10 @@ export class CodexProviderService {
       const prepared = await this.prepareIsolatedStream(model, options);
       const source = provider.streamSimple(prepared.model, normalizeContext(context), {
         ...prepared.options,
-        transport: inProcessCodexTransport(options?.transport, { baseUrl: prepared.model.baseUrl, env: prepared.options.env }),
+        transport: inProcessCodexTransport(options?.transport, {
+          baseUrl: prepared.model.baseUrl,
+          env: prepared.options.env,
+        }),
       });
       void source
         .result()

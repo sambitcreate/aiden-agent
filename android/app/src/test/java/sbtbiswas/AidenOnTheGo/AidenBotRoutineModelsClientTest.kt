@@ -13,7 +13,6 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotRoutineModels
 
 class AidenBotRoutineModelsClientTest {
     private lateinit var server:MockWebServer;private lateinit var client:AidenRemoteClient
@@ -84,12 +83,12 @@ class AidenBotRoutineModelsClientTest {
         val base=listOf(AidenRemoteCapability.BOT_READ,AidenRemoteCapability.BOT_WRITE,AidenRemoteCapability.CHAT_READ)
         val installation=AidenInstallation(instanceId="test",deviceId="phone",name="Host",endpoint=server.url("/api/aiden/v1").toString(),serverSpkiSha256="sha256/test",deviceCapabilities=base,serverCapabilities=base,createdAt=Instant.EPOCH)
         val old=AidenServer(instanceId="test",name="Host",capabilities=base,serverCapabilities=base)
-        assertNull(aidenRequestBotRoutineModels(client,old,installation));assertEquals(0,server.requestCount)
+        assertNull(aidenNegotiateForTest(client,old,installation));assertEquals(0,server.requestCount)
         val offered=old.copy(serverCapabilities=base+AidenRemoteCapability.BOT_ROUTINE_MODELS);val names=JsonArray((base+AidenRemoteCapability.BOT_ROUTINE_MODELS).map{JsonPrimitive(it.rawValue)})
         server.enqueue(ok(buildJsonObject{put("capabilities",names)}));server.enqueue(ok(buildJsonObject{put("instanceId","test");put("name","Host");put("capabilities",names);put("serverCapabilities",names)}))
-        assertTrue(requireNotNull(aidenRequestBotRoutineModels(client,offered,installation)).server.supportsBotRoutineModels)
+        assertTrue(requireNotNull(aidenNegotiateForTest(client,offered,installation)).server.supportsBotRoutineModels)
         assertEquals(listOf("bot:routine-models"),Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject.getValue("accepts").jsonArray.map{it.jsonPrimitive.content});server.takeRequest()
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"code":"invalid_request","message":"Unsupported","requestId":"req_1","retryable":false}}"""))
-        assertNull(aidenRequestBotRoutineModels(client,offered,installation))
+        assertNull(aidenNegotiateForTest(client,offered,installation))
     }
 }

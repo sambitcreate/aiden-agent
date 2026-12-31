@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -67,14 +68,27 @@ test("a workspace summary names the repository root, and only a clean answer say
   assert.equal(nested.info.uncommitted, 1);
 
   const plain = await temporaryDirectory(t);
-  assert.deepEqual(await service.workspaceSummary(plain), { root: await fs.realpath(plain), info: { isRepo: false } });
+  assert.deepEqual(await service.workspaceSummary(plain), {
+    root: await fs.realpath(plain),
+    info: { isRepo: false },
+  });
 
-  await assert.rejects(service.workspaceSummary(path.join(plain, "missing")), "a missing folder is a failure, not a non-repository");
+  await assert.rejects(
+    service.workspaceSummary(path.join(plain, "missing")),
+    "a missing folder is a failure, not a non-repository",
+  );
 
   const corrupt = path.join(await temporaryDirectory(t), "corrupt");
   await fs.mkdir(corrupt);
-  await fs.writeFile(path.join(corrupt, ".git"), "gitdir: /nonexistent/aiden-corrupt-repository\n", "utf8");
-  await assert.rejects(service.workspaceSummary(corrupt), "a broken repository is a failure, not a non-repository");
+  await fs.writeFile(
+    path.join(corrupt, ".git"),
+    "gitdir: /nonexistent/aiden-corrupt-repository\n",
+    "utf8",
+  );
+  await assert.rejects(
+    service.workspaceSummary(corrupt),
+    "a broken repository is a failure, not a non-repository",
+  );
 
   await git(repository, ["checkout", "--detach"]);
   const detached = await service.workspaceSummary(repository);
@@ -149,13 +163,210 @@ test("unpushed commits count what no remote holds, and an unreadable branch is n
   const repository = await createRepository(t);
   const service = new GitService({ cacheTtlMs: 0 });
   await git(repository, ["branch", "work"]);
-  assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 1, "no remote holds it");
+  assert.equal(
+    await service.managedWorktreeUnpushedCommits(repository, "work"),
+    1,
+    "no remote holds it",
+  );
 
   await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
   assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 0);
 
+  // Branch with an explicit upstream counts commits ahead of that upstream directly.
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["branch", "--set-upstream-to=origin/main", "work"]);
+  assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 0);
+  await git(repository, ["checkout", "work"]);
+  await fs.writeFile(path.join(repository, "LOCAL.md"), "ahead\n", "utf8");
+  await git(repository, ["add", "LOCAL.md"]);
+  await git(repository, ["commit", "-m", "local commit"]);
+  assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 1);
+
   // "Zero unpushed" lets a worktree be deleted, so a failed read must not say so.
   await assert.rejects(service.managedWorktreeUnpushedCommits(repository, "no-such-branch"));
+});
+
+test("managedWorktreeStates batches worktrees per repository, matches single-worktree counts, and fails closed on missing branches", async (t) => {
+  const repository = await createRepository(t);
+  const worktreesDir = await temporaryDirectory(t);
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+  // 1) Clean worktree pushed to origin/main
+  const cleanPath = path.join(worktreesDir, "wt-clean");
+  await git(repository, ["worktree", "add", "-b", "feat-clean", cleanPath, "HEAD"]);
+
+  // 2) Dirty worktree (modified + untracked) pushed to origin/main
+  const dirtyPath = path.join(worktreesDir, "wt-dirty");
+  await git(repository, ["worktree", "add", "-b", "feat-dirty", dirtyPath, "HEAD"]);
+  await fs.writeFile(path.join(dirtyPath, "UNTRACKED.txt"), "hello\n", "utf8");
+
+  // 3) Unpushed worktree with explicit upstream tracking origin/main
+  const unpushedUpstreamPath = path.join(worktreesDir, "wt-unpushed-up");
+  await git(repository, [
+    "worktree",
+    "add",
+    "-b",
+    "feat-unpushed-up",
+    unpushedUpstreamPath,
+    "HEAD",
+  ]);
+  await git(unpushedUpstreamPath, ["branch", "--set-upstream-to=origin/main", "feat-unpushed-up"]);
+  await fs.writeFile(path.join(unpushedUpstreamPath, "UP.txt"), "1\n", "utf8");
+  await git(unpushedUpstreamPath, ["add", "UP.txt"]);
+  await git(unpushedUpstreamPath, ["commit", "-m", "ahead of upstream"]);
+
+  // 4) Unpushed worktree without upstream (2 commits ahead of all remotes)
+  const unpushedNoUpPath = path.join(worktreesDir, "wt-unpushed-noup");
+  await git(repository, ["worktree", "add", "-b", "feat-unpushed-noup", unpushedNoUpPath, "HEAD"]);
+  await fs.writeFile(path.join(unpushedNoUpPath, "A.txt"), "1\n", "utf8");
+  await git(unpushedNoUpPath, ["add", "A.txt"]);
+  await git(unpushedNoUpPath, ["commit", "-m", "local 1"]);
+  await fs.writeFile(path.join(unpushedNoUpPath, "B.txt"), "2\n", "utf8");
+  await git(unpushedNoUpPath, ["add", "B.txt"]);
+  await git(unpushedNoUpPath, ["commit", "-m", "local 2"]);
+
+  // Count git subprocess invocations via a thin wrapper to verify repository batching.
+  const spawnLog = path.join(worktreesDir, "git-spawns.log");
+  const wrapper = path.join(worktreesDir, "git-count-wrapper.mjs");
+  await fs.writeFile(
+    wrapper,
+    [
+      "#!/usr/bin/env node",
+      "import { appendFileSync } from 'node:fs';",
+      "import { spawnSync } from 'node:child_process';",
+      `appendFileSync(${JSON.stringify(spawnLog)}, process.argv.slice(2).join(' ') + '\\n');`,
+      "const result = spawnSync('git', process.argv.slice(2), { env: process.env, stdio: 'inherit' });",
+      "if (result.error) throw result.error;",
+      "process.exit(result.status ?? 1);",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper });
+  const targets = [
+    { repositoryPath: repository, worktreePath: cleanPath, branch: "feat-clean" },
+    { repositoryPath: repository, worktreePath: dirtyPath, branch: "feat-dirty" },
+    {
+      repositoryPath: repository,
+      worktreePath: unpushedUpstreamPath,
+      branch: "feat-unpushed-up",
+    },
+    { repositoryPath: repository, worktreePath: unpushedNoUpPath, branch: "feat-unpushed-noup" },
+    { repositoryPath: repository, worktreePath: cleanPath, branch: "no-such-branch" },
+  ];
+
+  const batched = await service.managedWorktreeStates(targets);
+  assert.deepEqual(batched[0], { uncommitted: 0, unpushed: 0 });
+  assert.deepEqual(batched[1], { uncommitted: 1, unpushed: 0 });
+  assert.deepEqual(batched[2], { uncommitted: 0, unpushed: 1 });
+  assert.deepEqual(batched[3], { uncommitted: 0, unpushed: 2 });
+  assert.equal(batched[4], null, "missing branch fails closed so gitStateKnown becomes false");
+
+  // Confirm exact parity with single-worktree methods for valid targets.
+  const plainService = new GitService({ cacheTtlMs: 0 });
+  for (let index = 0; index < 4; index += 1) {
+    const target = targets[index]!;
+    const [dirty, unpushed] = await Promise.all([
+      plainService.managedWorktreeDirtyState(target.repositoryPath, target.worktreePath),
+      plainService.managedWorktreeUnpushedCommits(target.repositoryPath, target.branch),
+    ]);
+    assert.deepEqual(batched[index], { uncommitted: dirty.uncommitted, unpushed });
+  }
+
+  // Verify shared repo discovery + for-each-ref ran once for the whole group.
+  const spawns = (await fs.readFile(spawnLog, "utf8")).trim().split("\n").filter(Boolean);
+  const revParseSpawns = spawns.filter((line) => line.startsWith("rev-parse "));
+  const forEachRefSpawns = spawns.filter((line) => line.startsWith("for-each-ref "));
+  assert.equal(revParseSpawns.length, 1, "repository discovery runs once per repositoryPath");
+  assert.equal(forEachRefSpawns.length, 1, "for-each-ref runs once per repositoryPath");
+  assert.ok(spawns.length <= 10, `expected <= 10 git spawns for 5 targets, saw ${spawns.length}`);
+
+  // Aborted signal spawns zero processes and returns all null.
+  const beforeAbortCount = spawns.length;
+  const aborted = new AbortController();
+  aborted.abort();
+  const skipped = await service.managedWorktreeStates(targets, { signal: aborted.signal });
+  assert.deepEqual(skipped, [null, null, null, null, null]);
+  const afterAbortSpawns = (await fs.readFile(spawnLog, "utf8")).trim().split("\n").filter(Boolean);
+  assert.equal(
+    afterAbortSpawns.length,
+    beforeAbortCount,
+    "aborted batch spawns zero git processes",
+  );
+});
+
+test("managedWorktreeStates isolates an interior worktree probe failure without dropping neighbours", async (t) => {
+  const repository = await createRepository(t);
+  const worktreesDir = await temporaryDirectory(t);
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const firstPath = path.join(worktreesDir, "wt-first");
+  const thirdPath = path.join(worktreesDir, "wt-third");
+  await git(repository, ["worktree", "add", "-b", "feat-first", firstPath, "HEAD"]);
+  await git(repository, ["worktree", "add", "-b", "feat-third", thirdPath, "HEAD"]);
+  await fs.writeFile(path.join(thirdPath, "DIRTY.txt"), "dirty\n", "utf8");
+
+  const service = new GitService({ cacheTtlMs: 0 });
+  const batched = await service.managedWorktreeStates([
+    { repositoryPath: repository, worktreePath: firstPath, branch: "feat-first" },
+    {
+      repositoryPath: repository,
+      worktreePath: path.join(worktreesDir, "wt-missing"),
+      branch: "feat-first",
+    },
+    { repositoryPath: repository, worktreePath: thirdPath, branch: "feat-third" },
+  ]);
+  assert.deepEqual(batched[0], { uncommitted: 0, unpushed: 0 });
+  assert.equal(batched[1], null, "the interior probe failure fails closed");
+  assert.deepEqual(batched[2], { uncommitted: 1, unpushed: 0 });
+});
+
+test("managedWorktreeStates falls back to per-worktree probes when a repository ref listing overflows", async (t) => {
+  const repository = await createRepository(t);
+  const worktreesDir = await temporaryDirectory(t);
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const cleanPath = path.join(worktreesDir, "wt-clean");
+  const dirtyPath = path.join(worktreesDir, "wt-dirty");
+  await git(repository, ["worktree", "add", "-b", "feat-clean", cleanPath, "HEAD"]);
+  await git(repository, ["worktree", "add", "-b", "feat-dirty", dirtyPath, "HEAD"]);
+  await fs.writeFile(path.join(dirtyPath, "DIRTY.txt"), "dirty\n", "utf8");
+  for (let index = 0; index < 12; index += 1) {
+    await git(repository, ["branch", `extra-${String(index).padStart(2, "0")}`]);
+  }
+  for (let index = 0; index < 6; index += 1) {
+    await git(repository, ["update-ref", `refs/remotes/origin/old-${index}`, "HEAD"]);
+  }
+
+  const spawnLog = path.join(worktreesDir, "git-fallback-spawns.log");
+  const wrapper = path.join(worktreesDir, "git-fallback-wrapper.mjs");
+  await fs.writeFile(
+    wrapper,
+    [
+      "#!/usr/bin/env node",
+      "import { appendFileSync } from 'node:fs';",
+      "import { spawnSync } from 'node:child_process';",
+      `appendFileSync(${JSON.stringify(spawnLog)}, process.argv.slice(2).join(' ') + '\\n');`,
+      "const result = spawnSync('git', process.argv.slice(2), { env: process.env, stdio: 'inherit' });",
+      "if (result.error) throw result.error;",
+      "process.exit(result.status ?? 1);",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper, maxBufferBytes: 800 });
+  const batched = await service.managedWorktreeStates([
+    { repositoryPath: repository, worktreePath: cleanPath, branch: "feat-clean" },
+    { repositoryPath: repository, worktreePath: dirtyPath, branch: "feat-dirty" },
+  ]);
+  assert.deepEqual(batched[0], { uncommitted: 0, unpushed: 0 });
+  assert.deepEqual(batched[1], { uncommitted: 1, unpushed: 0 });
+  const spawns = (await fs.readFile(spawnLog, "utf8")).trim().split("\n").filter(Boolean);
+  assert.ok(
+    spawns.some((line) => line.startsWith("for-each-ref --format=%(refname) refs/remotes")),
+    "an over-cap repository listing falls back to per-worktree probes",
+  );
 });
 
 async function persistRemovalJournal(
@@ -1183,10 +1394,7 @@ test("GitService gives pre-push hooks their own timeout budget while keeping Git
     setUpstream: false,
   });
   assert.equal(firstResult.warning, undefined);
-  assert.equal(
-    await git(remote, ["rev-parse", "refs/heads/main"]),
-    firstCapability.expectedHead,
-  );
+  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), firstCapability.expectedHead);
 
   // 2. Once the hook finishes, a stalled transport is cut off strictly by pushTimeoutMs (400ms),
   // never inheriting the long prePushHookTimeoutMs (10_000ms).
@@ -1235,10 +1443,7 @@ test("GitService gives pre-push hooks their own timeout budget while keeping Git
     transportElapsedMs < 4_500,
     `expected transport deadline (~400ms) instead of hook deadline (10_000ms); took ${transportElapsedMs}ms`,
   );
-  assert.equal(
-    await git(remote, ["rev-parse", "refs/heads/main"]),
-    secondCapability.expectedHead,
-  );
+  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), secondCapability.expectedHead);
 
   // 3. A pre-push hook that stalls past prePushHookTimeoutMs still fails closed with timeout.
   await fs.writeFile(path.join(repository, "third.txt"), "third commit\n");
@@ -1266,10 +1471,7 @@ test("GitService gives pre-push hooks their own timeout budget while keeping Git
     }),
     (error) => error instanceof GitServiceError && error.code === "timeout",
   );
-  assert.equal(
-    await git(remote, ["rev-parse", "refs/heads/main"]),
-    secondCapability.expectedHead,
-  );
+  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), secondCapability.expectedHead);
 });
 
 test("GitService does not treat a rejected push as success when the remote was already exact", async (t) => {
@@ -1762,7 +1964,11 @@ test("GitService rechecks cancellation after post-push branch reads before setti
     const result = await operation;
     assert.match(result.warning ?? "", /cancelled request did not change the local upstream/);
     assert.equal(result.upstreamSet, false);
-    assert.equal(upstreamMutationAttempts, 0, "post-read cancellation must skip the upstream mutation");
+    assert.equal(
+      upstreamMutationAttempts,
+      0,
+      "post-read cancellation must skip the upstream mutation",
+    );
     assert.equal(
       await git(repository, ["for-each-ref", "--format=%(upstream:short)", "refs/heads/main"]),
       "",
@@ -4630,18 +4836,33 @@ test("GitService lets a cancelled read leave the queue behind a slow mutation", 
   const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper });
   const mutation = service.createBranch(repository, "feature/slow");
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (await fs.access(started).then(() => true, () => false)) break;
+    if (
+      await fs.access(started).then(
+        () => true,
+        () => false,
+      )
+    )
+      break;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   const controller = new AbortController();
   const read = service.worktrees(repository, controller.signal);
-  const settled = read.then(() => Date.now(), () => Date.now());
+  const settled = read.then(
+    () => Date.now(),
+    () => Date.now(),
+  );
   // Let repository discovery finish so the read is queued behind the mutation.
   await new Promise((resolve) => setTimeout(resolve, 500));
   const abortedAt = Date.now();
   controller.abort();
-  await assert.rejects(read, (error: unknown) => error instanceof GitServiceError && error.code === "aborted");
-  assert.ok((await settled) - abortedAt < 1_000, "the cancelled read must not wait for the push-length mutation");
+  await assert.rejects(
+    read,
+    (error: unknown) => error instanceof GitServiceError && error.code === "aborted",
+  );
+  assert.ok(
+    (await settled) - abortedAt < 1_000,
+    "the cancelled read must not wait for the push-length mutation",
+  );
   await mutation;
   assert.equal(await git(repository, ["branch", "--show-current"]), "feature/slow");
 });
@@ -4754,10 +4975,11 @@ printf 'hook data must survive\\n' > "$checkout/hook-sentinel.txt"
   await git(repository, ["config", "core.hooksPath", hooks]);
   const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper });
   // Simulate a post-add setup failure so rollback must inspect the new checkout.
-  (service as unknown as { persistWorktreeOwnership: () => Promise<void> }).persistWorktreeOwnership =
-    async () => {
-      throw new GitServiceError("command_failed", "simulated post-add setup failure");
-    };
+  (
+    service as unknown as { persistWorktreeOwnership: () => Promise<void> }
+  ).persistWorktreeOwnership = async () => {
+    throw new GitServiceError("command_failed", "simulated post-add setup failure");
+  };
 
   await assert.rejects(
     service.createWorktree(repository, root, "codex/hook-sentinel"),
@@ -4977,7 +5199,9 @@ test("GitService fails soft for non-repositories", async (t) => {
 
 function gitReadGate() {
   let resolve!: () => void;
-  const promise = new Promise<void>(done => { resolve = done; });
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 }
 
@@ -4985,8 +5209,14 @@ function gitReadGate() {
 // parser. Held responses below exercise races without scheduler-based sleeps.
 function observeGitCommands(service: GitService) {
   const runner = service as unknown as {
-    run(cwd: string, args: string[], options?: { signal?: AbortSignal }): Promise<{
-      stdout: string; stderr: string; exitCode: number;
+    run(
+      cwd: string,
+      args: string[],
+      options?: { signal?: AbortSignal },
+    ): Promise<{
+      stdout: string;
+      stderr: string;
+      exitCode: number;
     }>;
   };
   const original = runner.run.bind(service);
@@ -5003,31 +5233,39 @@ test("GitService shares cold consumers and validates discovery without warm subp
   const service = new GitService({ cacheTtlMs: 60_000 });
   const { commands } = observeGitCommands(service);
   const results = await Promise.all(Array.from({ length: 10 }, () => service.info(repository)));
-  assert.ok(results.every(info => info.branch === "main" && info.uncommitted === 0));
+  assert.ok(results.every((info) => info.branch === "main" && info.uncommitted === 0));
   assert.equal(commands.length, 4, "one discovery and status flight for all consumers");
   commands.length = 0;
   for (let i = 0; i < 10; i++) assert.equal((await service.info(repository)).branch, "main");
   assert.equal(commands.length, 0, "warm reads validate filesystem identity without Git processes");
-  t.diagnostic("10 concurrent cold info reads: 4 commands; 10 sequential warm info reads: 0 commands (baseline warm: 30)");
+  t.diagnostic(
+    "10 concurrent cold info reads: 4 commands; 10 sequential warm info reads: 0 commands (baseline warm: 30)",
+  );
 });
 
 test("GitService shares info with branches but keeps external status freshness", async (t) => {
   const repository = await createRepository(t);
   const service = new GitService({ cacheTtlMs: 0 });
   const { commands } = observeGitCommands(service);
-  const [info, branches] = await Promise.all([service.info(repository), service.branches(repository)]);
+  const [info, branches] = await Promise.all([
+    service.info(repository),
+    service.branches(repository),
+  ]);
   assert.equal(info.branch, branches.current);
-  assert.equal(commands.filter(args => args[0] === "status").length, 1);
+  assert.equal(commands.filter((args) => args[0] === "status").length, 1);
   commands.length = 0;
   await fs.writeFile(path.join(repository, "external.txt"), "external edit\n");
   assert.equal((await service.info(repository)).uncommitted, 1);
-  assert.equal(commands.filter(args => args[0] === "rev-parse").length, 1);
-  assert.equal(commands.filter(args => args[0] === "status").length, 1);
+  assert.equal(commands.filter((args) => args[0] === "rev-parse").length, 1);
+  assert.equal(commands.filter((args) => args[0] === "status").length, 1);
   await git(repository, ["switch", "-c", "external-ref"]);
   assert.equal((await service.info(repository)).branch, "external-ref");
   await git(repository, ["remote", "add", "example", "https://example.invalid/repo.git"]);
   assert.equal((await service.info(repository)).hasRemote, true);
-  assert.ok(commands.some(args => args[0] === "rev-parse"), "config changes rediscover routing");
+  assert.ok(
+    commands.some((args) => args[0] === "rev-parse"),
+    "config changes rediscover routing",
+  );
 });
 
 test("GitService does not let one cancelled subscriber cancel another", async (t) => {
@@ -5039,13 +5277,19 @@ test("GitService does not let one cancelled subscriber cancel another", async (t
   const release = gitReadGate();
   runner.run = async (cwd, args, options) => {
     const result = await original(cwd, args, options);
-    if (args[0] === "status") { started.resolve(); await release.promise; }
+    if (args[0] === "status") {
+      started.resolve();
+      await release.promise;
+    }
     return result;
   };
   const owner = new AbortController();
   const healthy = new AbortController();
   const first = service.info(repository, owner.signal);
-  const rejected = assert.rejects(first, (error) => error instanceof GitServiceError && error.code === "aborted");
+  const rejected = assert.rejects(
+    first,
+    (error) => error instanceof GitServiceError && error.code === "aborted",
+  );
   const second = service.info(repository, healthy.signal);
   try {
     await started.promise;
@@ -5053,8 +5297,13 @@ test("GitService does not let one cancelled subscriber cancel another", async (t
     await rejected;
     release.resolve();
     assert.equal((await second).branch, "main");
-    assert.equal(commands.filter(args => args[0] === "status").length, 1);
-  } finally { release.resolve(); owner.abort(); healthy.abort(); await Promise.allSettled([first, second]); }
+    assert.equal(commands.filter((args) => args[0] === "status").length, 1);
+  } finally {
+    release.resolve();
+    owner.abort();
+    healthy.abort();
+    await Promise.allSettled([first, second]);
+  }
 });
 
 test("GitService abandons cancelled flights and does not publish their late cache results", async (t) => {
@@ -5078,7 +5327,10 @@ test("GitService abandons cancelled flights and does not publish their late cach
   };
   const owner = new AbortController();
   const pending = service.info(repository, owner.signal);
-  const rejected = assert.rejects(pending, (error) => error instanceof GitServiceError && error.code === "aborted");
+  const rejected = assert.rejects(
+    pending,
+    (error) => error instanceof GitServiceError && error.code === "aborted",
+  );
   try {
     await started.promise;
     owner.abort();
@@ -5090,9 +5342,16 @@ test("GitService abandons cancelled flights and does not publish their late cach
     await drained.promise;
     assert.equal((await service.info(repository)).uncommitted, 1);
     const before = commands.length;
-    await assert.rejects(service.review(repository, owner.signal), error => error instanceof GitServiceError && error.code === "aborted");
+    await assert.rejects(
+      service.review(repository, owner.signal),
+      (error) => error instanceof GitServiceError && error.code === "aborted",
+    );
     assert.equal(commands.length, before, "already-aborted review must not discover a repository");
-  } finally { release.resolve(); owner.abort(); await Promise.allSettled([pending]); }
+  } finally {
+    release.resolve();
+    owner.abort();
+    await Promise.allSettled([pending]);
+  }
 });
 
 test("GitService invalidates read identity for root replacements, aliases and linked pointers", async (t) => {
@@ -5122,7 +5381,10 @@ test("GitService invalidates read identity for root replacements, aliases and li
   assert.equal((await service.info(linked)).branch, "other-branch");
   // A cached display result must not choose a mutation's repository or branch.
   await service.createBranch(linked, "write-after-pointer-change");
-  assert.equal(await git(`${repository}-old`, ["rev-parse", "refs/heads/write-after-pointer-change"]), await git(`${repository}-old`, ["rev-parse", "HEAD"]));
+  assert.equal(
+    await git(`${repository}-old`, ["rev-parse", "refs/heads/write-after-pointer-change"]),
+    await git(`${repository}-old`, ["rev-parse", "HEAD"]),
+  );
   await assert.rejects(git(repository, ["rev-parse", "refs/heads/write-after-pointer-change"]));
 });
 
@@ -5140,9 +5402,13 @@ test("GitService retries a read across root replacement and discovers newly nest
       swapped = true;
       await fs.rename(repository, `${repository}-old`);
       let missingRootError: unknown;
-      try { await original(cwd, ["remote"], options); }
-      catch (error) { missingRootError = error; }
-      finally { await fs.rename(replacement, repository); }
+      try {
+        await original(cwd, ["remote"], options);
+      } catch (error) {
+        missingRootError = error;
+      } finally {
+        await fs.rename(replacement, repository);
+      }
       assert.ok(missingRootError, "the real Git command must fail while its cwd is absent");
       throw missingRootError;
     }
@@ -5163,42 +5429,66 @@ async function observeReviewReads(t: test.TestContext) {
   await probe.close();
   const original = prototype.read;
   const metrics = { active: 0, peak: 0, bytes: 0, calls: 0 };
-  t.mock.method(prototype, "read", async function (this: fs.FileHandle, ...args: Parameters<fs.FileHandle["read"]>) {
-    metrics.active++;
-    metrics.peak = Math.max(metrics.peak, metrics.active);
-    metrics.calls++;
-    try {
-      const result = await Reflect.apply(original, this, args);
-      metrics.bytes += result.bytesRead;
-      return result;
-    } finally { metrics.active--; }
-  });
+  t.mock.method(
+    prototype,
+    "read",
+    async function (this: fs.FileHandle, ...args: Parameters<fs.FileHandle["read"]>) {
+      metrics.active++;
+      metrics.peak = Math.max(metrics.peak, metrics.active);
+      metrics.calls++;
+      try {
+        const result = await Reflect.apply(original, this, args);
+        metrics.bytes += result.bytesRead;
+        return result;
+      } finally {
+        metrics.active--;
+      }
+    },
+  );
   return metrics;
 }
 
 test("GitService bounds wide untracked statistics and reuses verified counts", async (t) => {
   const repository = await createRepository(t);
   const contents = "line\n".repeat(200);
-  for (let i = 0; i < 100; i++) await fs.writeFile(path.join(repository, `file-${String(i).padStart(3, "0")}.txt`), contents);
+  for (let i = 0; i < 100; i++)
+    await fs.writeFile(path.join(repository, `file-${String(i).padStart(3, "0")}.txt`), contents);
   const metrics = await observeReviewReads(t);
   const service = new GitService({ cacheTtlMs: 0, reviewStatsMaxBytes: 10_010 });
   const first = await service.review(repository);
   assert.equal(first.files.length, 100);
   assert.equal(first.summary.additions, 2000);
   assert.equal(first.summary.unavailableStats, 90);
-  assert.equal(first.commit.allowed, true, "display stats budget does not weaken the independent commit snapshot");
+  assert.equal(
+    first.commit.allowed,
+    true,
+    "display stats budget does not weaken the independent commit snapshot",
+  );
   assert.equal(metrics.peak, 1);
   assert.equal(metrics.bytes, 10_000);
   const second = await service.review(repository);
-  assert.equal(second.summary.unavailableStats, 80, "verified cached counts cost no file-read budget");
+  assert.equal(
+    second.summary.unavailableStats,
+    80,
+    "verified cached counts cost no file-read budget",
+  );
   assert.equal(metrics.bytes, 20_000);
   const edited = path.join(repository, "file-000.txt");
   await fs.writeFile(edited, "changed\n");
   const third = await service.review(repository);
-  assert.equal(third.files.find(file => file.path === "file-000.txt")?.additions, 1);
+  assert.equal(third.files.find((file) => file.path === "file-000.txt")?.additions, 1);
   assert.notEqual(third.commit.snapshot, first.commit.snapshot);
-  await assert.rejects(service.commit(repository, { message: "Stale budgeted review", expectedSnapshot: first.commit.snapshot!, mode: "all" }), error => error instanceof GitServiceError && error.code === "stale_snapshot");
-  t.diagnostic(`100 untracked files of 1,000 bytes; first refresh: 10,000 fallback bytes, peak 1 read, 90 explicitly unavailable stats`);
+  await assert.rejects(
+    service.commit(repository, {
+      message: "Stale budgeted review",
+      expectedSnapshot: first.commit.snapshot!,
+      mode: "all",
+    }),
+    (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
+  );
+  t.diagnostic(
+    `100 untracked files of 1,000 bytes; first refresh: 10,000 fallback bytes, peak 1 read, 90 explicitly unavailable stats`,
+  );
 });
 
 test("GitService cancels bounded line inspection and rejects post-stat growth counts", async (t) => {
@@ -5212,26 +5502,40 @@ test("GitService cancels bounded line inspection and rejects post-stat growth co
   const original = prototype.read;
   const owner = new AbortController();
   let calls = 0;
-  t.mock.method(prototype, "read", async function (this: fs.FileHandle, ...args: Parameters<fs.FileHandle["read"]>) {
-    const result = await Reflect.apply(original, this, args);
-    calls++;
-    owner.abort();
-    return result;
-  });
+  t.mock.method(
+    prototype,
+    "read",
+    async function (this: fs.FileHandle, ...args: Parameters<fs.FileHandle["read"]>) {
+      const result = await Reflect.apply(original, this, args);
+      calls++;
+      owner.abort();
+      return result;
+    },
+  );
   const service = new GitService();
-  await assert.rejects(service.review(repository, owner.signal), error => error instanceof GitServiceError && error.code === "aborted");
+  await assert.rejects(
+    service.review(repository, owner.signal),
+    (error) => error instanceof GitServiceError && error.code === "aborted",
+  );
   // Allow cancellation cleanup to close its descriptor before inspecting again.
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 1);
   t.mock.restoreAll();
   let grew = false;
   let bytes = 0;
-  t.mock.method(prototype, "read", async function (this: fs.FileHandle, ...args: Parameters<fs.FileHandle["read"]>) {
-    if (!grew) { grew = true; await fs.appendFile(target, "late\n".repeat(100_000)); }
-    const result = await Reflect.apply(original, this, args);
-    bytes += result.bytesRead;
-    return result;
-  });
+  t.mock.method(
+    prototype,
+    "read",
+    async function (this: fs.FileHandle, ...args: Parameters<fs.FileHandle["read"]>) {
+      if (!grew) {
+        grew = true;
+        await fs.appendFile(target, "late\n".repeat(100_000));
+      }
+      const result = await Reflect.apply(original, this, args);
+      bytes += result.bytesRead;
+      return result;
+    },
+  );
   const review = await service.review(repository);
   assert.equal(review.summary.unavailableStats, 1);
   assert.equal(review.files[0].additions, undefined);
@@ -5254,9 +5558,20 @@ test("GitService keeps the default freshness deadline and invalidates linked con
   now += 1001;
   await fs.writeFile(path.join(repository, "external-freshness.txt"), "changed\n");
   assert.equal((await service.info(repository)).uncommitted, 1);
-  assert.equal(commands.length, 4, "the existing one-second TTL still expires discovery and status");
+  assert.equal(
+    commands.length,
+    2,
+    "the existing one-second TTL still expires discovery and status while reusing remote hints",
+  );
+  assert.deepEqual(
+    commands.map((args) => args[0]),
+    ["rev-parse", "status"],
+  );
   await service.createBranch(repository, "fresh-mutation");
-  assert.ok((await service.branches(linked)).branches.includes("fresh-mutation"), "common-directory mutation invalidates a linked consumer immediately");
+  assert.ok(
+    (await service.branches(linked)).branches.includes("fresh-mutation"),
+    "common-directory mutation invalidates a linked consumer immediately",
+  );
 });
 
 test("GitService retries config and linked common-directory changes during discovery", async (t) => {
@@ -5276,7 +5591,11 @@ test("GitService retries config and linked common-directory changes during disco
   };
   await service.info(repository);
   const review = await service.review(repository);
-  assert.equal(review.commit.repositoryRoot, false, "a racing core.worktree change cannot authorize a root-only display capability");
+  assert.equal(
+    review.commit.repositoryRoot,
+    false,
+    "a racing core.worktree change cannot authorize a root-only display capability",
+  );
   assert.equal(await git(repository, ["rev-parse", "--show-toplevel"]), await fs.realpath(other));
 
   await git(repository, ["config", "--unset", "core.worktree"]);
@@ -5296,20 +5615,31 @@ test("GitService retries config and linked common-directory changes during disco
       const pointer = path.join(admin, "commondir");
       await fs.rename(pointer, `${pointer}-old`);
       let missingPointerError: unknown;
-      try { await linkedRun(cwd, ["rev-parse", "--show-toplevel"], options); }
-      catch (error) { missingPointerError = error; }
-      finally {
+      try {
+        await linkedRun(cwd, ["rev-parse", "--show-toplevel"], options);
+      } catch (error) {
+        missingPointerError = error;
+      } finally {
         await fs.writeFile(pointer, `${otherCommon}\n`);
         await fs.rm(`${pointer}-old`);
       }
-      assert.ok(missingPointerError, "discovery must fail while its common-directory pointer is absent");
+      assert.ok(
+        missingPointerError,
+        "discovery must fail while its common-directory pointer is absent",
+      );
       throw missingPointerError;
     }
     return result;
   };
   const branches = await linkedService.branches(linked);
   assert.ok(branches.branches.includes("other-only"));
-  assert.equal(linkedObserver.commands.filter(args => args[0] === "rev-parse" && args[1] === "--is-inside-work-tree").length, 2, "changed commondir must rediscover the mutation epoch owner");
+  assert.equal(
+    linkedObserver.commands.filter(
+      (args) => args[0] === "rev-parse" && args[1] === "--is-inside-work-tree",
+    ).length,
+    2,
+    "changed commondir must rediscover the mutation epoch owner",
+  );
   // Mutation in the new common dir must invalidate the linked display cache.
   await linkedService.createBranch(other, "after-routing-race");
   assert.ok((await linkedService.branches(linked)).branches.includes("after-routing-race"));
@@ -5337,9 +5667,15 @@ test("GitService rejects late cache publications from a replaced root across ali
       const pending = original(cwd, args, options);
       activeCommands.add(pending);
       let result: Awaited<typeof pending>;
-      try { result = await pending; }
-      finally { activeCommands.delete(pending); }
-      const hold = kind === "info" ? args[0] === "status" : args[0] === "for-each-ref" && args.includes("refs/heads");
+      try {
+        result = await pending;
+      } finally {
+        activeCommands.delete(pending);
+      }
+      const hold =
+        kind === "info"
+          ? args[0] === "status"
+          : args[0] === "for-each-ref" && args.includes("refs/heads");
       if (hold && !heldOnce) {
         heldOnce = true;
         // Hold a complete old command batch: this fixture tests late cache
@@ -5355,7 +5691,13 @@ test("GitService rejects late cache publications from a replaced root across ali
       return result;
     };
     const internals = service as unknown as {
-      setCached(cache: unknown, key: string, commonDir: string, value: { branch?: string; current?: string }, identity?: string): void;
+      setCached(
+        cache: unknown,
+        key: string,
+        commonDir: string,
+        value: { branch?: string; current?: string },
+        identity?: string,
+      ): void;
       repositorySignature(paths: string[]): Promise<string | undefined>;
     };
     const setCached = internals.setCached.bind(service);
@@ -5364,9 +5706,10 @@ test("GitService rejects late cache publications from a replaced root across ali
     internals.setCached = (cache, key, commonDir, value, identity) => {
       setCached(cache, key, commonDir, value, identity);
       if (value.branch === "main" && value.current === undefined) oldInfoFinished.resolve();
-      if (readingNewRoot && (kind === "info" ? value.branch === "main" : value.current === "main")) blockNextProof = true;
+      if (readingNewRoot && (kind === "info" ? value.branch === "main" : value.current === "main"))
+        blockNextProof = true;
     };
-    internals.repositorySignature = async paths => {
+    internals.repositorySignature = async (paths) => {
       const result = await signature(paths);
       if (blockNextProof) {
         blockNextProof = false;
@@ -5385,7 +5728,11 @@ test("GitService rejects late cache publications from a replaced root across ali
       readingNewRoot = true;
       newRead = service[kind](alias);
       const value = await newRead;
-      assert.equal("branches" in value ? value.current : value.branch, "after-swap", `${kind} must not reuse the old identity's late result`);
+      assert.equal(
+        "branches" in value ? value.current : value.branch,
+        "after-swap",
+        `${kind} must not reuse the old identity's late result`,
+      );
       if ("branches" in value) assert.ok(value.branches.includes("after-swap"));
       releaseOldProof.resolve();
       const refreshed = await oldRead;
@@ -5416,8 +5763,11 @@ test("GitService keeps nested readers independent across ancestor replacement", 
   runner.run = async (cwd, args, options) => {
     const result = await run(cwd, args, options);
     if (args[0] === "status") {
-      if (!held) { held = true; started.resolve(); await release.promise; }
-      else laterStatus.resolve();
+      if (!held) {
+        held = true;
+        started.resolve();
+        await release.promise;
+      } else laterStatus.resolve();
     }
     return result;
   };
@@ -5433,10 +5783,18 @@ test("GitService keeps nested readers independent across ancestor replacement", 
     // without allowing fixture teardown to strand its held request.
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([laterStatus.promise, new Promise<never>((_, reject) => {
-        timeout = setTimeout(() => reject(new Error("new nested reader joined the previous ancestor's flight")), 5000);
-      })]);
-    } finally { clearTimeout(timeout); }
+      await Promise.race([
+        laterStatus.promise,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error("new nested reader joined the previous ancestor's flight")),
+            5000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
     assert.equal((await later).branch, "new-ancestor");
   } finally {
     release.resolve();
@@ -5464,10 +5822,17 @@ test("GitService verifies cached counts against the file opened after path resol
     return value;
   });
   syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   const raced = await service.review(repository);
   assert.equal(replaced, true);
-  assert.equal(raced.files[0]?.additions, undefined, "a replaced path must not receive the prior inode's cached count");
+  assert.equal(
+    raced.files[0]?.additions,
+    undefined,
+    "a replaced path must not receive the prior inode's cached count",
+  );
   assert.equal(raced.summary.unavailableStats, 1);
   assert.equal((await service.review(repository)).files[0]?.additions, 2);
 });
@@ -5493,16 +5858,27 @@ test("GitService reuses proven snapshot symlink counts without extra budgeted ta
     return value;
   });
   syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   const review = await service.review(repository);
-  assert.equal(review.files[0]?.additions, 1, "stable snapshot data needs no additional statistics byte budget");
+  assert.equal(
+    review.files[0]?.additions,
+    1,
+    "stable snapshot data needs no additional statistics byte budget",
+  );
   assert.equal(reads, 1, "only the independent authoritative snapshot reads the link target");
   for (const target of ["a\nb\n!", "longer-target".repeat(50)]) {
     replaceWith = target;
     reads = 0;
     const raced = await service.review(repository);
     assert.equal(reads, 1);
-    assert.equal(raced.files[0]?.additions, undefined, "same-size and growing replacement links must lose their count proof");
+    assert.equal(
+      raced.files[0]?.additions,
+      undefined,
+      "same-size and growing replacement links must lose their count proof",
+    );
     assert.equal(raced.summary.unavailableStats, 1);
   }
 });
@@ -5527,18 +5903,24 @@ test("GitService never rereads replaced symlink targets against an obsolete byte
   });
   t.mock.method(fsPromises, "readlink", async (...args: Parameters<typeof originalLink>) => {
     const value = await Reflect.apply(originalLink, fsPromises, args);
-    if (snapshotFinished && String(args[0]).endsWith("/racing-link.txt")) fallbackBytes += Buffer.byteLength(value);
+    if (snapshotFinished && String(args[0]).endsWith("/racing-link.txt"))
+      fallbackBytes += Buffer.byteLength(value);
     return value;
   });
   syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   for (const target of ["a\nb\n!", "longer-target".repeat(50)]) {
     snapshotFinished = false;
     replacement = undefined;
     await fs.unlink(link);
     await fs.symlink("first", link);
     const service = new GitService({ reviewStatsMaxBytes: 6 });
-    const internals = service as unknown as { reviewSnapshot(...args: unknown[]): Promise<unknown> };
+    const internals = service as unknown as {
+      reviewSnapshot(...args: unknown[]): Promise<unknown>;
+    };
     const snapshot = internals.reviewSnapshot.bind(service);
     internals.reviewSnapshot = async (...args) => {
       const result = await snapshot(...args);
@@ -5551,10 +5933,12 @@ test("GitService never rereads replaced symlink targets against an obsolete byte
     assert.equal(replacement, undefined, "the fixture must replace the link after fallback lstat");
     assert.equal(review.files[0]?.additions, undefined);
     assert.equal(review.summary.unavailableStats, 1);
-    assert.ok(fallbackBytes <= 6, "fallback target IO must fit the reserved aggregate budget even if the link grows");
+    assert.ok(
+      fallbackBytes <= 6,
+      "fallback target IO must fit the reserved aggregate budget even if the link grows",
+    );
   }
 });
-
 
 test("GitService keeps indirect core.worktree readers independent across ancestor replacement", async (t) => {
   const repository = await createRepository(t);
@@ -5586,7 +5970,12 @@ test("GitService keeps indirect core.worktree readers independent across ancesto
   void earlier.catch(() => undefined);
   let later: ReturnType<typeof service.info> | undefined;
   try {
-    await Promise.race([started.promise, earlier.then(() => { throw new Error("expected status admission"); })]);
+    await Promise.race([
+      started.promise,
+      earlier.then(() => {
+        throw new Error("expected status admission");
+      }),
+    ]);
     const previous = `${checkout}-old`;
     await fs.rename(checkout, previous);
     t.after(() => fs.rm(previous, { recursive: true, force: true }));
@@ -5597,10 +5986,18 @@ test("GitService keeps indirect core.worktree readers independent across ancesto
     later = service.info(repository);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([laterStatus.promise, new Promise<never>((_, reject) => {
-        timeout = setTimeout(() => reject(new Error("indirect checkout joined a prior root's status flight")), 5000);
-      })]);
-    } finally { clearTimeout(timeout); }
+      await Promise.race([
+        laterStatus.promise,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error("indirect checkout joined a prior root's status flight")),
+            5000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
     assert.equal((await later).uncommitted, initialCount + 1);
   } finally {
     release.resolve();
@@ -5629,7 +6026,11 @@ test("GitService validates public info after joining branch-owned status work", 
     return result;
   };
   const internals = service as unknown as {
-    sharedRead<T>(key: string, signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T>;
+    sharedRead<T>(
+      key: string,
+      signal: AbortSignal | undefined,
+      operation: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T>;
   };
   const sharedRead = internals.sharedRead.bind(service);
   const subscriptions = new Map<string, number>();
@@ -5669,12 +6070,272 @@ test("a commit counts once, and a refused commit counts nothing", async (t) => {
   const service = new GitService({ cacheTtlMs: 0 });
   await fs.writeFile(path.join(repository, "changed.txt"), "changed\n");
   const review = await service.review(repository);
-  await service.commit(repository, { expectedSnapshot: review.commit.snapshot!, message: "Counted", mode: "all" });
+  await service.commit(repository, {
+    expectedSnapshot: review.commit.snapshot!,
+    message: "Counted",
+    mode: "all",
+  });
   assert.deepEqual(sent, [{ event: "git_commit", props: {} }]);
 
   await fs.writeFile(path.join(repository, "again.txt"), "again\n");
   await assert.rejects(
-    service.commit(repository, { expectedSnapshot: review.commit.snapshot!, message: "Stale", mode: "all" }),
+    service.commit(repository, {
+      expectedSnapshot: review.commit.snapshot!,
+      message: "Stale",
+      mode: "all",
+    }),
   );
   assert.equal(sent.length, 1);
+});
+
+test("GitService diff uses lightweight snapshots without numstat/var storms and preserves stale_snapshot", async (t) => {
+  const repository = await createRepository(t);
+  await fs.writeFile(path.join(repository, "tracked.txt"), "base\n");
+  await git(repository, ["add", "tracked.txt"]);
+  await git(repository, ["commit", "-m", "Add tracked file"]);
+  await fs.writeFile(path.join(repository, "tracked.txt"), "updated\n");
+  await fs.writeFile(path.join(repository, "untracked.txt"), "brand new\n");
+
+  const service = new GitService({ cacheTtlMs: 60_000 });
+  const review = await service.review(repository);
+  const { commands, runner } = observeGitCommands(service);
+
+  const trackedDiff = await service.diff(repository, {
+    expectedSnapshot: review.commit.snapshot!,
+    path: "tracked.txt",
+  });
+  assert.match(trackedDiff.patch, /\+updated/);
+  assert.ok(commands.length <= 5, `expected <=5 commands on tracked diff, got ${commands.length}`);
+  assert.equal(
+    commands.some((args) => args.includes("--numstat") || args[0] === "var"),
+    false,
+  );
+
+  commands.length = 0;
+  const untrackedDiff = await service.diff(repository, {
+    expectedSnapshot: review.commit.snapshot!,
+    path: "untracked.txt",
+  });
+  assert.match(untrackedDiff.patch, /\+brand new/);
+  assert.ok(
+    commands.length <= 4,
+    `expected <=4 commands on untracked diff, got ${commands.length}`,
+  );
+  assert.equal(
+    commands.some((args) => args[0] === "diff" || args.includes("--verify")),
+    false,
+  );
+
+  // Mid-diff file mutation triggers second-snapshot stale_snapshot rejection.
+  const originalRun = runner.run.bind(service);
+  let mutatedMidDiff = false;
+  runner.run = async (cwd, args, options) => {
+    const res = await originalRun(cwd, args, options);
+    if (!mutatedMidDiff && args[0] === "diff") {
+      mutatedMidDiff = true;
+      await fs.writeFile(path.join(repository, "tracked.txt"), "mutated during diff\n");
+    }
+    return res;
+  };
+  await assert.rejects(
+    service.diff(repository, {
+      expectedSnapshot: review.commit.snapshot!,
+      path: "tracked.txt",
+    }),
+    (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
+  );
+});
+
+test("GitService hashes cold untracked review files in a single pass and batches operation blockers", async (t) => {
+  const repository = await createRepository(t);
+  const coldTarget = path.join(repository, "cold-untracked.txt");
+  const coldContents = "one\ntwo\nthree\n";
+  await fs.writeFile(coldTarget, coldContents);
+
+  const service = new GitService({ cacheTtlMs: 60_000 });
+  const internals = service as unknown as {
+    snapshotFileCache: Map<string, { digest: string; signature: string }>;
+    reviewSnapshot(...args: unknown[]): Promise<unknown>;
+  };
+  let preSeededDigest: string | undefined;
+  const originalReviewSnapshot = internals.reviewSnapshot.bind(service);
+  internals.reviewSnapshot = async (...args) => {
+    const canonicalRepo = await fs.realpath(repository);
+    preSeededDigest = internals.snapshotFileCache.get(
+      `${canonicalRepo}\u0000cold-untracked.txt`,
+    )?.digest;
+    return originalReviewSnapshot(...args);
+  };
+
+  const coldReview = await service.review(repository);
+  const entry = coldReview.files.find((file) => file.path === "cold-untracked.txt");
+  assert.equal(entry?.additions, 3);
+  assert.equal(coldReview.commit.allowed, true);
+  assert.equal(
+    preSeededDigest,
+    createHash("sha256").update(coldContents).digest("hex"),
+    "Phase A must hash cold untracked files in its single read pass before reviewSnapshot runs",
+  );
+
+  // Batched inProgressOperation / commitStateBlocker checks split-index and operation priority in 1 spawn.
+  await fs.writeFile(path.join(repository, ".git", "CHERRY_PICK_HEAD"), "0".repeat(40) + "\n");
+  const cherryPick = await service.review(repository);
+  assert.equal(cherryPick.commit.allowed, false);
+  assert.match(cherryPick.commit.reason ?? "", /cherry-pick/u);
+
+  // MERGE_HEAD takes priority over CHERRY_PICK_HEAD.
+  await fs.writeFile(path.join(repository, ".git", "MERGE_HEAD"), "0".repeat(40) + "\n");
+  const mergeReview = await service.review(repository);
+  assert.match(mergeReview.commit.reason ?? "", /merge/u);
+
+  await fs.rm(path.join(repository, ".git", "MERGE_HEAD"));
+  await fs.rm(path.join(repository, ".git", "CHERRY_PICK_HEAD"));
+  await git(repository, ["update-index", "--split-index"]);
+  const { commands } = observeGitCommands(service);
+  const splitIndexReview = await service.review(repository);
+  assert.equal(splitIndexReview.commit.allowed, false);
+  assert.match(splitIndexReview.commit.reason ?? "", /split-index/u);
+  assert.equal(
+    commands.filter((args) => args[0] === "rev-parse" && args.includes("--git-path")).length,
+    1,
+    "all in-progress operation paths and shared-index-path are checked in 1 rev-parse spawn",
+  );
+});
+
+test("GitService invalidates remote hints on remote set-head and shares branches ref query", async (t) => {
+  const repository = await createRepository(t);
+  const canonicalRepository = await fs.realpath(repository);
+  const remote = path.join(path.dirname(repository), "upstream.git");
+  await fs.mkdir(remote);
+  await git(remote, ["init", "--bare", "--initial-branch=trunk"]);
+  await git(repository, ["branch", "-m", "trunk"]);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const service = new GitService({ cacheTtlMs: 1_000 });
+
+  assert.equal((await service.info(repository)).hasRemote, false);
+
+  await git(repository, ["remote", "add", "origin", remote]);
+  await git(repository, ["push", "-u", "origin", "trunk"]);
+  await git(repository, ["remote", "set-url", "origin", "https://example.invalid/acme/demo.git"]);
+  now += 1_500;
+  const afterPush = await service.info(repository);
+  assert.equal(afterPush.hasRemote, true);
+  assert.equal(afterPush.defaultBranch, undefined);
+  assert.equal(
+    service.cachedRepositoryIdentity(canonicalRepository)?.canonicalKey,
+    "example.invalid/acme/demo",
+  );
+
+  await git(repository, ["remote", "set-head", "origin", "trunk"]);
+  now += 1_500;
+  const afterSetHead = await service.info(repository);
+  assert.equal(afterSetHead.defaultBranch, "trunk");
+
+  // Expire infoCache TTL while remote hints stay valid -> steady-state info uses 2 commands and retains identity.
+  now += 1_500;
+  const { commands } = observeGitCommands(service);
+  const steadyInfo = await service.info(repository);
+  assert.equal(steadyInfo.hasRemote, true);
+  assert.equal(steadyInfo.defaultBranch, "trunk");
+  assert.equal(
+    service.cachedRepositoryIdentity(canonicalRepository)?.canonicalKey,
+    "example.invalid/acme/demo",
+  );
+  assert.deepEqual(
+    commands.map((args) => args[0]),
+    ["rev-parse", "status"],
+  );
+
+  // branches() uses 1 combined for-each-ref covering both refs/heads and refs/remotes.
+  commands.length = 0;
+  now += 1_500;
+  const branches = await service.branches(repository);
+  assert.ok(branches.branches.includes("trunk"));
+  assert.ok(branches.remoteBranches.includes("origin/trunk"));
+  assert.equal(commands.filter((args) => args[0] === "for-each-ref").length, 1);
+});
+
+test("GitService inspectPushCapability batches remote config for dotted remotes and excludes pushurl-only entries", async (t) => {
+  const repository = await createRepository(t);
+  const remote = path.join(path.dirname(repository), "dotted.git");
+  await fs.mkdir(remote);
+  await git(remote, ["init", "--bare", "--initial-branch=main"]);
+  await git(repository, ["remote", "add", "My.Team.Remote", remote]);
+  await git(repository, ["config", "remote.My.Team.Remote.receivepack", "git-receive-pack"]);
+  await git(repository, ["config", "remote.My.Team.Remote.proxyAuthMethod", "anyauth"]);
+  await git(repository, ["config", "remote.onlypush.pushurl", remote]);
+  await git(repository, ["push", "-u", "My.Team.Remote", "main"]);
+
+  await fs.writeFile(path.join(repository, "README.md"), "ahead\n");
+  await git(repository, ["add", "README.md"]);
+  await git(repository, ["commit", "-m", "Ahead commit"]);
+
+  const service = new GitService({ cacheTtlMs: 0 });
+  const { commands } = observeGitCommands(service);
+  const capability = await service.pushCapability(repository);
+  assert.equal(capability.allowed, true);
+  assert.deepEqual(capability.remotes, ["My.Team.Remote"]);
+  assert.equal(capability.suggestedRemote, "My.Team.Remote");
+  assert.equal(
+    commands.some((args) => args[0] === "remote" && args.length === 1),
+    false,
+  );
+
+  const pushed = await service.push(repository, {
+    remote: "My.Team.Remote",
+    destinationBranch: "main",
+    expectedBranch: capability.branch!,
+    expectedHead: capability.expectedHead!,
+    expectedRemoteIdentity: capability.remoteIdentities["My.Team.Remote"]!,
+    setUpstream: false,
+  });
+  assert.equal(pushed.branch, "main");
+});
+
+test("GitService comparisonDiff verifies refs directly, handles renames, and detects stale commits", async (t) => {
+  const repository = await createRepository(t);
+  await fs.writeFile(path.join(repository, "old-name.txt"), "hello world\n");
+  await git(repository, ["add", "old-name.txt"]);
+  await git(repository, ["commit", "-m", "Add old-name.txt"]);
+  await git(repository, ["switch", "-c", "feature"]);
+  await git(repository, ["mv", "old-name.txt", "new-name.txt"]);
+  await git(repository, ["commit", "-m", "Rename file"]);
+
+  const service = new GitService({ cacheTtlMs: 60_000 });
+  const comparison = await service.compare(repository, "refs/heads/main");
+  const { commands } = observeGitCommands(service);
+
+  const renameDiff = await service.comparisonDiff(repository, {
+    targetRef: "refs/heads/main",
+    expectedHead: comparison.expectedHead,
+    expectedTarget: comparison.expectedTarget,
+    mergeBase: comparison.mergeBase,
+    path: "new-name.txt",
+  });
+  assert.match(renameDiff.patch, /rename from old-name\.txt/);
+  assert.match(renameDiff.patch, /rename to new-name\.txt/);
+  assert.ok(
+    commands.length <= 6,
+    `expected <=6 commands on comparisonDiff, got ${commands.length}`,
+  );
+  assert.equal(
+    commands.some((args) => args[0] === "rev-list" || args.includes("--numstat")),
+    false,
+  );
+
+  // Moving HEAD causes stale_snapshot rejection instead of serving stale comparison.
+  await fs.writeFile(path.join(repository, "extra.txt"), "extra\n");
+  await git(repository, ["add", "extra.txt"]);
+  await git(repository, ["commit", "-m", "Advance HEAD"]);
+  await assert.rejects(
+    service.comparisonDiff(repository, {
+      targetRef: "refs/heads/main",
+      expectedHead: comparison.expectedHead,
+      expectedTarget: comparison.expectedTarget,
+      mergeBase: comparison.mergeBase,
+      path: "new-name.txt",
+    }),
+    (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
+  );
 });

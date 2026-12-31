@@ -9,7 +9,8 @@ import Foundation
 extension AidenRemoteCapability {
     /// Revision 72: the device may start Live voice calls through the host
     /// (`/live`). A Mac offers it only to phones, and only while it can hold a
-    /// call; it is asked for alone so an older Mac does not refuse the batch.
+    /// call; phones negotiate it with the other advertised opt-ins and fall back per-group on refusal
+    /// so an older Mac does not reject the whole batch.
     static let liveVoice = Self(rawValue: "live:voice")
 }
 

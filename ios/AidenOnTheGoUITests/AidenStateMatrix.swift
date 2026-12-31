@@ -83,7 +83,30 @@ enum AidenStateMatrix {
         }
         app.launchArguments = arguments + extraArguments
         app.launch()
+        if launchedWithoutArguments(app) {
+            XCTContext.runActivity(named: "Relaunch: iOS had started the app without the launch arguments") { _ in
+                app.terminate()
+                app.launch()
+            }
+        }
         return app
+    }
+
+    /// Whether the app on screen never got its launch arguments. When Xcode
+    /// installs the app, iOS starts it in the background for any Live Activity
+    /// an earlier test left behind. If that start comes first, `launch()` joins
+    /// that process and its arguments are dropped. Every scenario pairs a
+    /// computer, so a first screen with none is that process. Only the first
+    /// launch after an install can lose this race, so launching again is enough.
+    private static func launchedWithoutArguments(_ app: XCUIApplication) -> Bool {
+        let noComputers = app.staticTexts["No computers connected"].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if noComputers.exists { return true }
+            if firstScreen(in: app).exists { return noComputers.exists }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return false
     }
 
     /// The saved navigation a launch starts from: only a tab, no chat open.
@@ -326,6 +349,69 @@ enum AidenStateMatrix {
         guard isChats else { return }
         let filter = chatsFilter(title, in: app)
         if filter.waitForExistence(timeout: 10), !filter.isSelected { filter.tap() }
+    }
+
+    /// Opens Workspaces and returns its New chat button. A tab tap that lands
+    /// while the app is still settling after launch can be lost, so the tab is
+    /// tried once more before the test fails. The failure names what was on
+    /// screen and keeps a screenshot and the element tree in the `.xcresult`.
+    static func newChatButton(
+        in app: XCUIApplication,
+        testCase: XCTestCase,
+        timeout: TimeInterval = 15,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        // On a Duo the page's header carries compose rather than the navigation bar.
+        let compose = app.buttons["New chat"].firstMatch
+        // Chats' header has a New chat button too, so compose only counts
+        // once Workspaces is the chosen tab or its root is showing.
+        func workspacesCompose(within seconds: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            repeat {
+                let onWorkspaces = tab("Workspaces", in: app).isSelected || tabRoot("Workspaces", in: app).exists
+                if onWorkspaces, compose.exists { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            } while Date() < deadline
+            return false
+        }
+        openArea("Workspaces", in: app)
+        if workspacesCompose(within: timeout) { return compose }
+        openArea("Workspaces", in: app)
+        if workspacesCompose(within: 5) { return compose }
+        capture("no-new-chat-button", in: testCase)
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "no-new-chat-button-tree"
+        tree.lifetime = .keepAlways
+        testCase.add(tree)
+        XCTFail("No New chat button after opening Workspaces twice: \(screenState(of: app))", file: file, line: line)
+        return compose
+    }
+
+    /// A one-line account of the screen, for failure messages.
+    static func screenState(of app: XCUIApplication) -> String {
+        let running = switch app.state {
+        case .runningForeground: "in the foreground"
+        case .runningBackground, .runningBackgroundSuspended: "in the background"
+        case .notRunning: "not running"
+        default: "in an unknown state"
+        }
+        let workspaces = tab("Workspaces", in: app)
+        let tabState = workspaces.exists
+            ? "Workspaces tab \(workspaces.isSelected ? "selected" : "not selected")"
+            : "no Workspaces tab"
+        let bars = app.navigationBars.allElementsBoundByIndex.map(\.identifier).filter { !$0.isEmpty }
+        let drawer = app.buttons["Close menu"].exists ? "drawer open" : "drawer closed"
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let alertState = alert.exists ? "system alert \"\(alert.label)\"" : "no system alert"
+        return [
+            "app \(running)",
+            tabState,
+            tabRoot("Workspaces", in: app).exists ? "at the Workspaces root" : "not at the Workspaces root",
+            bars.isEmpty ? "no navigation bars" : "navigation bars \(bars)",
+            drawer,
+            alertState,
+        ].joined(separator: "; ")
     }
 
     /// The recents the dock's chosen tab opens when it's tapped again.

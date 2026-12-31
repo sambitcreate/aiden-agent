@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { types as utilTypes } from "node:util";
 import { hasExactKeys } from "../shared/guards.js";
 import { isUnproxiedPlainObject, snapshotPlainRecord } from "../shared/plain-record.js";
-import { botConnectionCapabilityIdentity, parseBotConnectionAccessIdentity, type BotConnectionAccessIdentity } from "./bot-connection-capability-identity.js";
+import { BASE_PRIVATE_WIRE_KEYS, normalizePrivateWireKey } from "../shared/private-wire-keys.js";
+import {
+  botConnectionCapabilityIdentity,
+  parseBotConnectionAccessIdentity,
+  type BotConnectionAccessIdentity,
+} from "./bot-connection-capability-identity.js";
 import {
   BOT_CAPABILITY_LIMITS,
   BOT_FULL_ACCESS_NOTICE_VERSION,
@@ -40,79 +45,7 @@ export const BOT_ORDINARY_CAPABILITY_KINDS = [
 export type BotOrdinaryCapabilityKind = (typeof BOT_ORDINARY_CAPABILITY_KINDS)[number];
 
 const EXACT_SHA256 = /^[a-f0-9]{64}$/u;
-const PRIVATE_PUBLIC_KEYS = new Set([
-  "credential",
-  "credentials",
-  "secret",
-  "secrets",
-  "apikey",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "header",
-  "headers",
-  "endpoint",
-  "path",
-  "prompt",
-  "instructions",
-  "openinggreeting",
-  "argument",
-  "arguments",
-  "args",
-  "toolargument",
-  "toolarguments",
-  "toolargs",
-  "result",
-  "results",
-  "toolresult",
-  "toolresults",
-  "reasoning",
-  "reasoningcontent",
-  "authorization",
-  "credentialdigest",
-  "providerfingerprint",
-  "mcpserverbindings",
-  "folderpath",
-  "repositorypath",
-  "worktreepath",
-  "worktreegitdir",
-  "ownershiptoken",
-  "worktreedevice",
-  "worktreeinode",
-  "createdfromhead",
-  "canonicalpath",
-  "absolutepath",
-  "scriptpath",
-  "managedhomepath",
-  "managedworkspacepath",
-  "workspacepath",
-  "bothomepath",
-  "systemprompt",
-  "skillcontent",
-  "skillcontents",
-  "skillpath",
-  "skillpaths",
-  "providercredential",
-  "mcpcredential",
-  "connectioncredential",
-  "authorizationheader",
-  "accessidentity",
-  "providerheaders",
-  "mcpheaders",
-  "connectionheaders",
-  "providerapikey",
-  "mcpapikey",
-  "connectionapikey",
-  "credentialmaterial",
-  "assetfilename",
-  "avatarassetfilename",
-  "temporaryasseturl",
-  "temporaryurl",
-  "environment",
-  "stdout",
-  "stderr",
-  "fingerprint",
-]);
+const PRIVATE_PUBLIC_KEYS = new Set([...BASE_PRIVATE_WIRE_KEYS, "accessidentity", "fingerprint"]);
 
 const UNSAFE_PUBLIC_TEXT = [
   /(?:^|[\s('"`])(?:~\/|\/(?:Users|Volumes|private|var|tmp|home|etc)\/)/u,
@@ -291,10 +224,6 @@ export interface BotCapabilityCatalogSnapshot {
   catalog: BotCapabilityCatalog;
   /** Main-only exact facts. This object must never cross IPC or Remote API. */
   resources: BotCapabilityCatalogResources;
-}
-
-function normalizeKey(value: string): string {
-  return value.replace(/[-_.\s]/gu, "").toLocaleLowerCase("en-US");
 }
 
 function assertPlainRecord(
@@ -716,7 +645,12 @@ function parseConnections(
       "connectionFingerprint",
       "tools",
     ]);
-    if (Object.keys(connection).length !== 5 + Number(connection.description !== undefined) + Number(connection.accessIdentity !== undefined)) {
+    if (
+      Object.keys(connection).length !==
+      5 +
+        Number(connection.description !== undefined) +
+        Number(connection.accessIdentity !== undefined)
+    ) {
       throw new Error(`Bot connection ${connectionIndex} is incomplete.`);
     }
     const sourceId = privateIdentity(connection.sourceId, `Bot connection ${connectionIndex}`);
@@ -787,7 +721,10 @@ function parseConnections(
     const toolsetFingerprint = botCapabilityFactsFingerprint(
       tools.map(({ name, exactFingerprint }) => ({ name, exactFingerprint })),
     );
-    const accessIdentity = parseBotConnectionAccessIdentity(connection.accessIdentity, { sourceId, tools });
+    const accessIdentity = parseBotConnectionAccessIdentity(connection.accessIdentity, {
+      sourceId,
+      tools,
+    });
     const exactFingerprint = botCapabilityFactsFingerprint({
       connectionFingerprint,
       toolsetFingerprint,
@@ -808,7 +745,12 @@ function parseConnections(
       exactFingerprint,
       tools,
       option: optionFrom(
-        safeOpaqueId(mint, "connection", botConnectionCapabilityIdentity({ sourceId, accessIdentity }), exactFingerprint),
+        safeOpaqueId(
+          mint,
+          "connection",
+          botConnectionCapabilityIdentity({ sourceId, accessIdentity }),
+          exactFingerprint,
+        ),
         connection.label as string,
         available,
         connection.description as string | undefined,
@@ -1024,7 +966,7 @@ export function assertSafeBotCapabilityCatalogProjection(
     }
     if (!candidate || typeof candidate !== "object") return;
     for (const [key, child] of Object.entries(candidate as Record<string, unknown>)) {
-      if (PRIVATE_PUBLIC_KEYS.has(normalizeKey(key))) {
+      if (PRIVATE_PUBLIC_KEYS.has(normalizePrivateWireKey(key))) {
         throw new Error("Bot capability catalog contains private main-process data.");
       }
       visit(child);
@@ -1176,7 +1118,9 @@ export function assertSafeBotCapabilityCatalogProjection(
     shellAvailable: catalog.shellAvailable,
     connections: catalog.connections as BotCapabilityOption[],
     skills: catalog.skills as BotCapabilityOption[],
-    ...(catalog.skillsEnabled === undefined ? {} : { skillsEnabled: catalog.skillsEnabled as boolean }),
+    ...(catalog.skillsEnabled === undefined
+      ? {}
+      : { skillsEnabled: catalog.skillsEnabled as boolean }),
     otherCapabilities: catalog.otherCapabilities as BotCapabilityOption[],
   });
   if (catalog.revision !== expectedRevision) {

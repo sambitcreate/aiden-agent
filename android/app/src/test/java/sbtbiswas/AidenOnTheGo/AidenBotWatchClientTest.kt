@@ -5,7 +5,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.jsonArray
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotWatches
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import java.time.Instant
 import okhttp3.OkHttpClient
@@ -59,18 +58,18 @@ class AidenBotWatchClientTest {
             endpoint = server.url("/api/aiden/v1").toString(), serverSpkiSha256 = "sha256/test",
             deviceCapabilities = base, serverCapabilities = base, createdAt = Instant.EPOCH)
         val old = AidenServer(instanceId = "test_instance", name = "Host", capabilities = base, serverCapabilities = base)
-        assertNull(aidenRequestBotWatches(client, old, installation)); assertEquals(0, server.requestCount)
+        assertNull(aidenNegotiateForTest(client, old, installation)); assertEquals(0, server.requestCount)
         val offered = old.copy(serverCapabilities = base + AidenRemoteCapability.BOT_WATCHES)
         server.enqueue(ok("""{"capabilities":["bot:read","bot:write","bot:watches"]}"""))
         server.enqueue(ok("""{"instanceId":"test_instance","name":"Host","capabilities":["bot:read","bot:write","bot:watches"],"serverCapabilities":["bot:read","bot:write","bot:watches"]}"""))
-        val granted = requireNotNull(aidenRequestBotWatches(client, offered, installation))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offered, installation))
         assertTrue(granted.server.supportsBotWatches)
         val ask = server.takeRequest()
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(listOf("bot:watches"), Json.parseToJsonElement(ask.body.readUtf8()).jsonObject.getValue("accepts").jsonArray.map { it.jsonPrimitive.content })
         server.takeRequest()
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"code":"invalid_request","message":"Unsupported","requestId":"req_1","retryable":false}}"""))
-        assertNull(aidenRequestBotWatches(client, offered, installation))
+        assertNull(aidenNegotiateForTest(client, offered, installation))
         assertEquals(3, server.requestCount)
     }
 

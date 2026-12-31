@@ -4,7 +4,11 @@
 // fakes, and `designCanvas:designSystemChanged` broadcasts are pushed by hand.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
+import {
+  emitBotTestNotification,
+  installBotTestIpc,
+  type BotTestIpcCall,
+} from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -17,7 +21,13 @@ afterEach(() => cleanup());
 const CHANGED = "designCanvas:designSystemChanged";
 const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
-const okReply = (hash: string): DesignSystemReply => ({ status: "ok", appRoot: "web", path: "web/DESIGN.md", hash, tokens: [] });
+const okReply = (hash: string): DesignSystemReply => ({
+  status: "ok",
+  appRoot: "web",
+  path: "web/DESIGN.md",
+  hash,
+  tokens: [],
+});
 
 /** `designSystem` answers `okReply("h<n>")` for its n-th call, unless the test holds the answers. */
 function designSystemApi(options: { hold?: boolean } = {}) {
@@ -32,9 +42,15 @@ function designSystemApi(options: { hold?: boolean } = {}) {
   return { handler, held, count: () => count };
 }
 
-const reads = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:designSystem");
+const reads = (calls: BotTestIpcCall[]) =>
+  calls.filter((call) => call.channel === "designCanvas:designSystem");
 const watches = (calls: BotTestIpcCall[]) =>
-  calls.filter((call) => call.channel === "designCanvas:stylesWatch").map((call) => ({ chatId: call.args[0], ...(call.args[1] as { seq: number; appRoots: string[] }) }));
+  calls
+    .filter((call) => call.channel === "designCanvas:stylesWatch")
+    .map((call) => ({
+      chatId: call.args[0],
+      ...(call.args[1] as { seq: number; appRoots: string[] }),
+    }));
 const hashOf = (state: ReturnType<typeof useDesignSystemRead>) =>
   state.status === "ready" && "hash" in state.reply ? state.reply.hash : state.status;
 
@@ -45,7 +61,10 @@ test("a mounted frame reads once and shows the reply", async () => {
   assert.equal(result.current.status, "loading");
   await waitFor(() => assert.equal(hashOf(result.current), "h1"));
   await flush();
-  assert.deepEqual(reads(calls).map((call) => call.args), [[{ chatId: "chat-1", appRoot: "web" }]]);
+  assert.deepEqual(
+    reads(calls).map((call) => call.args),
+    [[{ chatId: "chat-1", appRoot: "web" }]],
+  );
 });
 
 test("a designSystemChanged for its workspace and app root reads again; one for another workspace doesn't", async () => {
@@ -57,7 +76,11 @@ test("a designSystemChanged for its workspace and app root reads again; one for 
   act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "admin" }));
   act(() => emitBotTestNotification(CHANGED, { appRoot: "web" }));
   await flush();
-  assert.equal(reads(calls).length, 1, "another workspace's, another app's and a malformed broadcast read nothing");
+  assert.equal(
+    reads(calls).length,
+    1,
+    "another workspace's, another app's and a malformed broadcast read nothing",
+  );
   assert.equal(hashOf(result.current), "h1");
   act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web" }));
   await waitFor(() => assert.equal(hashOf(result.current), "h2"));
@@ -77,10 +100,18 @@ test("a watchFailed broadcast marks that app root failed and reads again", async
   await waitFor(() => assert.equal(hashOf(result.current.read), "h1"));
   await flush();
   assert.deepEqual([...result.current.watch.failed], []);
-  act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-2", appRoot: "web", watchFailed: true }));
+  act(() =>
+    emitBotTestNotification(CHANGED, { workspaceId: "ws-2", appRoot: "web", watchFailed: true }),
+  );
   await flush();
-  assert.deepEqual([...result.current.watch.failed], [], "another workspace's failure isn't this canvas's");
-  act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web", watchFailed: true }));
+  assert.deepEqual(
+    [...result.current.watch.failed],
+    [],
+    "another workspace's failure isn't this canvas's",
+  );
+  act(() =>
+    emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web", watchFailed: true }),
+  );
   await waitFor(() => assert.equal(hashOf(result.current.read), "h2"));
   assert.deepEqual([...result.current.watch.failed], ["web"]);
   assert.equal(reads(calls).length, 2);
@@ -109,9 +140,12 @@ test("a reply for an older read is dropped when a newer one started", async () =
 test("a read that lands after the frame moved to another app root or unmounted is dropped", async () => {
   const api = designSystemApi({ hold: true });
   installBotTestIpc({ "designCanvas:designSystem": api.handler });
-  const { result, rerender, unmount } = renderHook(({ appRoot }) => useDesignSystemRead("chat-1", "ws-1", appRoot, true), {
-    initialProps: { appRoot: "web" },
-  });
+  const { result, rerender, unmount } = renderHook(
+    ({ appRoot }) => useDesignSystemRead("chat-1", "ws-1", appRoot, true),
+    {
+      initialProps: { appRoot: "web" },
+    },
+  );
   await waitFor(() => assert.equal(api.held.length, 1));
   rerender({ appRoot: "admin" });
   await waitFor(() => assert.equal(api.held.length, 2));
@@ -137,7 +171,19 @@ test("an unavailable answer or a failed read is unavailable", async () => {
 });
 
 const styles = (id: string, appRoot: string, over: Partial<DesignFrame> = {}): DesignFrame =>
-  ({ id, kind: "styles", title: appRoot, x: 0, y: 0, w: 960, h: 720, pageId: "page-1", appRoot, createdBy: "person", ...over }) as DesignFrame;
+  ({
+    id,
+    kind: "styles",
+    title: appRoot,
+    x: 0,
+    y: 0,
+    w: 960,
+    h: 720,
+    pageId: "page-1",
+    appRoot,
+    createdBy: "person",
+    ...over,
+  }) as DesignFrame;
 
 test("the watch list is the app roots of the shown page's styles frames, sent with a growing seq, and [] when the canvas hides", async () => {
   const frames: DesignFrame[] = [
@@ -152,9 +198,12 @@ test("the watch list is the app roots of the shown page's styles frames, sent wi
   assert.deepEqual(stylesFrameRoots(frames, "page-3"), []);
 
   const calls = installBotTestIpc({ "designCanvas:stylesWatch": () => ({ failed: [] }) });
-  const { rerender, unmount } = renderHook(({ roots, shown }) => useStylesWatch("chat-1", "ws-1", roots, shown), {
-    initialProps: { roots: stylesFrameRoots(frames, "page-1"), shown: true },
-  });
+  const { rerender, unmount } = renderHook(
+    ({ roots, shown }) => useStylesWatch("chat-1", "ws-1", roots, shown),
+    {
+      initialProps: { roots: stylesFrameRoots(frames, "page-1"), shown: true },
+    },
+  );
   await flush();
   // The same roots in a new array send nothing new.
   rerender({ roots: ["web", "docs"], shown: true });
@@ -178,7 +227,8 @@ test("the watch list is the app roots of the shown page's styles frames, sent wi
       ["chat-1", []],
     ],
   );
-  for (let index = 1; index < sent.length; index += 1) assert.ok(sent[index]!.seq > sent[index - 1]!.seq, `seq grows at ${index}`);
+  for (let index = 1; index < sent.length; index += 1)
+    assert.ok(sent[index]!.seq > sent[index - 1]!.seq, `seq grows at ${index}`);
   // A canvas mounted later for the same chat keeps growing the seq, so main never ignores it.
   renderHook(() => useStylesWatch("chat-1", "ws-1", ["web"], true));
   await flush();
@@ -188,10 +238,15 @@ test("the watch list is the app roots of the shown page's styles frames, sent wi
 
 test("main's failed roots are shown, an unavailable or failed call marks every root, and a late answer for an older list is dropped", async () => {
   const answers: Array<(value: unknown) => void> = [];
-  installBotTestIpc({ "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)) });
-  const { result, rerender } = renderHook(({ roots }) => useStylesWatch("chat-1", "ws-1", roots, true), {
-    initialProps: { roots: ["web", "docs"] },
+  installBotTestIpc({
+    "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)),
   });
+  const { result, rerender } = renderHook(
+    ({ roots }) => useStylesWatch("chat-1", "ws-1", roots, true),
+    {
+      initialProps: { roots: ["web", "docs"] },
+    },
+  );
   await waitFor(() => assert.equal(answers.length, 1));
   rerender({ roots: ["web", "docs", "admin"] });
   await waitFor(() => assert.equal(answers.length, 2));
@@ -211,16 +266,23 @@ test("main's failed roots are shown, an unavailable or failed call marks every r
       throw new Error("gone");
     },
   });
-  const { result: failed } = renderHook(() => useStylesWatch("chat-1", "ws-1", ["web", "docs"], true));
+  const { result: failed } = renderHook(() =>
+    useStylesWatch("chat-1", "ws-1", ["web", "docs"], true),
+  );
   await waitFor(() => assert.deepEqual([...failed.current.failed], ["web", "docs"]));
 });
 
 test("a canvas hidden and shown again on the same roots shows no old failure while the new watch's answer is out", async () => {
   const answers: Array<(value: unknown) => void> = [];
-  installBotTestIpc({ "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)) });
-  const { result, rerender } = renderHook(({ shown }) => useStylesWatch("chat-1", "ws-1", ["web"], shown), {
-    initialProps: { shown: true },
+  installBotTestIpc({
+    "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)),
   });
+  const { result, rerender } = renderHook(
+    ({ shown }) => useStylesWatch("chat-1", "ws-1", ["web"], shown),
+    {
+      initialProps: { shown: true },
+    },
+  );
   await waitFor(() => assert.equal(answers.length, 1));
   await act(async () => answers[0]!({ failed: ["web"] }));
   await waitFor(() => assert.deepEqual([...result.current.failed], ["web"]));
@@ -239,10 +301,14 @@ test("a canvas hidden and shown again on the same roots shows no old failure whi
 
 test("a failure broadcast while a newer list is out still shows once that list's answer lands", async () => {
   const answers: Array<(value: unknown) => void> = [];
-  installBotTestIpc({ "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)) });
+  installBotTestIpc({
+    "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)),
+  });
   const { result } = renderHook(() => useStylesWatch("chat-1", "ws-1", ["web"], true));
   await waitFor(() => assert.equal(answers.length, 1));
-  act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web", watchFailed: true }));
+  act(() =>
+    emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web", watchFailed: true }),
+  );
   await act(async () => answers[0]!({ failed: [] }));
   await flush();
   assert.deepEqual([...result.current.failed], ["web"]);
@@ -259,7 +325,9 @@ test("flag off: nothing is read or watched", async () => {
   }));
   await flush();
   act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web" }));
-  act(() => emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web", watchFailed: true }));
+  act(() =>
+    emitBotTestNotification(CHANGED, { workspaceId: "ws-1", appRoot: "web", watchFailed: true }),
+  );
   await flush();
   assert.equal(result.current.read.status, "unavailable");
   assert.deepEqual([...result.current.watch.failed], []);
@@ -274,16 +342,23 @@ test("flag off: nothing is read or watched", async () => {
 test("6b (M6): incrementing refreshTrigger re-reads DESIGN.md in place without dropping the current reply", async () => {
   const api = designSystemApi({ hold: true });
   const calls = installBotTestIpc({ "designCanvas:designSystem": api.handler });
-  const { result, rerender } = renderHook(({ trigger }) => useDesignSystemRead("chat-1", "ws-1", "web", true, trigger), {
-    initialProps: { trigger: 0 },
-  });
+  const { result, rerender } = renderHook(
+    ({ trigger }) => useDesignSystemRead("chat-1", "ws-1", "web", true, trigger),
+    {
+      initialProps: { trigger: 0 },
+    },
+  );
   await waitFor(() => assert.equal(api.held.length, 1));
   await act(async () => api.held[0]!());
   await waitFor(() => assert.equal(hashOf(result.current), "h1"));
 
   rerender({ trigger: 1 });
   await waitFor(() => assert.equal(api.held.length, 2));
-  assert.equal(hashOf(result.current), "h1", "keeps previous reply visible while refresh is in flight");
+  assert.equal(
+    hashOf(result.current),
+    "h1",
+    "keeps previous reply visible while refresh is in flight",
+  );
   assert.equal(reads(calls).length, 2);
 
   await act(async () => api.held[1]!());

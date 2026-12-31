@@ -43,6 +43,7 @@ import {
   type BoundBotProviderModel,
   type BoundBotCustomSelection,
 } from "./bot-capability-bindings.js";
+import type { BotSecretServiceFailureReason } from "../../renderer/shared/bot-secret-service-errors.js";
 import type { BotCapabilityCatalogSnapshot } from "./bot-capability-catalog-core.js";
 import { inspectBotRoutineModelGrant, type BotRoutineModelGrant } from "./bot-routine-models.js";
 
@@ -178,9 +179,15 @@ export interface BotCapabilityCoreDependencies {
 }
 
 export class BotCapabilityUnavailableError extends Error {
-  constructor(message = "Bot access is unavailable and must be repaired.") {
+  readonly reason?: BotSecretServiceFailureReason;
+
+  constructor(
+    message = "Bot access is unavailable and must be repaired.",
+    reason?: BotSecretServiceFailureReason,
+  ) {
     super(message);
     this.name = "BotCapabilityUnavailableError";
+    if (reason) this.reason = reason;
   }
 }
 
@@ -585,9 +592,27 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
   const notices = value.notices.map((entry) => parseNotice(entry, value.sequence as number));
   const incarnations = parseIncarnations(value.incarnations);
   const legacyMigration = parseLegacyMigration(value.legacyMigration, value.sequence as number);
-  if (value.routineModels !== undefined && (typeof value.routineModels !== "string" || Buffer.byteLength(value.routineModels) > 4 * 1024 * 1024 || value.sequence === 0)) throw new BotCapabilityUnavailableError("Routine model authority storage is invalid.");
-  if (value.peerMessaging !== undefined && (typeof value.peerMessaging !== "string" || Buffer.byteLength(value.peerMessaging) > 2 * 1024 * 1024 || value.sequence === 0)) throw new BotCapabilityUnavailableError("Peer messaging authority storage is invalid.");
-  if (value.urlWatchAuthority !== undefined && (typeof value.urlWatchAuthority !== "string" || Buffer.byteLength(value.urlWatchAuthority) > 1024 * 1024 || value.sequence === 0)) throw new BotCapabilityUnavailableError("URL watch authority storage is invalid.");
+  if (
+    value.routineModels !== undefined &&
+    (typeof value.routineModels !== "string" ||
+      Buffer.byteLength(value.routineModels) > 4 * 1024 * 1024 ||
+      value.sequence === 0)
+  )
+    throw new BotCapabilityUnavailableError("Routine model authority storage is invalid.");
+  if (
+    value.peerMessaging !== undefined &&
+    (typeof value.peerMessaging !== "string" ||
+      Buffer.byteLength(value.peerMessaging) > 2 * 1024 * 1024 ||
+      value.sequence === 0)
+  )
+    throw new BotCapabilityUnavailableError("Peer messaging authority storage is invalid.");
+  if (
+    value.urlWatchAuthority !== undefined &&
+    (typeof value.urlWatchAuthority !== "string" ||
+      Buffer.byteLength(value.urlWatchAuthority) > 1024 * 1024 ||
+      value.sequence === 0)
+  )
+    throw new BotCapabilityUnavailableError("URL watch authority storage is invalid.");
   if (new Set(policies.map(({ botId }) => botId)).size !== policies.length) {
     throw new BotCapabilityUnavailableError(
       "Bot access storage contains duplicate Bot identities.",
@@ -643,7 +668,9 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
     ...(legacyMigration ? { legacyMigration } : {}),
     ...(value.routineModels === undefined ? {} : { routineModels: value.routineModels as string }),
     ...(value.peerMessaging === undefined ? {} : { peerMessaging: value.peerMessaging as string }),
-    ...(value.urlWatchAuthority === undefined ? {} : { urlWatchAuthority: value.urlWatchAuthority as string }),
+    ...(value.urlWatchAuthority === undefined
+      ? {}
+      : { urlWatchAuthority: value.urlWatchAuthority as string }),
   };
 }
 
@@ -703,7 +730,10 @@ export function projectBotAccessView(
     botId,
     revision: policy.revision,
     policyEpoch: `epoch:${policy.policyEpoch}`,
-    summary: policy.accessMode === "full" ? botAccessSummaries(process.platform).full : botAccessSummaries(process.platform).custom,
+    summary:
+      policy.accessMode === "full"
+        ? botAccessSummaries(process.platform).full
+        : botAccessSummaries(process.platform).custom,
   };
   return policy.accessMode === "custom"
     ? { ...base, accessMode: "custom", custom: cloneBotCustomSelection(policy.custom) }
@@ -1046,7 +1076,7 @@ export class BotCapabilityStateEditor {
     botIds: readonly string[];
     archivedBotIds?: readonly string[];
     chats?: readonly { chatId: string; botId: string }[];
-    catalogRevision: string;
+    catalogRevision?: string;
     confirmedExplicitFull: true;
   }): BotAccessView[] {
     if (input.confirmedExplicitFull !== true) {
@@ -1054,7 +1084,6 @@ export class BotCapabilityStateEditor {
         "Legacy Bot migration must explicitly choose Full Access.",
       );
     }
-    const catalogRevision = assertBotRevision(input.catalogRevision, "catalog revision");
     const audit = this.auditBotInventory(input.botIds);
     const authoritativeBots = new Set(input.botIds.map((botId) => assertBotIdentity(botId, "bot")));
     const archivedBots = new Set(
@@ -1098,6 +1127,7 @@ export class BotCapabilityStateEditor {
       }
       return input.botIds.map((botId) => projectBotAccessView(this.state, botId));
     }
+    const catalogRevision = assertBotRevision(input.catalogRevision, "catalog revision");
     const timestamp = this.timestamp();
     for (const botId of audit.missingBotIds) {
       const revision = this.issueRevision("policy");
@@ -1404,8 +1434,12 @@ export class BotCapabilityStateEditor {
     this.assertPolicyRevision(policy, access.expectedBotPolicyRevision);
     if (access.mode === "custom") {
       validateSelectionAgainstCatalog(access.custom, input.catalog, {
-        retainedSkillIds: chat.mode === "custom" ? chat.custom.skillIds
-          : policy.accessMode === "custom" ? policy.custom.skillIds : [],
+        retainedSkillIds:
+          chat.mode === "custom"
+            ? chat.custom.skillIds
+            : policy.accessMode === "custom"
+              ? policy.custom.skillIds
+              : [],
       });
       const model = storedBotModelAuthority(policy);
       if (
@@ -1626,7 +1660,11 @@ export class BotCapabilityStateEditor {
    * the status comes back unchanged. The check and the write are one step, so
    * a review-first choice made just before can't be overwritten.
    */
-  acknowledgeNotice(audienceId: string, value: unknown, options: { keepReviewFirst?: boolean } = {}): BotNoticeStatus {
+  acknowledgeNotice(
+    audienceId: string,
+    value: unknown,
+    options: { keepReviewFirst?: boolean } = {},
+  ): BotNoticeStatus {
     const safeAudienceId = assertNoticeAudience(audienceId);
     const acknowledgement: BotNoticeAcknowledgement = parseBotNoticeAcknowledgement(value);
     const existing = this.state.notices.find((entry) => entry.audienceId === safeAudienceId);
@@ -1797,7 +1835,9 @@ export class BotCapabilityStateEditor {
     routineModelGrant?: BotRoutineModelGrant;
   }): BoundBotCustomSelection | undefined {
     const policy = this.policy(input.botId);
-    const routine = input.routineModelGrant ? inspectBotRoutineModelGrant(input.routineModelGrant) : undefined;
+    const routine = input.routineModelGrant
+      ? inspectBotRoutineModelGrant(input.routineModelGrant)
+      : undefined;
     if (routine && routine.claim.botId !== input.botId) throw new BotCapabilityUnavailableError();
     const model = storedBotModelAuthority(policy);
     if (routine) assertBoundBotProviderModelCurrent(routine.binding, input.snapshot);
@@ -1808,9 +1848,13 @@ export class BotCapabilityStateEditor {
       assertBoundBotProviderModelCurrent(policy.visionModel.binding, input.snapshot);
     }
     if (policy.accessMode === "custom") {
-      const choices = { skillsEnabled: input.skillsEnabled ?? input.snapshot.catalog.skillsEnabled };
+      const choices = {
+        skillsEnabled: input.skillsEnabled ?? input.snapshot.catalog.skillsEnabled,
+      };
       if (routine) {
-        const drift = botCustomSelectionDrift(policy.binding, input.snapshot, choices).filter((issue) => issue.group !== "provider" && issue.group !== "model");
+        const drift = botCustomSelectionDrift(policy.binding, input.snapshot, choices).filter(
+          (issue) => issue.group !== "provider" && issue.group !== "model",
+        );
         if (drift.length) throw new BotCapabilityBindingDriftError(drift);
       } else assertBoundBotCustomSelectionCurrent(policy.binding, input.snapshot, choices);
     }
@@ -1819,7 +1863,18 @@ export class BotCapabilityStateEditor {
       if (chat.botId !== policy.botId) throw new BotCapabilityUnavailableError();
       if (chat.mode === "custom") {
         validateSelectionAgainstCatalog(
-          { ...chat.custom, ...(routine ? { providerId: routine.binding.providerOption.id, modelId: routine.binding.modelOption.id } : {}), ...((input.skillsEnabled ?? input.snapshot.catalog.skillsEnabled) === false ? { skillIds: [] } : {}) },
+          {
+            ...chat.custom,
+            ...(routine
+              ? {
+                  providerId: routine.binding.providerOption.id,
+                  modelId: routine.binding.modelOption.id,
+                }
+              : {}),
+            ...((input.skillsEnabled ?? input.snapshot.catalog.skillsEnabled) === false
+              ? { skillIds: [] }
+              : {}),
+          },
           input.snapshot.catalog,
         );
       }
@@ -1864,4 +1919,3 @@ export function isSafeBotCapabilityState(value: unknown): boolean {
     return false;
   }
 }
-

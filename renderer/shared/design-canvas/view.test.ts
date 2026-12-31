@@ -5,7 +5,12 @@ import test from "node:test";
 import { emptyDesignCanvas } from "./schema.js";
 import { DESIGN_FRESH_VIEWPORT, parseDesignChatView, viewPageId } from "./view.js";
 
-const twoPages = { pages: [{ id: "a", name: "A" }, { id: "b", name: "B" }] };
+const twoPages = {
+  pages: [
+    { id: "a", name: "A" },
+    { id: "b", name: "B" },
+  ],
+};
 
 test("viewPageId falls back to the first page when the view's page is gone, or there is no view", () => {
   assert.equal(viewPageId(twoPages, { pageId: "b" }), "b");
@@ -21,13 +26,24 @@ test("parseDesignChatView clamps zoom to 0.1–4 and refuses a missing pageId or
     pageId: "a",
     viewport: { x: 10, y: -20, zoom: 4 },
   });
-  assert.equal(parseDesignChatView({ pageId: "a", viewport: { x: 0, y: 0, zoom: 0.001 } })?.viewport.zoom, 0.1);
+  assert.equal(
+    parseDesignChatView({ pageId: "a", viewport: { x: 0, y: 0, zoom: 0.001 } })?.viewport.zoom,
+    0.1,
+  );
   assert.deepEqual(
-    parseDesignChatView({ pageId: "a", viewport: { x: 0, y: 0, zoom: 1 }, size: { w: 800, h: 600 } })?.size,
+    parseDesignChatView({
+      pageId: "a",
+      viewport: { x: 0, y: 0, zoom: 1 },
+      size: { w: 800, h: 600 },
+    })?.size,
     { w: 800, h: 600 },
   );
   // A size that is not two positive finite numbers is left out, not fatal.
-  assert.equal(parseDesignChatView({ pageId: "a", viewport: { x: 0, y: 0, zoom: 1 }, size: { w: -1, h: 5 } })?.size, undefined);
+  assert.equal(
+    parseDesignChatView({ pageId: "a", viewport: { x: 0, y: 0, zoom: 1 }, size: { w: -1, h: 5 } })
+      ?.size,
+    undefined,
+  );
 
   for (const bad of [
     null,

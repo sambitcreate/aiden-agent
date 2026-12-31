@@ -4,7 +4,10 @@
 // check (entry, `canvas_page use` and `delete`).
 
 /** Which of `chatIds` are live in `workspaceId`, from one read of the chat index. */
-export type DesignLiveChats = (chatIds: readonly string[], workspaceId: string) => Promise<Set<string>>;
+export type DesignLiveChats = (
+  chatIds: readonly string[],
+  workspaceId: string,
+) => Promise<Set<string>>;
 
 export function createDesignLiveChats(chats: {
   /** The chats of a workspace, from the chat index (`ChatStore.list`). */

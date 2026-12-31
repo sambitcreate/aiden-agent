@@ -15,101 +15,39 @@ import {
   type GenerativeUiThemeSnapshot,
 } from "../lib/generative-ui-theme-snapshot";
 import { AidenActivityMark } from "./aiden-activity-mark";
-import { Button, Callout, Text } from "./ui";
+import { Button, Callout, Text } from "./ui-core";
 import { cn } from "../lib/ui-utils";
 import { VisualCaptionActions, type VisualMenuAction } from "./visual-actions-menu";
+import {
+  INITIAL_VISUAL_HEIGHT,
+  cacheKey,
+  cachedPreview,
+  draftHeights,
+  previewCache,
+  primeInlineVisualPreview,
+  rememberDraftHeight,
+  storePreview,
+  takeDraftHeight,
+  type GuestPromptHandler,
+} from "../lib/html-artifact-preview-cache";
 
-/** Height before the guest first reports its content size. */
-const INITIAL_VISUAL_HEIGHT = 160;
+export { primeInlineVisualPreview, rememberDraftHeight, type GuestPromptHandler };
+
 /** A Tab this recent explains focus arriving in a guest; anything else was a click. */
 const TAB_FOCUS_WINDOW_MS = 500;
-/** Preview tokens live 30 minutes in main; refetch a little before that. */
-const PREVIEW_REUSE_MS = 25 * 60 * 1000;
+/** A visual whose height has not changed for this long has settled, and its height is kept. */
+const VISUAL_HEIGHT_SETTLE_MS = 1_000;
 
-interface CachedPreview {
-  id: string;
-  src: string;
-  height?: number;
-  fetchedAt: number;
-}
-
-/**
- * Last preview URL and measured height per visual. The live response and the
- * settled message render a visual under different parents, so the iframe
- * remounts at stream handoff; this lets the remount reuse the same document
- * and height without another round trip or a layout jump.
- */
-const previewCache = new Map<string, CachedPreview>();
-/** Enough for the visuals a session revisits; an evicted one is fetched again. */
-const MAX_CACHED_PREVIEWS = 64;
-
-function storePreview(key: string, preview: CachedPreview): void {
-  previewCache.delete(key);
-  previewCache.set(key, preview);
-  if (previewCache.size > MAX_CACHED_PREVIEWS) previewCache.delete(previewCache.keys().next().value!);
-}
-
-function cacheKey(chatId: string, mediaId: string): string {
-  return `${chatId}\u0000${mediaId}`;
-}
-
-/** Last height each streaming draft reported, by its public toolCallId. */
-const draftHeights = new Map<string, number>();
-
-/** One use only: call-N ids repeat across turns and chats. */
-function takeDraftHeight(toolCallId: string): number | undefined {
-  const height = draftHeights.get(toolCallId);
-  draftHeights.delete(toolCallId);
-  return height;
-}
-
-export function rememberDraftHeight(toolCallId: string, height: number): void {
-  draftHeights.set(toolCallId, height);
-  if (draftHeights.size > 64) draftHeights.delete(draftHeights.keys().next().value!);
-}
-
-/**
- * Seed the preview main built when it presented this artifact, so the final
- * frame replaces its draft with a loaded document instead of a placeholder.
- */
-export function primeInlineVisualPreview(
-  chatId: string,
-  artifact: ChatHtmlArtifactV1,
-  src: string,
+function postThemeTo(
+  guest: Window,
+  readTheme: () => GenerativeUiThemeSnapshot = readGenerativeUiTheme,
 ): void {
-  const key = cacheKey(chatId, artifact.mediaId);
-  const height = previewCache.get(key)?.height;
-  storePreview(key, { id: artifact.id, src, fetchedAt: Date.now(), ...(height ? { height } : {}) });
-}
-
-function cachedPreview(chatId: string, artifact: ChatHtmlArtifactV1): CachedPreview | undefined {
-  const key = cacheKey(chatId, artifact.mediaId);
-  const cached = previewCache.get(key);
-  if (!cached) return undefined;
-  if (Date.now() - cached.fetchedAt > PREVIEW_REUSE_MS) {
-    previewCache.delete(key);
-    return undefined;
-  }
-  if (cached.id !== artifact.id) return undefined;
-  // Most recently used last, so eviction drops the visual unseen the longest.
-  previewCache.delete(key);
-  previewCache.set(key, cached);
-  return cached;
-}
-
-function postThemeTo(guest: Window, readTheme: () => GenerativeUiThemeSnapshot = readGenerativeUiTheme): void {
   const theme = readTheme();
   guest.postMessage(
     { type: GENERATIVE_UI_THEME_MESSAGE, colorScheme: theme.colorScheme, vars: theme.vars },
     "*",
   );
 }
-
-/**
- * The user confirmed a visual's follow-up on Aiden's own chip. Called only
- * from a click on app UI; a visual's request alone never reaches this.
- */
-export type GuestPromptHandler = (text: string, mediaId: string) => void;
 
 interface HtmlArtifactFrameError {
   kind: "preview" | "export";
@@ -222,7 +160,8 @@ export function HtmlArtifactIframe({
       // A streaming draft never fires load until it completes; the bridge
       // announces itself so the guest is themed from its first paint.
       else if (message.type === "ready") postThemeTo(guest, themeRef.current);
-      else if (message.type === "resize") handlers.current.onHeight?.(clampInlineVisualHeight(message.height));
+      else if (message.type === "resize")
+        handlers.current.onHeight?.(clampInlineVisualHeight(message.height));
       else handlers.current.onPrompt?.(message.text);
     };
     document.addEventListener("keydown", noteTab, true);
@@ -290,12 +229,14 @@ function HtmlArtifactFrameImpl({
   const [src, setSrc] = React.useState<string | null>(
     () => cachedPreview(chatId, artifact)?.src ?? null,
   );
-  const [height, setHeight] = React.useState<number>(
+  const [seededHeight] = React.useState<number | undefined>(
     () =>
       cachedPreview(chatId, artifact)?.height ??
-      (placementCallId ? takeDraftHeight(placementCallId) : undefined) ??
-      INITIAL_VISUAL_HEIGHT,
+      (placementCallId ? takeDraftHeight(placementCallId) : undefined),
   );
+  /** This session already measured the visual (or its draft), which beats a stored height. */
+  const seededRef = React.useRef(seededHeight !== undefined);
+  const [height, setHeight] = React.useState<number>(seededHeight ?? INITIAL_VISUAL_HEIGHT);
   const [settledArtifactId, setSettledArtifactId] = React.useState<string | null>(() =>
     cachedPreview(chatId, artifact)?.height !== undefined ? artifact.id : null,
   );
@@ -331,19 +272,66 @@ function HtmlArtifactFrameImpl({
     setPendingFollowUp(null);
   }, [artifact.mediaId, onGuestPrompt, pendingFollowUp]);
 
+  // The settled height is kept in main so a reload opens the frame at its size
+  // instead of growing it. A mounted frame writes at most twice: when the
+  // guest first stops resizing, and its latest height when it unmounts. Each
+  // write happens only when the height changed, and never from the expanded
+  // view, whose width differs. Window resizes and animated visuals in between
+  // write nothing.
+  const measuredRef = React.useRef(false);
+  const expandedRef = React.useRef(expanded);
+  React.useLayoutEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
+  const persistedHeightRef = React.useRef<number | undefined>(undefined);
+  const pendingHeightRef = React.useRef<number | undefined>(undefined);
+  const persistTimerRef = React.useRef<number | undefined>(undefined);
+  const settledWriteDoneRef = React.useRef(false);
+  React.useLayoutEffect(() => {
+    settledWriteDoneRef.current = false;
+  }, [chatId, artifact.mediaId, artifact.id]);
+  const persistHeight = React.useCallback(() => {
+    persistTimerRef.current = undefined;
+    const next = pendingHeightRef.current;
+    pendingHeightRef.current = undefined;
+    if (next === undefined) return;
+    settledWriteDoneRef.current = true;
+    if (next === persistedHeightRef.current) return;
+    persistedHeightRef.current = next;
+    void chatsApi.rememberHtmlArtifactHeight(chatId, artifact.mediaId, next).catch(() => {
+      // Only the next first paint's size hint is lost.
+    });
+  }, [artifact.mediaId, chatId]);
+  React.useEffect(
+    () => () => {
+      if (persistTimerRef.current !== undefined) window.clearTimeout(persistTimerRef.current);
+      persistHeight();
+    },
+    [persistHeight],
+  );
+
   const recordHeight = React.useCallback(
     (next: number) => {
+      measuredRef.current = true;
       setHeight(next);
       setSettledArtifactId(artifact.id);
       const cached = previewCache.get(cacheKey(chatId, artifact.mediaId));
       if (cached?.id === artifact.id) cached.height = next;
+      if (expandedRef.current) return;
+      pendingHeightRef.current = next;
+      // After the first settled write, the latest height waits for the unmount.
+      if (settledWriteDoneRef.current) return;
+      if (persistTimerRef.current !== undefined) window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = window.setTimeout(persistHeight, VISUAL_HEIGHT_SETTLE_MS);
     },
-    [artifact.id, artifact.mediaId, chatId],
+    [artifact.id, artifact.mediaId, chatId, persistHeight],
   );
 
   React.useEffect(() => {
     if (!src || settledArtifactId === artifact.id) return;
-    if (cachedPreview(chatId, artifact)?.height !== undefined) {
+    if (
+      cachedPreview(chatId, { id: artifact.id, mediaId: artifact.mediaId })?.height !== undefined
+    ) {
       setSettledArtifactId(artifact.id);
       return;
     }
@@ -359,7 +347,7 @@ function HtmlArtifactFrameImpl({
   // preview stays mounted and interactive until the replacement arrives —
   // clearing src here would flash the placeholder on every replace.
   React.useEffect(() => {
-    const cached = cachedPreview(chatId, artifact);
+    const cached = cachedPreview(chatId, { id: artifact.id, mediaId: artifact.mediaId });
     if (cached) {
       // A same-title replace primes the new version's preview before this
       // rerender; navigate the mounted iframe to it in place.
@@ -376,11 +364,20 @@ function HtmlArtifactFrameImpl({
           setError({ kind: "preview", message: "This visualization is no longer available." });
           return;
         }
+        // Open at the height it last settled at, unless the guest (or a
+        // streaming draft) has already measured it in this session.
+        const stored =
+          typeof result.height === "number" && !seededRef.current && !measuredRef.current
+            ? clampInlineVisualHeight(result.height)
+            : undefined;
+        if (typeof result.height === "number") persistedHeightRef.current = result.height;
         storePreview(cacheKey(chatId, artifact.mediaId), {
           id: artifact.id,
           src: result.src,
           fetchedAt: Date.now(),
+          ...(stored === undefined ? {} : { height: stored }),
         });
+        if (stored !== undefined) setHeight(stored);
         setError(null);
         setSrc(result.src);
       })
@@ -477,7 +474,8 @@ function HtmlArtifactFrameImpl({
       aria-labelledby={expanded ? expandedTitleId : captionTitleId}
       className={cn(
         "aiden-html-artifact-popover aiden-inline-visual group/visual relative min-w-0 p-0 text-primary",
-        expanded && "flex max-w-none flex-col overflow-hidden rounded-dialog bg-popover shadow-modal",
+        expanded &&
+          "flex max-w-none flex-col overflow-hidden rounded-dialog bg-popover shadow-modal",
       )}
       data-html-artifact={artifact.mediaId}
       data-inline-visual={artifact.mediaId}
@@ -486,10 +484,7 @@ function HtmlArtifactFrameImpl({
     >
       {expanded ? (
         <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-separator px-5 py-3">
-          <h2
-            id={expandedTitleId}
-            className="min-w-0 flex-1 truncate text-heading2 font-semibold"
-          >
+          <h2 id={expandedTitleId} className="min-w-0 flex-1 truncate text-heading2 font-semibold">
             {artifact.title}
           </h2>
           {exportActions()}
@@ -523,7 +518,10 @@ function HtmlArtifactFrameImpl({
           expanded
             ? undefined
             : offscreenContain
-              ? ({ height, "--inline-visual-intrinsic-height": `${height}px` } as React.CSSProperties)
+              ? ({
+                  height,
+                  "--inline-visual-intrinsic-height": `${height}px`,
+                } as React.CSSProperties)
               : { height }
         }
       >

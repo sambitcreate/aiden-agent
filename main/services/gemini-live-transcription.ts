@@ -67,17 +67,20 @@ class GeminiLiveTranscriptionManager {
   private readonly activeByOwner = new Map<string, string>();
 
   async start(owner: RendererDocumentOwner): Promise<{ sessionId: string }> {
-    await listProvidersWithLegacyPiCredentialMigration();
+    await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
     const settings = await configStore.getSettings();
     const selected = resolveCloudVoiceModel("gemini", settings.voiceModel);
     const resolution = await resolveVoiceProviderNow();
     const resolvedGemini = resolution.kind === "ready" && resolution.provider === "gemini";
     if (!resolvedGemini || !isGeminiLiveTranscriptionModel(selected)) {
-      throw new Error("Select Gemini 3.5 Transcribe Live in Settings → Voice & Speech first.");
+      throw new Error(`Select Gemini 3.5 Transcribe Live in ${settingsPathLabel("voice")} first.`);
     }
     const auth = await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID);
     const key = auth?.auth.apiKey;
-    if (!key) throw new Error("Set up Google Gemini in Settings → Providers to use voice input.");
+    if (!key)
+      throw new Error(
+        `Set up Google Gemini in ${settingsPathLabel("providers")} to use voice input.`,
+      );
     const provider = await providerRegistry.selectionProvider(GOOGLE_PROVIDER_ID);
     if (!provider) throw new Error("Google Gemini provider settings are unavailable.");
 
@@ -88,7 +91,7 @@ class GeminiLiveTranscriptionManager {
     if (previous) this.cancelById(previous);
 
     const id = randomUUID();
-    let record: LiveRecord | undefined;
+    const recordRef: { current?: LiveRecord } = {};
     const ai = new GoogleGenAI({ apiKey: key });
     let rejectStartup = (_error: Error): void => {};
     const startupFailure = new Promise<never>((_resolve, reject) => {
@@ -108,20 +111,21 @@ class GeminiLiveTranscriptionManager {
           },
           callbacks: {
             onmessage: (message: LiveServerMessage) => {
-              if (record) this.onMessage(record, message);
+              if (recordRef.current) this.onMessage(recordRef.current, message);
             },
             onerror: (event: ErrorEvent) => {
               const error = errorFromEvent(event, "Gemini Live transcription failed.");
-              if (record) this.onFailure(record, error);
+              if (recordRef.current) this.onFailure(recordRef.current, error);
               else rejectStartup(error);
             },
             onclose: (event: CloseEvent) => {
               const error = errorFromEvent(event, "Gemini Live transcription closed unexpectedly.");
-              if (!record) {
+              if (!recordRef.current) {
                 rejectStartup(error);
-              } else if (!record.settled) {
-                if (record.finishing && record.transcript.fullText()) void this.settle(record);
-                else this.onFailure(record, error);
+              } else if (!recordRef.current.settled) {
+                if (recordRef.current.finishing && recordRef.current.transcript.fullText())
+                  void this.settle(recordRef.current);
+                else this.onFailure(recordRef.current, error);
               }
             },
           },
@@ -138,7 +142,7 @@ class GeminiLiveTranscriptionManager {
       throw error;
     }
 
-    record = {
+    const record: LiveRecord = {
       id,
       ownerKey: keyForOwner,
       owner,
@@ -151,11 +155,12 @@ class GeminiLiveTranscriptionManager {
       settled: false,
       removeOwnerInvalidation: () => {},
     };
+    recordRef.current = record;
     const ownerBound = bindOwnerInvalidation(
       record,
       owner,
       () => {
-        this.sessions.set(id, record!);
+        this.sessions.set(id, record);
         this.activeByOwner.set(keyForOwner, id);
       },
       () => this.cancelById(id),
@@ -316,4 +321,5 @@ class GeminiLiveTranscriptionManager {
 export const geminiLiveTranscription = new GeminiLiveTranscriptionManager();
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 registerLoadedSubsystem("geminiLiveTranscription", geminiLiveTranscription);

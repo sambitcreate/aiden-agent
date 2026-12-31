@@ -38,14 +38,22 @@ export const folderMemoryMoves = createFolderMemoryMoves({
     await memoryStore.moveScope({ kind: "workspace", id: from }, { kind: "workspace", id: to });
   },
   currentScope: async (workspaceId) => {
-    const workspace = (await configStore.listWorkspaces()).find((candidate) => candidate.id === workspaceId);
-    return workspace?.folderPath && !workspace.noWorkspace ? sharedWorkspaceScopeId(workspace.folderPath) : undefined;
+    const workspace = (await configStore.listWorkspaces()).find(
+      (candidate) => candidate.id === workspaceId,
+    );
+    return workspace?.folderPath && !workspace.noWorkspace
+      ? sharedWorkspaceScopeId(workspace.folderPath)
+      : undefined;
   },
   logError: (message, error) => logger.error("memory", message, error),
 });
 
 /** Record a workspace's folder change before its record is saved. */
-export function beginFolderMemoryMove(workspaceId: string, previousFolderPath: string, nextFolderPath: string) {
+export function beginFolderMemoryMove(
+  workspaceId: string,
+  previousFolderPath: string,
+  nextFolderPath: string,
+) {
   return folderMemoryMoves.begin({
     workspaceId,
     from: sharedWorkspaceScopeId(previousFolderPath),

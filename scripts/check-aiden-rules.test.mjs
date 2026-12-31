@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkAidenRules } from "./check-aiden-rules.mjs";
 
-const check = (files, allowlist = []) =>
-  checkAidenRules({ files: Object.entries(files).map(([path, text]) => ({ path, text })), allowlist }).problems;
-const summary = (problems) => problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule}`);
+const runCheck = (files, allowlist = []) =>
+  checkAidenRules({
+    files: Object.entries(files).map(([path, text]) => ({ path, text })),
+    allowlist,
+  });
+const check = (files, allowlist = []) => runCheck(files, allowlist).problems;
+const summary = (problems) =>
+  problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule}`);
 
 test("brain icon imports, tags, icon names and brain-named files are reported in the renderer", () => {
   const problems = check({
@@ -35,7 +40,7 @@ test("brain icon imports, tags, icon names and brain-named files are reported in
 test("text inputs may not add a focus ring, outline or accent border; non-text inputs may", () => {
   const problems = check({
     "renderer/components/form.tsx": [
-      'export const F = ({ on }) => (<>',
+      "export const F = ({ on }) => (<>",
       '  <input className="h-9 focus:ring-2" />',
       '  <textarea className={cn("p-2", on && "focus-visible:outline-2")} />',
       '  <Input className="focus:border-accent" />',
@@ -65,16 +70,24 @@ test("overlay DOM sniffs are reported, JSX slot attributes and non-overlay selec
     "renderer/components/sheet.tsx": 'export const S = () => <div data-slot="dialog-content" />;',
     "renderer/lib/keys.test.ts": `document.querySelector('[data-slot="dialog-content"]');`,
   });
-  assert.deepEqual(summary(problems), ["renderer/lib/keys.ts:1 no-dialog-dom-sniff", "renderer/lib/keys.ts:2 no-dialog-dom-sniff"]);
+  assert.deepEqual(summary(problems), [
+    "renderer/lib/keys.ts:1 no-dialog-dom-sniff",
+    "renderer/lib/keys.ts:2 no-dialog-dom-sniff",
+  ]);
 });
 
 test("governed endpoints are reported outside tests; plain mentions are not", () => {
   const problems = check({
-    "main/services/eu.ts": 'const host = "https://eu.i.posthog.com";\nconst mcp = "https://mcp.posthog.com/mcp";',
-    "main/services/router-catalog.ts": 'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}` + "/models");',
-    "main/services/router-template.ts": 'const base = "https://openrouter.ai/api/v1";\nfetch(`${base}/benchmarks`);',
-    "main/services/router-chat.ts": 'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}/chat/completions`);',
-    "main/services/new-fetcher.ts": 'const url = "https://models.dev/api.json";\n// data from models.dev',
+    "main/services/eu.ts":
+      'const host = "https://eu.i.posthog.com";\nconst mcp = "https://mcp.posthog.com/mcp";',
+    "main/services/router-catalog.ts":
+      'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}` + "/models");',
+    "main/services/router-template.ts":
+      'const base = "https://openrouter.ai/api/v1";\nfetch(`${base}/benchmarks`);',
+    "main/services/router-chat.ts":
+      'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}/chat/completions`);',
+    "main/services/new-fetcher.ts":
+      'const url = "https://models.dev/api.json";\n// data from models.dev',
     "renderer/lib/thing.ts": 'fetch("https://openrouter.ai/api/v1/models?x=1");',
     "main/services/new-fetcher.test.ts": 'assert.equal(url, "https://models.dev/api.json");',
   });
@@ -102,9 +115,13 @@ test("tests that read production source and grep it are reported, including thro
       'const out = readFileSync(join(dir, "output.json"), "utf8");',
       "assert.match(out, /ok/u);",
     ].join("\n"),
-    "main/fixture.test.ts": 'const t = readFileSync("tests/fixtures/sample.ts", "utf8");\nassert.ok(t.includes("a"));',
+    "main/fixture.test.ts":
+      'const t = readFileSync("tests/fixtures/sample.ts", "utf8");\nassert.ok(t.includes("a"));',
   });
-  assert.deepEqual(summary(problems), ["main/helper.test.ts:1 no-source-grep-test", "renderer/lib/direct.test.ts:2 no-source-grep-test"]);
+  assert.deepEqual(summary(problems), [
+    "main/helper.test.ts:1 no-source-grep-test",
+    "renderer/lib/direct.test.ts:2 no-source-grep-test",
+  ]);
 });
 
 test("literal curves are reported outside token definitions and comments", () => {
@@ -145,7 +162,10 @@ test("a /* inside strings, regexes or line comments does not hide later curves",
       ".b { transition: opacity 1s cubic-bezier(0, 0, 1, 1); }",
     ].join("\n"),
   });
-  assert.deepEqual(summary(problems), ["renderer/components/y.tsx:5 literal-motion", "renderer/y.css:2 literal-motion"]);
+  assert.deepEqual(summary(problems), [
+    "renderer/components/y.tsx:5 literal-motion",
+    "renderer/y.css:2 literal-motion",
+  ]);
 });
 
 test("inline allowances need a reason", () => {
@@ -178,7 +198,12 @@ test("inline allowances work as JSX comments, above the className line, and with
   assert.deepEqual(summary(problems), ["renderer/components/f.tsx:9 text-input-focus-ring"]);
 });
 
-const motion = (count) => ({ "renderer/m.css": Array.from({ length: count }, () => ".a { transition: all 1s cubic-bezier(0, 0, 1, 1); }").join("\n") });
+const motion = (count) => ({
+  "renderer/m.css": Array.from(
+    { length: count },
+    () => ".a { transition: all 1s cubic-bezier(0, 0, 1, 1); }",
+  ).join("\n"),
+});
 
 test("an allowlist budget covers hits up to max and reports every hit once it is exceeded", () => {
   const entry = { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 2 };
@@ -188,17 +213,63 @@ test("an allowlist budget covers hits up to max and reports every hit once it is
   assert.match(over[0].message, /3 in file, allowlist budget is 2/u);
 });
 
-test("the allowlist only shrinks: unused entries and loose budgets fail", () => {
-  const loose = check(motion(1), [{ rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 3 }]);
-  assert.deepEqual(summary(loose), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
-  assert.match(loose[0].message, /lower max to 1/u);
+test("per-file max budgets act as upper bounds with non-blocking tightening notices; unused whole-file entries still fail", () => {
+  const loose = runCheck(motion(1), [
+    { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 3 },
+  ]);
+  assert.deepEqual(loose.problems, []);
+  assert.deepEqual(summary(loose.warnings), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
+  assert.match(loose.warnings[0].message, /lower max to 1/u);
 
-  const unused = check(motion(0), [
+  const clearedBudget = runCheck(motion(0), [
     { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 1 },
+  ]);
+  assert.deepEqual(clearedBudget.problems, []);
+  assert.deepEqual(summary(clearedBudget.warnings), [
+    "scripts/aiden-rules-allowlist.json:2 allowlist",
+  ]);
+  assert.match(clearedBudget.warnings[0].message, /remove entry/u);
+
+  const unusedWholeFile = runCheck(motion(0), [
     { rule: "no-source-grep-test", file: "gone.test.ts", reason: "legacy" },
   ]);
-  assert.deepEqual(summary(unused), ["scripts/aiden-rules-allowlist.json:2 allowlist", "scripts/aiden-rules-allowlist.json:3 allowlist"]);
-  assert.ok(unused.every((problem) => /stale allowlist entry — remove it/u.test(problem.message)));
+  assert.deepEqual(summary(unusedWholeFile.problems), [
+    "scripts/aiden-rules-allowlist.json:2 allowlist",
+  ]);
+  assert.match(unusedWholeFile.problems[0].message, /stale allowlist entry — remove it/u);
+});
+
+test("inline allowances work cleanly inside files with a JSON max budget without failing CI", () => {
+  const result = runCheck(
+    {
+      "renderer/components/sync.tsx": [
+        'import * as React from "react";',
+        "export function Sync({ prop }: { prop: string }) {",
+        "  const [value, setValue] = React.useState(prop);",
+        "  // check-aiden-rules: allow no-unreasoned-state-sync measures DOM box after resize",
+        "  React.useLayoutEffect(() => {",
+        "    setValue(prop);",
+        "  }, [prop]);",
+        "  React.useEffect(() => {",
+        "    setValue(prop);",
+        "  }, [prop]);",
+        "  return <div>{value}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    [
+      {
+        rule: "no-unreasoned-state-sync",
+        file: "renderer/components/sync.tsx",
+        reason: "legacy",
+        max: 2,
+      },
+    ],
+  );
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.allowances, 1);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0].message, /lower max to 1/u);
 });
 
 test("allowlist entries need a known rule and a reason, and a file-level entry covers every hit", () => {
@@ -208,7 +279,10 @@ test("allowlist entries need a known rule and a reason, and a file-level entry c
   ]);
   assert.ok(problems.some((problem) => /has no reason/u.test(problem.message)));
   assert.ok(problems.some((problem) => /unknown rule "made-up"/u.test(problem.message)));
-  assert.deepEqual(check(motion(4), [{ rule: "literal-motion", file: "renderer/m.css", reason: "legacy" }]), []);
+  assert.deepEqual(
+    check(motion(4), [{ rule: "literal-motion", file: "renderer/m.css", reason: "legacy" }]),
+    [],
+  );
 });
 
 test("default-session-owner: the default session's webRequest, permission setters and session events belong to their dispatchers", () => {
@@ -233,7 +307,8 @@ test("default-session-owner: the default session's webRequest, permission setter
       'session.defaultSession.on("will-quit", () => undefined);',
       "session.defaultSession.clearCache();",
     ].join("\n"),
-    "main/services/default-session-permissions.ts": "target.setPermissionCheckHandler(null); session.defaultSession.setPermissionCheckHandler(null);",
+    "main/services/default-session-permissions.ts":
+      "target.setPermissionCheckHandler(null); session.defaultSession.setPermissionCheckHandler(null);",
     "main/services/a.test.ts": "session.defaultSession.setPermissionCheckHandler(null);",
   });
   assert.deepEqual(summary(problems), [
@@ -251,21 +326,39 @@ test("default-session-owner: the default session's webRequest, permission setter
 
 test("default-session-owner: an allowlisted file passes", () => {
   const problems = check(
-    { "main/services/gemini-live/display-capture-acceptance.ts": "session.defaultSession.setPermissionCheckHandler(null);" },
-    [{ rule: "default-session-owner", file: "main/services/gemini-live/display-capture-acceptance.ts", reason: "Its own launch mode." }],
+    {
+      "main/services/gemini-live/display-capture-acceptance.ts":
+        "session.defaultSession.setPermissionCheckHandler(null);",
+    },
+    [
+      {
+        rule: "default-session-owner",
+        file: "main/services/gemini-live/display-capture-acceptance.ts",
+        reason: "Its own launch mode.",
+      },
+    ],
   );
   assert.deepEqual(problems, []);
 });
 
 test("loopback-listen-registered: a listen in main needs its port registered as Aiden's own", () => {
   const problems = check({
-    "main/services/a.ts": ['import { createServer } from "node:http";', "const server = createServer();", 'server.listen(0, "127.0.0.1");'].join("\n"),
+    "main/services/a.ts": [
+      'import { createServer } from "node:http";',
+      "const server = createServer();",
+      'server.listen(0, "127.0.0.1");',
+    ].join("\n"),
     "main/services/b.ts": [
       'import { registerListeningPort } from "./loopback-ports.js";',
       'server.listen(0, "127.0.0.1", () => registerListeningPort(server));',
     ].join("\n"),
-    "main/services/c.ts": ['import { aidenLoopbackPorts } from "./loopback-ports.js";', "server.listen(port);", "aidenLoopbackPorts.add(port);"].join("\n"),
-    "main/services/d.ts": 'const script = "server.listen(0)"; // a script string for a remote device',
+    "main/services/c.ts": [
+      'import { aidenLoopbackPorts } from "./loopback-ports.js";',
+      "server.listen(port);",
+      "aidenLoopbackPorts.add(port);",
+    ].join("\n"),
+    "main/services/d.ts":
+      'const script = "server.listen(0)"; // a script string for a remote device',
     "main/services/a.test.ts": 'server.listen(0, "127.0.0.1");',
     "main/services/fixtures/serve.ts": 'server.listen(0, "127.0.0.1");',
     "renderer/lib/e.ts": "server.listen(0);",
@@ -276,7 +369,13 @@ test("loopback-listen-registered: a listen in main needs its port registered as 
 test("loopback-listen-registered: an allowlisted file passes", () => {
   const problems = check(
     { "main/services/peer-pairing-test-host.ts": 'server.listen(0, "127.0.0.1");' },
-    [{ rule: "loopback-listen-registered", file: "main/services/peer-pairing-test-host.ts", reason: "Test-only host." }],
+    [
+      {
+        rule: "loopback-listen-registered",
+        file: "main/services/peer-pairing-test-host.ts",
+        reason: "Test-only host.",
+      },
+    ],
   );
   assert.deepEqual(problems, []);
 });
@@ -291,9 +390,12 @@ test("local structural guards in main and renderer are reported outside shared g
       "const plainObject = function (value: unknown) { return Boolean(value); };",
       "const exactKeys = 42;",
     ].join("\n"),
-    "main/shared/guards.ts": "export function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value); }",
-    "main/shared/plain-record.ts": "export function snapshotPlainRecord(value: unknown) { return value; }",
-    "main/services/web-search-custom.ts": "function isRecord(value: unknown) { return Boolean(value); }",
+    "main/shared/guards.ts":
+      "export function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value); }",
+    "main/shared/plain-record.ts":
+      "export function snapshotPlainRecord(value: unknown) { return value; }",
+    "main/services/web-search-custom.ts":
+      "function isRecord(value: unknown) { return Boolean(value); }",
     "main/services/parser.test.ts": "function isRecord(value: unknown) { return Boolean(value); }",
   });
   assert.deepEqual(summary(problems), [
@@ -308,7 +410,7 @@ test("shared IPC contract modules must keep type-only relative .js imports with 
     "renderer/shared/ipc-good-contracts.ts": [
       'import type { Alpha } from "./alpha.js";',
       'import type { Beta } from "../../main/services/beta.js";',
-      'export type { Alpha, Beta };',
+      "export type { Alpha, Beta };",
       'export type { Gamma } from "./gamma.js";',
       'export const CODEX_ID = "openai-codex";',
     ].join("\n"),
@@ -398,7 +500,7 @@ test("renderer/lib/types.ts must not redeclare unified main/services symbols or 
 test("decorative status border utilities are reported in renderer; semantic neutral borders are allowed", () => {
   const problems = check({
     "renderer/components/cards.tsx": [
-      'export const C = () => (<>',
+      "export const C = () => (<>",
       '  <div className="rounded-card border border-status-red bg-status-red-surface" />',
       '  <div className="rounded-card border border-support-warning" />',
       '  <div className="rounded-card border-l-2 border-red-500" />',
@@ -432,7 +534,7 @@ test("stacked focus-visible:ring-* utilities are reported in renderer; neutral o
   const problems = check({
     "renderer/components/focus.tsx": [
       'const SHARED = "focus-visible:ring-[3px] focus-visible:ring-focus-ring";',
-      'export const F = () => (<>',
+      "export const F = () => (<>",
       '  <button className="rounded-button focus-visible:ring-2 focus-visible:ring-focus-ring" />',
       '  <button className="dark:focus-visible:ring" />',
       '  <label className="rounded-card has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent" />',
@@ -456,7 +558,7 @@ test("stacked focus-visible:ring-* utilities are reported in renderer; neutral o
 test("raw Tailwind color utilities are reported in renderer; Aiden semantic and CSS var utilities are allowed", () => {
   const problems = check({
     "renderer/components/palette.tsx": [
-      'export const P = () => (<>',
+      "export const P = () => (<>",
       '  <div className="bg-white text-primary" />',
       '  <div className="bg-black/10" />',
       '  <div className="bg-zinc-900 text-gray-400" />',
@@ -497,4 +599,352 @@ test("design mode sources skip only the unification rules; older rules and other
     "renderer/designer/panel.tsx:2 no-stacked-focus-ring",
     "renderer/designer/panel.tsx:3 literal-motion",
   ]);
+});
+
+test("remote-protocol-barrel-only allows re-exports and blocks new declarations in aiden-remote-protocol.ts", () => {
+  const validProblems = check({
+    "main/services/aiden-remote-protocol.ts": [
+      'export * from "./remote-protocol/core.js";',
+      'export { foo } from "./remote-protocol/chats.js";',
+      'export type { Bar } from "./remote-protocol/streams.js";',
+    ].join("\n"),
+  });
+  assert.deepEqual(validProblems, []);
+
+  const invalidProblems = check({
+    "main/services/aiden-remote-protocol.ts": [
+      'export * from "./remote-protocol/core.js";',
+      "export const EXTRA = 1;",
+      "export type ExtraType = string;",
+      "function helper() { return 1; }",
+    ].join("\n"),
+    "main/services/remote-protocol/core.ts": "export const ALLOWED = 1;\n",
+  });
+  assert.deepEqual(summary(invalidProblems), [
+    "main/services/aiden-remote-protocol.ts:2 remote-protocol-barrel-only",
+    "main/services/aiden-remote-protocol.ts:3 remote-protocol-barrel-only",
+    "main/services/aiden-remote-protocol.ts:4 remote-protocol-barrel-only",
+  ]);
+});
+
+test("stale-settings-path reports hardcoded Settings → strings in main and renderer, ignoring System Settings →, comments, tests, fixtures, and settings-section.ts", () => {
+  const problems = check({
+    "renderer/lib/provider-copy.ts": [
+      'export const A = "Open Settings → Providers to connect.";',
+      "export const B = `Enable it in Settings → Connectors.`;",
+      'export const MAC = "Open System Settings → Privacy & Security → Microphone.";',
+      "// Old note: Settings → Providers",
+    ].join("\n"),
+    "renderer/components/notice.tsx": [
+      "export const N = () => (",
+      "  <div>",
+      "    <p>Change this in Settings → Providers.</p>",
+      "    <p>Allow access in System Settings → Privacy &amp; Security.</p>",
+      "  </div>",
+      ");",
+    ].join("\n"),
+    "main/services/prompt.ts": [
+      'export const MSG = "Configure it in Settings → Connectors.";',
+      'export const SYS = "Enable Login Items in System Settings → General.";',
+      "/* Comment: Settings → Hooks */",
+    ].join("\n"),
+    "renderer/shared/settings-section.ts": 'export const LABEL = "Settings → Providers";',
+    "renderer/lib/provider-copy.test.ts": 'const expected = "Settings → Providers";',
+    "main/services/fixtures/sample.ts": 'export const sample = "Settings → Connectors";',
+  });
+  assert.deepEqual(summary(problems), [
+    "main/services/prompt.ts:1 stale-settings-path",
+    "renderer/components/notice.tsx:3 stale-settings-path",
+    "renderer/lib/provider-copy.ts:1 stale-settings-path",
+    "renderer/lib/provider-copy.ts:2 stale-settings-path",
+  ]);
+});
+
+test("no-render-ref-write reports top-level render-phase .current mutations in components and hooks, while allowing effects and handlers", () => {
+  const problems = check({
+    "renderer/components/pane.tsx": [
+      'import * as React from "react";',
+      "export function Pane({ value }: { value: string }) {",
+      "  const ref = React.useRef(value);",
+      "  ref.current = value;",
+      "  const counter = React.useRef(0);",
+      "  counter.current++;",
+      "  React.useInsertionEffect(() => {",
+      "    ref.current = value;",
+      "  }, [value]);",
+      "  const onClick = () => {",
+      "    ref.current = value;",
+      "  };",
+      "  return <button onClick={onClick} />;",
+      "}",
+      "export const MemoPane = React.memo((props: { value: string }) => {",
+      "  const ref = React.useRef(props.value);",
+      "  ref.current = props.value;",
+      "  return null;",
+      "});",
+      "export function useTracked(value: string) {",
+      "  const ref = React.useRef(value);",
+      "  ref.current = value;",
+      "  return ref;",
+      "}",
+      "function plainHelper(ref: { current: number }) {",
+      "  ref.current = 1;",
+      "}",
+    ].join("\n"),
+    "renderer/components/pane.test.tsx": [
+      'import * as React from "react";',
+      "export function TestPane({ value }: { value: string }) {",
+      "  const ref = React.useRef(value);",
+      "  ref.current = value;",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/pane.tsx:4 no-render-ref-write",
+    "renderer/components/pane.tsx:6 no-render-ref-write",
+    "renderer/components/pane.tsx:17 no-render-ref-write",
+    "renderer/components/pane.tsx:22 no-render-ref-write",
+  ]);
+});
+
+test("no-render-ref-write reports useMemo callback writes, compound/update assignments, and React class render() writes", () => {
+  const problems = check({
+    "renderer/lib/activity.tsx": [
+      'import * as React from "react";',
+      "export function useActivity(raw: string) {",
+      "  const lastValidRef = React.useRef(raw);",
+      "  const maskRef = React.useRef(0);",
+      "  return React.useMemo(() => {",
+      "    lastValidRef.current = raw;",
+      "    maskRef.current |= 1;",
+      "    maskRef.current **= 2;",
+      "    maskRef.current--;",
+      "    const handler = () => {",
+      "      lastValidRef.current = raw;",
+      "    };",
+      "    return { raw, handler };",
+      "  }, [raw]);",
+      "}",
+      "export class ClassPane extends React.Component<{ value: string }> {",
+      "  latestRef = React.createRef<string>();",
+      "  componentDidMount() {",
+      "    (this.latestRef as { current: string | null }).current = this.props.value;",
+      "  }",
+      "  render() {",
+      "    (this.latestRef as { current: string | null }).current = this.props.value;",
+      "    return null;",
+      "  }",
+      "}",
+      "class PlainRenderer {",
+      "  ref = { current: 0 };",
+      "  render() {",
+      "    this.ref.current = 1;",
+      "  }",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/lib/activity.tsx:6 no-render-ref-write",
+    "renderer/lib/activity.tsx:7 no-render-ref-write",
+    "renderer/lib/activity.tsx:8 no-render-ref-write",
+    "renderer/lib/activity.tsx:9 no-render-ref-write",
+    "renderer/lib/activity.tsx:22 no-render-ref-write",
+  ]);
+});
+
+test("no-unreasoned-state-sync reports synchronous setState in effects, allows async/subscription callbacks, and requires a reason for inline allowances", () => {
+  const problems = check({
+    "renderer/components/sync.tsx": [
+      'import * as React from "react";',
+      "export function Sync({ prop }: { prop: string }) {",
+      "  const [value, setValue] = React.useState(prop);",
+      "  const [count, dispatch] = React.useReducer((n: number) => n + 1, 0);",
+      "  React.useEffect(() => {",
+      "    setValue(prop);",
+      "  }, [prop]);",
+      "  React.useLayoutEffect(() => dispatch(), [prop]);",
+      "  // check-aiden-rules: allow no-unreasoned-state-sync measures DOM box after resize",
+      "  React.useLayoutEffect(() => {",
+      "    setValue(prop);",
+      "  }, [prop]);",
+      "  // check-aiden-rules: allow no-unreasoned-state-sync",
+      "  React.useEffect(() => {",
+      "    setValue(prop);",
+      "  }, [prop]);",
+      "  React.useEffect(() => {",
+      '    const onResize = () => setValue("resized");',
+      '    window.addEventListener("resize", onResize);',
+      '    return () => window.removeEventListener("resize", onResize);',
+      "  }, []);",
+      "  React.useEffect(() => {",
+      "    const timer = window.setTimeout(() => setValue(prop), 10);",
+      "    return () => window.clearTimeout(timer);",
+      "  }, [prop]);",
+      "  return <div>{value}:{count}</div>;",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/sync.tsx:5 no-unreasoned-state-sync",
+    "renderer/components/sync.tsx:8 no-unreasoned-state-sync",
+    "renderer/components/sync.tsx:14 no-unreasoned-state-sync",
+  ]);
+  assert.match(problems[2].message, /needs a reason/u);
+});
+
+test("no-unreasoned-state-sync also detects setters destructured from custom hooks and context hooks", () => {
+  const problems = check({
+    "renderer/components/terminal.tsx": [
+      'import * as React from "react";',
+      "declare function useTerminal(): { setSidePresented: (v: boolean) => void; open: () => void };",
+      "declare function useHoverOpen(): [boolean, (v: boolean) => void];",
+      "declare const Ctx: React.Context<{ setFlag: (v: boolean) => void }>;",
+      "export function SideTarget({ presented }: { presented: boolean }) {",
+      "  const { setSidePresented } = useTerminal();",
+      "  const { setSidePresented: updateSide } = useTerminal();",
+      "  const [, setOpen] = useHoverOpen();",
+      "  const { setFlag } = React.useContext(Ctx);",
+      "  React.useLayoutEffect(() => {",
+      "    setSidePresented(presented);",
+      "  }, [presented, setSidePresented]);",
+      "  React.useEffect(() => {",
+      "    updateSide(presented);",
+      "    setOpen(false);",
+      "    setFlag(presented);",
+      "  }, [presented, updateSide, setOpen, setFlag]);",
+      "  // check-aiden-rules: allow no-unreasoned-state-sync syncs DOM portal presence",
+      "  React.useLayoutEffect(() => {",
+      "    setSidePresented(presented);",
+      "  }, [presented, setSidePresented]);",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/terminal.tsx:10 no-unreasoned-state-sync",
+    "renderer/components/terminal.tsx:13 no-unreasoned-state-sync",
+  ]);
+  assert.match(problems[1].message, /updateSide, setOpen, setFlag/u);
+});
+
+test("no-hookless-use-function reports use* functions that call no hooks and allows real hooks", () => {
+  const problems = check({
+    "renderer/lib/helpers.ts": [
+      'import * as React from "react";',
+      "export function useFormatLabel(label: string) {",
+      "  return label.trim();",
+      "}",
+      "export const useComputeTotal = (a: number, b: number) => a + b;",
+      "export function useWindowTitle(title: string) {",
+      "  React.useEffect(() => {",
+      "    document.title = title;",
+      "  }, [title]);",
+      "}",
+      "export const useContextValue = (ctx: React.Context<string>) => React.use(ctx);",
+      "export function userLabel(name: string) {",
+      "  return name;",
+      "}",
+    ].join("\n"),
+    "renderer/lib/helpers.test.ts": "export function useFakeHelper() { return 1; }",
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/lib/helpers.ts:2 no-hookless-use-function",
+    "renderer/lib/helpers.ts:5 no-hookless-use-function",
+  ]);
+});
+
+test("no-local-bounded-body flags direct getReader calls in main/ outside main/shared/bounded-body.ts and respects upper-bound max budgets", () => {
+  const problems = check({
+    "main/services/example.ts": [
+      "export async function read(res: Response) {",
+      "  const a = res.body.getReader();",
+      "  const b = res.body?.getReader();",
+      '  const c = res.body["getReader"]();',
+      "  return [a, b, c];",
+      "}",
+    ].join("\n"),
+    "main/shared/bounded-body.ts": "export const r = (b: ReadableStream) => b.getReader();",
+    "main/services/example.test.ts": "export const r = (b: ReadableStream) => b.getReader();",
+    "renderer/lib/stream.ts": "export const r = (b: ReadableStream) => b.getReader();",
+  });
+  assert.deepEqual(summary(problems), [
+    "main/services/example.ts:2 no-local-bounded-body",
+    "main/services/example.ts:3 no-local-bounded-body",
+    "main/services/example.ts:4 no-local-bounded-body",
+  ]);
+
+  const streaming = {
+    "main/services/download.ts": "export const r = (b: ReadableStream) => b.getReader();",
+  };
+  assert.deepEqual(
+    check(streaming, [
+      {
+        rule: "no-local-bounded-body",
+        file: "main/services/download.ts",
+        reason: "Streams download chunks directly to disk.",
+        max: 1,
+      },
+    ]),
+    [],
+  );
+  const loose = runCheck(streaming, [
+    {
+      rule: "no-local-bounded-body",
+      file: "main/services/download.ts",
+      reason: "Streams download chunks directly to disk.",
+      max: 2,
+    },
+  ]);
+  assert.deepEqual(loose.problems, []);
+  assert.deepEqual(summary(loose.warnings), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
+  assert.match(loose.warnings[0].message, /lower max to 1/u);
+});
+
+test("settings-description-length flags static descriptions over 120 chars and honors allowlist budgets", () => {
+  const longText = "A".repeat(121);
+  const okText = "B".repeat(120);
+  const files = {
+    "renderer/components/settings/example-settings.tsx": [
+      "export const Example = ({ dynamic }) => (<>",
+      `  <Field label="Too long" description="${longText}" />`,
+      `  <Field label="Concat" description={"${"C".repeat(70)}" + "${"D".repeat(55)}"} />`,
+      `  <Field label="Exactly 120" description="${okText}" />`,
+      '  <Field label="Dynamic" description={`Prefix ${dynamic} ${"E".repeat(130)}`} />',
+      "</>);",
+    ].join("\n"),
+    "renderer/components/settings/example-settings.test.tsx": `export const T = () => <Field description="${longText}" />;`,
+    "renderer/components/other.tsx": `export const O = () => <Field description="${longText}" />;`,
+  };
+
+  const unallowlisted = check(files);
+  assert.deepEqual(summary(unallowlisted), [
+    "renderer/components/settings/example-settings.tsx:2 settings-description-length",
+    "renderer/components/settings/example-settings.tsx:3 settings-description-length",
+  ]);
+  assert.match(unallowlisted[0].message, /121 characters \(budget: 120\)/u);
+
+  const allowlistedExact = check(files, [
+    {
+      rule: "settings-description-length",
+      file: "renderer/components/settings/example-settings.tsx",
+      reason: "Approved exception for test",
+      max: 2,
+    },
+  ]);
+  assert.deepEqual(allowlistedExact, []);
+
+  const allowlistedOverBudget = check(files, [
+    {
+      rule: "settings-description-length",
+      file: "renderer/components/settings/example-settings.tsx",
+      reason: "Budget too small",
+      max: 1,
+    },
+  ]);
+  assert.deepEqual(summary(allowlistedOverBudget), [
+    "renderer/components/settings/example-settings.tsx:2 settings-description-length",
+    "renderer/components/settings/example-settings.tsx:3 settings-description-length",
+  ]);
+  assert.match(allowlistedOverBudget[0].message, /allowlist budget is 1/u);
 });

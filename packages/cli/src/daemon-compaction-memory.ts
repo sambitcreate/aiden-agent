@@ -17,6 +17,7 @@
 // unfiltered summary.
 
 import {
+  buildSessionProjection,
   compact,
   convertToLlm,
   type AgentSession,
@@ -24,9 +25,20 @@ import {
   type SessionBeforeCompactResult,
   type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model, TranscriptContext } from "@earendil-works/pi-ai";
-import { memoryFactLinesInBranch, withoutMemoryFacts, withoutStatedMemoryFacts } from "../../../main/services/chat-frozen-state.js";
-import { prefixContinuesContext, summaryOnCachedPrefix } from "../../../main/services/pi-compaction-core.js";
+import {
+  memoryFactLinesInBranch,
+  withoutMemoryFacts,
+  withoutStatedMemoryFacts,
+} from "../../../main/services/chat-frozen-state.js";
+import {
+  boundPreparationRetainedTail,
+  compactMessagesForLlmSummary,
+  feasibleCompactionBudgets,
+  prefixContinuesContext,
+  summaryOnCachedPrefix,
+} from "../../../main/services/pi-compaction-core.js";
 import type { SideCallPrefix } from "../../../main/services/side-call-prefix.js";
 
 export interface DaemonCompactionMemory {
@@ -46,34 +58,133 @@ export interface DaemonCompactionMemory {
 /** Pi's virtual models route each request; a summary goes to the physical model the route picks. */
 const VIRTUAL_MODEL_API = "pi-virtual";
 
-export async function compactWithoutMemoryFacts(event: SessionBeforeCompactEvent, memory: DaemonCompactionMemory): Promise<SessionBeforeCompactResult> {
+function boundCliPreparation(
+  event: SessionBeforeCompactEvent,
+  model: Model<Api>,
+): {
+  preparation: SessionBeforeCompactEvent["preparation"];
+  emptyRetainedTail: boolean;
+} {
+  const { preparation } = event;
+  const projection = buildSessionProjection(event.branchEntries);
+  const firstKeptIndex = projection.entries.findIndex(
+    (entry) => entry.sourceEntry.id === preparation.firstKeptEntryId,
+  );
+  if (firstKeptIndex < 0) {
+    return { preparation, emptyRetainedTail: false };
+  }
+  const tailItems: Array<{ entryId: string; message: AgentMessage }> = [];
+  for (let index = firstKeptIndex; index < projection.entries.length; index += 1) {
+    const entry = projection.entries[index]!;
+    if (entry.sourceEntry.type === "compaction") continue;
+    for (const message of entry.messages) {
+      if (message.role === "system") continue;
+      tailItems.push({ entryId: entry.sourceEntry.id, message });
+    }
+  }
+  if (tailItems.length === 0) {
+    return { preparation, emptyRetainedTail: false };
+  }
+  const bounded = boundPreparationRetainedTail(
+    {
+      ...preparation,
+      retainedTail: tailItems.map((item) => item.message),
+      // Pi hands over its raw budgets, which may not fit a small window.
+      settings: feasibleCompactionBudgets(preparation.settings, model.contextWindow),
+    },
+    model,
+  );
+  if (bounded.retainedTail.length === tailItems.length) {
+    return { preparation, emptyRetainedTail: false };
+  }
+  const keptCount = bounded.retainedTail.length;
+  const cutIndex = tailItems.length - keptCount;
+  const emptyRetainedTail = keptCount === 0;
+  return {
+    preparation: {
+      ...preparation,
+      firstKeptEntryId: emptyRetainedTail
+        ? preparation.firstKeptEntryId
+        : tailItems[cutIndex]!.entryId,
+      messagesToSummarize: bounded.messagesToSummarize,
+      turnPrefixMessages: bounded.turnPrefixMessages,
+      isSplitTurn: bounded.isSplitTurn,
+      fileOps: bounded.fileOps,
+    },
+    emptyRetainedTail,
+  };
+}
+
+export async function compactWithoutMemoryFacts(
+  event: SessionBeforeCompactEvent,
+  memory: DaemonCompactionMemory,
+): Promise<SessionBeforeCompactResult> {
   try {
     const selected = memory.model;
     if (!selected) return { cancel: true };
-    const { preparation, signal } = event;
+    const { signal } = event;
     await memory.assertAuthority?.(signal);
-    const approved = await memory.approvedFactLines?.().catch(() => []) ?? [];
-    const facts = [...memoryFactLinesInBranch(event.branchEntries), ...memory.toldFacts, ...approved];
+    const approved = (await memory.approvedFactLines?.().catch(() => [])) ?? [];
+    const facts = [
+      ...memoryFactLinesInBranch(event.branchEntries),
+      ...memory.toldFacts,
+      ...approved,
+    ];
+    await memory.assertAuthority?.(signal);
+    const { model, thinkingLevel } =
+      selected.api === VIRTUAL_MODEL_API
+        ? await memory.session.modelRuntime.resolveModel(
+            selected,
+            convertToLlm(memory.session.messages),
+            { reason: "direct", thinkingLevel: memory.session.thinkingLevel, signal },
+          )
+        : { model: selected, thinkingLevel: memory.session.thinkingLevel };
+    const { preparation: boundedPreparation, emptyRetainedTail } = boundCliPreparation(
+      event,
+      model,
+    );
     const summaryPreparation = {
-      ...preparation,
-      messagesToSummarize: withoutMemoryFacts(preparation.messagesToSummarize),
-      turnPrefixMessages: withoutMemoryFacts(preparation.turnPrefixMessages),
+      ...boundedPreparation,
+      messagesToSummarize: compactMessagesForLlmSummary(
+        withoutMemoryFacts(boundedPreparation.messagesToSummarize),
+      ),
+      turnPrefixMessages: compactMessagesForLlmSummary(
+        withoutMemoryFacts(boundedPreparation.turnPrefixMessages),
+      ),
     };
-    await memory.assertAuthority?.(signal);
-    const { model, thinkingLevel } = selected.api === VIRTUAL_MODEL_API
-      ? await memory.session.modelRuntime.resolveModel(selected, convertToLlm(memory.session.messages), { reason: "direct", thinkingLevel: memory.session.thinkingLevel, signal })
-      : { model: selected, thinkingLevel: memory.session.thinkingLevel };
     const { agent } = memory.session;
-    const cached = facts.length === 0 && event.reason !== "overflow" ? await cachedCompaction(event, memory, model) : undefined;
+    const cached =
+      facts.length === 0 && event.reason !== "overflow"
+        ? await cachedCompaction(event, boundedPreparation, memory, model)
+        : undefined;
     if (!cached) await memory.assertAuthority?.(signal);
-    const result = cached
-      ?? await compact(summaryPreparation, model, undefined, undefined, event.customInstructions, signal, thinkingLevel,
-        agent.streamFunction, undefined, memory.settings.getRetrySettings());
+    const result =
+      cached ??
+      (await compact(
+        summaryPreparation,
+        model,
+        undefined,
+        undefined,
+        event.customInstructions,
+        signal,
+        thinkingLevel,
+        agent.streamFunction,
+        undefined,
+        memory.settings.getRetrySettings(),
+      ));
     // Whichever lines the summarizer wrote, none that states a fact is kept;
     // a fact split across kept lines fails the compaction.
     const kept = withoutStatedMemoryFacts(result.summary, facts);
     if (kept.restated || signal.aborted) return { cancel: true };
-    return { compaction: { ...result, summary: kept.text } };
+    return {
+      compaction: {
+        ...result,
+        summary: kept.text,
+        // SessionManager.appendCompaction turns null into the compaction entry's
+        // own id so zero prior entries are retained when the entire tail moved.
+        ...(emptyRetainedTail ? { firstKeptEntryId: null as unknown as string } : {}),
+      },
+    };
   } catch {
     return { cancel: true };
   }
@@ -85,20 +196,45 @@ export async function compactWithoutMemoryFacts(event: SessionBeforeCompactEvent
  * stream function and payload hook, with the instruction after the reply.
  * Only called once no fact was ever told the chat.
  */
-async function cachedCompaction(event: SessionBeforeCompactEvent, memory: DaemonCompactionMemory, model: Model<Api>) {
+async function cachedCompaction(
+  event: SessionBeforeCompactEvent,
+  preparation: SessionBeforeCompactEvent["preparation"],
+  memory: DaemonCompactionMemory,
+  model: Model<Api>,
+) {
   let prefix: SideCallPrefix | undefined;
-  try { prefix = await memory.cachedPrefix?.(); } catch { return undefined; }
+  try {
+    prefix = await memory.cachedPrefix?.();
+  } catch {
+    return undefined;
+  }
   if (!prefix || !prefixContinuesContext(prefix, model, memory.session.messages)) return undefined;
   const { agent } = memory.session;
-  const { preparation } = event;
   const summary = await summaryOnCachedPrefix({
-    prefix, model, fileOps: preparation.fileOps, reserveTokens: preparation.settings.reserveTokens,
-    signal: event.signal, customInstructions: event.customInstructions,
+    prefix,
+    model,
+    fileOps: preparation.fileOps,
+    reserveTokens: preparation.settings.reserveTokens,
+    signal: event.signal,
+    customInstructions: event.customInstructions,
+    tailShortened: preparation !== event.preparation,
     approvedMemoryFacts: async () => (await memory.approvedFactLines?.()) ?? [],
     complete: async (requestModel, context, options) =>
       // The continuation is the turn's own transcript context, replayed with the instruction appended.
-      (await agent.streamFunction(requestModel, context as TranscriptContext, { ...options, onPayload: agent.onPayload })).result(),
+      (
+        await agent.streamFunction(requestModel, context as TranscriptContext, {
+          ...options,
+          onPayload: agent.onPayload,
+        })
+      ).result(),
   });
-  return summary && { summary: summary.summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore,
-    ...(summary.usage ? { usage: summary.usage } : {}), details: { readFiles: summary.readFiles, modifiedFiles: summary.modifiedFiles } };
+  return (
+    summary && {
+      summary: summary.summary,
+      firstKeptEntryId: preparation.firstKeptEntryId,
+      tokensBefore: preparation.tokensBefore,
+      ...(summary.usage ? { usage: summary.usage } : {}),
+      details: { readFiles: summary.readFiles, modifiedFiles: summary.modifiedFiles },
+    }
+  );
 }

@@ -56,13 +56,37 @@ function uniqueNames(raw: Array<string | null>, fallback: string, strip?: RegExp
   });
 }
 
-const SECTIONS: ReadonlyArray<{ heading: string; placeholder: string; evidence: (snapshot: DesignTokenSnapshot) => boolean }> = [
-  { heading: "Overview", placeholder: "Drafted from the app's own styles. Describe the product's look and feel here.", evidence: () => true },
-  { heading: "Colors", placeholder: "Describe when to use each colour.", evidence: (s) => s.colors.length > 0 },
-  { heading: "Typography", placeholder: "Describe what each typeface is for.", evidence: (s) => s.fonts.length > 0 },
-  { heading: "Layout", placeholder: "Describe the spacing scale and grid.", evidence: (s) => (s.spacing?.length ?? 0) > 0 },
+const SECTIONS: ReadonlyArray<{
+  heading: string;
+  placeholder: string;
+  evidence: (snapshot: DesignTokenSnapshot) => boolean;
+}> = [
+  {
+    heading: "Overview",
+    placeholder: "Drafted from the app's own styles. Describe the product's look and feel here.",
+    evidence: () => true,
+  },
+  {
+    heading: "Colors",
+    placeholder: "Describe when to use each colour.",
+    evidence: (s) => s.colors.length > 0,
+  },
+  {
+    heading: "Typography",
+    placeholder: "Describe what each typeface is for.",
+    evidence: (s) => s.fonts.length > 0,
+  },
+  {
+    heading: "Layout",
+    placeholder: "Describe the spacing scale and grid.",
+    evidence: (s) => (s.spacing?.length ?? 0) > 0,
+  },
   { heading: "Elevation & Depth", placeholder: "", evidence: () => false },
-  { heading: "Shapes", placeholder: "Describe the corner radii.", evidence: (s) => (s.rounded?.length ?? 0) > 0 },
+  {
+    heading: "Shapes",
+    placeholder: "Describe the corner radii.",
+    evidence: (s) => (s.rounded?.length ?? 0) > 0,
+  },
   { heading: "Components", placeholder: "", evidence: () => false },
   { heading: "Do's and Don'ts", placeholder: "", evidence: () => false },
 ];
@@ -70,7 +94,10 @@ const SECTIONS: ReadonlyArray<{ heading: string; placeholder: string; evidence: 
 function render(snapshot: DesignTokenSnapshot): string {
   const front: Record<string, unknown> = { name: snapshot.name ?? "Design system" };
   if (snapshot.colors.length > 0) {
-    const names = uniqueNames(snapshot.colors.map((color) => color.name), "color");
+    const names = uniqueNames(
+      snapshot.colors.map((color) => color.name),
+      "color",
+    );
     const colors: Record<string, unknown> = {};
     const dark: Record<string, string> = {};
     snapshot.colors.forEach((color, index) => {
@@ -82,13 +109,22 @@ function render(snapshot: DesignTokenSnapshot): string {
     front.colors = colors;
   }
   if (snapshot.fonts.length > 0) {
-    const names = uniqueNames(snapshot.fonts.map((font) => font.name), "font", /^font-/u);
-    front.typography = Object.fromEntries(snapshot.fonts.map((font, index) => [names[index]!, { fontFamily: font.family }]));
+    const names = uniqueNames(
+      snapshot.fonts.map((font) => font.name),
+      "font",
+      /^font-/u,
+    );
+    front.typography = Object.fromEntries(
+      snapshot.fonts.map((font, index) => [names[index]!, { fontFamily: font.family }]),
+    );
   }
   for (const group of ["rounded", "spacing"] as const) {
     const entries = snapshot[group] ?? [];
     if (entries.length === 0) continue;
-    const names = uniqueNames(entries.map((entry) => entry.name), group);
+    const names = uniqueNames(
+      entries.map((entry) => entry.name),
+      group,
+    );
     front[group] = Object.fromEntries(entries.map((entry, index) => [names[index]!, entry.value]));
   }
   const omitted = (["colors", "typography", "rounded", "spacing", "components"] as const)
@@ -127,9 +163,18 @@ export type DesignMdLiveSource = () => Promise<{ vars: AppCssVar[]; rootFontSize
  * source that fails or answers null leaves the files' draft unchanged; only a
  * stopped turn (an abort) stops the draft.
  */
-export async function designMdDraftFor(workspaceRoot: string, appRoot: string, signal?: AbortSignal, live?: DesignMdLiveSource): Promise<string> {
-  if (!isSafeWorkspaceRelativePath(appRoot)) throw new Error("The app root isn't a safe workspace path.");
-  const folder = appRoot === "." ? path.resolve(workspaceRoot) : path.join(path.resolve(workspaceRoot), ...appRoot.split("/"));
+export async function designMdDraftFor(
+  workspaceRoot: string,
+  appRoot: string,
+  signal?: AbortSignal,
+  live?: DesignMdLiveSource,
+): Promise<string> {
+  if (!isSafeWorkspaceRelativePath(appRoot))
+    throw new Error("The app root isn't a safe workspace path.");
+  const folder =
+    appRoot === "."
+      ? path.resolve(workspaceRoot)
+      : path.join(path.resolve(workspaceRoot), ...appRoot.split("/"));
   const [detected, liveVars] = await Promise.all([
     findWorkspaceDesignSystem(folder, signal),
     live
@@ -140,10 +185,19 @@ export async function designMdDraftFor(workspaceRoot: string, appRoot: string, s
       : null,
   ]);
   const files: DesignTokenSnapshot = {
-    colors: detected.colors.map((color) => ({ name: color.name, value: color.value, ...(color.dark ? { dark: color.dark } : {}) })),
+    colors: detected.colors.map((color) => ({
+      name: color.name,
+      value: color.value,
+      ...(color.dark ? { dark: color.dark } : {}),
+    })),
     fonts: detected.fonts.map((font) => ({ name: font.name, family: font.family })),
   };
-  return draftDesignMd(mergeDraftSnapshots(files, liveVars ? liveTokenSnapshot(liveVars.vars, liveVars.rootFontSize) : null));
+  return draftDesignMd(
+    mergeDraftSnapshots(
+      files,
+      liveVars ? liveTokenSnapshot(liveVars.vars, liveVars.rootFontSize) : null,
+    ),
+  );
 }
 
 /**
@@ -157,12 +211,17 @@ export async function designMdDraftResultFor(
   source: string,
   signal?: AbortSignal,
 ): Promise<{ content: string; colors: number; fonts: number; sources: string[] }> {
-  if (!isSafeWorkspaceRelativePath(source)) throw new Error("The source folder isn't a safe workspace path.");
+  if (!isSafeWorkspaceRelativePath(source))
+    throw new Error("The source folder isn't a safe workspace path.");
   const folder = await confinedRoot(routeFs(), workspaceRoot, source);
   if (!folder) throw new Error("The source folder isn't a folder inside the workspace.");
   const detected = await findWorkspaceDesignSystem(folder, signal);
   const content = draftDesignMd({
-    colors: detected.colors.map((color) => ({ name: color.name, value: color.value, ...(color.dark ? { dark: color.dark } : {}) })),
+    colors: detected.colors.map((color) => ({
+      name: color.name,
+      value: color.value,
+      ...(color.dark ? { dark: color.dark } : {}),
+    })),
     fonts: detected.fonts.map((font) => ({ name: font.name, family: font.family })),
   });
   return {

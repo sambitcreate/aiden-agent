@@ -22,17 +22,37 @@ test("one offer per workspace and app root, logged only after a delivered turn",
   assert.equal(web?.sentence, designMdOfferSentence("apps/web"));
   assert.equal(await offers.offerFor(workspace, "apps/web"), null, "once per run");
   const admin = await offers.offerFor(workspace, "apps/admin");
-  assert.equal(admin?.sentence, designMdOfferSentence("apps/admin"), "another app root gets its own");
+  assert.equal(
+    admin?.sentence,
+    designMdOfferSentence("apps/admin"),
+    "another app root gets its own",
+  );
 
   await offers.settle(web!.key, false);
   const again = await offers.offerFor(workspace, "apps/web");
-  assert.equal(again?.sentence, designMdOfferSentence("apps/web"), "an undelivered turn leaves it for later");
+  assert.equal(
+    again?.sentence,
+    designMdOfferSentence("apps/web"),
+    "an undelivered turn leaves it for later",
+  );
   await offers.settle(again!.key, true);
   assert.equal(await offers.offerFor(workspace, "apps/web"), null);
-  assert.equal(await new DesignMdOffers({ file }).offerFor(workspace, "apps/web"), null, "not again after a restart");
-  assert.equal(await offers.offerFor(workspace, "apps/admin"), null, "admin's offer is still out, unsettled");
+  assert.equal(
+    await new DesignMdOffers({ file }).offerFor(workspace, "apps/web"),
+    null,
+    "not again after a restart",
+  );
+  assert.equal(
+    await offers.offerFor(workspace, "apps/admin"),
+    null,
+    "admin's offer is still out, unsettled",
+  );
   await offers.settle(admin!.key, false);
-  assert.equal((await offers.offerFor(workspace, "apps/admin"))?.sentence, designMdOfferSentence("apps/admin"), "settling web left admin's alone");
+  assert.equal(
+    (await offers.offerFor(workspace, "apps/admin"))?.sentence,
+    designMdOfferSentence("apps/admin"),
+    "settling web left admin's alone",
+  );
 
   const log = await fs.readFile(file(), "utf8");
   assert.ok(!log.includes(path.basename(workspace)));

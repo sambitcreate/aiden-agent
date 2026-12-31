@@ -1,7 +1,7 @@
 {
   "name": "aiden-cli",
-  "version": "0.1.0",
-  "description": "Aiden Agent CLI \u2014 a pi-based headless server for paired Aiden clients",
+  "version": "0.75.0",
+  "description": "Aiden Agent CLI — a pi-based headless server for paired Aiden clients",
   "type": "module",
   "private": true,
   "piConfig": {
@@ -17,22 +17,29 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/bundle.test.mjs tests/runtime.test.mjs tests/extensions.test.mjs tests/parity.test.mjs tests/serve-startup.test.mjs tests/service.test.mjs tests/reachability.test.mjs tests/inbox-host.test.mjs tests/daemon-turns.test.mjs tests/serve-lifetime.test.mjs tests/analytics.test.mjs tests/workspace-folder-missing.test.mjs tests/mcp-apps.test.mjs tests/server-visuals.test.mjs tests/background-subagents.test.mjs",
+    "lint": "cd ../.. && eslint packages/cli",
+    "test": "node --test tests/bundle.test.mjs tests/runtime.test.mjs tests/extensions.test.mjs tests/parity.test.mjs tests/serve-startup.test.mjs tests/service.test.mjs tests/reachability.test.mjs tests/inbox-host.test.mjs tests/daemon-turns.test.mjs tests/serve-lifetime.test.mjs tests/run.test.mjs tests/analytics.test.mjs tests/workspace-folder-missing.test.mjs tests/mcp-apps.test.mjs tests/server-visuals.test.mjs tests/background-subagents.test.mjs",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
     "@silvia-odwyer/photon-node": "0.3.4",
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.9",
     "quickjs-wasi": "3.6.2"
   },
+  "bundleDependencies": [
+    "@silvia-odwyer/photon-node",
+    "minimatch",
+    "quickjs-wasi",
+    "sherpa-onnx-node"
+  ],
   "devDependencies": {
-    "@earendil-works/chord": "1.6.0",
-    "@earendil-works/pi-agent-core": "1.6.0",
-    "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-codemode": "1.6.0",
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-durable": "1.6.0",
-    "@earendil-works/pi-mcp": "1.6.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-codemode": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-mcp": "1.10.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@types/node": "22.19.19",
     "@types/proper-lockfile": "4.1.4",

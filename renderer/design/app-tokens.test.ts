@@ -7,8 +7,19 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { DesignSystemReply } from "../lib/ipc";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { clearFrameTokenCache, invalidateDesignSystemReads, useFrameTokenSet, type FrameTokenState, type TokenApi } from "./app-tokens";
-import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
+import {
+  clearFrameTokenCache,
+  invalidateDesignSystemReads,
+  useFrameTokenSet,
+  type FrameTokenState,
+  type TokenApi,
+} from "./app-tokens";
+import {
+  deliverFrameEvent,
+  deliverFrameReply,
+  registerFrameProbe,
+  type FrameProbe,
+} from "./frame-probe";
 
 const unregister: Array<() => void> = [];
 afterEach(() => {
@@ -42,11 +53,18 @@ const DESIGN_MD: DesignSystemReply = {
 
 type Posted = { type: string; requestId?: string };
 /** A probe whose page answers `tokens-read` with `vars(scheme)` and `scan` with a 13px padding and the scheme's text colour, unless held. */
-function fakePage(options: { hold?: boolean; vars?: (dark: boolean) => Array<{ name: string; value: string }> } = {}) {
+function fakePage(
+  options: {
+    hold?: boolean;
+    vars?: (dark: boolean) => Array<{ name: string; value: string }>;
+  } = {},
+) {
   const posted: Posted[] = [];
   const held: Array<() => void> = [];
   let dark = false;
-  const vars = options.vars ?? ((isDark: boolean) => [{ name: "--color-primary", value: isDark ? "#f5f5f5" : "#1b1c1e" }]);
+  const vars =
+    options.vars ??
+    ((isDark: boolean) => [{ name: "--color-primary", value: isDark ? "#f5f5f5" : "#1b1c1e" }]);
   const probe: FrameProbe = {
     frameId: "app-1",
     kind: "app",
@@ -57,10 +75,35 @@ function fakePage(options: { hold?: boolean; vars?: (dark: boolean) => Array<{ n
       const key = probe.pageKey;
       const answer = () => {
         if (message.type === "tokens-read") {
-          deliverFrameReply("app-1", key, { type: "tokens", requestId: message.requestId!, rootFontSize: 16, vars: vars(dark), truncated: false });
+          deliverFrameReply("app-1", key, {
+            type: "tokens",
+            requestId: message.requestId!,
+            rootFontSize: 16,
+            vars: vars(dark),
+            truncated: false,
+          });
         } else if (message.type === "scan") {
-          const example = { selector: "div", tag: "div", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } };
-          deliverFrameReply("app-1", key, { type: "scanned", requestId: message.requestId!, groups: [{ property: "padding", value: "13px", count: 5, examples: [example] }, { property: "color", value: dark ? "#f5f5f5" : "#111111", count: 5, examples: [example] }], elements: 5, truncated: false });
+          const example = {
+            selector: "div",
+            tag: "div",
+            text: "",
+            rect: { x: 0, y: 0, w: 10, h: 10 },
+          };
+          deliverFrameReply("app-1", key, {
+            type: "scanned",
+            requestId: message.requestId!,
+            groups: [
+              { property: "padding", value: "13px", count: 5, examples: [example] },
+              {
+                property: "color",
+                value: dark ? "#f5f5f5" : "#111111",
+                count: 5,
+                examples: [example],
+              },
+            ],
+            elements: 5,
+            truncated: false,
+          });
         }
       };
       if (options.hold) held.push(answer);
@@ -102,7 +145,16 @@ const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve,
 test("a live app frame reads DESIGN.md and tokens-read once, and builds the set", async () => {
   const page = fakePage();
   const { api, calls } = fakeApi();
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+    }),
+  );
   assert.equal(result.current.status, "loading");
   await waitFor(() => assert.equal(result.current.status, "ready"));
   const state = ready(result.current);
@@ -126,7 +178,14 @@ test("UI M2: a live component card frame also reads DESIGN.md and tokens-read fo
     scale: 1,
   });
   const { result } = renderHook(() =>
-    useFrameTokenSet({ chatId: "chat-1", frame: compFrame, enabled: true, live: true, withFrequency: false, api }),
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: compFrame,
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+    }),
   );
   await waitFor(() => assert.equal(result.current.status, "ready"));
   const state = ready(result.current);
@@ -139,7 +198,16 @@ test("UI M2: a live component card frame also reads DESIGN.md and tokens-read fo
 test("an hmr re-reads tokens 250 ms later; a ready re-reads at once; a scroll doesn't", async () => {
   const page = fakePage();
   const { api, calls } = fakeApi();
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+    }),
+  );
   await waitFor(() => assert.equal(result.current.status, "ready"));
   deliverFrameEvent("app-1", { type: "scroll", x: 0, y: 40 });
   deliverFrameEvent("app-1", { type: "hmr" });
@@ -156,7 +224,16 @@ test("an hmr re-reads tokens 250 ms later; a ready re-reads at once; a scroll do
 test("a scheme event re-reads the tokens, and light and dark sets are cached apart", async () => {
   const page = fakePage();
   const { api } = fakeApi();
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+    }),
+  );
   await waitFor(() => assert.equal(result.current.status, "ready"));
   assert.equal(ready(result.current).scheme, "light");
   act(() => page.setDark(true));
@@ -173,7 +250,16 @@ test("a scheme event re-reads the tokens, and light and dark sets are cached apa
 test("a reply for an older page key is dropped", async () => {
   const page = fakePage({ hold: true });
   const { api } = fakeApi();
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+    }),
+  );
   await flush();
   // The page loaded again while the read was out, with no ready seen yet.
   page.probe.pageKey = "p2";
@@ -185,20 +271,40 @@ test("a reply for an older page key is dropped", async () => {
 test("withFrequency adds one lazy scan per page key and scheme", async () => {
   const page = fakePage({ vars: () => [] });
   const { api } = fakeApi({ status: "missing", appRoot: "web" });
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: true, api }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: true,
+      api,
+    }),
+  );
   await waitFor(() => assert.equal(result.current.status, "ready"));
   assert.equal(ready(result.current).set.scales.spacing.source, "frequency");
-  assert.deepEqual(ready(result.current).set.scales.color.tokens.map((token) => token.hex), ["#111111"]);
+  assert.deepEqual(
+    ready(result.current).set.scales.color.tokens.map((token) => token.hex),
+    ["#111111"],
+  );
   assert.equal(page.count("scan"), 1);
   // Dark mode draws other colours: its frequency scale comes from a dark scan, not the light one.
   act(() => page.setDark(true));
-  await waitFor(() => assert.deepEqual(ready(result.current).set.scales.color.tokens.map((token) => token.hex), ["#f5f5f5"]));
+  await waitFor(() =>
+    assert.deepEqual(
+      ready(result.current).set.scales.color.tokens.map((token) => token.hex),
+      ["#f5f5f5"],
+    ),
+  );
   assert.equal(ready(result.current).scheme, "dark");
   assert.equal(page.count("scan"), 2);
   act(() => page.setDark(false));
   await waitFor(() => assert.equal(ready(result.current).scheme, "light"));
   await flush();
-  assert.deepEqual(ready(result.current).set.scales.color.tokens.map((token) => token.hex), ["#111111"]);
+  assert.deepEqual(
+    ready(result.current).set.scales.color.tokens.map((token) => token.hex),
+    ["#111111"],
+  );
   assert.equal(page.count("scan"), 2, "the same page load and scheme isn't scanned twice");
   page.probe.pageKey = "p2";
   deliverFrameEvent("app-1", { type: "ready", pageKey: "p2" });
@@ -214,7 +320,9 @@ test("a frame that isn't live or isn't an app frame is unavailable and asks noth
     { frame: frame({ kind: "file", path: "page.html", appRoot: undefined }), live: true },
     { frame: undefined, live: true },
   ]) {
-    const { result, unmount } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", enabled: true, withFrequency: true, api, ...input }));
+    const { result, unmount } = renderHook(() =>
+      useFrameTokenSet({ chatId: "chat-1", enabled: true, withFrequency: true, api, ...input }),
+    );
     await flush();
     assert.equal(result.current.status, "unavailable");
     unmount();
@@ -225,18 +333,44 @@ test("a frame that isn't live or isn't an app frame is unavailable and asks noth
 
 test("a DESIGN.md that isn't ok still builds a set from CSS variables", async () => {
   fakePage({ vars: () => [{ name: "--spacing-md", value: "16px" }] });
-  const { api } = fakeApi({ status: "invalid", appRoot: "web", path: "web/DESIGN.md", tokens: [{ path: "spacing.md", kind: "dimension", value: "12px" }] });
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+  const { api } = fakeApi({
+    status: "invalid",
+    appRoot: "web",
+    path: "web/DESIGN.md",
+    tokens: [{ path: "spacing.md", kind: "dimension", value: "12px" }],
+  });
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+    }),
+  );
   await waitFor(() => assert.equal(result.current.status, "ready"));
   const spacing = ready(result.current).set.scales.spacing;
   assert.equal(spacing.source, "css-vars");
-  assert.deepEqual(spacing.tokens.map((token) => token.name), ["--spacing-md"]);
+  assert.deepEqual(
+    spacing.tokens.map((token) => token.name),
+    ["--spacing-md"],
+  );
 });
 
 test("flag off: unavailable, nothing asked", async () => {
   const page = fakePage();
   const { api, calls } = fakeApi();
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: false, live: true, withFrequency: true, api }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: false,
+      live: true,
+      withFrequency: true,
+      api,
+    }),
+  );
   await flush();
   assert.equal(result.current.status, "unavailable");
   assert.deepEqual(calls, []);
@@ -248,7 +382,17 @@ test("a tokens-read timeout leaves the DESIGN.md set and no CSS-variable scale",
   const { api } = fakeApi();
   // The page never answers: the probe's timeout resolves null.
   const request = (async () => null) as never;
-  const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api, request }));
+  const { result } = renderHook(() =>
+    useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api,
+      request,
+    }),
+  );
   await waitFor(() => assert.equal(result.current.status, "ready"));
   const state = ready(result.current);
   assert.equal(state.vars, undefined);
@@ -270,19 +414,45 @@ function sequencedApi(replies: DesignSystemReply[]) {
 
 test("after invalidateDesignSystemReads(appRoot), a mounted useFrameTokenSet for that root asks designSystem again and its set carries the new tokens; one for another root asks nothing", async () => {
   fakePage();
-  const saved: DesignSystemReply = { ...DESIGN_MD, hash: "h2", tokens: [{ path: "spacing.md", kind: "dimension", value: "24px" }] };
+  const saved: DesignSystemReply = {
+    ...DESIGN_MD,
+    hash: "h2",
+    tokens: [{ path: "spacing.md", kind: "dimension", value: "24px" }],
+  };
   const web = sequencedApi([DESIGN_MD, saved]);
   const other = sequencedApi([{ ...DESIGN_MD, appRoot: "admin" }]);
   const { result } = renderHook(() => ({
-    web: useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api: web.api }),
-    admin: useFrameTokenSet({ chatId: "chat-1", frame: frame({ appRoot: "admin" }), enabled: true, live: true, withFrequency: false, api: other.api }),
+    web: useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame(),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api: web.api,
+    }),
+    admin: useFrameTokenSet({
+      chatId: "chat-1",
+      frame: frame({ appRoot: "admin" }),
+      enabled: true,
+      live: true,
+      withFrequency: false,
+      api: other.api,
+    }),
   }));
   await waitFor(() => assert.equal(result.current.web.status, "ready"));
   await waitFor(() => assert.equal(result.current.admin.status, "ready"));
-  assert.deepEqual(ready(result.current.web).set.scales.spacing.tokens.map((token) => token.px), [16]);
+  assert.deepEqual(
+    ready(result.current.web).set.scales.spacing.tokens.map((token) => token.px),
+    [16],
+  );
   act(() => invalidateDesignSystemReads("web"));
-  await waitFor(() => assert.equal((ready(result.current.web).designMd as { hash?: string }).hash, "h2"));
-  assert.deepEqual(ready(result.current.web).set.scales.spacing.tokens.map((token) => token.px), [24]);
+  await waitFor(() =>
+    assert.equal((ready(result.current.web).designMd as { hash?: string }).hash, "h2"),
+  );
+  assert.deepEqual(
+    ready(result.current.web).set.scales.spacing.tokens.map((token) => token.px),
+    [24],
+  );
   assert.equal(web.calls.length, 2, "web asked DESIGN.md again");
   assert.equal(other.calls.length, 1, "admin asked nothing");
 });
@@ -292,7 +462,17 @@ test("a cached ready set for that root isn't served after the invalidation, incl
     clearFrameTokenCache();
     const page = fakePage({ hold: true });
     const { api } = sequencedApi([first]);
-    const mount = () => renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+    const mount = () =>
+      renderHook(() =>
+        useFrameTokenSet({
+          chatId: "chat-1",
+          frame: frame(),
+          enabled: true,
+          live: true,
+          withFrequency: false,
+          api,
+        }),
+      );
     const before = mount();
     await flush();
     page.release();
@@ -304,7 +484,11 @@ test("a cached ready set for that root isn't served after the invalidation, incl
     cached.unmount();
     invalidateDesignSystemReads("web");
     const after = mount();
-    assert.equal(after.result.current.status, "loading", `${"error" in first ? "an unavailable" : "an ok"} reply's set isn't served`);
+    assert.equal(
+      after.result.current.status,
+      "loading",
+      `${"error" in first ? "an unavailable" : "an ok"} reply's set isn't served`,
+    );
     after.unmount();
     unregister.splice(0).forEach((stop) => stop());
   }

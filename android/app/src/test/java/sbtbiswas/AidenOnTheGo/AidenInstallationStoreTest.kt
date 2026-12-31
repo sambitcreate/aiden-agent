@@ -1,10 +1,14 @@
 package sbtbiswas.AidenOnTheGo
 
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
+import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -240,5 +244,189 @@ class AidenInstallationStoreTest {
         val reloaded = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
         val persisted = reloaded.installations.value.single { it.instanceId == installation.instanceId }
         assertTrue(persisted.hasNegotiatedAccess(AidenRemoteCapability.SKILLS_INVOKE))
+    }
+
+    @Test
+    fun testUpdateNegotiatedCapabilitiesUpdatesAtomicallyAndPersistsOffCallerThread() = kotlinx.coroutines.runBlocking {
+        val callerThreadName = Thread.currentThread().name
+        val persistenceThreadNames = mutableListOf<String>()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-installation-store-io")
+        }
+        val ioDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val secureStore = InMemoryAidenSecureStore()
+            val store = AidenInstallationStore(
+                storageDir = tempFolder.root,
+                secureStore = secureStore,
+                persistenceDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+                    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                        ioDispatcher.dispatch(context) {
+                            persistenceThreadNames.add(Thread.currentThread().name)
+                            block.run()
+                        }
+                    }
+                }
+            )
+            val base = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.BOT_READ)
+            val installation = store.addInstallation(
+                AidenPairingExchange(
+                    instanceId = "inst_atomic",
+                    deviceId = "dev_atomic",
+                    endpoint = "https://aiden.test/api/aiden/v1",
+                    serverSpkiSha256 = "sha256/atomic",
+                    credential = "secret_atomic",
+                    capabilities = base,
+                    displayName = "Atomic Mac"
+                ),
+                null
+            )
+            val negotiated = base + listOf(
+                AidenRemoteCapability.TASKS_READ,
+                AidenRemoteCapability.AGENTS_WORKTREES,
+                AidenRemoteCapability.INBOX_EVENTS,
+                AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
+            )
+
+            val saved = store.updateNegotiatedCapabilities(
+                instanceId = installation.instanceId,
+                serverCapabilities = negotiated,
+                serverName = "Atomic Mac Updated",
+                deviceCapabilities = negotiated,
+                negotiatedCapabilities = negotiated,
+                serverFeatures = listOf("chat-tasks-v1")
+            )
+            assertTrue(saved)
+            assertEquals(1, persistenceThreadNames.size)
+            assertNotEquals(callerThreadName, persistenceThreadNames.single())
+            assertEquals("test-installation-store-io", persistenceThreadNames.single())
+
+            val updated = store.installations.value.single { it.instanceId == installation.instanceId }
+            assertEquals("Atomic Mac Updated", updated.name)
+            assertEquals(negotiated, updated.deviceCapabilities)
+            assertEquals(negotiated, updated.serverCapabilities)
+            assertTrue(updated.hasNegotiatedAccess(AidenRemoteCapability.INBOX_EVENTS))
+            assertTrue(updated.hasNegotiatedAccess(AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT))
+
+            // Reload from disk verifies atomic rename wrote valid JSON with no leftover .tmp files.
+            val reloaded = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+            val persisted = reloaded.installations.value.single { it.instanceId == installation.instanceId }
+            assertEquals(negotiated, persisted.deviceCapabilities)
+            assertTrue(tempFolder.root.listFiles()?.none { it.name.endsWith(".tmp") } == true)
+
+            // Rejects widening non-negotiable capability (bot:write) while still applying narrowing-only metadata.
+            val rejected = store.updateNegotiatedCapabilities(
+                instanceId = installation.instanceId,
+                serverCapabilities = negotiated + AidenRemoteCapability.BOT_WRITE,
+                serverName = "Should Not Persist",
+                deviceCapabilities = negotiated + AidenRemoteCapability.BOT_WRITE,
+                negotiatedCapabilities = negotiated + AidenRemoteCapability.BOT_WRITE
+            )
+            assertFalse(rejected)
+            val afterReject = store.installations.value.single { it.instanceId == installation.instanceId }
+            assertFalse(afterReject.deviceCapabilities.contains(AidenRemoteCapability.BOT_WRITE))
+            assertEquals("Atomic Mac Updated", afterReject.name)
+            assertEquals(negotiated, afterReject.serverCapabilities)
+        } finally {
+            ioDispatcher.close()
+        }
+    }
+
+    @Test
+    fun testDelayedIoWriteTakesSnapshotUnderLockAndKeepsNewerState() = kotlinx.coroutines.runBlocking {
+        val ioThread = java.util.concurrent.atomic.AtomicReference<Thread?>()
+        val ioDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-delayed-io").also { ioThread.set(it) }
+        }.asCoroutineDispatcher()
+        try {
+            val store = AidenInstallationStore(
+                storageDir = tempFolder.root,
+                secureStore = InMemoryAidenSecureStore(),
+                persistenceDispatcher = ioDispatcher
+            )
+            val first = store.addInstallation(
+                AidenPairingExchange(
+                    instanceId = "inst_first",
+                    deviceId = "dev_first",
+                    endpoint = "https://aiden.test/api/aiden/v1",
+                    serverSpkiSha256 = "sha256/first",
+                    credential = "secret_first",
+                    capabilities = listOf(AidenRemoteCapability.SERVER_READ)
+                ),
+                null
+            )
+            val second = store.addInstallation(
+                AidenPairingExchange(
+                    instanceId = "inst_second",
+                    deviceId = "dev_second",
+                    endpoint = "https://aiden.test/api/aiden/v1",
+                    serverSpkiSha256 = "sha256/second",
+                    credential = "secret_second",
+                    capabilities = listOf(AidenRemoteCapability.SERVER_READ)
+                ),
+                null
+            )
+            store.setActiveInstallation(first.id)
+
+            // Hold the store's disk-write monitor so the queued IO write blocks.
+            val lockField = AidenInstallationStore::class.java.getDeclaredField("diskWriteLock")
+            lockField.isAccessible = true
+            val lock: Any = requireNotNull(lockField.get(store))
+            val holding = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val holder = Thread {
+                synchronized(lock) {
+                    holding.countDown()
+                    release.await()
+                }
+            }
+            holder.start()
+            assertTrue(holding.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+            val pending = launch(kotlinx.coroutines.Dispatchers.Default) {
+                store.updateServerCapabilitiesAsync(
+                    instanceId = first.instanceId,
+                    serverCapabilities = listOf(AidenRemoteCapability.SERVER_READ),
+                    serverName = "Queued Update",
+                    deviceCapabilities = listOf(AidenRemoteCapability.SERVER_READ)
+                )
+            }
+            // Wait until the IO lane reaches the held disk-write monitor.
+            val deadline = System.currentTimeMillis() + 3_000
+            while (System.currentTimeMillis() < deadline) {
+                val thread = ioThread.get()
+                if (thread != null && thread.state == Thread.State.BLOCKED) break
+                delay(10)
+            }
+
+            // A newer state (active installation switched) is in memory while the old
+            // write is delayed; the delayed write must persist this newer snapshot.
+            @Suppress("UNCHECKED_CAST")
+            val installationsFlow = AidenInstallationStore::class.java
+                .getDeclaredField("_installations").apply { isAccessible = true }
+                .get(store) as kotlinx.coroutines.flow.MutableStateFlow<List<AidenInstallation>>
+            @Suppress("UNCHECKED_CAST")
+            val activeFlow = AidenInstallationStore::class.java
+                .getDeclaredField("_activeInstallationId").apply { isAccessible = true }
+                .get(store) as kotlinx.coroutines.flow.MutableStateFlow<String?>
+            installationsFlow.value = installationsFlow.value.map {
+                if (it.id == first.id) it.copy(name = "Newer State") else it
+            }
+            activeFlow.value = second.id
+
+            release.countDown()
+            holder.join(2_000)
+            pending.join()
+
+            val persisted = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+            assertEquals("Delayed write must not pair a stale active id", second.id, persisted.activeInstallationId.value)
+            assertEquals(
+                "Delayed write must capture the newer installation list under the lock",
+                "Newer State",
+                persisted.installations.value.single { it.id == first.id }.name
+            )
+        } finally {
+            ioDispatcher.close()
+        }
     }
 }

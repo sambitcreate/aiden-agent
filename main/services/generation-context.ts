@@ -3,12 +3,19 @@ import {
   getCurrentSystemPrompt,
   getSystemMessageText,
   renderSystemMessageUpdate,
+  type AssistantMessage,
   type SystemMessage,
+  type ToolCall,
   type ToolResultMessage,
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import { type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { DEFAULT_COMPACTION_SETTINGS, estimateContextTokens, estimateTokens, shouldCompact } from "./pi-legacy-harness.js";
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  estimateContextTokens,
+  estimateTokens,
+  shouldCompact,
+} from "./pi-legacy-harness.js";
 import type {
   ChatContextPressureV1,
   ContextBreakdownV1,
@@ -22,14 +29,42 @@ import type { PiDiscoverableTool } from "./pi-tool-discovery.js";
 import type { PiRuntimeTool } from "./pi-runtime-tool.js";
 
 import { promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
-import { trimScreenshots } from "./screenshot-trimming.js";
+import {
+  SCREENSHOT_TOOL_NOTES,
+  trimScreenshots,
+  type ScreenshotTrimLimits,
+} from "./screenshot-trimming.js";
+import { lookupPdfFilename } from "./generation-messages.js";
+import { extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
 
 const TOOL_RESULT_TEXT_LIMIT_CHARS = 32_000;
+const TOOL_CALL_ARG_TEXT_LIMIT_CHARS = 2_000;
+const TOOL_CALL_ARG_TOTAL_LIMIT_CHARS = 4_000;
+const TOOL_CALL_ARG_COMPACT_STRING_CHARS = 200;
+const MAX_TOOL_ARG_DEPTH = 8;
+const LARGE_THINKING_SIGNATURE_CHARS = 512;
+const PRIORITY_TOOL_ARG_KEYS = new Set([
+  "path",
+  "file",
+  "filePath",
+  "filepath",
+  "target",
+  "command",
+  "url",
+  "name",
+  "id",
+]);
 const RECENT_TOOL_OUTPUT_BUDGET_TOKENS = 40_000;
 const MIN_RECENT_TOOL_RESULTS = 2;
 const RESPONSE_RESERVE_RATIO = 0.2;
 const SAFETY_RESERVE_RATIO = 0.05;
 const MIN_RESERVE_TOKENS = 1_024;
+const OMITTED_THINKING_TEXT = "[Prior reasoning omitted to stay within the model context window.]";
+const PLAIN_TEXT_THINKING_SIGNATURES = new Set([
+  "reasoning",
+  "reasoning_content",
+  "reasoning_text",
+]);
 const CONTEXT_FALLBACK_TEXT =
   "[Aiden context notice: The active conversation could not be safely retained within this model's context window. Explain that the user should retry with a larger-context model or fewer/lower-size attachments. Do not call tools for this notice.]";
 
@@ -44,6 +79,8 @@ export interface GenerationContextOptions {
   modelId?: string;
   /** Project model-neutral journal images only when this request can accept them. */
   supportsImages?: boolean;
+  /** Project model-neutral journal PDFs natively only when this request can accept them. */
+  supportsPdf?: boolean;
   /**
    * The model receives later transcript system messages in place (Pi
    * `supportsMidConvoSystemMessages`) instead of one replayed prompt.
@@ -64,6 +101,11 @@ export interface GenerationContextOptions {
    * messages it is given.
    */
   prepareMessages?: (messages: readonly AgentMessage[]) => AgentMessage[];
+  /**
+   * Rolling inline-media budget limits for outbound requests, or a resolver
+   * returning the latest learned limits for the active session and route.
+   */
+  mediaLimits?: ScreenshotTrimLimits | (() => ScreenshotTrimLimits);
 }
 
 /** Breakdown categories recorded as prompt text where the prompt is assembled. */
@@ -86,6 +128,7 @@ export interface GenerationContextCompaction {
   inputBudgetTokens: number;
   truncatedToolResults: number;
   compactedToolResults: number;
+  reducedAssistantPayloads: number;
   removedHistoryMessages: number;
   removedCurrentTurnMessages: number;
   usedContextFallback: boolean;
@@ -103,6 +146,7 @@ export type GenerationEmergencyProjection =
       kind: "active_payload_reduced";
       truncatedToolResults: number;
       compactedToolResults: number;
+      reducedAssistantPayloads?: number;
       requiresDurableCheckpoint: false;
     }
   | {
@@ -184,7 +228,9 @@ const PROMPT_SECTION_IDS: readonly ContextPromptSectionId[] = [
 ];
 
 function isMcpTool(tool: EstimatedTool): boolean {
-  return (tool as PiRuntimeTool).codemode === true && Boolean((tool as PiDiscoverableTool).discovery);
+  return (
+    (tool as PiRuntimeTool).codemode === true && Boolean((tool as PiDiscoverableTool).discovery)
+  );
 }
 
 /**
@@ -193,7 +239,9 @@ function isMcpTool(tool: EstimatedTool): boolean {
  * go to the categories with the largest fractional remainders (ties favour the
  * earlier category, so the system prompt first).
  */
-function apportionTokens<T extends string>(chars: readonly (readonly [T, number])[]): Map<T, number> {
+function apportionTokens<T extends string>(
+  chars: readonly (readonly [T, number])[],
+): Map<T, number> {
   const total = chars.reduce((sum, [, value]) => sum + value, 0);
   const tokens = new Map<T, number>();
   let leftover = Math.ceil(total / 4);
@@ -228,7 +276,8 @@ export function estimateContextBreakdown(options: GenerationContextOptions): Con
   const promptChars = options.systemPrompt.length;
   const withoutProject = withoutAgentsInstructions(options.systemPrompt);
   const projectChars = promptChars - withoutProject.length;
-  const mcpInstructionChars = withoutProject.length - withoutMcpServersSection(withoutProject).length;
+  const mcpInstructionChars =
+    withoutProject.length - withoutMcpServersSection(withoutProject).length;
   const recorded = PROMPT_SECTION_IDS.map(
     (id) => [id, options.promptSections?.[id]?.length ?? 0] as const,
   );
@@ -254,7 +303,11 @@ export function estimateContextBreakdown(options: GenerationContextOptions): Con
     if (declared.has(tool.name)) continue;
     const discovery = (tool as PiDiscoverableTool).discovery;
     const key = discovery?.namespace ?? "";
-    const server = servers.get(key) ?? { name: discovery?.label || "MCP service", count: 0, chars: 0 };
+    const server = servers.get(key) ?? {
+      name: discovery?.label || "MCP service",
+      count: 0,
+      chars: 0,
+    };
     server.count += 1;
     server.chars += toolChars(tool);
     servers.set(key, server);
@@ -263,12 +316,14 @@ export function estimateContextBreakdown(options: GenerationContextOptions): Con
     .map(({ name, count, chars }) => ({ name, count, tokens: Math.ceil(chars / 4) }))
     .sort((left, right) => right.tokens - left.tokens);
   const deferred = deferredServers.length
-    ? [{
-        id: "mcp-tools" as const,
-        tokens: deferredServers.reduce((sum, server) => sum + server.tokens, 0),
-        count: deferredServers.reduce((sum, server) => sum + server.count, 0),
-        servers: deferredServers,
-      }]
+    ? [
+        {
+          id: "mcp-tools" as const,
+          tokens: deferredServers.reduce((sum, server) => sum + server.tokens, 0),
+          count: deferredServers.reduce((sum, server) => sum + server.count, 0),
+          servers: deferredServers,
+        },
+      ]
     : [];
   return { categories, deferred };
 }
@@ -403,32 +458,84 @@ const OMITTED_IMAGE_TEXT =
 export function projectMessagesForModel(
   messages: readonly AgentMessage[],
   supportsImages: boolean,
+  supportsPdf = false,
 ): AgentMessage[] {
-  if (supportsImages) return messages as AgentMessage[];
-  return messages.map((message) => {
+  if (supportsImages && supportsPdf) return messages as AgentMessage[];
+  let changed = false;
+  const projected = messages.map((message) => {
     if (
       (message.role !== "user" && message.role !== "toolResult") ||
       typeof message.content === "string" ||
-      !message.content.some((part) => part.type === "image")
+      !message.content.some((part) => {
+        if (part.type !== "image") return false;
+        const isPdf = part.mimeType === "application/pdf";
+        return isPdf ? !supportsPdf : !supportsImages;
+      })
     ) {
       return message;
     }
-    const content = message.content.filter((part) => part.type !== "image");
-    const notice = { type: "text" as const, text: OMITTED_IMAGE_TEXT };
-    return { ...message, content: [...content, notice] } as AgentMessage;
+    changed = true;
+    const content: typeof message.content = [];
+    let omittedImage = false;
+    for (const part of message.content) {
+      if (part.type !== "image") {
+        content.push(part);
+        continue;
+      }
+      if (part.mimeType === "application/pdf") {
+        if (supportsPdf) {
+          content.push(part);
+        } else {
+          const filename = lookupPdfFilename(part.data) ?? "document.pdf";
+          content.push({
+            type: "text" as const,
+            text: extractPdfTextFromBase64ForPrompt(part.data, filename),
+          });
+        }
+        continue;
+      }
+      if (supportsImages) {
+        content.push(part);
+      } else {
+        omittedImage = true;
+      }
+    }
+    if (omittedImage) {
+      content.push({ type: "text" as const, text: OMITTED_IMAGE_TEXT });
+    }
+    return { ...message, content } as AgentMessage;
   });
+  return changed ? projected : (messages as AgentMessage[]);
 }
 
 /**
- * The request's Computer Use and browser screenshots, trimmed in batches
- * (`screenshot-trimming.ts`). This projection never edits the journal.
+ * The request's inline images across user attachments and tool results,
+ * trimmed in batches (`screenshot-trimming.ts`). This projection never edits
+ * the journal.
  */
-export function trimRequestScreenshots(messages: AgentMessage[]): AgentMessage[] {
-  return trimScreenshots(messages) as AgentMessage[];
+export function trimRequestScreenshots(
+  messages: AgentMessage[],
+  limits?: ScreenshotTrimLimits,
+): AgentMessage[] {
+  return trimScreenshots(messages, SCREENSHOT_TOOL_NOTES, limits) as AgentMessage[];
 }
 
-function projectRequestMessages(messages: readonly AgentMessage[], supportsImages: boolean): AgentMessage[] {
-  return trimRequestScreenshots(projectMessagesForModel(messages, supportsImages));
+function resolveMediaLimits(
+  mediaLimits: GenerationContextOptions["mediaLimits"],
+): ScreenshotTrimLimits | undefined {
+  return typeof mediaLimits === "function" ? mediaLimits() : mediaLimits;
+}
+
+function projectRequestMessages(
+  messages: readonly AgentMessage[],
+  supportsImages: boolean,
+  supportsPdf = false,
+  mediaLimits?: GenerationContextOptions["mediaLimits"],
+): AgentMessage[] {
+  return trimRequestScreenshots(
+    projectMessagesForModel(messages, supportsImages, supportsPdf),
+    resolveMediaLimits(mediaLimits),
+  );
 }
 
 const TOOL_OUTPUT_RECOVERY_NOTICE =
@@ -519,7 +626,8 @@ function truncateToolResult(message: ToolResultMessage): {
     const markerIndex = text.lastIndexOf(marker);
     const start = markerIndex > 0 && text[markerIndex - 1] === "\n" ? markerIndex - 1 : markerIndex;
     const withoutMarker = text.slice(0, start) + text.slice(markerIndex + marker.length);
-    truncatedText = truncateText(withoutMarker, TOOL_RESULT_TEXT_LIMIT_CHARS - recovery.length) + recovery;
+    truncatedText =
+      truncateText(withoutMarker, TOOL_RESULT_TEXT_LIMIT_CHARS - recovery.length) + recovery;
   }
   return {
     message: {
@@ -543,6 +651,292 @@ function lastUserIndex(messages: AgentMessage[]): number {
   return -1;
 }
 
+function lastSummaryIndex(messages: AgentMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const role = messages[index]?.role;
+    if (role === "compactionSummary" || role === "branchSummary") return index;
+  }
+  return -1;
+}
+
+/**
+ * Start boundary for active-turn tool/batch reduction. Anchors on the latest
+ * user prompt or summary checkpoint (whichever comes last) so active-turn
+ * reduction never splices across a `compactionSummary`, falling back to any
+ * leading `system` prefix when neither is present.
+ */
+function activeTurnBoundaryIndex(messages: AgentMessage[]): number {
+  const anchor = Math.max(lastUserIndex(messages), lastSummaryIndex(messages));
+  if (anchor >= 0) return anchor;
+  let boundary = -1;
+  for (let index = 0; index < messages.length; index += 1) {
+    if (messages[index]?.role === "system") {
+      boundary = index;
+      continue;
+    }
+    break;
+  }
+  return boundary;
+}
+
+/**
+ * A retained assistant message from before a compaction checkpoint still holds
+ * pre-compaction provider usage, which no longer measures the compacted request.
+ */
+function hasCompactionAtOrAfterAnchor(
+  messages: readonly AgentMessage[],
+  anchorIndex: number,
+): boolean {
+  const anchor = messages[anchorIndex];
+  const anchorTimestamp =
+    anchor && "timestamp" in anchor && Number.isFinite(anchor.timestamp)
+      ? anchor.timestamp
+      : undefined;
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message?.role !== "compactionSummary") continue;
+    if (index > anchorIndex) return true;
+    if (index < anchorIndex) {
+      const summaryTimestamp =
+        "timestamp" in message && Number.isFinite(message.timestamp)
+          ? message.timestamp
+          : undefined;
+      if (
+        anchorTimestamp === undefined ||
+        summaryTimestamp === undefined ||
+        summaryTimestamp >= anchorTimestamp
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isSignedThinkingPart(part: AssistantMessage["content"][number]): boolean {
+  if (part.type !== "thinking") return false;
+  const signature = part.thinkingSignature?.trim();
+  return Boolean(signature && !PLAIN_TEXT_THINKING_SIGNATURES.has(signature));
+}
+
+function stripThinkingFromAssistant(
+  message: AssistantMessage,
+  includeSigned: boolean,
+): { message: AssistantMessage; stripped: boolean } {
+  let stripped = false;
+  let droppedLargeSignature = false;
+  const kept = message.content.filter((part) => {
+    if (part.type !== "thinking") return true;
+    if (!includeSigned && isSignedThinkingPart(part)) return true;
+    stripped = true;
+    if ((part.thinkingSignature?.length ?? 0) >= LARGE_THINKING_SIGNATURE_CHARS) {
+      droppedLargeSignature = true;
+    }
+    return false;
+  });
+  if (!stripped) return { message, stripped: false };
+  const hasRemainingPart = kept.some(
+    (part) =>
+      part.type === "toolCall" ||
+      part.type === "thinking" ||
+      (part.type === "text" && part.text.trim().length > 0),
+  );
+  const content: AssistantMessage["content"] = hasRemainingPart
+    ? kept
+    : [{ type: "text", text: OMITTED_THINKING_TEXT }];
+  const next: AssistantMessage = { ...message, content };
+  if (!droppedLargeSignature && estimateTokens(next) >= estimateTokens(message)) {
+    return { message, stripped: false };
+  }
+  return {
+    message: next,
+    stripped: true,
+  };
+}
+
+function compactContainerMarker(value: object, deep = false): string {
+  const serializedChars = safeJsonLength(value);
+  const prefix = deep ? "deeply nested " : "";
+  const label = Array.isArray(value)
+    ? `array of ${value.length.toLocaleString("en-US")} items`
+    : `object with ${Object.keys(value).length.toLocaleString("en-US")} keys`;
+  return serializedChars > 0
+    ? `[... ${prefix}${label} (${serializedChars.toLocaleString("en-US")} chars) compacted ...]`
+    : `[... ${prefix}${label} compacted ...]`;
+}
+
+function compactLargeToolArgValue(
+  value: unknown,
+  limitChars: number,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet(),
+  memo: WeakMap<object, { value: unknown; compacted: boolean }> = new WeakMap(),
+): { value: unknown; compacted: boolean } {
+  if (typeof value === "string") {
+    if (depth === 0 || value.length <= limitChars) return { value, compacted: false };
+    return { value: truncateText(value, limitChars), compacted: true };
+  }
+  if (!value || typeof value !== "object") {
+    return { value, compacted: false };
+  }
+  if (depth > MAX_TOOL_ARG_DEPTH) {
+    const serializedChars = safeJsonLength(value);
+    if (serializedChars > 0 && serializedChars <= 128) {
+      return { value, compacted: false };
+    }
+    return { value: compactContainerMarker(value, true), compacted: true };
+  }
+  if (ancestors.has(value)) {
+    return { value: "[... cyclic argument compacted ...]", compacted: true };
+  }
+  const cached = memo.get(value);
+  if (cached) return cached;
+
+  ancestors.add(value);
+  let result: { value: unknown; compacted: boolean };
+  try {
+    if (Array.isArray(value)) {
+      let compacted = false;
+      const next = value.map((item) => {
+        const reduced = compactLargeToolArgValue(item, limitChars, depth + 1, ancestors, memo);
+        if (reduced.compacted) compacted = true;
+        return reduced.value;
+      });
+      result = compacted ? { value: next, compacted: true } : { value, compacted: false };
+    } else {
+      let compacted = false;
+      const entries = Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+        const reduced = compactLargeToolArgValue(item, limitChars, depth + 1, ancestors, memo);
+        if (reduced.compacted) compacted = true;
+        return [key, reduced.value] as const;
+      });
+      result = compacted
+        ? { value: Object.fromEntries(entries), compacted: true }
+        : { value, compacted: false };
+    }
+  } finally {
+    ancestors.delete(value);
+  }
+  memo.set(value, result);
+  return result;
+}
+
+function isShortScalarArg(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    typeof value === "number" ||
+    (typeof value === "string" && value.length <= TOOL_CALL_ARG_COMPACT_STRING_CHARS)
+  );
+}
+
+function compactToolCallArguments(
+  args: unknown,
+  limitChars = TOOL_CALL_ARG_TEXT_LIMIT_CHARS,
+  totalLimitChars = TOOL_CALL_ARG_TOTAL_LIMIT_CHARS,
+): { value: unknown; compacted: boolean } {
+  const leafReduced = compactLargeToolArgValue(args, limitChars);
+  const value = leafReduced.value;
+  let compacted = leafReduced.compacted;
+
+  if (!value || typeof value !== "object") {
+    return { value, compacted };
+  }
+  const serializedChars = safeJsonLength(value);
+  if (serializedChars <= totalLimitChars) {
+    return { value, compacted };
+  }
+
+  if (Array.isArray(value)) {
+    return {
+      value: [compactContainerMarker(value)],
+      compacted: true,
+    };
+  }
+
+  const record = { ...(value as Record<string, unknown>) };
+  const keys = Object.keys(record);
+  const measured = keys
+    .map((key) => ({
+      key,
+      size: safeJsonLength(record[key]) + key.length + 4,
+    }))
+    .sort((left, right) => right.size - left.size);
+
+  let remainingChars = serializedChars;
+  for (const { key, size } of measured) {
+    if (remainingChars <= totalLimitChars) break;
+    const item = record[key];
+    if (isShortScalarArg(item)) continue;
+    let replacement: unknown;
+    if (typeof item === "string") {
+      if (item.length <= TOOL_CALL_ARG_COMPACT_STRING_CHARS + 64) continue;
+      replacement = truncateText(item, TOOL_CALL_ARG_COMPACT_STRING_CHARS);
+    } else if (item && typeof item === "object") {
+      replacement = compactContainerMarker(item);
+    } else {
+      continue;
+    }
+    const replacementSize = safeJsonLength(replacement) + key.length + 4;
+    if (replacementSize < size) {
+      record[key] = replacement;
+      compacted = true;
+      remainingChars -= size - replacementSize;
+    }
+  }
+
+  const afterPhaseOneChars = safeJsonLength(record);
+  if (afterPhaseOneChars <= totalLimitChars) {
+    return { value: record, compacted };
+  }
+
+  const orderedKeys = [
+    ...keys.filter((key) => PRIORITY_TOOL_ARG_KEYS.has(key)),
+    ...keys.filter((key) => !PRIORITY_TOOL_ARG_KEYS.has(key)),
+  ];
+  const kept: Record<string, unknown> = {};
+  const reserveForSummary = 160;
+  let usedChars = 2;
+  let omittedKeys = 0;
+  for (const key of orderedKeys) {
+    const item = record[key];
+    const entryChars = safeJsonLength(item) + key.length + 5;
+    if (usedChars + entryChars + reserveForSummary <= totalLimitChars) {
+      kept[key] = item;
+      usedChars += entryChars;
+    } else {
+      omittedKeys += 1;
+    }
+  }
+  if (omittedKeys > 0) {
+    kept._compactedArgs = `[... ${omittedKeys.toLocaleString("en-US")} additional argument keys compacted ...]`;
+    return { value: kept, compacted: true };
+  }
+  return { value: record, compacted };
+}
+
+function compactCompletedToolCallsInAssistant(
+  message: AssistantMessage,
+  completedToolCallIds: ReadonlySet<string>,
+  limitChars = TOOL_CALL_ARG_TEXT_LIMIT_CHARS,
+): { message: AssistantMessage; compacted: boolean } {
+  let compacted = false;
+  const content = message.content.map((part) => {
+    if (part.type !== "toolCall" || !completedToolCallIds.has(part.id)) return part;
+    const reduced = compactToolCallArguments(part.arguments, limitChars);
+    if (!reduced.compacted) return part;
+    compacted = true;
+    return {
+      ...part,
+      arguments: reduced.value as ToolCall["arguments"],
+    };
+  });
+  return compacted
+    ? { message: { ...message, content }, compacted: true }
+    : { message, compacted: false };
+}
+
 export interface NextContextUsageProjection {
   contextTokens: number;
   messageTokens: number;
@@ -552,6 +946,28 @@ export interface NextContextUsageProjection {
   usageAnchorIndex: number | null;
   compressibleHistoryMessages: number;
   shouldCompact: boolean;
+  /** Whether the active projected history includes a compaction summary. */
+  compacted: boolean;
+}
+
+function extraLastUserTextTokensDelta(
+  projected: readonly AgentMessage[],
+  extraChars: number,
+): number {
+  if (!(extraChars > 0) || projected.length === 0) return 0;
+  const last = projected[projected.length - 1];
+  if (!last || last.role !== "user") return 0;
+  let baseTextChars = 0;
+  if (typeof last.content === "string") {
+    baseTextChars = last.content.length;
+  } else {
+    for (const part of last.content) {
+      if (part.type === "text" && part.text) baseTextChars += part.text.length;
+    }
+  }
+  // Image parts contribute an exact multiple of 4 chars (4,800), so ceil((chars + extra) / 4)
+  // delta depends purely on text chars.
+  return Math.ceil((baseTextChars + extraChars) / 4) - Math.ceil(baseTextChars / 4);
 }
 
 /**
@@ -562,16 +978,25 @@ export interface NextContextUsageProjection {
 export function projectNextContextUsage(
   messages: readonly AgentMessage[],
   options: GenerationContextOptions,
+  extraLastUserTextChars = 0,
 ): NextContextUsageProjection {
-  const projected = projectRequestMessages(messages, options.supportsImages !== false);
+  const projected = projectRequestMessages(
+    messages,
+    options.supportsImages !== false,
+    options.supportsPdf === true,
+    options.mediaLimits,
+  );
+  const draftExtraTokens = extraLastUserTextTokensDelta(projected, extraLastUserTextChars);
   const staticTokens = estimateStaticContextTokens(options);
-  const estimatedMessages = transcriptMessageTokens(projected, options);
+  const estimatedMessages = transcriptMessageTokens(projected, options) + draftExtraTokens;
   const providerEstimate = estimateContextTokens(projected);
   const candidateAnchorIndex = providerEstimate.lastUsageIndex;
   const candidateAnchor =
     candidateAnchorIndex === null ? undefined : projected[candidateAnchorIndex];
   const anchorIndex =
     candidateAnchor?.role === "assistant" &&
+    candidateAnchorIndex !== null &&
+    !hasCompactionAtOrAfterAnchor(projected, candidateAnchorIndex) &&
     options.providerId !== undefined &&
     options.modelId !== undefined &&
     candidateAnchor.provider === options.providerId &&
@@ -581,13 +1006,14 @@ export function projectNextContextUsage(
   const trailing =
     anchorIndex === null
       ? estimatedMessages
-      : staticAnchoredTailTokens(projected, anchorIndex, options);
+      : staticAnchoredTailTokens(projected, anchorIndex, options) + draftExtraTokens;
   // Pi's anchored estimate (usage plus trailing messages) adds no static
   // prompt, so every retained post-anchor update is priced in full.
   const providerAnchoredTokens =
     anchorIndex === null
       ? 0
       : providerEstimate.tokens +
+        draftExtraTokens +
         retainedTailSystemTokens(projected.slice(anchorIndex + 1), options);
   const providerUsageTokens = anchorIndex === null ? 0 : providerEstimate.usageTokens;
   const contextTokens = Math.ceil(
@@ -598,8 +1024,8 @@ export function projectNextContextUsage(
     ),
   );
   const currentUser = lastUserIndex(projected);
-  const compressibleHistoryMessages =
-    currentUser < 0 ? projected.length : Math.max(0, currentUser);
+  const compressibleHistoryMessages = currentUser < 0 ? projected.length : Math.max(0, currentUser);
+  const compacted = projected.some((message) => message.role === "compactionSummary");
   const limits = contextLimits(options);
   return {
     contextTokens,
@@ -613,6 +1039,7 @@ export function projectNextContextUsage(
       ...DEFAULT_COMPACTION_SETTINGS,
       reserveTokens: limits.reserveTokens,
     }),
+    compacted,
   };
 }
 
@@ -625,9 +1052,10 @@ export function projectChatContextPressure(
   messages: readonly AgentMessage[],
   options: GenerationContextOptions,
   computedAt = Date.now(),
+  extraLastUserTextChars = 0,
 ): ChatContextPressureV1 {
   return chatContextPressureFromProjection(
-    projectNextContextUsage(messages, options),
+    projectNextContextUsage(messages, options, extraLastUserTextChars),
     options,
     computedAt,
   );
@@ -649,9 +1077,7 @@ export function chatContextPressureFromProjection(
     inputBudgetTokens: limits.inputBudgetTokens,
     reservedTokens: limits.reserveTokens,
     percentOfWindow:
-      limits.contextWindow > 0
-        ? (projection.contextTokens / limits.contextWindow) * 100
-        : 0,
+      limits.contextWindow > 0 ? (projection.contextTokens / limits.contextWindow) * 100 : 0,
     percentOfUsableInput:
       limits.inputBudgetTokens > 0
         ? (projection.contextTokens / limits.inputBudgetTokens) * 100
@@ -659,15 +1085,14 @@ export function chatContextPressureFromProjection(
           ? 100
           : 0,
     shouldCompact: projection.shouldCompact,
+    ...(projection.compacted ? { compacted: true } : {}),
     messageTokens: projection.messageTokens,
     staticTokens: projection.staticTokens,
     compressibleHistoryMessages: projection.compressibleHistoryMessages,
     source: anchored ? "provider-anchored" : "estimated",
     computedAt,
     ...(anchored ? { providerUsageTokens: projection.providerUsageTokens } : {}),
-    ...(anchored
-      ? { addedAfterUsageAnchorTokens: projection.addedAfterUsageAnchorTokens }
-      : {}),
+    ...(anchored ? { addedAfterUsageAnchorTokens: projection.addedAfterUsageAnchorTokens } : {}),
     // Options that changed after the projection describe a different request.
     ...(breakdownTokens === projection.staticTokens ? { breakdown } : {}),
   };
@@ -700,7 +1125,10 @@ export function promptCacheWindow(
   retention?: PromptCacheRetentionRecord,
 ): PromptCacheWindowV1 | undefined {
   // Another model's retention says nothing about this model's cache.
-  const kept = retention?.provider === model.provider && retention.model === model.id ? retention.retention : "short";
+  const kept =
+    retention?.provider === model.provider && retention.model === model.id
+      ? retention.retention
+      : "short";
   const ttlMs = promptCacheTtlMs(model, kept);
   if (ttlMs === 0) return undefined;
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -710,7 +1138,9 @@ export function promptCacheWindow(
     const usage = message.usage;
     if (usage && usage.cacheRead + usage.cacheWrite > 0 && Number.isFinite(message.timestamp)) {
       const refreshed =
-        refresh?.provider === model.provider && refresh.model === model.id && refresh.requestStartedAt > message.timestamp;
+        refresh?.provider === model.provider &&
+        refresh.model === model.id &&
+        refresh.requestStartedAt > message.timestamp;
       return { ttlMs, lastRequestAt: refreshed ? refresh.requestStartedAt : message.timestamp };
     }
   }
@@ -761,10 +1191,9 @@ function replaceToolResult(messages: AgentMessage[], index: number): boolean {
 }
 
 function currentTurnToolResultIndexes(messages: AgentMessage[]): number[] {
-  const currentUser = lastUserIndex(messages);
-  if (currentUser < 0) return [];
+  const start = activeTurnBoundaryIndex(messages) + 1;
   const indexes: number[] = [];
-  for (let index = currentUser + 1; index < messages.length; index += 1) {
+  for (let index = start; index < messages.length; index += 1) {
     if (isToolResult(messages[index])) indexes.push(index);
   }
   return indexes;
@@ -783,10 +1212,7 @@ function protectedRecentToolResults(
     const message = messages[index];
     if (!message || !isToolResult(message)) continue;
     const nextTokens = tokens + estimateTokens(message);
-    if (
-      protectedIndexes.size < MIN_RECENT_TOOL_RESULTS ||
-      nextTokens <= budgetTokens
-    ) {
+    if (protectedIndexes.size < MIN_RECENT_TOOL_RESULTS || nextTokens <= budgetTokens) {
       protectedIndexes.add(index);
       tokens = nextTokens;
       continue;
@@ -801,10 +1227,9 @@ function removeOldestCurrentTurnBatches(
   usageAnchor: AgentMessage | undefined,
   overBudget: (candidate: AgentMessage[]) => boolean,
 ): number {
-  const currentUser = lastUserIndex(messages);
-  if (currentUser < 0) return 0;
+  const boundary = activeTurnBoundaryIndex(messages);
   const assistantIndexes: number[] = [];
-  for (let index = currentUser + 1; index < messages.length; index += 1) {
+  for (let index = boundary + 1; index < messages.length; index += 1) {
     if (messages[index]?.role === "assistant") assistantIndexes.push(index);
   }
   if (assistantIndexes.length <= 1) return 0;
@@ -813,7 +1238,8 @@ function removeOldestCurrentTurnBatches(
   let low = 1;
   let high = assistantIndexes.length - 1;
   if (usageAnchor && messages.indexOf(usageAnchor) !== messages.lastIndexOf(usageAnchor)) {
-    while (low < high && overBudget([...prefix, ...messages.slice(assistantIndexes[low])])) low += 1;
+    while (low < high && overBudget([...prefix, ...messages.slice(assistantIndexes[low])]))
+      low += 1;
   } else {
     while (low < high) {
       const middle = Math.floor((low + high) / 2);
@@ -833,7 +1259,10 @@ interface ActiveMessageCosts {
 }
 
 /** Only after system consolidation: retained system-update surcharges are zero. */
-function activeMessageCosts(messages: AgentMessage[], anchor: AgentMessage | undefined): ActiveMessageCosts | undefined {
+function activeMessageCosts(
+  messages: AgentMessage[],
+  anchor: AgentMessage | undefined,
+): ActiveMessageCosts | undefined {
   const anchorIndex = anchor ? messages.indexOf(anchor) : -1;
   let total = 0;
   let prefix = 0;
@@ -857,19 +1286,14 @@ interface GenerationContextLimits {
   inputBudgetTokens: number;
 }
 
-function contextLimits(
-  options: GenerationContextOptions,
-): GenerationContextLimits {
+function contextLimits(options: GenerationContextOptions): GenerationContextLimits {
   const contextWindow =
     Number.isFinite(options.contextWindow) && options.contextWindow > 0
       ? Math.max(1, Math.floor(options.contextWindow))
       : 1;
   const responseReserve = Math.min(
     DEFAULT_COMPACTION_SETTINGS.reserveTokens,
-    Math.max(
-      MIN_RESERVE_TOKENS,
-      Math.floor(contextWindow * RESPONSE_RESERVE_RATIO),
-    ),
+    Math.max(MIN_RESERVE_TOKENS, Math.floor(contextWindow * RESPONSE_RESERVE_RATIO)),
   );
   const safetyReserve = Math.max(
     MIN_RESERVE_TOKENS,
@@ -892,13 +1316,9 @@ function contextLimits(
  * system prompt or tool schemas. Fail before provider I/O when even Aiden's
  * bounded recovery notice cannot fit beside that static context.
  */
-export function assertGenerationContextCapacity(
-  options: GenerationContextOptions,
-): void {
+export function assertGenerationContextCapacity(options: GenerationContextOptions): void {
   if (!Number.isFinite(options.contextWindow) || options.contextWindow <= 0) {
-    throw new Error(
-      "The selected model does not report a usable context window.",
-    );
+    throw new Error("The selected model does not report a usable context window.");
   }
   const limits = contextLimits(options);
   const fallbackTokens = estimateTokens(contextFallback([]));
@@ -928,9 +1348,13 @@ export function compactGenerationContext(
   messages: AgentMessage[],
   options: GenerationContextOptions,
 ): GenerationContextCompaction {
-  const retained = projectRequestMessages(messages, options.supportsImages !== false);
-  const { contextWindow, reserveTokens, staticTokens, inputBudgetTokens } =
-    contextLimits(options);
+  const retained = projectRequestMessages(
+    messages,
+    options.supportsImages !== false,
+    options.supportsPdf === true,
+    options.mediaLimits,
+  );
+  const { contextWindow, reserveTokens, staticTokens, inputBudgetTokens } = contextLimits(options);
   const estimatedMessageTokensBefore = transcriptMessageTokens(retained, options);
   const providerEstimate = estimateContextTokens(retained);
   const candidateUsageAnchor =
@@ -939,6 +1363,8 @@ export function compactGenerationContext(
       : retained[providerEstimate.lastUsageIndex];
   const usageAnchorIsCurrent =
     candidateUsageAnchor?.role === "assistant" &&
+    providerEstimate.lastUsageIndex !== null &&
+    !hasCompactionAtOrAfterAnchor(retained, providerEstimate.lastUsageIndex) &&
     options.providerId !== undefined &&
     options.modelId !== undefined &&
     candidateUsageAnchor.provider === options.providerId &&
@@ -952,7 +1378,9 @@ export function compactGenerationContext(
     providerAwareTokens,
     estimatedMessageTokensBefore + staticTokens,
   );
-  const usageAnchor = usageAnchorIsCurrent ? candidateUsageAnchor : undefined;
+  let currentUsageAnchor: AgentMessage | undefined = usageAnchorIsCurrent
+    ? candidateUsageAnchor
+    : undefined;
   const estimatedPrefixTokens =
     !usageAnchorIsCurrent || providerEstimate.lastUsageIndex === null
       ? 0
@@ -971,32 +1399,25 @@ export function compactGenerationContext(
       : staticTokens;
   const providerPrefixRatio =
     usageAnchorIsCurrent && providerEstimate.usageTokens > 0 && estimatedPrefixTokens > 0
-      ? Math.max(
-          1,
-          (providerEstimate.usageTokens - anchorStaticTokens) / estimatedPrefixTokens,
-        )
+      ? Math.max(1, (providerEstimate.usageTokens - anchorStaticTokens) / estimatedPrefixTokens)
       : 1;
   const estimatedTotalTokens = (candidate: AgentMessage[]) => {
     const estimatedMessages = transcriptMessageTokens(candidate, options);
     const heuristicTotal = staticTokens + estimatedMessages;
-    if (!usageAnchor) return Math.ceil(heuristicTotal);
+    if (!currentUsageAnchor) return Math.ceil(heuristicTotal);
 
-    const anchorIndex = candidate.indexOf(usageAnchor);
+    const anchorIndex = candidate.indexOf(currentUsageAnchor);
     if (anchorIndex < 0) {
       // Once the complete usage-bearing prefix is gone, Pi's provider
       // measurement no longer describes this outbound request.
       return Math.ceil(heuristicTotal);
     }
-    const retainedPrefixTokens = messageTokens(
-      candidate.slice(0, anchorIndex + 1),
-    );
+    const retainedPrefixTokens = messageTokens(candidate.slice(0, anchorIndex + 1));
     const trailingTokens = staticAnchoredTailTokens(candidate, anchorIndex, options);
     return Math.ceil(
       Math.max(
         heuristicTotal,
-        staticTokens +
-          retainedPrefixTokens * providerPrefixRatio +
-          trailingTokens,
+        staticTokens + retainedPrefixTokens * providerPrefixRatio + trailingTokens,
       ),
     );
   };
@@ -1018,6 +1439,7 @@ export function compactGenerationContext(
       inputBudgetTokens,
       truncatedToolResults: 0,
       compactedToolResults: 0,
+      reducedAssistantPayloads: 0,
       removedHistoryMessages: 0,
       removedCurrentTurnMessages: 0,
       usedContextFallback: false,
@@ -1036,10 +1458,15 @@ export function compactGenerationContext(
   const overBudget = () => {
     if (!activeCosts) return estimatedTotalTokens(transformed) > inputBudgetTokens;
     const heuristic = staticTokens + activeCosts.total;
-    const tokens = activeCosts.anchorIndex < 0 ? heuristic : Math.max(
-      heuristic,
-      staticTokens + activeCosts.prefix * providerPrefixRatio + (activeCosts.total - activeCosts.prefix),
-    );
+    const tokens =
+      activeCosts.anchorIndex < 0
+        ? heuristic
+        : Math.max(
+            heuristic,
+            staticTokens +
+              activeCosts.prefix * providerPrefixRatio +
+              (activeCosts.total - activeCosts.prefix),
+          );
     return Math.ceil(tokens) > inputBudgetTokens;
   };
   const replaceResult = (index: number): boolean => {
@@ -1059,37 +1486,68 @@ export function compactGenerationContext(
   if (overBudget()) {
     const currentSystem = getCurrentSystemMessage(transformed);
     if (currentSystem) {
-      transformed = [currentSystem,
-        ...transformed.filter((message) => message.role !== "system")];
+      transformed = [currentSystem, ...transformed.filter((message) => message.role !== "system")];
     }
   }
   let removedHistoryMessages = 0;
   let compactedToolResults = 0;
+  let reducedAssistantPayloads = 0;
   let removedCurrentTurnMessages = 0;
   let usedContextFallback = false;
+  const stripThinkingPass = (includeSignedInCurrentTurn: boolean) => {
+    const boundary = activeTurnBoundaryIndex(transformed);
+    for (let index = 0; index < transformed.length; index += 1) {
+      if (!overBudget()) break;
+      const message = transformed[index];
+      if (!message || message.role !== "assistant") continue;
+      const isPriorTurn = boundary >= 0 && index < boundary;
+      const hasToolCall = message.content.some((part) => part.type === "toolCall");
+      const includeSigned = isPriorTurn || (includeSignedInCurrentTurn && !hasToolCall);
+      const reduced = stripThinkingFromAssistant(message, includeSigned);
+      if (!reduced.stripped) continue;
+      if (message === currentUsageAnchor) currentUsageAnchor = reduced.message;
+      transformed[index] = reduced.message;
+      reducedAssistantPayloads += 1;
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+    }
+  };
+  const compactCompletedToolCallsPass = () => {
+    const completedIds = new Set<string>();
+    for (const message of transformed) {
+      if (isToolResult(message)) completedIds.add(message.toolCallId);
+    }
+    if (completedIds.size === 0) return;
+    for (let index = 0; index < transformed.length; index += 1) {
+      if (!overBudget()) break;
+      const message = transformed[index];
+      if (!message || message.role !== "assistant") continue;
+      const reduced = compactCompletedToolCallsInAssistant(message, completedIds);
+      if (!reduced.compacted) continue;
+      if (message === currentUsageAnchor) currentUsageAnchor = reduced.message;
+      transformed[index] = reduced.message;
+      reducedAssistantPayloads += 1;
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+    }
+  };
 
   // Match OpenCode's preference for keeping the two newest user turns.
   if (overBudget()) {
     removedHistoryMessages += removeOldHistoricalTurns(
       transformed,
       2,
-      usageAnchor,
+      currentUsageAnchor,
       (candidate) => estimatedTotalTokens(candidate) > inputBudgetTokens,
     );
   }
 
   if (overBudget()) {
-    activeCosts = activeMessageCosts(transformed, usageAnchor);
+    activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
     const toolIndexes = currentTurnToolResultIndexes(transformed);
     const recentBudget = Math.min(
       RECENT_TOOL_OUTPUT_BUDGET_TOKENS,
       Math.max(MIN_RESERVE_TOKENS, Math.floor(messageBudgetTokens * 0.45)),
     );
-    const protectedIndexes = protectedRecentToolResults(
-      transformed,
-      toolIndexes,
-      recentBudget,
-    );
+    const protectedIndexes = protectedRecentToolResults(transformed, toolIndexes, recentBudget);
 
     for (const index of toolIndexes) {
       if (!overBudget()) break;
@@ -1097,9 +1555,7 @@ export function compactGenerationContext(
       if (replaceResult(index)) compactedToolResults += 1;
     }
 
-    const newestProtected = [...protectedIndexes].sort(
-      (left, right) => left - right,
-    );
+    const newestProtected = [...protectedIndexes].sort((left, right) => left - right);
     let protectedCursor = 0;
     while (overBudget() && newestProtected.length - protectedCursor > MIN_RECENT_TOOL_RESULTS) {
       const index = newestProtected[protectedCursor++];
@@ -1126,18 +1582,33 @@ export function compactGenerationContext(
       const start = Math.max(systemPrefixEnd, checkpointIndex >= 0 ? checkpointIndex + 1 : 0);
       const removed = currentUser - start;
       transformed.splice(start, removed);
-      if (activeCosts) activeCosts = activeMessageCosts(transformed, usageAnchor);
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
       removedHistoryMessages += removed;
     }
+  }
+
+  // Strip reasoning blocks before dropping active tool-call batches: raw
+  // thinking text is redundant once tool calls or answers exist, and can
+  // dominate a single turn's budget. Preserve cryptographically signed current-
+  // turn thinking blocks on this pass.
+  if (overBudget()) {
+    stripThinkingPass(false);
+  }
+
+  // Compact oversized arguments on already-completed tool calls (such as a
+  // large file write payload) before deleting earlier active-turn batches or
+  // wiping recent tool results.
+  if (overBudget()) {
+    compactCompletedToolCallsPass();
   }
 
   if (overBudget()) {
     removedCurrentTurnMessages += removeOldestCurrentTurnBatches(
       transformed,
-      usageAnchor,
+      currentUsageAnchor,
       (candidate) => estimatedTotalTokens(candidate) > inputBudgetTokens,
     );
-    if (activeCosts) activeCosts = activeMessageCosts(transformed, usageAnchor);
+    if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
   }
 
   // This is an extreme fallback for small-context local models: keep the latest
@@ -1156,6 +1627,12 @@ export function compactGenerationContext(
         if (replaceResult(index)) compactedToolResults += 1;
       }
     }
+  }
+
+  // Before abandoning the active conversation, drop any remaining signed
+  // thinking blocks on current-turn assistant messages without tool calls.
+  if (overBudget()) {
+    stripThinkingPass(true);
   }
 
   // Never knowingly pass an over-window request to the provider. When the
@@ -1182,11 +1659,12 @@ export function compactGenerationContext(
           removedHistoryMessages,
           requiresDurableCheckpoint: true,
         }
-      : truncatedToolResults > 0 || compactedToolResults > 0
+      : truncatedToolResults > 0 || compactedToolResults > 0 || reducedAssistantPayloads > 0
         ? {
             kind: "active_payload_reduced",
             truncatedToolResults,
             compactedToolResults,
+            reducedAssistantPayloads,
             requiresDurableCheckpoint: false,
           }
         : { kind: "none" };
@@ -1198,6 +1676,7 @@ export function compactGenerationContext(
     inputBudgetTokens,
     truncatedToolResults,
     compactedToolResults,
+    reducedAssistantPayloads,
     removedHistoryMessages,
     removedCurrentTurnMessages,
     usedContextFallback,

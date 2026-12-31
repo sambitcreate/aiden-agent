@@ -7,10 +7,11 @@ import {
   detachHandoffStream,
   startGeneration,
   stopDetachedGeneration,
-  subagentsApi,
   pullRequestsApi,
   type StreamCallbacks,
 } from "./ipc.js";
+import { subagentsApi } from "./ipc-subagents.js";
+import { onNotification } from "./ipc-bridge.js";
 import {
   detachedLifecycleChatProjection,
   isDetachedLifecycleChatDraining,
@@ -60,10 +61,7 @@ function installFakeBridge(
               }
             : undefined;
         },
-        onNotification: (
-          channel: string,
-          handler: (payload: unknown) => void,
-        ) => {
+        onNotification: (channel: string, handler: (payload: unknown) => void) => {
           const handlers = bridge.listeners.get(channel) ?? new Set();
           handlers.add(handler);
           bridge.listeners.set(channel, handlers);
@@ -107,10 +105,7 @@ function callbacks(): StreamCallbacks {
 }
 
 function listenerCount(bridge: FakeBridge): number {
-  return [...bridge.listeners.values()].reduce(
-    (total, listeners) => total + listeners.size,
-    0,
-  );
+  return [...bridge.listeners.values()].reduce((total, listeners) => total + listeners.size, 0);
 }
 
 test("lifecycle detachment releases subscriptions and notifies main exactly once", async () => {
@@ -126,7 +121,7 @@ test("lifecycle detachment releases subscriptions and notifies main exactly once
       callbacks(),
       "turn-1",
     );
-    assert.equal(listenerCount(bridge), 10);
+    assert.equal(listenerCount(bridge), 11);
     assert.equal(bridge.listeners.has("chat:subagents"), false);
     for (const listener of bridge.listeners.get("chat:delta") ?? []) {
       listener({
@@ -143,17 +138,14 @@ test("lifecycle detachment releases subscriptions and notifies main exactly once
       "Visible before navigation",
     );
     assert.equal(
-      typeof detachedLifecycleChatProjection("chat-1", "workspace-1")
-        ?.lastTextDeltaAt,
+      typeof detachedLifecycleChatProjection("chat-1", "workspace-1")?.lastTextDeltaAt,
       "number",
     );
     await Promise.resolve();
     assert.equal(
       bridge.invokes.filter(
         ({ channel, args }) =>
-          channel === "chat:cancel" &&
-          args[0] === handle.streamId &&
-          args[1] === "lifecycle",
+          channel === "chat:cancel" && args[0] === handle.streamId && args[1] === "lifecycle",
       ).length,
       1,
     );
@@ -192,7 +184,14 @@ test("lifecycle detachment carries reasoning, timeline, artifacts and subagents 
         artifact: {
           version: 1,
           kind: "image",
-          attachment: { id: "att-1", name: "preview.png", mimeType: "image/png", kind: "image", size: 1, data: "AA==" },
+          attachment: {
+            id: "att-1",
+            name: "preview.png",
+            mimeType: "image/png",
+            kind: "image",
+            size: 1,
+            data: "AA==",
+          },
         },
       },
     });
@@ -226,8 +225,14 @@ test("lifecycle detachment carries reasoning, timeline, artifacts and subagents 
     const projection = detachedLifecycleChatProjection("chat-projection", "workspace-1");
     assert.equal(projection?.reasoning, "Weighing two layouts");
     assert.equal(projection?.timeline?.generationId, streamId);
-    assert.deepEqual(projection?.artifacts.map((artifact) => artifact.kind), ["image"]);
-    assert.deepEqual(projection?.subagents.map((snapshot) => snapshot.runId), ["run-1"]);
+    assert.deepEqual(
+      projection?.artifacts.map((artifact) => artifact.kind),
+      ["image"],
+    );
+    assert.deepEqual(
+      projection?.subagents.map((snapshot) => snapshot.runId),
+      ["run-1"],
+    );
   } finally {
     restore();
   }
@@ -329,17 +334,12 @@ test("subagent management sends no renderer-constructed authority tuple", async 
       subagentsApi.stop("chat-1", "run-1"),
       /invalid subagent control response/u,
     );
-    const request = bridge.invokes.find(
-      ({ channel }) => channel === "subagents:manage",
-    );
+    const request = bridge.invokes.find(({ channel }) => channel === "subagents:manage");
     assert.deepEqual(request, {
       channel: "subagents:manage",
       args: ["chat-1", { version: 2, action: "stop", runId: "run-1" }],
     });
-    assert.doesNotMatch(
-      JSON.stringify(request),
-      /authorityRevision|ownerDocumentId|workspaceId/u,
-    );
+    assert.doesNotMatch(JSON.stringify(request), /authorityRevision|ownerDocumentId|workspaceId/u);
   } finally {
     restore();
   }
@@ -360,7 +360,7 @@ test("user Stop retains terminal delivery before releasing subscriptions", () =>
     );
 
     handle.cancel("user_stop");
-    assert.equal(listenerCount(bridge), 10);
+    assert.equal(listenerCount(bridge), 11);
     assert.equal(bridge.listeners.has("chat:subagents"), false);
     for (const handler of bridge.listeners.get("chat:error") ?? []) {
       handler({ streamId: handle.streamId, message: "Stopped" });
@@ -667,57 +667,52 @@ test("approval details are forwarded only to their owning stream", () => {
 for (const [label, options] of [
   ["rejection", { rejectStart: true }],
   ["unaccepted result", { startResponse: { accepted: false, started: false } }],
-] as const) test(`a lifecycle-detached start ${label} clears through authoritative fallback`, async () => {
-  const { bridge, restore } = installFakeBridge(options);
-  const fallbacks: string[] = [];
-  const unsubscribe = subscribeDetachedTerminalChats(
-    (channel, handler) => {
-      const handlers = bridge.listeners.get(channel) ?? new Set();
-      handlers.add(handler);
-      bridge.listeners.set(channel, handlers);
-      return () => handlers.delete(handler);
-    },
-    () => undefined,
-    (owner) => {
-      fallbacks.push(owner.streamId);
-    },
-  );
-  let visibleErrors = 0;
-  try {
-    const handle = startGeneration(
-      {
-        chatId: "chat-rejected",
-        workspaceId: "workspace-1",
-        providerId: "provider-1",
-        model: "model-1",
+] as const)
+  test(`a lifecycle-detached start ${label} clears through authoritative fallback`, async () => {
+    const { bridge, restore } = installFakeBridge(options);
+    const fallbacks: string[] = [];
+    const unsubscribe = subscribeDetachedTerminalChats(
+      (channel, handler) => {
+        const handlers = bridge.listeners.get(channel) ?? new Set();
+        handlers.add(handler);
+        bridge.listeners.set(channel, handlers);
+        return () => handlers.delete(handler);
       },
-      {
-        ...callbacks(),
-        onError: () => {
-          visibleErrors += 1;
+      () => undefined,
+      (owner) => {
+        fallbacks.push(owner.streamId);
+      },
+    );
+    let visibleErrors = 0;
+    try {
+      const handle = startGeneration(
+        {
+          chatId: "chat-rejected",
+          workspaceId: "workspace-1",
+          providerId: "provider-1",
+          model: "model-1",
         },
-      },
-      "turn-rejected",
-    );
-    handle.cancel("lifecycle");
-    assert.equal(
-      isDetachedLifecycleChatDraining("chat-rejected", "workspace-1"),
-      true,
-    );
+        {
+          ...callbacks(),
+          onError: () => {
+            visibleErrors += 1;
+          },
+        },
+        "turn-rejected",
+      );
+      handle.cancel("lifecycle");
+      assert.equal(isDetachedLifecycleChatDraining("chat-rejected", "workspace-1"), true);
 
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.deepEqual(fallbacks, [handle.streamId]);
-    assert.equal(
-      isDetachedLifecycleChatDraining("chat-rejected", "workspace-1"),
-      false,
-    );
-    assert.equal(visibleErrors, 0);
-  } finally {
-    unsubscribe();
-    restore();
-  }
-});
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.deepEqual(fallbacks, [handle.streamId]);
+      assert.equal(isDetachedLifecycleChatDraining("chat-rejected", "workspace-1"), false);
+      assert.equal(visibleErrors, 0);
+    } finally {
+      unsubscribe();
+      restore();
+    }
+  });
 
 test("Stop returns accepted but unread Steer guidance to the mounted composer", () => {
   const { bridge, restore } = installFakeBridge();
@@ -758,8 +753,12 @@ test("a detached stream's unread Steer guidance is saved to the chat's draft", a
   const priorStorage = globalThis.localStorage;
   globalThis.localStorage = {
     getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
   } as Storage;
   const unsubscribe = subscribeDetachedTerminalChats(
     (channel, handler) => {
@@ -803,8 +802,12 @@ test("guidance returned after the terminal reaches the open composer or the stor
   const priorStorage = globalThis.localStorage;
   globalThis.localStorage = {
     getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
   } as Storage;
   const handlers = new Set<(payload: unknown) => void>();
   const unsubscribe = subscribeLateReturnedGuidance((channel, handler) => {
@@ -894,7 +897,12 @@ test("approval prompts keep the allow scopes main offered, and drop unknown ones
   const received: unknown[] = [];
   try {
     const generation = startGeneration(
-      { chatId: "chat-approval", workspaceId: "workspace-1", providerId: "provider-1", model: "model-1" },
+      {
+        chatId: "chat-approval",
+        workspaceId: "workspace-1",
+        providerId: "provider-1",
+        model: "model-1",
+      },
       { ...callbacks(), onApproval: (prompt) => received.push(prompt) },
       "turn-approval",
     );
@@ -907,11 +915,30 @@ test("approval prompts keep the allow scopes main offered, and drop unknown ones
         summary: "npm test",
         scopes: ["once", "chat", "forever"],
       });
-      handler({ streamId: generation.streamId, approvalId: "a-2", toolCallId: "call-2", toolName: "edit_file", summary: "Edit" });
+      handler({
+        streamId: generation.streamId,
+        approvalId: "a-2",
+        toolCallId: "call-2",
+        toolName: "edit_file",
+        summary: "Edit",
+      });
     }
     assert.deepEqual(received, [
-      { approvalId: "a-1", toolCallId: "call-1", toolName: "run_command", summary: "npm test", details: undefined, scopes: ["once", "chat"] },
-      { approvalId: "a-2", toolCallId: "call-2", toolName: "edit_file", summary: "Edit", details: undefined },
+      {
+        approvalId: "a-1",
+        toolCallId: "call-1",
+        toolName: "run_command",
+        summary: "npm test",
+        details: undefined,
+        scopes: ["once", "chat"],
+      },
+      {
+        approvalId: "a-2",
+        toolCallId: "call-2",
+        toolName: "edit_file",
+        summary: "Edit",
+        details: undefined,
+      },
     ]);
     generation.cancel("lifecycle");
   } finally {
@@ -980,11 +1007,316 @@ test("detachHandoffStream and claimChatHandoff forward the expected IPC payloads
       { channel: "chat:claimHandoff", args: [{ chatId: "chat-claim-1" }] },
       { channel: "chat:cancel", args: ["stream-unmounted", "lifecycle"] },
     ]);
-    assert.equal(
-      detachedLifecycleChatProjection("chat-unmounted", "ws-2")?.content,
-      "partial",
-    );
+    assert.equal(detachedLifecycleChatProjection("chat-unmounted", "ws-2")?.content, "partial");
   } finally {
     restore();
+  }
+});
+
+test("onNotification multiplexes concurrent subscribers per channel onto a single preload listener", () => {
+  const { bridge, restore } = installFakeBridge();
+  try {
+    const receivedA: string[] = [];
+    const receivedB: string[] = [];
+    const stopA = onNotification<{ text: string }>("subagent:delta", (payload) =>
+      receivedA.push(payload.text),
+    );
+    const stopB = onNotification<{ text: string }>("subagent:delta", (payload) =>
+      receivedB.push(payload.text),
+    );
+
+    assert.equal(bridge.listeners.get("subagent:delta")?.size, 1);
+    for (const handler of bridge.listeners.get("subagent:delta") ?? []) {
+      handler({ text: "one" });
+    }
+    assert.deepEqual(receivedA, ["one"]);
+    assert.deepEqual(receivedB, ["one"]);
+
+    stopA();
+    stopA();
+    assert.equal(bridge.listeners.get("subagent:delta")?.size, 1);
+    for (const handler of bridge.listeners.get("subagent:delta") ?? []) {
+      handler({ text: "two" });
+    }
+    assert.deepEqual(receivedA, ["one"]);
+    assert.deepEqual(receivedB, ["one", "two"]);
+
+    stopB();
+    assert.equal(bridge.listeners.get("subagent:delta")?.size, 0);
+  } finally {
+    restore();
+  }
+});
+
+test("chat:done forwards cancelled, cancellationOrigin, and emptyOutput to StreamCallbacks.onDone", async () => {
+  const { bridge, restore } = installFakeBridge();
+  const received: Array<{ content: string; meta: unknown }> = [];
+  try {
+    const generation = startGeneration(
+      {
+        chatId: "chat-early-stop",
+        workspaceId: "workspace-1",
+        providerId: "openai",
+        model: "gpt-5",
+      },
+      {
+        onDelta: () => {},
+        onDone: (content, _timeline, _chat, _reasoning, _settlement, meta) => {
+          received.push({ content, meta });
+        },
+        onError: (message) => {
+          assert.fail(`unexpected error: ${message}`);
+        },
+      },
+      "turn-early-stop",
+    );
+    await generation.started;
+    for (const handler of bridge.listeners.get("chat:done") ?? []) {
+      handler({
+        streamId: generation.streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(received, [
+      {
+        content: "",
+        meta: {
+          cancelled: true,
+          cancellationOrigin: "user_stop",
+          emptyOutput: true,
+        },
+      },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+test("GenerationHandle.cancel forwards takeBackOnEmpty only when opted in on user_stop", async () => {
+  const { bridge, restore } = installFakeBridge();
+  try {
+    const callbacks = {
+      onDelta: () => {},
+      onDone: () => {},
+      onError: () => {},
+    };
+    const optedIn = startGeneration(
+      { chatId: "chat-opt-in", workspaceId: "ws-1", providerId: "openai", model: "gpt-5" },
+      callbacks,
+      "turn-opt-in",
+    );
+    await optedIn.started;
+    optedIn.cancel("user_stop", { takeBackOnEmpty: true });
+
+    const plainStop = startGeneration(
+      { chatId: "chat-plain", workspaceId: "ws-1", providerId: "openai", model: "gpt-5" },
+      callbacks,
+      "turn-plain",
+    );
+    await plainStop.started;
+    plainStop.cancel("user_stop");
+
+    const cancelCalls = bridge.invokes.filter((call) => call.channel === "chat:cancel");
+    assert.deepEqual(cancelCalls, [
+      { channel: "chat:cancel", args: ["turn-opt-in", "user_stop", { takeBackOnEmpty: true }] },
+      { channel: "chat:cancel", args: ["turn-plain", "user_stop"] },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+test("chat:timeline-step patches projected timeline in place and falls back to snapshot on revision gap", async () => {
+  const { bridge, restore } = installFakeBridge();
+  const baseTimeline = {
+    version: 3 as const,
+    generationId: "turn-delta-1",
+    status: "running" as const,
+    startedAt: 1_000,
+    steps: [
+      {
+        id: "tool-1",
+        order: 0,
+        kind: "tool" as const,
+        toolCallId: "call-1",
+        toolName: "run_command",
+        label: "Run command",
+        status: "pending" as const,
+        startedAt: 1_000,
+        updatedAt: 1_000,
+      },
+    ],
+  };
+  const recoveredTimeline = {
+    ...baseTimeline,
+    steps: [
+      {
+        ...baseTimeline.steps[0]!,
+        status: "completed" as const,
+        updatedAt: 1_050,
+        finishedAt: 1_050,
+      },
+    ],
+  };
+  const originalInvoke = (
+    globalThis as unknown as {
+      window: { aidenAPI: { ipc: { invoke: (c: string, ...a: unknown[]) => Promise<unknown> } } };
+    }
+  ).window.aidenAPI.ipc.invoke;
+  (
+    globalThis as unknown as {
+      window: { aidenAPI: { ipc: { invoke: (c: string, ...a: unknown[]) => Promise<unknown> } } };
+    }
+  ).window.aidenAPI.ipc.invoke = async (channel: string, ...args: unknown[]) => {
+    if (channel === "chat:timeline:snapshot") {
+      bridge.invokes.push({ channel, args });
+      return { timeline: recoveredTimeline, revision: 5 };
+    }
+    return originalInvoke(channel, ...args);
+  };
+
+  try {
+    const receivedTimelines: Array<typeof baseTimeline> = [];
+    const handle = startGeneration(
+      {
+        chatId: "chat-delta",
+        workspaceId: "ws-1",
+        providerId: "p1",
+        model: "m1",
+      },
+      {
+        ...callbacks(),
+        onTimeline: (t) => receivedTimelines.push(t as typeof baseTimeline),
+      },
+      "turn-delta-1",
+    );
+
+    for (const listener of bridge.listeners.get("chat:timeline") ?? []) {
+      listener({ streamId: handle.streamId, revision: 1, timeline: baseTimeline });
+    }
+    assert.equal(receivedTimelines.length, 1);
+
+    // Consecutive revision (2) patches the step without requesting a snapshot.
+    for (const listener of bridge.listeners.get("chat:timeline-step") ?? []) {
+      listener({
+        streamId: handle.streamId,
+        revision: 2,
+        step: { ...baseTimeline.steps[0]!, status: "running", updatedAt: 1_020 },
+      });
+    }
+    assert.equal(receivedTimelines.length, 2);
+    assert.equal(receivedTimelines[1]!.steps[0]!.status, "running");
+    assert.equal(
+      bridge.invokes.filter((entry) => entry.channel === "chat:timeline:snapshot").length,
+      0,
+    );
+
+    // Revision gap (2 -> 5) triggers a full chat:timeline:snapshot fallback.
+    for (const listener of bridge.listeners.get("chat:timeline-step") ?? []) {
+      listener({
+        streamId: handle.streamId,
+        revision: 5,
+        step: {
+          ...baseTimeline.steps[0]!,
+          status: "completed",
+          updatedAt: 1_050,
+          finishedAt: 1_050,
+        },
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(
+      bridge.invokes.filter((entry) => entry.channel === "chat:timeline:snapshot").length,
+      1,
+    );
+    assert.equal(receivedTimelines.length, 3);
+    assert.equal(receivedTimelines[2]!.steps[0]!.status, "completed");
+
+    handle.cancel("lifecycle");
+  } finally {
+    restore();
+  }
+});
+
+test("chat:done and chat:error forward constant-size settlement payloads to callbacks", async () => {
+  const doneFixture = installFakeBridge();
+  try {
+    let receivedDoneSettlement: unknown;
+    const handle = startGeneration(
+      {
+        chatId: "chat-settlement-done",
+        workspaceId: "workspace-1",
+        providerId: "provider-1",
+        model: "model-1",
+      },
+      {
+        ...callbacks(),
+        onDone: (_full, _timeline, _chat, _reasoning, settlement) => {
+          receivedDoneSettlement = settlement;
+        },
+      },
+      "turn-settlement-done",
+    );
+    await handle.started;
+    const streamId = handle.streamId;
+    const settlement = {
+      chatId: "chat-settlement-done",
+      message: { id: "assistant-1", role: "assistant" as const, content: "Hello", createdAt: 100 },
+      meta: { id: "chat-settlement-done", title: "T", createdAt: 1, updatedAt: 100 },
+      summaryRevision: "rev-2",
+      previousSummaryRevision: "rev-1",
+      messageCount: 2,
+    };
+    for (const listener of doneFixture.bridge.listeners.get("chat:done") ?? []) {
+      listener({ streamId, fullContent: "Hello", settlement });
+    }
+    assert.deepEqual(receivedDoneSettlement, settlement);
+  } finally {
+    doneFixture.restore();
+  }
+
+  const errorFixture = installFakeBridge();
+  try {
+    let receivedErrorSettlement: unknown;
+    const handle = startGeneration(
+      {
+        chatId: "chat-settlement-error",
+        workspaceId: "workspace-1",
+        providerId: "provider-1",
+        model: "model-1",
+      },
+      {
+        ...callbacks(),
+        onError: (_message, _partial, _timeline, _chat, _reasoning, settlement) => {
+          receivedErrorSettlement = settlement;
+        },
+      },
+      "turn-settlement-error",
+    );
+    await handle.started;
+    const streamId = handle.streamId;
+    const settlement = {
+      chatId: "chat-settlement-error",
+      message: { id: "assistant-err", role: "assistant" as const, content: "", createdAt: 200 },
+      meta: { id: "chat-settlement-error", title: "T", createdAt: 1, updatedAt: 200 },
+      summaryRevision: "rev-err",
+      previousSummaryRevision: "rev-1",
+      messageCount: 2,
+    };
+    for (const listener of errorFixture.bridge.listeners.get("chat:error") ?? []) {
+      listener({
+        streamId,
+        message: "Provider failed",
+        partialContent: "",
+        settlement,
+      });
+    }
+    assert.deepEqual(receivedErrorSettlement, settlement);
+  } finally {
+    errorFixture.restore();
   }
 });

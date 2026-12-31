@@ -16,8 +16,8 @@ import {
   Field,
   FieldSet,
   Input,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Select,
   SelectContent,
   SelectItem,
@@ -28,7 +28,9 @@ import {
   Text,
   toast,
 } from "../ui";
-import { settingsApi, subagentAgentsApi } from "../../lib/ipc";
+import { InfoHint } from "../ui-info-hint";
+import { settingsApi } from "../../lib/ipc";
+import { subagentAgentsApi } from "../../lib/ipc-subagents";
 import { isUsable } from "../../lib/model-picker-data";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import type { AppSettings } from "../../lib/types";
@@ -45,7 +47,11 @@ const BUILTIN_ROLES = [
   { id: "scout", label: "Scout", description: "Fast read-only exploration and search." },
   { id: "planner", label: "Planner", description: "Architecture analysis and step-by-step plans." },
   { id: "reviewer", label: "Reviewer", description: "Code review and independent verification." },
-  { id: "implementer", label: "Implementer", description: "Scoped code edits and shell verification." },
+  {
+    id: "implementer",
+    label: "Implementer",
+    description: "Scoped code edits and shell verification.",
+  },
 ] as const;
 
 type BuiltinRoleKey = (typeof BUILTIN_ROLES)[number]["id"];
@@ -79,9 +85,7 @@ function cleanOverride(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-function normalizeForSave(
-  draft: SubagentModelSettings | undefined,
-): SubagentModelSettings | null {
+function normalizeForSave(draft: SubagentModelSettings | undefined): SubagentModelSettings | null {
   if (!draft) return null;
   const next: SubagentModelSettings = {};
   if (draft.defaultModel) next.defaultModel = draft.defaultModel;
@@ -108,9 +112,7 @@ function normalizeForSave(
     if (Object.keys(customAgents).length > 0) next.customAgents = customAgents;
   }
   if (draft.modelScope) {
-    const patterns = (draft.modelScope.patterns ?? [])
-      .map((item) => item.trim())
-      .filter(Boolean);
+    const patterns = (draft.modelScope.patterns ?? []).map((item) => item.trim()).filter(Boolean);
     const scope: SubagentModelScopeSetting = {
       mode: draft.modelScope.mode,
       ...(patterns.length > 0 ? { patterns } : {}),
@@ -194,11 +196,7 @@ export function SubagentModelsSettings(): React.ReactElement {
   );
 
   const commit = React.useCallback(
-    async (
-      nextDraft: SubagentModelSettings | undefined,
-      description: string,
-      allowUndo = true,
-    ) => {
+    async (nextDraft: SubagentModelSettings | undefined, description: string, allowUndo = true) => {
       const previousSettings = queryClient.getQueryData<AppSettings>(queryKeys.settings);
       const previousSubagentModels = previousSettings?.subagentModels;
       const payload = normalizeForSave(nextDraft);
@@ -220,11 +218,7 @@ export function SubagentModelsSettings(): React.ReactElement {
             action: {
               label: "Undo",
               onClick: () => {
-                void commit(
-                  previousSubagentModels,
-                  "Reverted subagent model settings.",
-                  false,
-                );
+                void commit(previousSubagentModels, "Reverted subagent model settings.", false);
               },
             },
           });
@@ -267,13 +261,18 @@ export function SubagentModelsSettings(): React.ReactElement {
     else delete next.allowCostlierModels;
     void commit(
       next,
-      checked ? "Allowed costlier models for subagents." : "Restricted subagents from costlier models.",
+      checked
+        ? "Allowed costlier models for subagents."
+        : "Restricted subagents from costlier models.",
     );
   };
 
   const updateRoleOverride = (
     role: BuiltinRoleKey,
-    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & { model?: string | null; effort?: GenerationThinkingLevel | null },
+    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & {
+      model?: string | null;
+      effort?: GenerationThinkingLevel | null;
+    },
   ) => {
     const existing = current.roles?.[role] ?? {};
     const merged: SubagentModelRoleSetting = {
@@ -302,7 +301,10 @@ export function SubagentModelsSettings(): React.ReactElement {
 
   const updateCustomAgentOverride = (
     agentName: string,
-    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & { model?: string | null; effort?: GenerationThinkingLevel | null },
+    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & {
+      model?: string | null;
+      effort?: GenerationThinkingLevel | null;
+    },
   ) => {
     const existing = current.customAgents?.[agentName] ?? {};
     const merged: SubagentModelRoleSetting = {
@@ -343,7 +345,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     }
     void commit(
       next,
-      mode === "all" ? "Allowed all connected models for subagents." : "Limited subagents to matching model patterns.",
+      mode === "all"
+        ? "Allowed all connected models for subagents."
+        : "Limited subagents to matching model patterns.",
     );
   };
 
@@ -400,7 +404,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     };
     void commit(
       next,
-      strict ? "Enabled strict model scope enforcement." : "Disabled strict model scope enforcement.",
+      strict
+        ? "Enabled strict model scope enforcement."
+        : "Disabled strict model scope enforcement.",
     );
   };
 
@@ -410,7 +416,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     else next.verifyResponseModel = false;
     void commit(
       next,
-      enabled ? "Enabled response model ID verification." : "Disabled response model ID verification.",
+      enabled
+        ? "Enabled response model ID verification."
+        : "Disabled response model ID verification.",
     );
   };
 
@@ -469,18 +477,59 @@ export function SubagentModelsSettings(): React.ReactElement {
     void commit(next, `Removed response alias for ${key}.`);
   };
 
+  const roleOverrideStats = React.useMemo(() => {
+    let overrides = 0;
+    let locked = 0;
+    for (const role of BUILTIN_ROLES) {
+      const cleaned = cleanOverride(current.roles?.[role.id]);
+      if (cleaned) overrides += 1;
+      if (cleaned?.locked) locked += 1;
+    }
+    for (const agent of approvedCustomAgents) {
+      const cleaned = cleanOverride(current.customAgents?.[agent.name]);
+      if (cleaned) overrides += 1;
+      if (cleaned?.locked) locked += 1;
+    }
+    return { overrides, locked };
+  }, [approvedCustomAgents, current.roles, current.customAgents]);
+
+  const rolesSummary = React.useMemo(() => {
+    if (roleOverrideStats.overrides === 0) return "Using defaults";
+    const parts = [
+      `${roleOverrideStats.overrides} ${roleOverrideStats.overrides === 1 ? "override" : "overrides"}`,
+    ];
+    if (roleOverrideStats.locked > 0) parts.push(`${roleOverrideStats.locked} locked`);
+    return parts.join(" · ");
+  }, [roleOverrideStats]);
+
+  const allowedModelsSummary = React.useMemo(() => {
+    const parts =
+      scope.mode === "selected"
+        ? [
+            "Only matching patterns",
+            `${scopePatterns.length} ${scopePatterns.length === 1 ? "pattern" : "patterns"}`,
+          ]
+        : ["All connected models"];
+    if (scope.strict === true) parts.push("Strict mode");
+    if (patternError) parts.unshift(patternError);
+    return parts.join(" · ");
+  }, [patternError, scope.mode, scope.strict, scopePatterns.length]);
+
   const advancedSummary = [
+    aliasError,
     verifyEnabled ? "Verification on" : "Verification off",
     autoResumeEnabled ? "Auto-resume on" : "Auto-resume off",
-    aliases.length > 0 ? `${aliases.length} alias ${aliases.length === 1 ? "rule" : "rules"}` : null,
+    aliases.length > 0
+      ? `${aliases.length} alias ${aliases.length === 1 ? "rule" : "rules"}`
+      : null,
   ]
     .filter(Boolean)
     .join(" · ");
 
   return (
-    <div className="flex flex-col gap-6" aria-busy={saving}>
+    <div aria-busy={saving}>
       {settings.isError ? (
-        <Callout color="red">
+        <Callout color="red" className="mb-7">
           {errorMessage(settings.error, "Could not load subagent model settings.")}
         </Callout>
       ) : null}
@@ -495,7 +544,11 @@ export function SubagentModelsSettings(): React.ReactElement {
             onValueChange={updateDefaultModel}
             disabled={saving}
           >
-            <SelectTrigger aria-label="Default subagent model" className="w-60">
+            <SelectTrigger
+              size="small"
+              aria-label="Default subagent model"
+              className="w-60 max-w-full"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -522,7 +575,11 @@ export function SubagentModelsSettings(): React.ReactElement {
             onValueChange={updateDefaultEffort}
             disabled={saving}
           >
-            <SelectTrigger aria-label="Default subagent effort" className="w-40">
+            <SelectTrigger
+              size="small"
+              aria-label="Default subagent effort"
+              className="w-40 max-w-full"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -548,7 +605,20 @@ export function SubagentModelsSettings(): React.ReactElement {
         </Field>
       </FieldSet>
 
-      <FieldSet title="Roles">
+      <SettingsDisclosure
+        title="Role and agent overrides"
+        summary={rolesSummary}
+        defaultOpen={roleOverrideStats.overrides > 0}
+        description={
+          <>
+            <span>Override the model, effort, or lock for built-in roles and custom agents.</span>
+            <InfoHint topic="model lock">
+              Lock prevents the parent chat from overriding a role’s configured model. Subagents
+              always run with the locked choice.
+            </InfoHint>
+          </>
+        }
+      >
         {BUILTIN_ROLES.map((role) => {
           const override = current.roles?.[role.id];
           const selectedModel = override?.model ?? MODEL_USE_DEFAULT;
@@ -565,7 +635,11 @@ export function SubagentModelsSettings(): React.ReactElement {
                   }
                   disabled={saving}
                 >
-                  <SelectTrigger aria-label={`${role.label} model`} className="w-52">
+                  <SelectTrigger
+                    size="small"
+                    aria-label={`${role.label} model`}
+                    className="w-52 max-w-full"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -585,15 +659,16 @@ export function SubagentModelsSettings(): React.ReactElement {
                   value={selectedEffort}
                   onValueChange={(value) =>
                     updateRoleOverride(role.id, {
-                      effort:
-                        value === "__inherit__"
-                          ? null
-                          : (value as GenerationThinkingLevel),
+                      effort: value === "__inherit__" ? null : (value as GenerationThinkingLevel),
                     })
                   }
                   disabled={saving}
                 >
-                  <SelectTrigger aria-label={`${role.label} effort`} className="w-32">
+                  <SelectTrigger
+                    size="small"
+                    aria-label={`${role.label} effort`}
+                    className="w-32 max-w-full"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -604,13 +679,11 @@ export function SubagentModelsSettings(): React.ReactElement {
                     ))}
                   </SelectContent>
                 </Select>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-small text-secondary">
+                <label className="inline-flex cursor-default items-center gap-1.5 text-small text-secondary">
                   <Switch
                     aria-label={`Lock ${role.label} model`}
                     checked={override?.locked === true}
-                    onCheckedChange={(checked) =>
-                      updateRoleOverride(role.id, { locked: checked })
-                    }
+                    onCheckedChange={(checked) => updateRoleOverride(role.id, { locked: checked })}
                     disabled={saving}
                   />
                   <span>Lock</span>
@@ -645,7 +718,11 @@ export function SubagentModelsSettings(): React.ReactElement {
                   }
                   disabled={saving}
                 >
-                  <SelectTrigger aria-label={`${agent.name} model`} className="w-52">
+                  <SelectTrigger
+                    size="small"
+                    aria-label={`${agent.name} model`}
+                    className="w-52 max-w-full"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -665,15 +742,16 @@ export function SubagentModelsSettings(): React.ReactElement {
                   value={selectedEffort}
                   onValueChange={(value) =>
                     updateCustomAgentOverride(agent.name, {
-                      effort:
-                        value === "__inherit__"
-                          ? null
-                          : (value as GenerationThinkingLevel),
+                      effort: value === "__inherit__" ? null : (value as GenerationThinkingLevel),
                     })
                   }
                   disabled={saving}
                 >
-                  <SelectTrigger aria-label={`${agent.name} effort`} className="w-32">
+                  <SelectTrigger
+                    size="small"
+                    aria-label={`${agent.name} effort`}
+                    className="w-32 max-w-full"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -684,7 +762,7 @@ export function SubagentModelsSettings(): React.ReactElement {
                     ))}
                   </SelectContent>
                 </Select>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-small text-secondary">
+                <label className="inline-flex cursor-default items-center gap-1.5 text-small text-secondary">
                   <Switch
                     aria-label={`Lock ${agent.name} model`}
                     checked={override?.locked === true}
@@ -699,9 +777,22 @@ export function SubagentModelsSettings(): React.ReactElement {
             </Field>
           );
         })}
-      </FieldSet>
+      </SettingsDisclosure>
 
-      <FieldSet title="Allowed models">
+      <SettingsDisclosure
+        title="Allowed models"
+        summary={allowedModelsSummary}
+        defaultOpen={scope.mode === "selected" || scope.strict === true}
+        description={
+          <>
+            <span>Choose which connected models subagents are allowed to use.</span>
+            <InfoHint topic="allowed model patterns">
+              Use * wildcards like anthropic/claude-* to match provider/model IDs. Add inherit for
+              the chat’s model or slider for the model slider.
+            </InfoHint>
+          </>
+        }
+      >
         <RadioGroup
           orientation="vertical"
           aria-label="Allowed subagent models"
@@ -710,40 +801,18 @@ export function SubagentModelsSettings(): React.ReactElement {
           disabled={saving}
           className="gap-1 p-2"
         >
-          <label
-            className={`flex cursor-pointer items-start gap-3 rounded-lg p-3 transition-colors hover:bg-control-hover ${
-              scope.mode === "all" ? "bg-control" : ""
-            }`}
-          >
-            <RadioGroupItem
-              value="all"
-              aria-label="All connected models"
-              className="mt-0.5 shrink-0"
-            />
-            <span className="flex flex-col gap-1">
-              <Text>All connected models</Text>
-              <Text as="span" variant="small" color="secondary">
-                Subagents may use any configured chat model subject to cost and lock rules.
-              </Text>
-            </span>
-          </label>
-          <label
-            className={`flex cursor-pointer items-start gap-3 rounded-lg p-3 transition-colors hover:bg-control-hover ${
-              scope.mode === "selected" ? "bg-control" : ""
-            }`}
-          >
-            <RadioGroupItem
-              value="selected"
-              aria-label="Only matching patterns"
-              className="mt-0.5 shrink-0"
-            />
-            <span className="flex flex-col gap-1">
-              <Text>Only matching patterns</Text>
-              <Text as="span" variant="small" color="secondary">
-                Limit subagents to explicit model globs (such as anthropic/claude-*), “inherit”, or “slider”.
-              </Text>
-            </span>
-          </label>
+          <RadioChoiceCard
+            value="all"
+            title="All connected models"
+            description="Subagents may use any configured chat model subject to cost and lock rules."
+            radioProps={{ "aria-label": "All connected models" }}
+          />
+          <RadioChoiceCard
+            value="selected"
+            title="Only matching patterns"
+            description="Limit subagents to explicit model globs, “inherit”, or “slider”."
+            radioProps={{ "aria-label": "Only matching patterns" }}
+          />
         </RadioGroup>
 
         {scope.mode === "selected" ? (
@@ -830,7 +899,13 @@ export function SubagentModelsSettings(): React.ReactElement {
 
         <Field
           label="Strict mode"
-          description="Fail closed whenever a subagent’s resolved model — including an inherited chat model — falls outside the allowed list, with no silent fallback."
+          hint={
+            <InfoHint topic="strict mode">
+              Blocks any subagent whose resolved model falls outside the allowed list, including an
+              inherited chat model. No silent fallback occurs.
+            </InfoHint>
+          }
+          description="Fail closed when a subagent’s resolved model is outside the allowed list."
         >
           <Switch
             aria-label="Strict mode"
@@ -839,12 +914,16 @@ export function SubagentModelsSettings(): React.ReactElement {
             disabled={saving}
           />
         </Field>
-      </FieldSet>
+      </SettingsDisclosure>
 
-      <SettingsDisclosure title="Advanced" summary={advancedSummary} defaultOpen={false}>
+      <SettingsDisclosure
+        title="Advanced"
+        summary={advancedSummary}
+        defaultOpen={!verifyEnabled || !autoResumeEnabled || aliases.length > 0}
+      >
         <Field
           label="Auto-resume interrupted workflows on reopen"
-          description="Automatically resume interrupted workflows within 24 hours when reopening Aiden. Steps requiring fresh Ask approval pause visibly for confirmation."
+          description="Resume interrupted workflows within 24 hours on reopen. Steps needing fresh Ask approval pause for confirmation."
         >
           <Switch
             aria-label="Auto-resume interrupted workflows on reopen"
@@ -870,7 +949,9 @@ export function SubagentModelsSettings(): React.ReactElement {
           <div className="flex flex-col gap-1">
             <Text variant="strong">Model response aliases</Text>
             <Text variant="small" color="secondary">
-              Exact, case-sensitive provider response IDs accepted for a requested provider/model (for dated snapshots or proxy mappings). Wildcards and regex are never used, and aliases stay local to this device.
+              Exact, case-sensitive provider response IDs accepted for a requested provider/model
+              (for dated snapshots or proxy mappings). Wildcards and regex are never used, and
+              aliases stay local to this device.
             </Text>
           </div>
 

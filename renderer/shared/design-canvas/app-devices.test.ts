@@ -22,7 +22,8 @@ test("deviceBucket splits viewport widths at 480, 1023 and 1439", () => {
 });
 
 test("each preset's own width falls in its own bucket", () => {
-  for (const name of ["phone", "tablet", "laptop", "desktop"] as const) assert.equal(deviceBucket(APP_DEVICES[name].width), name);
+  for (const name of ["phone", "tablet", "laptop", "desktop"] as const)
+    assert.equal(deviceBucket(APP_DEVICES[name].width), name);
 });
 
 test("isAppDevice accepts the four names only", () => {

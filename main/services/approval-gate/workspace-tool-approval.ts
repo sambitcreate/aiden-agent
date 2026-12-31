@@ -9,6 +9,17 @@ import { APPROVAL_TOOL_NAMES, DISCLOSURE_APPROVAL_TOOL_NAMES } from "../coding-t
 import { BROWSER_MUTATION_TOOL_NAMES } from "../browser-tools.js";
 import { deviceToolRequiresApproval } from "../devices/device-tools.js";
 import { backgroundJobRequiresApproval } from "../follow-through/background-job-tool.js";
+import { terminalPanelRequiresApproval } from "../terminal-panel-tool.js";
+import { createImagesStudioRequiresApproval } from "../aiden-utility-tools.js";
+import { AIDEN_GIT_TOOL_NAME, gitManageRequiresApproval } from "../git-manage-tool.js";
+import {
+  PULL_REQUEST_TOOL_NAME,
+  pullRequestToolRequiresApproval,
+} from "../github/pull-request-tool.js";
+import { AIDEN_BOTS_TOOL_NAME, botBridgeRequiresApproval } from "../bot-bridge-tool.js";
+import { chatManageRequiresApproval } from "../chat-manage-tool.js";
+import { mcpManageRequiresApproval } from "../mcp-manage-tool.js";
+import { voiceControlRequiresApproval } from "../voice-control-tool.js";
 import { FORGET_MEMORY_TOOL_NAME, REMEMBER_MEMORY_TOOL_NAME } from "../memory-context.js";
 import {
   EDIT_AUTOMATION_TOOL_NAME,
@@ -41,8 +52,11 @@ const WRITE_FILE_TOOL = "write_file";
  * itself already asks every time (it is paid and explicit-only).
  */
 export function fileWriteRuleTool(toolName: string, args: unknown): string | undefined {
-  const savesFile = toolName === GENERATE_IMAGE_TOOL &&
-    args !== null && typeof args === "object" && typeof (args as { savePath?: unknown }).savePath === "string";
+  const savesFile =
+    toolName === GENERATE_IMAGE_TOOL &&
+    args !== null &&
+    typeof args === "object" &&
+    typeof (args as { savePath?: unknown }).savePath === "string";
   return savesFile ? WRITE_FILE_TOOL : undefined;
 }
 
@@ -164,8 +178,16 @@ export function workspaceMacClass(toolName: string, args: unknown): MacGrantClas
   if (APPROVAL_TOOL_NAMES.has(toolName)) return MAC_TOOL_CLASSES.get(toolName);
   // A background job runs a shell command the model chose.
   if (backgroundJobRequiresApproval(toolName, args)) return "shell";
+  // Sending input to the interactive terminal panel executes shell input; closing
+  // a session ends whatever runs in it.
+  if (terminalPanelRequiresApproval(toolName, args)) return "shell";
+  // Mutating git operations (commit, checkout, create_branch, push) can execute repository hooks
+  // (pre-commit, prepare-commit-msg, commit-msg, post-checkout, pre-push) or gpg signing helpers,
+  // so they must require shell approval rather than files-only approval.
+  if (toolName === AIDEN_GIT_TOOL_NAME && gitManageRequiresApproval(args) !== false) return "shell";
   // A device screenshot with `saveTo` writes a file into the workspace.
-  if (toolName === DEVICE_SCREENSHOT_TOOL && deviceToolRequiresApproval(toolName, args)) return "files";
+  if (toolName === DEVICE_SCREENSHOT_TOOL && deviceToolRequiresApproval(toolName, args))
+    return "files";
   return undefined;
 }
 
@@ -179,22 +201,43 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   // In Never ask the gate runs the Mac's parts (commands, file changes)
   // without a grant. File tools still check the workspace boundary and
   // protected paths when they resolve each file.
+  const gitApproval = toolName === AIDEN_GIT_TOOL_NAME ? gitManageRequiresApproval(args) : false;
+  const prApproval =
+    toolName === PULL_REQUEST_TOOL_NAME ? pullRequestToolRequiresApproval(args) : false;
+  const chatManageApproval = chatManageRequiresApproval(toolName, args);
+  const mcpManageApproval = mcpManageRequiresApproval(toolName, args);
+  const voiceApproval = voiceControlRequiresApproval(toolName, args);
   const macClass = workspaceMacClass(toolName, args);
   // Legacy Full access already allowed shell and files.
-  const macGranted = macClass !== undefined &&
+  const macGranted =
+    macClass !== undefined &&
     (input.approval ? input.approval.macGrants.has(macClass) : input.permission !== "ask");
   const consequential =
-    (input.connector !== undefined && connectorToolEffect(input.connector.remoteName, input.connector) === "write") ||
+    (input.connector !== undefined &&
+      connectorToolEffect(input.connector.remoteName, input.connector) === "write") ||
     APPROVAL_TOOL_NAMES.has(toolName) ||
     BROWSER_MUTATION_TOOL_NAMES.has(toolName) ||
     deviceToolRequiresApproval(toolName, args) ||
     backgroundJobRequiresApproval(toolName, args) ||
+    terminalPanelRequiresApproval(toolName, args) ||
+    gitApproval !== false ||
+    prApproval !== false ||
+    chatManageApproval !== false ||
+    mcpManageApproval ||
+    voiceApproval ||
+    (toolName === AIDEN_BOTS_TOOL_NAME && botBridgeRequiresApproval(args) !== false) ||
     // Starting chats is Consequential; the rest of child_chats acts on the lead's own chats.
     childChatsRequiresApproval(toolName, args);
   const explicitOnly =
     toolName === WORKSPACE_FORM_FILL_TOOL ||
     (toolName === SCHEDULE_TOOL_NAME && scheduleToolRequiresApproval(args)) ||
     toolName === EDIT_AUTOMATION_TOOL_NAME ||
+    createImagesStudioRequiresApproval(toolName, args) ||
+    gitApproval === "explicit" ||
+    prApproval === "explicit" ||
+    chatManageApproval === "explicit" ||
+    mcpManageApproval ||
+    (toolName === AIDEN_BOTS_TOOL_NAME && botBridgeRequiresApproval(args) === "explicit") ||
     DISCLOSURE_APPROVAL_TOOL_NAMES.has(toolName) ||
     input.botMutating === true ||
     input.artifactRequired === true ||
@@ -202,17 +245,20 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   const memory = toolName === REMEMBER_MEMORY_TOOL_NAME || toolName === FORGET_MEMORY_TOOL_NAME;
   // Only the parent's plain workspace tools can be remembered, and never for
   // Bot-bound turns whose authority is policy-owned.
-  const ruleTarget = !input.botBound && APPROVAL_TOOL_NAMES.has(toolName)
-    ? toolApprovalRuleTarget(toolName, args, input.workspaceId, input.workspaceIdentity)
-    : undefined;
+  const ruleTarget =
+    !input.botBound && APPROVAL_TOOL_NAMES.has(toolName)
+      ? toolApprovalRuleTarget(toolName, args, input.workspaceId, input.workspaceIdentity)
+      : undefined;
   // A rules file that can't be read may hide a Block on any tool.
-  const unreadableAsks = input.pageRule === "unreadable" && toolName !== ASK_USER_QUESTION_TOOL_NAME;
+  const unreadableAsks =
+    input.pageRule === "unreadable" && toolName !== ASK_USER_QUESTION_TOOL_NAME;
   return {
     toolName,
     ...(macClass ? { mac: true, macClass, ...(macGranted ? { macGranted: true } : {}) } : {}),
     ...(input.newDestination ? { newDestination: true } : {}),
-    ...(input.pageRule === "block" || unreadableAsks ||
-      (input.pageRule && input.pageRule !== "unreadable" && !input.botBound && input.approval)
+    ...(input.pageRule === "block" ||
+    unreadableAsks ||
+    (input.pageRule && input.pageRule !== "unreadable" && !input.botBound && input.approval)
       ? { pageRule: input.pageRule }
       : {}),
     ...(input.judge ? { judge: input.judge } : {}),
@@ -230,7 +276,9 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
  * enabled and the chat's Computer Use access was granted
  * (`computer-use/access-gate.ts`).
  */
-export function workspaceToolApproval(input: WorkspaceToolApprovalInput): WorkspaceToolApprovalDecision {
+export function workspaceToolApproval(
+  input: WorkspaceToolApprovalInput,
+): WorkspaceToolApprovalDecision {
   if (REVIEWED_CARDLESS_TOOLS.has(input.toolName)) return reviewedCardlessApproval(input);
   const context: GateContext = {
     surface: "workspace",
@@ -246,21 +294,29 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
     : undefined;
   switch (decision.outcome) {
     case "block":
-      return { decision: { outcome: "block", reason: decision.reason === "rule" ? "rule" : "hook" } };
+      return {
+        decision: { outcome: "block", reason: decision.reason === "rule" ? "rule" : "hook" },
+      };
     case "delegate":
       return { decision: { outcome: "memory" } };
     case "lookup":
       if (decision.lookup === "judge") return { decision: { outcome: "ask" }, readsJudge: true };
       // Until the remembered approval is read, the call would ask with scopes.
       return {
-        decision: { outcome: "ask", ...(ruleTarget ? { ruleTarget } : {}), ...(action.macClass ? { macGrant: action.macClass } : {}) },
+        decision: {
+          outcome: "ask",
+          ...(ruleTarget ? { ruleTarget } : {}),
+          ...(action.macClass ? { macGrant: action.macClass } : {}),
+        },
         ...(ruleTarget ? { readsRemembered: ruleTarget } : {}),
       };
     case "ask":
       return {
         decision: {
           outcome: "ask",
-          ...((decision.offer === "workspace-scopes" || decision.offer === "mac") && ruleTarget ? { ruleTarget } : {}),
+          ...((decision.offer === "workspace-scopes" || decision.offer === "mac") && ruleTarget
+            ? { ruleTarget }
+            : {}),
           ...(decision.offer === "mac" && action.macClass ? { macGrant: action.macClass } : {}),
         },
       };
@@ -268,7 +324,9 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
       return {
         decision: {
           outcome: "allow",
-          ...(decision.via === "remembered" || decision.via === "hook-allow" ? { via: decision.via } : {}),
+          ...(decision.via === "remembered" || decision.via === "hook-allow"
+            ? { via: decision.via }
+            : {}),
         },
       };
     case "hand-off":
@@ -283,7 +341,9 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
  * never judged, never offers a Mac grant or a remembered scope, and otherwise
  * runs with `via: "reviewed-exception"`.
  */
-function reviewedCardlessApproval(input: WorkspaceToolApprovalInput): WorkspaceToolApprovalDecision {
+function reviewedCardlessApproval(
+  input: WorkspaceToolApprovalInput,
+): WorkspaceToolApprovalDecision {
   const context: GateContext = {
     surface: "workspace",
     access: input.permission,
@@ -291,11 +351,15 @@ function reviewedCardlessApproval(input: WorkspaceToolApprovalInput): WorkspaceT
     ...(input.hook ? { hook: HOOK_VERDICTS[input.hook] } : {}),
   };
   const { pageRule } = workspaceGateAction(input);
-  const decision = planActionGate(context, { toolName: input.toolName, ...(pageRule ? { pageRule } : {}) });
+  const decision = planActionGate(context, {
+    toolName: input.toolName,
+    ...(pageRule ? { pageRule } : {}),
+  });
   if (decision.outcome === "block") {
     return { decision: { outcome: "block", reason: decision.reason === "rule" ? "rule" : "hook" } };
   }
-  if (decision.outcome === "allow") return { decision: { outcome: "allow", via: "reviewed-exception" } };
+  if (decision.outcome === "allow")
+    return { decision: { outcome: "allow", via: "reviewed-exception" } };
   // An ask (or anything else the gate might add) shows a plain once card.
   return { decision: { outcome: "ask" } };
 }
@@ -310,7 +374,10 @@ function reviewedCardlessApproval(input: WorkspaceToolApprovalInput): WorkspaceT
 export function workspaceAutoWouldJudge(input: WorkspaceToolApprovalInput): boolean {
   if (input.approval?.mode !== "ask" || input.judgeAvailable !== true) return false;
   const { judge: _judge, remembered: _remembered, ...call } = input;
-  return workspaceToolApproval({ ...call, approval: { ...input.approval, mode: "auto" } }).readsJudge === true;
+  return (
+    workspaceToolApproval({ ...call, approval: { ...input.approval, mode: "auto" } }).readsJudge ===
+    true
+  );
 }
 
 /**

@@ -31,12 +31,29 @@ import { isDesignRelativePath } from "../../../../renderer/shared/design-canvas/
 import { isEnvironmentSecretPath, isProtectedCredentialPath } from "../../model-file-policy.js";
 import { isDesignAppRoot } from "../app-server/mock-app.js";
 
-export type ElementSourceRequest = { appRoot: string; path: string; line?: number; base?: "workspace" };
+export type ElementSourceRequest = {
+  appRoot: string;
+  path: string;
+  line?: number;
+  base?: "workspace";
+};
 export type ResolvedElementSource = { path: string; line?: number };
 
 /** S143's source and style extensions, compared lower-cased. */
 export const ELEMENT_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
-  ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".vue", ".svelte", ".astro", ".html", ".css", ".scss", ".mdx",
+  ".tsx",
+  ".ts",
+  ".jsx",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".vue",
+  ".svelte",
+  ".astro",
+  ".html",
+  ".css",
+  ".scss",
+  ".mdx",
 ]);
 
 export const ELEMENT_SOURCE_MAX_BYTES = 4 * 1024 * 1024;
@@ -75,7 +92,10 @@ async function openedLineCount(expected: string, race?: ElementSourceRace): Prom
   let handle: fs.FileHandle | null = null;
   try {
     // Non-blocking, so a pipe put in the file's place can't hold the open.
-    handle = await fs.open(expected, fsConstants.O_RDONLY | NO_FOLLOW | (fsConstants.O_NONBLOCK ?? 0));
+    handle = await fs.open(
+      expected,
+      fsConstants.O_RDONLY | NO_FOLLOW | (fsConstants.O_NONBLOCK ?? 0),
+    );
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > ELEMENT_SOURCE_MAX_BYTES) return null;
     // Where the handle really is. On macOS O_NOFOLLOW_ANY already refused any
@@ -116,8 +136,17 @@ export async function resolveElementSource(
   if (!isAppSourcePath(request.path)) return null;
   if (request.appRoot !== "." && !isDesignRelativePath(request.appRoot)) return null;
   if (!ELEMENT_SOURCE_EXTENSIONS.has(path.posix.extname(request.path).toLowerCase())) return null;
-  const segments = request.base === "workspace" ? segmentsOf(request.path) : [...segmentsOf(request.appRoot), ...segmentsOf(request.path)];
-  if (segments.length === 0 || segments.some((segment) => !segment || segment.startsWith(".") || segment.toLowerCase() === "node_modules")) return null;
+  const segments =
+    request.base === "workspace"
+      ? segmentsOf(request.path)
+      : [...segmentsOf(request.appRoot), ...segmentsOf(request.path)];
+  if (
+    segments.length === 0 ||
+    segments.some(
+      (segment) => !segment || segment.startsWith(".") || segment.toLowerCase() === "node_modules",
+    )
+  )
+    return null;
   const relative = segments.join("/");
   if (isProtectedCredentialPath(relative, "file") || isEnvironmentSecretPath(relative)) return null;
 
@@ -128,12 +157,20 @@ export async function resolveElementSource(
     return null;
   }
   // S166: the page's word that a path is workspace-based counts only for a design app.
-  if (request.base === "workspace" && !(await isDesignAppRoot(realRoot, request.appRoot))) return null;
+  if (request.base === "workspace" && !(await isDesignAppRoot(realRoot, request.appRoot)))
+    return null;
 
   const count = await openedLineCount(path.join(realRoot, ...segments), race);
   if (count === null) return null;
   const resolved: ResolvedElementSource = { path: relative };
   const line = request.line;
-  if (typeof line === "number" && Number.isInteger(line) && line > 0 && line <= MAX_LINE && line <= count) resolved.line = line;
+  if (
+    typeof line === "number" &&
+    Number.isInteger(line) &&
+    line > 0 &&
+    line <= MAX_LINE &&
+    line <= count
+  )
+    resolved.line = line;
   return resolved;
 }

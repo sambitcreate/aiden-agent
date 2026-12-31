@@ -60,14 +60,33 @@ export type WorkflowScriptHostInboundFrame =
 
 export type WorkflowScriptHostOutboundFrame =
   | { readonly type: "ready"; readonly launchToken: string }
-  | { readonly type: "run"; readonly callId: number; readonly key: string; readonly params: unknown }
-  | { readonly type: "host"; readonly callId: number; readonly key: string; readonly params: unknown }
-  | { readonly type: "log"; readonly level: "log" | "warn" | "error" | "emit"; readonly message: string }
+  | {
+      readonly type: "run";
+      readonly callId: number;
+      readonly key: string;
+      readonly params: unknown;
+    }
+  | {
+      readonly type: "host";
+      readonly callId: number;
+      readonly key: string;
+      readonly params: unknown;
+    }
+  | {
+      readonly type: "log";
+      readonly level: "log" | "warn" | "error" | "emit";
+      readonly message: string;
+    }
   | { readonly type: "complete"; readonly value: unknown }
   | {
       readonly type: "error";
       readonly error: string;
-      readonly errorKind: "validation" | "script" | "timeout" | "unawaited-launch" | "serialization";
+      readonly errorKind:
+        | "validation"
+        | "script"
+        | "timeout"
+        | "unawaited-launch"
+        | "serialization";
       readonly errorCode?: string;
     };
 
@@ -776,7 +795,11 @@ function runSandboxWorker(): void {
 
   process.on("unhandledRejection", (reason) => {
     const message =
-      reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Unhandled workflow rejection.";
+      reason instanceof Error
+        ? reason.message
+        : typeof reason === "string"
+          ? reason
+          : "Unhandled workflow rejection.";
     postToHost({
       type: "error",
       errorKind: "script",

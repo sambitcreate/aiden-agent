@@ -1,0 +1,345 @@
+export const AIDEN_REMOTE_OPENAPI_META = {
+  openapi: "3.1.0",
+  info: {
+    title: "Aiden Remote API",
+    version: "1.0.0",
+    description:
+      "Normative Aiden On The Go REST/SSE contract. Filesystem paths and credentials are never wire identifiers.",
+  },
+  "x-aiden-json-response-emission": {
+    maximumUtf8Bytes: 1048576,
+    overflowStatus: 413,
+    overflowErrorCode: "payload_too_large",
+    atomic: true,
+  },
+  "x-aiden-context-private-response-fields": {
+    appliesTo: ["Chat", "ChatSummary", "Bot", "ChatTaskProgress", "ChatAgentRoster"],
+    recursive: true,
+    normalization:
+      "Remove hyphens, underscores, periods, and whitespace, then lowercase before comparison.",
+    forbiddenNormalizedNames: [
+      "credential",
+      "credentials",
+      "secret",
+      "secrets",
+      "apikey",
+      "token",
+      "accesstoken",
+      "refreshtoken",
+      "header",
+      "headers",
+      "endpoint",
+      "path",
+      "prompt",
+      "instructions",
+      "openinggreeting",
+      "argument",
+      "arguments",
+      "args",
+      "toolargument",
+      "toolarguments",
+      "toolargs",
+      "result",
+      "results",
+      "toolresult",
+      "toolresults",
+      "reasoning",
+      "reasoningcontent",
+      "authorization",
+      "credentialdigest",
+      "providerfingerprint",
+      "mcpserverbindings",
+      "folderpath",
+      "repositorypath",
+      "worktreepath",
+      "worktreegitdir",
+      "ownershiptoken",
+      "worktreedevice",
+      "worktreeinode",
+      "createdfromhead",
+      "canonicalpath",
+      "absolutepath",
+      "scriptpath",
+      "managedhomepath",
+      "managedworkspacepath",
+      "workspacepath",
+      "bothomepath",
+      "systemprompt",
+      "skillcontent",
+      "skillcontents",
+      "skillpath",
+      "skillpaths",
+      "providercredential",
+      "mcpcredential",
+      "connectioncredential",
+      "authorizationheader",
+      "providerheaders",
+      "mcpheaders",
+      "connectionheaders",
+      "providerapikey",
+      "mcpapikey",
+      "connectionapikey",
+      "credentialmaterial",
+      "assetfilename",
+      "avatarassetfilename",
+      "temporaryasseturl",
+      "temporaryurl",
+      "environment",
+      "stdout",
+      "stderr",
+    ],
+    allowedSchemaProperties: ["BotDetail.instructions"],
+    chatSummaryOnlyForbiddenNormalizedNames: [
+      "messages",
+      "attachments",
+      "htmlartifacts",
+      "outcome",
+      "timeline",
+      "reasoning",
+      "botid",
+      "providerid",
+      "modelid",
+      "preview",
+    ],
+  },
+  servers: [
+    {
+      url: "https://{host}/api/aiden/v1",
+      variables: {
+        host: {
+          default: "aiden.invalid",
+        },
+      },
+    },
+  ],
+  security: [
+    {
+      deviceBearer: [],
+      protocolVersion: [],
+    },
+  ],
+} as const;
+
+export const AIDEN_REMOTE_OPENAPI_COMPONENTS_BASE = {
+  securitySchemes: {
+    deviceBearer: {
+      type: "http",
+      scheme: "bearer",
+      bearerFormat: "Aiden device credential",
+    },
+    protocolVersion: {
+      type: "apiKey",
+      in: "header",
+      name: "Aiden-Protocol-Version",
+      description: "Must be exactly 1.",
+    },
+  },
+  responses: {
+    Error: {
+      description: "Stable safe error envelope",
+      content: {
+        "application/json": {
+          schema: {
+            $ref: "#/components/schemas/ErrorEnvelope",
+          },
+        },
+      },
+    },
+  },
+  parameters: {
+    PairingRequestSecret: {
+      name: "Aiden-Pairing-Secret",
+      in: "header",
+      required: true,
+      description:
+        "The pollSecret returned at creation. Compared in constant time; a mismatch is indistinguishable from an unknown request.",
+      schema: {
+        type: "string",
+        pattern: "^[A-Za-z0-9_-]{43}$",
+      },
+    },
+    IdempotencyKey: {
+      name: "Idempotency-Key",
+      in: "header",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 16,
+        maxLength: 128,
+      },
+    },
+    ProtocolVersion: {
+      name: "Aiden-Protocol-Version",
+      in: "header",
+      required: true,
+      schema: {
+        const: "1",
+      },
+    },
+    IfMatch: {
+      name: "If-Match",
+      in: "header",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+      },
+    },
+    WorkspaceId: {
+      name: "workspaceId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+      },
+    },
+    ChatId: {
+      name: "chatId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+      },
+    },
+    PublicTurnId: {
+      name: "turnId",
+      in: "query",
+      required: false,
+      description:
+        "Opaque public turn identity. Omit to read the active or most recent public turn.",
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    AgentId: {
+      name: "agentId",
+      in: "path",
+      required: true,
+      description: "Projection-minted public agent identity from a ChatAgentRoster.",
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    QuestionId: {
+      name: "questionId",
+      in: "path",
+      required: true,
+      description:
+        "Projection-minted opaque public question identity from a ChatAgent pendingQuestion.",
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    WorkflowId: {
+      name: "workflowId",
+      in: "path",
+      required: true,
+      description:
+        "Projection-minted opaque public workflow identity from a ChatAgent workflow summary.",
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    BotId: {
+      name: "botId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 160,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    BotIdQuery: {
+      name: "botId",
+      in: "query",
+      required: false,
+      description:
+        "Existing authenticated Bot whose saved unavailable catalog choices should be retained; omit for the generic Bot-creation catalog.",
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 160,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    AssetRevision: {
+      name: "assetRevision",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    StreamId: {
+      name: "streamId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+      },
+    },
+    TaskId: {
+      name: "taskId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+      },
+    },
+    ProposalId: {
+      name: "proposalId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      },
+    },
+    RoutineId: {
+      name: "routineId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        minLength: 1,
+        maxLength: 160,
+        pattern: "^[A-Za-z0-9._:-]+$",
+      },
+    },
+    LiveSessionId: {
+      name: "liveSessionId",
+      in: "path",
+      required: true,
+      schema: {
+        type: "string",
+        pattern: "^live_[A-Za-z0-9_-]{16,64}$",
+      },
+    },
+  },
+} as const;

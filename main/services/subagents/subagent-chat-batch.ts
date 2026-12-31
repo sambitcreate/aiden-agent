@@ -27,7 +27,9 @@ export class SubagentChatBatch {
     signal?.throwIfAborted();
     if (this.hasQueuedInput?.()) return undefined;
     let release!: () => void;
-    const input = new Promise<undefined>((resolve) => { release = () => resolve(undefined); });
+    const input = new Promise<undefined>((resolve) => {
+      release = () => resolve(undefined);
+    });
     this.wake = release;
     signal?.addEventListener("abort", release, { once: true });
     try {
@@ -55,7 +57,9 @@ export class SubagentChatBatch {
     }
     if (renewed) this.followUpCredit = false;
     const prior = this.active;
-    const scope = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal;
+    const scope = signal
+      ? AbortSignal.any([signal, this.controller.signal])
+      : this.controller.signal;
     scope.throwIfAborted();
     const work = (async () => {
       // One batch owns the generation ledger at a time. A follow-up may arrive
@@ -71,14 +75,16 @@ export class SubagentChatBatch {
       if (result !== undefined) return result;
       const report: DeferredReport = { toolCallId, delivered: false };
       this.reports.push(report);
-      const settled = work.then(
-        (result) => result,
-        () => "The helper batch ended before it could return its findings.",
-      ).then((result) => {
-        report.result = result;
-        if (this.active === settled) this.active = undefined;
-        return result;
-      });
+      const settled = work
+        .then(
+          (result) => result,
+          () => "The helper batch ended before it could return its findings.",
+        )
+        .then((result) => {
+          report.result = result;
+          if (this.active === settled) this.active = undefined;
+          return result;
+        });
       this.active = settled;
       return "The helpers are still working. Respond to the new chat message. Their findings will arrive automatically for one combined answer.";
     } finally {
@@ -111,13 +117,22 @@ export class SubagentChatBatch {
       if (!assistant || assistant.role !== "assistant") continue;
       const timestamp = Date.now();
       const id = report.toolCallId + "_report";
-      messages.push({
-        ...assistant, content: [{ type: "toolCall", id, name: "subagent", arguments: {} }],
-        stopReason: "toolUse", timestamp,
-      }, {
-        role: "toolResult", toolName: "subagent", toolCallId: id, isError: false,
-        content: [{ type: "text", text: report.result! }], timestamp,
-      });
+      messages.push(
+        {
+          ...assistant,
+          content: [{ type: "toolCall", id, name: "subagent", arguments: {} }],
+          stopReason: "toolUse",
+          timestamp,
+        },
+        {
+          role: "toolResult",
+          toolName: "subagent",
+          toolCallId: id,
+          isError: false,
+          content: [{ type: "text", text: report.result! }],
+          timestamp,
+        },
+      );
       report.delivered = true;
     }
     return { ...context, messages };

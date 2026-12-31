@@ -5,8 +5,17 @@ import {
   scriptLocationLabel,
   type ScheduledScriptBinding,
 } from "./schedule-script-policy.js";
-import { formatScheduledTaskTriggerLabel, isPrivateWatchAddress, parseScheduledTaskTrigger, type ScheduledTaskTrigger } from "../../renderer/shared/scheduled-task-trigger.js";
-import { localComputerNoun } from "../../renderer/shared/computer-noun.js";
+import {
+  formatScheduledTaskTriggerLabel,
+  isPrivateWatchAddress,
+  parseScheduledTaskPrecheck,
+  parseScheduledTaskTrigger,
+  SCHEDULED_TASK_CODEMODE_LIMITS,
+  SCHEDULED_TASK_TIME_LIMITS,
+  type ScheduledTaskCodemodePrecheck,
+  type ScheduledTaskTrigger,
+} from "../../renderer/shared/scheduled-task-trigger.js";
+import { createScheduledCodemodeBinding, scanScheduledCodemodeAst } from "./scheduled-codemode.js";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
 import {
@@ -24,6 +33,7 @@ import {
 import type {
   AppSettings,
   McpServer,
+  ScheduledCodemodeBinding,
   ScheduledRun,
   ScheduledMcpServerBinding,
   ScheduledTask,
@@ -58,15 +68,7 @@ import {
   type ScheduledTaskApprovalDetails,
 } from "../../renderer/shared/assistant.js";
 import { formatScheduledTaskCadence } from "../../renderer/shared/scheduled-task-presentation.js";
-import { BOT_ROUTINE_MAX_MONTH_DAY } from "../../renderer/shared/bot-routine-schedule.js";
 import { unattendedFallbackProviderId } from "../../renderer/shared/acp-harness.js";
-import {
-  BOT_ROUTINE_PROPOSAL_REASON_LIMIT,
-  BOT_ROUTINES_TOOL_NAME,
-  type BotRoutineProposalDecisionSummary,
-} from "../../renderer/shared/bot-routine-proposals.js";
-import type { BotRoutine } from "./scheduled-bot-routines.js";
-import { botWakeSourceLines } from "./bot-wake-sources.js";
 
 export const SCHEDULE_TOOL_NAME = ASSISTANT_AUTOMATION_TOOL_NAME;
 export const EDIT_AUTOMATION_TOOL_NAME = ASSISTANT_AUTOMATION_EDIT_TOOL_NAME;
@@ -74,11 +76,24 @@ export const LIST_SCHEDULED_TASKS_TOOL_NAME = "list_scheduled_tasks";
 
 type ScheduleToolAction = "create" | "update" | "list" | "pause" | "resume" | "remove" | "run_now";
 
-/** The `trigger` a create may carry instead of a cron (docs/scheduled-task-triggers.md). */
+/** The `trigger` an Assistant create may carry instead of a cron (docs/scheduled-task-triggers.md). */
 const SCHEDULE_TRIGGER_PARAMETER = Type.Unsafe<Record<string, unknown>>({
   type: "object",
   description:
-    "Create only, instead of cron: run when something happens. Watch: {kind:\"watch\", source:{type:\"url\", url} or {type:\"script\", script}, everyMinutes 5-1440}; the task runs only when the page changes or the script prints something. Link: {kind:\"webhook\", gapMinutes 1-60, optional filters [{path, equals}], dedupePath, includeFields, signatureHeader}; the person creates the private link later from the task's details and you never see it, so tell them to do that. A task that runs when a connected app (Mail, Calendar) has news is set up by the person in the task editor, not here. What happened reaches the run as data.",
+    'Create only, instead of cron: run when something happens. Watch: {kind:"watch", source:{type:"url", url} or {type:"script", script}, everyMinutes 5-1440}; the task runs only when the page changes or the script prints something. Link: {kind:"webhook", gapMinutes 1-60, optional filters [{path, equals}], dedupePath, includeFields, signatureHeader}; the person creates the private link later from the task\'s details and you never see it, so tell them to do that. A task that runs when a connected app (Mail, Calendar) has news is set up by the person in the task editor, not here. What happened reaches the run as data.',
+});
+
+/** Extended `trigger` accepted in ordinary workspace chats (adds zero-token codemode watches and MCP push events). */
+const STANDARD_SCHEDULE_TRIGGER_PARAMETER = Type.Unsafe<Record<string, unknown>>({
+  type: "object",
+  description:
+    'Create only, instead of cron or run_at: run when something happens. Watch: {kind:"watch", source:{type:"url", url} | {type:"script", script} | {type:"codemode", code, args?}, everyMinutes 5-1440 (or 1-1440 for codemode; codemode also accepts every_seconds 15-3600, requiring expires_at when < 60)}. MCP push event: {kind:"mcp_event", server_id, event, resource_uri?, args?, code?}. Link: {kind:"webhook", gapMinutes 1-60, optional filters [{path, equals}], dedupePath, includeFields, signatureHeader}. What happened reaches the run as data.',
+});
+
+const SCHEDULE_PRECHECK_PARAMETER = Type.Unsafe<Record<string, unknown>>({
+  type: "object",
+  description:
+    "Optional zero-token JS codemode pre-check for cron LLM tasks: {code, args?}. Runs in QuickJS before invoking the model; only wakes the LLM when it returns {wake:{prompt, summary?}}.",
 });
 
 function optionalScheduleText(description: string, maxLength?: number) {
@@ -129,8 +144,14 @@ interface ScheduleToolParams {
   notify?: boolean;
   /** Create only: post each run into the chat that made the task. */
   post_in_chat?: boolean;
-  /** Create only: run when a watch sees a change or a link is called, instead of on a cron. */
+  /** Create only: run when a watch sees a change, an MCP event arrives, or a link is called, instead of on a cron. */
   trigger?: unknown;
+  /** Optional one-shot execution time (ISO-8601 timestamp or relative like "in 20 minutes", up to 1 year ahead). */
+  run_at?: string | number | null;
+  /** Optional auto-stop deadline (ISO-8601 timestamp or relative like "in 2 hours", up to 1 year ahead). */
+  expires_at?: string | number | null;
+  /** Optional zero-token JS codemode pre-check for cron LLM tasks: { code, args? }. */
+  precheck?: unknown;
 }
 
 interface EditAutomationToolParams {
@@ -202,9 +223,7 @@ function approvedMcpBindings(
   if (serverIds.length === 0) return [];
   const bindings =
     args && typeof args === "object" && !Array.isArray(args)
-      ? validateScheduledMcpServerBindings(
-          approvedMcpByArguments.get(args),
-        )
+      ? validateScheduledMcpServerBindings(approvedMcpByArguments.get(args))
       : undefined;
   if (
     bindings?.length !== serverIds.length ||
@@ -314,24 +333,204 @@ function approvalScheduleLabel(
   return cadence === "Custom schedule" ? `custom schedule in ${resolvedTimezone}` : cadence;
 }
 
+const RELATIVE_DURATION_TOKEN =
+  /(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w)\b/giu;
+
+const ISO_DATE_SPEC =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/iu;
+
+function durationUnitMs(unit: string): number {
+  const normalized = unit.toLowerCase();
+  if (normalized === "s" || normalized.startsWith("sec")) return 1_000;
+  if (normalized === "m" || normalized.startsWith("min")) return 60_000;
+  if (normalized === "h" || normalized.startsWith("hr") || normalized.startsWith("hour"))
+    return 3_600_000;
+  if (normalized === "d" || normalized.startsWith("day")) return 86_400_000;
+  return 7 * 86_400_000;
+}
+
+/**
+ * Parse an ISO-8601 timestamp, finite epoch ms number, or relative duration
+ * like `"in 20 minutes"` / `"in 2 hours"` into an epoch ms timestamp in the
+ * future (up to `SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs` ahead).
+ */
+export function parseScheduleTimeSpec(value: unknown, label: string, from = new Date()): number {
+  const nowMs = from.getTime();
+  let timestamp: number | undefined;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`${label} must be a valid timestamp.`);
+    }
+    timestamp = value;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new Error(
+        `${label} must be an ISO timestamp or relative duration like "in 20 minutes".`,
+      );
+    }
+    if (ISO_DATE_SPEC.test(trimmed)) {
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed)) timestamp = parsed;
+    } else {
+      const body = trimmed.replace(/^in\s+/iu, "").trim();
+      let consumed = 0;
+      let totalMs = 0;
+      let matched = 0;
+      const matches = [...body.matchAll(RELATIVE_DURATION_TOKEN)];
+      for (const match of matches) {
+        const index = match.index ?? 0;
+        const gap = body.slice(consumed, index).trim();
+        if (gap && gap !== "," && gap.toLowerCase() !== "and") {
+          matched = 0;
+          break;
+        }
+        const amount = Number(match[1]);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          matched = 0;
+          break;
+        }
+        totalMs += amount * durationUnitMs(match[2]!);
+        consumed = index + match[0].length;
+        matched += 1;
+      }
+      if (matched > 0 && body.slice(consumed).trim() === "") {
+        timestamp = Math.round(nowMs + totalMs);
+      }
+    }
+  }
+  if (timestamp === undefined || !Number.isFinite(timestamp)) {
+    throw new Error(
+      `${label} must be an ISO-8601 timestamp or relative duration like "in 20 minutes" or "in 2 hours".`,
+    );
+  }
+  if (timestamp <= nowMs) {
+    throw new Error(`${label} must be in the future.`);
+  }
+  if (timestamp > nowMs + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+    throw new Error(`${label} cannot be more than one year ahead.`);
+  }
+  return timestamp;
+}
+
+function formatApprovalTimestamp(timestamp: number, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: timezone,
+    })
+      .format(new Date(timestamp))
+      .replace(/[\u202f\u00a0]/gu, " ");
+  } catch {
+    return new Date(timestamp).toISOString();
+  }
+}
+
+function safeApprovalMultilineText(value: string, limit: number): string {
+  const safe = [...value]
+    .filter((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      const allowedWhitespace = codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d;
+      return !(
+        (!allowedWhitespace && codePoint <= 0x1f) ||
+        (codePoint >= 0x7f && codePoint <= 0x9f) ||
+        codePoint === 0x061c ||
+        codePoint === 0x200e ||
+        codePoint === 0x200f ||
+        (codePoint >= 0x202a && codePoint <= 0x202e) ||
+        codePoint === 0x2028 ||
+        codePoint === 0x2029 ||
+        (codePoint >= 0x2066 && codePoint <= 0x2069)
+      );
+    })
+    .join("")
+    .trim();
+  if (safe.length <= limit) return safe;
+  return `${safe.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
+}
+
+function normalizeToolTriggerInput(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (record.kind === "watch") {
+    const next: Record<string, unknown> = { ...record };
+    if (next.everySeconds === undefined && "every_seconds" in next) {
+      next.everySeconds = next.every_seconds;
+      delete next.every_seconds;
+    }
+    if (next.everyMinutes === undefined && "every_minutes" in next) {
+      next.everyMinutes = next.every_minutes;
+      delete next.every_minutes;
+    }
+    const source =
+      next.source && typeof next.source === "object" && !Array.isArray(next.source)
+        ? (next.source as Record<string, unknown>)
+        : undefined;
+    if (
+      source?.type === "codemode" &&
+      typeof next.everySeconds === "number" &&
+      Number.isInteger(next.everySeconds) &&
+      next.everyMinutes === undefined
+    ) {
+      next.everyMinutes = Math.max(
+        SCHEDULED_TASK_CODEMODE_LIMITS.minEveryMinutes,
+        Math.ceil(next.everySeconds / 60),
+      );
+    }
+    return next;
+  }
+  if (record.kind === "mcp_event") {
+    const next: Record<string, unknown> = { ...record };
+    if (next.serverId === undefined && "server_id" in next) {
+      next.serverId = next.server_id;
+      delete next.server_id;
+    }
+    if (next.resourceUri === undefined && "resource_uri" in next) {
+      next.resourceUri = next.resource_uri;
+      delete next.resource_uri;
+    }
+    return next;
+  }
+  return value;
+}
+
 /**
  * The trigger a create asks for, checked strictly. Aiden Assistant tasks may
  * watch an address or run from a link, never run a script unattended.
  */
 function toolTrigger(value: unknown, assistant: boolean): ScheduledTaskTrigger | undefined {
   if (value === undefined) return undefined;
-  const trigger = parseScheduledTaskTrigger(value);
+  const trigger = parseScheduledTaskTrigger(assistant ? value : normalizeToolTriggerInput(value));
   // A connected app's source is chosen by the person with Find sources in the task editor.
   if (trigger.kind === "connector") {
-    throw new Error("A task that runs when a connected app has news is set up in the task editor, where you choose its source with Find sources.");
+    throw new Error(
+      "A task that runs when a connected app has news is set up in the task editor, where you choose its source with Find sources.",
+    );
   }
-  if (assistant && trigger.kind === "watch" && trigger.source.type === "script") {
-    throw new Error("Aiden Assistant automations can watch a web address or run from a link, not run a script.");
+  if (
+    assistant &&
+    trigger.kind === "watch" &&
+    (trigger.source.type === "script" || trigger.source.type === "codemode")
+  ) {
+    throw new Error(
+      "Aiden Assistant automations can watch a web address or run from a link, not run a script.",
+    );
+  }
+  if (assistant && trigger.kind === "mcp_event") {
+    throw new Error(
+      "Aiden Assistant automations can watch a web address or run from a link, not subscribe to MCP push events.",
+    );
   }
   // A proposed watch never points at this computer or a private network; the person can set one up in the editor.
   if (trigger.kind === "watch" && trigger.source.type === "url") {
     if (isPrivateWatchAddress(trigger.source.url)) {
-      throw new Error("A task Aiden proposes can't watch this computer or a private network address. The person can set that up in the task editor.");
+      throw new Error(
+        "A task Aiden proposes can't watch this computer or a private network address. The person can set that up in the task editor.",
+      );
     }
     // Its checks connect only to public addresses, wherever the name resolves.
     return { ...trigger, agentProposed: true };
@@ -342,7 +541,9 @@ function toolTrigger(value: unknown, assistant: boolean): ScheduledTaskTrigger |
 function triggerLabelForSummary(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   try {
-    return formatScheduledTaskTriggerLabel(parseScheduledTaskTrigger(value));
+    return formatScheduledTaskTriggerLabel(
+      parseScheduledTaskTrigger(normalizeToolTriggerInput(value)),
+    );
   } catch {
     return "an invalid trigger";
   }
@@ -351,13 +552,35 @@ function triggerLabelForSummary(value: unknown): string | undefined {
 export function summarizeScheduleToolCall(value: unknown): string {
   const params = scheduleToolParams(value);
   switch (params.action) {
-    case "create":
-      return `Create scheduled task "${approvalDisplayValue(params.name, ASSISTANT_AUTOMATION_NAME_LIMIT, "Untitled")}" (${triggerLabelForSummary(params.trigger) ?? approvalScheduleLabel(params.cron, params.timezone)}) with ${params.mode === "script" ? "Full" : params.permission === "full" || (params.mcpServerIds?.length ?? 0) > 0 ? "Full" : "read-only"} access${(params.mcpServerIds?.length ?? 0) > 0 ? " and MCP tools" : ""}`;
+    case "create": {
+      const when =
+        triggerLabelForSummary(params.trigger) ??
+        (params.run_at !== undefined && params.run_at !== null
+          ? `once (${approvalDisplayValue(String(params.run_at), 64, "scheduled")})`
+          : approvalScheduleLabel(params.cron, params.timezone));
+      const precheckNote = params.precheck !== undefined ? " with JS pre-check" : "";
+      return `Create scheduled task "${approvalDisplayValue(params.name, ASSISTANT_AUTOMATION_NAME_LIMIT, "Untitled")}" (${when}) with ${params.mode === "script" ? "Full" : params.permission === "full" || (params.mcpServerIds?.length ?? 0) > 0 ? "Full" : "read-only"} access${(params.mcpServerIds?.length ?? 0) > 0 ? " and MCP tools" : ""}${precheckNote}`;
+    }
     case "update": {
       const changes = [
         params.name !== undefined ? "name" : undefined,
         params.cron !== undefined
           ? `schedule to ${approvalScheduleLabel(params.cron, params.timezone, true)}`
+          : undefined,
+        params.run_at !== undefined
+          ? params.run_at === null
+            ? "clear one-shot time"
+            : `one-shot time to ${approvalDisplayValue(String(params.run_at), 64, "scheduled")}`
+          : undefined,
+        params.expires_at !== undefined
+          ? params.expires_at === null
+            ? "clear expiry"
+            : `expiry to ${approvalDisplayValue(String(params.expires_at), 64, "scheduled")}`
+          : undefined,
+        params.precheck !== undefined
+          ? params.precheck === null
+            ? "clear pre-check"
+            : "pre-check"
           : undefined,
         params.timezone !== undefined
           ? `timezone to ${approvalDisplayValue(params.timezone, ASSISTANT_AUTOMATION_TIMEZONE_LIMIT, "device default")}`
@@ -467,7 +690,11 @@ const defaultDependencies: ScheduleToolDependencies = withoutBotRoutines({
   validateScript: async (input) => {
     const scripts = await import("./schedule-script.js");
     if (!input.binding) return scripts.bindScheduledScript(input);
-    await scripts.assertScheduledScriptBinding(input.binding, input.workspaceRoot ?? null, input.script);
+    await scripts.assertScheduledScriptBinding(
+      input.binding,
+      input.workspaceRoot ?? null,
+      input.script,
+    );
     return structuredClone(input.binding);
   },
   isSchedulingEnabled: async () =>
@@ -608,11 +835,13 @@ export function prepareAssistantScheduleProposal(
     ASSISTANT_AUTOMATION_PROMPT_LIMIT,
   );
   const trigger = toolTrigger(record.trigger, true);
-  const cron = trigger ? "" : bounded(
-    required(typeof record.cron === "string" ? record.cron : undefined, "cron"),
-    "cron",
-    ASSISTANT_AUTOMATION_CRON_LIMIT,
-  );
+  const cron = trigger
+    ? ""
+    : bounded(
+        required(typeof record.cron === "string" ? record.cron : undefined, "cron"),
+        "cron",
+        ASSISTANT_AUTOMATION_CRON_LIMIT,
+      );
   const requestedTimezone = bounded(
     typeof record.timezone === "string" ? record.timezone.trim() : systemTimezone(),
     "timezone",
@@ -701,7 +930,9 @@ export function canonicalizeAssistantScheduleToolArguments(
   return {
     action: "create",
     name: proposal.input.name,
-    ...(proposal.input.trigger ? { trigger: proposal.input.trigger } : { cron: proposal.input.cron }),
+    ...(proposal.input.trigger
+      ? { trigger: proposal.input.trigger }
+      : { cron: proposal.input.cron }),
     timezone: proposal.input.timezone,
     prompt: proposal.input.prompt,
     ...(proposal.input.workspaceId ? { workspaceId: proposal.input.workspaceId } : {}),
@@ -739,7 +970,9 @@ export async function repairAssistantScheduleMcpTarget(
     {
       action: "create",
       name: proposal.input.name,
-      ...(proposal.input.trigger ? { trigger: proposal.input.trigger } : { cron: proposal.input.cron }),
+      ...(proposal.input.trigger
+        ? { trigger: proposal.input.trigger }
+        : { cron: proposal.input.cron }),
       timezone: proposal.input.timezone,
       prompt: proposal.input.prompt,
       permission: "full",
@@ -919,6 +1152,10 @@ function taskSummary(task: ScheduledTask) {
     updatedAt: task.updatedAt,
     postsInChat: Boolean(task.originChatId),
     ...(task.trigger ? { trigger: formatScheduledTaskTriggerLabel(task.trigger) } : {}),
+    ...(task.runAt !== undefined ? { runAt: task.runAt } : {}),
+    ...(task.expiresAt !== undefined ? { expiresAt: task.expiresAt } : {}),
+    ...(task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
+    ...(task.precheck ? { hasPrecheck: true } : {}),
   };
 }
 
@@ -993,7 +1230,10 @@ async function selectedScheduleMcpServers(
     const server = byId.get(id);
     if (!server) throw new Error(`MCP server ${id} was not found.`);
     if (!server.enabled) throw new Error(`MCP server "${server.name}" is disabled.`);
-    if (!mcpServerOffersTools(server)) throw new Error(`MCP server "${server.name}" is off for the model and cannot be used by a scheduled task.`);
+    if (!mcpServerOffersTools(server))
+      throw new Error(
+        `MCP server "${server.name}" is off for the model and cannot be used by a scheduled task.`,
+      );
     const name = bounded(
       required(server.name, "MCP server name"),
       "MCP server name",
@@ -1098,7 +1338,11 @@ function standardDefaultSelection(defaults: StandardDefaultModel): AssistantSche
       "no-provider",
     ),
     providerName: appDefaultProviderLabel(defaults.providerLabel),
-    model: approvalDisplayValue(model ?? "app-default", ASSISTANT_AUTOMATION_MODEL_ID_LIMIT, "app-default"),
+    model: approvalDisplayValue(
+      model ?? "app-default",
+      ASSISTANT_AUTOMATION_MODEL_ID_LIMIT,
+      "app-default",
+    ),
     modelName: model
       ? approvalDisplayValue(
           defaults.modelLabel ?? model,
@@ -1139,7 +1383,11 @@ async function standardScope(
 }> {
   const workspace = await workspaceFor(input.workspaceId, dependencies);
   const workspaceName = workspace
-    ? bounded(required(workspace.name, "Project name"), "Project name", ASSISTANT_AUTOMATION_WORKSPACE_NAME_LIMIT)
+    ? bounded(
+        required(workspace.name, "Project name"),
+        "Project name",
+        ASSISTANT_AUTOMATION_WORKSPACE_NAME_LIMIT,
+      )
     : null;
   if (workspaceName) assertSafeDisplayText(workspaceName, "Project name");
   const ids = input.mcpServerIds ?? [];
@@ -1157,7 +1405,10 @@ async function standardScope(
   };
 }
 
-function standardApprovalSummary(details: ScheduledTaskApprovalDetails): string {
+function standardApprovalSummary(
+  details: ScheduledTaskApprovalDetails,
+  extraNotes: readonly string[] = [],
+): string {
   const verb =
     details.action === "create"
       ? "Create"
@@ -1189,8 +1440,38 @@ function standardApprovalSummary(details: ScheduledTaskApprovalDetails): string 
       : `${approvalDisplayValue(details.providerName, ASSISTANT_AUTOMATION_PROVIDER_NAME_LIMIT, "unknown")} / ${approvalDisplayValue(details.modelName, ASSISTANT_AUTOMATION_MODEL_NAME_LIMIT, "unknown")}`;
   const legacy = details.legacyGlobalMcp ? " · freezes legacy inherited MCP access" : "";
   const postsIn =
-    details.postsIn === "this_chat" ? " · posts in this chat" : details.postsIn === "own_chat" ? " · runs in its own chat" : "";
-  return `${verb} scheduled task "${approvalDisplayValue(details.name, ASSISTANT_AUTOMATION_NAME_LIMIT, "Untitled")}" · ${cadence} · ${details.permission === "full" ? "Full" : "Read-only"} access · ${scope} · ${runtime}${legacy}${postsIn}`;
+    details.postsIn === "this_chat"
+      ? " · posts in this chat"
+      : details.postsIn === "own_chat"
+        ? " · runs in its own chat"
+        : "";
+  const notes = extraNotes.length > 0 ? ` · ${extraNotes.join(" · ")}` : "";
+  return `${verb} scheduled task "${approvalDisplayValue(details.name, ASSISTANT_AUTOMATION_NAME_LIMIT, "Untitled")}" · ${cadence} · ${details.permission === "full" ? "Full" : "Read-only"} access · ${scope} · ${runtime}${legacy}${postsIn}${notes}`;
+}
+
+function buildCodemodeApprovalPrompt(
+  basePrompt: string,
+  review: { label: string; approvedTools: readonly string[]; code: string; digest?: string },
+): string {
+  const toolsList =
+    review.approvedTools.length > 0
+      ? review.approvedTools.map((tool) => approvalDisplayValue(tool, 120, "tool")).join(", ")
+      : "none";
+  const digestLine = review.digest ? `\nSHA-256: ${review.digest.slice(0, 16)}` : "";
+  const header = `[${review.label}]\nApproved tools: ${toolsList}${digestLine}\nScript preview:\n`;
+  const maxPreviewChars = Math.min(
+    2_000,
+    Math.max(120, ASSISTANT_AUTOMATION_PROMPT_LIMIT - basePrompt.length - header.length - 64),
+  );
+  const rawPreview = safeApprovalMultilineText(review.code, maxPreviewChars) || "(empty)";
+  const truncatedNote =
+    review.code.length > maxPreviewChars
+      ? `\n... [truncated — ${review.code.length} chars total]`
+      : "";
+  const combined = `${basePrompt}\n\n${header}${rawPreview}${truncatedNote}`.trim();
+  return combined.length <= ASSISTANT_AUTOMATION_PROMPT_LIMIT
+    ? combined
+    : combined.slice(0, ASSISTANT_AUTOMATION_PROMPT_LIMIT).trimEnd();
 }
 
 /**
@@ -1218,7 +1499,8 @@ function chatBindingForCreate(
   if (params.post_in_chat !== undefined && typeof params.post_in_chat !== "boolean") {
     throw new Error("post_in_chat must be true or false.");
   }
-  const sameWorkspace = Boolean(originChatId) && workspaceId !== undefined && workspaceId === chatWorkspaceId;
+  const sameWorkspace =
+    Boolean(originChatId) && workspaceId !== undefined && workspaceId === chatWorkspaceId;
   if (params.post_in_chat === true && !sameWorkspace) {
     throw new Error(
       originChatId
@@ -1268,7 +1550,9 @@ async function resolveStandardScheduleApproval(
   };
 
   if (action !== "create" && params.trigger !== undefined) {
-    throw new Error("trigger applies only when creating a task. Change when a task runs in its settings.");
+    throw new Error(
+      "trigger applies only when creating a task. Change when a task runs in its settings.",
+    );
   }
   if (action !== "create" && params.post_in_chat !== undefined) {
     throw new Error(
@@ -1284,6 +1568,9 @@ async function resolveStandardScheduleApproval(
       const changed = [
         params.name,
         params.cron,
+        params.run_at,
+        params.expires_at,
+        params.precheck,
         params.timezone,
         params.mode,
         params.prompt,
@@ -1297,12 +1584,101 @@ async function resolveStandardScheduleApproval(
       if (!changed) throw new Error("Update requires at least one field to change.");
     }
     const mode = params.mode ?? existing?.mode ?? "llm";
+    const trigger = action === "create" ? toolTrigger(params.trigger, false) : undefined;
+    if (trigger && mode !== "llm")
+      throw new Error("A task that runs from a trigger asks Aiden; use mode llm.");
+    const effectiveTrigger = trigger ?? existing?.trigger;
+    const isMcpEventTrigger = effectiveTrigger?.kind === "mcp_event";
     const workspaceId = params.clearWorkspace
       ? undefined
-      : params.workspaceId?.trim() || existing?.workspaceId || (action === "create" ? defaultWorkspaceId : undefined);
-    const trigger = action === "create" ? toolTrigger(params.trigger, false) : undefined;
-    if (trigger && mode !== "llm") throw new Error("A task that runs from a trigger asks Aiden; use mode llm.");
-    const effectiveTrigger = trigger ?? existing?.trigger;
+      : params.workspaceId?.trim() ||
+        existing?.workspaceId ||
+        (action === "create" && !isMcpEventTrigger ? defaultWorkspaceId : undefined);
+
+    const runAtInput =
+      params.run_at === null
+        ? null
+        : params.run_at !== undefined
+          ? parseScheduleTimeSpec(params.run_at, "run_at", from)
+          : undefined;
+    const effectiveRunAt = runAtInput === null ? undefined : (runAtInput ?? existing?.runAt);
+    if (effectiveTrigger && effectiveRunAt !== undefined) {
+      throw new Error("A scheduled task cannot have both a trigger and run_at.");
+    }
+
+    const expiresAtInput =
+      params.expires_at === null
+        ? null
+        : params.expires_at !== undefined
+          ? parseScheduleTimeSpec(params.expires_at, "expires_at", from)
+          : undefined;
+    const effectiveExpiresAt =
+      expiresAtInput === null ? undefined : (expiresAtInput ?? existing?.expiresAt);
+    if (
+      effectiveRunAt !== undefined &&
+      effectiveExpiresAt !== undefined &&
+      effectiveExpiresAt < effectiveRunAt
+    ) {
+      throw new Error("expires_at must be at or after run_at.");
+    }
+    if (
+      effectiveTrigger?.kind === "watch" &&
+      effectiveTrigger.source.type === "codemode" &&
+      effectiveTrigger.everySeconds !== undefined &&
+      effectiveTrigger.everySeconds < 60 &&
+      effectiveExpiresAt === undefined
+    ) {
+      throw new Error(
+        "A sub-minute codemode watch (every_seconds < 60) requires expires_at so it stops automatically.",
+      );
+    }
+
+    const precheckInput: ScheduledTaskCodemodePrecheck | null | undefined =
+      params.precheck === null
+        ? null
+        : params.precheck !== undefined
+          ? parseScheduledTaskPrecheck(params.precheck)
+          : undefined;
+    const effectivePrecheck =
+      precheckInput === null ? undefined : (precheckInput ?? existing?.precheck);
+    if (effectivePrecheck !== undefined) {
+      if (mode !== "llm") {
+        throw new Error("Only LLM scheduled tasks can use a codemode pre-check.");
+      }
+      if (effectiveTrigger !== undefined) {
+        throw new Error("A trigger task cannot use a codemode pre-check.");
+      }
+      if (effectiveRunAt !== undefined) {
+        throw new Error("A one-shot run_at task cannot use a codemode pre-check.");
+      }
+    }
+
+    let codemodeBinding: ScheduledCodemodeBinding | undefined;
+    const triggerCodemodeCode =
+      effectiveTrigger?.kind === "watch" && effectiveTrigger.source.type === "codemode"
+        ? effectiveTrigger.source.code
+        : effectiveTrigger?.kind === "mcp_event"
+          ? effectiveTrigger.code
+          : undefined;
+    if (triggerCodemodeCode !== undefined) {
+      const scan = scanScheduledCodemodeAst(triggerCodemodeCode);
+      if (!scan.ok) throw new Error(scan.error);
+      codemodeBinding = createScheduledCodemodeBinding(triggerCodemodeCode, from.getTime());
+    }
+
+    let precheckBinding: ScheduledCodemodeBinding | undefined;
+    if (effectivePrecheck !== undefined) {
+      const scan = scanScheduledCodemodeAst(effectivePrecheck.code);
+      if (!scan.ok) throw new Error(scan.error);
+      precheckBinding = createScheduledCodemodeBinding(effectivePrecheck.code, from.getTime());
+    }
+
+    if (effectiveTrigger?.kind === "mcp_event") {
+      await selectedScheduleMcpServers([effectiveTrigger.serverId], () =>
+        dependencies.listMcpServers(),
+      );
+    }
+
     const triggerScript =
       effectiveTrigger?.kind === "watch" && effectiveTrigger.source.type === "script"
         ? effectiveTrigger.source.script
@@ -1319,7 +1695,9 @@ async function resolveStandardScheduleApproval(
       assertSafeScheduledPrompt(prompt);
       if (triggerScript !== undefined) {
         if (requestedPermission !== "full") {
-          throw new Error("A script watch runs a script unattended, so the task needs Full permission.");
+          throw new Error(
+            "A script watch runs a script unattended, so the task needs Full permission.",
+          );
         }
         bounded(triggerScript, "script", ASSISTANT_AUTOMATION_PROMPT_LIMIT);
         assertSafeDisplayText(triggerScript, "Script name");
@@ -1329,7 +1707,8 @@ async function resolveStandardScheduleApproval(
         });
       }
     } else {
-      if (params.permission === "read-only") throw new Error("Script tasks require Full permission.");
+      if (params.permission === "read-only")
+        throw new Error("Script tasks require Full permission.");
       script = required(params.script ?? existing?.script, "script");
       bounded(script, "script", ASSISTANT_AUTOMATION_PROMPT_LIMIT);
       assertSafeDisplayText(script, "Script name");
@@ -1340,15 +1719,22 @@ async function resolveStandardScheduleApproval(
     }
     let mcpServerIds: string[] = [];
     if (mode === "llm") {
+      if (
+        effectiveTrigger?.kind === "mcp_event" &&
+        requestedPermission === "read-only" &&
+        params.permission !== undefined
+      ) {
+        throw new Error("MCP push event triggers require Full permission.");
+      }
       if (requestedPermission === "read-only" && (params.mcpServerIds?.length ?? 0) > 0) {
         throw new Error("MCP-enabled scheduled tasks require Full permission.");
       }
       const explicit =
-        requestedPermission === "read-only"
+        requestedPermission === "read-only" && effectiveTrigger?.kind !== "mcp_event"
           ? []
           : validateScheduledMcpServerIds(params.mcpServerIds ?? existing?.mcpServerIds);
       if (explicit !== undefined) {
-        mcpServerIds = explicit;
+        mcpServerIds = [...explicit];
       } else if (
         existing &&
         requestedPermission === "full" &&
@@ -1363,8 +1749,14 @@ async function resolveStandardScheduleApproval(
           .filter((server) => server.enabled && mcpServerOffersTools(server))
           .map((server) => server.id);
       }
+      if (
+        effectiveTrigger?.kind === "mcp_event" &&
+        !mcpServerIds.includes(effectiveTrigger.serverId)
+      ) {
+        mcpServerIds = [...mcpServerIds, effectiveTrigger.serverId];
+      }
     }
-    if (workspaceId && mcpServerIds.length > 0) {
+    if (workspaceId && (mcpServerIds.length > 0 || effectiveTrigger?.kind === "mcp_event")) {
       throw new Error("Scheduled tasks must choose either one project or MCP servers, not both.");
     }
     if (mode === "llm" && !existing?.providerId && !selection) {
@@ -1378,6 +1770,7 @@ async function resolveStandardScheduleApproval(
       }
     }
     const selected = await standardSelection(existing, selection, defaultModel);
+    const hasNonCronTiming = Boolean(effectiveTrigger) || effectiveRunAt !== undefined;
     input = {
       id: existing?.id,
       name: bounded(
@@ -1387,12 +1780,17 @@ async function resolveStandardScheduleApproval(
       ),
       enabled: existing?.enabled ?? true,
       mode,
-      cron: trigger ? "" : bounded(
-        required(params.cron ?? existing?.cron, "cron"),
-        "cron",
-        ASSISTANT_AUTOMATION_CRON_LIMIT,
-      ),
+      cron: hasNonCronTiming
+        ? ""
+        : bounded(
+            required(params.cron ?? existing?.cron, "cron"),
+            "cron",
+            ASSISTANT_AUTOMATION_CRON_LIMIT,
+          ),
       ...(trigger ? { trigger } : {}),
+      ...(runAtInput !== undefined ? { runAt: runAtInput } : {}),
+      ...(expiresAtInput !== undefined ? { expiresAt: expiresAtInput } : {}),
+      ...(precheckInput !== undefined ? { precheck: precheckInput } : {}),
       timezone: validateTimezone(params.timezone ?? existing?.timezone ?? systemTimezone()),
       workspaceId,
       providerId: existing?.providerId ?? (selection ? selected.providerId : undefined),
@@ -1402,6 +1800,8 @@ async function resolveStandardScheduleApproval(
       prompt,
       script,
       ...(scriptBinding ? { scriptBinding } : {}),
+      ...(codemodeBinding ? { codemodeBinding } : {}),
+      ...(precheckBinding ? { precheckBinding } : {}),
       permission: mode === "script" || mcpServerIds.length > 0 ? "full" : requestedPermission,
       mcpServerIds: mode === "llm" ? mcpServerIds : undefined,
       webSearchEnabled: existing?.webSearchEnabled,
@@ -1412,8 +1812,9 @@ async function resolveStandardScheduleApproval(
       const bound = chatBindingForCreate(params, workspaceId, originChatId, defaultWorkspaceId);
       if (bound) {
         try {
-          // A trigger has no cron floor: the chat's hourly share and the trigger's gap bound it.
-          if (!trigger) assertChatTaskCadence(input.cron, input.timezone ?? systemTimezone(), from);
+          // A trigger or one-shot run_at has no cron floor: the chat's hourly share bounds it.
+          if (!hasNonCronTiming)
+            assertChatTaskCadence(input.cron, input.timezone ?? systemTimezone(), from);
         } catch {
           throw new Error(
             "This task would run more often than every 15 minutes, so it can't post into this chat. Choose a slower schedule, or set post_in_chat to false so it runs in its own chat.",
@@ -1423,7 +1824,7 @@ async function resolveStandardScheduleApproval(
       }
     }
     assertSafeDisplayText(input.name, "Task name");
-    if (!trigger) assertSafeDisplayText(input.cron, "Cron schedule");
+    if (!hasNonCronTiming) assertSafeDisplayText(input.cron, "Cron schedule");
   } else {
     input = { ...existing! };
     if (
@@ -1459,14 +1860,86 @@ async function resolveStandardScheduleApproval(
   }
   const selected = await standardSelection(existing, selection, defaultModel);
   const schedulerEnabled = await dependencies.isSchedulingEnabled();
-  const savedTrigger = input.trigger ?? undefined;
-  const cron = savedTrigger ? "" : required(input.cron, "cron");
+  const savedTrigger = input.trigger === null ? undefined : (input.trigger ?? existing?.trigger);
+  const savedRunAt = input.runAt === null ? undefined : (input.runAt ?? existing?.runAt);
+  const savedExpiresAt =
+    input.expiresAt === null ? undefined : (input.expiresAt ?? existing?.expiresAt);
+  const savedPrecheck =
+    input.precheck === null ? undefined : (input.precheck ?? existing?.precheck);
+  const hasNonCron = Boolean(savedTrigger) || savedRunAt !== undefined;
+  const cron = hasNonCron ? "" : required(input.cron, "cron");
   const timezone = validateTimezone(input.timezone ?? systemTimezone());
-  const whenLabel = savedTrigger
+  const expirySuffix =
+    savedExpiresAt !== undefined
+      ? ` · stops ${formatApprovalTimestamp(savedExpiresAt, timezone)}`
+      : "";
+  const rawWhenLabel = savedTrigger
     ? savedTrigger.kind === "watch" && savedTrigger.source.type === "script"
-      ? `${formatScheduledTaskTriggerLabel(savedTrigger)} · ${input.scriptBinding ? scriptLocationLabel(input.scriptBinding) : "Review required"}`
-      : formatScheduledTaskTriggerLabel(savedTrigger)
-    : undefined;
+      ? `${formatScheduledTaskTriggerLabel(savedTrigger)} · ${input.scriptBinding ? scriptLocationLabel(input.scriptBinding) : "Review required"}${expirySuffix}`
+      : `${formatScheduledTaskTriggerLabel(savedTrigger)}${expirySuffix}`
+    : savedRunAt !== undefined
+      ? `Once on ${formatApprovalTimestamp(savedRunAt, timezone)}${expirySuffix}`
+      : undefined;
+  const whenLabel =
+    rawWhenLabel !== undefined
+      ? approvalDisplayValue(rawWhenLabel, ASSISTANT_AUTOMATION_CRON_LIMIT, "Custom trigger")
+      : undefined;
+
+  let codemodeReview:
+    | { label: string; approvedTools: readonly string[]; code: string; digest?: string }
+    | undefined;
+  const savedTriggerCode =
+    savedTrigger?.kind === "watch" && savedTrigger.source.type === "codemode"
+      ? savedTrigger.source.code
+      : savedTrigger?.kind === "mcp_event"
+        ? savedTrigger.code
+        : undefined;
+  if (savedTriggerCode !== undefined) {
+    const fallbackScan =
+      !input.codemodeBinding && !existing?.codemodeBinding
+        ? scanScheduledCodemodeAst(savedTriggerCode)
+        : undefined;
+    const approvedTools =
+      input.codemodeBinding?.approvedTools ??
+      existing?.codemodeBinding?.approvedTools ??
+      (fallbackScan?.ok ? fallbackScan.tools : []);
+    const digest =
+      input.codemodeBinding?.digest ??
+      existing?.codemodeBinding?.digest ??
+      (fallbackScan?.ok ? fallbackScan.digest : undefined);
+    codemodeReview = {
+      label: savedTrigger?.kind === "mcp_event" ? "MCP event filter" : "Codemode check",
+      approvedTools,
+      code: savedTriggerCode,
+      digest,
+    };
+  } else if (savedPrecheck !== undefined) {
+    const fallbackScan =
+      !input.precheckBinding && !existing?.precheckBinding
+        ? scanScheduledCodemodeAst(savedPrecheck.code)
+        : undefined;
+    const approvedTools =
+      input.precheckBinding?.approvedTools ??
+      existing?.precheckBinding?.approvedTools ??
+      (fallbackScan?.ok ? fallbackScan.tools : []);
+    const digest =
+      input.precheckBinding?.digest ??
+      existing?.precheckBinding?.digest ??
+      (fallbackScan?.ok ? fallbackScan.digest : undefined);
+    codemodeReview = {
+      label: "Pre-check",
+      approvedTools,
+      code: savedPrecheck.code,
+      digest,
+    };
+  }
+
+  const basePrompt = input.mode === "llm" ? required(input.prompt, "prompt") : null;
+  const approvalPrompt =
+    basePrompt !== null && codemodeReview
+      ? buildCodemodeApprovalPrompt(basePrompt, codemodeReview)
+      : basePrompt;
+
   const details: ScheduledTaskApprovalDetails = {
     kind: "scheduled-task",
     action,
@@ -1474,7 +1947,7 @@ async function resolveStandardScheduleApproval(
     expectedUpdatedAt: expectedUpdatedAt ?? null,
     enabled: input.enabled ?? true,
     name: required(input.name, "name"),
-    prompt: input.mode === "llm" ? required(input.prompt, "prompt") : null,
+    prompt: approvalPrompt,
     script:
       input.mode === "script"
         ? `${required(input.script, "script")} · ${input.scriptBinding ? scriptLocationLabel(input.scriptBinding) : "Review required"}`
@@ -1482,7 +1955,7 @@ async function resolveStandardScheduleApproval(
     cron,
     ...(whenLabel ? { whenLabel } : {}),
     timezone,
-    nextRunAt: savedTrigger ? 0 : nextScheduledRun(cron, timezone, from),
+    nextRunAt: hasNonCron ? 0 : nextScheduledRun(cron, timezone, from),
     notify: input.notify !== false,
     mode: input.mode,
     permission: input.mode === "script" ? "full" : (input.permission ?? "read-only"),
@@ -1499,7 +1972,20 @@ async function resolveStandardScheduleApproval(
   };
   const postsIn = postsInForApproval(action, input, existing, originChatId);
   if (postsIn) details.postsIn = postsIn;
-  const summary = standardApprovalSummary(details);
+  const extraSummaryNotes: string[] = [];
+  if (codemodeReview) {
+    const toolText =
+      codemodeReview.approvedTools.length > 0
+        ? codemodeReview.approvedTools
+            .map((tool) => approvalDisplayValue(tool, 80, "tool"))
+            .join(", ")
+        : "none";
+    extraSummaryNotes.push(`${codemodeReview.label.toLowerCase()} tools: ${toolText}`);
+  }
+  if (!hasNonCron && savedExpiresAt !== undefined) {
+    extraSummaryNotes.push(`stops ${formatApprovalTimestamp(savedExpiresAt, timezone)}`);
+  }
+  const summary = standardApprovalSummary(details, extraSummaryNotes);
   if (summary.length > 1_900) {
     throw new Error(
       "The exact scheduled-task scope is too large to review safely. Use fewer or shorter MCP server identities, then try again.",
@@ -1542,7 +2028,13 @@ async function standardScheduleApprovalForExecution(
       ? preparedStandardByArguments.get(value)
       : undefined;
   if (attached) return structuredClone(attached);
-  return resolveStandardScheduleApproval(value, selection, dependencies, defaultWorkspaceId, originChatId);
+  return resolveStandardScheduleApproval(
+    value,
+    selection,
+    dependencies,
+    defaultWorkspaceId,
+    originChatId,
+  );
 }
 
 export function createAssistantScheduleListTool(
@@ -1757,7 +2249,7 @@ export function createScheduleTaskTool(
     name: SCHEDULE_TOOL_NAME,
     label: "Scheduled Tasks",
     description:
-      "Manage Aiden scheduled tasks. Actions: create, update, list, pause, resume, remove, run_now. List tasks immediately before any existing-task action, then pass its exact id, taskName, and updatedAt revision so stale changes and runs fail closed. Create requires name and cron plus prompt for llm mode or script for script mode; an llm task can instead take a trigger (a URL or script watch, or a link) to run when something happens. Tasks default to read-only; use full only when the task clearly needs unattended writes or commands. Scheduled runs cannot call this tool.",
+      "Manage Aiden scheduled tasks. Actions: create, update, list, pause, resume, remove, run_now. List tasks immediately before any existing-task action, then pass its exact id, taskName, and updatedAt revision so stale changes and runs fail closed. Create requires name and one of cron, run_at (one-shot ISO or relative time like 'in 20 minutes'), or trigger (a URL/script/codemode watch, an MCP push event, or a link) plus prompt for llm mode or script for script mode. Cron LLM tasks may also include a zero-token JS precheck, and any task may include expires_at (required for sub-minute codemode watches). Tasks default to read-only; use full only when the task clearly needs unattended writes or commands. Scheduled runs cannot call this tool.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("create"),
@@ -1781,7 +2273,13 @@ export function createScheduleTaskTool(
       ),
       name: optionalScheduleText("Task name. Required for create."),
       cron: optionalScheduleText(
-        "Five- or six-part cron expression. Required for create unless trigger is set.",
+        "Five- or six-part cron expression. Required for create unless run_at or trigger is set.",
+      ),
+      run_at: optionalScheduleText(
+        'One-shot run time instead of cron or trigger: ISO-8601 timestamp or relative string like "in 20 minutes" or "in 2 hours" (up to 1 year ahead).',
+      ),
+      expires_at: optionalScheduleText(
+        'Auto-stop deadline: ISO-8601 timestamp or relative string like "in 2 hours" (up to 1 year ahead). Required for sub-minute codemode watches (every_seconds < 60).',
       ),
       timezone: optionalScheduleText("IANA timezone. Defaults to the device timezone."),
       mode: Type.Optional(
@@ -1790,9 +2288,7 @@ export function createScheduleTaskTool(
         }),
       ),
       prompt: optionalScheduleText("LLM instruction. Required for llm mode."),
-      script: optionalScheduleText(
-        "File name from the workspace or global .aiden/scripts folder.",
-      ),
+      script: optionalScheduleText("File name from the workspace or global .aiden/scripts folder."),
       workspaceId: optionalScheduleText(
         "Workspace ID. Defaults to the current chat workspace on create and preserves the current workspace on update.",
       ),
@@ -1804,7 +2300,8 @@ export function createScheduleTaskTool(
         "Exact configured MCP server IDs approved for unattended use.",
       ),
       notify: optionalScheduleBoolean("Show a desktop notification after non-silent runs."),
-      trigger: Type.Optional(SCHEDULE_TRIGGER_PARAMETER),
+      trigger: Type.Optional(STANDARD_SCHEDULE_TRIGGER_PARAMETER),
+      precheck: Type.Optional(SCHEDULE_PRECHECK_PARAMETER),
       post_in_chat: optionalScheduleBoolean(
         "Create only. Post each run into the chat you are in (the default when the task uses this chat's workspace); such a task can run at most every 15 minutes. Set false to run it in its own chat.",
       ),
@@ -1838,15 +2335,13 @@ export function createScheduleTaskTool(
           });
         }
         throwIfScheduleToolAborted(signal);
-        const task = await dependencies.save(
-          prepared.input,
-          prepared.expectedUpdatedAt,
-          signal,
-        );
+        const task = await dependencies.save(prepared.input, prepared.expectedUpdatedAt, signal);
         return result({
           task: taskSummary(task),
           // A link task's link goes to the person from the task's details; the agent never sees it.
-          ...(task.trigger?.kind === "webhook" ? { status: "saved", link: "person_creates_in_task_details" } : {}),
+          ...(task.trigger?.kind === "webhook"
+            ? { status: "saved", link: "person_creates_in_task_details" }
+            : {}),
           permissionRecommendation:
             params.action === "create" &&
             prepared.input.mode === "llm" &&
@@ -1886,248 +2381,13 @@ export function createScheduleTaskTool(
   };
 }
 
-/** What the Bot asks a proposal or revision to show: a schedule or a trigger, exactly one. */
-export interface BotRoutineProposalToolInput {
-  name: string;
-  prompt: string;
-  schedule?: unknown;
-  trigger?: unknown;
-  reason?: string;
-  requested?: boolean;
-}
-
-type BotRoutineProposalToolOutcome =
-  | { ok: true; proposalId: string }
-  | { ok: false; code: string; error: string; until?: number };
-
-/**
- * What the Bot's `routines` tool may do. Creating, changing or deleting a
- * routine is the person's job: `propose` and `revise` only show an approval
- * card, and `pause` only reduces activity.
- */
-export interface BotRoutinesToolDependencies {
-  list(botId: string): Promise<BotRoutine[]>;
-  /** Turn one of this Bot's routines off. Throws when it is not this Bot's. */
-  pause(botId: string, routineId: string): Promise<BotRoutine>;
-  /** Store the proposal and show its card. */
-  propose(botId: string, input: BotRoutineProposalToolInput): Promise<BotRoutineProposalToolOutcome>;
-  /** Replace a card that still waits for an answer with a new one. */
-  revise?(
-    botId: string,
-    proposalId: string,
-    input: BotRoutineProposalToolInput,
-  ): Promise<BotRoutineProposalToolOutcome | { ok: true; proposalId: string; replaced: string }>;
-  /** The suggestions still waiting for an answer. */
-  pending?(botId: string): Promise<Array<{ proposalId: string; name: string; label: string }>>;
-  /** This Bot's event routines (file change or link). Never includes a link or token. */
-  eventRoutines?: {
-    list(botId: string): Promise<Array<{ id: string; name: string; label: string; enabled: boolean }>>;
-    /** Turn one off. Returns undefined when it is not this Bot's event routine. */
-    pause(botId: string, routineId: string): Promise<{ id: string; name: string; label: string; enabled: boolean } | undefined>;
-  };
-  /** The newest answered suggestions, so the Bot learns what the person declined. */
-  recentDecisions?(botId: string): Promise<BotRoutineProposalDecisionSummary[]>;
-}
-
-const BOT_ROUTINE_TIME = Type.String({
-  pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-  description: 'Local 24-hour time, for example "08:41".',
-});
-
-const BOT_ROUTINE_SCHEDULE = Type.Union(
-  [
-    Type.Object(
-      { kind: Type.Literal("once"), date: Type.String({ description: "YYYY-MM-DD" }), time: BOT_ROUTINE_TIME },
-      { additionalProperties: false },
-    ),
-    Type.Object(
-      { kind: Type.Literal("daily"), time: BOT_ROUTINE_TIME },
-      { additionalProperties: false },
-    ),
-    Type.Object(
-      { kind: Type.Literal("weekdays"), time: BOT_ROUTINE_TIME },
-      { additionalProperties: false },
-    ),
-    Type.Object(
-      {
-        kind: Type.Literal("weekly"),
-        days: Type.Array(Type.Integer({ minimum: 0, maximum: 6 }), {
-          minItems: 1,
-          maxItems: 7,
-          description: "Days of the week, 0 = Sunday … 6 = Saturday.",
-        }),
-        time: BOT_ROUTINE_TIME,
-      },
-      { additionalProperties: false },
-    ),
-    Type.Object(
-      {
-        kind: Type.Literal("monthly"),
-        day: Type.Integer({ minimum: 1, maximum: BOT_ROUTINE_MAX_MONTH_DAY }),
-        time: BOT_ROUTINE_TIME,
-      },
-      { additionalProperties: false },
-    ),
-  ],
-  { description: "When the routine runs, in the person's local timezone." },
-);
-
-// Checked in full by the proposal service (parseBotRoutineTrigger); the schema
-// only tells the model the shapes.
-const BOT_ROUTINE_TRIGGER = Type.Object(
-  {
-    kind: Type.String({
-      description:
-        `"file_change" (a file in your folder changes), "webhook" (the routine gets its own link on this ${localComputerNoun(process.platform)}'s network) ` +
-        'or "watch" (Aiden checks a page or a script on an interval and wakes you only when its output changes).',
-    }),
-    folder: Type.Optional(Type.String({ description: "file_change: a folder relative to your folder, for example \"inbox\"." })),
-    pattern: Type.Optional(Type.String({ description: "file_change: optional file pattern, for example \"*.pdf\"." })),
-    source: Type.Optional(
-      Type.Object(
-        {
-          type: Type.String({ description: '"url" or "script".' }),
-          url: Type.Optional(Type.String({ description: "url: an https address (http only for localhost), read with no sign-in and no redirects." })),
-          script: Type.Optional(Type.String({ description: "script: a file relative to your folder, for example \"scripts/ci-status.sh\"." })),
-        },
-        { additionalProperties: true, description: "watch: what to check." },
-      ),
-    ),
-    everyMinutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 1440, description: "watch: minutes between checks, 5 to 1440." })),
-  },
-  { additionalProperties: true, description: "What starts the routine, instead of a schedule." },
-);
-
-const PROPOSAL_FIELDS = ["name", "schedule", "trigger", "prompt", "reason", "requested"] as const;
-
-function proposalInput(fields: Record<string, unknown>): BotRoutineProposalToolInput {
-  return {
-    name: typeof fields.name === "string" ? fields.name : "",
-    prompt: typeof fields.prompt === "string" ? fields.prompt : "",
-    ...(fields.schedule !== undefined ? { schedule: fields.schedule } : {}),
-    ...(fields.trigger !== undefined ? { trigger: fields.trigger } : {}),
-    ...(fields.reason !== undefined ? { reason: String(fields.reason) } : {}),
-    ...(fields.requested === true ? { requested: true } : {}),
-  };
-}
-
-function refused(outcome: { code: string; error: string; until?: number }): AgentToolResult<null> {
-  return result({
-    ok: false,
-    code: outcome.code,
-    error: outcome.error,
-    ...(outcome.until !== undefined ? { until: new Date(outcome.until).toISOString() } : {}),
-  });
-}
-
-function routinesRequest(fields: Record<string, unknown>, allowed: readonly string[]): void {
-  for (const key of Object.keys(fields)) {
-    if (!allowed.includes(key)) throw new Error("Invalid routine request.");
-  }
-}
-
-/**
- * The Bot's `routines` tool (spec 2026-10-09 §11.3): `list` reads this Bot's
- * routines, `propose` shows the person an Add routine card, `revise` replaces
- * a card still waiting for an answer, and `pause` turns one off. It is bound
- * to the current Bot and has no way to create, change or delete a routine
- * itself.
- */
-export function createBotRoutinesTool(botId: string, routines: BotRoutinesToolDependencies): AgentTool {
-  const actions = ["list", "propose", "pause", ...(routines.revise ? ["revise"] : [])].map((action) => Type.Literal(action));
-  const triggers = Boolean(routines.eventRoutines);
-  return {
-    name: BOT_ROUTINES_TOOL_NAME,
-    label: "Routines",
-    description:
-      "This Bot's routines: future turns in this same conversation, at a time or when something happens. " +
-      `Actions: list; propose (name, prompt, and a schedule${triggers ? " or a trigger" : ""}, optional reason) shows the person an Add routine card to approve or decline; ` +
-      (routines.revise ? "revise (proposalId from list or propose, plus the same fields) replaces a card that still waits for an answer, without taking another slot; " : "") +
-      "pause (id from list) turns a routine off. " +
-      "When the person asks for a future wake-up, reminder, check-in, or recurring task, propose it directly. Suggest an unrequested routine only when it would clearly help and the person has not declined it. " +
-      "list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit. " +
-      "A proposal is not added until the person accepts its card. You cannot create, change or delete routines yourself: the person does that in the Bot's profile.\n" +
-      botWakeSourceLines().join("\n"),
-    parameters: Type.Object(
-      {
-        action: Type.Union(actions),
-        id: Type.Optional(Type.String({ description: "Exact routine id from list (pause)." })),
-        ...(routines.revise
-          ? { proposalId: Type.Optional(Type.String({ description: "Exact id of the waiting card to replace (revise)." })) }
-          : {}),
-        name: Type.Optional(Type.String({ description: "Short routine name, for example \"Weekly meal prep\"." })),
-        schedule: Type.Optional(BOT_ROUTINE_SCHEDULE),
-        ...(triggers ? { trigger: Type.Optional(BOT_ROUTINE_TRIGGER) } : {}),
-        prompt: Type.Optional(Type.String({ description: "What you should do each time the routine runs." })),
-        reason: Type.Optional(
-          Type.String({ maxLength: BOT_ROUTINE_PROPOSAL_REASON_LIMIT, description: "One line on why this would help them." }),
-        ),
-        requested: Type.Optional(Type.Boolean({ description: "true only when the person asked for this routine in this conversation." })),
-      },
-      { additionalProperties: false },
-    ),
-    execute: async (_toolCallId, rawParams, signal): Promise<AgentToolResult<null>> => {
-      throwIfScheduleToolAborted(signal);
-      if (!rawParams || typeof rawParams !== "object" || Array.isArray(rawParams)) {
-        throw new Error("Invalid routine request.");
-      }
-      const { action, ...fields } = rawParams as Record<string, unknown>;
-      const proposalFields = triggers ? PROPOSAL_FIELDS : PROPOSAL_FIELDS.filter((key) => key !== "trigger");
-      if (action === "list") {
-        routinesRequest(fields, []);
-        const eventRoutines = (await routines.eventRoutines?.list(botId)) ?? [];
-        return result({
-          routines: (await routines.list(botId)).map((routine) => ({
-            id: routine.id,
-            name: routine.name,
-            label: routine.label,
-            enabled: routine.enabled,
-          })),
-          ...(routines.eventRoutines
-            ? {
-                // Marked so the Bot never mistakes one for a scheduled routine.
-                eventRoutines: eventRoutines.map((routine) => ({ ...routine, kind: "event" })),
-              }
-            : {}),
-          ...(routines.pending ? { pendingSuggestions: await routines.pending(botId) } : {}),
-          recentDecisions: (await routines.recentDecisions?.(botId)) ?? [],
-        });
-      }
-      if (action === "pause") {
-        routinesRequest(fields, ["id"]);
-        if (typeof fields.id !== "string" || !fields.id) throw new Error("Invalid routine request.");
-        const event = await routines.eventRoutines?.pause(botId, fields.id);
-        if (event) return result({ routine: { ...event, kind: "event" } });
-        const paused = await routines.pause(botId, fields.id);
-        return result({ routine: { id: paused.id, name: paused.name, label: paused.label, enabled: paused.enabled } });
-      }
-      if (action === "propose") {
-        routinesRequest(fields, proposalFields);
-        const outcome = await routines.propose(botId, proposalInput(fields));
-        if (!outcome.ok) return refused(outcome);
-        return result({
-          ok: true,
-          proposalId: outcome.proposalId,
-          message: "I've shown the person an Add routine card. Don't ask again unless they bring it up; to change it before they answer, use revise.",
-        });
-      }
-      if (action === "revise" && routines.revise) {
-        const { proposalId, ...rest } = fields;
-        routinesRequest(rest, proposalFields);
-        if (typeof proposalId !== "string" || !proposalId) throw new Error("Invalid routine request.");
-        const outcome = await routines.revise(botId, proposalId, proposalInput(rest));
-        if (!outcome.ok) return refused(outcome);
-        return result({
-          ok: true,
-          proposalId: outcome.proposalId,
-          message: "I've replaced the card with the revised one. The person answers the new card.",
-        });
-      }
-      throw new Error("Invalid routine request.");
-    },
-  };
-}
-
+export {
+  createBotRoutinesTool,
+  type BotRoutineDirectCreateInput,
+  type BotRoutineDirectPatchInput,
+  type BotRoutineProposalToolInput,
+  type BotRoutinesToolDependencies,
+} from "./bot-routines-tool.js";
 
 export function scheduleTaskToolsForContext(context: {
   workspaceId?: string;

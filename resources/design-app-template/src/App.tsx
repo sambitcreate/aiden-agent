@@ -5,7 +5,9 @@ type RouteModule = { default: ComponentType };
 
 // Each file in src/routes is a page, by TanStack's flat-file rule (route-path.ts).
 // The glob picks up a new route file while the app runs, through HMR.
-const modules = import.meta.glob<RouteModule>(["./routes/**/*.tsx", "./routes/**/*.jsx"], { eager: true });
+const modules = import.meta.glob<RouteModule>(["./routes/**/*.tsx", "./routes/**/*.jsx"], {
+  eager: true,
+});
 
 // Keyed by the path as the browser spells it (`/with space` is `/with%20space`), so a page's URL finds it.
 const urlPath = (route: string): string => new URL(route, "http://design-app.invalid").pathname;
@@ -36,9 +38,18 @@ export function App() {
   useEffect(() => {
     // Same-origin links navigate in place, so the canvas frame keeps its page.
     const onClick = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
       const link = (event.target as Element | null)?.closest?.("a[href]");
-      if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== location.origin) return;
+      if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== location.origin)
+        return;
       event.preventDefault();
       navigate(`${link.pathname}${link.search}`);
     };

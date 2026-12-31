@@ -3,10 +3,8 @@
  *
  * `path.relative` is the only reliable comparison: prefix checks accept
  * siblings such as `/root-evil`, and a bare `startsWith("..")` wrongly rejects
- * in-root names such as `..cache`. Lexical checks do not follow symlinks; use
- * {@link resolveRealPathInside} when the candidate may traverse a link.
+ * in-root names such as `..cache`. Lexical checks do not follow symlinks.
  */
-import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 export interface PathContainmentOptions {
@@ -26,9 +24,7 @@ export function isPathInside(
   const relative = pathApi.relative(root, candidate);
   if (relative === "") return options.allowRoot ?? true;
   return (
-    relative !== ".." &&
-    !relative.startsWith(`..${pathApi.sep}`) &&
-    !pathApi.isAbsolute(relative)
+    relative !== ".." && !relative.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(relative)
   );
 }
 
@@ -40,18 +36,4 @@ export function assertPathInside(
   options: PathContainmentOptions = {},
 ): void {
   if (!isPathInside(root, candidate, options)) throw new Error(message);
-}
-
-/**
- * Canonicalize both paths through the filesystem (following symlinks) and
- * return the candidate's real path when it stays inside the real root, or
- * null when it escapes. Filesystem errors such as ENOENT propagate.
- */
-export async function resolveRealPathInside(
-  root: string,
-  candidate: string,
-  options: Omit<PathContainmentOptions, "pathApi"> = {},
-): Promise<string | null> {
-  const [realRoot, realCandidate] = await Promise.all([realpath(root), realpath(candidate)]);
-  return isPathInside(realRoot, realCandidate, options) ? realCandidate : null;
 }

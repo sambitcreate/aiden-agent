@@ -24,6 +24,7 @@ import type {
   DigestTrustVerdict,
   SubagentAgentTrustStore,
 } from "./agent-trust-store.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export type DiscoveredSubagentStatus = DigestTrustVerdict | "invalid";
 
@@ -58,7 +59,8 @@ export const BUILTIN_SUBAGENT_DESCRIPTIONS: Readonly<Record<SubagentRole, string
   scout: "Read-only workspace investigator for gathering concrete code evidence.",
   planner: "Read-only architect for grounded, ordered implementation plans.",
   reviewer: "Read-only adversarial reviewer for correctness, security, and regression checks.",
-  implementer: "Coding helper that edits files and runs checks within approved workspace permissions.",
+  implementer:
+    "Coding helper that edits files and runs checks within approved workspace permissions.",
 };
 
 export function builtinSubagentEntries(): readonly BuiltinSubagentEntry[] {
@@ -98,7 +100,9 @@ export function normalizeRelativeAgentPath(rawRelativePath: string): string | un
 async function readContainedMarkdownFile(
   realAgentsRoot: string,
   relativePath: string,
-): Promise<{ readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string }> {
+): Promise<
+  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string }
+> {
   const normalized = normalizeRelativeAgentPath(relativePath);
   if (!normalized) {
     return { ok: false, error: "Invalid custom agent relative path." };
@@ -128,7 +132,10 @@ async function readContainedMarkdownFile(
   }
 
   const realParent = await fs.realpath(path.dirname(targetPath)).catch(() => undefined);
-  if (!realParent || (realParent !== realAgentsRoot && !isPathInsideDir(realAgentsRoot, realParent))) {
+  if (
+    !realParent ||
+    (realParent !== realAgentsRoot && !isPathInsideDir(realAgentsRoot, realParent))
+  ) {
     return { ok: false, error: "Agent parent directory escapes agents root." };
   }
   const containedPath = path.join(realParent, path.basename(targetPath));
@@ -471,7 +478,7 @@ export async function resolveApprovedCustomSubagentForLaunch(input: {
   if (projectMatch) {
     if (projectMatch.status !== "approved" || !projectMatch.definition) {
       throw new Error(
-        `Project custom agent "${input.agentName}" is ${projectMatch.status}. Approve it in Settings → Subagents before running it.`,
+        `Project custom agent "${input.agentName}" is ${projectMatch.status}. Approve it in ${settingsPathLabel("subagents")} before running it.`,
       );
     }
     return verifyCustomAgentOnDiskBeforeUse({
@@ -483,9 +490,7 @@ export async function resolveApprovedCustomSubagentForLaunch(input: {
     });
   }
 
-  const userMatches = inventory.user.filter(
-    (entry) => entry.definition?.name === input.agentName,
-  );
+  const userMatches = inventory.user.filter((entry) => entry.definition?.name === input.agentName);
   if (userMatches.length > 1) {
     throw new Error(
       `Multiple user custom agents declare name "${input.agentName}". Keep agent names unique.`,
@@ -495,7 +500,7 @@ export async function resolveApprovedCustomSubagentForLaunch(input: {
   if (userMatch) {
     if (userMatch.status !== "approved" || !userMatch.definition) {
       throw new Error(
-        `User custom agent "${input.agentName}" is ${userMatch.status}. Approve it in Settings → Subagents before running it.`,
+        `User custom agent "${input.agentName}" is ${userMatch.status}. Approve it in ${settingsPathLabel("subagents")} before running it.`,
       );
     }
     return verifyCustomAgentOnDiskBeforeUse({
@@ -543,7 +548,7 @@ async function verifyCustomAgentOnDiskBeforeUse(input: {
   });
   if (verdict !== "approved") {
     throw new Error(
-      `Custom agent "${parsed.definition.name}" is ${verdict}. Approve it in Settings → Subagents.`,
+      `Custom agent "${parsed.definition.name}" is ${verdict}. Approve it in ${settingsPathLabel("subagents")}.`,
     );
   }
   return {

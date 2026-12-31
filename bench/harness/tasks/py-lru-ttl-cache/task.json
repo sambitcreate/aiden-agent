@@ -1,0 +1,7 @@
+{
+  "id": "py-lru-ttl-cache",
+  "title": "Implement an LRU cache with TTL",
+  "category": "feature",
+  "prompt": "Implement the `LRUCache` class in cache.py: `LRUCache(capacity, ttl=None, clock=time.monotonic)`.\n Methods: `get(key, default=None)`, `set(key, value)`, `delete(key)` (returns True if removed), `__len__`, `__contains__`.\n Least-recently-used entries (by get or set) are evicted when capacity is exceeded. If ttl (seconds) is set,\n entries older than ttl since their last set are treated as missing and must not count toward len().\n `get` on an expired key returns default. All operations should be O(1) average.",
+  "timeoutSec": 600
+}

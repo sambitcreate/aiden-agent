@@ -78,7 +78,11 @@ export async function startUdpObserver(host: string): Promise<UdpObserver> {
     socket.once("error", reject);
     socket.bind(0, host, () => resolve(socket.address().port));
   });
-  return { port, datagrams: () => datagrams, close: () => new Promise((resolve) => socket.close(() => resolve())) };
+  return {
+    port,
+    datagrams: () => datagrams,
+    close: () => new Promise((resolve) => socket.close(() => resolve())),
+  };
 }
 
 /** The machine's first non-internal IPv4 address, where external hosts are mapped. */
@@ -88,11 +92,19 @@ export function nonLoopbackAddress(): string {
       if (entry.family === "IPv4" && !entry.internal) return entry.address;
     }
   }
-  throw new Error("The live-frame E2E needs a non-loopback IPv4 interface for its external-host observer; this machine has none.");
+  throw new Error(
+    "The live-frame E2E needs a non-loopback IPv4 interface for its external-host observer; this machine has none.",
+  );
 }
 
 /** External hosts the probe aims at, all resolved to the observer. */
-export const MAPPED_HOSTS = ["example.com", "www.youtube.com", "localhost.evil.test", "fonts.googleapis.com", "dns-prefetch.example.com"];
+export const MAPPED_HOSTS = [
+  "example.com",
+  "www.youtube.com",
+  "localhost.evil.test",
+  "fonts.googleapis.com",
+  "dns-prefetch.example.com",
+];
 
 /** Chromium's test-only `--host-resolver-rules`, sending every mapped host to `address:port`. */
 export function hostResolverRules(address: string, port: number): string {

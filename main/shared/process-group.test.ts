@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import childProcess, { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import {
   captureProcessGroupSurvivors,
+  captureProcessGroupSurvivorsAsync,
   createProcessGroupTerminator,
   decodeCappedUtf8,
+  listObservedProcessesAsync,
   observePreExitProcessGroupMembers,
+  observePreExitProcessGroupMembersAsync,
   parseDarwinLsofSharedPipePids,
   parseLinuxLsofUnixPeerInodes,
   parseSsUnixPeerInodes,
   readProcessStartId,
+  readProcessStartIdAsync,
   selectVerifiedProcessGroupSurvivors,
   waitForChildExit,
 } from "./process-group.js";
@@ -43,169 +48,257 @@ async function eventually(check: () => boolean, timeoutMs = 2_000): Promise<bool
   return check();
 }
 
-test("termination keeps escalating after the leader closes until a SIGTERM-ignoring descendant is gone", { skip: !posix }, async (t) => {
-  // The descendant ignores SIGTERM and does not hold the leader's pipes, so the
-  // leader closes on SIGTERM while the descendant survives it.
-  const dir = await temporaryDirectory(t, "aiden-process-group-");
-  const ready = path.join(dir, "ready");
-  const child = spawnGroup(
-    `sh -c 'trap "" TERM; : > "${ready}"; while :; do sleep 0.05; done' >/dev/null 2>&1 &\necho $!\nwait`,
-  );
-  const descendant = Number(await firstLine(child));
-  t.after(() => { try { process.kill(descendant, "SIGKILL"); } catch { /* gone */ } });
-  assert.equal(await eventually(() => existsSync(ready)), true);
-  // The grace period ends only when the test says so, so a slow runner cannot
-  // send SIGKILL before the leader's close has been observed.
-  let endGrace: (() => void) | undefined;
-  const terminator = createProcessGroupTerminator(child, {
-    killGraceMs: 10_000,
-    timers: {
-      setTimeout: (callback) => {
-        endGrace = callback;
-        return undefined;
+test(
+  "termination keeps escalating after the leader closes until a SIGTERM-ignoring descendant is gone",
+  { skip: !posix },
+  async (t) => {
+    // The descendant ignores SIGTERM and does not hold the leader's pipes, so the
+    // leader closes on SIGTERM while the descendant survives it.
+    const dir = await temporaryDirectory(t, "aiden-process-group-");
+    const ready = path.join(dir, "ready");
+    const child = spawnGroup(
+      `sh -c 'trap "" TERM; : > "${ready}"; while :; do sleep 0.05; done' >/dev/null 2>&1 &\necho $!\nwait`,
+    );
+    const descendant = Number(await firstLine(child));
+    t.after(() => {
+      try {
+        process.kill(descendant, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    assert.equal(await eventually(() => existsSync(ready)), true);
+    // The grace period ends only when the test says so, so a slow runner cannot
+    // send SIGKILL before the leader's close has been observed.
+    let endGrace: (() => void) | undefined;
+    const terminator = createProcessGroupTerminator(child, {
+      killGraceMs: 10_000,
+      timers: {
+        setTimeout: (callback) => {
+          endGrace = callback;
+          return undefined;
+        },
+        clearTimeout: () => {},
       },
-      clearTimeout: () => {},
-    },
-  });
-  const closed = once(child, "close");
-  terminator.terminate();
-  await closed;
-  assert.equal(processRunning(descendant), true, "the descendant must outlive SIGTERM for this test to mean anything");
-  assert.ok(endGrace, "termination must schedule the SIGKILL escalation");
-  endGrace();
-  await terminator.finished();
-  assert.equal(await eventually(() => !processRunning(descendant)), true, "SIGKILL must still reach the group after the leader closed");
-  assert.equal(processGroupRunning(child.pid), false);
-});
+    });
+    const closed = once(child, "close");
+    terminator.terminate();
+    await closed;
+    assert.equal(
+      processRunning(descendant),
+      true,
+      "the descendant must outlive SIGTERM for this test to mean anything",
+    );
+    assert.ok(endGrace, "termination must schedule the SIGKILL escalation");
+    endGrace();
+    await terminator.finished();
+    assert.equal(
+      await eventually(() => !processRunning(descendant)),
+      true,
+      "SIGKILL must still reach the group after the leader closed",
+    );
+    assert.equal(processGroupRunning(child.pid), false);
+  },
+);
 
-test("a finished termination means the group is gone, not that SIGKILL was sent", { skip: !posix }, async (t) => {
-  const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
-  t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
-  await firstLine(child);
-  const terminator = createProcessGroupTerminator(child, { killGraceMs: 100 });
-  terminator.terminate();
-  assert.equal(await terminator.finished(), "exit_confirmed");
-  assert.equal(processGroupRunning(child.pid), false);
-});
+test(
+  "a finished termination means the group is gone, not that SIGKILL was sent",
+  { skip: !posix },
+  async (t) => {
+    const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
+    t.after(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    await firstLine(child);
+    const terminator = createProcessGroupTerminator(child, { killGraceMs: 100 });
+    terminator.terminate();
+    assert.equal(await terminator.finished(), "exit_confirmed");
+    assert.equal(processGroupRunning(child.pid), false);
+  },
+);
 
-test("a group that outlives SIGKILL is reported unconfirmed, never stopped", { skip: !posix }, async (t) => {
-  const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
-  t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
-  await firstLine(child);
-  // SIGKILL cannot be ignored, so the group is reported as stuck by the probe.
-  const terminator = createProcessGroupTerminator(child, {
-    killGraceMs: 50,
-    killConfirmMs: 100,
-    probe: { exists: () => true, stillRuns: async () => true },
-  });
-  terminator.terminate();
-  assert.equal(await terminator.finished(), "cleanup_unconfirmed");
-});
+test(
+  "a group that outlives SIGKILL is reported unconfirmed, never stopped",
+  { skip: !posix },
+  async (t) => {
+    const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
+    t.after(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    await firstLine(child);
+    // SIGKILL cannot be ignored, so the group is reported as stuck by the probe.
+    const terminator = createProcessGroupTerminator(child, {
+      killGraceMs: 50,
+      killConfirmMs: 100,
+      probe: { exists: () => true, stillRuns: async () => true },
+    });
+    terminator.terminate();
+    assert.equal(await terminator.finished(), "cleanup_unconfirmed");
+  },
+);
 
-test("zombies nobody reaped do not count against a stopped group", { skip: !posix, timeout: 30_000 }, async (t) => {
-  const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
-  t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
-  await firstLine(child);
-  let stillRunsCalls = 0;
-  const terminator = createProcessGroupTerminator(child, {
-    killGraceMs: 50,
-    killConfirmMs: 60 * 60 * 1_000,
-    probe: {
-      exists: () => true,
-      stillRuns: async () => {
-        stillRunsCalls += 1;
-        return false;
+test(
+  "zombies nobody reaped do not count against a stopped group",
+  { skip: !posix, timeout: 30_000 },
+  async (t) => {
+    const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
+    t.after(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    await firstLine(child);
+    let stillRunsCalls = 0;
+    const terminator = createProcessGroupTerminator(child, {
+      killGraceMs: 50,
+      killConfirmMs: 60 * 60 * 1_000,
+      probe: {
+        exists: () => true,
+        stillRuns: async () => {
+          stillRunsCalls += 1;
+          return false;
+        },
       },
-    },
-  });
-  terminator.terminate();
-  assert.equal(await terminator.finished(), "exit_confirmed");
-  assert.equal(
-    stillRunsCalls,
-    1,
-    "a zombie-only group must confirm on the first probe without waiting out the confirmation window",
-  );
-});
+    });
+    terminator.terminate();
+    assert.equal(await terminator.finished(), "exit_confirmed");
+    assert.equal(
+      stillRunsCalls,
+      1,
+      "a zombie-only group must confirm on the first probe without waiting out the confirmation window",
+    );
+  },
+);
 
-test("a probe that never answers cannot stretch the wait after SIGKILL", { skip: !posix }, async (t) => {
-  const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
-  t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
-  await firstLine(child);
-  const terminator = createProcessGroupTerminator(child, {
-    killGraceMs: 50,
-    killConfirmMs: 100,
-    probe: { exists: () => true, stillRuns: () => new Promise<boolean>(() => {}) },
-  });
-  terminator.terminate();
-  assert.equal(await terminator.finished(), "cleanup_unconfirmed");
-});
+test(
+  "a probe that never answers cannot stretch the wait after SIGKILL",
+  { skip: !posix },
+  async (t) => {
+    const child = spawnGroup(`trap "" TERM; echo ready; while :; do sleep 0.05; done`);
+    t.after(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    await firstLine(child);
+    const terminator = createProcessGroupTerminator(child, {
+      killGraceMs: 50,
+      killConfirmMs: 100,
+      probe: { exists: () => true, stillRuns: () => new Promise<boolean>(() => {}) },
+    });
+    terminator.terminate();
+    assert.equal(await terminator.finished(), "cleanup_unconfirmed");
+  },
+);
 
-test("termination finishes as soon as the group exits instead of waiting out the grace period", { skip: !posix, timeout: 30_000 }, async (t) => {
-  // `exec` keeps the group to the one process Node itself reaps, so the group
-  // disappears on exit even under a PID 1 that never reaps orphaned zombies.
-  const child = spawnGroup("exec sleep 30");
-  t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
-  const graceToken = Symbol("grace");
-  let graceScheduleCount = 0;
-  let graceScheduledMs: number | undefined;
-  let graceCleared = false;
-  const terminator = createProcessGroupTerminator(child, {
-    killGraceMs: 10_000,
-    timers: {
-      setTimeout: (_callback, ms) => {
-        graceScheduleCount += 1;
-        graceScheduledMs = ms;
-        return graceToken;
+test(
+  "termination finishes as soon as the group exits instead of waiting out the grace period",
+  { skip: !posix, timeout: 30_000 },
+  async (t) => {
+    // `exec` keeps the group to the one process Node itself reaps, so the group
+    // disappears on exit even under a PID 1 that never reaps orphaned zombies.
+    const child = spawnGroup("exec sleep 30");
+    t.after(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    const graceToken = Symbol("grace");
+    let graceScheduleCount = 0;
+    let graceScheduledMs: number | undefined;
+    let graceCleared = false;
+    const terminator = createProcessGroupTerminator(child, {
+      killGraceMs: 10_000,
+      timers: {
+        setTimeout: (_callback, ms) => {
+          graceScheduleCount += 1;
+          graceScheduledMs = ms;
+          return graceToken;
+        },
+        clearTimeout: (handle) => {
+          if (handle === graceToken) graceCleared = true;
+        },
       },
-      clearTimeout: (handle) => {
-        if (handle === graceToken) graceCleared = true;
+    });
+    terminator.terminate();
+    terminator.terminate();
+    assert.equal(await terminator.finished(), "exit_confirmed");
+    assert.equal(graceScheduleCount, 1);
+    assert.equal(graceScheduledMs, 10_000);
+    assert.equal(graceCleared, true, "exiting early must cancel the grace timer");
+    assert.equal(processGroupRunning(child.pid), false);
+    assert.equal(terminator.requested, true);
+  },
+);
+
+test(
+  "an unrequested termination is already finished and signals nothing",
+  { skip: !posix },
+  async () => {
+    const child = spawnGroup("echo done");
+    const terminator = createProcessGroupTerminator(child, { killGraceMs: 10_000 });
+    await terminator.finished();
+    const completion = await waitForChildExit(child, { drainMs: 5_000 });
+    assert.deepEqual(completion, { code: 0, signal: null, pipesHeld: false });
+    assert.equal(terminator.requested, false);
+  },
+);
+
+test(
+  "a leader whose background job keeps stdout open settles after the drain window",
+  { skip: !posix, timeout: 30_000 },
+  async (t) => {
+    const child = spawnGroup("while :; do sleep 1; done &\necho $!\nexit 3");
+    const background = Number(await firstLine(child));
+    t.after(() => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+      try {
+        process.kill(background, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    const terminator = createProcessGroupTerminator(child, { killGraceMs: 500 });
+    let backgroundAliveWhenSettled = false;
+    const completion = await waitForChildExit(child, {
+      drainMs: 200,
+      onPipesHeld: () => {
+        backgroundAliveWhenSettled = processRunning(background);
+        terminator.terminate();
       },
-    },
-  });
-  terminator.terminate();
-  terminator.terminate();
-  assert.equal(await terminator.finished(), "exit_confirmed");
-  assert.equal(graceScheduleCount, 1);
-  assert.equal(graceScheduledMs, 10_000);
-  assert.equal(graceCleared, true, "exiting early must cancel the grace timer");
-  assert.equal(processGroupRunning(child.pid), false);
-  assert.equal(terminator.requested, true);
-});
-
-test("an unrequested termination is already finished and signals nothing", { skip: !posix }, async () => {
-  const child = spawnGroup("echo done");
-  const terminator = createProcessGroupTerminator(child, { killGraceMs: 10_000 });
-  await terminator.finished();
-  const completion = await waitForChildExit(child, { drainMs: 5_000 });
-  assert.deepEqual(completion, { code: 0, signal: null, pipesHeld: false });
-  assert.equal(terminator.requested, false);
-});
-
-test("a leader whose background job keeps stdout open settles after the drain window", { skip: !posix, timeout: 30_000 }, async (t) => {
-  const child = spawnGroup("while :; do sleep 1; done &\necho $!\nexit 3");
-  const background = Number(await firstLine(child));
-  t.after(() => {
-    try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ }
-    try { process.kill(background, "SIGKILL"); } catch { /* gone */ }
-  });
-  const terminator = createProcessGroupTerminator(child, { killGraceMs: 500 });
-  let backgroundAliveWhenSettled = false;
-  const completion = await waitForChildExit(child, {
-    drainMs: 200,
-    onPipesHeld: () => {
-      backgroundAliveWhenSettled = processRunning(background);
-      terminator.terminate();
-    },
-  });
-  assert.deepEqual(completion, { code: 3, signal: null, pipesHeld: true });
-  assert.equal(
-    backgroundAliveWhenSettled,
-    true,
-    "settling must happen while the background job is still running",
-  );
-  await terminator.finished();
-  assert.equal(await eventually(() => !processRunning(background)), true, "the job holding the pipe is stopped with its group");
-});
+    });
+    assert.deepEqual(completion, { code: 3, signal: null, pipesHeld: true });
+    assert.equal(
+      backgroundAliveWhenSettled,
+      true,
+      "settling must happen while the background job is still running",
+    );
+    await terminator.finished();
+    assert.equal(
+      await eventually(() => !processRunning(background)),
+      true,
+      "the job holding the pipe is stopped with its group",
+    );
+  },
+);
 
 test("a spawn failure rejects the exit wait", async () => {
   const child = spawn("/nonexistent/aiden-binary", [], { stdio: ["ignore", "pipe", "pipe"] });
@@ -428,7 +521,10 @@ test("Darwin lsof parser verifies anonymous PIPE and unix socketpairs and reject
     new Set([25, 27, 29, 31]),
     new Set([2001, 2002, 2003, 2004, 2005, 2006]),
   );
-  assert.deepEqual([...matched].sort((a, b) => a - b), [2001, 2002]);
+  assert.deepEqual(
+    [...matched].sort((a, b) => a - b),
+    [2001, 2002],
+  );
 });
 
 test("Darwin lsof parser accepts buffered anonymous pipes with cnt=N while rejecting named, zero, malformed, and unconnected endpoints", () => {
@@ -513,149 +609,385 @@ test("Darwin lsof parser accepts buffered anonymous pipes with cnt=N while rejec
     new Set([25, 26, 27, 28]),
     new Set([3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008, 3009]),
   );
-  assert.deepEqual([...matched].sort((a, b) => a - b), [3001, 3002]);
+  assert.deepEqual(
+    [...matched].sort((a, b) => a - b),
+    [3001, 3002],
+  );
 });
 
-test("captureProcessGroupSurvivors fails closed without proof and verifies pipe-inheriting survivors while rejecting unrelated leaderless groups", { skip: !posix }, async (t) => {
-  const dir = await temporaryDirectory(t, "aiden-survivor-proof-");
+test(
+  "captureProcessGroupSurvivors fails closed without proof and verifies pipe-inheriting survivors while rejecting unrelated leaderless groups",
+  { skip: !posix },
+  async (t) => {
+    const dir = await temporaryDirectory(t, "aiden-survivor-proof-");
 
-  // 1. Spawn a wrapper whose grandchild inherits our stdout/stderr pipes, then wrapper exits.
-  const ownedWrapper = spawn(
-    process.execPath,
-    [
-      "-e",
-      `const { spawn } = require("node:child_process");
+    // 1. Spawn a wrapper whose grandchild inherits our stdout/stderr pipes, then wrapper exits.
+    const ownedWrapper = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
 const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: ["ignore", "inherit", "inherit"] });
 process.stdout.write(String(g.pid) + "\\n");
 process.exit(0);`,
-    ],
-    { detached: true, stdio: ["pipe", "pipe", "pipe"] },
-  );
-  const ownedGroup = ownedWrapper.pid!;
-  const ownedLeaderStartId = readProcessStartId(ownedGroup);
-  const ownedExited = once(ownedWrapper, "exit");
-  const ownedGrandchild = Number(await firstLine(ownedWrapper));
-  t.after(() => {
-    for (const pid of [ownedGroup, ownedGrandchild]) {
-      try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }
-      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-    }
-    ownedWrapper.stdin?.destroy();
-    ownedWrapper.stdout?.destroy();
-    ownedWrapper.stderr?.destroy();
-  });
-  await ownedExited;
-  assert.equal(await eventually(() => !processRunning(ownedGroup)), true, "owned wrapper should be reaped");
-  assert.equal(processRunning(ownedGrandchild), true, "owned grandchild should still run");
+      ],
+      { detached: true, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const ownedGroup = ownedWrapper.pid!;
+    const ownedLeaderStartId = readProcessStartId(ownedGroup);
+    const ownedExited = once(ownedWrapper, "exit");
+    const ownedGrandchild = Number(await firstLine(ownedWrapper));
+    t.after(() => {
+      for (const pid of [ownedGroup, ownedGrandchild]) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+      ownedWrapper.stdin?.destroy();
+      ownedWrapper.stdout?.destroy();
+      ownedWrapper.stderr?.destroy();
+    });
+    await ownedExited;
+    assert.equal(
+      await eventually(() => !processRunning(ownedGroup)),
+      true,
+      "owned wrapper should be reaped",
+    );
+    assert.equal(processRunning(ownedGrandchild), true, "owned grandchild should still run");
 
-  // 2. Spawn an unrelated same-UID leaderless group with stdio ignored (no shared transport pipe).
-  const foreignFile = path.join(dir, "foreign.pid");
-  const foreignWrapper = spawn(
-    process.execPath,
-    [
-      "-e",
-      `const { spawn } = require("node:child_process");
+    // 2. Spawn an unrelated same-UID leaderless group with stdio ignored (no shared transport pipe).
+    const foreignFile = path.join(dir, "foreign.pid");
+    const foreignWrapper = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: "ignore" });
 writeFileSync(${JSON.stringify(foreignFile)}, String(g.pid));
 process.exit(0);`,
-    ],
-    { detached: true, stdio: "ignore" },
-  );
-  const foreignGroup = foreignWrapper.pid!;
-  const foreignExited = once(foreignWrapper, "exit");
-  await foreignExited;
-  assert.equal(await eventually(() => existsSync(foreignFile)), true);
-  const foreignGrandchild = Number(
-    (await import("node:fs")).readFileSync(foreignFile, "utf8").trim(),
-  );
-  t.after(() => {
-    for (const pid of [foreignGroup, foreignGrandchild]) {
-      try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }
-      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-    }
-  });
-  assert.equal(await eventually(() => !processRunning(foreignGroup)), true, "foreign wrapper should be reaped");
-  assert.equal(processRunning(foreignGrandchild), true, "foreign leaderless child should still run");
+      ],
+      { detached: true, stdio: "ignore" },
+    );
+    const foreignGroup = foreignWrapper.pid!;
+    const foreignExited = once(foreignWrapper, "exit");
+    await foreignExited;
+    assert.equal(await eventually(() => existsSync(foreignFile)), true);
+    const foreignGrandchild = Number(
+      (await import("node:fs")).readFileSync(foreignFile, "utf8").trim(),
+    );
+    t.after(() => {
+      for (const pid of [foreignGroup, foreignGrandchild]) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+    });
+    assert.equal(
+      await eventually(() => !processRunning(foreignGroup)),
+      true,
+      "foreign wrapper should be reaped",
+    );
+    assert.equal(
+      processRunning(foreignGrandchild),
+      true,
+      "foreign leaderless child should still run",
+    );
 
-  // Without pre-exit observation or transport FDs, BOTH leaderless groups MUST fail closed.
-  assert.deepEqual(
-    captureProcessGroupSurvivors(ownedGroup, { leaderStartId: ownedLeaderStartId }),
-    [],
-    "leaderless capture without pre-exit or transport-pipe proof must fail closed",
-  );
-  assert.deepEqual(
-    captureProcessGroupSurvivors(foreignGroup, { leaderStartId: ownedLeaderStartId }),
-    [],
-    "foreign same-UID leaderless group with newer startId must fail closed",
-  );
+    // Without pre-exit observation or transport FDs, BOTH leaderless groups MUST fail closed.
+    assert.deepEqual(
+      captureProcessGroupSurvivors(ownedGroup, { leaderStartId: ownedLeaderStartId }),
+      [],
+      "leaderless capture without pre-exit or transport-pipe proof must fail closed",
+    );
+    assert.deepEqual(
+      captureProcessGroupSurvivors(foreignGroup, { leaderStartId: ownedLeaderStartId }),
+      [],
+      "foreign same-UID leaderless group with newer startId must fail closed",
+    );
 
-  // Extract our open transport FDs from `ownedWrapper`.
-  const ownedFds = [ownedWrapper.stdin, ownedWrapper.stdout, ownedWrapper.stderr]
-    .map((stream) => (stream && !stream.destroyed ? (stream as unknown as { _handle?: { fd?: number } })._handle?.fd : undefined))
-    .filter((fd): fd is number => typeof fd === "number" && Number.isSafeInteger(fd) && fd >= 0);
-  assert.ok(ownedFds.length > 0, "expected at least one open stdio pipe FD held by owned grandchild");
+    // Extract our open transport FDs from `ownedWrapper`.
+    const ownedFds = [ownedWrapper.stdin, ownedWrapper.stdout, ownedWrapper.stderr]
+      .map((stream) =>
+        stream && !stream.destroyed
+          ? (stream as unknown as { _handle?: { fd?: number } })._handle?.fd
+          : undefined,
+      )
+      .filter((fd): fd is number => typeof fd === "number" && Number.isSafeInteger(fd) && fd >= 0);
+    assert.ok(
+      ownedFds.length > 0,
+      "expected at least one open stdio pipe FD held by owned grandchild",
+    );
 
-  // With our transport's open pipe FDs, the pipe-inheriting grandchild IS captured...
-  const capturedOwned = captureProcessGroupSurvivors(ownedGroup, {
-    leaderStartId: ownedLeaderStartId,
-    transportFds: ownedFds,
-  });
-  assert.equal(capturedOwned.length, 1);
-  assert.equal(capturedOwned[0]!.pid, ownedGrandchild);
-  assert.ok(capturedOwned[0]!.startId.length > 0);
-
-  // ...while the unrelated same-UID leaderless group (holding no pipe from ownedWrapper) is REJECTED!
-  assert.deepEqual(
-    captureProcessGroupSurvivors(foreignGroup, {
+    // With our transport's open pipe FDs, the pipe-inheriting grandchild IS captured...
+    const capturedOwned = captureProcessGroupSurvivors(ownedGroup, {
       leaderStartId: ownedLeaderStartId,
       transportFds: ownedFds,
-    }),
-    [],
-    "unrelated same-UID leaderless group without inherited transport pipe must be rejected",
-  );
-});
+    });
+    assert.equal(capturedOwned.length, 1);
+    assert.equal(capturedOwned[0]!.pid, ownedGrandchild);
+    assert.ok(capturedOwned[0]!.startId.length > 0);
 
-test("observePreExitProcessGroupMembers proves a stdio-ignored descendant before leader exit", { skip: !posix }, async (t) => {
-  await temporaryDirectory(t, "aiden-preexit-proof-");
-  const child = spawn(
-    process.execPath,
-    [
-      "-e",
-      `const { spawn } = require("node:child_process");
+    // ...while the unrelated same-UID leaderless group (holding no pipe from ownedWrapper) is REJECTED!
+    assert.deepEqual(
+      captureProcessGroupSurvivors(foreignGroup, {
+        leaderStartId: ownedLeaderStartId,
+        transportFds: ownedFds,
+      }),
+      [],
+      "unrelated same-UID leaderless group without inherited transport pipe must be rejected",
+    );
+  },
+);
+
+test(
+  "observePreExitProcessGroupMembers proves a stdio-ignored descendant before leader exit",
+  { skip: !posix },
+  async (t) => {
+    await temporaryDirectory(t, "aiden-preexit-proof-");
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
 const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: "ignore" });
 process.stdout.write(String(g.pid) + "\\n");
 process.stdin.resume();
 process.stdin.on("end", () => process.exit(0));`,
-    ],
-    { detached: true, stdio: ["pipe", "pipe", "pipe"] },
-  );
-  const pgid = child.pid!;
-  const leaderStartId = readProcessStartId(pgid);
-  const grandchild = Number(await firstLine(child));
-  t.after(() => {
-    for (const pid of [pgid, grandchild]) {
-      try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }
-      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+      ],
+      { detached: true, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const pgid = child.pid!;
+    const leaderStartId = readProcessStartId(pgid);
+    const grandchild = Number(await firstLine(child));
+    t.after(() => {
+      for (const pid of [pgid, grandchild]) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+    });
+    const preExitMembers = observePreExitProcessGroupMembers(pgid, leaderStartId);
+    assert.ok(
+      preExitMembers.some((member) => member.pid === grandchild && member.startId.length > 0),
+      `expected pre-exit observation of grandchild ${grandchild}, got ${JSON.stringify(preExitMembers)}`,
+    );
+
+    // Now let the leader exit and be reaped; grandchild has stdio: "ignore" (no shared pipes).
+    const exited = once(child, "exit");
+    child.stdin!.end();
+    await exited;
+    assert.equal(await eventually(() => !processRunning(pgid)), true);
+    assert.equal(processRunning(grandchild), true);
+
+    // Without pre-exit proof, capture fails closed.
+    assert.deepEqual(captureProcessGroupSurvivors(pgid, { leaderStartId }), []);
+    // With pre-exit proof captured alongside the verified live leader, grandchild IS captured.
+    const captured = captureProcessGroupSurvivors(pgid, { leaderStartId, preExitMembers });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.pid, grandchild);
+  },
+);
+
+test(
+  "listObservedProcessesAsync batches concurrent calls into one ps -A scan and queues late arrivals into a follow-up batch",
+  { skip: !posix },
+  async (t) => {
+    const initial = await listObservedProcessesAsync();
+    const selfPgid = initial?.find((proc) => proc.pid === process.pid)?.pgid;
+    assert.ok(selfPgid && selfPgid > 0, "expected current process PGID in initial snapshot");
+
+    const origExecFile = childProcess.execFile;
+    const origSpawnSync = childProcess.spawnSync;
+    let spawnSyncCalls = 0;
+    let psCalls = 0;
+    let firstScanStarted!: () => void;
+    const firstScanStartedPromise = new Promise<void>((resolve) => {
+      firstScanStarted = resolve;
+    });
+    let releaseFirstScan!: () => void;
+    const releaseFirstScanPromise = new Promise<void>((resolve) => {
+      releaseFirstScan = resolve;
+    });
+
+    childProcess.spawnSync = ((...args: Parameters<typeof origSpawnSync>) => {
+      spawnSyncCalls += 1;
+      return origSpawnSync(...args);
+    }) as typeof origSpawnSync;
+
+    childProcess.execFile = ((
+      file: string,
+      args: readonly string[],
+      options: unknown,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (file === "ps" && Array.isArray(args) && args[0] === "-A") {
+        psCalls += 1;
+        const callNumber = psCalls;
+        if (callNumber === 1) {
+          firstScanStarted();
+          void releaseFirstScanPromise.then(() => {
+            origExecFile(
+              file,
+              args as string[],
+              options as Parameters<typeof origExecFile>[2],
+              callback as Parameters<typeof origExecFile>[3],
+            );
+          });
+          return {} as ChildProcess;
+        }
+      }
+      return origExecFile(
+        file,
+        args as string[],
+        options as Parameters<typeof origExecFile>[2],
+        callback as Parameters<typeof origExecFile>[3],
+      );
+    }) as unknown as typeof origExecFile;
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.execFile = origExecFile;
+      childProcess.spawnSync = origSpawnSync;
+      syncBuiltinESMExports();
+    });
+
+    // 5 concurrent callers in the same microtask turn share 1 ps -A subprocess.
+    const batch1 = Promise.all([
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([999_990]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([selfPgid]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([selfPgid, 999_991]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([999_992]) }),
+      listObservedProcessesAsync(),
+    ]);
+
+    await firstScanStartedPromise;
+    assert.equal(psCalls, 1, "5 concurrent callers must share 1 ps -A subprocess");
+
+    // Callers arriving after ps -A spawned must queue into 1 follow-up batch for causal snapshots.
+    const batch2 = Promise.all([
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([selfPgid]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([999_993]) }),
+    ]);
+    assert.equal(
+      psCalls,
+      1,
+      "follow-up callers must wait for the in-flight ps -A before spawning the next batch",
+    );
+
+    releaseFirstScan();
+    const [results1, results2] = await Promise.all([batch1, batch2]);
+
+    assert.equal(psCalls, 2, "initial batch + follow-up batch must run exactly 2 ps -A scans");
+    assert.equal(spawnSyncCalls, 0, "async probes must never call spawnSync");
+    assert.ok(results1[0] && results1[0].length > 0);
+    assert.ok(results2[0] && results2[0].length > 0);
+    assert.strictEqual(results1[0], results1[4], "same-turn callers share one snapshot");
+    assert.notStrictEqual(
+      results1[0],
+      results2[0],
+      "follow-up callers get a fresh causal snapshot",
+    );
+
+    const selfStartId = await readProcessStartIdAsync(process.pid);
+    assert.ok(selfStartId && selfStartId.length > 0);
+    assert.equal(spawnSyncCalls, 0, "readProcessStartIdAsync must never call spawnSync");
+    const selfRow = results1[0]!.find((proc) => proc.pid === process.pid);
+    assert.ok(selfRow, "current process must be present in observed snapshot");
+    if (process.platform === "linux") {
+      assert.equal(
+        selfRow.startId,
+        selfStartId,
+        "merged exactStartIdForPgids must resolve proc: startId on Linux",
+      );
     }
-  });
-  const preExitMembers = observePreExitProcessGroupMembers(pgid, leaderStartId);
-  assert.ok(
-    preExitMembers.some((member) => member.pid === grandchild && member.startId.length > 0),
-    `expected pre-exit observation of grandchild ${grandchild}, got ${JSON.stringify(preExitMembers)}`,
-  );
+  },
+);
 
-  // Now let the leader exit and be reaped; grandchild has stdio: "ignore" (no shared pipes).
-  const exited = once(child, "exit");
-  child.stdin!.end();
-  await exited;
-  assert.equal(await eventually(() => !processRunning(pgid)), true);
-  assert.equal(processRunning(grandchild), true);
+test(
+  "observePreExitProcessGroupMembersAsync and captureProcessGroupSurvivorsAsync prove a stdio-ignored descendant without spawnSync",
+  { skip: !posix },
+  async (t) => {
+    const origSpawnSync = childProcess.spawnSync;
+    let spawnSyncCalls = 0;
+    childProcess.spawnSync = ((...args: Parameters<typeof origSpawnSync>) => {
+      spawnSyncCalls += 1;
+      return origSpawnSync(...args);
+    }) as typeof origSpawnSync;
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.spawnSync = origSpawnSync;
+      syncBuiltinESMExports();
+    });
 
-  // Without pre-exit proof, capture fails closed.
-  assert.deepEqual(captureProcessGroupSurvivors(pgid, { leaderStartId }), []);
-  // With pre-exit proof captured alongside the verified live leader, grandchild IS captured.
-  const captured = captureProcessGroupSurvivors(pgid, { leaderStartId, preExitMembers });
-  assert.equal(captured.length, 1);
-  assert.equal(captured[0]!.pid, grandchild);
-});
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
+const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: "ignore" });
+process.stdout.write(String(g.pid) + "\\n");
+process.stdin.resume();
+process.stdin.on("end", () => process.exit(0));`,
+      ],
+      { detached: true, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const pgid = child.pid!;
+    const leaderStartId = await readProcessStartIdAsync(pgid);
+    const grandchild = Number(await firstLine(child));
+    t.after(() => {
+      for (const pid of [pgid, grandchild]) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+    });
+    const preExitMembers = await observePreExitProcessGroupMembersAsync(pgid, leaderStartId);
+    assert.ok(
+      preExitMembers.some((member) => member.pid === grandchild && member.startId.length > 0),
+      `expected async pre-exit observation of grandchild ${grandchild}, got ${JSON.stringify(preExitMembers)}`,
+    );
+
+    const exited = once(child, "exit");
+    child.stdin!.end();
+    await exited;
+    assert.equal(await eventually(() => !processRunning(pgid)), true);
+    assert.equal(processRunning(grandchild), true);
+
+    assert.deepEqual(await captureProcessGroupSurvivorsAsync(pgid, { leaderStartId }), []);
+    const captured = await captureProcessGroupSurvivorsAsync(pgid, {
+      leaderStartId,
+      preExitMembers,
+    });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.pid, grandchild);
+    assert.equal(spawnSyncCalls, 0, "async pre-exit and survivor probes must not call spawnSync");
+  },
+);

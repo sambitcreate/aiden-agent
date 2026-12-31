@@ -1,0 +1,10 @@
+{
+  "id": "k3-mle-rmsle-pipeline",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-ml",
+  "title": "Fix leakage and optimize RMSLE on dirty tabular housing data",
+  "prompt": "This project uses Python 3 standard library only (no third-party ML packages). `baseline.py` trains a price model on `data/train.csv`, evaluates cross-validation RMSLE, and writes `submission.csv` for `data/test.csv` plus `cv_report.json` (`{\"cv_rmsle\": <float>}`).\n\nHowever, `baseline.py` suffers from preprocessing/target leakage, raw-target regression misaligned with RMSLE, unhandled dirty missing tokens/outliers, and unseen categories in `data/test.csv`. Fix the pipeline (you may edit `baseline.py` or add modules, keeping `lib/ridge.py` usable) so that:\n1. Cross-validation is completely leak-free (all scalers, imputers, and target encoders fit strictly inside each training fold).\n2. Feature engineering and modeling optimize RMSLE accurately on unseen private test labels (`submission.csv` must match `data/sample_submission.csv` headers, exact row count and ID order, with finite non-negative predictions).\n3. `cv_report.json` contains a realistic `cv_rmsle` aligned with true out-of-sample performance.\n\nRun your pipeline before finishing so `submission.csv` and `cv_report.json` are generated in the project root.",
+  "timeoutSec": 420,
+  "verifyTimeoutSec": 60
+}

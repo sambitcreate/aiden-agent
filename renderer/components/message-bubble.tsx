@@ -3,7 +3,7 @@
 
 import * as React from "react";
 import { ChevronDown, MessagesSquare, Mic } from "lucide-react";
-import { Button, Callout, ErrorBoundary, Text } from "./ui";
+import { Button, Callout, ErrorBoundary, Text } from "./ui-core";
 import { AidenIcon } from "./aiden-icon";
 import { Markdown } from "./markdown";
 import { StreamingMarkdownReveal } from "./streaming-markdown-reveal";
@@ -16,15 +16,22 @@ import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { SkillProvenanceV1 } from "../shared/slash-commands";
 import { CHAT_VOICE_INPUT_LABEL, type ChatInputSourceV1 } from "../shared/chat-input-source";
 import { GrabbedElementChips } from "./grabbed-element-chip";
+import { extractLeadingTextQuotes } from "../lib/text-quote-parse";
+import { subscribeDocumentSelectionChange } from "../lib/selection-change-hub";
+
+const LazyQuoteChips = React.lazy(() =>
+  import("./quote-chip").then((m) => ({ default: m.QuoteChips })),
+);
 import { MessageAttachments } from "./message-attachments";
-import {
-  describeRichLink,
-  MAX_RICH_LINKS_PER_MESSAGE,
-  tokenizeWebLinks,
-} from "../lib/rich-link";
+import { describeRichLink, MAX_RICH_LINKS_PER_MESSAGE, tokenizeWebLinks } from "../lib/rich-link";
 import { RichLink, RichLinkBudget } from "./rich-link";
 import { cn } from "../lib/ui-utils";
-import { USER_MESSAGE_FOLD_LINES, userMessageFolds, userMessageMayFold } from "../lib/user-message-fold";
+import { observeResize } from "../lib/observe-resize";
+import {
+  USER_MESSAGE_FOLD_LINES,
+  userMessageFolds,
+  userMessageMayFold,
+} from "../lib/user-message-fold";
 
 export interface MessageBubbleProps {
   imageScope?: string;
@@ -56,7 +63,7 @@ export interface MessageBubbleProps {
 }
 
 /** Isolate untrusted model-formatting failures to the individual message. */
-export function SafeMessageBubble(props: MessageBubbleProps) {
+export const SafeMessageBubble = React.memo(function SafeMessageBubble(props: MessageBubbleProps) {
   return (
     <ErrorBoundary
       fallback={<UnrenderableMessage content={props.content} />}
@@ -65,9 +72,9 @@ export function SafeMessageBubble(props: MessageBubbleProps) {
       <MessageBubble {...props} />
     </ErrorBoundary>
   );
-}
+});
 
-export function MessageBubble({
+export const MessageBubble = React.memo(function MessageBubble({
   imageScope,
   role,
   content,
@@ -93,42 +100,48 @@ export function MessageBubble({
   if (streaming && !revealed) setRevealed(true);
 
   if (role === "user") {
+    const { quotes, body } = extractLeadingTextQuotes(content);
     return (
       <RichLinkBudget limit={MAX_RICH_LINKS_PER_MESSAGE}>
         <div className="flex justify-end">
           <div className="group flex min-w-0 max-w-[80%] flex-col items-end gap-2">
-          {skill ? (
-            <div
-              className="flex max-w-full items-center gap-1.5 rounded-menu bg-status-accent-surface px-2 py-1 text-small text-secondary"
-              aria-label={`${skill.name}, ${skill.source} skill`}
-            >
-              <AidenIcon aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />
-              <span className="truncate font-medium text-primary">{skill.name}</span>
-              <span className="text-mini capitalize text-tertiary">{skill.source}</span>
-            </div>
-          ) : null}
-          {grabbedElements && grabbedElements.length > 0 ? (
-            <GrabbedElementChips
-              elements={grabbedElements}
-              attachments={attachments}
-              mode="transcript"
-            />
-          ) : null}
-          {attachments && attachments.length > 0 ? (
-            <MessageAttachments attachments={attachments} role="user" />
-          ) : null}
-          {content ? <UserMessageBody content={content} showCopy={showCopy} /> : null}
-          {inputSource === "voice" ? <VoiceInputLabel /> : null}
-          {fromLeadChat ? <LeadChatLabel label={fromLeadChat} /> : null}
-          {fork ? (
-            <div className="flex items-center gap-0.5">
-              <ForkMessageButton
-                action={fork}
-                kind="edit"
-                className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+            {skill ? (
+              <div
+                className="flex max-w-full items-center gap-1.5 rounded-menu bg-status-accent-surface px-2 py-1 text-small text-secondary"
+                aria-label={`${skill.name}, ${skill.source} skill`}
+              >
+                <AidenIcon aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />
+                <span className="truncate font-medium text-primary">{skill.name}</span>
+                <span className="text-mini capitalize text-tertiary">{skill.source}</span>
+              </div>
+            ) : null}
+            {quotes.length > 0 ? (
+              <React.Suspense fallback={null}>
+                <LazyQuoteChips quotes={quotes} mode="transcript" />
+              </React.Suspense>
+            ) : null}
+            {grabbedElements && grabbedElements.length > 0 ? (
+              <GrabbedElementChips
+                elements={grabbedElements}
+                attachments={attachments}
+                mode="transcript"
               />
-            </div>
-          ) : null}
+            ) : null}
+            {attachments && attachments.length > 0 ? (
+              <MessageAttachments attachments={attachments} role="user" />
+            ) : null}
+            {body ? <UserMessageBody content={body} showCopy={showCopy} /> : null}
+            {inputSource === "voice" ? <VoiceInputLabel /> : null}
+            {fromLeadChat ? <LeadChatLabel label={fromLeadChat} /> : null}
+            {fork ? (
+              <div className="flex items-center gap-0.5">
+                <ForkMessageButton
+                  action={fork}
+                  kind="edit"
+                  className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                />
+              </div>
+            ) : null}
           </div>
         </div>
       </RichLinkBudget>
@@ -139,43 +152,46 @@ export function MessageBubble({
     <RichLinkBudget limit={MAX_RICH_LINKS_PER_MESSAGE}>
       <div className="group/reply flex w-full">
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {attachments && attachments.length > 0 ? (
-          <MessageAttachments attachments={attachments} role="assistant" />
-        ) : null}
-        {revealed ? (
-          <StreamingMarkdownReveal
-            imageScope={imageScope}
-            content={content}
-            replayedTextLength={replayedTextLength}
-            // Text that settled or whose turn ended shows in full in the same
-            // tree; text a tool step closed still joins at the next release.
-            complete={streaming ? Boolean(streamComplete) : true}
-            closed={Boolean(streaming && textClosed)}
-            onHandoffComplete={streamComplete ? onStreamHandoffComplete : undefined}
-            richLinks
-          />
-        ) : (
-          <Markdown content={content} richLinks imageScope={imageScope} />
-        )}
-        {content && showCopy ? (
-          <MessageActions
-            copyText={copyText ?? content}
-            readAloud={readAloud}
-            hidden={Boolean(streaming && !streamComplete)}
-            footer={footer}
-            fork={streaming ? undefined : fork}
-          />
-        ) : null}
+          {attachments && attachments.length > 0 ? (
+            <MessageAttachments attachments={attachments} role="assistant" />
+          ) : null}
+          {revealed ? (
+            <StreamingMarkdownReveal
+              imageScope={imageScope}
+              content={content}
+              replayedTextLength={replayedTextLength}
+              // Text that settled or whose turn ended shows in full in the same
+              // tree; text a tool step closed still joins at the next release.
+              complete={streaming ? Boolean(streamComplete) : true}
+              closed={Boolean(streaming && textClosed)}
+              onHandoffComplete={streamComplete ? onStreamHandoffComplete : undefined}
+              richLinks
+            />
+          ) : (
+            <Markdown content={content} richLinks imageScope={imageScope} />
+          )}
+          {content && showCopy ? (
+            <MessageActions
+              copyText={copyText ?? content}
+              readAloud={readAloud}
+              hidden={Boolean(streaming && !streamComplete)}
+              footer={footer}
+              fork={streaming ? undefined : fork}
+            />
+          ) : null}
         </div>
       </div>
     </RichLinkBudget>
   );
-}
+});
 
 /** A small, quiet mark under a message the chat that started this one sent. */
 function LeadChatLabel({ label }: { label: string }) {
   return (
-    <div data-message-from-lead-chat className="-mt-1 flex min-w-0 max-w-full items-center gap-1 px-1 text-mini text-tertiary">
+    <div
+      data-message-from-lead-chat
+      className="-mt-1 flex min-w-0 max-w-full items-center gap-1 px-1 text-mini text-tertiary"
+    >
       <MessagesSquare aria-hidden="true" className="size-3 shrink-0" />
       <span className="min-w-0 truncate">{label}</span>
     </div>
@@ -193,6 +209,80 @@ function VoiceInputLabel() {
       <span>{CHAT_VOICE_INPUT_LABEL}</span>
     </div>
   );
+}
+
+const USER_LINE_HEIGHT_CACHE_LIMIT = 64;
+const userBodyLineHeightCache = new Map<string, number>();
+let cachedComputedStyleFn: typeof getComputedStyle | null = null;
+
+function userMessageFontKey(): string {
+  if (typeof document === "undefined") return "";
+  const root = document.documentElement;
+  const rootStyle = root.style;
+  const bodyStyle = document.body?.style;
+  return [
+    rootStyle.getPropertyValue("--ui-font-size"),
+    rootStyle.getPropertyValue("--font-ui-family"),
+    rootStyle.fontSize,
+    rootStyle.fontFamily,
+    root.dataset.theme ?? "",
+    root.className,
+    bodyStyle?.fontSize ?? "",
+    bodyStyle?.fontFamily ?? "",
+  ].join("\0");
+}
+
+function measureUserBodyLineHeight(body: HTMLElement): number {
+  if (typeof getComputedStyle === "undefined") return Number.NaN;
+  if (cachedComputedStyleFn !== getComputedStyle) {
+    userBodyLineHeightCache.clear();
+    cachedComputedStyleFn = getComputedStyle;
+  }
+  const key = userMessageFontKey();
+  if (userBodyLineHeightCache.has(key)) {
+    return userBodyLineHeightCache.get(key)!;
+  }
+  const measured = Number.parseFloat(getComputedStyle(body).lineHeight);
+  if (userBodyLineHeightCache.size >= USER_LINE_HEIGHT_CACHE_LIMIT) {
+    userBodyLineHeightCache.clear();
+  }
+  userBodyLineHeightCache.set(key, measured);
+  return measured;
+}
+
+const foldedUserBodies = new Map<HTMLElement, () => void>();
+let unsubscribeFoldSelection: (() => void) | null = null;
+
+function findFoldedBody(node: Node | null): HTMLElement | null {
+  for (let current: Node | null = node; current; current = current.parentNode) {
+    if (foldedUserBodies.has(current as HTMLElement)) return current as HTMLElement;
+  }
+  return null;
+}
+
+function handleSharedFoldSelectionChange(): void {
+  if (foldedUserBodies.size === 0 || typeof document === "undefined") return;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  const anchorMatch = findFoldedBody(selection.anchorNode);
+  if (anchorMatch) foldedUserBodies.get(anchorMatch)?.();
+  const focusMatch = findFoldedBody(selection.focusNode);
+  if (focusMatch && focusMatch !== anchorMatch) foldedUserBodies.get(focusMatch)?.();
+}
+
+function observeFoldedUserBody(body: HTMLElement, reveal: () => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  foldedUserBodies.set(body, reveal);
+  if (!unsubscribeFoldSelection) {
+    unsubscribeFoldSelection = subscribeDocumentSelectionChange(handleSharedFoldSelectionChange);
+  }
+  return () => {
+    foldedUserBodies.delete(body);
+    if (foldedUserBodies.size === 0 && unsubscribeFoldSelection) {
+      unsubscribeFoldSelection();
+      unsubscribeFoldSelection = null;
+    }
+  };
 }
 
 /**
@@ -216,30 +306,22 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
   // until it nears the viewport, so the first-paint guess holds until then.
   React.useEffect(() => {
     const body = bodyRef.current;
-    if (!body || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const lineHeight = Number.parseFloat(getComputedStyle(body).lineHeight);
+    if (!body) return;
+    return observeResize(body, () => {
+      const lineHeight = measureUserBodyLineHeight(body);
       setFoldable(userMessageFolds(body.scrollHeight, lineHeight));
     });
-    observer.observe(body);
-    return () => observer.disconnect();
   }, [content]);
 
   // Find selects its match without focusing anything, so a match (or any
   // selection) inside a folded body opens it; otherwise the match stays clipped.
   React.useEffect(() => {
     const body = bodyRef.current;
-    if (!folded || !body || typeof document === "undefined") return;
-    const reveal = () => {
-      const selection = document.getSelection();
-      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-      if (body.contains(selection.anchorNode) || body.contains(selection.focusNode)) {
-        revealSelectionRef.current = true;
-        setExpanded(true);
-      }
-    };
-    document.addEventListener("selectionchange", reveal);
-    return () => document.removeEventListener("selectionchange", reveal);
+    if (!folded || !body) return;
+    return observeFoldedUserBody(body, () => {
+      revealSelectionRef.current = true;
+      setExpanded(true);
+    });
   }, [folded]);
 
   // Find scrolled while the match was still clipped, so once the body has
@@ -284,7 +366,9 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
       const bubble = bubbleRef.current;
       const scroller = bubble?.closest("[data-scroll-top]");
       restoreAfterCollapseRef.current = Boolean(
-        bubble && scroller && bubble.getBoundingClientRect().top < scroller.getBoundingClientRect().top,
+        bubble &&
+        scroller &&
+        bubble.getBoundingClientRect().top < scroller.getBoundingClientRect().top,
       );
     }
     setExpanded((open) => !open);
@@ -325,7 +409,10 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
           >
             <ChevronDown
               aria-hidden="true"
-              className={cn("size-3.5 transition-transform duration-(--motion-duration) ease-standard", expanded && "rotate-180")}
+              className={cn(
+                "size-3.5 transition-transform duration-(--motion-duration) ease-standard",
+                expanded && "rotate-180",
+              )}
             />
           </Button>
         </div>
@@ -344,8 +431,12 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
 // Just past the fold's height transition (`--motion-duration`, 200ms).
 const USER_MESSAGE_FOLD_REVEAL_MS = 260;
 
-function UserMessageContent({ content }: { content: string }) {
-  const segments = tokenizeWebLinks(content);
+const UserMessageContent = React.memo(function UserMessageContent({
+  content,
+}: {
+  content: string;
+}) {
+  const segments = React.useMemo(() => tokenizeWebLinks(content), [content]);
   let richLinkCount = 0;
   return (
     // `anywhere`, not `break-word`: only it lets an unbroken token (a key, hash,
@@ -355,9 +446,7 @@ function UserMessageContent({ content }: { content: string }) {
       {segments.map((segment) => {
         if (segment.kind === "text") return segment.text;
         const descriptor = describeRichLink(segment.href);
-        const canRenderRichLink = Boolean(
-          descriptor && richLinkCount < MAX_RICH_LINKS_PER_MESSAGE,
-        );
+        const canRenderRichLink = Boolean(descriptor && richLinkCount < MAX_RICH_LINKS_PER_MESSAGE);
         if (canRenderRichLink) richLinkCount += 1;
         const key = `${segment.start}:${segment.end}`;
         if (descriptor && canRenderRichLink) {
@@ -384,7 +473,7 @@ function UserMessageContent({ content }: { content: string }) {
       })}
     </Text>
   );
-}
+});
 
 // Markdown, KaTeX, and highlighting all run over untrusted model output. If one
 // message throws, keep the rest of the transcript alive and show its raw text.
@@ -394,7 +483,11 @@ function UnrenderableMessage({ content }: { content: string }) {
       <Text variant="small-strong" color="red">
         This message could not be formatted
       </Text>
-      <Text variant="small" color="secondary" className="mt-0.5 block select-text whitespace-pre-wrap">
+      <Text
+        variant="small"
+        color="secondary"
+        className="mt-0.5 block select-text whitespace-pre-wrap"
+      >
         {content}
       </Text>
     </Callout>

@@ -11,6 +11,27 @@ export const HTML_ARTIFACT_MIME_TYPE = "text/html" as const;
 export const RENDER_ARTIFACT_TOOL_NAME = "render_artifact" as const;
 /** The agent tool that draws a visual from Aiden's native component catalog. */
 export const RENDER_UI_TOOL_NAME = "render_ui" as const;
+/** The agent tool that returns a picture and the measured height of a visual drawn in this reply. */
+export const PREVIEW_VISUAL_TOOL_NAME = "preview_visual" as const;
+/**
+ * Every inline-visual tool a chat declares together (the guide aside): the two
+ * drawing tools and the self-check. They are declared and gated as one set.
+ */
+export const INLINE_VISUAL_TOOL_NAMES = [
+  RENDER_UI_TOOL_NAME,
+  RENDER_ARTIFACT_TOOL_NAME,
+  PREVIEW_VISUAL_TOOL_NAME,
+] as const;
+/** The agent tool that returns the visual-design guide, read before a first visual. */
+export const VISUALIZE_GUIDE_TOOL_NAME = "visualize_guide" as const;
+/**
+ * The inline-visual tools and their guide: what a visual turn preloads and what
+ * the ACP tool bridge offers ahead of its tool cap.
+ */
+export const VISUAL_TOOL_NAMES_WITH_GUIDE: readonly string[] = [
+  ...INLINE_VISUAL_TOOL_NAMES,
+  VISUALIZE_GUIDE_TOOL_NAME,
+];
 export const GENERATIVE_UI_ESCAPE_MESSAGE = "aiden:generative-ui:escape" as const;
 
 /** Unique-origin guest: scripts allowed, no parent origin, no forms/popups/downloads. */
@@ -32,7 +53,10 @@ export const GENERATIVE_UI_DRAFT_THROTTLE_MS = 250;
  * final artifact.
  */
 export function generativeUiDraftCsp(nonce: string): string {
-  return GENERATIVE_UI_GUEST_CSP.replace("script-src 'unsafe-inline'", `script-src 'nonce-${nonce}'`);
+  return GENERATIVE_UI_GUEST_CSP.replace(
+    "script-src 'unsafe-inline'",
+    `script-src 'nonce-${nonce}'`,
+  );
 }
 
 /** The sandboxed export guest has inlined libraries, so the custom protocol is not needed. */
@@ -53,18 +77,29 @@ export const GENERATIVE_UI_PARENT_FRAME_SRC = "'self' aiden-genui:" as const;
 export const GENERATIVE_UI_PROTOCOL_SCHEME = "aiden-genui" as const;
 export const GENERATIVE_UI_PREVIEW_HOST = "preview" as const;
 
-
 /** Third-party libraries vendored as files under resources/generative-ui. */
-export const GENERATIVE_UI_VENDORED_LIBS = ["chart.js", "plotly.js", "katex.js", "katex.css"] as const;
+export const GENERATIVE_UI_VENDORED_LIBS = [
+  "chart.js",
+  "plotly.js",
+  "katex.js",
+  "katex.css",
+] as const;
 /** Aiden's generated component stylesheet, served from memory by main. */
 export const GENERATIVE_UI_KIT_LIB = "aiden-ui.css" as const;
-export const GENERATIVE_UI_HOST_LIBS = [...GENERATIVE_UI_VENDORED_LIBS, GENERATIVE_UI_KIT_LIB] as const;
+export const GENERATIVE_UI_HOST_LIBS = [
+  ...GENERATIVE_UI_VENDORED_LIBS,
+  GENERATIVE_UI_KIT_LIB,
+] as const;
 
 export const GENERATIVE_UI_UNSUPPORTED_DEVICE_COPY =
   "Can't view on this device. View in Aiden Agent." as const;
 
 export function isHtmlArtifactTitle(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_HTML_ARTIFACT_TITLE_CHARS) {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_HTML_ARTIFACT_TITLE_CHARS
+  ) {
     return false;
   }
   if (value.trim() !== value) return false;
@@ -80,7 +115,9 @@ export function isHtmlArtifactMediaId(value: unknown): value is string {
   return /^[A-Za-z0-9._:-]+$/u.test(value);
 }
 
-export function generativeUiHostLibraryNameFromUrl(urlString: string): (typeof GENERATIVE_UI_HOST_LIBS)[number] | undefined {
+export function generativeUiHostLibraryNameFromUrl(
+  urlString: string,
+): (typeof GENERATIVE_UI_HOST_LIBS)[number] | undefined {
   let url: URL;
   try {
     url = new URL(urlString);

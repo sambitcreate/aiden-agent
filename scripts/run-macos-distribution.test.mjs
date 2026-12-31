@@ -1,5 +1,3 @@
-/* global process */
-
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -56,6 +54,8 @@ test("a model refresh timeout preserves the snapshot and discards distribution s
           await updateModelCapabilities({
             destination,
             timeoutMs: 10,
+            maxAttempts: 2,
+            retryDelayMs: 0,
             fetch: async () => new Promise(() => undefined),
             log: () => undefined,
           });
@@ -117,17 +117,18 @@ test("development and release packaging vendor pinned helpers and Generative UI 
   assert.equal(events.at(-1), "electron-builder --mac --config.directories.output=/stage");
 });
 
-test("a release build refreshes model capabilities before building and never runs the retired snapshot step", async () => {
+test("a release build packages the committed model catalog offline without live refresh steps", async () => {
   const scripts = [];
   await buildMacDistribution("/stage", {
     npm: async (script) => scripts.push(script),
     run: async () => {},
   });
-  const refresh = scripts.indexOf("release:update-model-capabilities");
-  assert.ok(refresh >= 0, "the release refreshes the packaged models.dev snapshot");
-  assert.ok(refresh < scripts.indexOf("build"), "the refresh runs before the app is built");
-  assert.ok(refresh < scripts.indexOf("package:model-catalog"), "the refresh runs before the catalog is packaged");
+  assert.equal(scripts.includes("release:update-model-capabilities"), false);
+  assert.equal(scripts.includes("models:refresh"), false);
   assert.equal(scripts.includes("release:update-model-snapshots"), false);
+  const compact = scripts.indexOf("package:model-catalog");
+  assert.ok(compact >= 0, "the release packages the committed compact models.dev snapshot");
+  assert.ok(compact > scripts.indexOf("build"), "the catalog is compacted after the app build");
 });
 
 test("a failing Lume vendor step stops the build before anything is packaged", async () => {
@@ -195,7 +196,6 @@ test("release artifact configuration uses stable GitHub-safe names", async () =>
   for (const helper of [
     "Aiden Foundation Models Helper.app",
     "aiden-worktree-remover",
-    "aiden-bot-inbox-writer",
     "aiden-imcp-launcher",
     "aiden-lease-flock",
     "aiden-subagent-run-store",
@@ -224,7 +224,7 @@ test("release assets stay draft-only until the complete update set is uploaded",
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
-  assert.match(ciWorkflow, /container: fedora:44/u);
+  assert.match(ciWorkflow, /container: fedora:44@sha256:[0-9a-f]{64}/u);
   assert.match(ciWorkflow, /dpkg --verify aiden-agent/u);
   assert.match(ciWorkflow, /rpm --verify aiden-agent/u);
   assert.match(
@@ -261,7 +261,7 @@ test("release assets stay draft-only until the complete update set is uploaded",
   assert.doesNotMatch(upload, /--latest/u);
 
   const publish = publisher.slice(publishDraft);
-  assert.match(publish, /--draft=false\s+\\\s+--latest/u);
+  assert.match(publish, /--draft=false\s+\\\s+"\$latest_flag"/u);
   assert.match(publish, /release_matches_identity false/u);
 });
 
@@ -277,7 +277,10 @@ test("release publication checks deployed consumers before building", async () =
 
   assert.match(workflow, /git ls-remote --tags origin/u);
   assert.doesNotMatch(workflow, /GITHUB_RUN_NUMBER|--allow-same-version/u);
-  assert.match(workflow, /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists"/u);
+  assert.match(
+    workflow,
+    /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+  );
   assert.match(workflow, /steps\.version\.outputs\.publish == 'true'/u);
   assert.ok(versionResolution >= 0 && versionResolution < dependencyInstall);
   for (const stepName of [

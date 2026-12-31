@@ -74,7 +74,7 @@ export class ChatReadMarkerStore {
       "chat-read-markers.json",
       { version: 1, baselineAt: 0, readThrough: {} },
       root,
-      { normalize: normalizeFile, fileMode: 0o600, maxBytes: 2 * 1_024 * 1_024 },
+      { normalize: normalizeFile, fileMode: 0o600, compact: true, maxBytes: 2 * 1_024 * 1_024 },
     );
   }
 
@@ -185,20 +185,23 @@ export function chatReadThroughAt(
   chat: Pick<Chat, "messages">,
   throughMessageId?: string,
 ): number | null {
-  const visible = chat.messages.filter(
-    (message) => message.role === "user" || message.role === "assistant",
-  );
   if (throughMessageId !== undefined) {
-    const message = visible.find((entry) => entry.id === throughMessageId);
-    return message && isTimestamp(message.createdAt) ? message.createdAt : null;
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const entry = chat.messages[i]!;
+      if (entry.id !== throughMessageId) continue;
+      if (entry.role !== "user" && entry.role !== "assistant") continue;
+      return isTimestamp(entry.createdAt) ? entry.createdAt : null;
+    }
+    return null;
   }
-  const latest = visible.reduce<number | null>(
-    (max, message) =>
-      isTimestamp(message.createdAt) && (max === null || message.createdAt > max)
-        ? message.createdAt
-        : max,
-    null,
-  );
+  let latest: number | null = null;
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    const message = chat.messages[i]!;
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (isTimestamp(message.createdAt) && (latest === null || message.createdAt > latest)) {
+      latest = message.createdAt;
+    }
+  }
   return latest;
 }
 
@@ -214,16 +217,33 @@ export async function markChatReadThrough(
   throughMessageId?: string,
 ): Promise<boolean> {
   if (!chat) return false;
-  const throughAt = chatReadThroughAt(chat, throughMessageId);
-  if (throughAt === null) return false;
-  const sequence =
-    throughMessageId === undefined
-      ? chat.messages.length -
-        1 -
-        [...chat.messages]
-          .reverse()
-          .findIndex((message) => message.role === "user" || message.role === "assistant")
-      : chat.messages.findIndex((message) => message.id === throughMessageId);
-  await markers.markRead(chat.id, throughAt, sequence);
+  if (throughMessageId !== undefined) {
+    let matchedIndex = -1;
+    let throughAt: number | null = null;
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const entry = chat.messages[i]!;
+      if (entry.id !== throughMessageId) continue;
+      matchedIndex = i;
+      if ((entry.role === "user" || entry.role === "assistant") && isTimestamp(entry.createdAt)) {
+        throughAt = entry.createdAt;
+      }
+      break;
+    }
+    if (throughAt === null) return false;
+    await markers.markRead(chat.id, throughAt, matchedIndex);
+    return true;
+  }
+  let latest: number | null = null;
+  let lastVisibleSequence = -1;
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    const message = chat.messages[i]!;
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (lastVisibleSequence < 0) lastVisibleSequence = i;
+    if (isTimestamp(message.createdAt) && (latest === null || message.createdAt > latest)) {
+      latest = message.createdAt;
+    }
+  }
+  if (latest === null) return false;
+  await markers.markRead(chat.id, latest, lastVisibleSequence);
   return true;
 }

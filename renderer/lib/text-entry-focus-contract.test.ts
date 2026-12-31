@@ -16,7 +16,7 @@ function between(value: string, start: string, end: string): string {
 
 // Rendered fill/border behavior is covered by settings-unification.spec.ts.
 test("text-entry focus adds no accent border or ring", () => {
-  const ui = source("../components/ui.tsx");
+  const ui = source("../components/ui-core.tsx");
   const input = between(ui, "export function Input", "type TextareaProps");
   const textarea = between(ui, "export function Textarea", "type TextProps");
 
@@ -28,7 +28,8 @@ test("text-entry focus adds no accent border or ring", () => {
 
 test("search and shortcut text-entry wrappers do not recolor their border on focus", () => {
   for (const relativePath of [
-    "../components/ui.tsx",
+    "../components/ui-core.tsx",
+    "../components/ui-split-view.tsx",
     "../main/settings-view.tsx",
     "../components/settings/web-search-settings.tsx",
     "../components/settings/mcp-settings.tsx",

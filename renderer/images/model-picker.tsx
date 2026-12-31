@@ -13,6 +13,7 @@ import {
 import { ImageModelLogo } from "../components/image-model-logo";
 import type { ImageModelOption } from "../shared/images/port";
 import type { ImageModelRef } from "../shared/images/schema";
+import { settingsPathLabel } from "../lib/settings-section";
 
 const keyOf = (provider: string, model: string) => `${provider}\u0000${model}`;
 
@@ -44,7 +45,7 @@ export function ModelPicker({
     return (
       <div className="flex flex-col items-start gap-1.5">
         <Text variant="small" color="secondary">
-          Add an image key in Settings → Image Generation.
+          Add an image key in {settingsPathLabel("imageGeneration")}.
         </Text>
         {onOpenSettings ? (
           <Button size="small" variant="muted" className="nodrag" onClick={onOpenSettings}>
@@ -54,16 +55,26 @@ export function ModelPicker({
       </div>
     );
   }
-  const current = value ? models.find((option) => option.provider === value.provider && option.model === value.id) : undefined;
+  const current = value
+    ? models.find((option) => option.provider === value.provider && option.model === value.id)
+    : undefined;
   const groups = new Map<string, ImageModelOption[]>();
-  for (const option of models) groups.set(option.providerLabel, [...(groups.get(option.providerLabel) ?? []), option]);
+  for (const option of models)
+    groups.set(option.providerLabel, [...(groups.get(option.providerLabel) ?? []), option]);
   const selectedKey = current ? keyOf(current.provider, current.model) : "";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="small" variant="muted" className="nodrag max-w-full justify-start" aria-label="Image model">
+        <Button
+          size="small"
+          variant="muted"
+          className="nodrag max-w-full justify-start"
+          aria-label="Image model"
+        >
           {current ? <OptionLogo option={current} /> : null}
-          <span className="min-w-0 flex-1 truncate text-left">{current?.label ?? (value ? `${value.id} (unavailable)` : "Choose a Model")}</span>
+          <span className="min-w-0 flex-1 truncate text-left">
+            {current?.label ?? (value ? `${value.id} (unavailable)` : "Choose a Model")}
+          </span>
           <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
         </Button>
       </DropdownMenuTrigger>
@@ -71,7 +82,9 @@ export function ModelPicker({
         <DropdownMenuRadioGroup
           value={selectedKey}
           onValueChange={(next) => {
-            const option = models.find((candidate) => keyOf(candidate.provider, candidate.model) === next);
+            const option = models.find(
+              (candidate) => keyOf(candidate.provider, candidate.model) === next,
+            );
             if (option) onChange({ provider: option.provider, id: option.model });
           }}
         >
@@ -79,7 +92,10 @@ export function ModelPicker({
             <React.Fragment key={providerLabel}>
               <DropdownMenuLabel>{providerLabel}</DropdownMenuLabel>
               {options.map((option) => (
-                <DropdownMenuRadioItem key={keyOf(option.provider, option.model)} value={keyOf(option.provider, option.model)}>
+                <DropdownMenuRadioItem
+                  key={keyOf(option.provider, option.model)}
+                  value={keyOf(option.provider, option.model)}
+                >
                   <OptionLogo option={option} />
                   <span className="min-w-0 truncate">{option.label}</span>
                 </DropdownMenuRadioItem>

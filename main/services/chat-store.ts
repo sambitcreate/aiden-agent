@@ -9,6 +9,9 @@ export const chatStore = createChatStore(
   () => ensureUserDataDir("chats"),
   (providerId) => configStore.resolveProviderId(providerId),
   {
+    // Coalesce rapid turn-completion index.json rewrites while preserving
+    // per-chat transaction markers until the coalesced index write commits.
+    indexFlushDelayMs: 50,
     // Unused picture files are removed a couple of minutes after a chat is
     // deleted or cleared, and once after startup (see main/index.ts).
     imageSweepDelayMs: 2 * 60 * 1000,

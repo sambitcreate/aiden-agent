@@ -17,13 +17,11 @@ import {
   buildGeminiTranscriptionRequest,
   buildOpenAITranscriptionForm,
   createCloudTranscriber,
-  createTranscribeRouter,
   GEMINI_INTERACTIONS_ENDPOINT,
   parseGeminiTranscriptionResponse,
   startTranscriptionDeadline,
   type TranscribeInput,
 } from "./transcription-core.js";
-import { transcribeLocalOggOpus } from "./local-speech.js";
 import { resolveVoiceProviderNow } from "./voice-provider-resolution.js";
 import { cloudLanguageHint } from "../../renderer/shared/voice-language.js";
 import {
@@ -34,6 +32,7 @@ import {
   GEMINI_TRANSCRIPTION_MODEL,
   resolveCloudVoiceModel,
 } from "../../renderer/shared/voice-models.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export async function recordTranscription(input: {
   provider: StoredProvider;
@@ -69,10 +68,11 @@ export async function recordTranscription(input: {
 }
 
 async function transcribeOpenAI(input: TranscribeInput): Promise<string> {
-  await listProvidersWithLegacyPiCredentialMigration();
+  await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const auth = await providerRegistry.getBuiltinRequestAuth("openai");
   const key = auth?.auth.apiKey;
-  if (!key) throw new Error("Set up OpenAI in Settings → Providers to use voice input.");
+  if (!key)
+    throw new Error(`Set up OpenAI in ${settingsPathLabel("providers")} to use voice input.`);
   const provider = await providerRegistry.selectionProvider("openai");
   if (!provider) throw new Error("OpenAI provider settings are unavailable.");
   const baseUrl = (auth.auth.baseUrl ?? provider.baseUrl ?? "https://api.openai.com/v1").replace(
@@ -138,10 +138,13 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<string> {
 }
 
 async function transcribeGemini(input: TranscribeInput): Promise<string> {
-  await listProvidersWithLegacyPiCredentialMigration();
+  await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const auth = await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID);
   const key = auth?.auth.apiKey;
-  if (!key) throw new Error("Set up Google Gemini in Settings → Providers to use voice input.");
+  if (!key)
+    throw new Error(
+      `Set up Google Gemini in ${settingsPathLabel("providers")} to use voice input.`,
+    );
   // Recorded Gemini audio always uses the one-shot companion, even when Live is selected.
   const model = GEMINI_TRANSCRIPTION_MODEL;
   const provider = await providerRegistry.selectionProvider(GOOGLE_PROVIDER_ID);
@@ -211,43 +214,6 @@ async function transcribeGemini(input: TranscribeInput): Promise<string> {
  */
 export const transcribeCloud = createCloudTranscriber({
   resolve: resolveVoiceProviderNow,
-  openai: transcribeOpenAI,
-  gemini: transcribeGemini,
-});
-
-async function transcribeLocalVoiceNote(
-  bytes: Uint8Array,
-  modelId: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const record = (status: "completed" | "failed") =>
-    usageStore.record(
-      unreportedUsageRecord({
-        source: "voice-transcription",
-        providerId: "local-voice",
-        providerLabel: "On-device voice",
-        modelId,
-        local: true,
-        status,
-      }),
-    );
-  try {
-    const text = await transcribeLocalOggOpus(bytes, modelId, signal);
-    await record("completed");
-    return text;
-  } catch (error) {
-    await record("failed");
-    throw error;
-  }
-}
-
-/**
- * Transcribes encoded audio (Telegram voice notes) with the resolved voice
- * provider, on-device first.
- */
-export const transcribe = createTranscribeRouter({
-  resolve: resolveVoiceProviderNow,
-  local: { oggOpus: transcribeLocalVoiceNote },
   openai: transcribeOpenAI,
   gemini: transcribeGemini,
 });

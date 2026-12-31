@@ -18,14 +18,17 @@ import {
   upsertCreatedWorkspaceInCache,
 } from "../lib/queries.js";
 import { isDetachedLifecycleChatDraining } from "../lib/chat-terminal-sync.js";
+import { createChatDraft, discardChatDraft } from "../lib/chat-draft";
 import { notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import type { Chat, Workspace } from "../lib/types.js";
 import { WorkspaceProvider } from "../lib/workspace-context";
 import { WorkspaceTerminalProvider } from "../components/terminal-drawer";
 import { EnvironmentPanelProvider } from "../components/environment-panel";
-import { CommandSystemProvider } from "../lib/command-system";
+import { CommandSystemProvider, useCommandActions } from "../lib/command-system";
 import { TooltipProvider } from "../components/ui";
 import { RoutedBotPanelProvider } from "./bots/bot-panel-context";
+import { cacheAppearance } from "../lib/appearance-runtime";
+import { createDefaultAppearanceConfig } from "../shared/appearance";
 
 function source(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -44,7 +47,9 @@ function chatReadResponse(id: string) {
     chat: {
       id,
       title: `Chat ${id}`,
-      messages: [{ id: `message-${id}`, role: "user", content: `Hello from chat ${id}`, createdAt: 1 }],
+      messages: [
+        { id: `message-${id}`, role: "user", content: `Hello from chat ${id}`, createdAt: 1 },
+      ],
       createdAt: 1,
       updatedAt: 1,
     },
@@ -52,6 +57,13 @@ function chatReadResponse(id: string) {
     imageArtifactRecoveryUnavailable: false,
     reconciliation: null,
   };
+}
+
+let mountedCommands: ReturnType<typeof useCommandActions> | null = null;
+
+function CommandProbe() {
+  mountedCommands = useCommandActions();
+  return null;
 }
 
 /** Mounts the real routed ChatPane at `/chat/<chatId>` behind the fake IPC bridge. */
@@ -69,6 +81,14 @@ async function mountRoutedChatPane(
     globals[key] = (win[key] as (...args: unknown[]) => unknown).bind(window);
   }
   const { router, queryClient } = await import("./router");
+  // Prevent TanStack Query's default 5-minute GC timer from keeping the test process alive after cleanup.
+  queryClient.setDefaultOptions({
+    ...queryClient.getDefaultOptions(),
+    queries: {
+      ...queryClient.getDefaultOptions().queries,
+      gcTime: Number.POSITIVE_INFINITY,
+    },
+  });
 
   installBotTestIpc({
     "settings:get": () => null,
@@ -95,7 +115,10 @@ async function mountRoutedChatPane(
 
   // Keep the real chat route (the component that decides ChatPane's key) and
   // swap only the app shell around it for the providers ChatPane reads.
-  const routes = router.routesById as unknown as Record<string, { options: { component?: unknown } }>;
+  const routes = router.routesById as unknown as Record<
+    string,
+    { options: { component?: unknown } }
+  >;
   routes.__root__.options.component = function ChatPaneProviders() {
     return (
       <WorkspaceProvider>
@@ -104,6 +127,7 @@ async function mountRoutedChatPane(
             <RoutedBotPanelProvider>
               <CommandSystemProvider>
                 <Outlet />
+                <CommandProbe />
               </CommandSystemProvider>
             </RoutedBotPanelProvider>
           </EnvironmentPanelProvider>
@@ -137,12 +161,14 @@ test("question countdown stays singular across chat updates and is removed after
     toolCallId: "call-question-1",
     source: "remote" as const,
     expiresAt: new Date(Date.now() + 180_000).toISOString(),
-    questions: [{
-      header: "URL",
-      question: "Where should the monitor connect?",
-      multiSelect: false,
-      options: [{ label: "Set later", description: "Use a placeholder for now." }],
-    }],
+    questions: [
+      {
+        header: "URL",
+        question: "Where should the monitor connect?",
+        multiSelect: false,
+        options: [{ label: "Set later", description: "Use a placeholder for now." }],
+      },
+    ],
   };
   let answers = 0;
   const { queryClient } = await mountRoutedChatPane("chat-a", {
@@ -162,14 +188,22 @@ test("question countdown stays singular across chat updates and is removed after
   try {
     await waitFor(() => assert.equal(countdowns().length, 1));
     const answer = screen.getByRole("button", { name: /Set later/u });
-    await act(async () => { fireEvent.click(answer); });
+    await act(async () => {
+      fireEvent.click(answer);
+    });
     for (let update = 0; update < 6; update += 1) {
       await refreshQuestion();
       assert.equal(countdowns().length, 1, "A chat update must not append another countdown");
       assert.ok(screen.getByRole("button", { name: /Set later/u }) === answer);
-      assert.equal(answer.getAttribute("aria-pressed"), "true", "Updates preserve the selected answer");
+      assert.equal(
+        answer.getAttribute("aria-pressed"),
+        "true",
+        "Updates preserve the selected answer",
+      );
     }
-    await act(async () => { fireEvent.keyDown(answer, { key: "Enter", metaKey: true }); });
+    await act(async () => {
+      fireEvent.keyDown(answer, { key: "Enter", metaKey: true });
+    });
     await waitFor(() => assert.equal(answers, 1));
     assert.equal(countdowns().length, 0, "Answering removes every countdown");
     assert.ok(screen.queryByRole("button", { name: "Close questionnaire" }) === null);
@@ -178,22 +212,37 @@ test("question countdown stays singular across chat updates and is removed after
     await refreshQuestion();
     assert.equal(countdowns().length, 1, "A later question starts with one countdown");
     const nextAnswer = screen.getByRole("button", { name: /Set later/u });
-    assert.equal(nextAnswer.getAttribute("aria-pressed"), "false", "A new prompt resets the selection");
+    assert.equal(
+      nextAnswer.getAttribute("aria-pressed"),
+      "false",
+      "A new prompt resets the selection",
+    );
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Type your own answer/u }));
     });
-    const customAnswer = screen.getByRole("textbox", { name: /Custom answer for/u }) as HTMLTextAreaElement;
-    await act(async () => { fireEvent.change(customAnswer, { target: { value: "https://monitor.local" } }); });
+    const customAnswer = screen.getByRole("textbox", {
+      name: /Custom answer for/u,
+    }) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(customAnswer, { target: { value: "https://monitor.local" } });
+    });
     await refreshQuestion();
     assert.equal(countdowns().length, 1);
     assert.ok(screen.getByRole("textbox", { name: /Custom answer for/u }) === customAnswer);
-    assert.equal(customAnswer.value, "https://monitor.local", "Updates preserve a typed custom answer");
+    assert.equal(
+      customAnswer.value,
+      "https://monitor.local",
+      "Updates preserve a typed custom answer",
+    );
 
     prompt = { ...prompt, promptId: "question-3", toolCallId: "call-question-3" };
     await refreshQuestion();
     assert.equal(countdowns().length, 1, "Replacing an open prompt removes the old countdown");
     assert.ok(!customAnswer.isConnected, "A replacement prompt does not inherit the custom draft");
-    assert.equal(screen.getByRole("button", { name: /Set later/u }).getAttribute("aria-pressed"), "false");
+    assert.equal(
+      screen.getByRole("button", { name: /Set later/u }).getAttribute("aria-pressed"),
+      "false",
+    );
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Close questionnaire" }));
     });
@@ -222,23 +271,35 @@ test("a chat skips Remote reads until Remote Access is loaded, then shows a push
         toolCallId: "call-pushed",
         source: "remote",
         expiresAt: new Date(Date.now() + 180_000).toISOString(),
-        questions: [{
-          header: "Cadence",
-          question: "Which cadence should I use from your phone?",
-          multiSelect: false,
-          options: [{ label: "Weekly", description: "Every Friday." }],
-        }],
+        questions: [
+          {
+            header: "Cadence",
+            question: "Which cadence should I use from your phone?",
+            multiSelect: false,
+            options: [{ label: "Weekly", description: "Every Friday." }],
+          },
+        ],
       };
     },
   });
   try {
-    assert.equal(remoteReads, 0, "Opening a chat must not load Remote Access to learn nothing is pending");
+    assert.equal(
+      remoteReads,
+      0,
+      "Opening a chat must not load Remote Access to learn nothing is pending",
+    );
     assert.ok(screen.queryByText("Which cadence should I use from your phone?") === null);
     await act(async () => {
       emitBotTestNotification("remote:approval-changed", { chatId: "chat-a" });
     });
-    await waitFor(() => assert.ok(screen.queryByText("Which cadence should I use from your phone?") !== null));
-    assert.equal(remoteReads, 2, "A Remote push proves Remote is loaded, so the chat reads its approval and question");
+    await waitFor(() =>
+      assert.ok(screen.queryByText("Which cadence should I use from your phone?") !== null),
+    );
+    assert.equal(
+      remoteReads,
+      2,
+      "A Remote push proves Remote is loaded, so the chat reads its approval and question",
+    );
   } finally {
     cleanup();
     queryClient.clear();
@@ -317,15 +378,22 @@ test("picking a model in one chat leaves other chats and the new-chat model alon
     "settings:get": () => ({}),
     "models:info": () => ({}),
   });
-  const trigger = () => screen.getByRole("button", { name: /^Selected model: .*Choose a model\.$/u });
+  const trigger = () =>
+    screen.getByRole("button", { name: /^Selected model: .*Choose a model\.$/u });
   try {
     await waitFor(() => assert.match(trigger().getAttribute("aria-label") ?? "", /Model A/iu));
 
-    await act(async () => { fireEvent.click(trigger()); });
+    await act(async () => {
+      fireEvent.click(trigger());
+    });
     // The composer's popover opens on the Agent Slider; the full list is one step in.
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Other models…/u })); });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Other models…/u }));
+    });
     const optionB = await waitFor(() => {
-      const option = screen.queryAllByRole("option").find((row) => row.textContent?.includes("Model B"));
+      const option = screen
+        .queryAllByRole("option")
+        .find((row) => row.textContent?.includes("Model B"));
       assert.ok(option);
       return option;
     });
@@ -333,7 +401,9 @@ test("picking a model in one chat leaves other chats and the new-chat model alon
     holdNextRead = true;
     void queryClient.refetchQueries({ queryKey: queryKeys.chat("chat-a"), exact: true });
     await waitFor(() => assert.ok(releaseHeldRead));
-    await act(async () => { fireEvent.click(optionB); });
+    await act(async () => {
+      fireEvent.click(optionB);
+    });
     await waitFor(() => assert.deepEqual(setModelCalls, [["chat-a", "acme", "model-b"]]));
     await act(async () => {
       releaseHeldRead?.();
@@ -341,7 +411,11 @@ test("picking a model in one chat leaves other chats and the new-chat model alon
     });
     await waitFor(() => assert.match(trigger().getAttribute("aria-label") ?? "", /Model B/iu));
     assert.equal(queryClient.getQueryData<Chat>(queryKeys.chat("chat-a"))?.model, "model-b");
-    assert.equal(localStorage.getItem("aiden-agent.model"), "app-model", "new chats keep their model");
+    assert.equal(
+      localStorage.getItem("aiden-agent.model"),
+      "app-model",
+      "new chats keep their model",
+    );
 
     await act(async () => {
       await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-b" } });
@@ -391,30 +465,54 @@ test("an Agent Slider stop moves this chat to its model and effort, and a stop w
         homeStopId: "everyday",
         stops: [
           { id: "everyday", label: "Everyday", providerId: "acme", model: "model-a" },
-          { id: "deep", label: "Deep", providerId: "acme", model: "model-b", thinkingLevel: "high" },
+          {
+            id: "deep",
+            label: "Deep",
+            providerId: "acme",
+            model: "model-b",
+            thinkingLevel: "high",
+          },
           { id: "spare", label: "Spare" },
         ],
       },
     }),
     "models:info": () => ({}),
   });
-  const trigger = () => screen.getByRole("button", { name: /^Selected model: .*Choose a model\.$/u });
+  const trigger = () =>
+    screen.getByRole("button", { name: /^Selected model: .*Choose a model\.$/u });
   try {
-    await waitFor(() => assert.match(trigger().getAttribute("aria-label") ?? "", /Everyday on the Agent Slider/u));
-    await act(async () => { fireEvent.click(trigger()); });
+    await waitFor(() =>
+      assert.match(trigger().getAttribute("aria-label") ?? "", /Everyday on the Agent Slider/u),
+    );
+    await act(async () => {
+      fireEvent.click(trigger());
+    });
     const slider = await screen.findByRole("slider", { name: "Agent Slider" });
-    await act(async () => { fireEvent.keyDown(slider, { key: "ArrowRight" }); });
+    await act(async () => {
+      fireEvent.keyDown(slider, { key: "ArrowRight" });
+    });
 
     await waitFor(() => assert.deepEqual(setModelCalls, [["chat-a", "acme", "model-b", "high"]]));
-    await waitFor(() => assert.match(trigger().getAttribute("aria-label") ?? "", /Deep on the Agent Slider/u));
+    await waitFor(() =>
+      assert.match(trigger().getAttribute("aria-label") ?? "", /Deep on the Agent Slider/u),
+    );
     assert.equal(queryClient.getQueryData<Chat>(queryKeys.chat("chat-a"))?.thinkingLevel, "high");
-    assert.equal(localStorage.getItem("aiden-agent.model"), "app-model", "new chats keep their model");
+    assert.equal(
+      localStorage.getItem("aiden-agent.model"),
+      "app-model",
+      "new chats keep their model",
+    );
 
     // Back on the home stop, which names no effort: the chat's own level is cleared.
-    await act(async () => { fireEvent.keyDown(screen.getByRole("slider", { name: "Agent Slider" }), { key: "Home" }); });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("slider", { name: "Agent Slider" }), { key: "Home" });
+    });
     await waitFor(() => assert.deepEqual(setModelCalls[1], ["chat-a", "acme", "model-a", null]));
     await waitFor(() =>
-      assert.equal(queryClient.getQueryData<Chat>(queryKeys.chat("chat-a"))?.thinkingLevel, undefined),
+      assert.equal(
+        queryClient.getQueryData<Chat>(queryKeys.chat("chat-a"))?.thinkingLevel,
+        undefined,
+      ),
     );
   } finally {
     cleanup();
@@ -464,7 +562,9 @@ test("a refused follow-up side question keeps the card and the typed text", asyn
     });
 
     // main refused the start: the card, the earlier answer and the unsent text all remain.
-    const after = screen.queryByLabelText("Ask a follow-up side question") as HTMLTextAreaElement | null;
+    const after = screen.queryByLabelText(
+      "Ask a follow-up side question",
+    ) as HTMLTextAreaElement | null;
     assert.ok(after !== null, "The side-question card must stay mounted after a refused follow-up");
     assert.equal(after.value, "And the defaults?");
     assert.equal(after.disabled, false);
@@ -540,10 +640,18 @@ test("a late refusal from the previous chat cannot restore its side question int
     });
 
     assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Chat chat-b");
-    assert.ok(screen.queryByText("Answer from chat A.") === null, "Chat A's answer must not appear in chat B");
-    const followUp = screen.queryByLabelText("Ask a follow-up side question") as HTMLTextAreaElement | null;
+    assert.ok(
+      screen.queryByText("Answer from chat A.") === null,
+      "Chat A's answer must not appear in chat B",
+    );
+    const followUp = screen.queryByLabelText(
+      "Ask a follow-up side question",
+    ) as HTMLTextAreaElement | null;
     // B's own start is still pending, so its card stays in the starting state.
-    assert.ok(followUp === null || followUp.disabled, "Chat B's pending side question must stay pending");
+    assert.ok(
+      followUp === null || followUp.disabled,
+      "Chat B's pending side question must stay pending",
+    );
   } finally {
     cleanup();
     queryClient.clear();
@@ -552,22 +660,30 @@ test("a late refusal from the previous chat cannot restore its side question int
 
 test("chat pane owns its own per-chat reset instead of relying on a remount", () => {
   const pane = source("./chat-pane.tsx");
+  const storeSource = source("../lib/live-turn-store.ts");
 
   // Detaches only the outgoing chat's generation; main continues the work.
   assert.match(pane, /generationChatIdRef\.current === departingChatId/u);
   assert.match(pane, /generationRef\.current\?\.cancel\("lifecycle"\)/u);
 
-  const reset = between(pane, "// Reset transient state when switching chats.", "}, [chatId]);");
-  for (const setter of [
-    "setStreamingText(null)",
-    "setStreamingReasoning(null)",
-    "setStreamComplete(false)",
-    "setGenerationTimeline(null)",
-    "setLiveSubagents([])",
-    "setError(null)",
-    "setApprovals([])",
+  const reset = between(
+    pane,
+    "// Reset transient state when switching chats.",
+    "}, [chatId, liveTurnStore, todoSnapshotReadFence]);",
+  );
+  assert.match(reset, /liveTurnStore\.resetForChat\(\)/u);
+  assert.match(reset, /setApprovals\(NO_APPROVALS\)/u);
+  const storeReset = between(storeSource, "resetForChat(): void {", "dispose(): void {");
+  assert.match(storeReset, /\.\.\.INITIAL_LIVE_TURN_STATE/u);
+  for (const field of [
+    "streamingText: null",
+    "streamingReasoning: null",
+    "streamComplete: false",
+    "generationTimeline: null",
+    "liveSubagents: NO_LIVE_SUBAGENTS",
+    "error: null",
   ]) {
-    assert.ok(reset.includes(setter), `chatId reset must clear ${setter}`);
+    assert.ok(storeSource.includes(field), `INITIAL_LIVE_TURN_STATE must reset ${field}`);
   }
 });
 
@@ -580,7 +696,11 @@ test("chat-scoped transcript UI remounts so previews cannot cross navigation", (
 
 test("per-chat reset runs before paint so no frame carries the outgoing chat", () => {
   const pane = source("./chat-pane.tsx");
-  const reset = between(pane, "// Reset transient state when switching chats.", "}, [chatId]);");
+  const reset = between(
+    pane,
+    "// Reset transient state when switching chats.",
+    "}, [chatId, liveTurnStore, todoSnapshotReadFence]);",
+  );
 
   assert.match(
     reset,
@@ -592,11 +712,12 @@ test("per-chat reset runs before paint so no frame carries the outgoing chat", (
 test("leaving a chat releases its Environment subagent owner before paint", () => {
   const pane = source("./chat-pane.tsx");
 
+  assert.match(pane, /releaseSubagents: releaseEnvironmentSubagents,/u);
   assert.match(
     pane,
-    /React\.useLayoutEffect\(\(\) => \{\s*if \(!effectiveWorkspaceId\) return;\s*return \(\) => environmentPanel\.releaseSubagents\(chatId, effectiveWorkspaceId\)/u,
+    /React\.useLayoutEffect\(\(\) => \{\s*if \(!effectiveWorkspaceId\) return;\s*return \(\) => releaseEnvironmentSubagents\(chatId, effectiveWorkspaceId\)/u,
   );
-  assert.match(pane, /\[chatId, effectiveWorkspaceId, environmentPanel\.releaseSubagents\]/u);
+  assert.match(pane, /\[chatId, effectiveWorkspaceId, releaseEnvironmentSubagents\]/u);
 });
 
 test("a stale send cannot clear the next chat's starting-generation guard", () => {
@@ -611,10 +732,10 @@ test("a stale send cannot clear the next chat's starting-generation guard", () =
     handleSend,
     /mountedRef\.current &&\s*chatIdRef\.current === chatId &&\s*generationIntentRef\.current === generationIntent/u,
   );
-  assert.match(handleSend, /setIsStartingGeneration\(false\)/u);
+  assert.match(handleSend, /liveTurnStore\.update\(\{\s*isStartingGeneration:\s*false\s*\}\)/u);
   assert.doesNotMatch(
     handleSend,
-    /finally \{\s*setIsStartingGeneration\(false\)/u,
+    /finally \{\s*liveTurnStore\.update\(\{\s*isStartingGeneration:\s*false\s*\}\)/u,
     "An obsolete append must not clear a newer chat's busy ownership.",
   );
 });
@@ -638,7 +759,7 @@ test("session navigation seeds caches, respects route intent, and restores desti
   const worktree = between(
     pane,
     "const createGitWorktree = React.useCallback(",
-    "React.useEffect(() => {\n    environmentPanel.setCreateWorktreeHandler",
+    "React.useEffect(() => {\n    setEnvironmentCreateWorktreeHandler",
   );
   assert.match(worktree, /upsertCreatedWorkspaceInCache\(qc, workspace\)/u);
   assert.match(worktree, /chatIdRef\.current !== sourceChatId/u);
@@ -657,9 +778,12 @@ test("a committed append is not presented as unsent when generation start later 
     "const handleStop = React.useCallback",
   );
   const append = handleSend.indexOf("await chatsApi.appendMessage(");
-  const start = handleSend.indexOf("runGeneration(messageTurnId)");
+  const start = handleSend.indexOf("runGeneration(messageTurnId");
   assert.ok(append >= 0 && start > append);
-  assert.match(handleSend, /if \(!started\.ok && mountedRef\.current[^)]*\)\s*\{\s*setError/u);
+  assert.match(
+    handleSend,
+    /if \(!started\.ok && mountedRef\.current[^)]*\)\s*\{\s*liveTurnStore\.update\(\{\s*error:\s*started\.error\.message\s*\}\)/u,
+  );
   assert.doesNotMatch(handleSend, /if \(!started\.ok\) throw/u);
 });
 
@@ -684,7 +808,7 @@ test("an unpersisted image response blocks sends, copies, and the composer until
   );
   assert.match(pane, /Delete this chat to discard it/iu);
   assert.match(pane, /imageArtifactRecoveryUnavailable/u);
-  assert.match(pane, /Settings → About → Diagnostics and choose Reveal/iu);
+  assert.match(pane, /settingsPathLabel\("about",\s*"Diagnostics"\)\} and choose Reveal/iu);
 });
 
 test("terminal chat snapshots reach cache before visual stream handoff awaits", () => {
@@ -695,25 +819,20 @@ test("terminal chat snapshots reach cache before visual stream handoff awaits", 
     "const handleSend = React.useCallback(",
   );
   const done = between(generation, "onDone: async", "onError:");
-  assert.ok(
-    done.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      done.indexOf("await waitForStreamHandoff"),
-  );
+  const doneCacheIndex = done.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
+  assert.ok(doneCacheIndex >= 0 && doneCacheIndex < done.indexOf("await waitForStreamHandoff"));
   const error = generation.slice(generation.indexOf("onError:"));
-  assert.ok(
-    error.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      error.indexOf("await waitForStreamHandoff"),
-  );
+  const errorCacheIndex = error.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
+  assert.ok(errorCacheIndex >= 0 && errorCacheIndex < error.indexOf("await waitForStreamHandoff"));
 });
 
 test("a persisted provider failure replaces the transient stream error", () => {
   const pane = source("./chat-pane.tsx");
-  const terminal = between(
-    pane,
-    "onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {",
-    "messageTurnId,",
+  const terminal = between(pane, "onError: (", "messageTurnId,");
+  assert.match(
+    terminal,
+    /settlement\?\.message \?\? settledChat\?\.messages\[settledChat\.messages\.length - 1\]/u,
   );
-  assert.match(terminal, /updatedChat\?\.messages\[updatedChat\.messages\.length - 1\]/u);
   assert.match(terminal, /\.providerFailure/u);
   assert.match(terminal, /persistedFailure\s*\? null/u);
 });
@@ -768,22 +887,22 @@ test("append reconciliation is surfaced across route remounts and chat creation 
   );
 });
 
-test("composer stays keyed so drafts and attachments do not leak between chats", () => {
+test("composer resets state in place across chat switches without remounting", () => {
   const pane = source("./chat-pane.tsx");
   const composer = between(pane, "<Composer", "readinessMessage=");
-  assert.match(composer, /key=\{chatId\}/u);
+  assert.doesNotMatch(composer, /\bkey=\{chatId\}/u);
   assert.match(pane, /slashPaletteBlocked=\{Boolean\(pending\)\}/u);
 
-  // The key is load-bearing: Composer holds this state with no chatId reset,
-  // including a one-time seed owned by that exact renderer draft.
   const composerSource = source("../components/composer.tsx");
   assert.match(composerSource, /const \[draft, dispatchDraft\] = React\.useReducer/u);
-  assert.match(composerSource, /text: restoredText/u);
+  assert.match(composerSource, /if \(activeChatId !== chatId\)/u);
+  assert.match(composerSource, /type: "reset", text: restoredText/u);
   assert.match(composerSource, /loadComposerDraft\(chatId\)\.text/u);
   assert.match(
     composerSource,
     /const \[attachments, setAttachments\] = React\.useState<Attachment\[\]>\(\[\]\)/u,
   );
+  assert.match(composerSource, /resetKey: chatId/u);
 });
 
 test("sidebar prefetches a chat before the click so the pane does not blank", () => {
@@ -792,48 +911,85 @@ test("sidebar prefetches a chat before the click so the pane does not blank", ()
   assert.match(sidebar, /const prefetchChat = React\.useCallback\(/u);
   assert.match(
     sidebar,
-    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.get\(id\),/u,
+    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.getWindow\(id, \{ edge: "newest" \}\),/u,
   );
-  assert.match(sidebar, /onPointerEnter=\{\(\) => prefetchChat\(chat\.id\)\}/u);
-  assert.match(sidebar, /onFocus=\{\(\) => prefetchChat\(chat\.id\)\}/u);
+  assert.match(sidebar, /dispatchRef\.current\.prefetchChat\(chat\.id\)/u);
+  assert.match(sidebar, /onPointerEnter=\{onPointerEnterOrFocus\}/u);
+  assert.match(sidebar, /onFocus=\{onPointerEnterOrFocus\}/u);
 });
 
 test("a revisited detached stream restores the responding window from its last text delta", () => {
   const pane = source("./chat-pane.tsx");
+  const storeSource = source("../lib/live-turn-store.ts");
+  const messageListSource = source("../components/message-list.tsx");
   assert.match(pane, /detachedTextStreamingRemaining\(\s*detachedLastTextDeltaAt/u);
-  assert.match(pane, /setTextStreaming\(true\)[\s\S]{0,240}setTextStreaming\(false\)/u);
+  assert.match(pane, /liveTurnStore\.scheduleTextStreamingExpiry\(remaining\)/u);
   assert.match(
-    pane,
-    /streamingText:[\s\S]{0,180}detachedGenerationDraining[\s\S]{0,120}displayedStreamingText/u,
+    storeSource,
+    /scheduleTextStreamingExpiry[\s\S]{0,260}textStreaming:\s*true[\s\S]{0,200}textStreaming:\s*false/u,
+  );
+  assert.match(
+    messageListSource,
+    /streamingText:[\s\S]{0,220}detachedDraining[\s\S]{0,120}displayedStreamingText/u,
   );
 });
 
 test("revisited generations expose Stop and queue/steer without admitting a second turn early", () => {
   const pane = source("./chat-pane.tsx");
-  const send = between(pane, "const handleSend = React.useCallback(", "const handleStop = React.useCallback");
+  const send = between(
+    pane,
+    "const handleSend = React.useCallback(",
+    "const handleStop = React.useCallback",
+  );
   const stop = between(pane, "const handleStop = React.useCallback", "const { queue: messageQueue");
   // The visibility rule is now tested behaviorally in chat-terminal-sync.test.ts:
   // "a saved reply hides an own run, but a mirrored run only by its own reply"
-  assert.match(pane, /isGenerating=\{isGenerating \|\| isStartingGeneration \|\| Boolean\(visibleDetachedProjection\)\}/u);
-  assert.match(pane, /canStopGeneration=\{\(canStopGeneration \|\| Boolean\(visibleDetachedProjection\)\) && !isStoppingGeneration\}/u);
+  assert.match(
+    pane,
+    /isGenerating=\{\s*isGenerating \|\| isStartingGeneration \|\| Boolean\(visibleDetachedProjection\)\s*\}/u,
+  );
+  assert.match(
+    pane,
+    /canStopGeneration=\{\s*\(canStopGeneration \|\| Boolean\(visibleDetachedProjection\)\) &&\s*!isStoppingGeneration\s*\}/u,
+  );
   // Stop closes busy admission synchronously, before React re-renders.
   assert.match(pane, /if \(handleStop\(\)\) stopRequestedRef\.current = true;/u);
   assert.match(pane, /stoppingGeneration=\{isStoppingGeneration\}/u);
-  const queueAdmission = between(pane, "const queueMessage = React.useCallback(", "const steerMessage = React.useCallback(");
+  const queueAdmission = between(
+    pane,
+    "const queueMessage = React.useCallback(",
+    "const steerMessage = React.useCallback(",
+  );
   assert.match(queueAdmission, /if \(stopRequestedRef\.current\) \{\s*throw new Error/u);
-  assert.ok(queueAdmission.indexOf("stopRequestedRef.current") < queueAdmission.indexOf("messageQueue.add("));
-  assert.match(stop, /if \(visibleDetachedProjection && !generationRef\.current && !isStoppingGeneration\)/u);
-  assert.match(stop, /chatControl\.cancel\(streamId\)/u);
-  assert.match(pane, /if \(!detachedGenerationDraining && !generationRef\.current\) setIsStoppingGeneration\(false\)/u);
+  assert.ok(
+    queueAdmission.indexOf("stopRequestedRef.current") <
+      queueAdmission.indexOf("messageQueue.add("),
+  );
+  assert.match(
+    stop,
+    /if \(\s*visibleDetachedProjection &&\s*!generationRef\.current &&\s*!isStoppingGeneration\s*\)/u,
+  );
+  assert.match(stop, /chatControl\s*\.cancel\(streamId\)/u);
+  assert.match(
+    pane,
+    /if \(\s*!detachedGenerationDraining &&\s*!generationRef\.current\s*\)\s*liveTurnStore\.update\(\{\s*isStoppingGeneration:\s*false\s*\}\)/u,
+  );
   assert.match(send, /if \(detachedGenerationDraining\) \{\s*throw new Error/u);
-  assert.match(pane, /enabled:\s*!draft\s*&&\s*ready\s*&&\s*!isGenerating[\s\S]*?!detachedGenerationDraining/u);
+  assert.match(
+    pane,
+    /enabled:\s*!draft\s*&&\s*ready\s*&&\s*!isGenerating[\s\S]*?!detachedGenerationDraining/u,
+  );
 });
 
 test("a pre-append assistant read cannot hide controls for the newer user turn", async () => {
   const pane = source("./chat-pane.tsx");
-  const send = between(pane, "const handleSend = React.useCallback(", "const handleStop = React.useCallback");
+  const send = between(
+    pane,
+    "const handleSend = React.useCallback(",
+    "const handleStop = React.useCallback",
+  );
   const install = send.indexOf("await installAppendedChatSnapshot(qc, chatId, updated)");
-  const start = send.indexOf("runGeneration(messageTurnId)");
+  const start = send.indexOf("runGeneration(messageTurnId");
   assert.ok(install >= 0 && start > install);
 
   const queryClient = new QueryClient();
@@ -852,7 +1008,10 @@ test("a pre-append assistant read cannot hide controls for the newer user turn",
   let resolveOldRead!: (chat: Chat) => void;
   const oldRead = queryClient.fetchQuery({
     queryKey: queryKeys.chat(chatId),
-    queryFn: () => new Promise<Chat>((resolve) => { resolveOldRead = resolve; }),
+    queryFn: () =>
+      new Promise<Chat>((resolve) => {
+        resolveOldRead = resolve;
+      }),
   });
 
   await Promise.resolve();
@@ -874,16 +1033,28 @@ test("root recovery reconciles missed detached terminals against authoritative a
   assert.match(recovery, /pendingDetachedLifecycleChats\(\)/u);
   assert.match(recovery, /!activeChatIds\.has\(owner\.chatId\)/u);
   assert.ok(
-    recovery.indexOf('onNotification("chats:activity-changed"') < recovery.indexOf(".activitySnapshot()"),
+    recovery.indexOf('onNotification("chats:activity-changed"') <
+      recovery.indexOf(".activitySnapshot()"),
     "Recovery must subscribe before its bootstrap snapshot",
   );
   assert.match(root, /captureDetachedLifecycleChat\(owner\)/u);
-  assert.match(root, /clearInactiveDetachedLifecycleChat\(captured, new Set\(snapshot\.activeChatIds\)\)/u);
-  assert.match(root, /subscribeChatSettlements[\s\S]{0,180}reconcileDetachedLifecycleChat\(settlement\)/u);
+  assert.match(
+    root,
+    /clearInactiveDetachedLifecycleChat\(captured, new Set\(snapshot\.activeChatIds\)\)/u,
+  );
+  assert.match(
+    root,
+    /subscribeChatSettlements[\s\S]{0,180}reconcileDetachedLifecycleChat\(settlement\)/u,
+  );
 });
 
 test("every ordinary new-agent entry opens a draft without eager creation", () => {
-  for (const file of ["./chat-layout.tsx", "./root-view.tsx", "./chat-pane.tsx", "../components/chat-sidebar.tsx"]) {
+  for (const file of [
+    "./chat-layout.tsx",
+    "./root-view.tsx",
+    "./chat-pane.tsx",
+    "../components/chat-sidebar.tsx",
+  ]) {
     const implementation = source(file);
     assert.match(implementation, /createChatDraft\(/u, file);
     assert.doesNotMatch(implementation, /chatsApi\s*\.create\(/u, file);
@@ -892,25 +1063,40 @@ test("every ordinary new-agent entry opens a draft without eager creation", () =
 
 test("first-message promotion seeds the real cache before releasing draft state without navigation", () => {
   const pane = source("./chat-pane.tsx");
-  const send = between(pane, "const handleSend = React.useCallback(", "const handleStop = React.useCallback");
+  const send = between(
+    pane,
+    "const handleSend = React.useCallback(",
+    "const handleStop = React.useCallback",
+  );
   assert.match(pane, /useChat\(draft \? undefined : chatId\)/u);
   assert.match(send, /chatsApi\.createWithFirstMessage\(/u);
   const seed = send.indexOf("await installAppendedChatSnapshot(qc, chatId, updated)");
   const promote = send.indexOf("finishChatDraftSend(chatId, true)");
-  const ownerGuard = send.indexOf("(firstDraft && (!mountedRef.current || chatIdRef.current !== chatId))");
-  const start = send.indexOf("runGeneration(messageTurnId)");
+  const ownerGuard = send.indexOf(
+    "(firstDraft && (!mountedRef.current || chatIdRef.current !== chatId))",
+  );
+  const start = send.indexOf("runGeneration(messageTurnId");
   assert.ok(seed >= 0 && promote > seed && ownerGuard > promote && start > ownerGuard);
   assert.match(send, /await chatsApi\.abandonTurn\(chatId, messageTurnId\)/u);
   assert.doesNotMatch(send, /navigate\(/u);
   assert.match(pane, /enabled:\s*!draft &&\s*ready/u);
 });
 
-
 test("ordinary sends retain their generation-intent guard while draft promotion also checks its view owner", () => {
   const pane = source("./chat-pane.tsx");
-  const send = between(pane, "const handleSend = React.useCallback(", "const handleStop = React.useCallback");
-  assert.match(send, /if \(\s*generationIntentRef\.current !== generationIntent \|\|\s*\(firstDraft && \(!mountedRef\.current \|\| chatIdRef\.current !== chatId\)\)\s*\) \{/u);
-  assert.doesNotMatch(send, /if \(!mountedRef\.current \|\| chatIdRef\.current !== chatId \|\| generationIntentRef\.current/u);
+  const send = between(
+    pane,
+    "const handleSend = React.useCallback(",
+    "const handleStop = React.useCallback",
+  );
+  assert.match(
+    send,
+    /if \(\s*generationIntentRef\.current !== generationIntent \|\|\s*\(firstDraft && \(!mountedRef\.current \|\| chatIdRef\.current !== chatId\)\)\s*\) \{/u,
+  );
+  assert.doesNotMatch(
+    send,
+    /if \(!mountedRef\.current \|\| chatIdRef\.current !== chatId \|\| generationIntentRef\.current/u,
+  );
 });
 
 function failedChatResponse(id: string, category: string) {
@@ -930,8 +1116,12 @@ for (const compacted of [false, true]) {
     let settleCompaction!: (result: unknown) => void;
     const appended: string[] = [];
     const { router, queryClient } = await mountRoutedChatPane("chat-a", {
-      "chats:get": (id) => failedChatResponse(String(id), id === "chat-a" ? "context_window" : "network"),
-      "chats:compact": () => new Promise((resolve) => { settleCompaction = resolve; }),
+      "chats:get": (id) =>
+        failedChatResponse(String(id), id === "chat-a" ? "context_window" : "network"),
+      "chats:compact": () =>
+        new Promise((resolve) => {
+          settleCompaction = resolve;
+        }),
       "chats:appendMessage": (chatId) => {
         appended.push(String(chatId));
         throw new Error("The follow-up could not be saved.");
@@ -947,10 +1137,16 @@ for (const compacted of [false, true]) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       const tryAgain = await screen.findByRole("button", { name: "Try again" });
-      assert.equal((tryAgain as HTMLButtonElement).disabled, false, "Chat B must not inherit chat A's pending action");
+      assert.equal(
+        (tryAgain as HTMLButtonElement).disabled,
+        false,
+        "Chat B must not inherit chat A's pending action",
+      );
 
       await act(async () => {
-        settleCompaction(compacted ? { compacted: true } : { compacted: false, reason: "already_compact" });
+        settleCompaction(
+          compacted ? { compacted: true } : { compacted: false, reason: "already_compact" },
+        );
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       assert.deepEqual(appended, [], "Chat A's follow-up must not be sent from chat B's pane");
@@ -1005,9 +1201,13 @@ test("a pending Resume in one chat leaves another interrupted chat's Resume usab
   let rejectAppend!: (error: Error) => void;
   const { router, queryClient } = await mountRoutedChatPane("chat-a", {
     "chats:replyInterrupted": () => true,
-    "chats:appendMessage": () => new Promise((_resolve, reject) => { rejectAppend = reject; }),
+    "chats:appendMessage": () =>
+      new Promise((_resolve, reject) => {
+        rejectAppend = reject;
+      }),
   });
-  const resume = async () => (await screen.findByRole("button", { name: "Resume" })) as HTMLButtonElement;
+  const resume = async () =>
+    (await screen.findByRole("button", { name: "Resume" })) as HTMLButtonElement;
   try {
     await act(async () => {
       fireEvent.click(await resume());
@@ -1017,7 +1217,11 @@ test("a pending Resume in one chat leaves another interrupted chat's Resume usab
       await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-b" } });
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    assert.equal((await resume()).disabled, false, "Chat B must not inherit chat A's pending Resume");
+    assert.equal(
+      (await resume()).disabled,
+      false,
+      "Chat B must not inherit chat A's pending Resume",
+    );
     await act(async () => {
       rejectAppend(new Error("The follow-up could not be saved."));
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1031,20 +1235,24 @@ test("a pending Resume in one chat leaves another interrupted chat's Resume usab
 });
 
 function recoveredQuestionWaits(chatId: string) {
-  return [{
-    kind: "question" as const,
-    waitId: `wait-${chatId}`,
-    askedAt: 1,
-    questions: [{
-      question: "Which database?",
-      header: "Database",
-      multiSelect: false,
-      options: [
-        { label: "SQLite", description: "Embedded." },
-        { label: "Postgres", description: "Relational." },
+  return [
+    {
+      kind: "question" as const,
+      waitId: `wait-${chatId}`,
+      askedAt: 1,
+      questions: [
+        {
+          question: "Which database?",
+          header: "Database",
+          multiSelect: false,
+          options: [
+            { label: "SQLite", description: "Embedded." },
+            { label: "Postgres", description: "Relational." },
+          ],
+        },
       ],
-    }],
-  }];
+    },
+  ];
 }
 
 test("a recovered answer still sending in one chat leaves another chat's question usable", async () => {
@@ -1053,9 +1261,13 @@ test("a recovered answer still sending in one chat leaves another chat's questio
     "chats:replyInterrupted": () => true,
     "chats:interruptedWaits": (id) => recoveredQuestionWaits(String(id)),
     "chats:dismissInterruptedWait": () => undefined,
-    "chats:appendMessage": () => new Promise((_resolve, reject) => { rejectAppend = reject; }),
+    "chats:appendMessage": () =>
+      new Promise((_resolve, reject) => {
+        rejectAppend = reject;
+      }),
   });
-  const close = async () => (await screen.findByRole("button", { name: "Close questionnaire" })) as HTMLButtonElement;
+  const close = async () =>
+    (await screen.findByRole("button", { name: "Close questionnaire" })) as HTMLButtonElement;
   const visit = async (chatId: string) => {
     await act(async () => {
       await router.navigate({ to: "/chat/$chatId", params: { chatId } });
@@ -1069,7 +1281,11 @@ test("a recovered answer still sending in one chat leaves another chat's questio
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     await visit("chat-b");
-    assert.equal((await close()).disabled, false, "Chat B must not inherit chat A's pending answer");
+    assert.equal(
+      (await close()).disabled,
+      false,
+      "Chat B must not inherit chat A's pending answer",
+    );
     await act(async () => {
       rejectAppend(new Error("The answer could not be saved."));
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1194,7 +1410,10 @@ test("upsertCreatedWorkspaceInCache patches hydrated idle lists and falls back t
   let resolveFetch!: (list: Workspace[]) => void;
   const inflight = qc3.fetchQuery({
     queryKey: queryKeys.workspaces,
-    queryFn: () => new Promise<Workspace[]>((resolve) => { resolveFetch = resolve; }),
+    queryFn: () =>
+      new Promise<Workspace[]>((resolve) => {
+        resolveFetch = resolve;
+      }),
   });
   await Promise.resolve();
   upsertCreatedWorkspaceInCache(qc3, created);
@@ -1232,7 +1451,8 @@ test("a send waiting on its folder check sends nothing once the person moves to 
       return new Promise(() => undefined);
     },
   });
-  const resume = async () => (await screen.findByRole("button", { name: "Resume" })) as HTMLButtonElement;
+  const resume = async () =>
+    (await screen.findByRole("button", { name: "Resume" })) as HTMLButtonElement;
   try {
     await act(async () => {
       fireEvent.click(await resume());
@@ -1307,7 +1527,10 @@ test("ChatPane claims a pending desktop handoff, replays gap deltas, renders app
     });
     await waitFor(() => {
       const bodyText = document.body.textContent ?? "";
-      assert.ok(bodyText.includes("Streaming from floating and gap text"), `expected streaming text, got: ${bodyText}`);
+      assert.ok(
+        bodyText.includes("Streaming from floating and gap text"),
+        `expected streaming text, got: ${bodyText}`,
+      );
       assert.ok(bodyText.includes("Run npm test"), "expected pending approval card");
     });
     const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -1320,7 +1543,12 @@ test("ChatPane claims a pending desktop handoff, replays gap deltas, renders app
       title: "Chat chat-handoff",
       messages: [
         { id: "m-1", role: "user", content: "Hello from chat chat-handoff", createdAt: 1 },
-        { id: "m-2", role: "assistant", content: "Streaming from floating and gap text!", createdAt: 2 },
+        {
+          id: "m-2",
+          role: "assistant",
+          content: "Streaming from floating and gap text!",
+          createdAt: 2,
+        },
       ],
       createdAt: 1,
       updatedAt: 2,
@@ -1334,7 +1562,9 @@ test("ChatPane claims a pending desktop handoff, replays gap deltas, renders app
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
     await waitFor(() => {
-      assert.ok((document.body.textContent ?? "").includes("Streaming from floating and gap text!"));
+      assert.ok(
+        (document.body.textContent ?? "").includes("Streaming from floating and gap text!"),
+      );
     });
   } finally {
     cleanup();
@@ -1410,5 +1640,1232 @@ test("ChatPane buffered chat:done during claimHandoff does not leave a stale han
   } finally {
     cleanup();
     queryClient.clear();
+  }
+});
+
+test("ChatPane leaves Header, Composer, and settled rows untouched across multi-frame streaming delta ticks", async () => {
+  notifyPendingChatHandoff("chat-perf-stream");
+  const { queryClient } = await mountRoutedChatPane("chat-perf-stream", {
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId: "chat-perf-stream",
+      liveStream: {
+        streamId: "stream-perf-1",
+        chatId: "chat-perf-stream",
+        workspaceId: "default",
+        content: "Initial prose.\n\n",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+  });
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Initial prose."));
+    });
+    const header = document.querySelector("[data-toolbar='true']");
+    const composerBox = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const settledPrompt = screen
+      .getByText("Hello from chat chat-perf-stream")
+      .closest("[data-live-item]")!;
+    assert.ok(header && composerBox && settledPrompt);
+    fireEvent.change(composerBox, { target: { value: "Draft stays untouched" } });
+
+    let nonLiveMutations = 0;
+    const observer = new MutationObserver((records) => {
+      nonLiveMutations += records.length;
+    });
+    for (const target of [header, composerBox, settledPrompt]) {
+      observer.observe(target, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      });
+    }
+
+    for (let i = 1; i <= 10; i += 1) {
+      await act(async () => {
+        emitBotTestNotification("chat:delta", {
+          streamId: "stream-perf-1",
+          delta: `Paragraph ${i}.\n\n`,
+        });
+        emitBotTestNotification("chat:reasoning-delta", {
+          streamId: "stream-perf-1",
+          delta: `Thought ${i}.\n`,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+    }
+    await waitFor(
+      () => {
+        assert.ok((document.body.textContent ?? "").includes("Paragraph 10."));
+      },
+      { timeout: 2_000 },
+    );
+    observer.disconnect();
+    assert.equal(
+      nonLiveMutations,
+      0,
+      "Header, Composer, and settled transcript rows did not mutate across streaming frames",
+    );
+    assert.equal(composerBox.value, "Draft stays untouched");
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+function createTakeBackChatFixture(chatId: string) {
+  const provider = {
+    id: "acme",
+    label: "Acme",
+    models: ["model-a"],
+    needsKey: false,
+    hasKey: true,
+  };
+  let storedChat: Chat = {
+    id: chatId,
+    workspaceId: "default",
+    title: "New agent",
+    providerId: "acme",
+    model: "model-a",
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let nextMessageSeq = 0;
+  const cancels: unknown[][] = [];
+  const takeBacks: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+  let holdTakeBack: ((chat: Chat | null) => void) | null = null;
+  let holdNextTakeBack = false;
+
+  const handlers: Record<string, (...args: unknown[]) => unknown> = {
+    "providers:list": () => [provider],
+    "settings:get": () => ({ sendWhileBusy: "steer" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: structuredClone(storedChat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (_id, message) => {
+      const msg = message as {
+        role: "user" | "assistant";
+        content: string;
+        attachments?: Chat["messages"][number]["attachments"];
+        grabbedElements?: Chat["messages"][number]["grabbedElements"];
+      };
+      nextMessageSeq += 1;
+      storedChat = {
+        ...storedChat,
+        title:
+          storedChat.messages.length === 0 && storedChat.title === "New agent"
+            ? msg.content.slice(0, 50)
+            : storedChat.title,
+        messages: [
+          ...storedChat.messages,
+          {
+            id: `msg-${nextMessageSeq}`,
+            role: msg.role,
+            content: msg.content,
+            ...(msg.attachments ? { attachments: msg.attachments } : {}),
+            ...(msg.grabbedElements ? { grabbedElements: msg.grabbedElements } : {}),
+            createdAt: 100 + nextMessageSeq,
+          },
+        ],
+        updatedAt: 100 + nextMessageSeq,
+      };
+      return structuredClone(storedChat);
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+    "chat:admitRunInput": (_streamId, input) => {
+      const parsed = input as { text: string };
+      nextMessageSeq += 1;
+      const steerId = `msg-steer-${nextMessageSeq}`;
+      storedChat = {
+        ...storedChat,
+        messages: [
+          ...storedChat.messages,
+          {
+            id: steerId,
+            role: "user",
+            content: parsed.text,
+            createdAt: 200 + nextMessageSeq,
+          },
+        ],
+        updatedAt: 200 + nextMessageSeq,
+      };
+      return { admitted: true, committed: true, messageId: steerId, queue: "steer" };
+    },
+    "chats:takeBackUserMessage": (id, messageId) => {
+      takeBacks.push([id, messageId]);
+      const last = storedChat.messages[storedChat.messages.length - 1];
+      if (!last || last.role !== "user" || last.id !== messageId) return null;
+      storedChat = {
+        ...storedChat,
+        title: storedChat.messages.length === 1 ? "New agent" : storedChat.title,
+        messages: storedChat.messages.slice(0, -1),
+        updatedAt: Date.now(),
+      };
+      const snapshot = structuredClone(storedChat);
+      if (holdNextTakeBack) {
+        holdNextTakeBack = false;
+        return new Promise<Chat | null>((resolve) => {
+          holdTakeBack = resolve;
+        });
+      }
+      return snapshot;
+    },
+  };
+
+  return {
+    handlers,
+    cancels,
+    takeBacks,
+    startedStreamIds,
+    getChat: () => storedChat,
+    holdNextTakeBack: () => {
+      holdNextTakeBack = true;
+    },
+    releaseHeldTakeBack: () => {
+      const release = holdTakeBack;
+      holdTakeBack = null;
+      release?.(structuredClone(storedChat));
+    },
+  };
+}
+
+test("ChatPane early Stop opts in to take-back, pops the submitted prompt, restores it, and flushes localStorage", async () => {
+  localStorage.clear();
+  const chatId = "chat-takeback-ok";
+  const f = createTakeBackChatFixture(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, f.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Explain quantum tunneling" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(f.startedStreamIds.length, 1);
+      assert.ok(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    const streamId = f.startedStreamIds[0]!;
+    assert.equal(textbox.value, "");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(f.cancels, [[streamId, "user_stop", { takeBackOnEmpty: true }]]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(textbox.value, "Explain quantum tunneling");
+    });
+    assert.deepEqual(f.takeBacks, [[chatId, "msg-1"]]);
+    assert.equal(f.getChat().messages.length, 0);
+    assert.equal(f.getChat().title, "New agent");
+    const persisted = localStorage.getItem(`aiden:composer-draft:${chatId}`);
+    assert.ok(persisted, "taken-back draft is flushed immediately to localStorage");
+    assert.equal(JSON.parse(persisted).text, "Explain quantum tunneling");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    localStorage.clear();
+  }
+});
+
+test("ChatPane Stop after a committed steer does not arm take-back or pop the steer", async () => {
+  localStorage.clear();
+  cacheAppearance({ ...createDefaultAppearanceConfig(), busySendBehavior: "steer" });
+  const chatId = "chat-takeback-steer";
+  const f = createTakeBackChatFixture(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, f.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Original prompt" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(f.startedStreamIds.length, 1);
+      assert.ok(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    const streamId = f.startedStreamIds[0]!;
+
+    // Submit a mid-flight steer while the run is active.
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Focus on performance" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(textbox, { key: "Enter" });
+    });
+    await waitFor(() => {
+      assert.equal(f.getChat().messages.length, 2);
+      assert.equal(textbox.value, "");
+    });
+
+    // Now press Stop with an empty composer: must NOT opt in or pop the steer!
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(f.cancels, [[streamId, "user_stop"]]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    assert.deepEqual(f.takeBacks, []);
+    assert.equal(f.getChat().messages.length, 2);
+    assert.equal(textbox.value, "");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    cacheAppearance(createDefaultAppearanceConfig());
+    localStorage.clear();
+  }
+});
+
+test("ChatPane typing before Stop omits takeBackOnEmpty and typing before chat:done skips take-back", async () => {
+  localStorage.clear();
+  // Case A: non-empty draft before Stop omits takeBackOnEmpty.
+  const chatA = "chat-takeback-nonempty";
+  const fA = createTakeBackChatFixture(chatA);
+  const mountedA = await mountRoutedChatPane(chatA, fA.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "First question" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => assert.equal(fA.startedStreamIds.length, 1));
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Already typing next draft" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(fA.cancels, [[fA.startedStreamIds[0]!, "user_stop"]]);
+  } finally {
+    cleanup();
+    mountedA.queryClient.clear();
+    localStorage.clear();
+  }
+
+  // Case B: user types AFTER Stop but BEFORE chat:done arrives -> take-back is aborted without deleting prompt.
+  const chatB = "chat-takeback-late-type";
+  const fB = createTakeBackChatFixture(chatB);
+  const mountedB = await mountRoutedChatPane(chatB, fB.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "First question" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => assert.equal(fB.startedStreamIds.length, 1));
+    const streamId = fB.startedStreamIds[0]!;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(fB.cancels, [[streamId, "user_stop", { takeBackOnEmpty: true }]]);
+
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "New prompt typed while stopping" } });
+    });
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    assert.deepEqual(fB.takeBacks, []);
+    assert.equal(fB.getChat().messages.length, 1);
+    assert.equal(textbox.value, "New prompt typed while stopping");
+  } finally {
+    cleanup();
+    mountedB.queryClient.clear();
+    localStorage.clear();
+  }
+});
+
+test("ChatPane concurrent typing during takeBackUserMessage IPC preserves both the taken-back prompt and new text", async () => {
+  localStorage.clear();
+  const chatId = "chat-takeback-ipc-race";
+  const f = createTakeBackChatFixture(chatId);
+  f.holdNextTakeBack();
+  const { queryClient } = await mountRoutedChatPane(chatId, f.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Original unanswered prompt" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => assert.equal(f.startedStreamIds.length, 1));
+    const streamId = f.startedStreamIds[0]!;
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+    });
+    await waitFor(() => {
+      assert.deepEqual(f.takeBacks, [[chatId, "msg-1"]]);
+    });
+
+    // User types while chats:takeBackUserMessage IPC is in flight after the prompt was deleted on disk.
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Extra thought typed mid-IPC" } });
+    });
+    assert.equal(textbox.value, "Extra thought typed mid-IPC");
+
+    // Now the IPC resolves: neither the taken-back prompt nor the concurrent text may be lost.
+    await act(async () => {
+      f.releaseHeldTakeBack();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(textbox.value, "Original unanswered prompt\n\nExtra thought typed mid-IPC");
+    });
+    const persisted = localStorage.getItem(`aiden:composer-draft:${chatId}`);
+    assert.ok(persisted);
+    assert.equal(
+      JSON.parse(persisted).text,
+      "Original unanswered prompt\n\nExtra thought typed mid-IPC",
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+    localStorage.clear();
+  }
+});
+
+test("Copy chat link is available for a saved ordinary chat but not a Temporary chat", async () => {
+  const workspace = {
+    id: "ws-copy-link",
+    name: "Project",
+    folderPath: "/tmp/project",
+    permission: "ask",
+  } as Workspace;
+  const { router, queryClient } = await mountRoutedChatPane("chat-regular", {
+    "workspaces:list": () => [workspace],
+    "chats:get": (id) => {
+      const response = chatReadResponse(String(id));
+      return {
+        ...response,
+        chat: {
+          ...response.chat,
+          workspaceId: workspace.id,
+          ...(String(id) === "chat-temp" ? { ephemeral: true as const } : {}),
+        },
+      };
+    },
+  });
+  try {
+    await screen.findByText("Hello from chat chat-regular");
+    await waitFor(() => assert.equal(mountedCommands?.canExecute("chat.copyLink"), true));
+
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-temp" } });
+    });
+    await screen.findByText("Hello from chat chat-temp");
+    await waitFor(() => assert.equal(mountedCommands?.canExecute("chat.copyLink"), false));
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("a chat from a removed workspace does not change the active workspace or persist a fallback", async () => {
+  const active = {
+    id: "ws-active",
+    name: "Active",
+    folderPath: "/tmp/active",
+    permission: "ask",
+  } as Workspace;
+  const other = {
+    id: "ws-other",
+    name: "Other",
+    folderPath: "/tmp/other",
+    permission: "ask",
+  } as Workspace;
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", active.id);
+  const settingsSets: unknown[] = [];
+  const { queryClient } = await mountRoutedChatPane("chat-orphan", {
+    "workspaces:list": () => [other, active],
+    "settings:get": () => ({ lastWorkspaceId: active.id }),
+    "settings:set": (patch) => {
+      settingsSets.push(patch);
+      return patch && typeof patch === "object" ? patch : {};
+    },
+    "chats:get": (id) => {
+      const response = chatReadResponse(String(id));
+      return {
+        ...response,
+        chat: { ...response.chat, workspaceId: "removed-workspace" },
+      };
+    },
+  });
+  try {
+    await screen.findByText("Hello from chat chat-orphan");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    assert.equal(localStorage.getItem("aiden-agent.workspaceId"), active.id);
+    assert.equal(
+      settingsSets.some(
+        (patch) =>
+          Boolean(patch) &&
+          typeof patch === "object" &&
+          (patch as { lastWorkspaceId?: unknown }).lastWorkspaceId === other.id,
+      ),
+      false,
+    );
+    await waitFor(() => assert.equal(mountedCommands?.canExecute("chat.copyLink"), false));
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("ChatPane keeps completed reply visible without spurious recovery banner when delta merge and fallback chats:get fail", async () => {
+  notifyPendingChatHandoff("chat-resync-keep");
+  let failGet = false;
+  let getCalls = 0;
+  const { queryClient } = await mountRoutedChatPane("chat-resync-keep", {
+    "chats:get": () => {
+      getCalls += 1;
+      if (failGet) throw new Error("transient storage failure");
+      return {
+        chat: {
+          id: "chat-resync-keep",
+          workspaceId: "default",
+          title: "Resync chat",
+          providerId: "openai",
+          model: "gpt-4.1",
+          summaryRevision: "rev-1",
+          messages: [{ id: "u-1", role: "user", content: "Hello", createdAt: 1 }],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    },
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId: "chat-resync-keep",
+      liveStream: {
+        streamId: "stream-resync-keep",
+        chatId: "chat-resync-keep",
+        workspaceId: "default",
+        content: "Persisted reply that must not vanish",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+  });
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Persisted reply that must not vanish"));
+    });
+    failGet = true;
+    const callsBeforeDone = getCalls;
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId: "stream-resync-keep",
+        content: "Persisted reply that must not vanish",
+        settlement: {
+          chatId: "chat-resync-keep",
+          message: {
+            id: "a-resync-1",
+            role: "assistant",
+            content: "Persisted reply that must not vanish",
+            createdAt: 2,
+          },
+          meta: {
+            id: "chat-resync-keep",
+            workspaceId: "default",
+            title: "Resync chat",
+            providerId: "openai",
+            model: "gpt-4.1",
+            lastAssistantAt: 2,
+            lastAssistantSequence: 1,
+            lastAssistantMessageId: "a-resync-1",
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          summaryRevision: "rev-9",
+          previousSummaryRevision: "rev-diverged",
+          messageCount: 2,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    assert.ok(getCalls > callsBeforeDone, "diverged delta must trigger fallback chats:get");
+    const bodyText = document.body.textContent ?? "";
+    assert.ok(
+      bodyText.includes("Persisted reply that must not vanish"),
+      "completed reply must remain visible until cache resyncs",
+    );
+    assert.ok(
+      !bodyText.includes("Delete this chat to discard it"),
+      "completed turn awaiting cache resync must not show imageArtifactRecoveryPending banner",
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("first send in a No workspace draft does not detach its own live generation when the new workspace arrives", async () => {
+  const existingNoWorkspace: Workspace = {
+    id: "ws-no-existing",
+    name: "No workspace",
+    folderPath: "/tmp/no-workspace-old",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const mintedNoWorkspace: Workspace = {
+    id: "ws-no-minted",
+    name: "No workspace",
+    folderPath: "/tmp/no-workspace-new",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", existingNoWorkspace.id);
+  const draft = createChatDraft(existingNoWorkspace.id);
+  const chatId = draft.chat.id;
+  let workspaceList: Workspace[] = [existingNoWorkspace];
+  let savedChat: Chat | null = null;
+  const cancels: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "providers:list": () => [
+      {
+        id: "google",
+        label: "Google",
+        kind: "builtin",
+        models: ["gemini-helium"],
+        hasKey: true,
+        needsKey: true,
+      },
+    ],
+    "settings:get": () => ({
+      lastProviderId: "google",
+      lastModel: "gemini-helium",
+      computerUseEnabled: true,
+    }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: savedChat ? structuredClone(savedChat) : null,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:createWithFirstMessage": (input) => {
+      const payload = input as { message: { content: string } };
+      savedChat = {
+        id: chatId,
+        workspaceId: mintedNoWorkspace.id,
+        title: "Open Spark app",
+        providerId: "google",
+        model: "gemini-helium",
+        messages: [
+          {
+            id: "msg-user-1",
+            role: "user",
+            content: payload.message.content,
+            createdAt: 100,
+          },
+        ],
+        createdAt: 100,
+        updatedAt: 100,
+      };
+      return structuredClone(savedChat);
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    const textbox = await screen.findByRole("textbox");
+    fireEvent.input(textbox, { target: { value: "open Spark app" } });
+    fireEvent.change(textbox, { target: { value: "open Spark app" } });
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => {
+      assert.equal(startedStreamIds.length, 1, "first send should start generation");
+    });
+    const streamId = startedStreamIds[0];
+
+    // Main finishes broadcasting the newly minted No workspace after generation started.
+    workspaceList = [existingNoWorkspace, mintedNoWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        mintedNoWorkspace.id,
+        "active workspace should catch up to the minted No workspace",
+      );
+    });
+    assert.deepEqual(
+      cancels,
+      [],
+      "syncing active workspace to this chat's own newly created workspace must not detach its generation",
+    );
+
+    await act(async () => {
+      emitBotTestNotification("chat:approval", {
+        streamId,
+        approvalId: "approval-cu-1",
+        toolCallId: "call-cu-1",
+        toolName: "computer_use",
+        summary: "Use your computer in this chat.",
+      });
+    });
+
+    await waitFor(() => {
+      assert.ok(
+        (document.body.textContent ?? "").includes("Use your computer in this chat."),
+        "approval card must render on the still-attached generation",
+      );
+    });
+  } finally {
+    discardChatDraft(chatId);
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("workspace arriving while isStartingGeneration is true does not detach or abandon the send", async () => {
+  const existingWorkspace: Workspace = {
+    id: "ws-starting-existing",
+    name: "Existing",
+    folderPath: "/tmp/starting-existing",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const chatWorkspace: Workspace = {
+    id: "ws-starting-target",
+    name: "Target",
+    folderPath: "/tmp/starting-target",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", existingWorkspace.id);
+  const chatId = "chat-starting-ws";
+  let workspaceList: Workspace[] = [existingWorkspace];
+  let storedChat: Chat = {
+    id: chatId,
+    workspaceId: chatWorkspace.id,
+    title: "Starting chat",
+    providerId: "acme",
+    model: "model-a",
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let releaseAppend: ((chat: Chat) => void) | null = null;
+  const abandonedTurns: unknown[][] = [];
+  const cancels: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "workspaces:folderPresence": () => ({ presence: "present" }),
+    "providers:list": () => [
+      {
+        id: "acme",
+        label: "Acme",
+        models: ["model-a"],
+        needsKey: false,
+        hasKey: true,
+      },
+    ],
+    "settings:get": () => ({ lastProviderId: "acme", lastModel: "model-a" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: structuredClone(storedChat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (_id, message) => {
+      const msg = message as { role: "user"; content: string };
+      storedChat = {
+        ...storedChat,
+        messages: [
+          ...storedChat.messages,
+          { id: "msg-starting-1", role: msg.role, content: msg.content, createdAt: 100 },
+        ],
+        updatedAt: 100,
+      };
+      const snapshot = structuredClone(storedChat);
+      return new Promise<Chat>((resolve) => {
+        releaseAppend = resolve;
+      }).then(() => snapshot);
+    },
+    "chats:abandonTurn": (...args) => {
+      abandonedTurns.push(args);
+      return true;
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Start while workspace arrives" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.ok(
+        releaseAppend,
+        "chats:appendMessage should be in flight (isStartingGeneration=true)",
+      );
+    });
+    assert.equal(startedStreamIds.length, 0);
+
+    // The chat's workspace lands in workspaces:list while generationChatIdRef is still null.
+    workspaceList = [existingWorkspace, chatWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        chatWorkspace.id,
+        "active workspace should sync to the chat's workspace",
+      );
+    });
+
+    await act(async () => {
+      releaseAppend?.(storedChat);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        startedStreamIds.length,
+        1,
+        "send should still start generation rather than being detached or abandoned",
+      );
+    });
+    assert.deepEqual(abandonedTurns, []);
+    assert.deepEqual(cancels, []);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("Quick Chat handoff with a mismatched active workspace syncs workspace without detaching the handed-off stream", async () => {
+  const activeWorkspace: Workspace = {
+    id: "ws-handoff-active",
+    name: "Active",
+    folderPath: "/tmp/handoff-active",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const handoffWorkspace: Workspace = {
+    id: "ws-handoff-chat",
+    name: "Handoff",
+    folderPath: "/tmp/handoff-chat",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", activeWorkspace.id);
+  const chatId = "chat-handoff-ws-sync";
+  let workspaceList: Workspace[] = [activeWorkspace];
+  const cancels: unknown[][] = [];
+
+  notifyPendingChatHandoff(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "chats:get": () => ({
+      chat: {
+        id: chatId,
+        workspaceId: handoffWorkspace.id,
+        title: "Handoff chat",
+        providerId: "openai",
+        model: "gpt-4.1",
+        messages: [
+          { id: "u-handoff-1", role: "user", content: "Hello from Quick Chat", createdAt: 1 },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId,
+      liveStream: {
+        streamId: "stream-handoff-ws-sync",
+        chatId,
+        workspaceId: handoffWorkspace.id,
+        content: "Streaming from Quick Chat",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Streaming from Quick Chat"));
+    });
+
+    // Handoff workspace becomes available while activeId still points at activeWorkspace.
+    workspaceList = [activeWorkspace, handoffWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        handoffWorkspace.id,
+        "active workspace should catch up to the handed-off chat's workspace",
+      );
+    });
+    assert.deepEqual(
+      cancels,
+      [],
+      "syncing workspace during Quick Chat handoff must not detach the handed-off stream",
+    );
+
+    await act(async () => {
+      emitBotTestNotification("chat:delta", {
+        streamId: "stream-handoff-ws-sync",
+        delta: " and still attached",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.ok(
+        (document.body.textContent ?? "").includes("Streaming from Quick Chat and still attached"),
+        "handed-off stream must keep receiving live deltas after workspace sync",
+      );
+    });
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("switching chats while chatsApi.setGoal is pending abandons the turn instead of starting a stale generation", async () => {
+  const workspace: Workspace = {
+    id: "ws-goal-race",
+    name: "Goal Workspace",
+    folderPath: "/tmp/goal-race",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", workspace.id);
+  const chatsById: Record<string, Chat> = {
+    "chat-goal-a": {
+      id: "chat-goal-a",
+      workspaceId: workspace.id,
+      title: "Chat chat-goal-a",
+      providerId: "acme",
+      model: "model-a",
+      messages: [
+        { id: "m-goal-a-0", role: "user", content: "Hello from chat chat-goal-a", createdAt: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    "chat-goal-b": {
+      id: "chat-goal-b",
+      workspaceId: workspace.id,
+      title: "Chat chat-goal-b",
+      providerId: "acme",
+      model: "model-a",
+      messages: [
+        { id: "m-goal-b-0", role: "user", content: "Hello from chat chat-goal-b", createdAt: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  };
+  const setGoalCalls: unknown[] = [];
+  let releaseSetGoal: ((goal: unknown) => void) | null = null;
+  const abandonedTurns: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { router, queryClient } = await mountRoutedChatPane("chat-goal-a", {
+    "workspaces:list": () => [workspace],
+    "workspaces:folderPresence": () => ({ presence: "present" }),
+    "providers:list": () => [
+      {
+        id: "acme",
+        label: "Acme",
+        models: ["model-a"],
+        needsKey: false,
+        hasKey: true,
+      },
+    ],
+    "settings:get": () => ({ lastProviderId: "acme", lastModel: "model-a" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": (id) => ({
+      chat: structuredClone(chatsById[String(id)] ?? chatReadResponse(String(id)).chat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (id, message) => {
+      const chatKey = String(id);
+      const msg = message as { role: "user"; content: string };
+      const next: Chat = {
+        ...chatsById[chatKey]!,
+        messages: [
+          ...chatsById[chatKey]!.messages,
+          { id: "m-goal-a-1", role: msg.role, content: msg.content, createdAt: 100 },
+        ],
+        updatedAt: 100,
+      };
+      chatsById[chatKey] = next;
+      return structuredClone(next);
+    },
+    "chats:goal:set": (payload) => {
+      setGoalCalls.push(payload);
+      return new Promise((resolve) => {
+        releaseSetGoal = resolve;
+      });
+    },
+    "chats:abandonTurn": (...args) => {
+      abandonedTurns.push(args);
+      return true;
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+  });
+
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "/goal Ship the release" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(setGoalCalls.length, 1, "chats:goal:set should be pending");
+    });
+    assert.deepEqual(startedStreamIds, []);
+
+    // Switch away to chat-goal-b while chatsApi.setGoal is still in flight.
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-goal-b" } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await screen.findByText("Hello from chat chat-goal-b");
+
+    // Now setGoal resolves for the departed chat.
+    await act(async () => {
+      releaseSetGoal?.({
+        id: "goal-1",
+        chatId: "chat-goal-a",
+        objective: "Ship the release",
+        status: "active",
+        rounds: 0,
+        maxRounds: 5,
+        stalls: 0,
+        source: "slash",
+        setAt: 100,
+        updatedAt: 100,
+        revision: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        abandonedTurns.length,
+        1,
+        "leaving during setGoal must abandon the turn on the departed chat",
+      );
+    });
+    assert.equal(abandonedTurns[0]?.[0], "chat-goal-a");
+    assert.equal(typeof abandonedTurns[0]?.[1], "string");
+    assert.deepEqual(
+      startedStreamIds,
+      [],
+      "departed chat must not start a stale generation after setGoal resolves",
+    );
+    assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Chat chat-goal-b");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
   }
 });

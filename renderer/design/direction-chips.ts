@@ -23,11 +23,21 @@ import {
   type DesignDirectionsChip,
 } from "../shared/design-canvas/element-chips";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
-import { addDesignElementChip, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  designElementChipTicket,
+  peekDesignElementChips,
+} from "./element-chip-store";
 
 const FULL_MESSAGE = "Your message already has 8 elements. Remove one to add another.";
 
-type Target = { chatId: string; workspaceId: string; doc: DesignCanvas; frameId: string; announce(text: string): void };
+type Target = {
+  chatId: string;
+  workspaceId: string;
+  doc: DesignCanvas;
+  frameId: string;
+  announce(text: string): void;
+};
 
 /** The chip's label as its row shows it, so a numbered duplicate is announced by the name its button has. */
 function labelInRow(chatId: string, chip: DesignChip): string {
@@ -45,7 +55,11 @@ function appPlace(frame: DesignFrame): { appRoot: string; route: string } | null
 }
 
 /** Says what the add did, once; a full message is also shown, as consistency-chips.ts does. */
-function announceAnswer(target: Target, chip: DesignChip, answer: "added" | "already" | "replaced" | "full"): void {
+function announceAnswer(
+  target: Target,
+  chip: DesignChip,
+  answer: "added" | "already" | "replaced" | "full",
+): void {
   if (answer === "full") {
     target.announce(FULL_MESSAGE);
     toast.info(FULL_MESSAGE);
@@ -62,7 +76,9 @@ function announceAnswer(target: Target, chip: DesignChip, answer: "added" | "alr
  * (`variantRootOf`), with the document's route and title. A second press for
  * the same app root and page path is "already".
  */
-export function addExploreChip(target: Target): "added" | "already" | "full" | "stale" | "not-found" {
+export function addExploreChip(
+  target: Target,
+): "added" | "already" | "full" | "stale" | "not-found" {
   const ticket = designElementChipTicket(target.chatId);
   const frame = target.doc.frames.find((entry) => entry.id === target.frameId);
   if (!frame) return "not-found";
@@ -90,7 +106,9 @@ export function addExploreChip(target: Target): "added" | "already" | "full" | "
  * direction by the document (S245), carrying main's refusal code. Another
  * direction of the same original replaces the earlier adopt chip.
  */
-export function addAdoptChip(target: Target & { reason: DesignAdoptRefusal }): "added" | "replaced" | "full" | "stale" | "not-found" {
+export function addAdoptChip(
+  target: Target & { reason: DesignAdoptRefusal },
+): "added" | "replaced" | "full" | "stale" | "not-found" {
   const ticket = designElementChipTicket(target.chatId);
   const found = directionOf(target.doc, target.frameId);
   if (!found) return "not-found";

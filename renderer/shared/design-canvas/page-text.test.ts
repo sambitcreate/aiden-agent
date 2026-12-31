@@ -6,7 +6,10 @@ import test from "node:test";
 import { pageText } from "./page-text.ts";
 
 test("pageText squashes every whitespace run, removes Cc and Cf, trims and clips at a surrogate boundary", () => {
-  assert.equal(pageText("  Price\r\n\tcard\u000b\u000c here\u2028and\u2029there  ", 100), "Price card here and there");
+  assert.equal(
+    pageText("  Price\r\n\tcard\u000b\u000c here\u2028and\u2029there  ", 100),
+    "Price card here and there",
+  );
   assert.equal(pageText("a\u0000b\u007fc\u202ed\u200be\u2066f", 100), "abcdef");
   assert.equal(pageText("\n\n", 10), "");
   // "😀" is two code units: a cap that lands inside it keeps the whole pair or none of it.

@@ -6,6 +6,7 @@ import { isNoWorkspace } from "./no-workspace";
 import type { SkillSource } from "../shared/slash-commands";
 import type { McpServer, Workspace } from "./types";
 import type { WorkspaceSkillChoice } from "../../main/services/skill-registry";
+import { settingsPathLabel } from "./settings-section";
 
 export type WorkspaceSettingsTab = "general" | "skills" | "connectors";
 
@@ -48,7 +49,7 @@ export function connectorRowView(server: McpServer, offHere: boolean): Connector
     return {
       on: false,
       lockedBySettings: true,
-      note: "Off for the model in Settings → Connectors",
+      note: `Off for the model in ${settingsPathLabel("mcp")}`,
       tone: "muted",
     };
   }

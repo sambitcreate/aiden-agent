@@ -13,6 +13,7 @@ export interface QuickChatPreloadTransport {
   invoke: <T>(channel: string, ...args: unknown[]) => Promise<T>;
   onNotification: (channel: string, callback: (payload: unknown) => void) => () => void;
   getPathForFile: (file: File) => string;
+  compactStage?: boolean;
 }
 
 function assertMicrophoneMediaType(mediaType: unknown): "microphone" {
@@ -30,10 +31,7 @@ export function createQuickChatPreloadApi(transport: QuickChatPreloadTransport) 
     return transport.invoke<T>(channel, ...args);
   }
 
-  function onNotification(
-    channel: string,
-    callback: (payload: unknown) => void,
-  ): () => void {
+  function onNotification(channel: string, callback: (payload: unknown) => void): () => void {
     if (!QUICK_CHAT_NOTIFICATION_CHANNELS.has(channel)) {
       throw new Error(`Notification is not available to quick chat: ${channel}`);
     }
@@ -41,6 +39,7 @@ export function createQuickChatPreloadApi(transport: QuickChatPreloadTransport) 
   }
 
   return {
+    window: { compactStage: transport.compactStage === true },
     ipc: { invoke, onNotification },
     attachments: createAttachmentPreloadBridge({
       invoke: transport.invoke,

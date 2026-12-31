@@ -1,0 +1,7 @@
+{
+  "id": "js-multi-file-bug",
+  "title": "Fix a cart total bug across modules",
+  "category": "bugfix",
+  "prompt": "`node --test` fails in this project: the cart total is wrong when a discount code is applied.\n Find the root cause and fix it. Do not change the tests.",
+  "timeoutSec": 600
+}

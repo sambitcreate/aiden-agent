@@ -71,7 +71,10 @@ export function useDesignCommentTray(chatId: string): DesignCommentTray | null {
 export function rememberCommentCrop(chatId: string, commentId: string, dataUrl: string): void {
   const match = /^data:(image\/png|image\/jpeg);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(dataUrl);
   if (!match) return;
-  crops.set(cropKey(chatId, commentId), { mimeType: match[1] as DesignCommentCrop["mimeType"], data: match[2]! });
+  crops.set(cropKey(chatId, commentId), {
+    mimeType: match[1] as DesignCommentCrop["mimeType"],
+    data: match[2]!,
+  });
 }
 
 export function forgetCommentCrops(chatId: string, commentIds: readonly string[]): void {
@@ -112,13 +115,24 @@ export function fitDesignBlockAttachments(input: {
   const remaining = attachmentInlineBytesRemaining(input.existing);
   const offered = input.supportsImages
     ? input.items.flatMap((item, index) =>
-        item.picture ? [{ itemId: item.id, index, crop: item.picture, name: input.pictureName(index, item.picture.mimeType) }] : [],
+        item.picture
+          ? [
+              {
+                itemId: item.id,
+                index,
+                crop: item.picture,
+                name: input.pictureName(index, item.picture.mimeType),
+              },
+            ]
+          : [],
       )
     : [];
   // Naming a picture only lengthens the block, so the block naming every
   // offered picture bounds the one that goes: pictures are fitted in the room
   // that leaves, then the block names the ones that fit.
-  const widest = byteLength(input.block(Object.fromEntries(offered.map((picture) => [picture.itemId, picture.name]))));
+  const widest = byteLength(
+    input.block(Object.fromEntries(offered.map((picture) => [picture.itemId, picture.name]))),
+  );
   let pictureSlots = slots - 1;
   let pictureBytes = remaining - widest;
   const chosen: typeof offered = [];
@@ -129,19 +143,30 @@ export function fitDesignBlockAttachments(input: {
     pictureSlots -= 1;
     pictureBytes -= bytes;
   }
-  const block = input.block(Object.fromEntries(chosen.map((picture) => [picture.itemId, picture.name])));
+  const block = input.block(
+    Object.fromEntries(chosen.map((picture) => [picture.itemId, picture.name])),
+  );
   const size = byteLength(block);
   if (slots < 1 || size > remaining) return null;
   return [
-    { id: `${input.id}-${input.textId}`, name: input.textName, kind: "text", mimeType: "text/plain", text: block, size },
-    ...chosen.map((picture): Attachment => ({
-      id: `${input.id}-${input.pictureId(picture.index)}`,
-      name: picture.name,
-      kind: "image",
-      mimeType: picture.crop.mimeType,
-      data: picture.crop.data,
-      size: base64Bytes(picture.crop.data),
-    })),
+    {
+      id: `${input.id}-${input.textId}`,
+      name: input.textName,
+      kind: "text",
+      mimeType: "text/plain",
+      text: block,
+      size,
+    },
+    ...chosen.map(
+      (picture): Attachment => ({
+        id: `${input.id}-${input.pictureId(picture.index)}`,
+        name: picture.name,
+        kind: "image",
+        mimeType: picture.crop.mimeType,
+        data: picture.crop.data,
+        size: base64Bytes(picture.crop.data),
+      }),
+    ),
   ];
 }
 
@@ -162,7 +187,8 @@ export function designCommentAttachments(input: {
     id: input.id,
     textName: "Design comments.txt",
     textId: "comments",
-    pictureName: (index, mimeType) => `Design comment ${index + 1}.${mimeType === "image/png" ? "png" : "jpg"}`,
+    pictureName: (index, mimeType) =>
+      `Design comment ${index + 1}.${mimeType === "image/png" ? "png" : "jpg"}`,
     pictureId: (index) => `picture-${index + 1}`,
   });
 }

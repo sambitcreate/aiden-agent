@@ -47,6 +47,14 @@ export type VisualViewerPayload =
 /** Messages the page sends to its native host. A closed set: hosts ignore anything else. */
 export type VisualViewerNativeMessage =
   | { type: "ready" }
+  /**
+   * The page's natural height in CSS pixels (its content plus the page's own
+   * padding), sent before `ready` and again whenever it changes, so a phone
+   * can draw the visual inline in its chat row at that height. Phones that
+   * predate it ignore it; a phone that sees `ready` with no height first is
+   * talking to an older Mac and keeps the snapshot.
+   */
+  | { type: "resize"; height: number }
   | { type: "prompt"; text: string }
   | { type: "openUrl"; url: string };
 
@@ -59,7 +67,10 @@ interface NativeChannels {
  * Sends a message to whichever native host loaded the page. Returns false in a
  * plain browser (no channel), so callers can fall back or do nothing.
  */
-export function postVisualViewerMessage(message: VisualViewerNativeMessage, target: unknown = globalThis): boolean {
+export function postVisualViewerMessage(
+  message: VisualViewerNativeMessage,
+  target: unknown = globalThis,
+): boolean {
   const channels = target as NativeChannels;
   const ios = channels.webkit?.messageHandlers?.[VISUAL_VIEWER_IOS_HANDLER];
   if (ios) {

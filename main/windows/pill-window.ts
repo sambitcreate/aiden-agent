@@ -3,12 +3,12 @@
 // focused while global dictation runs. Recording capture happens in this
 // window's renderer, so dictation works even when the main window is closed.
 
-import { BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
 import { PILL_NOTIFICATION_CHANNELS } from "../../renderer/pill-preload-channels.js";
 import type { IpcMainInvokeEvent } from "electron";
 import { getPillPreloadPath, getWindowUrl } from "./window-paths.js";
-import { isTrustedPillSender } from "./pill-window-security.js";
-import { shouldPositionDictationPill } from "./pill-window-platform.js";
+import { isTrustedAuxSender } from "./aux-window-security.js";
+import { canPositionFloatingWindowFor } from "./pill-window-platform.js";
 import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 
 const PILL_WIDTH = 280;
@@ -23,7 +23,7 @@ let loadingWindow: BrowserWindow | null = null;
 let pillUrl = "";
 
 function positionPill(window: BrowserWindow): void {
-  if (!shouldPositionDictationPill()) return;
+  if (!canPositionFloatingWindowFor(app.commandLine)) return;
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const { workArea } = display;
   window.setBounds({
@@ -36,6 +36,7 @@ function positionPill(window: BrowserWindow): void {
 
 async function createPillWindow(): Promise<BrowserWindow> {
   const window = new BrowserWindow({
+    title: "Aiden Dictation",
     width: PILL_WIDTH,
     height: PILL_HEIGHT,
     frame: false,
@@ -90,8 +91,8 @@ async function createPillWindow(): Promise<BrowserWindow> {
   const url = getWindowUrl("pill.html");
   pillUrl = url;
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, destination) => {
-    if (destination !== pillUrl) event.preventDefault();
+  window.webContents.on("will-navigate", (event) => {
+    if (event.url !== pillUrl) event.preventDefault();
   });
   logger.info("pill", "Loading dictation pill", { url });
   void window.loadURL(url);
@@ -148,7 +149,7 @@ export function isCurrentPillEvent(event: IpcMainInvokeEvent): boolean {
   const current = pillWindow && !pillWindow.isDestroyed() ? pillWindow.webContents.id : null;
   const frame = event.senderFrame;
   if (!frame) return false;
-  return isTrustedPillSender(current, pillUrl, {
+  return isTrustedAuxSender(current, pillUrl, {
     webContentsId: event.sender.id,
     frameUrl: frame.url,
     isMainFrame: frame === event.sender.mainFrame,
@@ -156,4 +157,4 @@ export function isCurrentPillEvent(event: IpcMainInvokeEvent): boolean {
 }
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
-registerLoadedSubsystem("pillWindow", { destroyPill });
+registerLoadedSubsystem("pillWindow", { destroyPill, isCurrentPillEvent });

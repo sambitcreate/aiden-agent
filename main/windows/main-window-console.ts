@@ -12,20 +12,32 @@
 
 import type { AppFrameDialogKind } from "../../renderer/shared/design-canvas/app-frame-events.js";
 import type { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame-registry.js";
-import { appFrameRef, mainFrameIdOf, type FrameLike } from "../services/design-canvas/app-frames/app-frame-ref.js";
+import {
+  appFrameRef,
+  mainFrameIdOf,
+  type FrameLike,
+} from "../services/design-canvas/app-frames/app-frame-ref.js";
 
 const LIVE_MARKER =
   /^\[aiden-live\] (microphone-ready|input-first-packet|output-first-packet|playback-started|playback-failed|cue-connected|cue-disconnected|cue-failed)$/u;
 const LIVE_BUDGET = 200;
 const DIALOG_EVERY_MS = 5_000;
 // "Ignored call to 'alert()'. The document is sandboxed, and the 'allow-modals' keyword is not set."
-const SANDBOXED_DIALOG = /^Ignored call to '(alert|confirm|prompt|print)\(\)'\. The document is sandboxed/u;
-const SANDBOXED_UNLOAD = /^Blocked (?:attempt to show a 'beforeunload' confirmation panel|.*beforeunload.*) .*sandboxed/u;
+const SANDBOXED_DIALOG =
+  /^Ignored call to '(alert|confirm|prompt|print)\(\)'\. The document is sandboxed/u;
+const SANDBOXED_UNLOAD =
+  /^Blocked (?:attempt to show a 'beforeunload' confirmation panel|.*beforeunload.*) .*sandboxed/u;
 
 export type ConsoleContents = {
   readonly mainFrame: { readonly frameTreeNodeId: number };
-  on(event: "console-message", listener: (details: { message: string; frame?: FrameLike | null }) => void): unknown;
-  removeListener(event: "console-message", listener: (details: { message: string; frame?: FrameLike | null }) => void): unknown;
+  on(
+    event: "console-message",
+    listener: (details: { message: string; frame?: FrameLike | null }) => void,
+  ): unknown;
+  removeListener(
+    event: "console-message",
+    listener: (details: { message: string; frame?: FrameLike | null }) => void,
+  ): unknown;
 };
 
 export type MainWindowConsoleDeps = {
@@ -41,7 +53,10 @@ function dialogKind(message: string): AppFrameDialogKind | null {
   return SANDBOXED_UNLOAD.test(message) ? "beforeunload" : null;
 }
 
-export function installMainWindowConsole(contents: ConsoleContents, deps: MainWindowConsoleDeps): () => void {
+export function installMainWindowConsole(
+  contents: ConsoleContents,
+  deps: MainWindowConsoleDeps,
+): () => void {
   const now = deps.now ?? Date.now;
   let liveCount = 0;
   const lastDialog = new Map<string, number>();

@@ -20,6 +20,7 @@ import {
   planCloudChunks,
   transcribeCloudChunks,
 } from "./cloud-transcription-chunks";
+import { settingsPathLabel } from "./settings-section";
 
 export interface TranscribeOptions {
   provider: VoiceProvider;
@@ -134,13 +135,18 @@ export function transcribePcm16(
   pcm: Int16Array<ArrayBuffer>,
   options: Omit<TranscribeOptions, "provider" | "model">,
 ): Promise<string> {
-  return withTranscriptionDeadline({ ...options, provider: "local" }, async (scoped, beforeDispatch) => {
-    if (!scoped.localModel) {
-      throw new Error("Download and select an on-device model in Settings → Voice & Speech.");
-    }
-    beforeDispatch();
-    return (await voiceApi.transcribeLocal(pcm.buffer, scoped.localModel, scoped.operationId)).trim();
-  });
+  return withTranscriptionDeadline(
+    { ...options, provider: "local" },
+    async (scoped, beforeDispatch) => {
+      if (!scoped.localModel) {
+        throw new Error(`Download and select an on-device model in ${settingsPathLabel("voice")}.`);
+      }
+      beforeDispatch();
+      return (
+        await voiceApi.transcribeLocal(pcm.buffer, scoped.localModel, scoped.operationId)
+      ).trim();
+    },
+  );
 }
 
 function withTranscriptionDeadline(
@@ -157,8 +163,9 @@ function withTranscriptionDeadline(
   const signal = options.signal
     ? AbortSignal.any([options.signal, timeoutController.signal])
     : timeoutController.signal;
-  const deadline = new DictationDeadline(transcriptionBudgetMs(options.provider, options.audioSeconds), () =>
-    performance.now(),
+  const deadline = new DictationDeadline(
+    transcriptionBudgetMs(options.provider, options.audioSeconds),
+    () => performance.now(),
   );
   const onTimeout = () => {
     if (timeoutController.signal.aborted) return;
@@ -187,7 +194,7 @@ async function convertAndTranscribeBlob(
   const operationId = options.operationId;
   if (options.provider === "local") {
     if (!options.localModel) {
-      throw new Error("Download and select an on-device model in Settings → Voice & Speech.");
+      throw new Error(`Download and select an on-device model in ${settingsPathLabel("voice")}.`);
     }
     const pcm = float32ToPcm16(await blobToMono16k(blob));
     beforeDispatch();
@@ -206,7 +213,13 @@ async function convertAndTranscribeBlob(
       const wav = bytesToBase64(encodeMonoPcm16Wav(samples, CLOUD_CHUNK_SAMPLE_RATE));
       beforeDispatch();
       return (
-        await voiceApi.transcribe(wav, "audio/wav", "gemini", GEMINI_TRANSCRIPTION_MODEL, operationId)
+        await voiceApi.transcribe(
+          wav,
+          "audio/wav",
+          "gemini",
+          GEMINI_TRANSCRIPTION_MODEL,
+          operationId,
+        )
       ).trim();
     }
   }
@@ -221,7 +234,9 @@ async function convertAndTranscribeBlob(
   }
   const base64 = await blobToBase64(blob);
   beforeDispatch();
-  return (await voiceApi.transcribe(base64, blob.type, "openai", options.model, operationId)).trim();
+  return (
+    await voiceApi.transcribe(base64, blob.type, "openai", options.model, operationId)
+  ).trim();
 }
 
 async function transcribeChunkedCloudAudio(
@@ -235,7 +250,9 @@ async function transcribeChunkedCloudAudio(
     chunks.length,
     async (index, attempt, signal) => {
       const chunk = chunks[index]!;
-      const wav = bytesToBase64(encodeMonoPcm16Wav(samples.subarray(chunk.start, chunk.end), CLOUD_CHUNK_SAMPLE_RATE));
+      const wav = bytesToBase64(
+        encodeMonoPcm16Wav(samples.subarray(chunk.start, chunk.end), CLOUD_CHUNK_SAMPLE_RATE),
+      );
       signal.throwIfAborted();
       // Each request has its own identity, so a cancel or timeout reaches every one in flight.
       const chunkOperationId = `${options.operationId}-c${index}-${attempt}`;

@@ -3,7 +3,10 @@
 // borders (docs/design-guide.md).
 
 import { AlertCircle, CheckCircle2 } from "lucide-react";
-import { readyForDevStaleSummary, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
+import {
+  readyForDevStaleSummary,
+  readyForDevStatus,
+} from "../../shared/design-canvas/ready-for-dev";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
 
 export function ReadyForDevBadge({
@@ -21,7 +24,8 @@ export function ReadyForDevBadge({
   const status = readyForDevStatus(frame, { lastSavedAtMs, openComments });
   if (status.state === "none") return null;
   const who = status.markedBy === "aiden" ? "Aiden" : "you";
-  const staleDetail = status.state === "stale" ? readyForDevStaleSummary(status.reasons, openComments) : "";
+  const staleDetail =
+    status.state === "stale" ? readyForDevStaleSummary(status.reasons, openComments) : "";
   const title =
     status.state === "stale"
       ? `Needs re-review${staleDetail ? ` (${staleDetail})` : ""} · marked ready by ${who}`
@@ -39,10 +43,16 @@ export function ReadyForDevBadge({
       data-ready-for-dev-state={status.state}
       title={title}
       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-small font-medium ${
-        status.state === "stale" ? "bg-status-warning-surface text-status-warning" : "bg-status-green-surface text-status-green"
+        status.state === "stale"
+          ? "bg-status-warning-surface text-status-warning"
+          : "bg-status-green-surface text-status-green"
       }`}
     >
-      {status.state === "stale" ? <AlertCircle aria-hidden className="size-3 shrink-0" /> : <CheckCircle2 aria-hidden className="size-3 shrink-0" />}
+      {status.state === "stale" ? (
+        <AlertCircle aria-hidden className="size-3 shrink-0" />
+      ) : (
+        <CheckCircle2 aria-hidden className="size-3 shrink-0" />
+      )}
       <span>{label}</span>
     </span>
   );

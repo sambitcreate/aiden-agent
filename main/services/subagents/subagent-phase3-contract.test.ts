@@ -16,18 +16,27 @@ async function source(relativePath: string): Promise<string> {
 }
 
 function ipcHandlerStart(contents: string, channel: string): number {
+  const propIndex = contents.indexOf(`"${channel}": {`);
+  if (propIndex >= 0) return propIndex;
   const channelIndex = contents.indexOf(`"${channel}"`);
   assert.ok(channelIndex >= 0, `Missing IPC handler for ${channel}`);
-  const start = contents.lastIndexOf("ipcMain.handle", channelIndex);
+  const start = Math.max(
+    contents.lastIndexOf("trustedIpc.handle", channelIndex),
+    contents.lastIndexOf("ipcMain.handle", channelIndex),
+  );
   assert.ok(start >= 0, `Missing IPC registration for ${channel}`);
   return start;
 }
 
 function ipcHandlerSource(contents: string, channel: string): string {
-  const channelIndex = contents.indexOf(`"${channel}"`);
   const start = ipcHandlerStart(contents, channel);
-  const next = contents.indexOf("ipcMain.handle", channelIndex + channel.length + 2);
-  return contents.slice(start, next === -1 ? undefined : next);
+  const afterHeader = start + channel.length + 4;
+  const rest = contents.slice(afterHeader);
+  const nextProp = rest.search(/\n {2,8}"[a-zA-Z0-9_-]+:[a-zA-Z0-9_:-]+": \{/u);
+  const nextCall = rest.search(/(?:mainTrustedIpc|trustedIpc|ipcMain)\.handle\(/u);
+  const offsets = [nextProp, nextCall].filter((idx) => idx >= 0);
+  const next = offsets.length > 0 ? afterHeader + Math.min(...offsets) : undefined;
+  return contents.slice(start, next);
 }
 
 test("live child snapshots are durable before owner-bound renderer delivery", async () => {
@@ -40,7 +49,10 @@ test("live child snapshots are durable before owner-bound renderer delivery", as
   assert.ok(prepare >= 0);
   assert.ok(persist >= 0);
   assert.ok(notify > persist);
-  assert.match(llm, /await subagentSupervisor\?\.flush\([^)]*\);[\s\S]{0,500}chatStore\.appendMessage/u);
+  assert.match(
+    llm,
+    /await subagentSupervisor\?\.flush\([^)]*\);[\s\S]{0,500}chatStore\.appendMessage/u,
+  );
 });
 
 test("historical inspector reads require a live document and matching chat owner", async () => {
@@ -122,7 +134,7 @@ test("chat removal deletes private child history before the chat can disappear",
   ]);
   assert.match(
     handler,
-    /const chatId = asString\(id, "id"\);[\s\S]*const result = chat\?\.botId[\s\S]*botApplicationService\.deleteChat\([\s\S]*chatApplicationService\.remove\(chatId\b[\s\S]*return result/u,
+    /const chatId = asString\(id, "id"\);[\s\S]*const result =\s*chat\?\.botId[\s\S]*botApplicationService\.deleteChat\([\s\S]*chatApplicationService\.remove\(chatId\b[\s\S]*return result/u,
   );
   const beginDeletion = applicationService.indexOf("deps.llmClient.beginChatDeletion(chatId)");
   const cancel = applicationService.indexOf("deps.llmClient.cancelChat(chatId)");
@@ -157,7 +169,7 @@ test("chat removal deletes private child history before the chat can disappear",
     admissionCheck,
   );
   const requireExistingChat = llm.indexOf(
-    "await chatStore.get(params.chatId)",
+    "await chatStore.getWithImageReferences(params.chatId)",
     registerInitialization,
   );
   assert.ok(admissionCheck >= 0);
@@ -215,7 +227,7 @@ test("empty-chat workspace moves serialize against generation authority and term
     source("main/services/chat-store-core.ts"),
   ]);
 
-  const moveHandler = handler.indexOf('ipcMain.handle(\n    "chats:moveEmptyToWorkspace"');
+  const moveHandler = handler.indexOf('"chats:moveEmptyToWorkspace": {');
   assert.match(handler.slice(moveHandler), /chatApplicationService\.moveEmptyToWorkspace\(/u);
   const beginMove = applicationService.indexOf("deps.llmClient.beginChatWorkspaceChange(chatId)");
   const workspaceLookup = applicationService.indexOf(
@@ -288,10 +300,7 @@ test("renderer message appends serialize against detached terminal persistence",
     schedule,
     /beginSurfaceGeneration\(llmClient\.beginChatTurn\.bind\(llmClient\), surface\)[\s\S]{0,900}chatStore\.appendMessage\([\s\S]{0,1600}startSurfaceGeneration\(/u,
   );
-  assert.match(
-    surfaces,
-    /return beginChatTurn\(entry\.chatId, entry\.turnId, entry\.ownerId\)/u,
-  );
+  assert.match(surfaces, /return beginChatTurn\(entry\.chatId, entry\.turnId, entry\.ownerId\)/u);
   assert.match(surfaces, /turnId: input\.streamId/u);
   assert.match(
     schedule,
@@ -304,7 +313,7 @@ test("renderer message appends serialize against detached terminal persistence",
   );
   assert.match(
     handler,
-    /"chats:waitUntilIdle"[\s\S]{0,180}chatApplicationService\.waitUntilIdle\(asString\(id, "id"\)\)/u,
+    /"chats:waitUntilIdle": \{[\s\S]{0,180}asString\(id, "id"\)[\s\S]{0,180}chatApplicationService\.waitUntilIdle\(id\)/u,
   );
   const applicationService = await source("main/services/chat-application-service.ts");
   assert.match(applicationService, /return deps\.llmClient\.waitForChatIdle\(chatId\)/u);
@@ -324,8 +333,8 @@ test("renderer turn tokens cross append and generation IPC without an admission 
   assert.match(ipc, /"chat:start",\s*streamId,\s*params,\s*messageTurnId/u);
   const turn = pane.indexOf("const messageTurnId = createChatTurnId()");
   const append = pane.indexOf("turnId: messageTurnId", turn);
-  const generation = pane.indexOf("runGeneration(messageTurnId)", append);
-  assert.ok(turn >= 0 && append > turn && generation > append);
+  const generation = pane.slice(append).search(/runGeneration\(\s*messageTurnId(?:\s*,|\s*\))/u);
+  assert.ok(turn >= 0 && append > turn && generation > 0);
 });
 
 test("main announces normalized settlement only after generation ownership exits", async () => {
@@ -343,17 +352,17 @@ test("main announces normalized settlement only after generation ownership exits
 
 test("replacement chat reads mark bounded wait timeouts for retained renderer reconciliation", async () => {
   const [handler, llm] = await Promise.all([
-    source("main/handlers/chats.ts"),
+    source("main/handlers/chats-read.ts"),
     source("main/services/llm-client.ts"),
   ]);
   const getHandler = ipcHandlerStart(handler, "chats:get");
   assert.ok(getHandler >= 0);
-  assert.match(handler.slice(getHandler), /chatApplicationService\.get\((?:asString\(id, "id"\)|chatId)\)/u);
+  assert.match(
+    handler.slice(getHandler),
+    /readDesktopChatForRenderer\((?:asString\(id, "id"\)|chatId)\)/u,
+  );
 
-  const runReadScenario = async (scenario: {
-    inactiveChecks: boolean[];
-    waitResult: boolean;
-  }) => {
+  const runReadScenario = async (scenario: { inactiveChecks: boolean[]; waitResult: boolean }) => {
     const events: string[] = [];
     let checkIndex = 0;
     const service = createChatApplicationService({
@@ -402,6 +411,7 @@ test("replacement chat reads mark bounded wait timeouts for retained renderer re
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: true }),
@@ -519,7 +529,9 @@ test("persisted chat workspace ownership closes generation admission before setu
     source("main/handlers/workspaces.ts"),
     source("main/services/workspace-application-service.ts"),
   ]);
-  const chatRead = llm.indexOf("const chat = await chatStore.get(params.chatId)");
+  const chatRead = llm.indexOf(
+    "const chat = await chatStore.getWithImageReferences(params.chatId)",
+  );
   const authority = llm.indexOf("authoritativeChatWorkspaceId(", chatRead);
   const bindInitialization = llm.indexOf(
     "initialization.workspaceId = authoritativeWorkspaceId",
@@ -541,7 +553,7 @@ test("persisted chat workspace ownership closes generation admission before setu
   const updateHandler = ipcHandlerStart(workspaces, "workspaces:update");
   assert.match(
     workspaces.slice(updateHandler),
-    /workspaceApplicationService\.update\(asString\(id, "id"\), patch\)/u,
+    /asString\(id, "id"\)[\s\S]{0,200}workspaceApplicationService\.update\(id, patch\)/u,
   );
   const beginMutation = workspaceApplicationService.indexOf("deps.workspaceMutationGate.begin(id)");
   const drainWorkspaceOperations = workspaceApplicationService.indexOf(
@@ -612,7 +624,8 @@ test("managed worktree deletion and terminal creation share workspace mutation a
   assert.match(terminal, /async \(\) => \{[\s\S]+const latest = await workspaceFolder/u);
   const revalidate = terminalService.indexOf("await revalidateAccess?.()");
   const finalAbortCheck = terminalService.indexOf("if (ownerInvalidated())", revalidate);
-  const spawn = terminalService.indexOf("const { pty,", finalAbortCheck);
+  const spawnMatch = /const \{\s*pty,/u.exec(terminalService.slice(finalAbortCheck));
+  const spawn = spawnMatch ? finalAbortCheck + spawnMatch.index : -1;
   assert.ok(revalidate >= 0);
   assert.ok(finalAbortCheck > revalidate);
   assert.ok(spawn > finalAbortCheck);
@@ -709,7 +722,9 @@ test("managed worktree cleanup is root-bound, resumable, and packaged as signed 
     packageJson,
     /"from": "build\/native\/aiden-worktree-remover"[\s\S]+"to": "Helpers\/aiden-worktree-remover"/u,
   );
-  const preparation = JSON.parse(packageJson).scripts["pretest:subagents"].split(/\s*&&\s*/u) as string[];
+  const preparation = JSON.parse(packageJson).scripts["pretest:subagents"].split(
+    /\s*&&\s*/u,
+  ) as string[];
   const firstTest = preparation.findIndex((command) => command.startsWith("npm run test:"));
   assert.ok(firstTest >= 0, "the subagent preparation chain must lead into its test suites");
   for (const command of ["npm run build:worktree-remover", "npm run build:subagent-run-store"]) {
@@ -820,7 +835,7 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const updateHandler = ipcHandlerStart(workspaces, "workspaces:update");
   assert.match(
     workspaces.slice(updateHandler),
-    /workspaceApplicationService\.update\(asString\(id, "id"\), patch\)/u,
+    /asString\(id, "id"\)[\s\S]{0,200}workspaceApplicationService\.update\(id, patch\)/u,
   );
   const updateMethod = workspaceApplicationService.indexOf("async update(");
   const permissionChange = workspaceApplicationService.indexOf(
@@ -867,7 +882,7 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const removeHandler = ipcHandlerStart(workspaces, "workspaces:remove");
   assert.match(
     workspaces.slice(removeHandler),
-    /workspaceApplicationService\.remove\(asString\(id, "id"\)\)/u,
+    /asString\(id, "id"\)[\s\S]{0,160}workspaceApplicationService\.remove\(id\)/u,
   );
   const removeMethod = workspaceApplicationService.indexOf("async remove(");
   const removeTerminalClose = workspaceApplicationService.indexOf(
@@ -978,11 +993,11 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const readyToShow = main.indexOf('createdWindow.once("ready-to-show"', renderProcessGone);
   assert.match(
     main.slice(didStartLoading, renderProcessGone),
-    /terminalService\.closeForWebContents\(createdWebContentsId\)/u,
+    /terminalService\.detachForWebContents\(createdWebContentsId\)/u,
   );
   assert.match(
     main.slice(renderProcessGone, readyToShow),
-    /terminalService\.closeForWebContents\(createdWebContentsId\)/u,
+    /terminalService\.detachForWebContents\(createdWebContentsId\)/u,
   );
 });
 

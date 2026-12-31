@@ -15,7 +15,10 @@ import type { ConnectCardEntry } from "./bot-connections.js";
 import type { AskUserQuestionV1 } from "./ask-user-question.js";
 import type { BotMemorySource, BotMemoryTarget } from "./bot-memory.js";
 import type { BotIssue, BotIssueResolution } from "./bot-issues.js";
-import type { BotRoutineProposalEntryData, BotRoutineProposalStatus } from "./bot-routine-proposals.js";
+import type {
+  BotRoutineProposalEntryData,
+  BotRoutineProposalStatus,
+} from "./bot-routine-proposals.js";
 import {
   botHandoffResultLine,
   type BotHandoffKind,
@@ -27,6 +30,57 @@ export type { BotSessionState };
 
 /** The exact reply a routine gives when it has nothing new; kept, never shown. */
 export const BOT_SILENT_REPLY = "[SILENT]";
+
+const SILENT_REPLY_MAX_CHARS = 32;
+const SILENT_REPLY_PHRASES = [
+  "silent",
+  "no update",
+  "no updates",
+  "routine no update",
+  "no reply",
+] as const;
+const SILENT_REPLY_PHRASE_SET: ReadonlySet<string> = new Set(SILENT_REPLY_PHRASES);
+const SILENT_REPLY_OPENER_RE = /^[([<{`]/u;
+const SILENT_REPLY_BRACKETS_ONLY_RE = /^[()[\]{}<>\s]+$/u;
+const SILENT_REPLY_JOINED_TOKEN_RE = /^[a-z]+(?:[_-][a-z]+)+$/iu;
+
+function normalizeSilentPhrase(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+}
+
+/**
+ * Matches exact `[SILENT]` plus short marker-shaped lookalikes (<= 32 chars),
+ * such as `[silent]`, `[[SILENT]]`, `[NO_UPDATE]`, `(no update)`, `[[]]`, or
+ * `<!-- routine_no_update -->`, while keeping genuine short prose visible.
+ */
+export function isSilentReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed === BOT_SILENT_REPLY) return true;
+  if (trimmed.length > SILENT_REPLY_MAX_CHARS) return false;
+  if (SILENT_REPLY_BRACKETS_ONLY_RE.test(trimmed)) return true;
+  if (!SILENT_REPLY_OPENER_RE.test(trimmed) && !SILENT_REPLY_JOINED_TOKEN_RE.test(trimmed)) {
+    return false;
+  }
+  return SILENT_REPLY_PHRASE_SET.has(normalizeSilentPhrase(trimmed));
+}
+
+/**
+ * True while an in-flight streaming partial starts with a marker opener and
+ * could still complete into a silent reply within 32 characters.
+ */
+export function mayBecomeSilentReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > SILENT_REPLY_MAX_CHARS) return false;
+  if (!SILENT_REPLY_OPENER_RE.test(trimmed)) return false;
+  if (isSilentReply(trimmed)) return true;
+  const normalized = normalizeSilentPhrase(trimmed);
+  if (!normalized) return true;
+  return SILENT_REPLY_PHRASES.some((phrase) => phrase.startsWith(normalized));
+}
 
 /** A question the Bot is waiting on: the A–E quick-reply card. One per Bot at a time. */
 export interface BotPendingQuestion {
@@ -73,8 +127,26 @@ export interface BotTranscriptToolCall {
 export type BotToolResultStatus = "ok" | "failed" | "blocked" | "stopped";
 
 export type BotTranscriptEntry =
-  | { id: string; type: "peer"; exchangeId: string; direction: "sent" | "received"; peerBotId: string; peerName: string; messageKind: "request" | "question" | "status" | "fyi" | "result"; final?: true; at?: number }
-  | { id: string; type: "bot_message"; kind: "request" | "reply"; botId: string; botName: string; text: string; at?: number }
+  | {
+      id: string;
+      type: "peer";
+      exchangeId: string;
+      direction: "sent" | "received";
+      peerBotId: string;
+      peerName: string;
+      messageKind: "request" | "question" | "status" | "fyi" | "result";
+      final?: true;
+      at?: number;
+    }
+  | {
+      id: string;
+      type: "bot_message";
+      kind: "request" | "reply";
+      botId: string;
+      botName: string;
+      text: string;
+      at?: number;
+    }
   | { id: string; type: "bot_message_status"; data: BotMessageStatusEntryData; at?: number }
   | {
       id: string;
@@ -252,6 +324,18 @@ export type BotTranscriptEntry =
       since: number;
       routines: { routineId: string; name: string; count: number }[];
       at?: number;
+    }
+  /** Bounded report posted to main chat when an isolated routine finishes with actionable output. */
+  | {
+      id: string;
+      type: "routine_report";
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at?: number;
     };
 
 /** What a failed turn says, on every client. */
@@ -278,7 +362,9 @@ export function botRetryableFailedTurn(
  * failed turn (a provider or tool failure; the session itself is idle again), `stopped` when
  * the person stopped the reply (an aborted answer, or a tool the stop cut short), else null.
  */
-export function botLastTurnEnd(entries: readonly BotTranscriptEntry[]): "failed" | "stopped" | null {
+export function botLastTurnEnd(
+  entries: readonly BotTranscriptEntry[],
+): "failed" | "stopped" | null {
   const last = entries[entries.length - 1];
   if (last?.type === "failed_turn") return "failed";
   if (last?.type === "assistant" && last.stopReason === "aborted") return "stopped";
@@ -313,6 +399,14 @@ export interface BotQueuedMessage {
   imageCount: number;
 }
 
+/** A background routine currently executing in its isolated harness. */
+export interface BotActiveRoutine {
+  routineId: string;
+  name: string;
+  submissionId: string;
+  startedAt: number;
+}
+
 export interface BotLiveSnapshot {
   botId: string;
   epoch: string;
@@ -336,6 +430,8 @@ export interface BotLiveSnapshot {
   activity: BotLiveActivity | null;
   /** Messages waiting for the running turn, oldest first. */
   queued: BotQueuedMessage[];
+  /** Routines currently running in their own isolated harnesses. */
+  activeRoutines?: BotActiveRoutine[];
 }
 
 export type BotLiveEventBody =
@@ -348,6 +444,7 @@ export type BotLiveEventBody =
   | { type: "plan"; plan: BotPlanView | null }
   | { type: "activity"; activity: BotLiveActivity | null }
   | { type: "queued"; queued: BotQueuedMessage[] }
+  | { type: "active_routines"; activeRoutines: BotActiveRoutine[] }
   /** Replaces everything: after an overflow, a reopen, or a retroactive change. */
   | { type: "snapshot"; snapshot: BotLiveSnapshot };
 
@@ -377,46 +474,119 @@ export interface BotLiveSummary {
 export const BOT_RECENT_REPLY_LIMIT = 100;
 
 /** Peer input and a turn that delegates are quiet until the host seals the root's final marker. */
-function peerAttention(entries: readonly BotTranscriptEntry[]): { quiet: Set<string>; finals: Map<string, { text: string; at?: number }> } {
-  const quiet = new Set<string>(), finals = new Map<string, { text: string; at?: number }>(), returns = new Map<string, { start: number; end: number }>();
-  let start = 0, unattended = false, activeReturn: { start: number; end: number } | undefined;
+function peerAttention(entries: readonly BotTranscriptEntry[]): {
+  quiet: Set<string>;
+  finals: Map<string, { text: string; at?: number }>;
+} {
+  const quiet = new Set<string>(),
+    finals = new Map<string, { text: string; at?: number }>(),
+    returns = new Map<string, { start: number; end: number }>();
+  let start = 0,
+    unattended = false,
+    activeReturn: { start: number; end: number } | undefined;
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index]!;
-    const input = entry.type === "user" || entry.type === "routine" || entry.type === "peer" && !entry.final && entry.direction === "received" && ["request", "question", "result"].includes(entry.messageKind);
-    if (input) { if (activeReturn) activeReturn.end = index; activeReturn = undefined; start = index; unattended = entry.type === "peer"; if (entry.type === "peer" && entry.messageKind === "result") { activeReturn = { start: index, end: entries.length }; returns.set(entry.exchangeId, activeReturn); } }
-    if (entry.type === "peer" && entry.direction === "sent" && (entry.messageKind === "request" || entry.messageKind === "question")) { unattended = true; for (let previous = start; previous < index; previous++) { const candidate = entries[previous]!; if (candidate.type === "assistant") quiet.add(candidate.id); } }
+    const input =
+      entry.type === "user" ||
+      entry.type === "routine" ||
+      (entry.type === "peer" &&
+        !entry.final &&
+        entry.direction === "received" &&
+        ["request", "question", "result"].includes(entry.messageKind));
+    if (input) {
+      if (activeReturn) activeReturn.end = index;
+      activeReturn = undefined;
+      start = index;
+      unattended = entry.type === "peer";
+      if (entry.type === "peer" && entry.messageKind === "result") {
+        activeReturn = { start: index, end: entries.length };
+        returns.set(entry.exchangeId, activeReturn);
+      }
+    }
+    if (
+      entry.type === "peer" &&
+      entry.direction === "sent" &&
+      (entry.messageKind === "request" || entry.messageKind === "question")
+    ) {
+      unattended = true;
+      for (let previous = start; previous < index; previous++) {
+        const candidate = entries[previous]!;
+        if (candidate.type === "assistant") quiet.add(candidate.id);
+      }
+    }
     if (entry.type === "assistant" && unattended) quiet.add(entry.id);
-    if (entry.type === "peer" && entry.final) { const range = returns.get(entry.exchangeId); let answer: Extract<BotTranscriptEntry, { type: "assistant" }> | undefined; if (range) for (let previous = range.start + 1; previous < Math.min(range.end, index); previous++) { const candidate = entries[previous]!; if (candidate.type === "assistant" && candidate.text.trim()) answer = candidate; } finals.set(entry.id, { text: answer?.text ?? "Delegated task update", ...(entry.at === undefined ? answer?.at === undefined ? {} : { at: answer.at } : { at: entry.at }) }); }
+    if (entry.type === "peer" && entry.final) {
+      const range = returns.get(entry.exchangeId);
+      let answer: Extract<BotTranscriptEntry, { type: "assistant" }> | undefined;
+      if (range)
+        for (let previous = range.start + 1; previous < Math.min(range.end, index); previous++) {
+          const candidate = entries[previous]!;
+          if (candidate.type === "assistant" && candidate.text.trim()) answer = candidate;
+        }
+      finals.set(entry.id, {
+        text: answer?.text ?? "Delegated task update",
+        ...(entry.at === undefined
+          ? answer?.at === undefined
+            ? {}
+            : { at: answer.at }
+          : { at: entry.at }),
+      });
+    }
   }
   return { quiet, finals };
 }
 /** The newest person-facing reply; peer intermediates do not create unread attention. */
 export function botLastReplyAt(entries: readonly BotTranscriptEntry[]): number | null {
-  const attention = peerAttention(entries);
-  for (let index = entries.length - 1; index >= 0; index--) { const entry = entries[index]!, final = attention.finals.get(entry.id); if (final?.at !== undefined) return final.at; if (entry.type === "assistant" && !attention.quiet.has(entry.id) && entry.text.trim() && entry.at !== undefined) return entry.at; }
-  return null;
+  return botRecentReplyTimes(entries, 1)[0] ?? null;
 }
 /** When the newest person-facing replies arrived, newest first, by the same rule as botLastReplyAt. */
-export function botRecentReplyTimes(entries: readonly BotTranscriptEntry[], limit = BOT_RECENT_REPLY_LIMIT): number[] {
+export function botRecentReplyTimes(
+  entries: readonly BotTranscriptEntry[],
+  limit = BOT_RECENT_REPLY_LIMIT,
+): number[] {
   const attention = peerAttention(entries);
   const times: number[] = [];
   for (let index = entries.length - 1; index >= 0 && times.length < limit; index--) {
-    const entry = entries[index]!, final = attention.finals.get(entry.id);
-    if (final?.at !== undefined) times.push(final.at);
-    else if (entry.type === "assistant" && !attention.quiet.has(entry.id) && entry.text.trim() && entry.at !== undefined) times.push(entry.at);
+    const entry = entries[index]!,
+      at =
+        attention.finals.get(entry.id)?.at ??
+        ((entry.type === "routine_report" ||
+          (entry.type === "assistant" && !attention.quiet.has(entry.id))) &&
+        entry.text.trim()
+          ? entry.at
+          : undefined);
+    if (at !== undefined) times.push(at);
   }
   return times;
 }
+function withOptionalAt(text: string, at?: number): { text: string; at?: number } {
+  return at === undefined ? { text } : { text, at };
+}
 /** The last thing worth previewing; full quiet text remains available in the transcript. */
-export function botTranscriptPreview(entries: readonly BotTranscriptEntry[]): { text: string; at?: number } | null {
+export function botTranscriptPreview(
+  entries: readonly BotTranscriptEntry[],
+): { text: string; at?: number } | null {
   const attention = peerAttention(entries);
   for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!, final = attention.finals.get(entry.id); if (final) return { ...final, text: oneLine(final.text) };
-    if (entry.type === "assistant" && !attention.quiet.has(entry.id) && entry.text.trim()) return { text: oneLine(entry.text), ...(entry.at === undefined ? {} : { at: entry.at }) };
-    if (entry.type === "user" && (entry.text.trim() || entry.imageCount > 0)) { const text = entry.text.trim() ? oneLine(entry.text) : entry.imageCount === 1 ? "Photo" : `${entry.imageCount} photos`; return { text, ...(entry.at === undefined ? {} : { at: entry.at }) }; }
-    if (entry.type === "question_answer") return { text: oneLine(entry.text), ...(entry.at === undefined ? {} : { at: entry.at }) };
-    if (entry.type === "handoff_result") return { text: oneLine(botHandoffResultLine(entry)), ...(entry.at === undefined ? {} : { at: entry.at }) };
-    if (entry.type === "routine") return { text: entry.label, ...(entry.at === undefined ? {} : { at: entry.at }) };
+    const entry = entries[index]!,
+      final = attention.finals.get(entry.id);
+    if (final) return { ...final, text: oneLine(final.text) };
+    if (entry.type === "assistant" && !attention.quiet.has(entry.id) && entry.text.trim())
+      return withOptionalAt(oneLine(entry.text), entry.at);
+    if (entry.type === "user" && (entry.text.trim() || entry.imageCount > 0)) {
+      const text = entry.text.trim()
+        ? oneLine(entry.text)
+        : entry.imageCount === 1
+          ? "Photo"
+          : `${entry.imageCount} photos`;
+      return withOptionalAt(text, entry.at);
+    }
+    if (entry.type === "question_answer") return withOptionalAt(oneLine(entry.text), entry.at);
+    if (entry.type === "handoff_result")
+      return withOptionalAt(oneLine(botHandoffResultLine(entry)), entry.at);
+    if (entry.type === "routine_report" && entry.text.trim())
+      return withOptionalAt(oneLine(`${entry.routineName}: ${entry.text}`), entry.at);
+    if (entry.type === "routine") return withOptionalAt(entry.label, entry.at);
   }
   return null;
 }
@@ -429,7 +599,10 @@ function oneLine(text: string): string {
  * Apply one event to a snapshot. Returns null when the event cannot be applied
  * (another epoch, or a gap in `seq`): the caller re-subscribes.
  */
-export function applyBotLiveEvent(snapshot: BotLiveSnapshot, event: BotLiveEvent): BotLiveSnapshot | null {
+export function applyBotLiveEvent(
+  snapshot: BotLiveSnapshot,
+  event: BotLiveEvent,
+): BotLiveSnapshot | null {
   if (event.botId !== snapshot.botId) return snapshot;
   if (event.type === "snapshot") return event.snapshot;
   if (event.epoch !== snapshot.epoch) return null;
@@ -458,5 +631,7 @@ export function applyBotLiveEvent(snapshot: BotLiveSnapshot, event: BotLiveEvent
       return { ...snapshot, seq: event.seq, activity: event.activity };
     case "queued":
       return { ...snapshot, seq: event.seq, queued: event.queued };
+    case "active_routines":
+      return { ...snapshot, seq: event.seq, activeRoutines: event.activeRoutines };
   }
 }

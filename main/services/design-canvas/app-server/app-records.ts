@@ -73,12 +73,23 @@ export interface DesignAppRecords {
     current: string,
   ): Promise<boolean>;
   installOf(workspaceId: string, installRoot: string): Promise<DesignAppInstallRecord | undefined>;
-  markInstall(workspaceId: string, installRoot: string, record: Omit<DesignAppInstallRecord, "at">): Promise<void>;
+  markInstall(
+    workspaceId: string,
+    installRoot: string,
+    record: Omit<DesignAppInstallRecord, "at">,
+  ): Promise<void>;
   portOf(workspaceId: string, appRoot: string): Promise<number | undefined>;
   setPort(workspaceId: string, appRoot: string, port: number): Promise<void>;
   attachOf(workspaceId: string, appRoot: string): Promise<DesignAppAttachRecord | undefined>;
-  approveAttach(workspaceId: string, appRoot: string, record: Omit<DesignAppAttachRecord, "at">): Promise<void>;
-  boardConsentOf(workspaceId: string, appRoot: string): Promise<DesignBoardConsentRecord | undefined>;
+  approveAttach(
+    workspaceId: string,
+    appRoot: string,
+    record: Omit<DesignAppAttachRecord, "at">,
+  ): Promise<void>;
+  boardConsentOf(
+    workspaceId: string,
+    appRoot: string,
+  ): Promise<DesignBoardConsentRecord | undefined>;
   approveBoardShown(
     workspaceId: string,
     appRoot: string,
@@ -92,11 +103,18 @@ export interface DesignAppRecords {
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
-const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isTime = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
 const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 
 function validConsent(value: unknown): value is DesignAppConsentRecord {
-  return isRecord(value) && isString(value.fingerprint) && isString(value.script) && typeof value.installShown === "boolean" && isTime(value.at);
+  return (
+    isRecord(value) &&
+    isString(value.fingerprint) &&
+    isString(value.script) &&
+    typeof value.installShown === "boolean" &&
+    isTime(value.at)
+  );
 }
 
 function validInstall(value: unknown): value is DesignAppInstallRecord {
@@ -111,11 +129,23 @@ function validInstall(value: unknown): value is DesignAppInstallRecord {
 }
 
 function validPort(value: unknown): value is { port: number; at: number } {
-  return isRecord(value) && Number.isInteger(value.port) && (value.port as number) > 0 && (value.port as number) < 65_536 && isTime(value.at);
+  return (
+    isRecord(value) &&
+    Number.isInteger(value.port) &&
+    (value.port as number) > 0 &&
+    (value.port as number) < 65_536 &&
+    isTime(value.at)
+  );
 }
 
 function validAttach(value: unknown): value is DesignAppAttachRecord {
-  return isRecord(value) && isString(value.origin) && isString(value.configUrl) && isString(value.workspaceReal) && isTime(value.at);
+  return (
+    isRecord(value) &&
+    isString(value.origin) &&
+    isString(value.configUrl) &&
+    isString(value.workspaceReal) &&
+    isTime(value.at)
+  );
 }
 
 function validBoardConsent(value: unknown): value is DesignBoardConsentRecord {
@@ -130,7 +160,9 @@ function validBoardConsent(value: unknown): value is DesignBoardConsentRecord {
 
 function entries<T>(value: unknown, valid: (entry: unknown) => entry is T): Record<string, T> {
   if (!isRecord(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, T] => valid(entry[1])));
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, T] => valid(entry[1])),
+  );
 }
 
 function parse(text: string): RecordsFile {
@@ -159,12 +191,20 @@ function parse(text: string): RecordsFile {
 }
 
 /** Keeps the newest `cap` keys by their `at`. */
-function capByAge<T extends { at: number }>(record: Record<string, T>, cap: number): Record<string, T> {
-  const kept = Object.entries(record).sort(([, left], [, right]) => right.at - left.at).slice(0, cap);
+function capByAge<T extends { at: number }>(
+  record: Record<string, T>,
+  cap: number,
+): Record<string, T> {
+  const kept = Object.entries(record)
+    .sort(([, left], [, right]) => right.at - left.at)
+    .slice(0, cap);
   return Object.fromEntries(kept);
 }
 
-export function createDesignAppRecords(file: () => string, options: { now?: () => number } = {}): DesignAppRecords {
+export function createDesignAppRecords(
+  file: () => string,
+  options: { now?: () => number } = {},
+): DesignAppRecords {
   const now = options.now ?? Date.now;
   let tail: Promise<unknown> = Promise.resolve();
   const serial = <T>(run: () => Promise<T>): Promise<T> => {
@@ -183,7 +223,15 @@ export function createDesignAppRecords(file: () => string, options: { now?: () =
     serial(async () => {
       const data = await load();
       const at = now();
-      const records = data.workspaces[workspaceId] ?? { at, consents: {}, installs: {}, ports: {}, attaches: {}, boards: {}, boardPorts: {} };
+      const records = data.workspaces[workspaceId] ?? {
+        at,
+        consents: {},
+        installs: {},
+        ports: {},
+        attaches: {},
+        boards: {},
+        boardPorts: {},
+      };
       change(records, at);
       records.at = at;
       records.consents = capByAge(records.consents, DESIGN_APP_RECORD_CAPS.appRoots);
@@ -198,36 +246,57 @@ export function createDesignAppRecords(file: () => string, options: { now?: () =
     });
   const read = <T>(pick: (data: RecordsFile) => T) => serial(async () => pick(await load()));
   return {
-    consentOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.consents[appRoot]),
+    consentOf: (workspaceId, appRoot) =>
+      read((data) => data.workspaces[workspaceId]?.consents[appRoot]),
     approveShown: (workspaceId, appRoot, consent, shown, current) => {
       if (shown !== current) return Promise.resolve(false);
       return update(workspaceId, (records, at) => {
-        records.consents[appRoot] = { fingerprint: shown, script: consent.script, installShown: consent.installShown, at };
+        records.consents[appRoot] = {
+          fingerprint: shown,
+          script: consent.script,
+          installShown: consent.installShown,
+          at,
+        };
       }).then(() => true);
     },
-    installOf: (workspaceId, installRoot) => read((data) => data.workspaces[workspaceId]?.installs[installRoot]),
+    installOf: (workspaceId, installRoot) =>
+      read((data) => data.workspaces[workspaceId]?.installs[installRoot]),
     markInstall: (workspaceId, installRoot, record) =>
       update(workspaceId, (records, at) => {
         records.installs[installRoot] = { ...record, at };
       }),
-    portOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.ports[appRoot]?.port),
+    portOf: (workspaceId, appRoot) =>
+      read((data) => data.workspaces[workspaceId]?.ports[appRoot]?.port),
     setPort: (workspaceId, appRoot, port) =>
       update(workspaceId, (records, at) => {
         records.ports[appRoot] = { port, at };
       }),
-    attachOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.attaches[appRoot]),
+    attachOf: (workspaceId, appRoot) =>
+      read((data) => data.workspaces[workspaceId]?.attaches[appRoot]),
     approveAttach: (workspaceId, appRoot, record) =>
       update(workspaceId, (records, at) => {
-        records.attaches[appRoot] = { origin: record.origin, configUrl: record.configUrl, workspaceReal: record.workspaceReal, at };
+        records.attaches[appRoot] = {
+          origin: record.origin,
+          configUrl: record.configUrl,
+          workspaceReal: record.workspaceReal,
+          at,
+        };
       }),
-    boardConsentOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.boards[appRoot]),
+    boardConsentOf: (workspaceId, appRoot) =>
+      read((data) => data.workspaces[workspaceId]?.boards[appRoot]),
     approveBoardShown: (workspaceId, appRoot, consent, shown, current) => {
       if (shown !== current) return Promise.resolve(false);
       return update(workspaceId, (records, at) => {
-        records.boards[appRoot] = { fingerprint: shown, runtime: consent.runtime, installShown: consent.installShown, at };
+        records.boards[appRoot] = {
+          fingerprint: shown,
+          runtime: consent.runtime,
+          installShown: consent.installShown,
+          at,
+        };
       }).then(() => true);
     },
-    boardPortOf: (workspaceId, appRoot) => read((data) => data.workspaces[workspaceId]?.boardPorts[appRoot]?.port),
+    boardPortOf: (workspaceId, appRoot) =>
+      read((data) => data.workspaces[workspaceId]?.boardPorts[appRoot]?.port),
     setBoardPort: (workspaceId, appRoot, port) =>
       update(workspaceId, (records, at) => {
         records.boardPorts[appRoot] = { port, at };

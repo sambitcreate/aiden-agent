@@ -9,13 +9,25 @@ import {
   type Session,
 } from "electron";
 import { BrowserPrivateSession } from "./private-session.js";
+import { showItemInFolderWithFallback } from "../reveal-in-folder.js";
 import { BrowserBackgroundThrottling } from "./background-throttling.js";
+import {
+  BROWSER_IDLE_PROBE_WORLD_ID,
+  BROWSER_IDLE_UNSENT_PROBE_TIMEOUT_MS,
+  BROWSER_IDLE_UNSENT_TEXT_EXPRESSION,
+  BrowserIdleLifecycle,
+  evaluateIdleTabEligibility,
+  type IdleTabEligibility,
+} from "./idle-lifecycle.js";
 import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed, PipSchedulingLease } from "./pip-feed.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { readFileSync } from "node:fs";
-import { buildBrowserAnnotationPreviewApplyExpression, buildBrowserAnnotationPreviewResetExpression } from "./annotation-preview.js";
+import {
+  buildBrowserAnnotationPreviewApplyExpression,
+  buildBrowserAnnotationPreviewResetExpression,
+} from "./annotation-preview.js";
 import type { RendererDocumentOwner } from "../renderer-document-owner.js";
 import type {
   BrowserAnnotation,
@@ -70,7 +82,9 @@ import {
 } from "./core.js";
 import {
   advanceBrowserPresentationIntent,
+  BROWSER_POPUP_WINDOW_TITLE,
   canAdmitRestoreSelection,
+  keepBrowserPopupWindowTitle,
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
@@ -97,7 +111,11 @@ import {
   browserGrabStartScript,
 } from "./grab-world.js";
 import { sanitizeRawGrabPayload } from "./grab-sanitize.js";
-import { computeGrabCropPlan, finalizeGrabThumbnail, captureMaskedGrabThumbnail } from "./grab-thumbnail.js";
+import {
+  computeGrabCropPlan,
+  finalizeGrabThumbnail,
+  captureMaskedGrabThumbnail,
+} from "./grab-thumbnail.js";
 import {
   resolveGrabAccent,
   type GrabbedElementAccent,
@@ -105,10 +123,24 @@ import {
   type GrabbedElementThumbnail,
 } from "../../../renderer/shared/browser-element-grab.js";
 import { browserImportSources, importBrowserCookies } from "./import.js";
-import { browserFileService, browserPreviewRequestHeaders, type BrowserFileReservation, type PreparedBrowserFile } from "./files.js";
+import {
+  browserFileService,
+  browserPreviewRequestHeaders,
+  type BrowserFileReservation,
+  type PreparedBrowserFile,
+} from "./files.js";
 import type { BrowserApprovalTarget } from "./approval.js";
-import { botBrowserPartition, botBrowserProfileId, botIdOfBrowserProfile, isBotBrowserProfileId } from "./bot-profile.js";
-import { botIdForBrowserWorkspace, browserWorkspacesOfBot, forgetBotBrowserWorkspace } from "./bot-workspaces.js";
+import {
+  botBrowserPartition,
+  botBrowserProfileId,
+  botIdOfBrowserProfile,
+  isBotBrowserProfileId,
+} from "./bot-profile.js";
+import {
+  botIdForBrowserWorkspace,
+  browserWorkspacesOfBot,
+  forgetBotBrowserWorkspace,
+} from "./bot-workspaces.js";
 import {
   assertBoundarySelector,
   boundaryRefusalOf,
@@ -140,7 +172,11 @@ import {
 import { configureBrowserPermissionHandlers } from "./permission-policy.js";
 import { loadBrowserUrl } from "./navigation-load.js";
 import { configStore } from "../config-store.js";
-import { browserRecordingBytesMatch, browserRecordingsFolder, findBrowserRecording } from "./recordings.js";
+import {
+  browserRecordingBytesMatch,
+  browserRecordingsFolder,
+  findBrowserRecording,
+} from "./recordings.js";
 import { browserRecordingExtension } from "../../../renderer/shared/browser-recording.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import { writeFileAtomic } from "../durable-fs.js";
@@ -191,8 +227,17 @@ export interface BrowserHold {
 const HELD_FIELD_SCAN_MS = 500;
 /** Actions a Bot's browser port never runs. */
 const BOUNDARY_REFUSED_ACTIONS: ReadonlySet<string> = new Set([
-  "evaluate", "record_start", "record_stop", "open_file", "annotate", "grab", "annotation_preview", "annotation_reset",
-  "annotation_submit", "screenshot", "devtools",
+  "evaluate",
+  "record_start",
+  "record_stop",
+  "open_file",
+  "annotate",
+  "grab",
+  "annotation_preview",
+  "annotation_reset",
+  "annotation_submit",
+  "screenshot",
+  "devtools",
 ]);
 interface WorkspaceBrowser {
   state: BrowserState;
@@ -218,6 +263,7 @@ interface LiveTab {
   backgroundThrottling: BrowserBackgroundThrottling;
   diagnostics: BrowserDiagnostic[];
   network: Array<Record<string, unknown>>;
+  networkEnabled: boolean;
   timeline: Array<Record<string, unknown>>;
   contextId?: number;
   refs: Map<string, string>;
@@ -244,7 +290,13 @@ interface LiveTab {
   activeHosts: number;
   bounds?: BrowserBounds;
   closing: boolean;
-  expectedInputs: Array<{ type: string; key?: string; button?: string; modifiers?: number; expires: number }>;
+  expectedInputs: Array<{
+    type: string;
+    key?: string;
+    button?: string;
+    modifiers?: number;
+    expires: number;
+  }>;
   picking?: boolean;
   /** `pageUrl` is the page's URL when the grab started; payloads are judged against it. */
   grab?: {
@@ -271,9 +323,36 @@ interface LiveTab {
   sensitiveFields: SensitiveFieldMemory;
   fillMeasurements: BrowserFillMeasurements;
   /** Reads the fields of a held tab while the person uses it (`watchHeldFields`). */
-  heldFieldWatch?: { timer?: ReturnType<typeof setTimeout>; revision: number; observedDocument?: string; read(): void; invalidate(): void };
+  heldFieldWatch?: {
+    timer?: ReturnType<typeof setTimeout>;
+    revision: number;
+    observedDocument?: string;
+    read(): void;
+    invalidate(): void;
+  };
   /** A released document was never inspected. Later plaintext reads cannot recover its history. */
   heldFieldObservationLost?: true;
+  /** Epoch timestamp (ms) of the last user or agent activity on this tab. */
+  lastActiveAt: number;
+  /** Whether Chromium's page lifecycle is currently frozen via CDP. */
+  frozen: boolean;
+  /** In-flight CDP freeze transition, awaited by `thawTab` so commands never race ahead of it. */
+  freezePromise?: Promise<void>;
+  /** In-flight CDP thaw transition, shared by concurrent callers until Chromium is active. */
+  thawPromise?: Promise<void>;
+  /** WebContents IDs of open child popups spawned by this tab via `did-create-window`. */
+  openPopups: Set<number>;
+}
+interface SleepingTab {
+  state: BrowserTab;
+  queue: BrowserActionQueue;
+  bounds?: BrowserBounds;
+  floatingViewport?: BrowserTab["viewport"];
+  navigationSequence: number;
+  committedNavigation: number;
+  referenceGeneration: number;
+  heldFieldObservationLost?: true;
+  lastActiveAt: number;
 }
 
 const ACTIONS_AGENT = new Set([
@@ -294,7 +373,8 @@ const ACTIONS_AGENT = new Set([
   "record_stop",
 ]);
 const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
-const HELD_FIELDS_UNOBSERVED = "This tab's password protection was not ready when it was released. Ask the person to close it and open the page in a new tab.";
+const HELD_FIELDS_UNOBSERVED =
+  "This tab's password protection was not ready when it was released. Ask the person to close it and open the page in a new tab.";
 const RECORDING_MAX_BYTES = 128 * 1024 * 1024;
 const PLAYWRIGHT_OPTIONS = {
   isUnderTest: false,
@@ -318,17 +398,20 @@ function redactBrowserData<T>(value: T): T {
     "capture.thumbnail.data",
   ]);
   const visit = (item: unknown, at: string): unknown => {
-    if (typeof item === "string") return imagePaths.has(at) ? item : browserFileService.redactText(item);
+    if (typeof item === "string")
+      return imagePaths.has(at) ? item : browserFileService.redactText(item);
     if (Array.isArray(item)) return item.map((entry, index) => visit(entry, `${at}.${index}`));
     if (item && typeof item === "object") {
       const keys = new Set<string>();
-      return Object.fromEntries(Object.entries(item).map(([key, entry]) => {
-        const base = browserFileService.redactText(key);
-        let safeKey = base;
-        for (let suffix = 2; keys.has(safeKey); suffix += 1) safeKey = `${base} (${suffix})`;
-        keys.add(safeKey);
-        return [safeKey, visit(entry, at ? `${at}.${key}` : key)];
-      }));
+      return Object.fromEntries(
+        Object.entries(item).map(([key, entry]) => {
+          const base = browserFileService.redactText(key);
+          let safeKey = base;
+          for (let suffix = 2; keys.has(safeKey); suffix += 1) safeKey = `${base} (${suffix})`;
+          keys.add(safeKey);
+          return [safeKey, visit(entry, at ? `${at}.${key}` : key)];
+        }),
+      );
     }
     return item;
   };
@@ -351,7 +434,12 @@ function boundedBounds(value: BrowserBounds): BrowserBounds {
 export class BrowserService {
   private readonly workspaces = new Map<string, WorkspaceBrowser>();
   private readonly tabs = new Map<string, LiveTab>();
-  private readonly popupOwners = new Map<number, { workspaceId: string; ownerDocumentId: string }>();
+  private readonly sleepingTabs = new Map<string, SleepingTab>();
+  private readonly idleLifecycle: BrowserIdleLifecycle;
+  private readonly popupOwners = new Map<
+    number,
+    { workspaceId: string; ownerDocumentId: string }
+  >();
   private readonly sessions = new Map<string, Session>();
   private readonly terminalTails = new Map<string, string>();
   /** What each workspace's terminal printed, newest first; merged after its design-mode apps (D12). */
@@ -364,8 +452,47 @@ export class BrowserService {
   private defaults: BrowserDefaults = clone(DEFAULT_BROWSER_SETTINGS);
   private readonly workspaceAccess = new Map<string, BrowserAgentAccessOverride>();
   private loaded = false;
-  private readonly privateSession = new BrowserPrivateSession(() => this.browserSession("incognito"));
+  private readonly privateSession = new BrowserPrivateSession(() =>
+    this.browserSession("incognito"),
+  );
   private persistence: Promise<unknown> = Promise.resolve();
+
+  constructor() {
+    this.idleLifecycle = new BrowserIdleLifecycle({
+      listTabs: () =>
+        [...this.tabs.values()].map((tab) => {
+          const eligibility = this.idleEligibility(tab);
+          return {
+            id: tab.state.id,
+            lastActiveAt: tab.lastActiveAt,
+            frozen: tab.frozen,
+            canFreeze: eligibility.canFreeze,
+            canUnload: eligibility.canUnload,
+          };
+        }),
+      canFreeze: (tabId) => {
+        const tab = this.tabs.get(tabId);
+        return tab ? this.idleEligibility(tab).canFreeze : false;
+      },
+      canUnload: (tabId) => {
+        const tab = this.tabs.get(tabId);
+        return tab ? this.idleEligibility(tab).canUnload : false;
+      },
+      hasUnsentText: async (tabId) => {
+        const tab = this.tabs.get(tabId);
+        return tab ? this.hasUnsentText(tab) : false;
+      },
+      freezeTab: async (tabId) => {
+        const tab = this.tabs.get(tabId);
+        if (tab) await this.freezeTab(tab);
+      },
+      unloadTab: async (tabId) => {
+        const tab = this.tabs.get(tabId);
+        if (tab) this.unloadTab(tab);
+      },
+    });
+    this.idleLifecycle.start();
+  }
 
   private storagePath(): string {
     return path.join(app.getPath("userData"), "browser", "state.json");
@@ -431,7 +558,10 @@ export class BrowserService {
             this.workspaceAccess.get(id) ?? "inherit",
           ),
           history: [],
-          servers: mergeBrowserServers(this.designServers.get(id) ?? [], this.terminalServers.get(id) ?? []),
+          servers: mergeBrowserServers(
+            this.designServers.get(id) ?? [],
+            this.terminalServers.get(id) ?? [],
+          ),
         },
       };
       this.workspaces.set(id, workspace);
@@ -460,14 +590,18 @@ export class BrowserService {
    * keeping its tabs. Each tab is hidden until the new document presents it.
    */
   transferOwner(workspaceId: string, owner: RendererDocumentOwner): void {
-    if (!botIdForBrowserWorkspace(workspaceId)) throw new Error("Only a Bot's browser can move between windows.");
+    if (!botIdForBrowserWorkspace(workspaceId))
+      throw new Error("Only a Bot's browser can move between windows.");
     const workspace = this.workspace(workspaceId);
-    if (owner.isDestroyed()) throw new Error("The browser's application document is no longer active.");
+    if (owner.isDestroyed())
+      throw new Error("The browser's application document is no longer active.");
     if (workspace.owner?.documentId === owner.documentId && workspace.owner.id === owner.id) return;
     workspace.removeOwner?.();
     workspace.removeOwner = undefined;
     workspace.owner = undefined;
-    const tabs = [...this.tabs.values()].filter((tab) => tab.state.workspaceId === workspaceId && !tab.closing);
+    const tabs = [...this.tabs.values()].filter(
+      (tab) => tab.state.workspaceId === workspaceId && !tab.closing,
+    );
     for (const tab of tabs) this.detach(tab);
     this.attachOwner(workspaceId, owner);
     for (const tab of tabs) this.hide(tab);
@@ -478,10 +612,18 @@ export class BrowserService {
    * takeover). Whatever the Bot had queued or approved on it stops.
    */
   hold(workspaceId: string, tabId: string, hold: BrowserHold, show = false): void {
-    if (!botIdForBrowserWorkspace(workspaceId)) throw new Error("Only a Bot's tab can be held for the person.");
-    if (!hold || typeof hold.holdId !== "string" || !hold.holdId || !["sign_in", "handoff", "takeover"].includes(hold.reason))
+    if (!botIdForBrowserWorkspace(workspaceId))
+      throw new Error("Only a Bot's tab can be held for the person.");
+    if (
+      !hold ||
+      typeof hold.holdId !== "string" ||
+      !hold.holdId ||
+      !["sign_in", "handoff", "takeover"].includes(hold.reason)
+    )
       throw new Error("Invalid browser hold.");
-    const tab = this.tab(workspaceId, tabId);
+    const { tab } = this.ensureLiveTab(workspaceId, tabId);
+    tab.lastActiveAt = Date.now();
+    void this.thawTab(tab).catch(() => {});
     tab.hold = { holdId: hold.holdId, reason: hold.reason };
     tab.state.heldForPerson = { reason: hold.reason };
     tab.queue.interrupt();
@@ -496,11 +638,15 @@ export class BrowserService {
       if (tab.state.workspaceId !== workspaceId || tab.hold?.holdId !== holdId) continue;
       // Once the person has shown a field, a later scan cannot establish what
       // it used to be. Keep this tab closed to Bot reads instead of guessing.
-      if (tab.pendingNavigationUrl !== undefined || tab.view.webContents.isLoading() ||
-        tab.heldFieldWatch?.observedDocument !== this.heldFieldDocument(tab))
+      if (
+        tab.pendingNavigationUrl !== undefined ||
+        tab.view.webContents.isLoading() ||
+        tab.heldFieldWatch?.observedDocument !== this.heldFieldDocument(tab)
+      )
         tab.heldFieldObservationLost = true;
       tab.hold = undefined;
       delete tab.state.heldForPerson;
+      tab.lastActiveAt = Date.now();
       this.unwatchHeldFields(tab);
       tab.queue.interrupt();
       this.emit(workspaceId);
@@ -517,7 +663,10 @@ export class BrowserService {
     try {
       for (const workspaceId of new Set([managedWorkspaceId, ...browserWorkspacesOfBot(botId)]))
         if (this.workspaces.has(workspaceId)) this.closeForWorkspace(workspaceId);
-      for (const tab of [...this.tabs.values()]) if (tab.state.profileId === profileId) this.close(tab);
+      for (const tab of [...this.tabs.values()])
+        if (tab.state.profileId === profileId) this.close(tab);
+      for (const sleeping of [...this.sleepingTabs.values()])
+        if (sleeping.state.profileId === profileId) this.closeSleepingTab(sleeping);
       const partition = botBrowserPartition(botId);
       const botSession = this.sessions.get(partition) ?? session.fromPartition(partition);
       await botSession.clearStorageData();
@@ -552,7 +701,10 @@ export class BrowserService {
     const profileId = botBrowserProfileId(botId);
     for (const workspaceId of browserWorkspacesOfBot(botId))
       if (this.workspaces.has(workspaceId)) this.closeForWorkspace(workspaceId);
-    for (const tab of [...this.tabs.values()]) if (tab.state.profileId === profileId) this.close(tab);
+    for (const tab of [...this.tabs.values()])
+      if (tab.state.profileId === profileId) this.close(tab);
+    for (const sleeping of [...this.sleepingTabs.values()])
+      if (sleeping.state.profileId === profileId) this.closeSleepingTab(sleeping);
   }
   /** Whether Browser settings let agents use the browser (the global default; a Bot's browser follows it). */
   agentAccessDefaultAllowed(): boolean {
@@ -598,28 +750,50 @@ export class BrowserService {
       this.defaults.agentAccess,
       workspace.state.agentAccessOverride,
     );
-    const state = presentationChatId ? chatBrowserState(workspace.state, presentationChatId) : workspace.state;
+    const state = presentationChatId
+      ? chatBrowserState(workspace.state, presentationChatId)
+      : workspace.state;
     return redactBrowserData(clone(state));
   }
   /** Bot state reads cannot reveal a page whose held-field coverage was lost. */
   getBotState(workspaceId: string): BrowserState {
     const state = this.getState(workspaceId);
     state.tabs = state.tabs.map((tab) => {
-      if (!this.tabs.get(tab.id)?.heldFieldObservationLost) return tab;
+      if (!(this.tabs.get(tab.id) ?? this.sleepingTabs.get(tab.id))?.heldFieldObservationLost)
+        return tab;
       const { favicon: _favicon, error: _error, ...rest } = tab;
-      return { ...rest, url: "", title: "Password protection unavailable", canGoBack: false, canGoForward: false };
+      return {
+        ...rest,
+        url: "",
+        title: "Password protection unavailable",
+        canGoBack: false,
+        canGoForward: false,
+      };
     });
     return state;
   }
-  getApprovalTarget(workspaceId: string, tabId?: string, presentationChatId?: string): BrowserApprovalTarget {
+  getApprovalTarget(
+    workspaceId: string,
+    tabId?: string,
+    presentationChatId?: string,
+  ): BrowserApprovalTarget {
     this.mainWindow(workspaceId);
     const selected = tabId ?? this.workspace(workspaceId).state.activeTabId;
     if (!selected) throw new Error("Open a browser tab before reviewing this action.");
-    const tab = this.tab(workspaceId, selected);
-    if (presentationChatId && tab.state.presentationChatId && tab.state.presentationChatId !== presentationChatId)
+    const tab = this.tabOrSleeping(workspaceId, selected);
+    if (
+      presentationChatId &&
+      tab.state.presentationChatId &&
+      tab.state.presentationChatId !== presentationChatId
+    )
       throw new Error("This browser tab belongs to another chat.");
-    return { workspaceId, tabId: selected, url: tab.state.url,
-      documentRevision: `${tab.navigationSequence}:${tab.committedNavigation}`, controlRevision: tab.queue.epoch };
+    return {
+      workspaceId,
+      tabId: selected,
+      url: tab.state.url,
+      documentRevision: `${tab.navigationSequence}:${tab.committedNavigation}`,
+      controlRevision: tab.queue.epoch,
+    };
   }
   /**
    * What a Bot's pending click, typing or key press would touch, for its
@@ -633,12 +807,22 @@ export class BrowserService {
     target: BrowserProbeTarget,
     signal?: AbortSignal,
   ): Promise<BrowserFieldProbe | undefined> {
-    const tab = this.tab(workspaceId, tabId);
+    const { tab, initialLoad } = this.ensureLiveTab(workspaceId, tabId);
+    tab.lastActiveAt = Date.now();
     this.assertHeldFieldsObserved(tab);
+    if (initialLoad) {
+      try {
+        await browserDeadline(initialLoad, 15_000, signal);
+      } catch {
+        this.assertHeldFieldsObserved(tab);
+      }
+    }
+    await this.thawTab(tab, signal);
     let pick: string;
     if (target.focused) pick = "__aidenFocused().element";
     else if (target.x !== undefined && target.y !== undefined) {
-      const x = browserBoundedNumber(target.x, 0, 8192, "Click X"), y = browserBoundedNumber(target.y, 0, 8192, "Click Y");
+      const x = browserBoundedNumber(target.x, 0, 8192, "Click X"),
+        y = browserBoundedNumber(target.y, 0, 8192, "Click Y");
       pick = `(()=>{let e=document.elementFromPoint(${x},${y});for(let i=0;i<32&&e&&e.shadowRoot;i+=1){const inner=e.shadowRoot.elementFromPoint(${x},${y});if(!inner||inner===e)break;e=inner;}return e;})()`;
     } else {
       try {
@@ -664,7 +848,14 @@ export class BrowserService {
       this.assertHeldFieldsObserved(tab);
       if (!probe || typeof probe !== "object") return undefined;
       const field: BrowserFieldProbe = {};
-      for (const key of ["tag", "type", "autocomplete", "role", "accessibleName", "formActionHost"] as const) {
+      for (const key of [
+        "tag",
+        "type",
+        "autocomplete",
+        "role",
+        "accessibleName",
+        "formActionHost",
+      ] as const) {
         const value = (probe as Record<string, unknown>)[key];
         if (typeof value === "string" && value.length > 0) field[key] = value.slice(0, 300);
       }
@@ -708,7 +899,8 @@ export class BrowserService {
     if (!servers.length) return;
     const terminal = mergeBrowserServers(servers, this.terminalServers.get(workspaceId) ?? []);
     this.terminalServers.set(workspaceId, terminal);
-    if (this.terminalServers.size > 100) this.terminalServers.delete(this.terminalServers.keys().next().value!);
+    if (this.terminalServers.size > 100)
+      this.terminalServers.delete(this.terminalServers.keys().next().value!);
     this.updateServers(workspaceId);
   }
   /**
@@ -725,7 +917,10 @@ export class BrowserService {
   }
   private updateServers(workspaceId: string): void {
     const workspace = this.workspace(workspaceId);
-    const next = mergeBrowserServers(this.designServers.get(workspaceId) ?? [], this.terminalServers.get(workspaceId) ?? []);
+    const next = mergeBrowserServers(
+      this.designServers.get(workspaceId) ?? [],
+      this.terminalServers.get(workspaceId) ?? [],
+    );
     if (JSON.stringify(workspace.state.servers) !== JSON.stringify(next)) {
       workspace.state.servers = next;
       this.emit(workspaceId);
@@ -748,16 +943,354 @@ export class BrowserService {
   private emitAll(): void {
     for (const id of this.workspaces.keys()) this.emit(id);
   }
-  private tab(workspaceId: string, id: string): LiveTab {
-    const tab = this.tabs.get(text(id, "browser tab ID", 200));
+  private tabOrSleeping(workspaceId: string, id: string): LiveTab | SleepingTab {
+    const tabId = text(id, "browser tab ID", 200);
+    const live = this.tabs.get(tabId);
     if (
-      !tab ||
-      tab.state.workspaceId !== workspaceId ||
-      tab.closing ||
-      tab.view.webContents.isDestroyed()
+      live &&
+      live.state.workspaceId === workspaceId &&
+      !live.closing &&
+      !live.view.webContents.isDestroyed()
     )
-      throw new Error("The requested browser tab is no longer available in this workspace.");
+      return live;
+    const sleeping = this.sleepingTabs.get(tabId);
+    if (sleeping && sleeping.state.workspaceId === workspaceId) return sleeping;
+    throw new Error("The requested browser tab is no longer available in this workspace.");
+  }
+  private ensureLiveTab(
+    workspaceId: string,
+    id: string,
+    options?: { skipInitialLoad?: boolean },
+  ): { tab: LiveTab; woken: boolean; initialLoad?: Promise<void> } {
+    const tabId = text(id, "browser tab ID", 200);
+    const live = this.tabs.get(tabId);
+    if (
+      live &&
+      live.state.workspaceId === workspaceId &&
+      !live.closing &&
+      !live.view.webContents.isDestroyed()
+    )
+      return { tab: live, woken: false };
+    const sleeping = this.sleepingTabs.get(tabId);
+    if (sleeping && sleeping.state.workspaceId === workspaceId) {
+      const woken = this.wakeTab(sleeping, options);
+      return {
+        tab: woken,
+        woken: true,
+        initialLoad: options?.skipInitialLoad ? undefined : woken.initialLoad,
+      };
+    }
+    throw new Error("The requested browser tab is no longer available in this workspace.");
+  }
+  private idleEligibility(tab: LiveTab): IdleTabEligibility {
+    const wc = tab.view.webContents;
+    const destroyed = wc.isDestroyed();
+    return evaluateIdleTabEligibility({
+      visible: tab.visible,
+      closing: tab.closing,
+      destroyed,
+      queueBusy: tab.queue.busy,
+      activeHosts: tab.activeHosts,
+      held: Boolean(tab.hold),
+      recording: Boolean(tab.recording),
+      pendingRecorder: Boolean(tab.pendingRecorder),
+      pip: Boolean(tab.pip),
+      grab: Boolean(tab.grab),
+      picking: Boolean(tab.picking),
+      audible: destroyed ? false : wc.isCurrentlyAudible(),
+      muted: destroyed ? false : wc.isAudioMuted(),
+      devToolsOpened: destroyed ? false : wc.isDevToolsOpened(),
+      openPopupCount: tab.openPopups.size,
+      url: (!destroyed && wc.getURL()) || tab.state.url,
+      pendingNavigationUrl: tab.pendingNavigationUrl,
+      hasPreviewReservation: Boolean(tab.previewNavigation),
+      isPreviewUrl: (url) => browserFileService.isPreviewUrl(url),
+    });
+  }
+  private async hasUnsentText(tab: LiveTab): Promise<boolean> {
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return false;
+    try {
+      const result = await browserDeadline(
+        wc.executeJavaScriptInIsolatedWorld(
+          BROWSER_IDLE_PROBE_WORLD_ID,
+          [{ code: BROWSER_IDLE_UNSENT_TEXT_EXPRESSION }],
+          false,
+        ),
+        BROWSER_IDLE_UNSENT_PROBE_TIMEOUT_MS,
+      );
+      return result === true;
+    } catch {
+      return false;
+    }
+  }
+  private async freezeTab(tab: LiveTab): Promise<void> {
+    if (tab.frozen || tab.freezePromise || tab.thawPromise || !this.idleEligibility(tab).canFreeze)
+      return;
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return;
+    const freezing = (async () => {
+      try {
+        if (!wc.debugger.isAttached()) {
+          tab.networkEnabled = false;
+          wc.debugger.attach("1.3");
+        }
+        await browserDeadline(
+          wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" }),
+          2_000,
+        );
+      } catch {
+        return;
+      }
+      tab.frozen = true;
+      if (!this.idleEligibility(tab).canFreeze) {
+        if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) {
+          tab.frozen = false;
+          return;
+        }
+        if (wc.debugger.isAttached()) {
+          try {
+            await browserDeadline(
+              wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
+              2_000,
+            );
+            tab.frozen = false;
+          } catch {
+            /* Leave `tab.frozen = true` so subsequent `thawTab` calls retry. */
+          }
+        }
+      }
+    })().finally(() => {
+      if (tab.freezePromise === freezing) tab.freezePromise = undefined;
+    });
+    tab.freezePromise = freezing;
+    await freezing;
+  }
+  private async thawTab(tab: LiveTab, signal?: AbortSignal): Promise<void> {
+    if (tab.freezePromise) {
+      await browserDeadline(
+        tab.freezePromise.catch(() => {}),
+        2_500,
+        signal,
+      ).catch(() => {});
+    }
+    if (tab.thawPromise) {
+      await browserDeadline(
+        tab.thawPromise.catch(() => {}),
+        2_500,
+        signal,
+      ).catch(() => {});
+      return;
+    }
+    if (!tab.frozen) return;
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) {
+      tab.frozen = false;
+      return;
+    }
+    const thawing = (async () => {
+      try {
+        if (!wc.debugger.isAttached()) {
+          tab.networkEnabled = false;
+          wc.debugger.attach("1.3");
+        }
+        await browserDeadline(
+          wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
+          2_000,
+        );
+        tab.frozen = false;
+      } catch {
+        if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) tab.frozen = false;
+      }
+    })().finally(() => {
+      if (tab.thawPromise === thawing) tab.thawPromise = undefined;
+    });
+    tab.thawPromise = thawing;
+    await browserDeadline(thawing, 2_500, signal).catch(() => {});
+  }
+  private unloadTab(tab: LiveTab): void {
+    if (!this.idleEligibility(tab).canUnload) return;
+    const workspace = this.workspaces.get(tab.state.workspaceId);
+    if (!workspace) return;
+    const wc = tab.view.webContents;
+    if (!wc.isDestroyed()) {
+      const currentUrl = wc.getURL();
+      if (currentUrl) tab.state.url = browserDisplayUrl(currentUrl);
+      const currentTitle = wc.getTitle();
+      if (currentTitle) tab.state.title = currentTitle;
+    }
+    Object.assign(tab.state, {
+      loading: false,
+      audible: false,
+      visible: false,
+      agentControlling: false,
+      recording: false,
+      grabbing: false,
+      pictureInPicture: false,
+      canGoBack: false,
+      canGoForward: false,
+    });
+    const sleeping: SleepingTab = {
+      state: tab.state,
+      queue: tab.queue,
+      bounds: tab.bounds,
+      floatingViewport: tab.floatingViewport,
+      navigationSequence: tab.navigationSequence + 1,
+      committedNavigation: tab.committedNavigation + 1,
+      referenceGeneration: tab.referenceGeneration,
+      heldFieldObservationLost: tab.heldFieldObservationLost,
+      lastActiveAt: tab.lastActiveAt,
+    };
+    this.sleepingTabs.set(tab.state.id, sleeping);
+    tab.closing = true;
+    tab.frozen = false;
+    this.unwatchHeldFields(tab);
+    this.finishPreviewNavigation(tab);
+    browserFileService.releaseConsumer(tab.state.id);
+    tab.backgroundThrottling.reset();
+    this.detach(tab);
+    this.cancelCrashRecovery(tab);
+    tab.refs.clear();
+    this.tabs.delete(tab.state.id);
+    if (!wc.isDestroyed()) {
+      tab.networkEnabled = false;
+      if (wc.debugger.isAttached()) wc.debugger.detach();
+      wc.close({ waitForBeforeUnload: false });
+    }
+    this.emit(tab.state.workspaceId);
+  }
+  private wakeTab(sleeping: SleepingTab, options?: { skipInitialLoad?: boolean }): LiveTab {
+    const workspaceId = sleeping.state.workspaceId;
+    const browserSession = this.browserSession(sleeping.state.profileId);
+    const view = new WebContentsView({
+      webPreferences: {
+        session: browserSession,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        webSecurity: true,
+        backgroundThrottling: true,
+      },
+    });
+    view.webContents.setUserAgent(browserSession.getUserAgent());
+    sleeping.state.crashed = false;
+    sleeping.state.error = undefined;
+    const tab: LiveTab = {
+      state: sleeping.state,
+      view,
+      queue: sleeping.queue,
+      backgroundThrottling: new BrowserBackgroundThrottling(view.webContents),
+      diagnostics: [],
+      network: [],
+      networkEnabled: false,
+      timeline: [],
+      refs: new Map(),
+      referenceGeneration: sleeping.referenceGeneration + 1,
+      bounds: sleeping.bounds,
+      floatingViewport: sleeping.floatingViewport,
+      visible: false,
+      activeHosts: 0,
+      closing: false,
+      expectedInputs: [],
+      crashTimes: [],
+      navigationSequence: sleeping.navigationSequence + 1,
+      committedNavigation: sleeping.committedNavigation + 1,
+      sensitiveFields: new SensitiveFieldMemory(),
+      fillMeasurements: new BrowserFillMeasurements(),
+      heldFieldObservationLost: sleeping.heldFieldObservationLost,
+      lastActiveAt: Date.now(),
+      frozen: false,
+      openPopups: new Set(),
+    };
+    this.sleepingTabs.delete(sleeping.state.id);
+    this.tabs.set(sleeping.state.id, tab);
+    view.setBounds(
+      tab.bounds ?? {
+        x: 0,
+        y: 0,
+        width: tab.state.viewport.width,
+        height: tab.state.viewport.height,
+      },
+    );
+    this.hide(tab);
+    this.observe(tab);
+    view.webContents.setZoomFactor(tab.state.zoom);
+    if (tab.state.muted) view.webContents.setAudioMuted(true);
+    if (!options?.skipInitialLoad) {
+      let normalized = "about:blank";
+      try {
+        normalized = browserUrl(tab.state.url || "about:blank");
+      } catch {
+        normalized = "about:blank";
+      }
+      tab.initialLoad = view.webContents
+        .loadURL(normalized)
+        .then(() => {
+          if (!tab.closing && view.webContents.getURL() === normalized)
+            return this.applyEmulation(tab);
+        })
+        .catch((error) => {
+          if (
+            !tab.closing &&
+            !String(error).includes("ERR_ABORTED") &&
+            (view.webContents.getURL() === normalized || view.webContents.getURL() === "")
+          ) {
+            tab.state.error = String(error);
+            this.emit(workspaceId);
+          }
+          throw error;
+        });
+      void tab.initialLoad.catch(() => {});
+    }
     return tab;
+  }
+  private closeSleepingTab(sleeping: SleepingTab): void {
+    if (!this.sleepingTabs.delete(sleeping.state.id)) return;
+    sleeping.queue.interrupt();
+    browserFileService.releaseConsumer(sleeping.state.id);
+    const workspace = this.workspaces.get(sleeping.state.workspaceId);
+    if (workspace) {
+      workspace.state.tabs = workspace.state.tabs.filter((t) => t.id !== sleeping.state.id);
+      const selectedByChat = pruneRememberedBrowserTab(
+        workspace.state.selectedTabIdByChat,
+        sleeping.state.id,
+      );
+      if (selectedByChat) workspace.state.selectedTabIdByChat = selectedByChat;
+      else delete workspace.state.selectedTabIdByChat;
+      if (workspace.state.activeTabId === sleeping.state.id) {
+        workspace.state.activeTabId =
+          workspace.state.tabs[workspace.state.tabs.length - 1]?.id ?? null;
+        const replacement = workspace.state.activeTabId
+          ? this.tabs.get(workspace.state.activeTabId)
+          : undefined;
+        const sleepingReplacement =
+          !replacement && workspace.state.activeTabId
+            ? this.sleepingTabs.get(workspace.state.activeTabId)
+            : undefined;
+        const target = replacement ?? sleepingReplacement;
+        if (
+          sleeping.state.floating &&
+          target &&
+          (!sleeping.state.presentationChatId ||
+            !target.state.presentationChatId ||
+            sleeping.state.presentationChatId === target.state.presentationChatId)
+        ) {
+          if (replacement) this.floating(replacement, true, false);
+          else if (sleepingReplacement) sleepingReplacement.state.floating = true;
+        }
+      }
+      this.emit(sleeping.state.workspaceId);
+    }
+    if (
+      this.profiles.find((profile) => profile.id === sleeping.state.profileId)?.kind ===
+        "incognito" &&
+      ![...this.tabs.values(), ...this.sleepingTabs.values()].some(
+        (t) => t.state.profileId === sleeping.state.profileId,
+      )
+    ) {
+      this.privateSession.clear();
+    }
   }
   private profile(id: string): BrowserProfile {
     if (this.deletingProfiles.has(id)) throw new Error("This browser profile is being deleted.");
@@ -770,14 +1303,12 @@ export class BrowserService {
     const botId = botIdOfBrowserProfile(profileId);
     if (botId !== undefined) {
       // A Bot's own profile is outside the person's profile list.
-      if (this.deletingProfiles.has(profileId)) throw new Error("This Bot's browser is being deleted.");
+      if (this.deletingProfiles.has(profileId))
+        throw new Error("This Bot's browser is being deleted.");
       partition = botBrowserPartition(botId);
     } else {
       const profile = this.profile(profileId);
-      partition = browserPartition(
-        profile.id,
-        profile.kind === "incognito",
-      );
+      partition = browserPartition(profile.id, profile.kind === "incognito");
     }
     let browserSession = this.sessions.get(partition);
     if (!browserSession) {
@@ -792,9 +1323,14 @@ export class BrowserService {
         return owned ? contents.getURL() : undefined;
       });
       const navigationTab = (details: { webContentsId?: number; resourceType: string }) =>
-        details.resourceType === "mainFrame" ? [...this.tabs.values()].find((tab) =>
-          !tab.closing && !tab.view.webContents.isDestroyed() && tab.view.webContents.id === details.webContentsId,
-        ) : undefined;
+        details.resourceType === "mainFrame"
+          ? [...this.tabs.values()].find(
+              (tab) =>
+                !tab.closing &&
+                !tab.view.webContents.isDestroyed() &&
+                tab.view.webContents.id === details.webContentsId,
+            )
+          : undefined;
       browserSession.webRequest.onBeforeRequest((details, callback) => {
         const tab = navigationTab(details);
         if (tab?.pendingNavigationUrl === details.url && !tab.pendingNavigationRequest) {
@@ -809,8 +1345,12 @@ export class BrowserService {
         answered: boolean,
       ) => {
         const tab = navigationTab(details);
-        if (!tab || tab.pendingNavigationRequest?.id !== details.id ||
-          tab.pendingNavigationRequest.sequence !== tab.navigationSequence) return;
+        if (
+          !tab ||
+          tab.pendingNavigationRequest?.id !== details.id ||
+          tab.pendingNavigationRequest.sequence !== tab.navigationSequence
+        )
+          return;
         const wc = tab.view.webContents;
         // Process death also aborts requests, so a request error preserves the
         // recovery target of a dead renderer. A server answer is never caused by
@@ -824,27 +1364,36 @@ export class BrowserService {
       browserSession.webRequest.onHeadersReceived((details, callback) => {
         // These responses definitively retain the current document. Handle them
         // before the global loading-stop notification, without a timer heuristic.
-        if (details.statusCode === 204 || details.statusCode === 205) finishNavigationRequest(details, true);
+        if (details.statusCode === 204 || details.statusCode === 205)
+          finishNavigationRequest(details, true);
         callback({});
       });
-      browserSession.webRequest.onErrorOccurred((details) => finishNavigationRequest(details, false));
+      browserSession.webRequest.onErrorOccurred((details) =>
+        finishNavigationRequest(details, false),
+      );
       browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
         let authorization: string | undefined;
         try {
           const contents = details.webContents;
           if (contents && !contents.isDestroyed() && details.frame) {
-            const tab = [...this.tabs.values()].find((candidate) =>
-              !candidate.closing && candidate.view.webContents === contents,
+            const tab = [...this.tabs.values()].find(
+              (candidate) => !candidate.closing && candidate.view.webContents === contents,
             );
             const popup = this.popupOwners.get(contents.id);
             const workspaceId = tab?.state.workspaceId ?? popup?.workspaceId;
             const owner = workspaceId ? this.workspaces.get(workspaceId)?.owner : undefined;
-            if (workspaceId && owner && !owner.isDestroyed() &&
-              (tab || popup?.ownerDocumentId === owner.documentId)) {
+            if (
+              workspaceId &&
+              owner &&
+              !owner.isDestroyed() &&
+              (tab || popup?.ownerDocumentId === owner.documentId)
+            ) {
               // Use the committed frame's security origin, including inherited
               // about:blank origins; the destination URL never supplies authority.
               authorization = browserFileService.authorizationForRequest(
-                workspaceId, details.url, details.frame.origin,
+                workspaceId,
+                details.url,
+                details.frame.origin,
               );
             }
           }
@@ -962,17 +1511,19 @@ export class BrowserService {
       tab.committedNavigation += 1;
       publish();
     });
-    wc.on("did-start-navigation", (_event, url, inPlace, isMainFrame) => {
-      if (!inPlace) tab.heldFieldWatch?.invalidate();
-      if (isMainFrame && !inPlace) {
+    wc.on("did-start-navigation", (details) => {
+      if (!details.isSameDocument) tab.heldFieldWatch?.invalidate();
+      if (details.isMainFrame && !details.isSameDocument) {
         if (tab.grab) void this.stopGrab(tab, "navigation");
         // Capture native state before Electron delivers its queued crash event.
         // Loading alone cannot distinguish a replacement from a current crash.
         navigationSupersededCrash = wc.isCrashed();
-        tab.pendingNavigationUrl = url;
+        tab.pendingNavigationUrl = details.url;
         tab.pendingNavigationRequest = undefined;
         this.cancelCrashRecovery(tab);
-        try { this.beginPreviewNavigation(tab, url); } catch (error) {
+        try {
+          this.beginPreviewNavigation(tab, details.url);
+        } catch (error) {
           tab.pendingNavigationUrl = undefined;
           tab.pendingNavigationRequest = undefined;
           wc.stop();
@@ -981,26 +1532,31 @@ export class BrowserService {
         }
         tab.navigationSequence += 1;
         const command = tab.navigationCommand;
-        if (command && command.sequence === undefined && command.url === url &&
-          command.epoch === tab.queue.epoch) command.sequence = tab.navigationSequence;
+        if (
+          command &&
+          command.sequence === undefined &&
+          command.url === details.url &&
+          command.epoch === tab.queue.epoch
+        )
+          command.sequence = tab.navigationSequence;
         else tab.navigationCommand = undefined;
         tab.contextId = undefined;
         tab.refs.clear();
       }
     });
-    wc.on("will-navigate", (event, url) => {
+    wc.on("will-navigate", (event) => {
       // Renderer-initiated starts (including the same URL) are not the pending
       // loadURL command. This event does not fire for programmatic loadURL.
       try {
-        browserUrl(url);
+        browserUrl(event.url);
         tab.navigationCommand = undefined;
       } catch {
         event.preventDefault();
       }
     });
-    wc.on("will-redirect", (event, url) => {
+    wc.on("will-redirect", (event) => {
       try {
-        browserUrl(url);
+        browserUrl(event.url);
       } catch {
         event.preventDefault();
       }
@@ -1037,6 +1593,7 @@ export class BrowserService {
         }
       });
       this.cancelCrashRecovery(tab);
+      tab.frozen = false;
       if (tab.grab) void this.stopGrab(tab, "crash");
       tab.navigationCommand = undefined;
       tab.queue.interrupt();
@@ -1080,7 +1637,13 @@ export class BrowserService {
       this.emit(tab.state.workspaceId);
     });
     wc.setIgnoreMenuShortcuts(true);
-    const humanInput = (type: string, key?: string, modifiers?: number, button?: string, nativeModifiers?: number) => {
+    const humanInput = (
+      type: string,
+      key?: string,
+      modifiers?: number,
+      button?: string,
+      nativeModifiers?: number,
+    ) => {
       if (tab.picking || tab.grab) return true;
       tab.expectedInputs = tab.expectedInputs.filter((expected) => expected.expires > Date.now());
       // Pinned Electron 43.1.1 keyboard/generic converter exposes _modifiers:
@@ -1090,14 +1653,18 @@ export class BrowserService {
       // Keyboard metadata must be present; missing flags fail closed on upgrade.
       // Electron's specialized mouse converter omits the flags, so those events
       // still require bounded matching and cannot identify an exact collision.
-      const fromDebugger = Number.isSafeInteger(nativeModifiers) && ((nativeModifiers! & (1 << 23)) !== 0);
+      const fromDebugger =
+        Number.isSafeInteger(nativeModifiers) && (nativeModifiers! & (1 << 23)) !== 0;
       const mayMatch = fromDebugger || (key === undefined && nativeModifiers === undefined);
-      const index = mayMatch ? tab.expectedInputs.findIndex(
-        (expected) =>
-          expected.type === type && (expected.key === undefined || expected.key === key) &&
-          (expected.modifiers === undefined || expected.modifiers === modifiers) &&
-          (expected.button === undefined || expected.button === button),
-      ) : -1;
+      const index = mayMatch
+        ? tab.expectedInputs.findIndex(
+            (expected) =>
+              expected.type === type &&
+              (expected.key === undefined || expected.key === key) &&
+              (expected.modifiers === undefined || expected.modifiers === modifiers) &&
+              (expected.button === undefined || expected.button === button),
+          )
+        : -1;
       if (index >= 0) {
         tab.expectedInputs.splice(index, 1);
         return true;
@@ -1113,7 +1680,12 @@ export class BrowserService {
           void this.stopGrab(tab, "escape");
           return;
         }
-        if ((input.meta || input.control) && input.shift && !input.alt && input.key.toLowerCase() === "g") {
+        if (
+          (input.meta || input.control) &&
+          input.shift &&
+          !input.alt &&
+          input.key.toLowerCase() === "g"
+        ) {
           event.preventDefault();
           if (!input.isAutoRepeat) void this.stopGrab(tab, "cancelled");
           return;
@@ -1121,8 +1693,18 @@ export class BrowserService {
       }
       // A repeated physical key is still user control; only debugger-marked
       // echoes may consume expectations, regardless of auto-repeat.
-      const modifiers = Number(input.alt) | (Number(input.control) << 1) | (Number(input.meta) << 2) | (Number(input.shift) << 3);
-      const synthetic = humanInput(input.type, input.key, modifiers, undefined, (input as typeof input & { _modifiers?: number })._modifiers);
+      const modifiers =
+        Number(input.alt) |
+        (Number(input.control) << 1) |
+        (Number(input.meta) << 2) |
+        (Number(input.shift) << 3);
+      const synthetic = humanInput(
+        input.type,
+        input.key,
+        modifiers,
+        undefined,
+        (input as typeof input & { _modifiers?: number })._modifiers,
+      );
       if (synthetic || input.type !== "keyDown" || !(input.meta || input.control) || input.alt)
         return;
       const key = input.key.toLowerCase();
@@ -1152,7 +1734,13 @@ export class BrowserService {
     });
     wc.on("before-mouse-event", (_event, input) => {
       if (input.type !== "mouseMove" && input.type !== "mouseEnter" && input.type !== "mouseLeave")
-        humanInput(input.type, undefined, undefined, input.button, (input as typeof input & { _modifiers?: number })._modifiers);
+        humanInput(
+          input.type,
+          undefined,
+          undefined,
+          input.button,
+          (input as typeof input & { _modifiers?: number })._modifiers,
+        );
     });
     wc.on("console-message", (details) => {
       // What a page logs while the person holds the tab (signing in) is
@@ -1183,6 +1771,7 @@ export class BrowserService {
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
+            title: BROWSER_POPUP_WINDOW_TITLE,
             width: 640,
             height: 720,
             autoHideMenuBar: true,
@@ -1227,39 +1816,70 @@ export class BrowserService {
     wc.on("did-create-window", (window, details) => {
       const consumerId = `browser-popup:${window.webContents.id}`;
       const owner = this.workspaces.get(tab.state.workspaceId)?.owner;
-      if (!owner || owner.isDestroyed()) { window.destroy(); return; }
+      if (!owner || owner.isDestroyed()) {
+        window.destroy();
+        return;
+      }
       this.popupOwners.set(window.webContents.id, {
-        workspaceId: tab.state.workspaceId, ownerDocumentId: owner.documentId,
+        workspaceId: tab.state.workspaceId,
+        ownerDocumentId: owner.documentId,
       });
+      keepBrowserPopupWindowTitle(window);
       const popupId = window.webContents.id;
-      window.once("closed", () => { this.popupOwners.delete(popupId); });
+      tab.openPopups.add(popupId);
+      window.once("closed", () => {
+        this.popupOwners.delete(popupId);
+        tab.openPopups.delete(popupId);
+      });
       let pending: BrowserFileReservation | undefined;
-      try { pending = browserFileService.reserveUrl(tab.state.workspaceId, details.url); } catch { window.destroy(); return; }
-      const releasePending = () => { const value = pending; pending = undefined; value?.release(); };
-      window.webContents.on("did-start-navigation", (_event, url, inPlace, mainFrame) => {
-        if (!mainFrame || inPlace) return;
+      try {
+        pending = browserFileService.reserveUrl(tab.state.workspaceId, details.url);
+      } catch {
+        this.popupOwners.delete(popupId);
+        tab.openPopups.delete(popupId);
+        window.destroy();
+        return;
+      }
+      const releasePending = () => {
+        const value = pending;
+        pending = undefined;
+        value?.release();
+      };
+      window.webContents.on("did-start-navigation", (details) => {
+        if (!details.isMainFrame || details.isSameDocument) return;
         try {
-          const next = browserFileService.reserveUrl(tab.state.workspaceId, url);
-          releasePending(); pending = next;
-        } catch { window.webContents.stop(); releasePending(); }
+          const next = browserFileService.reserveUrl(tab.state.workspaceId, details.url);
+          releasePending();
+          pending = next;
+        } catch {
+          window.webContents.stop();
+          releasePending();
+        }
       });
       window.webContents.on("did-navigate", () => {
-        browserFileService.commitConsumer(tab.state.workspaceId, consumerId, window.webContents.getURL());
+        browserFileService.commitConsumer(
+          tab.state.workspaceId,
+          consumerId,
+          window.webContents.getURL(),
+        );
         releasePending();
       });
       window.webContents.on("did-stop-loading", releasePending);
-      window.once("closed", () => { releasePending(); browserFileService.releaseConsumer(consumerId); });
+      window.once("closed", () => {
+        releasePending();
+        browserFileService.releaseConsumer(consumerId);
+      });
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      window.webContents.on("will-navigate", (event, url) => {
+      window.webContents.on("will-navigate", (event) => {
         try {
-          browserUrl(url);
+          browserUrl(event.url);
         } catch {
           event.preventDefault();
         }
       });
-      window.webContents.on("will-redirect", (event, url) => {
+      window.webContents.on("will-redirect", (event) => {
         try {
-          browserUrl(url);
+          browserUrl(event.url);
         } catch {
           event.preventDefault();
         }
@@ -1275,18 +1895,21 @@ export class BrowserService {
       // Nor the pages and requests a held tab loads (a sign-in's redirects).
       if (method === "Network.responseReceived" && !tab.hold) {
         const response = params.response;
+        if (tab.network.length >= 200) tab.network.shift();
         tab.network.push({
           url: browserDisplayUrl(String(response?.url ?? "")).slice(0, 4_000),
           status: response?.status,
           mimeType: response?.mimeType,
           timestamp: Date.now(),
         });
-        tab.network = tab.network.slice(-200);
       }
       if (method === "Page.screencastFrame") this.screencastFrame(tab, params);
     });
     // Opening DevTools detaches the debugger, which ends the screencast.
-    wc.debugger.on("detach", () => this.pipLostScreencast(tab));
+    wc.debugger.on("detach", () => {
+      tab.networkEnabled = false;
+      this.pipLostScreencast(tab);
+    });
     wc.on("destroyed", () => {
       if (!tab.closing) this.close(tab);
     });
@@ -1310,7 +1933,8 @@ export class BrowserService {
     // A Bot's tabs always use its own profile; no other workspace may open it.
     const botId = botIdForBrowserWorkspace(workspaceId);
     if (botId !== undefined) profileId = botBrowserProfileId(botId);
-    else if (isBotBrowserProfileId(profileId)) throw new Error("This browser profile belongs to a Bot.");
+    else if (isBotBrowserProfileId(profileId))
+      throw new Error("This browser profile belongs to a Bot.");
     const normalized = browserUrl(url);
     const owner = workspace.owner;
     const open = (browserSession: Session): LiveTab => {
@@ -1359,6 +1983,7 @@ export class BrowserService {
         backgroundThrottling: new BrowserBackgroundThrottling(view.webContents),
         diagnostics: [],
         network: [],
+        networkEnabled: false,
         timeline: [],
         refs: new Map(),
         referenceGeneration: 0,
@@ -1371,6 +1996,9 @@ export class BrowserService {
         committedNavigation: 0,
         sensitiveFields: new SensitiveFieldMemory(),
         fillMeasurements: new BrowserFillMeasurements(),
+        lastActiveAt: Date.now(),
+        frozen: false,
+        openPopups: new Set(),
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
@@ -1391,7 +2019,12 @@ export class BrowserService {
           presentationChatId: showChatId,
         });
       }
-      try { this.beginPreviewNavigation(tab, normalized); } catch (error) { this.close(tab); throw error; }
+      try {
+        this.beginPreviewNavigation(tab, normalized);
+      } catch (error) {
+        this.close(tab);
+        throw error;
+      }
       tab.initialLoad = view.webContents
         .loadURL(normalized)
         .then(() => {
@@ -1428,6 +2061,7 @@ export class BrowserService {
     tab.attached = undefined;
   }
   private hide(tab: LiveTab): void {
+    if (tab.visible) tab.lastActiveAt = Date.now();
     tab.visible = false;
     tab.presentedByChatId = undefined;
     tab.state.visible = false;
@@ -1476,7 +2110,12 @@ export class BrowserService {
       if (tab.activeHosts === 0 && !tab.visible) this.detach(tab);
     };
   }
-  private present(tab: LiveTab, visible: boolean, bounds?: BrowserBounds, presentingChatId?: string): void {
+  private present(
+    tab: LiveTab,
+    visible: boolean,
+    bounds?: BrowserBounds,
+    presentingChatId?: string,
+  ): void {
     if (bounds) tab.bounds = boundedBounds(bounds);
     if (!visible || !tab.bounds) {
       this.hide(tab);
@@ -1485,7 +2124,8 @@ export class BrowserService {
     const window = this.mainWindow(tab.state.workspaceId);
     if (tab.attached !== window) this.detach(tab);
     for (const candidate of this.tabs.values())
-      if (candidate !== tab && candidate.visible && candidate.attached === window) this.hide(candidate);
+      if (candidate !== tab && candidate.visible && candidate.attached === window)
+        this.hide(candidate);
     const scale = window.webContents.getZoomFactor();
     const area = window.getContentBounds();
     const b = tab.bounds;
@@ -1501,7 +2141,10 @@ export class BrowserService {
     tab.visible = true;
     tab.presentedByChatId = presentingChatId;
     tab.state.visible = true;
-    void this.applyEmulation(tab).catch(() => {});
+    tab.lastActiveAt = Date.now();
+    void this.thawTab(tab)
+      .then(() => this.applyEmulation(tab))
+      .catch(() => {});
   }
   private close(tab: LiveTab): void {
     if (tab.closing) return;
@@ -1524,6 +2167,7 @@ export class BrowserService {
     if (tab.pendingRecorder && !tab.pendingRecorder.isDestroyed()) tab.pendingRecorder.destroy();
     const wc = tab.view.webContents;
     if (!wc.isDestroyed()) {
+      tab.networkEnabled = false;
       if (wc.debugger.isAttached()) wc.debugger.detach();
       wc.close({ waitForBeforeUnload: false });
     }
@@ -1531,20 +2175,42 @@ export class BrowserService {
     const workspace = this.workspaces.get(tab.state.workspaceId);
     if (workspace) {
       workspace.state.tabs = workspace.state.tabs.filter((t) => t.id !== tab.state.id);
-      const selectedByChat = pruneRememberedBrowserTab(workspace.state.selectedTabIdByChat, tab.state.id);
+      const selectedByChat = pruneRememberedBrowserTab(
+        workspace.state.selectedTabIdByChat,
+        tab.state.id,
+      );
       if (selectedByChat) workspace.state.selectedTabIdByChat = selectedByChat;
       else delete workspace.state.selectedTabIdByChat;
       if (workspace.state.activeTabId === tab.state.id) {
-        workspace.state.activeTabId = workspace.state.tabs[workspace.state.tabs.length - 1]?.id ?? null;
-        const replacement = workspace.state.activeTabId ? this.tabs.get(workspace.state.activeTabId) : undefined;
-        if (tab.state.floating && replacement && (!tab.state.presentationChatId || !replacement.state.presentationChatId || tab.state.presentationChatId === replacement.state.presentationChatId)) this.floating(replacement, true, false);
+        workspace.state.activeTabId =
+          workspace.state.tabs[workspace.state.tabs.length - 1]?.id ?? null;
+        const replacement = workspace.state.activeTabId
+          ? this.tabs.get(workspace.state.activeTabId)
+          : undefined;
+        const sleepingReplacement =
+          !replacement && workspace.state.activeTabId
+            ? this.sleepingTabs.get(workspace.state.activeTabId)
+            : undefined;
+        const target = replacement ?? sleepingReplacement;
+        if (
+          tab.state.floating &&
+          target &&
+          (!tab.state.presentationChatId ||
+            !target.state.presentationChatId ||
+            tab.state.presentationChatId === target.state.presentationChatId)
+        ) {
+          if (replacement) this.floating(replacement, true, false);
+          else if (sleepingReplacement) sleepingReplacement.state.floating = true;
+        }
       }
       this.emit(tab.state.workspaceId);
     }
     // A Bot's profile (or one being deleted) is not in the person's list.
     if (
       this.profiles.find((profile) => profile.id === tab.state.profileId)?.kind === "incognito" &&
-      ![...this.tabs.values()].some((t) => t.state.profileId === tab.state.profileId)
+      ![...this.tabs.values(), ...this.sleepingTabs.values()].some(
+        (t) => t.state.profileId === tab.state.profileId,
+      )
     ) {
       this.privateSession.clear();
     }
@@ -1555,13 +2221,19 @@ export class BrowserService {
         this.cancelFileAcquisitions(workspaceId);
         for (const tab of [...this.tabs.values()])
           if (tab.state.workspaceId === workspaceId) this.close(tab);
+        for (const sleeping of [...this.sleepingTabs.values()])
+          if (sleeping.state.workspaceId === workspaceId) this.closeSleepingTab(sleeping);
         workspace.removeOwner?.();
         workspace.removeOwner = undefined;
         workspace.owner = undefined;
         workspace.presentationIntent = undefined;
         void browserFileService.closeForWorkspace(workspaceId).catch(() => {});
         // Nothing left to show a reopened window: the next use builds a fresh entry.
-        if (!workspace.state.tabs.length && !workspace.state.history.length && !workspace.state.servers.length)
+        if (
+          !workspace.state.tabs.length &&
+          !workspace.state.history.length &&
+          !workspace.state.servers.length
+        )
           this.workspaces.delete(workspaceId);
       }
   }
@@ -1569,6 +2241,8 @@ export class BrowserService {
     this.cancelFileAcquisitions(workspaceId);
     for (const tab of [...this.tabs.values()])
       if (tab.state.workspaceId === workspaceId) this.close(tab);
+    for (const sleeping of [...this.sleepingTabs.values()])
+      if (sleeping.state.workspaceId === workspaceId) this.closeSleepingTab(sleeping);
     const workspace = this.workspaces.get(workspaceId);
     workspace?.removeOwner?.();
     this.workspaces.delete(workspaceId);
@@ -1577,18 +2251,21 @@ export class BrowserService {
     void browserFileService.closeForWorkspace(workspaceId).catch(() => {});
   }
   async shutdown(): Promise<void> {
-    for (const workspaceId of this.agentFileAcquisitions.keys()) this.cancelFileAcquisitions(workspaceId);
+    this.idleLifecycle.stop();
+    for (const workspaceId of this.agentFileAcquisitions.keys())
+      this.cancelFileAcquisitions(workspaceId);
     for (const tab of [...this.tabs.values()]) this.close(tab);
+    for (const sleeping of [...this.sleepingTabs.values()]) this.closeSleepingTab(sleeping);
     await this.persistence;
     await browserFileService.shutdown();
   }
 
-  private async send(
+  private async send<T = Record<string, unknown>>(
     tab: LiveTab,
     method: string,
     params: Record<string, unknown> = {},
     signal?: AbortSignal,
-  ): Promise<any> {
+  ): Promise<T> {
     const cleanup =
       (method === "Input.dispatchKeyEvent" && params.type === "keyUp") ||
       (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") ||
@@ -1605,17 +2282,33 @@ export class BrowserService {
     if (wc.isDevToolsOpened())
       throw new Error("Close this tab's DevTools before using browser automation.");
     if (!wc.debugger.isAttached()) {
+      tab.networkEnabled = false;
       wc.debugger.attach("1.3");
-      await wc.debugger.sendCommand("Network.enable");
     }
     // Keyboard/generic echoes require Blink's debugger marker; specialized
     // mouse events use bounded matching. No exemption outlives pending dispatch.
-    const expected: LiveTab["expectedInputs"][number] | undefined = method === "Input.dispatchKeyEvent"
-      ? { type: String(params.type), key: String(params.key), modifiers: Number(params.modifiers ?? 0), expires: Date.now() + 500 }
-      : method === "Input.dispatchMouseEvent" && params.type !== "mouseMoved"
-        ? { type: params.type === "mousePressed" ? "mouseDown" : params.type === "mouseReleased" ? "mouseUp" : String(params.type),
-            ...(params.type === "mousePressed" || params.type === "mouseReleased" ? { button: String(params.button ?? "left") } : {}), expires: Date.now() + 500 }
-        : undefined;
+    const expected: LiveTab["expectedInputs"][number] | undefined =
+      method === "Input.dispatchKeyEvent"
+        ? {
+            type: String(params.type),
+            key: String(params.key),
+            modifiers: Number(params.modifiers ?? 0),
+            expires: Date.now() + 500,
+          }
+        : method === "Input.dispatchMouseEvent" && params.type !== "mouseMoved"
+          ? {
+              type:
+                params.type === "mousePressed"
+                  ? "mouseDown"
+                  : params.type === "mouseReleased"
+                    ? "mouseUp"
+                    : String(params.type),
+              ...(params.type === "mousePressed" || params.type === "mouseReleased"
+                ? { button: String(params.button ?? "left") }
+                : {}),
+              expires: Date.now() + 500,
+            }
+          : undefined;
     if (expected) tab.expectedInputs.push(expected);
     try {
       return await browserDeadline(
@@ -1637,21 +2330,26 @@ export class BrowserService {
       if (expected) tab.expectedInputs = tab.expectedInputs.filter((entry) => entry !== expected);
     }
   }
-  private async evaluate(
+  private async evaluate<T = unknown>(
     tab: LiveTab,
     expression: string,
     signal?: AbortSignal,
     isolated = false,
     awaitPromise = true,
     returnByValue = true,
-  ): Promise<any> {
+  ): Promise<T> {
     let contextId: number | undefined;
     if (isolated) {
       contextId = tab.contextId;
       if (!contextId) {
-        const tree = await this.send(tab, "Page.getFrameTree", {}, signal);
+        const tree = await this.send<{ frameTree: { frame: { id: string; loaderId?: string } } }>(
+          tab,
+          "Page.getFrameTree",
+          {},
+          signal,
+        );
         const frame = tree.frameTree.frame;
-        const world = await this.send(
+        const world = await this.send<{ executionContextId?: unknown }>(
           tab,
           "Page.createIsolatedWorld",
           {
@@ -1661,9 +2359,13 @@ export class BrowserService {
           },
           signal,
         );
-        contextId = world.executionContextId;
-        if (typeof contextId !== "number" || !Number.isSafeInteger(contextId) || contextId <= 0)
+        if (
+          typeof world.executionContextId !== "number" ||
+          !Number.isSafeInteger(world.executionContextId) ||
+          world.executionContextId <= 0
+        )
           throw new Error("The browser isolated context is unavailable.");
+        contextId = world.executionContextId;
         await this.send(
           tab,
           "Runtime.evaluate",
@@ -1674,7 +2376,14 @@ export class BrowserService {
           },
           signal,
         );
-        const current = (await this.send(tab, "Page.getFrameTree", {}, signal)).frameTree.frame;
+        const current = (
+          await this.send<{ frameTree: { frame: { id: string; loaderId?: string } } }>(
+            tab,
+            "Page.getFrameTree",
+            {},
+            signal,
+          )
+        ).frameTree.frame;
         // Native commit events may be delivered after getFrameTree already
         // observed that document. Compare Chromium's document identity itself.
         if (current.id !== frame.id || current.loaderId !== frame.loaderId)
@@ -1684,7 +2393,10 @@ export class BrowserService {
         tab.contextId = contextId;
       }
     }
-    const result = await this.send(
+    const result = await this.send<{
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+      result?: { value?: T };
+    }>(
       tab,
       "Runtime.evaluate",
       { expression, contextId, awaitPromise, returnByValue, userGesture: true },
@@ -1696,7 +2408,7 @@ export class BrowserService {
           result.exceptionDetails.exception?.description ?? result.exceptionDetails.text,
         ).slice(0, 4_000),
       );
-    return returnByValue ? result.result?.value : result.result;
+    return (returnByValue ? result.result?.value : result.result) as T;
   }
   private presentationViewport(tab: LiveTab): BrowserTab["viewport"] {
     return tab.state.floating && tab.state.viewport.mode === "fill" && tab.floatingViewport
@@ -1742,6 +2454,7 @@ export class BrowserService {
     bounds?: BrowserBounds,
     signal?: AbortSignal,
   ): Promise<BrowserImage> {
+    await this.thawTab(tab, signal);
     const release = tab.backgroundThrottling.acquire(signal);
     const unhost = this.hostWhileActive(tab);
     try {
@@ -1758,11 +2471,14 @@ export class BrowserService {
     signal?: AbortSignal,
   ): Promise<BrowserImage> {
     if (fullPage) {
-      const metrics = await this.send(tab, "Page.getLayoutMetrics", {}, signal);
+      const metrics = await this.send<{
+        cssContentSize?: { width: number; height: number };
+        contentSize: { width: number; height: number };
+      }>(tab, "Page.getLayoutMetrics", {}, signal);
       const size = metrics.cssContentSize ?? metrics.contentSize;
       if (size.width * size.height > 32_000_000)
         throw new Error("The full page is too large to capture. Capture the viewport or a region.");
-      const screenshot = await this.send(
+      const screenshot = await this.send<{ data: string }>(
         tab,
         "Page.captureScreenshot",
         {
@@ -1817,6 +2533,11 @@ export class BrowserService {
     }
     throw failure;
   }
+  private async ensureNetworkEnabled(tab: LiveTab, signal?: AbortSignal): Promise<void> {
+    if (tab.networkEnabled) return;
+    await this.send(tab, "Network.enable", {}, signal);
+    tab.networkEnabled = true;
+  }
   private async snapshot(
     tab: LiveTab,
     includeImage: boolean,
@@ -1826,10 +2547,16 @@ export class BrowserService {
     credentialBoundary = false,
   ): Promise<BrowserSnapshot> {
     const generation = ++tab.referenceGeneration;
+    await this.ensureNetworkEnabled(tab, signal);
     // A field the tab remembers as a password field is marked first, so the
     // element locators, generated in a Bot's view of the page, treat it as one.
     if (credentialBoundary) await this.recallSensitiveFields(tab, signal);
-    const data = await this.evaluate(
+    const data = await this.evaluate<{
+      text: string;
+      elements: BrowserElement[];
+      width: number;
+      height: number;
+    }>(
       tab,
       `(() => {
       const visible = e => { const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.visibility!=="hidden"&&s.display!=="none"; };
@@ -1868,7 +2595,12 @@ export class BrowserService {
         if (masked.masked > 0) snapshot.imageNote = BROWSER_IMAGE_MASKED_NOTE;
       } else snapshot.imageNote = masked.omitted;
     } else if (includeImage) snapshot.image = await this.capture(tab, false, undefined, signal);
-    const accessibilityTree = await this.send(tab, "Accessibility.getFullAXTree", {}, signal);
+    const accessibilityTree = await this.send<{ nodes?: unknown[] }>(
+      tab,
+      "Accessibility.getFullAXTree",
+      {},
+      signal,
+    );
     Object.assign(snapshot, {
       accessibilityTree: { nodes: accessibilityTree.nodes?.slice(0, 1_000) },
       networkEntries: clone(tab.network),
@@ -1889,7 +2621,8 @@ export class BrowserService {
   /** Remember fields read in renderer process `processId`, unless the tab has moved to another since. */
   private rememberSensitiveFields(tab: LiveTab, processId: number, ids: Iterable<number>): void {
     const wc = tab.view.webContents;
-    if (!wc.isDestroyed() && wc.getProcessId() === processId) tab.sensitiveFields.remember(processId, ids);
+    if (!wc.isDestroyed() && wc.getProcessId() === processId)
+      tab.sensitiveFields.remember(processId, ids);
   }
   private heldFieldDocument(tab: LiveTab): string {
     const wc = tab.view.webContents;
@@ -1906,13 +2639,20 @@ export class BrowserService {
    * snapshot's generated locators) treat it as what it was. Called before
    * each of them.
    */
-  private async recallSensitiveFields(tab: LiveTab, signal?: AbortSignal, mark = true): Promise<void> {
+  private async recallSensitiveFields(
+    tab: LiveTab,
+    signal?: AbortSignal,
+    mark = true,
+  ): Promise<void> {
     if (mark) this.assertHeldFieldsObserved(tab);
     const wc = tab.view.webContents;
     if (wc.isDestroyed()) return;
     const processId = wc.getProcessId();
     try {
-      const scan = await scanSensitiveFields(this.cdpPort(tab, signal), tab.sensitiveFields.of(processId));
+      const scan = await scanSensitiveFields(
+        this.cdpPort(tab, signal),
+        tab.sensitiveFields.of(processId),
+      );
       if (mark) this.assertHeldFieldsObserved(tab);
       this.rememberSensitiveFields(tab, processId, scan.sensitive);
       if (!mark || scan.recalled.length === 0) return;
@@ -1920,12 +2660,27 @@ export class BrowserService {
       const executionContextId = tab.contextId;
       for (const backendNodeId of scan.recalled) {
         // A field that left the page since has nothing to mark.
-        const resolved = await this.send(tab, "DOM.resolveNode", { backendNodeId, executionContextId, objectGroup: "aiden-recall" }, signal).catch(() => undefined);
+        const resolved = await this.send<{ object?: { objectId?: string } }>(
+          tab,
+          "DOM.resolveNode",
+          { backendNodeId, executionContextId, objectGroup: "aiden-recall" },
+          signal,
+        ).catch(() => undefined);
         const objectId = resolved?.object?.objectId;
         if (typeof objectId === "string")
-          await this.send(tab, "Runtime.callFunctionOn", { objectId, functionDeclaration: BROWSER_RECALL_FIELD_FUNCTION, returnByValue: true }, signal);
+          await this.send(
+            tab,
+            "Runtime.callFunctionOn",
+            { objectId, functionDeclaration: BROWSER_RECALL_FIELD_FUNCTION, returnByValue: true },
+            signal,
+          );
       }
-      await this.send(tab, "Runtime.releaseObjectGroup", { objectGroup: "aiden-recall" }, signal).catch(() => {});
+      await this.send(
+        tab,
+        "Runtime.releaseObjectGroup",
+        { objectGroup: "aiden-recall" },
+        signal,
+      ).catch(() => {});
     } finally {
       await this.send(tab, "DOM.disable", {}, signal).catch(() => {});
     }
@@ -1939,7 +2694,8 @@ export class BrowserService {
    */
   private watchHeldFields(tab: LiveTab): void {
     if (tab.heldFieldWatch) return;
-    let reading = false, readAgain = false;
+    let reading = false,
+      readAgain = false;
     const read = async () => {
       if (reading) {
         readAgain = true;
@@ -1948,13 +2704,21 @@ export class BrowserService {
       reading = true;
       clearTimeout(watch.timer);
       const started = Date.now();
-      const revision = watch.revision, document = this.heldFieldDocument(tab);
+      const revision = watch.revision,
+        document = this.heldFieldDocument(tab);
       try {
         await this.recallSensitiveFields(tab, undefined, false);
-        if (tab.heldFieldWatch === watch && revision === watch.revision && !tab.view.webContents.isDestroyed() &&
-          !tab.view.webContents.isLoading() && document === this.heldFieldDocument(tab))
+        if (
+          tab.heldFieldWatch === watch &&
+          revision === watch.revision &&
+          !tab.view.webContents.isDestroyed() &&
+          !tab.view.webContents.isLoading() &&
+          document === this.heldFieldDocument(tab)
+        )
           watch.observedDocument = document;
-      } catch { /* An unread document remains unobserved. */ }
+      } catch {
+        /* An unread document remains unobserved. */
+      }
       reading = false;
       if (tab.heldFieldWatch !== watch) return;
       if (!tab.hold || tab.closing || tab.view.webContents.isDestroyed()) {
@@ -1966,12 +2730,18 @@ export class BrowserService {
         void read();
         return;
       }
-      watch.timer = setTimeout(() => void read(), Math.max(HELD_FIELD_SCAN_MS, 20 * (Date.now() - started)));
+      watch.timer = setTimeout(
+        () => void read(),
+        Math.max(HELD_FIELD_SCAN_MS, 20 * (Date.now() - started)),
+      );
     };
     const watch: NonNullable<LiveTab["heldFieldWatch"]> = {
       revision: 0,
       read: () => void read(),
-      invalidate() { watch.revision += 1; watch.observedDocument = undefined; },
+      invalidate() {
+        watch.revision += 1;
+        watch.observedDocument = undefined;
+      },
     };
     tab.heldFieldWatch = watch;
     watch.read();
@@ -1981,23 +2751,39 @@ export class BrowserService {
     tab.heldFieldWatch = undefined;
   }
   private cdpPort(tab: LiveTab, signal?: AbortSignal) {
-    return { call: (method: string, params?: Record<string, unknown>) => this.send(tab, method, params ?? {}, signal) };
+    return {
+      call: (method: string, params?: Record<string, unknown>) =>
+        this.send(tab, method, params ?? {}, signal),
+    };
   }
   /** A capture with every password, code and card field painted over, or why there is none. */
-  private async maskedCapture(tab: LiveTab, signal: AbortSignal | undefined, remembered: ReadonlySet<number>) {
+  private async maskedCapture(
+    tab: LiveTab,
+    signal: AbortSignal | undefined,
+    remembered: ReadonlySet<number>,
+  ) {
     return maskBrowserSnapshotImage({
       cdp: this.cdpPort(tab, signal),
       remembered,
       viewport: async (): Promise<BoundaryViewport> => {
-        const measured = await this.evaluate(
+        const measured = await this.evaluate<{
+          width?: unknown;
+          height?: unknown;
+          scale?: unknown;
+          scrollX?: unknown;
+          scrollY?: unknown;
+        }>(
           tab,
           "({width:innerWidth,height:innerHeight,scale:globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY})",
           signal,
           true,
         );
         return {
-          width: Number(measured?.width), height: Number(measured?.height), scale: Number(measured?.scale),
-          scrollX: Number(measured?.scrollX), scrollY: Number(measured?.scrollY),
+          width: Number(measured?.width),
+          height: Number(measured?.height),
+          scale: Number(measured?.scale),
+          scrollX: Number(measured?.scrollX),
+          scrollY: Number(measured?.scrollY),
         };
       },
       documentRevision: () => `${tab.navigationSequence}:${tab.committedNavigation}`,
@@ -2008,10 +2794,19 @@ export class BrowserService {
         return { width: size.width, height: size.height, data: decoded.toBitmap() };
       },
       encode: (bitmap) => {
-        const painted = nativeImage.createFromBitmap(Buffer.from(bitmap.data.buffer, bitmap.data.byteOffset, bitmap.data.byteLength), {
-          width: bitmap.width, height: bitmap.height,
-        });
-        return { data: painted.toPNG().toString("base64"), mimeType: "image/png", width: bitmap.width, height: bitmap.height };
+        const painted = nativeImage.createFromBitmap(
+          Buffer.from(bitmap.data.buffer, bitmap.data.byteOffset, bitmap.data.byteLength),
+          {
+            width: bitmap.width,
+            height: bitmap.height,
+          },
+        );
+        return {
+          data: painted.toPNG().toString("base64"),
+          mimeType: "image/png",
+          width: bitmap.width,
+          height: bitmap.height,
+        };
       },
     });
   }
@@ -2029,7 +2824,8 @@ export class BrowserService {
       return ref;
     }
     const locator = command.locator ?? command.selector;
-    if (locator && boundary) return browserBoundaryLocatorExpression(text(locator, "selector", 4_000));
+    if (locator && boundary)
+      return browserBoundaryLocatorExpression(text(locator, "selector", 4_000));
     if (locator)
       return `globalThis.__aidenPlaywright.querySelector(globalThis.__aidenPlaywright.parseSelector(${JSON.stringify(text(locator, "selector", 4_000))}),document,true)`;
     return "document.activeElement";
@@ -2116,15 +2912,22 @@ export class BrowserService {
     ).catch(() => {});
   }
 
-  private async stopClickInterceptor(tab: LiveTab, contextId: number | undefined): Promise<unknown> {
+  private async stopClickInterceptor(
+    tab: LiveTab,
+    contextId: number | undefined,
+  ): Promise<unknown> {
     const wc = tab.view.webContents;
     if (!contextId || wc.isDestroyed() || !wc.debugger.isAttached()) return undefined;
     // A cancelled click must never leave an interceptor blocking the person's next input.
-    const result = await browserDeadline(wc.debugger.sendCommand("Runtime.evaluate", {
-      contextId,
-      expression: "(() => { const guard=globalThis.__aidenClickGuard;delete globalThis.__aidenClickGuard;delete globalThis.__aidenClickTarget;return guard?.stop()??'done'; })()",
-      returnByValue: true,
-    }), 1000).catch(() => undefined);
+    const result = await browserDeadline(
+      wc.debugger.sendCommand("Runtime.evaluate", {
+        contextId,
+        expression:
+          "(() => { const guard=globalThis.__aidenClickGuard;delete globalThis.__aidenClickGuard;delete globalThis.__aidenClickTarget;return guard?.stop()??'done'; })()",
+        returnByValue: true,
+      }),
+      1000,
+    ).catch(() => undefined);
     return result?.result?.value;
   }
 
@@ -2137,8 +2940,15 @@ export class BrowserService {
     initiatingChatId?: string,
     explicitInitiator = false,
   ): BrowserTabActivationPlan {
+    tab.lastActiveAt = Date.now();
     const workspace = this.workspace(tab.state.workspaceId);
-    const previous = workspace.state.activeTabId ? this.tabs.get(workspace.state.activeTabId) : undefined;
+    const previous = workspace.state.activeTabId
+      ? this.tabs.get(workspace.state.activeTabId)
+      : undefined;
+    const previousSleeping =
+      !previous && workspace.state.activeTabId
+        ? this.sleepingTabs.get(workspace.state.activeTabId)
+        : undefined;
     const plan = planBrowserTabActivation({
       target: { id: tab.state.id, presentationChatId: tab.state.presentationChatId },
       previous: previous
@@ -2149,7 +2959,15 @@ export class BrowserService {
             presentationChatId: previous.state.presentationChatId,
             presentedByChatId: previous.presentedByChatId,
           }
-        : undefined,
+        : previousSleeping
+          ? {
+              id: previousSleeping.state.id,
+              visible: false,
+              floating: previousSleeping.state.floating,
+              presentationChatId: previousSleeping.state.presentationChatId,
+              presentedByChatId: undefined,
+            }
+          : undefined,
       initiatingChatId,
       explicitInitiator,
       foregroundIntent: workspace.presentationIntent,
@@ -2175,6 +2993,9 @@ export class BrowserService {
         this.floating(previous, false, false);
         this.floating(tab, true, false);
       } else if (plan.hidePrevious) this.hide(previous);
+    } else if (previousSleeping && plan.transferFloating) {
+      previousSleeping.state.floating = false;
+      this.floating(tab, true, false);
     }
     workspace.state.activeTabId = tab.state.id;
     return plan;
@@ -2210,20 +3031,24 @@ export class BrowserService {
     if (!wc.isDestroyed() && wc.debugger.isAttached())
       void wc.debugger.sendCommand("Page.screencastFrameAck", { sessionId }).catch(() => {});
   }
-  private screencastFrame(tab: LiveTab, params: Record<string, any>): void {
+  private screencastFrame(tab: LiveTab, params: Record<string, unknown>): void {
     const feed = tab.pipFeed;
     // Picture in Picture alone paces the screencast by holding the ack until
     // it paints; a recording needs every frame, so it acknowledges at once.
     const pipPaces = Boolean(feed) && !tab.recording;
     if (!pipPaces) this.ackScreencastFrame(tab, params.sessionId);
     this.recordFrame(tab, params);
-    feed?.push(params.data, params.sessionId, pipPaces);
+    feed?.push(params.data, params.sessionId as number, pipPaces);
   }
   /**
    * The capture loop Picture in Picture uses on Linux, and falls back to when
    * the tab's debugger is unavailable (DevTools is open): a PNG capture every 250 ms.
    */
-  private pipCaptureLoop(tab: LiveTab, pip: BrowserWindow, paint: (source: string) => Promise<unknown>): void {
+  private pipCaptureLoop(
+    tab: LiveTab,
+    pip: BrowserWindow,
+    paint: (source: string) => Promise<unknown>,
+  ): void {
     const current = () => tab.pip === pip && !pip.isDestroyed() && !tab.closing;
     let pending = false;
     let lastFrame = "";
@@ -2259,7 +3084,9 @@ export class BrowserService {
     tab.pipLease?.();
     tab.pipLease = undefined;
     this.pipCaptureLoop(tab, pip, (source) =>
-      pip.webContents.executeJavaScript(`document.querySelector('img').src=${JSON.stringify(source)}`),
+      pip.webContents.executeJavaScript(
+        `document.querySelector('img').src=${JSON.stringify(source)}`,
+      ),
     );
   }
   private async pictureInPicture(tab: LiveTab, enabled: boolean): Promise<void> {
@@ -2303,7 +3130,9 @@ export class BrowserService {
     }
     if (!current()) return;
     const paint = (source: string) =>
-      pip.webContents.executeJavaScript(`document.querySelector('img').src=${JSON.stringify(source)}`);
+      pip.webContents.executeJavaScript(
+        `document.querySelector('img').src=${JSON.stringify(source)}`,
+      );
     // A still page sends no screencast frame until it changes; show it now.
     try {
       const image = await this.capture(tab);
@@ -2511,7 +3340,7 @@ export class BrowserService {
       throw error;
     }
   }
-  private recordFrame(tab: LiveTab, params: Record<string, any>): void {
+  private recordFrame(tab: LiveTab, params: Record<string, unknown>): void {
     const recording = tab.recording;
     if (
       !recording ||
@@ -2561,7 +3390,12 @@ export class BrowserService {
         15_000,
       );
       const output = (encoded ?? {}) as { type?: unknown; data?: unknown };
-      const mimeType = output.type === "video/mp4" ? "video/mp4" : output.type === "video/webm" ? "video/webm" : undefined;
+      const mimeType =
+        output.type === "video/mp4"
+          ? "video/mp4"
+          : output.type === "video/webm"
+            ? "video/webm"
+            : undefined;
       const base64 = output.data;
       if (!mimeType || typeof base64 !== "string" || base64.length > RECORDING_MAX_BYTES * 1.4)
         throw new Error("Recording output is invalid or too large.");
@@ -2595,6 +3429,7 @@ export class BrowserService {
   ): Promise<void> {
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed()) return;
+    await this.thawTab(tab);
     // Mutual exclusion with Annotate picker on this tab.
     if (tab.picking) {
       void wc.executeJavaScript("globalThis.__aidenPickerCancel?.()", true).catch(() => {});
@@ -2621,13 +3456,21 @@ export class BrowserService {
     try {
       // The runtime lives in Grab's isolated world, where the page can't
       // predefine or replace it; only the person's own click produces a grab.
-      await this.grabCall(tab, browserGrabRuntimeScript(browserGrabRuntimeSource), BROWSER_GRAB_CALL_TIMEOUT_MS, ended.signal);
+      await this.grabCall(
+        tab,
+        browserGrabRuntimeScript(browserGrabRuntimeSource),
+        BROWSER_GRAB_CALL_TIMEOUT_MS,
+        ended.signal,
+      );
       if (tab.grab?.token !== token) return;
       // Component names and sources come from the page's own world. They are
       // page-controlled hints, and Grab still works on the DOM without them.
       const inspectorChannel = `aiden-grab-${randomUUID()}`;
       await browserDeadline(
-        wc.executeJavaScript(browserGrabInspectorScript(browserGrabRuntimeSource, inspectorChannel), true),
+        wc.executeJavaScript(
+          browserGrabInspectorScript(browserGrabRuntimeSource, inspectorChannel),
+          true,
+        ),
         BROWSER_GRAB_CALL_TIMEOUT_MS,
         ended.signal,
       ).catch(() => undefined);
@@ -2654,9 +3497,18 @@ export class BrowserService {
   }
 
   /** Runs `code` in Grab's isolated world, bounded so a page that never answers can't hold a session. */
-  private grabCall(tab: LiveTab, code: string, milliseconds: number, signal?: AbortSignal): Promise<unknown> {
+  private grabCall(
+    tab: LiveTab,
+    code: string,
+    milliseconds: number,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     return browserDeadline(
-      tab.view.webContents.executeJavaScriptInIsolatedWorld(BROWSER_GRAB_WORLD_ID, [{ code }], false),
+      tab.view.webContents.executeJavaScriptInIsolatedWorld(
+        BROWSER_GRAB_WORLD_ID,
+        [{ code }],
+        false,
+      ),
       milliseconds,
       signal,
     );
@@ -2669,7 +3521,9 @@ export class BrowserService {
     tab.state.grabbing = false;
     const wc = tab.view.webContents;
     if (!tab.closing && !wc.isDestroyed()) {
-      void this.grabCall(tab, "globalThis.__aidenGrabStop?.()", BROWSER_GRAB_CALL_TIMEOUT_MS).catch(() => {});
+      void this.grabCall(tab, "globalThis.__aidenGrabStop?.()", BROWSER_GRAB_CALL_TIMEOUT_MS).catch(
+        () => {},
+      );
       if ((reason === "picked" || reason === "escape") && wc.isFocused()) {
         const owner = this.workspaces.get(tab.state.workspaceId)?.owner;
         if (owner && !owner.isDestroyed()) {
@@ -2705,7 +3559,12 @@ export class BrowserService {
     // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
     const presented = this.presentationViewport(tab);
     const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), presented);
-    const viewport = browserCaptureCssViewport(pageBounds, presented.mode, wc.getZoomFactor(), measured);
+    const viewport = browserCaptureCssViewport(
+      pageBounds,
+      presented.mode,
+      wc.getZoomFactor(),
+      measured,
+    );
     if (!viewport) return undefined;
     const plan = computeGrabCropPlan(boundingBox, viewport, pageBounds);
     if (!plan) return undefined;
@@ -2760,7 +3619,12 @@ export class BrowserService {
       try {
         // Waits for the person's click, but never forever: navigation can drop
         // the pending call, and an idle session ends on its own.
-        raw = await this.grabCall(tab, "globalThis.__aidenGrabNext?.()", BROWSER_GRAB_IDLE_TIMEOUT_MS, session.ended.signal);
+        raw = await this.grabCall(
+          tab,
+          "globalThis.__aidenGrabNext?.()",
+          BROWSER_GRAB_IDLE_TIMEOUT_MS,
+          session.ended.signal,
+        );
       } catch {
         if (tab.grab?.token === token) await this.stopGrab(tab, "cancelled");
         return;
@@ -2774,7 +3638,9 @@ export class BrowserService {
       const grabPageUrl = tab.grab.pageUrl;
 
       try {
-        const workspace = await configStore.getWorkspace(tab.state.workspaceId).catch(() => undefined);
+        const workspace = await configStore
+          .getWorkspace(tab.state.workspaceId)
+          .catch(() => undefined);
         const sanitized = await sanitizeRawGrabPayload(raw, {
           pageUrl: wc.getURL(),
           grabPageUrl,
@@ -2797,7 +3663,12 @@ export class BrowserService {
         // Take clicks again before the chip appears, so a click made as soon as
         // the person sees it is not dropped while the runtime is still paused.
         if (keepGoing) {
-          await this.grabCall(tab, "globalThis.__aidenGrabResume?.()", BROWSER_GRAB_CALL_TIMEOUT_MS, session.ended.signal);
+          await this.grabCall(
+            tab,
+            "globalThis.__aidenGrabResume?.()",
+            BROWSER_GRAB_CALL_TIMEOUT_MS,
+            session.ended.signal,
+          );
           if (tab.grab?.token !== token) return;
         }
         reportAnalyticsEvent("browser_element_grabbed", {
@@ -2917,14 +3788,22 @@ export class BrowserService {
           .map(([key, val]) => [key.slice(0, 100), text(val, "style change", 2_000)]),
       );
     if (value.elementStyleChanges) {
-      if (!Array.isArray(value.elementStyleChanges)) throw new Error("Invalid element style changes.");
+      if (!Array.isArray(value.elementStyleChanges))
+        throw new Error("Invalid element style changes.");
       annotation.elementStyleChanges = value.elementStyleChanges.slice(0, 50).map((element) => ({
         ref: text(element.ref, "style element reference", 100),
         selector: text(element.selector, "style element selector", 4_000),
-        changes: Object.fromEntries(Object.entries(element.changes ?? {}).slice(0, 40).map(([property, change]) => [text(property, "CSS property", 100), {
-          previous: text(change.previous, "previous CSS value", 2_000),
-          current: text(change.current, "current CSS value", 2_000),
-        }])),
+        changes: Object.fromEntries(
+          Object.entries(element.changes ?? {})
+            .slice(0, 40)
+            .map(([property, change]) => [
+              text(property, "CSS property", 100),
+              {
+                previous: text(change.previous, "previous CSS value", 2_000),
+                current: text(change.current, "current CSS value", 2_000),
+              },
+            ]),
+        ),
       }));
     }
     if (value.image) annotation.image = this.validImage(value.image);
@@ -2952,8 +3831,9 @@ export class BrowserService {
     command: BrowserCommand,
     context: CommandContext,
   ): Promise<BrowserCommandResult> {
-    try { return await this.runCommand(workspaceId, command, context); }
-    catch (error) {
+    try {
+      return await this.runCommand(workspaceId, command, context);
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const redacted = browserFileService.redactText(message);
       if (message === redacted) throw error;
@@ -2992,8 +3872,10 @@ export class BrowserService {
     if (!botWorkspace && !(await configStore.getWorkspace(workspaceId)))
       throw new Error("This workspace no longer exists.");
     if (context.credentialBoundary) {
-      if (!botWorkspace || context.source !== "agent") throw new Error("This browser port belongs to a Bot.");
-      if (BOUNDARY_REFUSED_ACTIONS.has(command.action)) throw new Error(BROWSER_BOUNDARY_ACTION_REFUSED);
+      if (!botWorkspace || context.source !== "agent")
+        throw new Error("This browser port belongs to a Bot.");
+      if (BOUNDARY_REFUSED_ACTIONS.has(command.action))
+        throw new Error(BROWSER_BOUNDARY_ACTION_REFUSED);
       const fields = command as { selector?: unknown; locator?: unknown };
       for (const selector of [fields.selector, fields.locator])
         if (typeof selector === "string") assertBoundarySelector(selector);
@@ -3006,8 +3888,10 @@ export class BrowserService {
       // window's panel layout (a stale hide) never pulls it back.
       const current = this.workspaces.get(workspaceId)?.owner;
       const owned = current && !current.isDestroyed();
-      const same = owned && current.id === context.owner.id && current.documentId === context.owner.documentId;
-      if (owned && !same && command.action === "present") return { state: this.getState(workspaceId) };
+      const same =
+        owned && current.id === context.owner.id && current.documentId === context.owner.documentId;
+      if (owned && !same && command.action === "present")
+        return { state: this.getState(workspaceId) };
       this.transferOwner(workspaceId, context.owner);
     } else if (context.owner) this.attachOwner(workspaceId, context.owner);
     const workspace = this.workspace(workspaceId);
@@ -3020,23 +3904,30 @@ export class BrowserService {
     }
     const result: BrowserCommandResult = { state: this.getState(workspaceId) };
     const signal = context.signal;
-    const input = command as BrowserCommand & Record<string, any>;
+    const input = command as BrowserCommand & Record<string, unknown>;
     switch (command.action) {
       case "open_file": {
         const controller = context.source === "agent" ? new AbortController() : undefined;
         if (controller) {
-          const acquisitions = this.agentFileAcquisitions.get(workspaceId) ?? new Set<AbortController>();
-          acquisitions.add(controller); this.agentFileAcquisitions.set(workspaceId, acquisitions);
+          const acquisitions =
+            this.agentFileAcquisitions.get(workspaceId) ?? new Set<AbortController>();
+          acquisitions.add(controller);
+          this.agentFileAcquisitions.set(workspaceId, acquisitions);
         }
-        const acquisitionSignal = controller ? AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]) : signal;
+        const acquisitionSignal = controller
+          ? AbortSignal.any([controller.signal, ...(signal ? [signal] : [])])
+          : signal;
         let reservation: BrowserFileReservation | undefined;
         let created: LiveTab | undefined;
         try {
           // Only a direct user open may discover static local dependencies. The
           // agent's approved descriptor and explicit asset list remain unchanged.
-          const userPreview = context.source === "user" && command.assetPaths === undefined && !context.preparedFile
-            ? await browserFileService.prepareUserPreview(workspaceId, command.path, { signal: acquisitionSignal })
-            : undefined;
+          const userPreview =
+            context.source === "user" && command.assetPaths === undefined && !context.preparedFile
+              ? await browserFileService.prepareUserPreview(workspaceId, command.path, {
+                  signal: acquisitionSignal,
+                })
+              : undefined;
           reservation = await browserFileService.open(workspaceId, command.path, {
             preparedFile: userPreview?.preparedFile ?? context.preparedFile,
             assetPaths: userPreview?.preparedFile.assetPaths ?? command.assetPaths,
@@ -3045,20 +3936,47 @@ export class BrowserService {
           browserAbort(acquisitionSignal);
           const show = command.show ?? (context.source === "user" || this.defaults.autoShow);
           if (command.tabId) {
-            await this.command(workspaceId, { action: "navigate", tabId: command.tabId, url: reservation.url, readiness: command.readiness, timeoutMs: command.timeoutMs }, { ...context, signal: acquisitionSignal });
+            await this.command(
+              workspaceId,
+              {
+                action: "navigate",
+                tabId: command.tabId,
+                url: reservation.url,
+                readiness: command.readiness,
+                timeoutMs: command.timeoutMs,
+              },
+              { ...context, signal: acquisitionSignal },
+            );
             result.tabId = command.tabId;
-            if (show) await this.command(workspaceId, { action: "select", tabId: command.tabId }, context);
+            if (show)
+              await this.command(workspaceId, { action: "select", tabId: command.tabId }, context);
           } else {
-            created = await this.create(workspaceId, reservation.url, undefined, show, context.presentationChatId, true);
+            created = await this.create(
+              workspaceId,
+              reservation.url,
+              undefined,
+              show,
+              context.presentationChatId,
+              true,
+            );
             result.tabId = created.state.id;
-            if (command.readiness !== "none") await browserDeadline(created.initialLoad!, command.timeoutMs ?? 15000, acquisitionSignal);
+            if (command.readiness !== "none")
+              await browserDeadline(
+                created.initialLoad!,
+                command.timeoutMs ?? 15000,
+                acquisitionSignal,
+              );
           }
           browserAbort(acquisitionSignal);
           const openedTab = result.tabId ? this.tabs.get(result.tabId) : undefined;
           if (openedTab && userPreview?.warnings.length) {
-            openedTab.diagnostics.push(...userPreview.warnings.map((message) => ({
-              level: "warning", message: browserFileService.redactText(message).slice(0, 4_000), timestamp: Date.now(),
-            })));
+            openedTab.diagnostics.push(
+              ...userPreview.warnings.map((message) => ({
+                level: "warning",
+                message: browserFileService.redactText(message).slice(0, 4_000),
+                timestamp: Date.now(),
+              })),
+            );
             openedTab.diagnostics = openedTab.diagnostics.slice(-200);
           }
         } catch (error) {
@@ -3090,7 +4008,12 @@ export class BrowserService {
           context.presentationChatId,
           sameBrowserPage,
         );
-        const live = existing ? this.tabs.get(existing.id) : undefined;
+        const live = existing
+          ? (this.tabs.get(existing.id) ??
+            (this.sleepingTabs.has(existing.id)
+              ? this.wakeTab(this.sleepingTabs.get(existing.id)!)
+              : undefined))
+          : undefined;
         if (live) {
           this.activateTab(live, true, context.presentationChatId);
           this.emit(workspaceId);
@@ -3107,7 +4030,14 @@ export class BrowserService {
             });
           result.tabId = live.state.id;
         } else {
-          const created = await this.create(workspaceId, url, undefined, true, context.presentationChatId, true);
+          const created = await this.create(
+            workspaceId,
+            url,
+            undefined,
+            true,
+            context.presentationChatId,
+            true,
+          );
           result.tabId = created.state.id;
         }
         break;
@@ -3142,7 +4072,8 @@ export class BrowserService {
       case "defaults":
         this.defaults = this.validDefaults(command.defaults);
         for (const workspaceId of this.agentFileAcquisitions.keys())
-          if (!this.getState(workspaceId).agentAccessAllowed) this.cancelFileAcquisitions(workspaceId);
+          if (!this.getState(workspaceId).agentAccessAllowed)
+            this.cancelFileAcquisitions(workspaceId);
         for (const tab of this.tabs.values())
           if (!this.getState(tab.state.workspaceId).agentAccessAllowed) tab.queue.interrupt();
         this.save();
@@ -3175,6 +4106,8 @@ export class BrowserService {
         const browserSession = this.browserSession(profile.id);
         for (const tab of [...this.tabs.values()])
           if (tab.state.profileId === profile.id) this.close(tab);
+        for (const sleeping of [...this.sleepingTabs.values()])
+          if (sleeping.state.profileId === profile.id) this.closeSleepingTab(sleeping);
         this.deletingProfiles.add(profile.id);
         try {
           await browserSession.clearStorageData();
@@ -3206,7 +4139,9 @@ export class BrowserService {
       case "import_cookies":
         // The person's cookies never move into a Bot's browser.
         if (isBotBrowserProfileId(command.profileId))
-          throw new Error("A Bot's browser keeps its own sign-ins. Sign in from its Browser view instead.");
+          throw new Error(
+            "A Bot's browser keeps its own sign-ins. Sign in from its Browser view instead.",
+          );
         result.importResult = await importBrowserCookies(
           command.sourceId,
           this.browserSession(command.profileId),
@@ -3228,26 +4163,149 @@ export class BrowserService {
         // Every finished recording is on disk under its id, from this launch or an earlier one.
         const recording = await findBrowserRecording(app.getPath("userData"), command.recordingId);
         if (!recording) throw new Error("This recording is no longer available.");
-        shell.showItemInFolder(recording.path);
+        await showItemInFolderWithFallback(recording.path);
         break;
       }
       default: {
         if (!("tabId" in command)) throw new Error("This browser command requires a tab.");
-        const tab = this.tab(workspaceId, command.tabId);
-        const wc = tab.view.webContents;
-        result.tabId = tab.state.id;
+        const targetEntry = this.tabOrSleeping(workspaceId, command.tabId);
+        const sleepingEntry = this.tabs.has(targetEntry.state.id)
+          ? undefined
+          : (targetEntry as SleepingTab);
+        result.tabId = targetEntry.state.id;
         // While the person uses a held tab the agent can't read or drive it,
         // snapshots included; it may still open and use other tabs.
-        if (context.source === "agent" && tab.hold) throw new Error(BROWSER_HELD_TAB_REFUSED);
-        if (context.source === "agent" && tab.grab)
+        if (context.source === "agent" && !sleepingEntry && (targetEntry as LiveTab).hold)
+          throw new Error(BROWSER_HELD_TAB_REFUSED);
+        if (context.source === "agent" && !sleepingEntry && (targetEntry as LiveTab).grab)
           throw new Error("The user is currently selecting an element in this tab.");
-        if (context.source === "agent") this.assertHeldFieldsObserved(tab);
+        if (context.source === "agent" && targetEntry.heldFieldObservationLost)
+          throw new Error(HELD_FIELDS_UNOBSERVED);
         if (botWorkspace && command.action === "grab")
           throw new Error("Element grab is unavailable in a Bot browser.");
         // Panel cleanup can cancel an already inactive picker or grab session. Hiding
         // browser chrome must not interrupt automation or invalidate pending approval.
-        if (command.action === "annotate" && !command.enabled && !tab.picking) break;
-        if (command.action === "grab" && !command.enabled && !tab.grab) break;
+        if (
+          command.action === "annotate" &&
+          !command.enabled &&
+          (sleepingEntry || !(targetEntry as LiveTab).picking)
+        )
+          break;
+        if (
+          command.action === "grab" &&
+          !command.enabled &&
+          (sleepingEntry || !(targetEntry as LiveTab).grab)
+        )
+          break;
+        if (command.action === "picture_in_picture" && !command.enabled && sleepingEntry) break;
+        if (command.action === "close" && sleepingEntry) {
+          this.closeSleepingTab(sleepingEntry);
+          break;
+        }
+        if (command.action === "present" && sleepingEntry) {
+          if (command.visible && command.intent !== undefined && context.source === "user") {
+            workspace.presentationIntent = advanceBrowserPresentationIntent(
+              workspace.presentationIntent,
+              command.intent,
+              context.presentationChatId,
+            );
+          }
+          if (!command.visible) {
+            if (command.bounds) sleepingEntry.bounds = boundedBounds(command.bounds);
+            sleepingEntry.state.visible = false;
+            break;
+          }
+          // A delayed layout report from an inactive sleeping tab must not wake it.
+          if (workspace.state.activeTabId !== sleepingEntry.state.id) break;
+        }
+        if (command.action === "restore_selection" && sleepingEntry) {
+          if (
+            canAdmitRestoreSelection({
+              activeTabId: workspace.state.activeTabId,
+              previousTabId: command.previousTabId,
+              targetPresentationChatId: sleepingEntry.state.presentationChatId,
+              contextPresentationChatId: context.presentationChatId,
+              intent: command.intent,
+              currentIntent: workspace.presentationIntent,
+            })
+          ) {
+            if (command.intent !== undefined) {
+              workspace.presentationIntent = advanceBrowserPresentationIntent(
+                workspace.presentationIntent,
+                command.intent,
+                context.presentationChatId,
+              );
+            }
+            const previous = workspace.state.activeTabId
+              ? this.tabs.get(workspace.state.activeTabId)
+              : undefined;
+            const previousSleeping =
+              !previous && workspace.state.activeTabId
+                ? this.sleepingTabs.get(workspace.state.activeTabId)
+                : undefined;
+            const plan = planBrowserTabActivation({
+              target: {
+                id: sleepingEntry.state.id,
+                presentationChatId: sleepingEntry.state.presentationChatId,
+              },
+              previous: previous
+                ? {
+                    id: previous.state.id,
+                    visible: previous.visible,
+                    floating: previous.state.floating,
+                    presentationChatId: previous.state.presentationChatId,
+                    presentedByChatId: previous.presentedByChatId,
+                  }
+                : previousSleeping
+                  ? {
+                      id: previousSleeping.state.id,
+                      visible: false,
+                      floating: previousSleeping.state.floating,
+                      presentationChatId: previousSleeping.state.presentationChatId,
+                      presentedByChatId: undefined,
+                    }
+                  : undefined,
+              initiatingChatId: context.presentationChatId,
+              explicitInitiator: false,
+              foregroundIntent: workspace.presentationIntent,
+              preserveForeground: false,
+            });
+            if (plan.rememberChatSelection) {
+              const { chatId, tabId: rememberedId } = plan.rememberChatSelection;
+              workspace.state.selectedTabIdByChat = {
+                ...workspace.state.selectedTabIdByChat,
+                [chatId]: rememberedId,
+              };
+              for (const page of workspace.state.tabs) {
+                if (page.presentationChatId === chatId)
+                  page.selectedInChat = page.id === rememberedId;
+              }
+            }
+            if (!plan.preserveForeground) {
+              if (previous) {
+                if (previous.grab) void this.stopGrab(previous, "cancelled");
+                if (plan.transferFloating) {
+                  this.floating(previous, false, false);
+                  sleepingEntry.state.floating = true;
+                } else if (plan.hidePrevious) this.hide(previous);
+              } else if (previousSleeping && plan.transferFloating) {
+                previousSleeping.state.floating = false;
+                sleepingEntry.state.floating = true;
+              }
+              workspace.state.activeTabId = sleepingEntry.state.id;
+            }
+            this.emit(workspaceId);
+          }
+          break;
+        }
+        const {
+          tab,
+          woken,
+          initialLoad: wokenInitialLoad,
+        } = this.ensureLiveTab(workspaceId, command.tabId, {
+          skipInitialLoad: command.action === "navigate",
+        });
+        const wc = tab.view.webContents;
         if (command.action === "restore_selection") {
           if (
             canAdmitRestoreSelection({
@@ -3305,8 +4363,11 @@ export class BrowserService {
           break;
         }
         if (command.action === "grab") {
-          if (command.enabled) await this.startGrab(tab, command.accent, command.source);
-          else await this.stopGrab(tab, "cancelled");
+          if (command.enabled) {
+            if (wokenInitialLoad)
+              await browserDeadline(wokenInitialLoad, 15_000, signal).catch(() => {});
+            await this.startGrab(tab, command.accent, command.source);
+          } else await this.stopGrab(tab, "cancelled");
           break;
         }
         if (command.action === "annotate" && !command.enabled) {
@@ -3323,336 +4384,453 @@ export class BrowserService {
           tab.timeline.push(actionEvent);
           tab.timeline = tab.timeline.slice(-200);
         }
-        await tab.queue.run(async (queueCheck) => {
-          const check = () => {
-            queueCheck();
-            if (context.source === "agent") this.assertHeldFieldsObserved(tab);
-          };
-          const signals = [context.signal, tab.queue.signal].filter(
-            (candidate): candidate is AbortSignal => Boolean(candidate),
-          );
-          const signal = signals.length ? AbortSignal.any(signals) : undefined;
-          // Playwright actionability waits use animation frames, including user
-          // initiated automation. Acquire only after the action leaves the queue.
-          const release = tab.backgroundThrottling.acquire(signal);
-          const unhost = this.hostWhileActive(tab);
-          tab.state.agentControlling = context.source === "agent";
-          this.emit(workspaceId);
-          try {
-            check();
-            context.beforeEffect?.();
-            switch (command.action) {
-              case "navigate": {
-                const url = browserUrl(command.url);
-                this.beginPreviewNavigation(tab, url);
-                const sequence = tab.committedNavigation;
-                const navigation = { url, epoch: tab.queue.epoch, sequence: undefined as number | undefined };
-                tab.navigationCommand = navigation;
-                try {
-                  // Settles on this page's own load, never on a still-loading page it replaced.
-                  const loading = loadBrowserUrl(wc, url);
-                  if (input.readiness === "none") void loading.catch(() => {});
-                  else if (input.readiness === "domContentLoaded") {
-                    void loading.catch(() => {});
-                    await this.wait(
-                      tab,
-                      { text: "", timeoutMs: input.timeoutMs ?? 15000, readiness: true, navigationAfter: sequence },
-                      signal,
-                      check,
-                    );
-                  } else await browserDeadline(loading, input.timeoutMs ?? 15000, signal);
-                } catch (error) {
-                  if (!wc.isDestroyed() && tab.navigationCommand === navigation &&
-                    navigation.sequence !== undefined && tab.navigationSequence === navigation.sequence &&
-                    tab.queue.epoch === navigation.epoch) {
-                    tab.pendingNavigationUrl = undefined;
-                    tab.pendingNavigationRequest = undefined;
-                    wc.stop();
-                    this.finishPreviewNavigation(tab);
-                  }
-                  throw error;
-                } finally {
-                  if (tab.navigationCommand === navigation) tab.navigationCommand = undefined;
-                }
-                break;
-              }
-              case "back":
-                if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-                break;
-              case "forward":
-                if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-                break;
-              case "stop":
-                this.cancelCrashRecovery(tab);
-                tab.pendingNavigationUrl = undefined;
-                tab.pendingNavigationRequest = undefined;
-                if (tab.state.crashed) tab.state.error = "The page crashed. Reload to recover.";
-                wc.stop();
-                break;
-              case "focus":
-                wc.focus();
-                break;
-              case "reload":
-                this.cancelCrashRecovery(tab);
-                tab.state.crashed = false;
-                tab.state.error = undefined;
-                if (command.ignoreCache) wc.reloadIgnoringCache();
-                else wc.reload();
-                break;
-              case "devtools":
-                if (wc.debugger.isAttached()) wc.debugger.detach();
-                wc.openDevTools({ mode: "detach" });
-                break;
-              case "open_external":
-                await shell.openExternal(browserUrl(wc.getURL()));
-                break;
-              case "viewport":
-                tab.state.viewport = validBrowserViewport(command.viewport);
-                await this.applyEmulation(tab);
-                break;
-              case "appearance":
-                if (!["system", "light", "dark"].includes(command.appearance))
-                  throw new Error("Invalid browser appearance.");
-                tab.state.appearance = command.appearance;
-                await this.applyEmulation(tab);
-                break;
-              case "zoom":
-                tab.state.zoom = browserBoundedNumber(command.zoom, 0.25, 5, "Zoom");
-                wc.setZoomFactor(tab.state.zoom);
-                break;
-              case "mute":
-                if (typeof command.muted !== "boolean")
-                  throw new Error("Invalid audio mute state.");
-                wc.setAudioMuted(command.muted);
-                tab.state.muted = command.muted;
-                break;
-              case "float":
-                this.floating(tab, command.floating);
-                break;
-              case "picture_in_picture":
-                await this.pictureInPicture(tab, command.enabled);
-                break;
-              case "screenshot":
-                result.image = await this.capture(tab, command.fullPage, command.bounds, signal);
-                break;
-              case "snapshot":
-                result.snapshot = await this.snapshot(
-                  tab,
-                  command.includeImage !== false && context.supportsImages !== false,
-                  signal,
-                  context.source === "user" && input.includeAllElements === true,
-                  [],
-                  context.credentialBoundary === true,
-                );
-                break;
-              case "click": {
-                const hasTarget = Boolean(command.ref || command.selector || command.locator);
-                if (hasTarget && (command.x !== undefined || command.y !== undefined))
-                  throw new Error("Provide one click target.");
-                const point = hasTarget
-                  ? await this.elementPoint(tab, command, signal, true, context.credentialBoundary === true)
-                  : {
-                      x: browserBoundedNumber(command.x, 0, 8192, "Click X"),
-                      y: browserBoundedNumber(command.y, 0, 8192, "Click Y"),
-                    };
+        await tab.queue.run(
+          async (queueCheck) => {
+            const check = () => {
+              queueCheck();
+              if (context.source === "agent") this.assertHeldFieldsObserved(tab);
+            };
+            const signals = [context.signal, tab.queue.signal].filter(
+              (candidate): candidate is AbortSignal => Boolean(candidate),
+            );
+            const signal = signals.length ? AbortSignal.any(signals) : undefined;
+            tab.lastActiveAt = Date.now();
+            // Playwright actionability waits use animation frames, including user
+            // initiated automation. Acquire only after the action leaves the queue.
+            const release = tab.backgroundThrottling.acquire(signal);
+            const unhost = this.hostWhileActive(tab);
+            tab.state.agentControlling = context.source === "agent";
+            this.emit(workspaceId);
+            try {
+              check();
+              await this.thawTab(tab, signal);
+              if (wokenInitialLoad) {
+                await browserDeadline(wokenInitialLoad, 15_000, signal);
                 check();
-                const button = command.button ?? "left";
-                if (!["left", "right", "middle"].includes(button))
-                  throw new Error("Invalid mouse button.");
-                const clickCount = browserBoundedNumber(
-                  command.clickCount ?? 1,
-                  1,
-                  3,
-                  "Click count",
-                );
-                const clickContextId = hasTarget ? tab.contextId : undefined;
-                let hit: unknown;
-                try {
-                  await this.showAgentCursor(tab, point, signal);
-                  check();
-                  await this.send(
+              }
+              context.beforeEffect?.();
+              switch (command.action) {
+                case "navigate": {
+                  const url = browserUrl(command.url);
+                  this.beginPreviewNavigation(tab, url);
+                  const sequence = tab.committedNavigation;
+                  const navigation = {
+                    url,
+                    epoch: tab.queue.epoch,
+                    sequence: undefined as number | undefined,
+                  };
+                  tab.navigationCommand = navigation;
+                  try {
+                    // Settles on this page's own load, never on a still-loading page it replaced.
+                    const loading = loadBrowserUrl(wc, url);
+                    if (input.readiness === "none") void loading.catch(() => {});
+                    else if (input.readiness === "domContentLoaded") {
+                      void loading.catch(() => {});
+                      await this.wait(
+                        tab,
+                        {
+                          text: "",
+                          timeoutMs: (input.timeoutMs as number | undefined) ?? 15000,
+                          readiness: true,
+                          navigationAfter: sequence,
+                        },
+                        signal,
+                        check,
+                      );
+                    } else
+                      await browserDeadline(
+                        loading,
+                        (input.timeoutMs as number | undefined) ?? 15000,
+                        signal,
+                      );
+                    if (woken && !tab.closing) void this.applyEmulation(tab).catch(() => {});
+                  } catch (error) {
+                    if (
+                      !wc.isDestroyed() &&
+                      tab.navigationCommand === navigation &&
+                      navigation.sequence !== undefined &&
+                      tab.navigationSequence === navigation.sequence &&
+                      tab.queue.epoch === navigation.epoch
+                    ) {
+                      tab.pendingNavigationUrl = undefined;
+                      tab.pendingNavigationRequest = undefined;
+                      wc.stop();
+                      this.finishPreviewNavigation(tab);
+                    }
+                    throw error;
+                  } finally {
+                    if (tab.navigationCommand === navigation) tab.navigationCommand = undefined;
+                  }
+                  break;
+                }
+                case "back":
+                  if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+                  break;
+                case "forward":
+                  if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+                  break;
+                case "stop":
+                  this.cancelCrashRecovery(tab);
+                  tab.pendingNavigationUrl = undefined;
+                  tab.pendingNavigationRequest = undefined;
+                  if (tab.state.crashed) tab.state.error = "The page crashed. Reload to recover.";
+                  wc.stop();
+                  break;
+                case "focus":
+                  wc.focus();
+                  break;
+                case "reload":
+                  if (woken && !command.ignoreCache) break;
+                  this.cancelCrashRecovery(tab);
+                  tab.state.crashed = false;
+                  tab.state.error = undefined;
+                  if (command.ignoreCache) wc.reloadIgnoringCache();
+                  else wc.reload();
+                  break;
+                case "devtools":
+                  tab.networkEnabled = false;
+                  if (wc.debugger.isAttached()) wc.debugger.detach();
+                  wc.openDevTools({ mode: "detach" });
+                  break;
+                case "open_external":
+                  await shell.openExternal(browserUrl(wc.getURL()));
+                  break;
+                case "viewport":
+                  tab.state.viewport = validBrowserViewport(command.viewport);
+                  await this.applyEmulation(tab);
+                  break;
+                case "appearance":
+                  if (!["system", "light", "dark"].includes(command.appearance))
+                    throw new Error("Invalid browser appearance.");
+                  tab.state.appearance = command.appearance;
+                  await this.applyEmulation(tab);
+                  break;
+                case "zoom":
+                  tab.state.zoom = browserBoundedNumber(command.zoom, 0.25, 5, "Zoom");
+                  wc.setZoomFactor(tab.state.zoom);
+                  break;
+                case "mute":
+                  if (typeof command.muted !== "boolean")
+                    throw new Error("Invalid audio mute state.");
+                  wc.setAudioMuted(command.muted);
+                  tab.state.muted = command.muted;
+                  break;
+                case "float":
+                  this.floating(tab, command.floating);
+                  break;
+                case "picture_in_picture":
+                  await this.pictureInPicture(tab, command.enabled);
+                  break;
+                case "screenshot":
+                  result.image = await this.capture(tab, command.fullPage, command.bounds, signal);
+                  break;
+                case "snapshot":
+                  result.snapshot = await this.snapshot(
                     tab,
-                    "Input.dispatchMouseEvent",
-                    { type: "mouseMoved", ...point },
+                    command.includeImage !== false && context.supportsImages !== false,
                     signal,
+                    context.source === "user" && input.includeAllElements === true,
+                    [],
+                    context.credentialBoundary === true,
                   );
+                  break;
+                case "click": {
+                  const hasTarget = Boolean(command.ref || command.selector || command.locator);
+                  if (hasTarget && (command.x !== undefined || command.y !== undefined))
+                    throw new Error("Provide one click target.");
+                  const point = hasTarget
+                    ? await this.elementPoint(
+                        tab,
+                        command,
+                        signal,
+                        true,
+                        context.credentialBoundary === true,
+                      )
+                    : {
+                        x: browserBoundedNumber(command.x, 0, 8192, "Click X"),
+                        y: browserBoundedNumber(command.y, 0, 8192, "Click Y"),
+                      };
                   check();
-                  if (hasTarget) {
-                    if (tab.contextId !== clickContextId) throw new Error("The browser page changed before the click. Take a fresh snapshot.");
-                    // Hover can move the target or open an overlay. Recheck the pinned
-                    // element after mouseMoved, then guard the actual trusted input events.
-                    await this.evaluate(tab, `(() => {
+                  const button = command.button ?? "left";
+                  if (!["left", "right", "middle"].includes(button))
+                    throw new Error("Invalid mouse button.");
+                  const clickCount = browserBoundedNumber(
+                    command.clickCount ?? 1,
+                    1,
+                    3,
+                    "Click count",
+                  );
+                  const clickContextId = hasTarget ? tab.contextId : undefined;
+                  let hit: unknown;
+                  try {
+                    await this.showAgentCursor(tab, point, signal);
+                    check();
+                    await this.send(
+                      tab,
+                      "Input.dispatchMouseEvent",
+                      { type: "mouseMoved", ...point },
+                      signal,
+                    );
+                    check();
+                    if (hasTarget) {
+                      if (tab.contextId !== clickContextId)
+                        throw new Error(
+                          "The browser page changed before the click. Take a fresh snapshot.",
+                        );
+                      // Hover can move the target or open an overlay. Recheck the pinned
+                      // element after mouseMoved, then guard the actual trusted input events.
+                      await this.evaluate(
+                        tab,
+                        `(() => {
                       const node=globalThis.__aidenClickTarget;
                       globalThis.__aidenClickGuard?.stop();
                       const guard=globalThis.__aidenPlaywright.setupHitTargetInterceptor(node,'mouse',${JSON.stringify(point)},false);
                       if(typeof guard==='string')throw new Error(${context.credentialBoundary ? JSON.stringify(BROWSER_COVERED_OR_MOVED_TARGET) : "'Another element covers the target or it moved: '+guard"});
                       globalThis.__aidenClickGuard=guard;
-                    })()`, signal, true);
-                    check();
-                    if (tab.contextId !== clickContextId) throw new Error("The browser page changed before the click. Take a fresh snapshot.");
-                  }
-                  context.beforeEffect?.();
-                  try {
-                    await this.send(tab, "Input.dispatchMouseEvent", { type: "mousePressed", button, clickCount, ...point }, signal);
-                    check();
-                  } finally {
-                    await this.send(tab, "Input.dispatchMouseEvent", { type: "mouseReleased", button, clickCount, ...point });
-                  }
-                } finally {
-                  hit = await this.stopClickInterceptor(tab, clickContextId);
-                }
-                if (hit !== undefined && hit !== "done") throw new Error("Another element covered the target during the click. Take a fresh snapshot.");
-                break;
-              }
-              case "type": {
-                text(command.text, "browser input");
-                if (command.ref || command.selector || command.locator) {
-                  const point = await this.elementPoint(tab, command, signal, false, context.credentialBoundary === true);
-                  await this.showAgentCursor(tab, point, signal);
-                }
-                check();
-                const target = this.target(tab, command, context.credentialBoundary === true);
-                if (context.credentialBoundary) {
-                  await this.recallSensitiveFields(tab, signal);
-                  check();
-                }
-                // A Bot never types into a secret field, whether named or focused.
-                const guard = context.credentialBoundary ? `${BROWSER_SENSITIVE_FIELD_SOURCE}if(__aidenSensitive(e))throw new Error(${JSON.stringify(BROWSER_SENSITIVE_TYPING_REFUSED)});` : "";
-                const focusedGuard = context.credentialBoundary ? browserTypingGuardSource("e") : "";
-                context.beforeEffect?.();
-                await this.evaluate(
-                  tab,
-                  `(()=>{const e=${target};if(!e)throw new Error('Input not found');${guard}if(!globalThis.__aidenPlaywright.elementState(e,'editable').matches)throw new Error('Target is not editable or is read-only');e.focus();${focusedGuard}${command.clear ? "if('select' in e)e.select();else {const range=document.createRange();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}" : ""}})()`,
-                  signal,
-                  true,
-                ).catch((error: unknown) => {
-                  throw boundaryRefusalOf(error);
-                });
-                check();
-                context.beforeEffect?.();
-                if (command.clear && command.text === "")
-                  await this.press(tab, "Backspace", undefined, signal, check, context.beforeEffect);
-                else await this.send(tab, "Input.insertText", { text: command.text }, signal);
-                break;
-              }
-              case "press":
-                if (context.credentialBoundary && browserKeyInsertsText(text(command.key, "keyboard key", 100), command.modifiers ?? [])) {
-                  await this.recallSensitiveFields(tab, signal);
-                  check();
-                  await this.evaluate(tab, `(()=>{${BROWSER_SENSITIVE_FIELD_SOURCE}${browserTypingGuardSource("null")}})()`, signal, true).catch(
-                    (error: unknown) => {
-                      throw boundaryRefusalOf(error);
-                    },
-                  );
-                  check();
-                }
-                await this.press(tab, command.key, command.modifiers, signal, check, context.beforeEffect);
-                break;
-              case "scroll": {
-                const point =
-                  input.selector || input.locator
-                    ? await this.elementPoint(
-                        tab,
-                        { selector: input.selector, locator: input.locator },
+                    })()`,
                         signal,
-                        false,
-                        context.credentialBoundary === true,
-                      )
-                    : { x: command.x ?? 200, y: command.y ?? 200 };
-                check();
-                await this.showAgentCursor(tab, point, signal);
-                check();
-                context.beforeEffect?.();
-                await this.send(
-                  tab,
-                  "Input.dispatchMouseEvent",
-                  {
-                    type: "mouseWheel",
-                    x: browserBoundedNumber(point.x, 0, 8192, "Scroll X"),
-                    y: browserBoundedNumber(point.y, 0, 8192, "Scroll Y"),
-                    deltaX: browserBoundedNumber(
-                      command.deltaX,
-                      -100000,
-                      100000,
-                      "Horizontal scroll",
-                    ),
-                    deltaY: browserBoundedNumber(
-                      command.deltaY,
-                      -100000,
-                      100000,
-                      "Vertical scroll",
-                    ),
-                  },
-                  signal,
-                );
-                break;
-              }
-              case "evaluate":
-                context.beforeEffect?.();
-                result.value = browserResult(
+                        true,
+                      );
+                      check();
+                      if (tab.contextId !== clickContextId)
+                        throw new Error(
+                          "The browser page changed before the click. Take a fresh snapshot.",
+                        );
+                    }
+                    context.beforeEffect?.();
+                    try {
+                      await this.send(
+                        tab,
+                        "Input.dispatchMouseEvent",
+                        { type: "mousePressed", button, clickCount, ...point },
+                        signal,
+                      );
+                      check();
+                    } finally {
+                      await this.send(tab, "Input.dispatchMouseEvent", {
+                        type: "mouseReleased",
+                        button,
+                        clickCount,
+                        ...point,
+                      });
+                    }
+                  } finally {
+                    hit = await this.stopClickInterceptor(tab, clickContextId);
+                  }
+                  if (hit !== undefined && hit !== "done")
+                    throw new Error(
+                      "Another element covered the target during the click. Take a fresh snapshot.",
+                    );
+                  break;
+                }
+                case "type": {
+                  text(command.text, "browser input");
+                  if (command.ref || command.selector || command.locator) {
+                    const point = await this.elementPoint(
+                      tab,
+                      command,
+                      signal,
+                      false,
+                      context.credentialBoundary === true,
+                    );
+                    await this.showAgentCursor(tab, point, signal);
+                  }
+                  check();
+                  const target = this.target(tab, command, context.credentialBoundary === true);
+                  if (context.credentialBoundary) {
+                    await this.recallSensitiveFields(tab, signal);
+                    check();
+                  }
+                  // A Bot never types into a secret field, whether named or focused.
+                  const guard = context.credentialBoundary
+                    ? `${BROWSER_SENSITIVE_FIELD_SOURCE}if(__aidenSensitive(e))throw new Error(${JSON.stringify(BROWSER_SENSITIVE_TYPING_REFUSED)});`
+                    : "";
+                  const focusedGuard = context.credentialBoundary
+                    ? browserTypingGuardSource("e")
+                    : "";
+                  context.beforeEffect?.();
                   await this.evaluate(
                     tab,
-                    text(command.expression, "JavaScript expression"),
+                    `(()=>{const e=${target};if(!e)throw new Error('Input not found');${guard}if(!globalThis.__aidenPlaywright.elementState(e,'editable').matches)throw new Error('Target is not editable or is read-only');e.focus();${focusedGuard}${command.clear ? "if('select' in e)e.select();else {const range=document.createRange();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}" : ""}})()`,
                     signal,
-                    false,
-                    input.awaitPromise !== false,
-                    input.returnByValue !== false,
-                  ),
-                );
-                break;
-              case "annotation_preview":
-                result.elementStyleChanges = await this.evaluate(tab, buildBrowserAnnotationPreviewApplyExpression(command.changes), signal, true);
-                result.snapshot = await this.snapshot(tab, true, signal, true, command.changes);
-                break;
-              case "annotation_reset":
-                await this.evaluate(tab, buildBrowserAnnotationPreviewResetExpression(), signal, true);
-                break;
-              case "wait":
-                await this.wait(tab, input, signal, check, context.credentialBoundary === true);
-                break;
-              case "record_start":
-                await this.startRecording(tab, command.fps ?? this.defaults.recordingFps, signal);
-                break;
-              case "record_stop":
-                result.recording = await this.stopRecording(tab);
-                break;
-              case "annotate":
-                Object.assign(result, { annotation: await this.pick(tab, signal) });
-                break;
-              case "annotation_submit": {
-                const annotation = this.sanitizeAnnotation(command.annotation);
-                result.annotation = annotation;
-                if (command.delivery !== "renderer") {
-                  this.emit(workspaceId, {
-                    type: "annotation",
-                    workspaceId,
-                    tabId: tab.state.id,
-                    annotation,
+                    true,
+                  ).catch((error: unknown) => {
+                    throw boundaryRefusalOf(error);
                   });
+                  check();
+                  context.beforeEffect?.();
+                  if (command.clear && command.text === "")
+                    await this.press(
+                      tab,
+                      "Backspace",
+                      undefined,
+                      signal,
+                      check,
+                      context.beforeEffect,
+                    );
+                  else await this.send(tab, "Input.insertText", { text: command.text }, signal);
+                  break;
                 }
-                break;
+                case "press":
+                  if (
+                    context.credentialBoundary &&
+                    browserKeyInsertsText(
+                      text(command.key, "keyboard key", 100),
+                      command.modifiers ?? [],
+                    )
+                  ) {
+                    await this.recallSensitiveFields(tab, signal);
+                    check();
+                    await this.evaluate(
+                      tab,
+                      `(()=>{${BROWSER_SENSITIVE_FIELD_SOURCE}${browserTypingGuardSource("null")}})()`,
+                      signal,
+                      true,
+                    ).catch((error: unknown) => {
+                      throw boundaryRefusalOf(error);
+                    });
+                    check();
+                  }
+                  await this.press(
+                    tab,
+                    command.key,
+                    command.modifiers,
+                    signal,
+                    check,
+                    context.beforeEffect,
+                  );
+                  break;
+                case "scroll": {
+                  const point =
+                    input.selector || input.locator
+                      ? await this.elementPoint(
+                          tab,
+                          {
+                            selector: input.selector as string | undefined,
+                            locator: input.locator as string | undefined,
+                          },
+                          signal,
+                          false,
+                          context.credentialBoundary === true,
+                        )
+                      : { x: command.x ?? 200, y: command.y ?? 200 };
+                  check();
+                  await this.showAgentCursor(tab, point, signal);
+                  check();
+                  context.beforeEffect?.();
+                  await this.send(
+                    tab,
+                    "Input.dispatchMouseEvent",
+                    {
+                      type: "mouseWheel",
+                      x: browserBoundedNumber(point.x, 0, 8192, "Scroll X"),
+                      y: browserBoundedNumber(point.y, 0, 8192, "Scroll Y"),
+                      deltaX: browserBoundedNumber(
+                        command.deltaX,
+                        -100000,
+                        100000,
+                        "Horizontal scroll",
+                      ),
+                      deltaY: browserBoundedNumber(
+                        command.deltaY,
+                        -100000,
+                        100000,
+                        "Vertical scroll",
+                      ),
+                    },
+                    signal,
+                  );
+                  break;
+                }
+                case "evaluate":
+                  context.beforeEffect?.();
+                  result.value = browserResult(
+                    await this.evaluate(
+                      tab,
+                      text(command.expression, "JavaScript expression"),
+                      signal,
+                      false,
+                      input.awaitPromise !== false,
+                      input.returnByValue !== false,
+                    ),
+                  );
+                  break;
+                case "annotation_preview":
+                  result.elementStyleChanges = await this.evaluate(
+                    tab,
+                    buildBrowserAnnotationPreviewApplyExpression(command.changes),
+                    signal,
+                    true,
+                  );
+                  result.snapshot = await this.snapshot(tab, true, signal, true, command.changes);
+                  break;
+                case "annotation_reset":
+                  await this.evaluate(
+                    tab,
+                    buildBrowserAnnotationPreviewResetExpression(),
+                    signal,
+                    true,
+                  );
+                  break;
+                case "wait":
+                  await this.wait(
+                    tab,
+                    input as Parameters<BrowserService["wait"]>[1],
+                    signal,
+                    check,
+                    context.credentialBoundary === true,
+                  );
+                  break;
+                case "record_start":
+                  await this.startRecording(tab, command.fps ?? this.defaults.recordingFps, signal);
+                  break;
+                case "record_stop":
+                  result.recording = await this.stopRecording(tab);
+                  break;
+                case "annotate":
+                  Object.assign(result, { annotation: await this.pick(tab, signal) });
+                  break;
+                case "annotation_submit": {
+                  const annotation = this.sanitizeAnnotation(command.annotation);
+                  result.annotation = annotation;
+                  if (command.delivery !== "renderer") {
+                    this.emit(workspaceId, {
+                      type: "annotation",
+                      workspaceId,
+                      tabId: tab.state.id,
+                      annotation,
+                    });
+                  }
+                  break;
+                }
+                default:
+                  throw new Error("Unknown browser command.");
               }
-              default:
-                throw new Error("Unknown browser command.");
+              check();
+              actionEvent.status = "succeeded";
+            } catch (error) {
+              actionEvent.status = "failed";
+              actionEvent.error = error instanceof Error ? error.message : "Browser action failed.";
+              throw error;
+            } finally {
+              tab.lastActiveAt = Date.now();
+              release();
+              unhost();
+              await this.removeAgentCursor(tab);
+              actionEvent.completedAt = Date.now();
+              tab.state.agentControlling = false;
+              this.emit(workspaceId);
             }
-            check();
-            actionEvent.status = "succeeded";
-          } catch (error) {
-            actionEvent.status = "failed";
-            actionEvent.error = error instanceof Error ? error.message : "Browser action failed.";
-            throw error;
-          } finally {
-            release();
-            unhost();
-            await this.removeAgentCursor(tab);
-            actionEvent.completedAt = Date.now();
-            tab.state.agentControlling = false;
-            this.emit(workspaceId);
-          }
-        }, signal, context.source);
+          },
+          signal,
+          context.source,
+        );
       }
     }
-    result.state = this.getState(workspaceId, context.source === "agent" ? context.presentationChatId : undefined);
+    result.state = this.getState(
+      workspaceId,
+      context.source === "agent" ? context.presentationChatId : undefined,
+    );
     return redactBrowserData(result);
   }
   private async press(
@@ -3726,7 +4904,15 @@ export class BrowserService {
   }
   private async wait(
     tab: LiveTab,
-    input: Record<string, any>,
+    input: {
+      timeoutMs?: number;
+      selector?: string;
+      locator?: string;
+      text?: string;
+      urlIncludes?: string;
+      readiness?: boolean;
+      navigationAfter?: number;
+    },
     signal?: AbortSignal,
     check = () => {},
     boundary = false,

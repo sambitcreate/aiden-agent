@@ -19,7 +19,10 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { agentNotice } from "../../../renderer/shared/agent-notices.js";
 import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
-import type { AgentNoticePost, WorkflowResumeTurnOutcome } from "../follow-through/notice-delivery.js";
+import type {
+  AgentNoticePost,
+  WorkflowResumeTurnOutcome,
+} from "../follow-through/notice-delivery.js";
 import { subagentWorkflowResumeEnabled } from "./feature-flag.js";
 import type { KillableInferenceProcess } from "./subagent-inference-process-core.js";
 import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
@@ -162,11 +165,11 @@ export async function inspectGitWorktreeAtPath(
         ["-C", worktreePath, "status", "--porcelain", "--untracked-files=normal"],
         { timeout: 5_000, maxBuffer: 512 * 1024, env: SAFE_GIT_ENV },
       ),
-      execFileAsync(
-        "git",
-        ["-C", worktreePath, "rev-parse", "--verify", "HEAD"],
-        { timeout: 3_000, maxBuffer: 16 * 1024, env: SAFE_GIT_ENV },
-      ),
+      execFileAsync("git", ["-C", worktreePath, "rev-parse", "--verify", "HEAD"], {
+        timeout: 3_000,
+        maxBuffer: 16 * 1024,
+        env: SAFE_GIT_ENV,
+      }),
     ]);
     const head = headOut.trim();
     const currentHeadSha = GIT_SHA_PATTERN.test(head) ? head.toLowerCase() : undefined;
@@ -597,9 +600,7 @@ export async function prepareWorkflowResumeV2<TAuthority = unknown>(
     // Gate 5: If any uncompleted step needs a fresh Ask approval after restart,
     // pause visibly in `needs_attention` instead of silently running unapproved side effects.
     const status =
-      authorityVerdict.requiresAskApprovalForRemainingSteps === true
-        ? "needs_attention"
-        : "ready";
+      authorityVerdict.requiresAskApprovalForRemainingSteps === true ? "needs_attention" : "ready";
 
     return {
       status,
@@ -611,7 +612,9 @@ export async function prepareWorkflowResumeV2<TAuthority = unknown>(
       skippedReuseEvaluations,
       reusedMilestones,
       permittedCapabilities: authorityVerdict.permittedCapabilities,
-      ...(authorityVerdict.authority !== undefined ? { authority: authorityVerdict.authority } : {}),
+      ...(authorityVerdict.authority !== undefined
+        ? { authority: authorityVerdict.authority }
+        : {}),
       ...(status === "needs_attention"
         ? {
             pendingApprovalReason:
@@ -664,8 +667,9 @@ export function isInteractiveAttendedDesktopLaunch(
   return true;
 }
 
-export interface StartupWorkflowAutoResumeOptions<TAuthority = unknown>
-  extends InteractiveLaunchCheckOptions {
+export interface StartupWorkflowAutoResumeOptions<
+  TAuthority = unknown,
+> extends InteractiveLaunchCheckOptions {
   readonly store: WorkflowResumeStorePort;
   readonly autoResumeOnReopen: boolean;
   readonly ownerId: string;
@@ -738,13 +742,19 @@ export async function runStartupWorkflowAutoResume<TAuthority = unknown>(
   const nowFn = options.now ?? Date.now;
   const limit = Math.max(
     1,
-    Math.min(WORKFLOW_AUTO_RESUME_SCAN_LIMIT, Math.floor(options.scanLimit ?? WORKFLOW_AUTO_RESUME_SCAN_LIMIT)),
+    Math.min(
+      WORKFLOW_AUTO_RESUME_SCAN_LIMIT,
+      Math.floor(options.scanLimit ?? WORKFLOW_AUTO_RESUME_SCAN_LIMIT),
+    ),
   );
   const candidates = await options.store.listInterruptedWorkflowRuns(limit);
   const resumedWorkflowIds: string[] = [];
   const pausedNeedsAttentionWorkflowIds: string[] = [];
-  const rejected: { readonly workflowId: string; readonly code: string; readonly message: string }[] =
-    [];
+  const rejected: {
+    readonly workflowId: string;
+    readonly code: string;
+    readonly message: string;
+  }[] = [];
 
   for (const workflow of candidates) {
     const now = nowFn();
@@ -753,8 +763,8 @@ export async function runStartupWorkflowAutoResume<TAuthority = unknown>(
     }
     let prepared: PreparedWorkflowResumeV2<TAuthority> | undefined;
     try {
-      const expectedBaseGitHeadSha = await options.resolveExpectedBaseGitHeadSha
-        ?.(workflow)
+      const expectedBaseGitHeadSha = await options
+        .resolveExpectedBaseGitHeadSha?.(workflow)
         .catch(() => undefined);
       prepared = await prepareWorkflowResumeV2({
         store: options.store,
@@ -949,7 +959,10 @@ export class WorkflowResumeHandoffs {
       await prepared.releaseClaim().catch(() => undefined);
       const delivery = await this.ports.deliver(prepared, trigger).catch(() => undefined);
       if (!delivery) {
-        throw resumeNotStarted(workflowId, "no turn that can resume it could take it now. Try again once the chat is idle.");
+        throw resumeNotStarted(
+          workflowId,
+          "no turn that can resume it could take it now. Try again once the chat is idle.",
+        );
       }
       const heldAt = this.now();
       this.handedOffAt.set(workflowId, heldAt);
@@ -961,7 +974,10 @@ export class WorkflowResumeHandoffs {
       const settled = this.settle(prepared.workflow, trigger, markClaimed, heldAt, claim, ended);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timedOut = new Promise<"timeout">((resolve) => {
-        timer = setTimeout(() => resolve("timeout"), this.ports.claimWaitMs ?? WORKFLOW_RESUME_CLAIM_WAIT_MS);
+        timer = setTimeout(
+          () => resolve("timeout"),
+          this.ports.claimWaitMs ?? WORKFLOW_RESUME_CLAIM_WAIT_MS,
+        );
       });
       const first = await Promise.race([settled, timedOut]).finally(() => clearTimeout(timer));
       if (first === "claimed") return;
@@ -995,7 +1011,8 @@ export class WorkflowResumeHandoffs {
     if (first === "ended") {
       // Nothing resumed it: auto-resume was never disarmed, and the workflow
       // can be resumed again right away.
-      if (this.handedOffAt.get(workflow.workflowId) === heldAt) this.handedOffAt.delete(workflow.workflowId);
+      if (this.handedOffAt.get(workflow.workflowId) === heldAt)
+        this.handedOffAt.delete(workflow.workflowId);
       return first;
     }
     if (trigger === "auto_resume") {
@@ -1004,7 +1021,9 @@ export class WorkflowResumeHandoffs {
       const current = await this.ports.getWorkflowRun(workflow.workflowId).catch(() => null);
       if (current?.autoResumeEligible === true) {
         const { activeClaim: _claim, ...rest } = current;
-        await this.ports.upsertWorkflowRun({ ...rest, autoResumeEligible: false }).catch(() => undefined);
+        await this.ports
+          .upsertWorkflowRun({ ...rest, autoResumeEligible: false })
+          .catch(() => undefined);
       }
     }
     return first;

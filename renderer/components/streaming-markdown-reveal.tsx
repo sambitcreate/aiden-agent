@@ -1,9 +1,11 @@
 import * as React from "react";
-import { MARKDOWN_CLASSNAME, MarkdownContent } from "./markdown";
+import { MARKDOWN_CLASSNAME, MarkdownBlocks } from "./markdown";
+import { useScrollAreaContentGrowth } from "./ui-scroll-area";
 import { useReduceMotion } from "../lib/use-reduce-motion";
 import {
   advanceStreamingRevealGate,
   INITIAL_STREAMING_REVEAL_GATE,
+  IncrementalMarkdownBlockSplitter,
   STREAMING_REVEAL_FADE_MS,
   StreamingRevealParser,
   streamingRevealHandoffDelay,
@@ -24,7 +26,7 @@ interface StreamingMarkdownRevealProps {
   richLinks?: boolean;
 }
 
-export function StreamingMarkdownReveal({
+export const StreamingMarkdownReveal = React.memo(function StreamingMarkdownReveal({
   imageScope,
   content,
   complete = false,
@@ -84,7 +86,10 @@ export function StreamingMarkdownReveal({
       setFadeDone(false);
       return;
     }
-    const timer = window.setTimeout(() => setFadeDone(true), reducedMotion ? 0 : STREAMING_REVEAL_FADE_MS);
+    const timer = window.setTimeout(
+      () => setFadeDone(true),
+      reducedMotion ? 0 : STREAMING_REVEAL_FADE_MS,
+    );
     return () => window.clearTimeout(timer);
   }, [complete, reducedMotion]);
 
@@ -93,11 +98,20 @@ export function StreamingMarkdownReveal({
   // blocks. Blocks keep their elements as the text grows, so the finished
   // reply settles in place.
   // A tail the deadline released shows as written, even unfinished.
-  const visibleEnd = reducedMotion ? released.length : Math.min(
-    released.length,
-    Math.max(streamingRevealVisibleEnd(blocks, Number.POSITIVE_INFINITY), gate.flushed),
-  );
+  const visibleEnd = reducedMotion
+    ? released.length
+    : Math.min(
+        released.length,
+        Math.max(streamingRevealVisibleEnd(blocks, Number.POSITIVE_INFINITY), gate.flushed),
+      );
   const source = complete ? content : content.slice(0, Math.max(visibleEnd, replayedTextLength));
+  const notifyContentGrew = useScrollAreaContentGrowth();
+  const previousSourceRef = React.useRef("");
+  React.useLayoutEffect(() => {
+    if (source === previousSourceRef.current) return;
+    previousSourceRef.current = source;
+    notifyContentGrew?.();
+  }, [notifyContentGrew, source]);
 
   const handoffNotified = React.useRef(false);
   const notifyHandoffComplete = React.useCallback(() => {
@@ -114,12 +128,25 @@ export function StreamingMarkdownReveal({
     return () => window.clearTimeout(timer);
   }, [complete, notifyHandoffComplete, onHandoffComplete, reducedMotion]);
 
+  const blockSplitterRef = React.useRef<IncrementalMarkdownBlockSplitter | null>(null);
+  blockSplitterRef.current ??= new IncrementalMarkdownBlockSplitter();
+  const blockSplitter = blockSplitterRef.current;
+  const markdownBlocks = React.useMemo(() => blockSplitter.parse(source), [blockSplitter, source]);
+
   return (
     <div
       className={`streaming-reveal ${MARKDOWN_CLASSNAME}`}
-      data-streaming={fadeDone || (replayedTextLength > 0 && source.length <= replayedTextLength) ? undefined : ""}
+      data-streaming={
+        fadeDone || (replayedTextLength > 0 && source.length <= replayedTextLength) ? undefined : ""
+      }
     >
-      <MarkdownContent content={source} richLinks={richLinks} streaming={!complete} imageScope={imageScope} />
+      <MarkdownBlocks
+        content={source}
+        blocks={markdownBlocks}
+        richLinks={richLinks}
+        streaming={!complete}
+        imageScope={imageScope}
+      />
     </div>
   );
-}
+});

@@ -8,7 +8,14 @@
 // Paths are resolved below the Bot's folder by the shared workspace file
 // readers (no traversal, no symlink escape). Nothing here writes.
 
-import type { WorkspaceFileDocument, WorkspaceFileIndex, WorkspaceImageDocument } from "../services/workspace-files.js";
+import type {
+  WorkspaceFileDocument,
+  WorkspaceFileIndex,
+  WorkspaceImageDocument,
+} from "../services/workspace-files.js";
+import { singleArg, tupleArgs } from "../trusted-ipc-core.js";
+import type { BotFileEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 
 export const BOT_FILES_LIST_CHANNEL = "bots:files:list";
 export const BOT_FILES_READ_CHANNEL = "bots:files:read";
@@ -18,8 +25,7 @@ export const BOT_FILES_REVEAL_CHANNEL = "bots:files:reveal";
 const MAX_BOT_ID_CHARS = 160;
 const MAX_PATH_CHARS = 4_096;
 
-export interface BotFileHandlerDependencies {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
+export interface BotFileHandlerPorts {
   /** The Bot's folder. Throws for a Bot that does not exist. */
   homePath(botId: string): Promise<string>;
   list(root: string, signal: AbortSignal): Promise<WorkspaceFileIndex>;
@@ -29,40 +35,60 @@ export interface BotFileHandlerDependencies {
 }
 
 function botIdOf(value: unknown): string {
-  if (typeof value !== "string" || !value || value.length > MAX_BOT_ID_CHARS || !/^[A-Za-z0-9._:-]+$/u.test(value)) {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > MAX_BOT_ID_CHARS ||
+    !/^[A-Za-z0-9._:-]+$/u.test(value)
+  ) {
     throw new Error("Invalid bot id.");
   }
   return value;
 }
 
 function pathOf(value: unknown): string {
-  if (typeof value !== "string" || !value.trim() || value.length > MAX_PATH_CHARS || value.includes("\0")) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > MAX_PATH_CHARS ||
+    value.includes("\0")
+  ) {
     throw new Error("Invalid file path.");
   }
   return value;
 }
 
-export function registerBotFileHandlers(dependencies: BotFileHandlerDependencies): void {
-  dependencies.handle(BOT_FILES_LIST_CHANNEL, async (_event, botId) => {
-    const root = await dependencies.homePath(botIdOf(botId));
-    return dependencies.list(root, new AbortController().signal);
-  });
-  dependencies.handle(BOT_FILES_READ_CHANNEL, async (_event, botId, filePath) => {
-    const id = botIdOf(botId);
-    const relative = pathOf(filePath);
-    const root = await dependencies.homePath(id);
-    return dependencies.read(root, relative, new AbortController().signal);
-  });
-  dependencies.handle(BOT_FILES_READ_IMAGE_CHANNEL, async (_event, botId, filePath) => {
-    const id = botIdOf(botId);
-    const relative = pathOf(filePath);
-    const root = await dependencies.homePath(id);
-    return dependencies.readImage(root, relative, new AbortController().signal);
-  });
-  dependencies.handle(BOT_FILES_REVEAL_CHANNEL, async (_event, botId, filePath) => {
-    const id = botIdOf(botId);
-    const relative = pathOf(filePath);
-    const root = await dependencies.homePath(id);
-    await dependencies.reveal(root, relative, new AbortController().signal);
-  });
+export function createBotFileHandlers<Event = unknown>(
+  dependencies: BotFileHandlerPorts,
+): GroupHandlers<BotFileEndpoints, Event> {
+  return {
+    [BOT_FILES_LIST_CHANNEL]: {
+      decode: singleArg(botIdOf),
+      handle: async (_event, botId) => {
+        const root = await dependencies.homePath(botId);
+        return dependencies.list(root, new AbortController().signal);
+      },
+    },
+    [BOT_FILES_READ_CHANNEL]: {
+      decode: tupleArgs(botIdOf, pathOf),
+      handle: async (_event, id, relative) => {
+        const root = await dependencies.homePath(id);
+        return dependencies.read(root, relative, new AbortController().signal);
+      },
+    },
+    [BOT_FILES_READ_IMAGE_CHANNEL]: {
+      decode: tupleArgs(botIdOf, pathOf),
+      handle: async (_event, id, relative) => {
+        const root = await dependencies.homePath(id);
+        return dependencies.readImage(root, relative, new AbortController().signal);
+      },
+    },
+    [BOT_FILES_REVEAL_CHANNEL]: {
+      decode: tupleArgs(botIdOf, pathOf),
+      handle: async (_event, id, relative) => {
+        const root = await dependencies.homePath(id);
+        await dependencies.reveal(root, relative, new AbortController().signal);
+      },
+    },
+  };
 }

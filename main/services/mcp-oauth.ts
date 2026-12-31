@@ -45,9 +45,14 @@ const runtime: McpOAuthRuntime = {
   get clientVersion() {
     return app.getVersion();
   },
-  // Fixed loopback redirect so the registered redirect_uri stays stable across
-  // sessions (dynamic client registration records it once).
-  loopback: { port: MCP_OAUTH_LOOPBACK_PORT, redirectUri: MCP_OAUTH_REDIRECT_URI, timeoutMs: AUTH_TIMEOUT_MS },
+  // Fixed loopback callback port; concurrent sign-ins share one state-routed
+  // listener here, and dynamic registration may fall back to `localhost` for
+  // servers that reject `127.0.0.1`.
+  loopback: {
+    port: MCP_OAUTH_LOOPBACK_PORT,
+    redirectUri: MCP_OAUTH_REDIRECT_URI,
+    timeoutMs: AUTH_TIMEOUT_MS,
+  },
   clientMetadataUrl: AIDEN_MCP_CLIENT_METADATA_URL,
   publish: (serverId, operation) => withMcpConfigurationPublication(serverId, operation),
 };
@@ -67,7 +72,10 @@ export function oauthProviderFor(
 }
 
 /** Stored sign-in state of a server (Settings, presets, status). */
-export function mcpOAuthSignInStateFor(serverId: string, server: McpServer | undefined): Promise<McpOAuthSignInState> {
+export function mcpOAuthSignInStateFor(
+  serverId: string,
+  server: McpServer | undefined,
+): Promise<McpOAuthSignInState> {
   return readMcpOAuthSignInState(mcpOAuthStore, serverId, server);
 }
 
@@ -80,14 +88,13 @@ export async function clearOAuth(
   serverId: string,
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
-  await withMcpConfigurationPublication(serverId, () =>
-    mcpOAuthStore.clear(serverId, isCurrent),
-  );
+  await withMcpConfigurationPublication(serverId, () => mcpOAuthStore.clear(serverId, isCurrent));
 }
 
 /**
- * Stop a sign-in that is waiting in the browser. The running flow rejects with
- * `McpOAuthCancelledError` and frees the loopback port; false when none ran.
+ * Stop every sign-in waiting in the browser for a server. Each running flow
+ * rejects with `McpOAuthCancelledError`, and the shared loopback listener
+ * closes once its last active attempt ends; false when none ran.
  */
 export function cancelMcpAuthorization(serverId: string): boolean {
   return oauthOperations.cancel(serverId);
@@ -110,9 +117,7 @@ export function reserveMcpAuthorization(serverId: string): McpOAuthOperation {
   return oauthOperations.begin(serverId);
 }
 
-export function endReservedMcpAuthorization(
-  operation: McpOAuthOperation,
-): void {
+export function endReservedMcpAuthorization(operation: McpOAuthOperation): void {
   oauthOperations.end(operation);
 }
 
@@ -130,5 +135,9 @@ export function authorizeMcpServer(
     ...runtime,
     openBrowser: (url) => shell.openExternal(parseMcpOAuthEndpointUrl(url, server.url)),
   };
-  return authorizeMcpServerWithRuntime(serverRuntime, server, { isCurrent, ownerSignal, reservedOperation });
+  return authorizeMcpServerWithRuntime(serverRuntime, server, {
+    isCurrent,
+    ownerSignal,
+    reservedOperation,
+  });
 }

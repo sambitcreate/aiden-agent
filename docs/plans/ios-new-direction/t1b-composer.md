@@ -37,20 +37,20 @@ Headline findings:
 
 **Shared surface:** `AidenComposerSurface`.
 
-| Part | Location |
-|---|---|
-| Struct | `iOS/Features/Conversation/AidenComposerSurface.swift:99` |
-| Config | `:6-34` |
-| Controls | `:37-48` |
-| Layout | `:50-83` |
-| Trailing actions (mic, then Send or Stop) | `:279-336` |
-| Send button | `:339` |
-| Stop button | `:359` |
-| Attach (+) button | `:383-427` |
-| Listening bar | `:431` |
-| Waveform | `:465` |
-| Glass | `:491-524` |
-| Field reach (UIKit focus workaround) | `:602-678` |
+| Part                                      | Location                                                  |
+| ----------------------------------------- | --------------------------------------------------------- |
+| Struct                                    | `iOS/Features/Conversation/AidenComposerSurface.swift:99` |
+| Config                                    | `:6-34`                                                   |
+| Controls                                  | `:37-48`                                                  |
+| Layout                                    | `:50-83`                                                  |
+| Trailing actions (mic, then Send or Stop) | `:279-336`                                                |
+| Send button                               | `:339`                                                    |
+| Stop button                               | `:359`                                                    |
+| Attach (+) button                         | `:383-427`                                                |
+| Listening bar                             | `:431`                                                    |
+| Waveform                                  | `:465`                                                    |
+| Glass                                     | `:491-524`                                                |
+| Field reach (UIKit focus workaround)      | `:602-678`                                                |
 
 **Where it is used:**
 
@@ -90,14 +90,14 @@ Headline findings:
 
 ### 3. Concept delta (concepts 01 Home and 04 Bot chat)
 
-| # | Concept | Today | Faithful proposal |
-|---|---|---|---|
-| A1 | One glass capsule: `+` · "Ask anything or hold to talk" · mic · **dark circular voice button** (waveform glyph). No Send visible. | Send is always visible. There is no voice-mode button. | **Primary-button swap**, matching the desktop (`.memory/voice-live-and-dictation.md`): an empty draft shows the Voice button (filled, `waveform` glyph); any text, attachment or skill turns it into Send. Port the desktop's settle delay: Send turns into Voice only after the field has been empty for 400 ms, and presses within 350 ms of the swap are ignored. Return never starts voice. |
-| A2 | Placeholder "Ask anything or hold to talk" (Home). | "Message Aiden" / "Message <Bot>". | Use the concept copy only on the Home composer, where the hold gesture exists. Keep "Message <Bot>" in Bot chats, as concept 04 does ("Message Meal Planner"). |
-| A3 | "Hold to talk". | The mic is tap-to-toggle only. | Add press-and-hold on the **mic**: hold starts dictation, release stops it and keeps the words in the field. Keep tap-to-toggle, because a hold-only control fails VoiceOver and Switch Control. Make the accessibility action the tap. Open question: does release auto-send? |
-| A4 | In-chat composer is single-row in the concept, with no model chip in the row. | Stacked with a model chip. | The chip becomes the **Agent Slider chip**: a stop glyph plus the stop label ("Balanced"). See section C. Keep the stacked layout while a chip shows, and at accessibility sizes. The concept's single row is the Bot and Home variant. |
-| A5 | Home has a composer. | None. | t1a places it. The contract is: the first send creates a **Just chat** (no-workspace) chat on the selected machine, then sends the turn (section B flow). When the host lacks the Chats home (revision 51, `docs/aiden-remote-api-v1.md:1090`), the send opens the New chat sheet instead. |
-| A6 | Concept Inbox has no composer. | No composer. | No change. Inbox keeps its compose button. |
+| #   | Concept                                                                                                                           | Today                                                  | Faithful proposal                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1  | One glass capsule: `+` · "Ask anything or hold to talk" · mic · **dark circular voice button** (waveform glyph). No Send visible. | Send is always visible. There is no voice-mode button. | **Primary-button swap**, matching the desktop (`.memory/voice-live-and-dictation.md`): an empty draft shows the Voice button (filled, `waveform` glyph); any text, attachment or skill turns it into Send. Port the desktop's settle delay: Send turns into Voice only after the field has been empty for 400 ms, and presses within 350 ms of the swap are ignored. Return never starts voice. |
+| A2  | Placeholder "Ask anything or hold to talk" (Home).                                                                                | "Message Aiden" / "Message <Bot>".                     | Use the concept copy only on the Home composer, where the hold gesture exists. Keep "Message <Bot>" in Bot chats, as concept 04 does ("Message Meal Planner").                                                                                                                                                                                                                                  |
+| A3  | "Hold to talk".                                                                                                                   | The mic is tap-to-toggle only.                         | Add press-and-hold on the **mic**: hold starts dictation, release stops it and keeps the words in the field. Keep tap-to-toggle, because a hold-only control fails VoiceOver and Switch Control. Make the accessibility action the tap. Open question: does release auto-send?                                                                                                                  |
+| A4  | In-chat composer is single-row in the concept, with no model chip in the row.                                                     | Stacked with a model chip.                             | The chip becomes the **Agent Slider chip**: a stop glyph plus the stop label ("Balanced"). See section C. Keep the stacked layout while a chip shows, and at accessibility sizes. The concept's single row is the Bot and Home variant.                                                                                                                                                         |
+| A5  | Home has a composer.                                                                                                              | None.                                                  | t1a places it. The contract is: the first send creates a **Just chat** (no-workspace) chat on the selected machine, then sends the turn (section B flow). When the host lacks the Chats home (revision 51, `docs/aiden-remote-api-v1.md:1090`), the send opens the New chat sheet instead.                                                                                                      |
+| A6  | Concept Inbox has no composer.                                                                                                    | No composer.                                           | No change. Inbox keeps its compose button.                                                                                                                                                                                                                                                                                                                                                      |
 
 AGENTS.md checks:
 
@@ -107,14 +107,14 @@ AGENTS.md checks:
 
 ### 4. Gap class
 
-| Item | Gap class |
-|---|---|
-| A1 swap and settle | UI-only |
-| A2 copy | UI-only |
-| A3 hold gesture | UI-only, plus client state in `AidenComposerSession` (a hold-start/hold-end API on `AidenComposerVoiceCapture`) |
-| A4 chip | Depends on section C: server contract |
-| A5 Home send | Client model/state. It reuses `POST /chats` with `noWorkspace` (`iOS/Networking/AidenRemoteClient.swift:1907-1925`) and `POST /chats/{id}/turns`. |
-| Android parity for A1–A3 | Cross-platform. Android has its own `features/chat/AidenComposerView.kt` (984 lines) and `ComposerVoiceInputController.kt`. |
+| Item                     | Gap class                                                                                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1 swap and settle       | UI-only                                                                                                                                           |
+| A2 copy                  | UI-only                                                                                                                                           |
+| A3 hold gesture          | UI-only, plus client state in `AidenComposerSession` (a hold-start/hold-end API on `AidenComposerVoiceCapture`)                                   |
+| A4 chip                  | Depends on section C: server contract                                                                                                             |
+| A5 Home send             | Client model/state. It reuses `POST /chats` with `noWorkspace` (`iOS/Networking/AidenRemoteClient.swift:1907-1925`) and `POST /chats/{id}/turns`. |
+| Android parity for A1–A3 | Cross-platform. Android has its own `features/chat/AidenComposerView.kt` (984 lines) and `ComposerVoiceInputController.kt`.                       |
 
 ### 5. Implementation steps
 
@@ -125,6 +125,7 @@ AGENTS.md checks:
    - a static `.home()` preset (placeholder "Ask anything or hold to talk", `holdToTalk: true`, `primaryWhenEmpty: .voiceMode`)
 
    Keep `.chat(model:)` and `.bot()`, adding voice mode to them behind capability checks.
+
 2. Add `AidenComposerVoiceModeButton` next to `AidenComposerSendButton` (`:339`), plus a pure `AidenComposerPrimaryAction.resolve(hasContent:isRunning:isRecording:emptySince:now:)` that returns `.send`, `.voice` or `.stop`. A unit test drives it with injected time, so the settle rule is testable without UI.
 3. Add the hold gesture on `micButton` (`:307-330`): `LongPressGesture(minimumDuration: 0.25)` followed by a drag-end. This calls new `AidenComposerSession.beginHoldToTalk()` and `endHoldToTalk()`, which wrap the existing `toggleVoice` and `stopVoice` with a fence so a tap during a hold is ignored.
 4. Add `onVoiceMode: (() -> Void)?` to the surface's init (next to `onToggleVoice`). Chat, Bot and Home hosts pass the voice-mode presenter (section E).
@@ -175,13 +176,13 @@ AGENTS.md checks:
 
 ### 3. Concept delta
 
-| # | Concept | Today | Proposal |
-|---|---|---|---|
-| B1 | A **bottom sheet**: "New chat", radio-style list, "Start chat" CTA. | A popover of navigation rows that commits on tap. | A `.sheet` with detents `[.medium, .large]`, a radio list and a primary **Start chat** button. Two steps lets the stop and permission be set before anything is created. |
-| B2 | Rows: **Just chat** (speech bubble, checkmark), **aiden-agent** (folder, an existing workspace inline), **+ New folder**, **Scratch** (stack icon). | No Workspace / Existing Workspace (opens a sub-sheet) / New Workspace / Managed Scratch Workspace (hammer). | Copy: "Just chat" (`bubble.left.and.bubble.right`); recent workspaces inline, 3 most recent by `updatedAt`, plus "All workspaces…" opening today's chooser; "New workspace" (not "New folder"); "Scratch" (`square.stack`). |
-| B3 | Footer chips "•••●• Balanced" and "🛡 Ask first". | No model or permission choice at creation. | **Stop chip** opens the slider sheet (section C) and stores a pending selection. **Permission chip** is a Menu (Ask first / Full / Chat only) that maps to `AidenWorkspacePermission` `.ask`, `.full`, `.none` (`AidenRemoteClient.swift:547-551`). |
-| B4 | No machine picker shown. | A machine picker sits in the header. | Keep it, as a compact "on Studio Mac ⌄" line under the title when more than one machine can take work. Multi-machine is a real product state the concept omits. |
-| B5 | Selection shown with a checkmark. | — | AGENTS.md: no decorative borders on radio cards. Use a trailing checkmark plus the existing selected-background token, and keep `focus-visible`. |
+| #   | Concept                                                                                                                                             | Today                                                                                                       | Proposal                                                                                                                                                                                                                                            |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B1  | A **bottom sheet**: "New chat", radio-style list, "Start chat" CTA.                                                                                 | A popover of navigation rows that commits on tap.                                                           | A `.sheet` with detents `[.medium, .large]`, a radio list and a primary **Start chat** button. Two steps lets the stop and permission be set before anything is created.                                                                            |
+| B2  | Rows: **Just chat** (speech bubble, checkmark), **aiden-agent** (folder, an existing workspace inline), **+ New folder**, **Scratch** (stack icon). | No Workspace / Existing Workspace (opens a sub-sheet) / New Workspace / Managed Scratch Workspace (hammer). | Copy: "Just chat" (`bubble.left.and.bubble.right`); recent workspaces inline, 3 most recent by `updatedAt`, plus "All workspaces…" opening today's chooser; "New workspace" (not "New folder"); "Scratch" (`square.stack`).                         |
+| B3  | Footer chips "•••●• Balanced" and "🛡 Ask first".                                                                                                   | No model or permission choice at creation.                                                                  | **Stop chip** opens the slider sheet (section C) and stores a pending selection. **Permission chip** is a Menu (Ask first / Full / Chat only) that maps to `AidenWorkspacePermission` `.ask`, `.full`, `.none` (`AidenRemoteClient.swift:547-551`). |
+| B4  | No machine picker shown.                                                                                                                            | A machine picker sits in the header.                                                                        | Keep it, as a compact "on Studio Mac ⌄" line under the title when more than one machine can take work. Multi-machine is a real product state the concept omits.                                                                                     |
+| B5  | Selection shown with a checkmark.                                                                                                                   | —                                                                                                           | AGENTS.md: no decorative borders on radio cards. Use a trailing checkmark plus the existing selected-background token, and keep `focus-visible`.                                                                                                    |
 
 Why "New workspace" and not "New folder":
 
@@ -202,12 +203,12 @@ The stop chip at creation:
 
 ### 4. Gap class
 
-| Item | Gap class |
-|---|---|
-| B1, B2, B4, B5 | UI-only |
-| B3 permission chip | Client state, existing routes |
-| B3 stop chip | Client state now. Section C supplies the stops. |
-| Android parity | Cross-platform (Android's new-chat chooser). |
+| Item               | Gap class                                       |
+| ------------------ | ----------------------------------------------- |
+| B1, B2, B4, B5     | UI-only                                         |
+| B3 permission chip | Client state, existing routes                   |
+| B3 stop chip       | Client state now. Section C supplies the stops. |
+| Android parity     | Cross-platform (Android's new-chat chooser).    |
 
 ### 5. Implementation steps
 
@@ -266,13 +267,13 @@ The stop chip at creation:
 
 ### 3. Concept delta
 
-| # | Concept 5 | Proposal |
-|---|---|---|
-| C1 | A bottom sheet: big stop label "Balanced", subtitle "Sonnet 5.5 · Medium", a track of stop dots with a draggable thumb. | `AidenAgentSliderSheet` (`.presentationDetents([.height(~260)])`) with a native track. Each stop snaps with a selection haptic tick through `coordinator.haptics`. VoiceOver: an adjustable element (`accessibilityAdjustableAction`) whose value reads "Balanced, Sonnet 5.5, Medium, 3 of 5". |
-| C2 | Links "Other models" and "Customize". | "Other models" opens today's provider and model list (the old Menu content, moved into a list). "Customize" opens the section D page. |
-| C3 | No ↺ visible. | **Add ↺ "Reset to <home stop>"**, matching desktop (`agent-slider.tsx:195`), visible when the active stop ≠ home. This is the faithful "Reset on phone" in a chat. It needs no new write route. |
-| C4 | — | A **Custom** state when no stop matches (desktop rule): label "Custom", the subtitle shows the real model and level, and the thumb is hidden. An **unavailable stop** (provider gone or model hidden) is skipped, never substituted: dimmed and not snappable. |
-| C5 | — | The composer chip shows the stop glyph plus the stop label (section A4). With no `agentSlider` from the host (old host), fall back to today's Menu chip. |
+| #   | Concept 5                                                                                                               | Proposal                                                                                                                                                                                                                                                                                        |
+| --- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | A bottom sheet: big stop label "Balanced", subtitle "Sonnet 5.5 · Medium", a track of stop dots with a draggable thumb. | `AidenAgentSliderSheet` (`.presentationDetents([.height(~260)])`) with a native track. Each stop snaps with a selection haptic tick through `coordinator.haptics`. VoiceOver: an adjustable element (`accessibilityAdjustableAction`) whose value reads "Balanced, Sonnet 5.5, Medium, 3 of 5". |
+| C2  | Links "Other models" and "Customize".                                                                                   | "Other models" opens today's provider and model list (the old Menu content, moved into a list). "Customize" opens the section D page.                                                                                                                                                           |
+| C3  | No ↺ visible.                                                                                                           | **Add ↺ "Reset to <home stop>"**, matching desktop (`agent-slider.tsx:195`), visible when the active stop ≠ home. This is the faithful "Reset on phone" in a chat. It needs no new write route.                                                                                                 |
+| C4  | —                                                                                                                       | A **Custom** state when no stop matches (desktop rule): label "Custom", the subtitle shows the real model and level, and the thumb is hidden. An **unavailable stop** (provider gone or model hidden) is skipped, never substituted: dimmed and not snappable.                                  |
+| C5  | —                                                                                                                       | The composer chip shows the stop glyph plus the stop label (section A4). With no `agentSlider` from the host (old host), fall back to today's Menu chip.                                                                                                                                        |
 
 ### 4. Gap class: mostly server contract and cross-platform
 
@@ -291,6 +292,7 @@ Server contract, one PR. Claim the next Remote revision at merge (`main/services
    - **Option b:** extend `PATCH /chats/{id}` (today rename-only, `aiden-remote-router.ts:4716-4729`) to accept `{providerId, modelId, thinkingLevel}` with `If-Match`, so a slider move persists without sending.
 
    Recommend **a + b**: the slider moves before the user types, and desktop shows the change at once.
+
 4. **Fixtures and docs:**
    - `protocol/aiden-remote/v1/fixtures/contract.json` (add `agentSlider` and a chat with `thinkingLevel`);
    - `docs/aiden-remote-api-v1.md` (new revision section);
@@ -298,10 +300,10 @@ Server contract, one PR. Claim the next Remote revision at merge (`main/services
 
 The rest:
 
-| Item | Gap class |
-|---|---|
-| iOS: the `AidenAgentSlider` model and a port of `activeStopIndex` / `resolveAgentSliderStop` | Client model |
-| iOS: the sheet and chip | UI-only |
+| Item                                                                                                                         | Gap class      |
+| ---------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| iOS: the `AidenAgentSlider` model and a port of `activeStopIndex` / `resolveAgentSliderStop`                                 | Client model   |
+| iOS: the sheet and chip                                                                                                      | UI-only        |
 | Android parity (`features/chat/AidenComposerModelSheet.kt` is already a sheet with radio cards; it becomes the slider sheet) | Cross-platform |
 
 ### 5. Implementation steps
@@ -364,20 +366,20 @@ Nothing. The slider is editable only in desktop Settings (`renderer/components/s
 
 ### 3. Concept delta
 
-| # | Concept | Proposal |
-|---|---|---|
-| D1 | A page "Agent Slider": a grouped card of 5 rows, each a dot glyph plus label plus model · level, with a checkmark on "Balanced". | Add a row "Agent Slider" under **Providers** in Global defaults that pushes `AidenAgentSliderSettingsView`. Follow `docs/settings-design-system.md`: grouped card, inset separators. |
-| D2 | A checkmark on the active stop. | **Contradiction:** the active stop is per chat and derived, so a Settings page has no "active" stop. The checkmark must mark the **home stop** (the ↺ target), with the footer "Chats start on Balanced. ↺ in a chat returns here." |
-| D3 | Idea: a "Reset" text button. | The desktop has **no** general reset. The only rewrite is "Replace" when `config.json` is unreadable (`agent-slider-settings.tsx:261-268`, seeding via `seedAgentSlider`). Faithful v1: the page is **read-only**, with a footer "Edit stops on your computer in Settings → Agent Slider." Choosing a home stop or reseeding from the phone needs a write route (D4). |
-| D4 | — | Optional write: `PUT /agent-slider` with `If-Match` (revision from a hash of the normalized slider), body validated by `parseAgentSliderPatch` (`renderer/shared/agent-slider.ts:157`), saved through the same config path (`config-store-core.ts:1233-1311`). A new scope, or the existing `workspace:manage` (scopes used in `aiden-remote-router.ts`). Desktop-hosted only; the CLI must 404. |
+| #   | Concept                                                                                                                          | Proposal                                                                                                                                                                                                                                                                                                                                                                                         |
+| --- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | A page "Agent Slider": a grouped card of 5 rows, each a dot glyph plus label plus model · level, with a checkmark on "Balanced". | Add a row "Agent Slider" under **Providers** in Global defaults that pushes `AidenAgentSliderSettingsView`. Follow `docs/settings-design-system.md`: grouped card, inset separators.                                                                                                                                                                                                             |
+| D2  | A checkmark on the active stop.                                                                                                  | **Contradiction:** the active stop is per chat and derived, so a Settings page has no "active" stop. The checkmark must mark the **home stop** (the ↺ target), with the footer "Chats start on Balanced. ↺ in a chat returns here."                                                                                                                                                              |
+| D3  | Idea: a "Reset" text button.                                                                                                     | The desktop has **no** general reset. The only rewrite is "Replace" when `config.json` is unreadable (`agent-slider-settings.tsx:261-268`, seeding via `seedAgentSlider`). Faithful v1: the page is **read-only**, with a footer "Edit stops on your computer in Settings → Agent Slider." Choosing a home stop or reseeding from the phone needs a write route (D4).                            |
+| D4  | —                                                                                                                                | Optional write: `PUT /agent-slider` with `If-Match` (revision from a hash of the normalized slider), body validated by `parseAgentSliderPatch` (`renderer/shared/agent-slider.ts:157`), saved through the same config path (`config-store-core.ts:1233-1311`). A new scope, or the existing `workspace:manage` (scopes used in `aiden-remote-router.ts`). Desktop-hosted only; the CLI must 404. |
 
 ### 4. Gap class
 
-| Item | Gap class |
-|---|---|
-| D1, D2 | UI-only on top of C's server field |
-| D3 read-only | UI-only |
-| D4 | Server contract (new route, revision bump, iOS, Android, fixtures) plus cross-platform |
+| Item         | Gap class                                                                              |
+| ------------ | -------------------------------------------------------------------------------------- |
+| D1, D2       | UI-only on top of C's server field                                                     |
+| D3 read-only | UI-only                                                                                |
+| D4           | Server contract (new route, revision bump, iOS, Android, fixtures) plus cross-platform |
 
 ### 5. Steps
 
@@ -416,23 +418,23 @@ Nothing. The slider is editable only in desktop Settings (`renderer/components/s
 
 ### 3. Concept delta
 
-| # | Concept 9 | Proposal |
-|---|---|---|
-| E1 | A full-screen dark view: chevron-down, pill "● Voice · Studio Mac", (i). | `AidenVoiceModeView` as a `.fullScreenCover`. The pill names the machine, matching the "on Studio Mac" pattern from B4. (i) opens a sheet explaining that speech is transcribed on this iPhone or on the Mac and that replies are read aloud by the Mac. |
-| E2 | A large Hi-bit sprite (Repo Watcher) in concentric rings, the name, a waveform, "Listening". | For a Bot chat, use that Bot's **Hi-bit sprite** (the only avatar, per AGENTS.md). For a plain chat, use the Aiden mark, **never a brain**. Rings pulse with mic level. Respect Reduce Motion with a static ring and a status label. States: Listening → Thinking → Speaking → Listening, plus Paused. |
-| E3 | A transcript card: "You: …" / "<Bot>: …". | The last user turn and the streaming reply, from the chat view model's existing stream. |
-| E4 | Bottom row: camera, mic (mute), screen, red ✕. | Camera reuses the attachment camera (`AidenAttachmentPicker.swift:680`) and sends with the next turn. Mic is mute or pause. **Drop "screen"**: phone screen sharing to the agent does not exist, and desktop screen share is Mac capture to Gemini; flag it to the owner. ✕ ends. |
-| E5 | Implied: real-time duplex voice. | **v1 is a turn-based voice mode on existing routes:** dictation (`SFSpeech` or `/speech/transcriptions`) → silence end-pointing on the phone → `POST /chats/{id}/turns` → Read Aloud of the reply → listen again. Barge-in: tapping or speaking stops read-aloud (the existing `stopReadAloud`) and listens. |
+| #   | Concept 9                                                                                    | Proposal                                                                                                                                                                                                                                                                                                     |
+| --- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| E1  | A full-screen dark view: chevron-down, pill "● Voice · Studio Mac", (i).                     | `AidenVoiceModeView` as a `.fullScreenCover`. The pill names the machine, matching the "on Studio Mac" pattern from B4. (i) opens a sheet explaining that speech is transcribed on this iPhone or on the Mac and that replies are read aloud by the Mac.                                                     |
+| E2  | A large Hi-bit sprite (Repo Watcher) in concentric rings, the name, a waveform, "Listening". | For a Bot chat, use that Bot's **Hi-bit sprite** (the only avatar, per AGENTS.md). For a plain chat, use the Aiden mark, **never a brain**. Rings pulse with mic level. Respect Reduce Motion with a static ring and a status label. States: Listening → Thinking → Speaking → Listening, plus Paused.       |
+| E3  | A transcript card: "You: …" / "<Bot>: …".                                                    | The last user turn and the streaming reply, from the chat view model's existing stream.                                                                                                                                                                                                                      |
+| E4  | Bottom row: camera, mic (mute), screen, red ✕.                                               | Camera reuses the attachment camera (`AidenAttachmentPicker.swift:680`) and sends with the next turn. Mic is mute or pause. **Drop "screen"**: phone screen sharing to the agent does not exist, and desktop screen share is Mac capture to Gemini; flag it to the owner. ✕ ends.                            |
+| E5  | Implied: real-time duplex voice.                                                             | **v1 is a turn-based voice mode on existing routes:** dictation (`SFSpeech` or `/speech/transcriptions`) → silence end-pointing on the phone → `POST /chats/{id}/turns` → Read Aloud of the reply → listen again. Barge-in: tapping or speaking stops read-aloud (the existing `stopReadAloud`) and listens. |
 
 ### 4. Gap class
 
-| Item | Gap class |
-|---|---|
-| E1–E4 | UI-only plus client state: a `AidenVoiceModeController` that owns mic, end-pointing and the read-aloud loop |
-| "By voice" on phone sends | Server contract. Add `inputSource: "voice"` to the turn parser's allowed keys (`aiden-remote-chats.ts:1271`, `exactKeys`), store it like Live does, and claim a revision. Small. iOS and Android already render the label. |
-| Bot chats | Confirm `/chats/{id}/read-aloud` serves Bot chats (`botId` set); otherwise extend it (server contract). |
-| True Live (v2) | Server contract plus cross-platform, **XL**. A new bidirectional audio channel (Remote is HTTP+SSE: an upstream PCM POST stream and a downstream audio SSE, or a WebSocket), host-side Gemini Live sessions bound to a paired device, credential and quota rules, kill switches (`AIDEN_EXPERIMENTAL_GEMINI_LIVE`), a privacy doc update. A separate plan, not this track. |
-| Android parity | Cross-platform (the same voice mode). |
+| Item                      | Gap class                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E1–E4                     | UI-only plus client state: a `AidenVoiceModeController` that owns mic, end-pointing and the read-aloud loop                                                                                                                                                                                                                                                                |
+| "By voice" on phone sends | Server contract. Add `inputSource: "voice"` to the turn parser's allowed keys (`aiden-remote-chats.ts:1271`, `exactKeys`), store it like Live does, and claim a revision. Small. iOS and Android already render the label.                                                                                                                                                 |
+| Bot chats                 | Confirm `/chats/{id}/read-aloud` serves Bot chats (`botId` set); otherwise extend it (server contract).                                                                                                                                                                                                                                                                    |
+| True Live (v2)            | Server contract plus cross-platform, **XL**. A new bidirectional audio channel (Remote is HTTP+SSE: an upstream PCM POST stream and a downstream audio SSE, or a WebSocket), host-side Gemini Live sessions bound to a paired device, credential and quota rules, kill switches (`AIDEN_EXPERIMENTAL_GEMINI_LIVE`), a privacy doc update. A separate plan, not this track. |
+| Android parity            | Cross-platform (the same voice mode).                                                                                                                                                                                                                                                                                                                                      |
 
 ### 5. Steps for v1
 

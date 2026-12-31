@@ -1,5 +1,3 @@
-/* global Buffer, clearTimeout, process, setTimeout */
-
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import {
@@ -214,10 +212,7 @@ test("a FIFO destination fails closed without blocking reads or expected-generat
   await createFifo(target);
 
   const helper = startHelper(t, directory, productionBinary);
-  assert.equal(
-    await requestPromptly(helper.request("read"), "read"),
-    "error destination_changed",
-  );
+  assert.equal(await requestPromptly(helper.request("read"), "read"), "error destination_changed");
   assert.equal(
     await requestPromptly(
       helper.request(writeCommand(expectedGeneration, "unexpected replacement\n")),
@@ -226,7 +221,10 @@ test("a FIFO destination fails closed without blocking reads or expected-generat
     "error destination_changed",
   );
   assert.equal(
-    await requestPromptly(helper.request(writeCommand("missing", "unexpected create\n")), "missing write"),
+    await requestPromptly(
+      helper.request(writeCommand("missing", "unexpected create\n")),
+      "missing write",
+    ),
     "error destination_changed",
   );
 
@@ -470,10 +468,7 @@ test("stat returns generation tokens without reading bytes and rejects unsafe or
   // FIFO target is rejected promptly without blocking.
   await rm(target);
   await createFifo(target);
-  assert.equal(
-    await requestPromptly(helper.request("stat"), "stat"),
-    "error destination_changed",
-  );
+  assert.equal(await requestPromptly(helper.request("stat"), "stat"), "error destination_changed");
 
   await helper.close();
 });

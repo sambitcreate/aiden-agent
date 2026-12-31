@@ -124,7 +124,19 @@ test("native run-store stat reports oversized stores and rejects permissive or n
 test("native generation admits exactly Linux and macOS field shapes", () => {
   assert.equal(isSubagentRunStoreGeneration("missing"), true);
   for (let fields = 1; fields <= 12; fields++) {
-    assert.equal(isSubagentRunStoreGeneration(Array.from({ length: fields }, () => "a1").join("-")), fields === 7 || fields === 9);
+    assert.equal(
+      isSubagentRunStoreGeneration(Array.from({ length: fields }, () => "a1").join("-")),
+      fields === 7 || fields === 9,
+    );
   }
-  for (const value of [undefined, null, 1, "", "A-1-1-1-1-1-1", "1-1-1-1-1-1-1\n", "1--1-1-1-1-1-1"]) assert.equal(isSubagentRunStoreGeneration(value), false);
+  for (const value of [
+    undefined,
+    null,
+    1,
+    "",
+    "A-1-1-1-1-1-1",
+    "1-1-1-1-1-1-1\n",
+    "1--1-1-1-1-1-1",
+  ])
+    assert.equal(isSubagentRunStoreGeneration(value), false);
 });

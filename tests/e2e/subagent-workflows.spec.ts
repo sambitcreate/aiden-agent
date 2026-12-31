@@ -117,9 +117,13 @@ test("declarative multi-stage lane pipeline isolates blocked lane, skips downstr
   // assistant turn, so only user messages say which stages were asked.
   const askedAsUser = (task: string) =>
     lmStudio.requests.some(({ body }) =>
-      ((body as { messages?: Array<{ role?: string; content?: unknown }> } | null)?.messages ?? []).some(
-        (message) => message.role === "user" && JSON.stringify(message.content ?? "").includes(task),
-      ));
+      (
+        (body as { messages?: Array<{ role?: string; content?: unknown }> } | null)?.messages ?? []
+      ).some(
+        (message) =>
+          message.role === "user" && JSON.stringify(message.content ?? "").includes(task),
+      ),
+    );
   await expect.poll(() => askedAsUser("WF_E2E_UI_PLAN")).toBe(true);
   // The blocked lane's downstream stage ("WF_E2E_API_FIX_MUST_NOT_RUN") was never sent to the model.
   expect(askedAsUser("WF_E2E_API_FIX_MUST_NOT_RUN")).toBe(false);

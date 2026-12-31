@@ -88,11 +88,8 @@ export const WORKFLOW_STEP_ACCEPTANCE_OUTCOMES_V2 = [
   "rejected",
   "pending",
 ] as const;
-export type WorkflowStepAcceptanceOutcomeV2 =
-  (typeof WORKFLOW_STEP_ACCEPTANCE_OUTCOMES_V2)[number];
-const WORKFLOW_STEP_ACCEPTANCE_OUTCOME_SET = new Set<string>(
-  WORKFLOW_STEP_ACCEPTANCE_OUTCOMES_V2,
-);
+export type WorkflowStepAcceptanceOutcomeV2 = (typeof WORKFLOW_STEP_ACCEPTANCE_OUTCOMES_V2)[number];
+const WORKFLOW_STEP_ACCEPTANCE_OUTCOME_SET = new Set<string>(WORKFLOW_STEP_ACCEPTANCE_OUTCOMES_V2);
 
 const SNAPSHOT_ROLE_SET = new Set<string>(["scout", "planner", "reviewer", "implementer"]);
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
@@ -356,7 +353,14 @@ export function parseWorkflowLaunchDescriptorV2(
     !isRecord(value) ||
     !hasExactKeys(
       value,
-      ["version", "kind", "definitionDigest", "isolation", "sanitizedPayloadJson", "reusableAuthority"],
+      [
+        "version",
+        "kind",
+        "definitionDigest",
+        "isolation",
+        "sanitizedPayloadJson",
+        "reusableAuthority",
+      ],
       ["resourceName", "label"],
     ) ||
     value.version !== WORKFLOW_RECORD_VERSION_V2 ||
@@ -651,10 +655,7 @@ function capabilitiesMayMutateOrReachOutside(caps: unknown): boolean {
   return false;
 }
 
-function stepMayMutateFromSpec(
-  stage: Record<string, unknown>,
-  rootCapabilities: unknown,
-): boolean {
+function stepMayMutateFromSpec(stage: Record<string, unknown>, rootCapabilities: unknown): boolean {
   if (stage.role === "implementer") return true;
   const stageCaps = stage.capabilities;
   if (stageCaps === undefined) {
@@ -759,7 +760,9 @@ export function workflowHasUncompletedMutatingSteps(
     return true;
   }
   const scriptText = typeof payloadRec.script === "string" ? payloadRec.script : "";
-  if (/\b(?:implementer|workspaceWrite|shell|web|mcp|mcpMutations|runs\.host)\b/u.test(scriptText)) {
+  if (
+    /\b(?:implementer|workspaceWrite|shell|web|mcp|mcpMutations|runs\.host)\b/u.test(scriptText)
+  ) {
     return true;
   }
   return false;
@@ -770,10 +773,7 @@ export function workflowHasUncompletedMutatingSteps(
  * attended desktop reopen (D6). Manually stopped, completed, failed, or >24h
  * workflows are NEVER auto-resumed.
  */
-export function isWorkflowEligibleForAutoResume(
-  record: WorkflowRunRecordV2,
-  now: number,
-): boolean {
+export function isWorkflowEligibleForAutoResume(record: WorkflowRunRecordV2, now: number): boolean {
   if (record.state !== "interrupted") return false;
   if (!record.autoResumeEligible) return false;
   if (record.resumeChainDepth >= MAX_WORKFLOW_RESUME_CHAIN_DEPTH) return false;

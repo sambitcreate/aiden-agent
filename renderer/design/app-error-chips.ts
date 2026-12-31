@@ -17,7 +17,8 @@ import { DESIGN_APP_LOG_LINES, lastLogLines } from "../shared/design-app";
  */
 export async function readLastLogLines(chatId: string, appRoot: string): Promise<string[]> {
   const first = await designAppApi.logs(chatId, appRoot, { after: 0 });
-  if (first.next >= first.end) return lastLogLines(first.text, { fromMiddle: first.truncated || first.from > 0 });
+  if (first.next >= first.end)
+    return lastLogLines(first.text, { fromMiddle: first.truncated || first.from > 0 });
   const second = await designAppApi.logs(chatId, appRoot, {
     after: Math.max(0, first.end - DESIGN_APP_LOG_LINES.totalBytes),
     ...(first.run !== undefined ? { run: first.run } : {}),
@@ -25,7 +26,11 @@ export async function readLastLogLines(chatId: string, appRoot: string): Promise
   return lastLogLines(second.text, { fromMiddle: second.truncated || second.from > 0 });
 }
 import type { DesignErrorChip } from "../shared/design-canvas/element-chips";
-import { addDesignElementChip, designElementChipRoom, designElementChipTicket } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  designElementChipRoom,
+  designElementChipTicket,
+} from "./element-chip-store";
 
 export const ERROR_CHIP_ADDED = "Added the error to your message";
 const ALREADY = "Already in your message";

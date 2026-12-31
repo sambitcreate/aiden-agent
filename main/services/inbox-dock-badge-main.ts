@@ -1,9 +1,11 @@
 import type { ChatPendingAttention } from "../../renderer/shared/chat-pending-attention.js";
 import { isFailedBotSession, isLocalInboxChat } from "../../renderer/shared/inbox-state.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { app, ipcMain, logger, onBroadcast } from "../platform.js";
 import { chatActivityRegistry } from "./chat-activity.js";
 import { pendingAttentionForChat, readInterruptedRunWaits } from "./chat-pending-attention.js";
 import { detachedPromptLog } from "./chat-pending-attention-main.js";
+import { hasPersistedGoals } from "./goal/goal-persisted-check.js";
 import { chatReadMarkers } from "./chat-read-markers-main.js";
 import { chatStore } from "./chat-store.js";
 import { chatTriage } from "./chat-triage-main.js";
@@ -50,7 +52,8 @@ async function botsNeedingYou(): Promise<string[]> {
   const { botApplicationService } = await import("./bot-application-service-main.js");
   const bots = await botApplicationService.list();
   if (bots.length === 0) return [];
-  const { botLiveProjection, botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+  const { botLiveProjection, botSessionRuntime } =
+    await import("./bot-runtime/bot-session-main.js");
   const live = botLiveProjection();
   const sessions = await botSessionRuntime();
   const ids = bots.map((bot) => bot.id);
@@ -68,7 +71,8 @@ async function botsNeedingYou(): Promise<string[]> {
         // A Bot whose last turn failed (interrupted, or a model it can't use) counts too, as
         // the sidebar lists it as Failed in Needs you until its next run.
         if (await live.needsYou(id).catch(() => false)) waiting.push(id);
-        else if (isFailedBotSession(await sessions.state(id).catch(() => undefined))) waiting.push(id);
+        else if (isFailedBotSession(await sessions.state(id).catch(() => undefined)))
+          waiting.push(id);
       }
     }),
   );
@@ -99,17 +103,23 @@ async function readLocal(): Promise<InboxBadgeLocal> {
     {
       waits: interruptedWaits,
       operations: piRuntimeEffectStore,
-      onError: (error) => logger.warn("inbox", "Could not read interrupted waits for the Dock badge.", error),
+      onError: (error) =>
+        logger.warn("inbox", "Could not read interrupted waits for the Dock badge.", error),
     },
   );
-  const { goalNeedsYou } = await import("./goal/goal-main.js");
+  let goalNeedsYouForChat = peekLoadedSubsystem("goalLoop")?.goalNeedsYou;
+  if (!goalNeedsYouForChat && (await hasPersistedGoals(app.getPath("userData")))) {
+    const goalMain = await import("./goal/goal-main.js");
+    goalMain.startGoalLoop();
+    goalNeedsYouForChat = goalMain.goalNeedsYou;
+  }
   const pending = new Map<string, ChatPendingAttention>();
   for (const chat of listed) {
     const attention = pendingAttentionForChat(chat.id, {
       runs: hostRunRegistry,
       detached: detachedPromptLog,
       interrupted: interrupted.get(chat.id),
-      goal: goalNeedsYou(chat.id),
+      goal: goalNeedsYouForChat?.(chat.id),
     });
     if (attention) pending.set(chat.id, attention);
   }
@@ -128,7 +138,9 @@ async function readLocal(): Promise<InboxBadgeLocal> {
 function readPeers(): InboxBadgePeer[] {
   const manager = peekPeerHostManager();
   if (!manager) return [];
-  return manager.statuses().map((status) => ({ status, feed: manager.feedSnapshot(status.hostId) }));
+  return manager
+    .statuses()
+    .map((status) => ({ status, feed: manager.feedSnapshot(status.hostId) }));
 }
 
 async function count(): Promise<number> {
@@ -145,7 +157,9 @@ let requested = false;
  * badge stays put when every window closes, so the Dock keeps counting with no
  * window open.
  */
-export function registerInboxDockBadgeIpc(options: { isMainWindow: (event: Electron.IpcMainInvokeEvent) => boolean }): void {
+export function registerInboxDockBadgeIpc(options: {
+  isMainWindow: (event: Electron.IpcMainInvokeEvent) => boolean;
+}): void {
   registerInboxBadgeRequest<Electron.IpcMainInvokeEvent>(ipcMain, {
     isMainWindow: options.isMainWindow,
     apply: (enabled) => {
@@ -166,7 +180,8 @@ export function startInboxDockBadge(options: { packaged: boolean }): void {
   const current = createInboxBadgeDriver({
     surface,
     count,
-    onError: (error) => logger.warn("inbox", "Could not count Needs you for the Dock badge.", error),
+    onError: (error) =>
+      logger.warn("inbox", "Could not count Needs you for the Dock badge.", error),
   });
   driver = current;
   const invalidate = (): void => current.invalidate();

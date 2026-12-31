@@ -2,16 +2,13 @@ import * as React from "react";
 import { DesignModeBanner } from "../components/design-mode-banner";
 import {
   EnvironmentWorkbench,
-  useEnvironmentPanelCore,
+  useEnvironmentActions,
   type WorkbenchDesignState,
 } from "../components/environment-panel";
 import { useSplitViewSidebar } from "../components/ui";
 import { useWorkbenchWidth } from "../components/workbench-panel";
 import { useCommandHandler } from "../lib/command-system";
-import {
-  consumePendingDesignEntry,
-  DesignModeControlsContext,
-} from "../lib/design-mode";
+import { consumePendingDesignEntry, DesignModeControlsContext } from "../lib/design-mode";
 import {
   DESIGN_CHAT_WIDTH_BOUNDS,
   DESIGN_SPLIT_MIN_WIDTH,
@@ -20,6 +17,7 @@ import {
   resolveDesignEntryAction,
 } from "../lib/environment-panel-layout";
 import { appApi } from "../lib/ipc";
+import { observeResize } from "../lib/observe-resize";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { DesignChatDivider } from "./design-chat-divider";
 import { DesignExpandContext, type DesignExpandState } from "./design-expand";
@@ -73,13 +71,7 @@ const STACKED_DOCK_LANE = 128;
 /** Each chat's stacked pane, for this app session. */
 const stackedPaneByChat = new Map<string, DesignPane>();
 
-function renderDesignBanner({
-  onWiden,
-  onDismiss,
-}: {
-  onWiden(): void;
-  onDismiss(): void;
-}) {
+function renderDesignBanner({ onWiden, onDismiss }: { onWiden(): void; onDismiss(): void }) {
   return <DesignModeBanner onWiden={onWiden} onDismiss={onDismiss} />;
 }
 
@@ -160,7 +152,7 @@ function useDesignLayoutController(
       : pane === "canvas"
         ? Math.max(0, containerWidth - STACKED_DOCK_LANE)
         : null;
-  const { reportDesignDockInset } = useEnvironmentPanelCore();
+  const { reportDesignDockInset } = useEnvironmentActions();
   React.useLayoutEffect(() => reportDesignDockInset(dockInset), [dockInset, reportDesignDockInset]);
   React.useLayoutEffect(() => () => reportDesignDockInset(null), [reportDesignDockInset]);
 
@@ -169,9 +161,7 @@ function useDesignLayoutController(
     if (!element) return;
     const measure = () => setContainerWidth(element.getBoundingClientRect().width);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeResize(element, measure);
   }, [containerRef]);
 
   const canvasSibling =
@@ -508,5 +498,10 @@ function useDesignWindowPolicy(
   );
 
   const dismiss = React.useCallback(() => setDismissed(true), []);
-  return { bannerVisible: stacked && canWiden && !dismissed && !widenFailed, widen, dismiss, expand };
+  return {
+    bannerVisible: stacked && canWiden && !dismissed && !widenFailed,
+    widen,
+    dismiss,
+    expand,
+  };
 }

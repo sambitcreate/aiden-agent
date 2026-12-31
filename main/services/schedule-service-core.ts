@@ -1,12 +1,7 @@
 import path from "node:path";
-import { Cron } from "croner";
 import { scheduledTaskScriptName, SCRIPT_REVIEW_REQUIRED } from "./schedule-script-policy.js";
 import { nextScheduledRun, type ScheduleStore } from "./schedule-store-core.js";
-import type {
-  ScheduledRun,
-  ScheduledTask,
-  ScheduledTaskInput,
-} from "./types.js";
+import type { ScheduledRun, ScheduledTask, ScheduledTaskInput } from "./types.js";
 
 /**
  * What started a run. An automatic run carries the exact scheduled fire time it
@@ -16,13 +11,35 @@ import type {
  * run, so repeating the catch-up reuses the same idempotency key.
  */
 export type ScheduledRunTrigger =
-  | { kind: "automatic"; fireTime: number; routineTiming?: import("./bot-routines-port.js").BotRoutineTiming }
+  | {
+      kind: "automatic";
+      fireTime: number;
+      routineTiming?: import("./bot-routines-port.js").BotRoutineTiming;
+    }
   | { kind: "manual"; key: string }
-  | { kind: "catch_up"; missedRunId: string; missedAt: number; routineTiming?: import("./bot-routines-port.js").BotRoutineTiming }
+  | {
+      kind: "catch_up";
+      missedRunId: string;
+      missedAt: number;
+      routineTiming?: import("./bot-routines-port.js").BotRoutineTiming;
+    }
   /** A delayed retry of a failed Bot routine fire, replayed from its pending entry. */
-  | { kind: "retry"; requestId: string; failedRunId: string; attempt: 1 | 2; verifiedToolFree?: true; observeOnly?: true; routineTiming?: import("./bot-routines-port.js").BotRoutineTiming }
+  | {
+      kind: "retry";
+      requestId: string;
+      failedRunId: string;
+      attempt: 1 | 2;
+      verifiedToolFree?: true;
+      observeOnly?: true;
+      routineTiming?: import("./bot-routines-port.js").BotRoutineTiming;
+    }
   /** An event routine's run: what happened, as untrusted data for the Bot. */
-  | { kind: "event"; eventId: string; source: "file_change" | "webhook" | "watch"; payload: string };
+  | {
+      kind: "event";
+      eventId: string;
+      source: "file_change" | "webhook" | "watch";
+      payload: string;
+    };
 
 interface ScheduleExecutionLike {
   /** Protected choice is saved before the pending-fire receipt is published. */
@@ -42,11 +59,16 @@ interface RunningTask {
   workspaceReady: Promise<void>;
 }
 
-type DispatchOptions = { runId?: string; expectedUpdatedAt?: number } & (
+type DispatchOptions = { runId?: string; expectedUpdatedAt?: number } &
+  (
   /** `missedAt`: the overdue fire a startup catch-up claims, captured when it was queued. */
   | { automatic: true; isCurrent: () => boolean; missedAt?: number; recovery?: boolean }
-  | { automatic: false; catchUp?: Extract<ScheduledRunTrigger, { kind: "catch_up" }>; event?: Extract<ScheduledRunTrigger, { kind: "event" }> }
-);
+    | {
+        automatic: false;
+        catchUp?: Extract<ScheduledRunTrigger, { kind: "catch_up" }>;
+        event?: Extract<ScheduledRunTrigger, { kind: "event" }>;
+      }
+  );
 
 type DispatchResult =
   | { kind: "skipped"; reason: "already-running" }
@@ -54,7 +76,7 @@ type DispatchResult =
 
 /**
  * An automatic dispatch with no fire left to claim: its missed fire was
- * already claimed by the Cron, or its fire time has not arrived yet. Running
+ * already claimed, or its fire time has not arrived yet. Running
  * it would execute early under a future fire's idempotency key.
  */
 export class UnclaimableScheduledFire extends Error {}
@@ -65,7 +87,10 @@ export class UnclaimableScheduledFire extends Error {}
  * dropped; any other failure leaves the event to be tried again.
  */
 export class ScheduledTaskIneligible extends Error {
-  constructor(readonly reason: "missing" | "paused" | "no_trigger", message: string) {
+  constructor(
+    readonly reason: "missing" | "paused" | "no_trigger",
+    message: string,
+  ) {
     super(message);
     this.name = "ScheduledTaskIneligible";
   }
@@ -73,18 +98,25 @@ export class ScheduledTaskIneligible extends Error {
 
 /** Structured Bot recurrences coalesce sleep into their newest due occurrence. */
 function latestBotOccurrence(task: ScheduledTask, due: number, now: number): number {
-  if (!task.botId || !task.routineSchedule || task.routineSchedule.kind === "once" || due > now) return due;
+  if (!task.botId || !task.routineSchedule || task.routineSchedule.kind === "once" || due > now)
+    return due;
   // Supported daily/weekday/weekly schedules have at most9 fires in8days,
   // including a DST fold. An arbitrary legacy cron is not reinterpreted here.
-  let next = nextScheduledRun(task.cron, task.timezone, new Date(Math.max(due, now - 8 * 24 * 60 * 60_000) - 1));
+  let next = nextScheduledRun(
+    task.cron,
+    task.timezone,
+    new Date(Math.max(due, now - 8 * 24 * 60 * 60_000) - 1),
+  );
   let latest = due;
   for (let count = 0; next !== undefined && next <= now && count < 32; count++) {
     latest = next;
     const following = nextScheduledRun(task.cron, task.timezone, new Date(next + 1));
-    if (following !== undefined && following <= next) throw new Error("This routine's occurrences could not be determined safely.");
+    if (following !== undefined && following <= next)
+      throw new Error("This routine's occurrences could not be determined safely.");
     next = following;
   }
-  if (next !== undefined && next <= now) throw new Error("This routine has too many due occurrences.");
+  if (next !== undefined && next <= now)
+    throw new Error("This routine has too many due occurrences.");
   return latest;
 }
 
@@ -93,7 +125,32 @@ export const CHAT_TASK_LATE_LIMIT_MS = 12 * 60 * 60_000;
 /** Failed runs in a row that pause a chat task. */
 export const CHAT_TASK_FAILURES_TO_PAUSE = 3;
 
-const TOO_LATE_OUTPUT = "Skipped: this run was more than 12 hours late (the computer was asleep or Aiden was closed). The task runs again at its next time.";
+const TOO_LATE_OUTPUT =
+  "Skipped: this run was more than 12 hours late (the computer was asleep or Aiden was closed). The task runs again at its next time.";
+const EXPIRED_OUTPUT =
+  "Skipped: this task passed its expiry deadline before running. It has been turned off.";
+
+/**
+ * Compute the next scheduled run timestamp for a task at `now`:
+ * - trigger tasks have no clock schedule (`undefined`)
+ * - expired tasks (`now >= expiresAt`) have no future run (`undefined`)
+ * - one-shot `runAt` tasks run once at `runAt` if still in the future and not past `expiresAt`
+ * - cron tasks return `undefined` if the next occurrence exceeds `expiresAt`
+ */
+export function computeNextRun(
+  task: Pick<ScheduledTask, "trigger" | "expiresAt" | "runAt" | "cron" | "timezone">,
+  now: number = Date.now(),
+): number | undefined {
+  if (task.trigger) return undefined;
+  if (task.expiresAt !== undefined && now >= task.expiresAt) return undefined;
+  if (task.runAt !== undefined) {
+    if (task.expiresAt !== undefined && task.runAt > task.expiresAt) return undefined;
+    return task.runAt > now ? task.runAt : undefined;
+  }
+  const next = nextScheduledRun(task.cron, task.timezone, new Date(now));
+  if (task.expiresAt !== undefined && next > task.expiresAt) return undefined;
+  return next;
+}
 
 /**
  * A chat task's missed fire runs once only when its most recent missed time
@@ -102,15 +159,13 @@ const TOO_LATE_OUTPUT = "Skipped: this run was more than 12 hours late (the comp
 function chatFireTooLate(task: ScheduledTask, fireTime: number, now: number): boolean {
   if (task.botId !== undefined || now - fireTime <= CHAT_TASK_LATE_LIMIT_MS) return false;
   try {
-    return nextScheduledRun(task.cron, task.timezone, new Date(now - CHAT_TASK_LATE_LIMIT_MS)) > now;
+    return (
+      nextScheduledRun(task.cron, task.timezone, new Date(now - CHAT_TASK_LATE_LIMIT_MS)) > now
+    );
   } catch {
     return true;
   }
 }
-
-const ignoreUnclaimableFire = (error: unknown): void => {
-  if (!(error instanceof UnclaimableScheduledFire)) throw error;
-};
 
 export interface CatchUpQueueOptions {
   /** Missed runs allowed to execute at once. */
@@ -133,11 +188,23 @@ export function createCatchUpQueue(options: CatchUpQueueOptions = {}) {
   const concurrency = Math.max(1, options.concurrency ?? CATCH_UP_CONCURRENCY);
   const staggerMs = Math.max(0, options.staggerMs ?? CATCH_UP_STAGGER_MS);
   let shouldDefer = options.shouldDefer ?? (() => false);
-  const pending: Array<{ run: () => Promise<unknown> | undefined; isCurrent: () => boolean }> = [];
+  const pending: Array<{
+    run: () => Promise<unknown> | undefined;
+    isCurrent: () => boolean;
+    onDrop?: () => void;
+  }> = [];
   let active = 0;
   let generation = 0;
   let lastStartAt = Number.NEGATIVE_INFINITY;
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const notifyDrop = (entry: { onDrop?: () => void }) => {
+    try {
+      entry.onDrop?.();
+    } catch {
+      // Drop cleanup must never break queue pumping or clearing.
+    }
+  };
 
   const deferred = () => {
     try {
@@ -147,11 +214,26 @@ export function createCatchUpQueue(options: CatchUpQueueOptions = {}) {
     }
   };
 
+  function pruneStale(): void {
+    let write = 0;
+    for (let read = 0; read < pending.length; read += 1) {
+      const entry = pending[read]!;
+      if (entry.isCurrent()) {
+        pending[write++] = entry;
+      } else {
+        notifyDrop(entry);
+      }
+    }
+    pending.length = write;
+  }
+
   function pump(): void {
+    pruneStale();
     if (timer !== undefined) return;
-    while (pending.length > 0 && !pending[0].isCurrent()) pending.shift();
     if (pending.length === 0 || active >= concurrency || deferred()) return;
-    const wait = lastStartAt + staggerMs - Date.now();
+    const now = Date.now();
+    if (lastStartAt > now) lastStartAt = Number.NEGATIVE_INFINITY;
+    const wait = lastStartAt + staggerMs - now;
     if (wait > 0) {
       timer = setTimeout(() => {
         timer = undefined;
@@ -161,7 +243,7 @@ export function createCatchUpQueue(options: CatchUpQueueOptions = {}) {
       return;
     }
     const next = pending.shift()!;
-    lastStartAt = Date.now();
+    lastStartAt = now;
     active += 1;
     const startedIn = generation;
     let completion: Promise<unknown> | undefined;
@@ -181,8 +263,12 @@ export function createCatchUpQueue(options: CatchUpQueueOptions = {}) {
   }
 
   return {
-    enqueue(run: () => Promise<unknown> | undefined, isCurrent: () => boolean): void {
-      pending.push({ run, isCurrent });
+    enqueue(
+      run: () => Promise<unknown> | undefined,
+      isCurrent: () => boolean,
+      onDrop?: () => void,
+    ): void {
+      pending.push({ run, isCurrent, onDrop });
       pump();
     },
     /** Retry deferred or waiting work, for example after resume or unlock. */
@@ -198,15 +284,117 @@ export function createCatchUpQueue(options: CatchUpQueueOptions = {}) {
       generation += 1;
       active = 0;
       lastStartAt = Number.NEGATIVE_INFINITY;
-      pending.length = 0;
+      const dropped = pending.splice(0, pending.length);
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
+      for (const entry of dropped) notifyDrop(entry);
     },
     get active(): number {
       return active;
     },
     get pending(): number {
       return pending.length;
+    },
+  };
+}
+
+export const WALL_CLOCK_MAX_SLICE_MS = 60_000;
+export const WALL_CLOCK_MIN_REFIRE_MS = 100;
+export const WALL_CLOCK_ERROR_BACKOFF_MS = 5_000;
+/** Fires arriving within this window while awake run on time even when the screen is locked. */
+export const ON_TIME_TOLERANCE_MS = 30_000;
+
+interface WallClockTimerOptions {
+  maxSliceMs?: number;
+  minRefireMs?: number;
+  onDue: (catchUp?: boolean) => void;
+}
+
+/**
+ * Single bounded wall-clock timer loop. Every sleep slice is capped at
+ * `maxSliceMs` (60 s) so silent wall-clock jumps reconcile within one slice,
+ * `minRefireMs` prevents tight spin loops, and explicit `suspend()`/`resume()`
+ * controls pause arming across OS sleep and reconcile immediately on wake.
+ */
+function createWallClockTimer(options: WallClockTimerOptions) {
+  const maxSliceMs = Math.max(1, options.maxSliceMs ?? WALL_CLOCK_MAX_SLICE_MS);
+  const minRefireMs = Math.max(1, options.minRefireMs ?? WALL_CLOCK_MIN_REFIRE_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let targetWakeAt: number | undefined;
+  let suspended = false;
+  let lastFiredAt = Number.NEGATIVE_INFINITY;
+
+  function clear(): void {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  }
+
+  function scheduleSlice(): void {
+    clear();
+    if (suspended || targetWakeAt === undefined) return;
+    const now = Date.now();
+    if (lastFiredAt > now) lastFiredAt = Number.NEGATIVE_INFINITY;
+    const earliestAllowed = lastFiredAt + minRefireMs;
+    const effectiveTarget = Math.max(targetWakeAt, earliestAllowed);
+    const remaining = effectiveTarget - now;
+    if (remaining <= 0) {
+      lastFiredAt = now;
+      targetWakeAt = undefined;
+      options.onDue(false);
+      return;
+    }
+    const delay = Math.min(maxSliceMs, remaining);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (suspended) return;
+      if (targetWakeAt === undefined) return;
+      const wokenAt = Date.now();
+      if (wokenAt < targetWakeAt) {
+        scheduleSlice();
+        return;
+      }
+      lastFiredAt = wokenAt;
+      targetWakeAt = undefined;
+      options.onDue(false);
+    }, delay);
+    timer.unref?.();
+  }
+
+  return {
+    arm(wakeAt: number | undefined): void {
+      targetWakeAt = wakeAt;
+      if (wakeAt === undefined) {
+        clear();
+        return;
+      }
+      scheduleSlice();
+    },
+    armEarlier(wakeAt: number): void {
+      if (targetWakeAt !== undefined && targetWakeAt <= wakeAt) return;
+      targetWakeAt = wakeAt;
+      scheduleSlice();
+    },
+    suspend(): void {
+      suspended = true;
+      clear();
+    },
+    resume(catchUp = false): void {
+      suspended = false;
+      clear();
+      targetWakeAt = undefined;
+      lastFiredAt = Date.now();
+      options.onDue(catchUp);
+    },
+    stop(): void {
+      suspended = false;
+      targetWakeAt = undefined;
+      lastFiredAt = Number.NEGATIVE_INFINITY;
+      clear();
+    },
+    get isSuspended(): boolean {
+      return suspended;
     },
   };
 }
@@ -232,11 +420,11 @@ export interface ScheduleServiceDependencies {
   verifyScriptBinding?(task: ScheduledTask): Promise<void>;
 }
 
-export function createScheduleServiceCore(
-  dependencies: ScheduleServiceDependencies,
-) {
+export function createScheduleServiceCore(dependencies: ScheduleServiceDependencies) {
   const { store, execution } = dependencies;
-  const jobs = new Map<string, Cron>();
+  const taskTokens = new Map<string, symbol>();
+  const dueQueued = new Map<string, symbol>();
+  const dueRetryAt = new Map<string, { at: number; failures: number }>();
   const runningTasks = new Map<string, RunningTask>();
   const lifecycleTails = new Map<string, Promise<void>>();
   const blockedWorkspaces = new Set<string>();
@@ -247,20 +435,26 @@ export function createScheduleServiceCore(
   const catchUp = createCatchUpQueue(dependencies.catchUp);
   const pendingRecoveryQueued = new Map<string, symbol>();
   const pendingRetryAt = new Map<string, { at: number; failures: number }>();
-  let pendingRetryTimer: ReturnType<typeof setInterval> | undefined;
-  let pendingScanRunning = false;
+  let processDuePromise: Promise<void> | undefined;
+  let processDuePending = false;
+  let processDueCatchUp = false;
+  let scanFailures = 0;
+  let unsubscribePendingFire: (() => void) | undefined;
   const PENDING_RETRY_INTERVAL_MS = Math.max(1, dependencies.pendingRetryIntervalMs ?? 60_000);
   const PENDING_RETRY_MAX_MS = 15 * 60_000;
+  const wallClockTimer = createWallClockTimer({
+    maxSliceMs: WALL_CLOCK_MAX_SLICE_MS,
+    minRefireMs: Math.min(WALL_CLOCK_MIN_REFIRE_MS, PENDING_RETRY_INTERVAL_MS),
+    onDue: (catchUpMode = false) => {
+      void requestProcessDue(catchUpMode);
+    },
+  });
 
   const throwIfAborted = (signal: AbortSignal | undefined, action: string) => {
-    if (signal?.aborted)
-      throw new Error(`Scheduled task ${action} was cancelled.`);
+    if (signal?.aborted) throw new Error(`Scheduled task ${action} was cancelled.`);
   };
 
-  async function withTaskLifecycle<T>(
-    taskId: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
+  async function withTaskLifecycle<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
     const previous = lifecycleTails.get(taskId) ?? Promise.resolve();
     let release: () => void = () => {};
     const current = new Promise<void>((resolve) => {
@@ -278,8 +472,17 @@ export function createScheduleServiceCore(
   }
 
   function stopJob(taskId: string): void {
-    jobs.get(taskId)?.stop();
-    jobs.delete(taskId);
+    taskTokens.delete(taskId);
+    dueQueued.delete(taskId);
+    dueRetryAt.delete(taskId);
+  }
+
+  function stopAllJobs(): void {
+    taskTokens.clear();
+    dueQueued.clear();
+    dueRetryAt.clear();
+    scanFailures = 0;
+    wallClockTimer.stop();
   }
 
   async function advanceBeforeRun(
@@ -289,21 +492,41 @@ export function createScheduleServiceCore(
     occurrenceTime = fireTime,
   ): Promise<ScheduledTask> {
     if (task.botId) {
-      const nextRunAt = task.routineSchedule?.kind === "once"
-        ? undefined
-        : nextScheduledRun(task.cron, task.timezone, new Date(Date.now() + 1));
-      return store.claimRoutineFire(task.id, fireTime, nextRunAt, isCurrent, occurrenceTime, !task.wakeUp && execution.claimRoutineExecution ? current => execution.claimRoutineExecution!(current, { kind: "automatic", fireTime: occurrenceTime, routineTiming: { scheduledFor: occurrenceTime, timezone: current.timezone } }).then(() => undefined) : undefined);
+      const nextRunAt =
+        task.routineSchedule?.kind === "once" ? undefined : computeNextRun(task, Date.now() + 1);
+      return store.claimRoutineFire(
+        task.id,
+        fireTime,
+        nextRunAt,
+        isCurrent,
+        occurrenceTime,
+        !task.wakeUp && execution.claimRoutineExecution
+          ? (current) =>
+              execution.claimRoutineExecution!(current, {
+                kind: "automatic",
+                fireTime: occurrenceTime,
+                routineTiming: { scheduledFor: occurrenceTime, timezone: current.timezone },
+              }).then(() => undefined)
+          : undefined,
+      );
     }
     // A one-off routine is spent by the claim itself, so cron (which has no
     // year field) can never repeat it on the same date next year.
     if (task.routineSchedule?.kind === "once") {
       return store.updateRuntime(task.id, { enabled: false, nextRunAt: undefined }, isCurrent);
     }
-    return store.updateRuntime(task.id, {
-      nextRunAt: task.enabled
-        ? nextScheduledRun(task.cron, task.timezone, new Date(Date.now() + 1))
-        : undefined,
-    }, isCurrent);
+    // Clear nextRunAt on claim so a one-shot task cannot be double-claimed while running;
+    // it is marked disabled and completed once the run finishes.
+    if (task.runAt !== undefined) {
+      return store.updateRuntime(task.id, { nextRunAt: undefined }, isCurrent);
+    }
+    return store.updateRuntime(
+      task.id,
+      {
+        nextRunAt: task.enabled ? computeNextRun(task, Date.now() + 1) : undefined,
+      },
+      isCurrent,
+    );
   }
 
   async function recordUnexpectedFailure(
@@ -314,32 +537,32 @@ export function createScheduleServiceCore(
     if (!isCurrent()) return;
     const message = cause instanceof Error ? cause.message : String(cause);
     try {
-      await store.recordRun({
-        taskId: task.id,
-        startedAt: Date.now(),
-        finishedAt: Date.now(),
-        result: "error",
-        output: "",
-        error: message,
-        chatId: task.chatId,
-      }, isCurrent);
-      if (!isCurrent()) return;
-      dependencies.error(
-        `Scheduled task ${task.id} failed outside its execution boundary.`,
-        cause,
+      await store.recordRun(
+        {
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "error",
+          output: "",
+          error: message,
+          chatId: task.chatId,
+        },
+        isCurrent,
       );
+      if (!isCurrent()) return;
+      dependencies.error(`Scheduled task ${task.id} failed outside its execution boundary.`, cause);
       dependencies.broadcast({ taskId: task.id });
     } catch (recordError) {
       if (!isCurrent()) return;
-      dependencies.error(
-        `Could not record failure for scheduled task ${task.id}.`,
-        recordError,
-      );
+      dependencies.error(`Could not record failure for scheduled task ${task.id}.`, recordError);
     }
   }
 
-  /** A run that failed or was refused; a stopped run isn't a failure. */
-  const failedRun = (value: ScheduledRun) => value.result === "error" || (value.result === "blocked" && !value.cancelled);
+  /** A run that failed or was refused; a stopped, silent, precheck_silent, or expired run isn't a failure. */
+  const failedRun = (value: ScheduledRun) =>
+    (value.result === "error" || (value.result === "blocked" && !value.cancelled)) &&
+    value.reason !== "precheck_silent" &&
+    value.reason !== "expired";
 
   /**
    * After an unattended run fails: the third failure in a row (since the last
@@ -358,11 +581,15 @@ export function createScheduleServiceCore(
       if (!task || task.botId !== undefined || !task.enabled) return;
       if (run.error === SCRIPT_REVIEW_REQUIRED) {
         if (!isCurrent()) return;
-        await store.updateRuntime(taskId, {
-          enabled: false,
-          nextRunAt: undefined,
-          lastError: SCRIPT_REVIEW_REQUIRED,
-        }, isCurrent);
+        await store.updateRuntime(
+          taskId,
+          {
+            enabled: false,
+            nextRunAt: undefined,
+            lastError: SCRIPT_REVIEW_REQUIRED,
+          },
+          isCurrent,
+        );
         stopJob(taskId);
         dependencies.broadcast({ taskId });
         return;
@@ -372,29 +599,46 @@ export function createScheduleServiceCore(
       // though one that worked still ends the streak. A refusal counts.
       const since = task.failurePausedAt ?? 0;
       const recent = (await store.runs(taskId))
-        .filter((value) => value.startedAt > since && value.result !== "skipped" && !value.cancelled && !(value.byHand && failedRun(value)))
+        .filter(
+          (value) =>
+            value.startedAt > since &&
+            value.result !== "skipped" &&
+            value.reason !== "precheck_silent" &&
+            value.reason !== "expired" &&
+            !value.cancelled &&
+            !(value.byHand && failedRun(value)),
+        )
         .slice(0, CHAT_TASK_FAILURES_TO_PAUSE);
       if (recent.length < CHAT_TASK_FAILURES_TO_PAUSE || !recent.every(failedRun)) return;
       if (!isCurrent()) return;
       const error = run.error ?? "";
-      const paused = await store.updateRuntime(taskId, {
-        enabled: false,
-        nextRunAt: undefined,
-        failurePausedAt: Date.now(),
-        lastError: `Paused after ${CHAT_TASK_FAILURES_TO_PAUSE} failed runs in a row${error ? `: ${error}` : "."}`.slice(0, 4_096),
-      }, isCurrent);
+      const paused = await store.updateRuntime(
+        taskId,
+        {
+          enabled: false,
+          nextRunAt: undefined,
+          failurePausedAt: Date.now(),
+          lastError:
+            `Paused after ${CHAT_TASK_FAILURES_TO_PAUSE} failed runs in a row${error ? `: ${error}` : "."}`.slice(
+              0,
+              4_096,
+            ),
+        },
+        isCurrent,
+      );
       stopJob(taskId);
       dependencies.broadcast({ taskId });
       await dependencies.pausedAfterFailures?.(paused, error);
     } catch (error) {
-      if (isCurrent()) dependencies.error(`Could not pause scheduled task ${taskId} after repeated failures.`, error);
+      if (isCurrent())
+        dependencies.error(
+          `Could not pause scheduled task ${taskId} after repeated failures.`,
+          error,
+        );
     }
   }
 
-  function dispatch(
-    taskId: string,
-    options: DispatchOptions,
-  ): DispatchResult {
+  function dispatch(taskId: string, options: DispatchOptions): DispatchResult {
     if (options.automatic && !options.isCurrent()) {
       throw new Error("This scheduled task was cancelled.");
     }
@@ -423,7 +667,8 @@ export function createScheduleServiceCore(
     const operation = (async () => {
       try {
         const task = await store.get(taskId);
-        if (!task) throw new ScheduledTaskIneligible("missing", `Scheduled task ${taskId} not found.`);
+        if (!task)
+          throw new ScheduledTaskIneligible("missing", `Scheduled task ${taskId} not found.`);
         if (
           options.expectedUpdatedAt !== undefined &&
           task.updatedAt !== options.expectedUpdatedAt
@@ -441,56 +686,131 @@ export function createScheduleServiceCore(
         workspaceResolved = true;
         resolveWorkspaceReady();
         if (task.workspaceId && blockedWorkspaces.has(task.workspaceId)) {
-          throw new Error(
-            "This scheduled task's workspace is changing or unavailable.",
-          );
+          throw new Error("This scheduled task's workspace is changing or unavailable.");
         }
         // A one-time Bot routine is disabled as soon as its fire is claimed.
         // Its recorded paused skip may still be caught up after the person
         // resumes the Bot, but only for that exact, most recent fire.
         let spentOnceCatchUp = false;
         if (
-          !options.automatic && options.catchUp !== undefined &&
-          !task.enabled && task.routineSchedule?.kind === "once"
+          !options.automatic &&
+          options.catchUp !== undefined &&
+          !task.enabled &&
+          task.routineSchedule?.kind === "once"
         ) {
           const [latest] = await store.runs(task.id);
           spentOnceCatchUp =
             latest?.id === options.catchUp.missedRunId &&
-            latest.result === "skipped" && latest.reason === "bot_paused";
+            latest.result === "skipped" &&
+            latest.reason === "bot_paused";
         }
         const event = options.automatic ? undefined : options.event;
         if (
           (options.automatic || options.catchUp !== undefined || event !== undefined) &&
-          (!started || !globallyEnabled || (!task.enabled && !spentOnceCatchUp && !options.automatic))
+          (!started ||
+            !globallyEnabled ||
+            (!task.enabled && !spentOnceCatchUp && !options.automatic))
         ) {
           throw new ScheduledTaskIneligible("paused", "This scheduled task is paused.");
         }
         // A trigger's event only runs the task that still has a trigger; a
         // task turned back into a scheduled one ignores what was queued.
         if (event !== undefined && (!task.trigger || task.botId !== undefined)) {
-          throw new ScheduledTaskIneligible("no_trigger", "This scheduled task no longer has a trigger.");
+          throw new ScheduledTaskIneligible(
+            "no_trigger",
+            "This scheduled task no longer has a trigger.",
+          );
         }
         if (options.automatic && !options.recovery && !task.enabled)
           throw new ScheduledTaskIneligible("paused", "This scheduled task is paused.");
-        if (!isCurrent())
-          throw new Error("This scheduled task was cancelled.");
-        const fireTime = options.automatic
-          ? options.missedAt ?? task.nextRunAt ?? Date.now()
+        if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
+        const scheduledFireTime = options.automatic
+          ? (options.missedAt ?? task.nextRunAt)
           : undefined;
+        const fireTime = options.automatic ? (scheduledFireTime ?? Date.now()) : undefined;
         const missedFireClaimed =
-          options.automatic && !options.recovery && options.missedAt !== undefined && task.nextRunAt !== options.missedAt;
-        if (missedFireClaimed || (fireTime !== undefined && fireTime > Date.now())) {
+          options.automatic &&
+          !options.recovery &&
+          options.missedAt !== undefined &&
+          task.nextRunAt !== options.missedAt;
+        if (missedFireClaimed) {
+          throw new UnclaimableScheduledFire(`Scheduled task ${taskId} has no due fire to claim.`);
+        }
+        const nowMs = Date.now();
+        // Allow up to 5s of timer-wakeup jitter when a scheduled fire lands exactly on expiresAt
+        // (e.g. a one-shot task with runAt === expiresAt), while still refusing runs after expiresAt.
+        const effectiveExpiry =
+          task.expiresAt !== undefined &&
+          event === undefined &&
+          scheduledFireTime === task.expiresAt
+            ? task.expiresAt + 5_000
+            : task.expiresAt;
+        if (
+          ((options.automatic && !options.recovery) || event !== undefined) &&
+          effectiveExpiry !== undefined &&
+          nowMs > effectiveExpiry
+        ) {
+          await store.updateRuntime(
+            task.id,
+            { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+            isCurrent,
+          );
+          if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
+          const skippedInput: ScheduledRun = {
+            id: `expired:${task.id}:${nowMs}`,
+            taskId: task.id,
+            startedAt: nowMs,
+            finishedAt: nowMs,
+            result: "skipped",
+            reason: "expired",
+            output: EXPIRED_OUTPUT,
+            chatId: task.chatId,
+          };
+          let skipped: ScheduledRun = skippedInput;
+          try {
+            skipped = await store.recordRun(skippedInput, isCurrent);
+          } catch (recordError) {
+            dependencies.error(
+              `Could not record expired skip for scheduled task ${task.id}.`,
+              recordError,
+            );
+          }
+          dueRetryAt.delete(task.id);
+          stopJob(task.id);
+          dependencies.broadcast({ taskId: task.id });
+          return skipped;
+        }
+        if (options.automatic && !options.recovery && scheduledFireTime === undefined) {
+          throw new UnclaimableScheduledFire(`Scheduled task ${taskId} has no due fire to claim.`);
+        }
+        if (fireTime !== undefined && fireTime > nowMs) {
           throw new UnclaimableScheduledFire(`Scheduled task ${taskId} has no due fire to claim.`);
         }
         // A chat task's fire more than 12 hours late (startup catch-up or a
         // timer that woke from sleep) is recorded skipped; the claim moves the
         // task on to its next time.
-        if (options.automatic && !options.recovery && chatFireTooLate(task, fireTime!, Date.now())) {
+        if (
+          options.automatic &&
+          !options.recovery &&
+          chatFireTooLate(task, fireTime!, Date.now())
+        ) {
           const claimed = await advanceBeforeRun(task, fireTime!, isCurrent);
-          if (!isCurrent())
-            throw new Error("This scheduled task was cancelled.");
+          dueRetryAt.delete(task.id);
+          if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
           const at = Date.now();
-          const skipped = await store.recordRun({
+          if (
+            claimed.enabled &&
+            (task.runAt !== undefined ||
+              (task.expiresAt !== undefined && claimed.nextRunAt === undefined))
+          ) {
+            await store.updateRuntime(
+              task.id,
+              { enabled: false, completedAt: at, nextRunAt: undefined },
+              isCurrent,
+            );
+            if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
+          }
+          const skippedInput: ScheduledRun = {
             id: `late:${task.id}:${fireTime}`,
             taskId: task.id,
             startedAt: at,
@@ -499,48 +819,140 @@ export function createScheduleServiceCore(
             reason: "too_late",
             output: TOO_LATE_OUTPUT,
             chatId: claimed.chatId,
-          }, isCurrent);
-          if (!claimed.enabled) stopJob(task.id);
+          };
+          let skipped: ScheduledRun = skippedInput;
+          try {
+            skipped = await store.recordRun(skippedInput, isCurrent);
+          } catch (recordError) {
+            dependencies.error(
+              `Could not record late skip for scheduled task ${task.id}.`,
+              recordError,
+            );
+          }
+          if (
+            !claimed.enabled ||
+            task.runAt !== undefined ||
+            (task.expiresAt !== undefined && claimed.nextRunAt === undefined)
+          ) {
+            stopJob(task.id);
+          }
           dependencies.broadcast({ taskId: task.id });
           return skipped;
         }
-        const pendingFire = options.automatic && options.recovery
-          ? task.pendingRoutineFires?.find((fire) => fire.fireTime === fireTime)
-          : undefined;
+        const pendingFire =
+          options.automatic && options.recovery
+            ? task.pendingRoutineFires?.find((fire) => fire.fireTime === fireTime)
+            : undefined;
         if (options.automatic && options.recovery && !pendingFire)
           throw new UnclaimableScheduledFire(`Routine ${taskId} has no pending fire to recover.`);
         // A superseded retry can still owe an admitted answer or delivery.
         // The executor checks both receipts before deciding to drop it.
-        const observeOnly = pendingFire?.retry && (
-          pendingFire.observeOnly || pendingFire.prompt !== task.prompt ||
-          (task.nextRunAt !== undefined && task.nextRunAt <= Date.now()) ||
-          (task.lastRunAt ?? 0) > pendingFire.fireTime
-        );
-        const occurrenceTime = options.automatic && !options.recovery ? latestBotOccurrence(task, fireTime!, Date.now()) : fireTime;
-        const claimed = options.automatic && !options.recovery
-          ? await advanceBeforeRun(task, fireTime!, isCurrent, occurrenceTime)
-          : task;
-        if (!isCurrent())
-          throw new Error("This scheduled task was cancelled.");
+        const observeOnly =
+          pendingFire?.retry &&
+          (pendingFire.observeOnly ||
+            pendingFire.prompt !== task.prompt ||
+            (task.nextRunAt !== undefined && task.nextRunAt <= Date.now()) ||
+            (task.lastRunAt ?? 0) > pendingFire.fireTime);
+        const occurrenceTime =
+          options.automatic && !options.recovery
+            ? latestBotOccurrence(task, fireTime!, Date.now())
+            : fireTime;
+        const claimed =
+          options.automatic && !options.recovery
+            ? await advanceBeforeRun(task, fireTime!, isCurrent, occurrenceTime)
+            : task;
+        if (options.automatic && !options.recovery) dueRetryAt.delete(task.id);
+        if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
         if (options.automatic && !claimed.enabled) {
           stopJob(task.id);
           dependencies.broadcast({ taskId: task.id });
         }
         state.executionStarted = true;
         const trigger: ScheduledRunTrigger = pendingFire?.retry
-          ? { kind: "retry", requestId: pendingFire.requestId, ...pendingFire.retry, ...(pendingFire.routineTiming ? { routineTiming: pendingFire.routineTiming } : {}), ...(observeOnly && { observeOnly: true }) }
+          ? {
+              kind: "retry",
+              requestId: pendingFire.requestId,
+              ...pendingFire.retry,
+              ...(pendingFire.routineTiming ? { routineTiming: pendingFire.routineTiming } : {}),
+              ...(observeOnly && { observeOnly: true }),
+            }
           : options.automatic
-          ? { kind: "automatic", fireTime: occurrenceTime!, ...(task.botId ? { routineTiming: pendingFire?.routineTiming ?? { scheduledFor: occurrenceTime!, timezone: claimed.timezone } } : {}) }
-          : options.catchUp ?? options.event ?? { kind: "manual", key: options.runId ?? `${Date.now()}-${++manualRunSequence}` };
+            ? {
+                kind: "automatic",
+                fireTime: occurrenceTime!,
+                ...(task.botId
+                  ? {
+                      routineTiming: pendingFire?.routineTiming ?? {
+                        scheduledFor: occurrenceTime!,
+                        timezone: claimed.timezone,
+                      },
+                    }
+                  : {}),
+              }
+            : (options.catchUp ??
+              options.event ?? {
+                kind: "manual",
+                key: options.runId ?? `${Date.now()}-${++manualRunSequence}`,
+              });
         const executionTask = pendingFire
-          ? { ...claimed, prompt: pendingFire.prompt, name: pendingFire.name, ...(pendingFire.routineTiming?.timezone ? { timezone: pendingFire.routineTiming.timezone } : {}) }
+          ? {
+              ...claimed,
+              prompt: pendingFire.prompt,
+              name: pendingFire.name,
+              ...(pendingFire.routineTiming?.timezone
+                ? { timezone: pendingFire.routineTiming.timezone }
+                : {}),
+            }
           : claimed;
-        const run = await execution.run(executionTask, pendingFire?.requestId ?? options.runId, trigger);
+        const run = await execution.run(
+          executionTask,
+          pendingFire?.requestId ?? options.runId,
+          trigger,
+        );
+        // When a one-shot runAt task finishes, or a cron task's next occurrence
+        // exceeds its expiresAt deadline, complete and disable the task.
+        if (
+          options.automatic &&
+          !options.recovery &&
+          !task.trigger &&
+          isCurrent() &&
+          (task.runAt !== undefined ||
+            (task.expiresAt !== undefined && computeNextRun(claimed, Date.now()) === undefined))
+        ) {
+          const finishedAt = Date.now();
+          await store.updateRuntime(
+            task.id,
+            { enabled: false, completedAt: finishedAt, nextRunAt: undefined },
+            isCurrent,
+          );
+          stopJob(task.id);
+          dependencies.broadcast({ taskId: task.id });
+        }
         // Only unattended runs pause a task; one you started by hand never does.
         if (task.botId === undefined && (options.automatic || event !== undefined)) {
           await pauseAfterRepeatedFailures(task.id, run, isCurrent);
         }
         return run;
+      } catch (error) {
+        if (
+          options.automatic &&
+          !options.recovery &&
+          !state.executionStarted &&
+          !(error instanceof UnclaimableScheduledFire) &&
+          !(error instanceof ScheduledTaskIneligible) &&
+          isCurrent()
+        ) {
+          const failures = Math.min((dueRetryAt.get(taskId)?.failures ?? 0) + 1, 5);
+          const backoffMs = Math.min(
+            PENDING_RETRY_INTERVAL_MS * 2 ** (failures - 1),
+            PENDING_RETRY_MAX_MS,
+          );
+          dueRetryAt.set(taskId, {
+            at: Date.now() + backoffMs,
+            failures,
+          });
+        }
+        throw error;
       } finally {
         if (!workspaceResolved) {
           workspaceResolved = true;
@@ -550,6 +962,36 @@ export function createScheduleServiceCore(
     })();
     state.promise = operation.finally(() => {
       if (runningTasks.get(taskId) === state) runningTasks.delete(taskId);
+      if (started && globallyEnabled && !wallClockTimer.isSuspended) {
+        if (options.automatic && !options.recovery) {
+          void store
+            .get(taskId)
+            .then((latest) => {
+              if (!started || !globallyEnabled) return;
+              const pending = latest?.pendingRoutineFires ?? [];
+              if (pending.length > 0 && !pendingRetryAt.has(taskId)) {
+                const nowMs = Date.now();
+                const futureRetries = pending.every((fire) => fire.retry && fire.fireTime > nowMs)
+                  ? Math.min(...pending.map((fire) => fire.fireTime))
+                  : undefined;
+                pendingRetryAt.set(
+                  taskId,
+                  futureRetries !== undefined
+                    ? { at: futureRetries, failures: 0 }
+                    : { at: nowMs + PENDING_RETRY_INTERVAL_MS, failures: 1 },
+                );
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (started && globallyEnabled && !wallClockTimer.isSuspended) {
+                void requestProcessDue();
+              }
+            });
+        } else {
+          void requestProcessDue();
+        }
+      }
     });
     runningTasks.set(taskId, state);
     return { kind: "dispatched", completion: state.promise };
@@ -568,9 +1010,7 @@ export function createScheduleServiceCore(
   async function cancelWorkspaceAndSettle(workspaceId: string): Promise<void> {
     const snapshot = [...runningTasks.entries()];
     await Promise.all(snapshot.map(([, state]) => state.workspaceReady));
-    const selected = snapshot.filter(
-      ([, state]) => state.workspaceId === workspaceId,
-    );
+    const selected = snapshot.filter(([, state]) => state.workspaceId === workspaceId);
     for (const [taskId, state] of selected) {
       state.cancelRequested = true;
       if (runningTasks.get(taskId) === state) execution.cancel(taskId);
@@ -582,165 +1022,331 @@ export function createScheduleServiceCore(
     task: ScheduledTask,
     isCurrent: () => boolean = () => true,
     preserveNextRunAt = false,
+    skipSync = false,
   ): Promise<void> {
     stopJob(task.id);
     if (
       !started ||
       !globallyEnabled ||
       !task.enabled ||
-      (task.workspaceId !== undefined &&
-        blockedWorkspaces.has(task.workspaceId))
+      (task.workspaceId !== undefined && blockedWorkspaces.has(task.workspaceId))
     ) {
       return;
     }
-    // A trigger task has no cron: its watch or link starts it (runEvent).
+    // A trigger task has no clock schedule: its watch or link starts it (runEvent).
     if (task.trigger) return;
-    const job = new Cron(
-      task.cron,
-      {
-        name: `scheduled:${task.id}`,
-        paused: true,
-        timezone: task.timezone,
-        mode: "5-or-6-parts",
-        protect: () => {
-          dependencies.warn(
-            `Skipped overlapping cron callback for task ${task.id}.`,
+    const token = Symbol(`scheduled:${task.id}`);
+    const ownsTask = () =>
+      isCurrent() && started && globallyEnabled && taskTokens.get(task.id) === token;
+    taskTokens.set(task.id, token);
+    const nowMs = Date.now();
+    const nextRunAt = computeNextRun(task, nowMs);
+    if (task.runAt !== undefined) {
+      if (!preserveNextRunAt) {
+        if (nextRunAt === undefined) {
+          stopJob(task.id);
+          await store.updateRuntime(
+            task.id,
+            { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+            isCurrent,
           );
-        },
-        catch: async (error) => {
-          if (!ownsJob()) return;
-          try {
-            const latest = await store.get(task.id);
-            if (latest) await recordUnexpectedFailure(latest, error, ownsJob);
-          } catch (readError) {
-            if (ownsJob()) {
-              dependencies.error(`Could not read failed scheduled task ${task.id}.`, readError);
-            }
-          }
-        },
-      },
-      async () => {
-        const result = dispatch(task.id, { automatic: true, isCurrent: ownsJob });
-        if (result.kind === "dispatched") await result.completion.catch(ignoreUnclaimableFire);
-      },
-    );
-    const ownsJob = () =>
-      isCurrent() && started && globallyEnabled && jobs.get(task.id) === job;
-    jobs.set(task.id, job);
-    const nextRunAt = job.nextRun()?.getTime();
-    // An overdue startup task stays due until dispatch publishes its claim.
-    if (!preserveNextRunAt) await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
-    if (!ownsJob()) {
-      job.stop();
+          dependencies.broadcast({ taskId: task.id });
+          return;
+        }
+        await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
+        if (!ownsTask()) {
+          if (taskTokens.get(task.id) === token) taskTokens.delete(task.id);
+          return;
+        }
+      }
+      if (!skipSync && !wallClockTimer.isSuspended) await requestProcessDue();
       return;
     }
-    job.resume();
+    if (!preserveNextRunAt && task.expiresAt !== undefined && nowMs > task.expiresAt) {
+      stopJob(task.id);
+      await store.updateRuntime(
+        task.id,
+        { enabled: false, completedAt: nowMs, nextRunAt: undefined },
+        isCurrent,
+      );
+      dependencies.broadcast({ taskId: task.id });
+      return;
+    }
+    // An overdue task stays due until dispatch publishes its claim.
+    if (!preserveNextRunAt) await store.updateRuntime(task.id, { nextRunAt }, isCurrent);
+    if (!ownsTask()) {
+      if (taskTokens.get(task.id) === token) taskTokens.delete(task.id);
+      return;
+    }
+    if (!skipSync && !wallClockTimer.isSuspended) await requestProcessDue();
   }
 
   async function rescheduleAll(): Promise<void> {
-    for (const job of jobs.values()) job.stop();
-    jobs.clear();
+    stopAllJobs();
     if (!started || !globallyEnabled) return;
     for (const task of await store.list()) {
       if (!task.enabled) continue;
       await withTaskLifecycle(task.id, async () => {
         const latest = await store.get(task.id);
-        if (latest?.enabled) await schedule(latest);
+        if (latest?.enabled) await schedule(latest, () => true, false, true);
       });
     }
-  }
-
-  async function recoverPendingTask(taskId: string, isCurrent: () => boolean): Promise<void> {
-    const task = await store.get(taskId);
-    if (!task?.pendingRoutineFires?.length) return;
-    for (const fire of task.pendingRoutineFires) {
-      while (isCurrent()) {
-        const result = dispatch(taskId, {
-          automatic: true, isCurrent, missedAt: fire.fireTime, recovery: true,
-        });
-        if (result.kind === "skipped") {
-          await runningTasks.get(taskId)?.promise.catch(() => undefined);
-          continue;
-        }
-        await result.completion.catch((error) =>
-          error instanceof UnclaimableScheduledFire
-            ? undefined
-            : recordUnexpectedFailure(task, error, isCurrent));
-        break;
-      }
+    if (started && globallyEnabled && !wallClockTimer.isSuspended) {
+      await requestProcessDue();
     }
   }
 
   function queuePendingRecovery(
-    taskId: string,
+    task: ScheduledTask,
+    fireTime: number,
     isCurrent: () => boolean,
-    after?: () => Promise<void>,
   ): void {
+    const taskId = task.id;
     if (pendingRecoveryQueued.has(taskId)) return;
     const recoveryToken = Symbol(taskId);
     pendingRecoveryQueued.set(taskId, recoveryToken);
-    catchUp.enqueue(async () => {
-      try {
-        await recoverPendingTask(taskId, isCurrent);
-        if (isCurrent()) await after?.();
-      } catch (error) {
-        if (isCurrent()) dependencies.error(`Could not reconcile routine ${taskId}.`, error);
-      } finally {
-        if (pendingRecoveryQueued.get(taskId) === recoveryToken) pendingRecoveryQueued.delete(taskId);
-        if (isCurrent()) {
-          try {
-            const pending = (await store.get(taskId))?.pendingRoutineFires ?? [];
-            const nowMs = Date.now();
-            const nextRetry = pending.every((fire) => fire.retry && fire.fireTime > nowMs)
-              ? Math.min(...pending.map((fire) => fire.fireTime))
-              : undefined;
-            if (!pending.length) pendingRetryAt.delete(taskId);
-            // Only delayed retries remain: wait for the first one to come due
-            // instead of backing off as if recovery had failed.
-            else if (nextRetry !== undefined) pendingRetryAt.set(taskId, { at: nextRetry, failures: 0 });
-            else {
-              const failures = Math.min((pendingRetryAt.get(taskId)?.failures ?? 0) + 1, 4);
-              pendingRetryAt.set(taskId, {
-                at: Date.now() + Math.min(PENDING_RETRY_INTERVAL_MS * 2 ** (failures - 1), PENDING_RETRY_MAX_MS),
-                failures,
-              });
-            }
-          } catch (error) {
-            dependencies.error(`Could not read pending routine ${taskId}.`, error);
-          }
-        }
+    const clearMarker = () => {
+      if (pendingRecoveryQueued.get(taskId) === recoveryToken) {
+        pendingRecoveryQueued.delete(taskId);
       }
-    }, isCurrent);
+    };
+    catchUp.enqueue(
+      () => {
+        if (!isCurrent()) {
+          clearMarker();
+          return undefined;
+        }
+        const result = dispatch(taskId, {
+          automatic: true,
+          isCurrent,
+          missedAt: fireTime,
+          recovery: true,
+        });
+        if (result.kind !== "dispatched") {
+          clearMarker();
+          return undefined;
+        }
+        return result.completion
+          .catch((error) =>
+            error instanceof UnclaimableScheduledFire
+              ? undefined
+              : recordUnexpectedFailure(task, error, isCurrent),
+          )
+          .finally(async () => {
+            clearMarker();
+            if (!isCurrent()) return;
+            try {
+              const pending = (await store.get(taskId))?.pendingRoutineFires ?? [];
+              const nowMs = Date.now();
+              const stillPendingSameFire = pending.some((fire) => fire.fireTime === fireTime);
+              const nextRetry = pending.every((fire) => fire.retry && fire.fireTime > nowMs)
+                ? Math.min(...pending.map((fire) => fire.fireTime))
+                : undefined;
+              if (!pending.length) pendingRetryAt.delete(taskId);
+              // Only delayed retries remain: wait for the first one to come due
+              // instead of backing off as if recovery had failed.
+              else if (nextRetry !== undefined)
+                pendingRetryAt.set(taskId, { at: nextRetry, failures: 0 });
+              else if (!stillPendingSameFire) pendingRetryAt.delete(taskId);
+              else {
+                const failures = Math.min((pendingRetryAt.get(taskId)?.failures ?? 0) + 1, 4);
+                pendingRetryAt.set(taskId, {
+                  at:
+                    Date.now() +
+                    Math.min(PENDING_RETRY_INTERVAL_MS * 2 ** (failures - 1), PENDING_RETRY_MAX_MS),
+                  failures,
+                });
+              }
+            } catch (error) {
+              dependencies.error(`Could not read pending routine ${taskId}.`, error);
+            }
+            if (isCurrent() && !wallClockTimer.isSuspended) void requestProcessDue();
+          });
+      },
+      isCurrent,
+      clearMarker,
+    );
   }
 
-  async function scanPendingRoutines(): Promise<void> {
-    if (pendingScanRunning || !started || !globallyEnabled) return;
-    pendingScanRunning = true;
+  function dispatchDueTaskNow(task: ScheduledTask, token: symbol, isCurrent: () => boolean): void {
+    const taskId = task.id;
+    const ownsFire = () => isCurrent() && taskTokens.get(taskId) === token;
+    if (!ownsFire()) return;
+    const result = dispatch(taskId, {
+      automatic: true,
+      isCurrent: ownsFire,
+      missedAt: task.nextRunAt,
+    });
+    if (result.kind !== "dispatched") return;
+    void result.completion
+      .catch((error) =>
+        error instanceof UnclaimableScheduledFire
+          ? undefined
+          : recordUnexpectedFailure(task, error, ownsFire),
+      )
+      .finally(() => {
+        if (isCurrent() && !wallClockTimer.isSuspended) void requestProcessDue();
+      });
+  }
+
+  function queueDueTask(task: ScheduledTask, token: symbol, isCurrent: () => boolean): void {
+    const taskId = task.id;
+    const missedAt = task.nextRunAt;
+    if (missedAt === undefined || dueQueued.has(taskId)) return;
+    const dueToken = Symbol(`due:${taskId}`);
+    dueQueued.set(taskId, dueToken);
+    const ownsFire = () => isCurrent() && taskTokens.get(taskId) === token;
+    const clearMarker = () => {
+      if (dueQueued.get(taskId) === dueToken) dueQueued.delete(taskId);
+    };
+    catchUp.enqueue(
+      () => {
+        clearMarker();
+        if (!ownsFire()) return undefined;
+        const result = dispatch(taskId, {
+          automatic: true,
+          isCurrent: ownsFire,
+          missedAt,
+        });
+        if (result.kind !== "dispatched") return undefined;
+        return result.completion
+          .catch((error) =>
+            error instanceof UnclaimableScheduledFire
+              ? undefined
+              : recordUnexpectedFailure(task, error, ownsFire),
+          )
+          .finally(() => {
+            if (isCurrent() && !wallClockTimer.isSuspended) void requestProcessDue();
+          });
+      },
+      ownsFire,
+      clearMarker,
+    );
+  }
+
+  async function processDue(now = Date.now(), isCatchUp = false): Promise<void> {
+    if (!started || !globallyEnabled || wallClockTimer.isSuspended) {
+      if (!started || !globallyEnabled) wallClockTimer.stop();
+      return;
+    }
     const revision = startupRevision;
-    const isCurrent = () => started && globallyEnabled && startupRevision === revision;
+    const isCurrent = () =>
+      started && globallyEnabled && startupRevision === revision && !wallClockTimer.isSuspended;
+    let nextWakeAt: number | undefined;
+    let shouldArm = false;
     try {
-      for (const task of await store.list()) {
-        if (!isCurrent()) break;
-        if (!task.pendingRoutineFires?.length || pendingRecoveryQueued.has(task.id)) continue;
-        if (Date.now() < (pendingRetryAt.get(task.id)?.at ?? 0)) continue;
-        queuePendingRecovery(task.id, isCurrent);
+      const tasks = await store.list();
+      if (!isCurrent()) return;
+      scanFailures = 0;
+      const considerWake = (at: number | undefined) => {
+        if (at !== undefined && (nextWakeAt === undefined || at < nextWakeAt)) {
+          nextWakeAt = at;
+        }
+      };
+      for (const task of tasks) {
+        if (!isCurrent()) return;
+        if (task.workspaceId !== undefined && blockedWorkspaces.has(task.workspaceId)) continue;
+        const activeRun = runningTasks.get(task.id);
+        const busy =
+          activeRun !== undefined &&
+          (!activeRun.automatic || activeRun.executionStarted || activeRun.isCurrent());
+
+        const pending = task.pendingRoutineFires ?? [];
+        if (pending.length > 0) {
+          if (pendingRecoveryQueued.has(task.id) || busy) continue;
+          const retryAt = pendingRetryAt.get(task.id)?.at ?? 0;
+          if (now < retryAt) {
+            considerWake(retryAt);
+          } else {
+            const dueFire = pending.find((fire) => fire.fireTime <= now);
+            if (dueFire) {
+              queuePendingRecovery(task, dueFire.fireTime, isCurrent);
+              continue;
+            }
+            considerWake(Math.min(...pending.map((fire) => fire.fireTime)));
+          }
+        }
+
+        if (!task.enabled || task.trigger) continue;
+        const token = taskTokens.get(task.id);
+        if (!token) continue;
+        const dueRetry = dueRetryAt.get(task.id)?.at ?? 0;
+        if (now < dueRetry) {
+          considerWake(dueRetry);
+          continue;
+        }
+        if (task.nextRunAt === undefined) {
+          if (task.expiresAt === undefined) continue;
+          if (now <= task.expiresAt) {
+            considerWake(task.expiresAt + 1);
+            continue;
+          }
+          if (busy || dueQueued.has(task.id)) continue;
+          dispatchDueTaskNow(task, token, isCurrent);
+          continue;
+        }
+        if (task.nextRunAt > now) {
+          considerWake(task.nextRunAt);
+          continue;
+        }
+        if (busy || dueQueued.has(task.id)) continue;
+        const overdueCatchUp = isCatchUp || now - task.nextRunAt > ON_TIME_TOLERANCE_MS;
+        if (overdueCatchUp) {
+          queueDueTask(task, token, isCurrent);
+        } else {
+          dispatchDueTaskNow(task, token, isCurrent);
+        }
       }
+      shouldArm = true;
     } catch (error) {
-      if (isCurrent()) dependencies.error("Could not scan pending Bot routines.", error);
+      if (isCurrent()) {
+        scanFailures = Math.min(scanFailures + 1, 6);
+        const backoffMs = Math.min(
+          WALL_CLOCK_ERROR_BACKOFF_MS * 2 ** (scanFailures - 1),
+          WALL_CLOCK_MAX_SLICE_MS,
+        );
+        nextWakeAt = Date.now() + backoffMs;
+        shouldArm = true;
+        dependencies.error("Could not scan due scheduled tasks.", error);
+      }
     } finally {
-      pendingScanRunning = false;
+      if (shouldArm && isCurrent()) {
+        wallClockTimer.arm(nextWakeAt);
+      }
     }
   }
 
-  function startPendingRetryTimer(): void {
-    if (pendingRetryTimer) return;
-    pendingRetryTimer = setInterval(() => void scanPendingRoutines(), PENDING_RETRY_INTERVAL_MS);
-    pendingRetryTimer.unref?.();
+  function requestProcessDue(catchUpMode = false): Promise<void> {
+    if (catchUpMode) processDueCatchUp = true;
+    if (processDuePromise) {
+      processDuePending = true;
+      return processDuePromise;
+    }
+    processDuePromise = (async () => {
+      do {
+        const runCatchUp = processDueCatchUp;
+        processDueCatchUp = false;
+        processDuePending = false;
+        await processDue(Date.now(), runCatchUp);
+      } while (processDuePending && started && globallyEnabled && !wallClockTimer.isSuspended);
+    })().finally(() => {
+      processDuePromise = undefined;
+    });
+    return processDuePromise;
   }
 
-  function stopPendingRetryTimer(): void {
-    if (pendingRetryTimer) clearInterval(pendingRetryTimer);
-    pendingRetryTimer = undefined;
+  function subscribePendingRoutineFires(): void {
+    if (unsubscribePendingFire) return;
+    unsubscribePendingFire = store.onPendingRoutineFire?.(() => {
+      if (started && globallyEnabled && !wallClockTimer.isSuspended) {
+        wallClockTimer.armEarlier(Date.now() + PENDING_RETRY_INTERVAL_MS);
+      }
+    });
+  }
+
+  function stopPendingState(): void {
+    unsubscribePendingFire?.();
+    unsubscribePendingFire = undefined;
     pendingRecoveryQueued.clear();
     pendingRetryAt.clear();
   }
@@ -749,6 +1355,77 @@ export function createScheduleServiceCore(
     const current = await store.get(id);
     if (current?.enabled) await schedule(current);
   }
+
+  async function resumeTask(
+    id: string,
+    options: { signal?: AbortSignal; expectedUpdatedAt?: number } = {},
+  ): Promise<ScheduledTask> {
+    return withTaskLifecycle(id, async () => {
+      const current = await store.get(id);
+      if (
+        options.expectedUpdatedAt !== undefined &&
+        current?.updatedAt !== options.expectedUpdatedAt
+      ) {
+        throw new Error("This automation changed. Refresh it before trying again.");
+      }
+      throwIfAborted(options.signal, "resume");
+      if (current && scheduledTaskScriptName(current) !== undefined) {
+        // A replaced or moved script stays paused until it is reviewed and saved again.
+        if (!dependencies.verifyScriptBinding) throw new Error(SCRIPT_REVIEW_REQUIRED);
+        await dependencies.verifyScriptBinding(current);
+        throwIfAborted(options.signal, "resume");
+      }
+      const task = await store.setEnabled(id, true);
+      const restore = async () => {
+        if (!current) return;
+        const restored = await store.setEnabled(id, current.enabled);
+        if (current.enabled) await schedule(restored);
+        else stopJob(id);
+      };
+      if (options.signal?.aborted) {
+        await restore();
+        throwIfAborted(options.signal, "resume");
+      }
+      try {
+        await schedule(task);
+      } catch (error) {
+        if (!options.signal?.aborted) throw error;
+      }
+      if (options.signal?.aborted) {
+        stopJob(id);
+        await restore();
+        throwIfAborted(options.signal, "resume");
+      }
+      dependencies.broadcast({ taskId: id });
+      return (await store.get(id)) ?? task;
+    });
+  }
+
+  function resumeScheduler(): void {
+    if (!started || !globallyEnabled) return;
+    const wasSuspended = wallClockTimer.isSuspended;
+    wallClockTimer.resume(wasSuspended);
+    catchUp.reevaluate();
+  }
+
+  type ResumeFn = {
+    (): void;
+    (
+      id: string,
+      options?: { signal?: AbortSignal; expectedUpdatedAt?: number },
+    ): Promise<ScheduledTask>;
+  };
+
+  const resume = ((
+    id?: string,
+    options: { signal?: AbortSignal; expectedUpdatedAt?: number } = {},
+  ): void | Promise<ScheduledTask> => {
+    if (id === undefined) {
+      resumeScheduler();
+      return;
+    }
+    return resumeTask(id, options);
+  }) as ResumeFn;
 
   return {
     async start(): Promise<void> {
@@ -761,14 +1438,13 @@ export function createScheduleServiceCore(
         if (!isCurrent()) return;
         globallyEnabled = enabled;
         if (!globallyEnabled) return;
-        startPendingRetryTimer();
+        subscribePendingRoutineFires();
         const now = Date.now();
         const tasks = await store.list();
         if (!isCurrent()) return;
         for (const task of tasks) {
           if (!task.enabled && !task.pendingRoutineFires?.length) continue;
-          let latest: ScheduledTask | undefined;
-          latest = await withTaskLifecycle(task.id, async () => {
+          await withTaskLifecycle(task.id, async () => {
             if (!isCurrent()) return undefined;
             try {
               // A restart must not lose its catch-up to the cancelled predecessor
@@ -776,71 +1452,48 @@ export function createScheduleServiceCore(
               if (runningTasks.get(task.id)?.cancelRequested) await cancelAndSettle(task.id);
               if (!isCurrent()) return undefined;
               const current = await store.get(task.id);
-              if (!isCurrent() || !current || (!current.enabled && !current.pendingRoutineFires?.length)) return undefined;
-              const missed = current.nextRunAt !== undefined && current.nextRunAt < now;
-              await schedule(current, isCurrent, missed);
+              if (
+                !isCurrent() ||
+                !current ||
+                (!current.enabled && !current.pendingRoutineFires?.length)
+              )
+                return undefined;
+              const missed =
+                (current.nextRunAt !== undefined && current.nextRunAt <= now) ||
+                (current.nextRunAt === undefined &&
+                  current.expiresAt !== undefined &&
+                  now > current.expiresAt);
+              await schedule(current, isCurrent, missed, true);
               return current;
             } catch (error) {
               if (!isCurrent()) return undefined;
               stopJob(task.id);
-              const message =
-                error instanceof Error ? error.message : String(error);
-              await store.updateRuntime(task.id, {
-                enabled: false,
-                nextRunAt: undefined,
-                lastResult: "error",
-                lastError: `Needs attention: ${message}`,
-              }, isCurrent);
-              if (!isCurrent()) return undefined;
-              dependencies.error(
-                `Could not schedule task ${task.id}; it was disabled.`,
-                error,
+              const message = error instanceof Error ? error.message : String(error);
+              await store.updateRuntime(
+                task.id,
+                {
+                  enabled: false,
+                  nextRunAt: undefined,
+                  lastResult: "error",
+                  lastError: `Needs attention: ${message}`,
+                },
+                isCurrent,
               );
+              if (!isCurrent()) return undefined;
+              dependencies.error(`Could not schedule task ${task.id}; it was disabled.`, error);
               return undefined;
             }
           });
           if (!isCurrent()) return;
-          if (!latest) continue;
-          if (latest.pendingRoutineFires?.length) {
-            queuePendingRecovery(latest.id, isCurrent, async () => {
-              const current = await store.get(latest.id);
-              if (!isCurrent() || !current?.enabled || current.nextRunAt === undefined || current.nextRunAt >= Date.now()) return;
-              const job = jobs.get(latest.id);
-              if (!job) return;
-              const result = dispatch(latest.id, {
-                automatic: true, isCurrent: () => isCurrent() && jobs.get(latest.id) === job,
-                missedAt: current.nextRunAt,
-              });
-              if (result.kind === "dispatched") await result.completion.catch(ignoreUnclaimableFire);
-            });
-            continue;
-          }
-          const missed =
-            latest.nextRunAt !== undefined && latest.nextRunAt < now;
-          if (missed) {
-            const job = jobs.get(latest.id);
-            if (!job) continue;
-            const ownsCatchup = () => isCurrent() && jobs.get(latest.id) === job;
-            // Claim exactly the fire that was missed: if the Cron claims it first
-            // while this entry waits (deferred or staggered), there is nothing to run.
-            const missedAt = latest.nextRunAt;
-            catchUp.enqueue(() => {
-              const result = dispatch(latest.id, { automatic: true, isCurrent: ownsCatchup, missedAt });
-              if (result.kind !== "dispatched") return undefined;
-              return result.completion.catch((error) =>
-                error instanceof UnclaimableScheduledFire
-                  ? undefined
-                  : recordUnexpectedFailure(latest, error, ownsCatchup),
-              );
-            }, ownsCatchup);
-          }
+        }
+        if (isCurrent()) {
+          await requestProcessDue(true);
         }
       } catch (error) {
         if (!isCurrent()) return;
         started = false;
-        stopPendingRetryTimer();
-        for (const job of jobs.values()) job.stop();
-        jobs.clear();
+        stopPendingState();
+        stopAllJobs();
         throw error;
       }
     },
@@ -848,12 +1501,16 @@ export function createScheduleServiceCore(
     stop(): void {
       startupRevision += 1;
       started = false;
-      stopPendingRetryTimer();
+      stopPendingState();
       catchUp.clear();
-      for (const job of jobs.values()) job.stop();
-      jobs.clear();
+      stopAllJobs();
       for (const state of runningTasks.values()) state.cancelRequested = true;
       execution.cancelAll();
+    },
+
+    /** Pause wall-clock timer arming while the OS is suspended. */
+    suspend(): void {
+      wallClockTimer.suspend();
     },
 
     async stopAndSettle(): Promise<void> {
@@ -880,13 +1537,10 @@ export function createScheduleServiceCore(
       options: { expectedUpdatedAt?: number; signal?: AbortSignal } = {},
     ): Promise<ScheduledTask> {
       if (options.expectedUpdatedAt !== undefined && !input.id) {
-        throw new Error(
-          "An expected task revision requires an existing task ID.",
-        );
+        throw new Error("An expected task revision requires an existing task ID.");
       }
       const perform = async () => {
-        if (options.signal?.aborted)
-          throw new Error("Scheduled task save was cancelled.");
+        if (options.signal?.aborted) throw new Error("Scheduled task save was cancelled.");
         const rescheduleCurrent = async () => {
           if (!input.id) return;
           const current = await store.get(input.id);
@@ -944,7 +1598,10 @@ export function createScheduleServiceCore(
     ): Promise<void> {
       await withTaskLifecycle(id, async () => {
         const current = await store.get(id);
-        if (options.expectedUpdatedAt !== undefined && current?.updatedAt !== options.expectedUpdatedAt) {
+        if (
+          options.expectedUpdatedAt !== undefined &&
+          current?.updatedAt !== options.expectedUpdatedAt
+        ) {
           throw new Error("This automation changed. Refresh it before trying again.");
         }
         throwIfAborted(options.signal, "removal");
@@ -977,7 +1634,10 @@ export function createScheduleServiceCore(
     ): Promise<ScheduledTask> {
       return withTaskLifecycle(id, async () => {
         const current = await store.get(id);
-        if (options.expectedUpdatedAt !== undefined && current?.updatedAt !== options.expectedUpdatedAt) {
+        if (
+          options.expectedUpdatedAt !== undefined &&
+          current?.updatedAt !== options.expectedUpdatedAt
+        ) {
           throw new Error("This automation changed. Refresh it before trying again.");
         }
         throwIfAborted(options.signal, "pause");
@@ -1004,47 +1664,7 @@ export function createScheduleServiceCore(
       });
     },
 
-    async resume(
-      id: string,
-      options: { signal?: AbortSignal; expectedUpdatedAt?: number } = {},
-    ): Promise<ScheduledTask> {
-      return withTaskLifecycle(id, async () => {
-        const current = await store.get(id);
-        if (options.expectedUpdatedAt !== undefined && current?.updatedAt !== options.expectedUpdatedAt) {
-          throw new Error("This automation changed. Refresh it before trying again.");
-        }
-        throwIfAborted(options.signal, "resume");
-        if (current && scheduledTaskScriptName(current) !== undefined) {
-          // A replaced or moved script stays paused until it is reviewed and saved again.
-          if (!dependencies.verifyScriptBinding) throw new Error(SCRIPT_REVIEW_REQUIRED);
-          await dependencies.verifyScriptBinding(current);
-          throwIfAborted(options.signal, "resume");
-        }
-        const task = await store.setEnabled(id, true);
-        const restore = async () => {
-          if (!current) return;
-          const restored = await store.setEnabled(id, current.enabled);
-          if (current.enabled) await schedule(restored);
-          else stopJob(id);
-        };
-        if (options.signal?.aborted) {
-          await restore();
-          throwIfAborted(options.signal, "resume");
-        }
-        try {
-          await schedule(task);
-        } catch (error) {
-          if (!options.signal?.aborted) throw error;
-        }
-        if (options.signal?.aborted) {
-          stopJob(id);
-          await restore();
-          throwIfAborted(options.signal, "resume");
-        }
-        dependencies.broadcast({ taskId: id });
-        return (await store.get(id)) ?? task;
-      });
-    },
+    resume,
 
     runNow(
       id: string,
@@ -1066,9 +1686,7 @@ export function createScheduleServiceCore(
         execution.cancel(id);
       };
       options.signal.addEventListener("abort", cancel, { once: true });
-      return operation.finally(() =>
-        options.signal?.removeEventListener("abort", cancel),
-      );
+      return operation.finally(() => options.signal?.removeEventListener("abort", cancel));
     },
 
     /**
@@ -1104,13 +1722,47 @@ export function createScheduleServiceCore(
      */
     catchUp(
       id: string,
-      missed: { runId: string; at: number; routineTiming?: import("./bot-routines-port.js").BotRoutineTiming },
+      missed: {
+        runId: string;
+        at: number;
+        routineTiming?: import("./bot-routines-port.js").BotRoutineTiming;
+      },
     ): Promise<ScheduledRun> | undefined {
       const result = dispatch(id, {
         automatic: false,
-        catchUp: { kind: "catch_up", missedRunId: missed.runId, missedAt: missed.at, ...(missed.routineTiming ? { routineTiming: missed.routineTiming } : {}) },
+        catchUp: {
+          kind: "catch_up",
+          missedRunId: missed.runId,
+          missedAt: missed.at,
+          ...(missed.routineTiming ? { routineTiming: missed.routineTiming } : {}),
+        },
       });
       return result.kind === "dispatched" ? result.completion : undefined;
+    },
+
+    /**
+     * Mark a task completed and turn it off (for codemode `{ done: true }` self-stopping monitors).
+     * Safe to invoke from inside an active run without deadlocking on lifecycle serialization.
+     */
+    async completeTask(taskId: string, reason?: string, expectedUpdatedAt?: number): Promise<void> {
+      await withTaskLifecycle(taskId, async () => {
+        const current = await store.get(taskId);
+        if (!current) return;
+        if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) return;
+        stopJob(taskId);
+        if (!current.enabled && current.completedAt !== undefined) return;
+        const completedAt = Date.now();
+        await store.updateRuntime(taskId, {
+          enabled: false,
+          completedAt,
+          nextRunAt: undefined,
+        });
+        dependencies.broadcast({
+          taskId,
+          completed: true,
+          ...(reason ? { reason } : {}),
+        });
+      });
     },
 
     async setGlobalEnabled(enabled: boolean): Promise<void> {
@@ -1119,14 +1771,13 @@ export function createScheduleServiceCore(
       startupRevision += 1;
       globallyEnabled = enabled;
       if (!enabled) {
-        stopPendingRetryTimer();
-        for (const job of jobs.values()) job.stop();
-        jobs.clear();
+        stopPendingState();
+        catchUp.clear();
+        stopAllJobs();
         await cancelAndSettle();
       } else {
+        subscribePendingRoutineFires();
         await rescheduleAll();
-        startPendingRetryTimer();
-        void scanPendingRoutines();
       }
       dependencies.broadcast({ globallyEnabled: enabled });
     },
@@ -1134,6 +1785,9 @@ export function createScheduleServiceCore(
     /** Re-check deferred catch-up, for example after resume or unlock. */
     reevaluateCatchUp(): void {
       catchUp.reevaluate();
+      if (started && globallyEnabled && !wallClockTimer.isSuspended) {
+        void requestProcessDue();
+      }
     },
 
     setCatchUpDeferPolicy(policy: () => boolean): void {
@@ -1161,8 +1815,7 @@ export function createScheduleServiceCore(
         if (task.workspaceId !== workspaceId || !task.enabled) continue;
         await withTaskLifecycle(task.id, async () => {
           const latest = await store.get(task.id);
-          if (latest?.enabled && latest.workspaceId === workspaceId)
-            await schedule(latest);
+          if (latest?.enabled && latest.workspaceId === workspaceId) await schedule(latest);
         });
       }
     },

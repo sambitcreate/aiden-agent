@@ -45,11 +45,18 @@ const RETENTION_DAYS: Record<Exclude<DictationHistoryRetention, "off">, number> 
 };
 
 export function isDictationHistoryRetention(value: unknown): value is DictationHistoryRetention {
-  return typeof value === "string" && (DICTATION_HISTORY_RETENTIONS as readonly string[]).includes(value);
+  return (
+    typeof value === "string" && (DICTATION_HISTORY_RETENTIONS as readonly string[]).includes(value)
+  );
 }
 
-export function isDictationHistoryAudioPolicy(value: unknown): value is DictationHistoryAudioPolicy {
-  return typeof value === "string" && (DICTATION_HISTORY_AUDIO_POLICIES as readonly string[]).includes(value);
+export function isDictationHistoryAudioPolicy(
+  value: unknown,
+): value is DictationHistoryAudioPolicy {
+  return (
+    typeof value === "string" &&
+    (DICTATION_HISTORY_AUDIO_POLICIES as readonly string[]).includes(value)
+  );
 }
 
 /** How long an unstarred entry may stay, or null when History is off. */
@@ -83,7 +90,9 @@ export function resolveDictationHistoryPolicy(settings: {
  * audio policy says which recordings travel: `none` never, `failed` only with
  * an error, `all` with every result.
  */
-export function dictationHistoryCapture(policy: DictationHistoryPolicy): DictationHistoryAudioPolicy | undefined {
+export function dictationHistoryCapture(
+  policy: DictationHistoryPolicy,
+): DictationHistoryAudioPolicy | undefined {
   return policy.retention === "off" ? undefined : policy.audio;
 }
 

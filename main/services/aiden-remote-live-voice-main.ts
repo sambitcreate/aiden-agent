@@ -3,10 +3,16 @@
  * The computer's own Google API key, approved Live model and chosen voice are
  * used; nothing here reaches the network until a phone starts a call.
  */
-import { AidenRemoteLiveVoiceService, type AidenRemoteLiveVoiceCredential } from "./aiden-remote-live-voice.js";
+import {
+  AidenRemoteLiveVoiceService,
+  type AidenRemoteLiveVoiceCredential,
+} from "./aiden-remote-live-voice.js";
 import { configStore } from "./config-store.js";
 import { piCredentialStore } from "./pi-credential-store.js";
-import { experimentalGeminiLiveModel, geminiLiveScreenEnabled } from "./gemini-live/feature-flag.js";
+import {
+  experimentalGeminiLiveModel,
+  geminiLiveScreenEnabled,
+} from "./gemini-live/feature-flag.js";
 import { GeminiLiveProtocol } from "./gemini-live/protocol.js";
 import { createOwnedGoogleGenAIConnector } from "./gemini-live/owned-sdk-connector.js";
 import { safeGeminiLiveStartError } from "./gemini-live/service.js";
@@ -60,7 +66,8 @@ export function createDesktopLiveVoiceService(): AidenRemoteLiveVoiceService | n
   if (experimentalGeminiLiveModel() === null) return null;
   const relay = new AidenRemoteLiveVoiceService({
     enabled: async () =>
-      experimentalGeminiLiveModel() !== null && (await configStore.getSettings()).aidenLiveEnabled !== false,
+      experimentalGeminiLiveModel() !== null &&
+      (await configStore.getSettings()).aidenLiveEnabled !== false,
     credential: readCredential,
     // Camera stills share Live's visual-input kill switch with screen sharing.
     camera: () => geminiLiveScreenEnabled(),
@@ -81,7 +88,8 @@ export function createDesktopLiveVoiceService(): AidenRemoteLiveVoiceService | n
         ...(voice ? { voice } : {}),
       });
     },
-    describeStartError: (error) => liveVoiceStartFailureMessage(safeGeminiLiveStartError(error).reason),
+    describeStartError: (error) =>
+      liveVoiceStartFailureMessage(safeGeminiLiveStartError(error).reason),
   });
   currentRelay = relay;
   return relay;

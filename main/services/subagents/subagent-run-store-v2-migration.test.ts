@@ -6,6 +6,11 @@ import type {
 } from "../../../renderer/shared/subagent-runs.js";
 import { createSubagentAuthorityV2 } from "./authority-v2.js";
 import {
+  MAX_STORED_SUBAGENT_RUNS,
+  MAX_SUBAGENT_CHAT_TOMBSTONES,
+} from "./subagent-run-store-core.js";
+import { parseMutableSubagentRunDatabaseV2 } from "./subagent-run-store-v2-core.js";
+import {
   migrateSubagentRunStoreV2,
   parseSubagentRunDatabaseV2,
 } from "./subagent-run-store-v2-migration.js";
@@ -156,7 +161,11 @@ test("prepared migration commits across filesystem generation changes when V1 by
     v1.generation = "b-1-1-1-1-1-1-1-1";
   };
 
-  const migrated = await migrateSubagentRunStoreV2(memoryStorage(v1), memoryStorage(v2), () => 3_000);
+  const migrated = await migrateSubagentRunStoreV2(
+    memoryStorage(v1),
+    memoryStorage(v2),
+    () => 3_000,
+  );
   assert.equal(migrated.migration.status, "committed");
   assert.equal(v2.writes, 2);
 });
@@ -194,7 +203,9 @@ test("invalid V1 and corrupt V2 evidence fail closed without fallback or rewrite
     writes: 0,
   };
   const missingV2: MemoryStorageState = { generation: "missing", writes: 0 };
-  await assert.rejects(migrateSubagentRunStoreV2(memoryStorage(emptyFileV1), memoryStorage(missingV2)));
+  await assert.rejects(
+    migrateSubagentRunStoreV2(memoryStorage(emptyFileV1), memoryStorage(missingV2)),
+  );
   assert.equal(emptyFileV1.writes, 0);
   assert.equal(missingV2.writes, 0);
 
@@ -317,7 +328,19 @@ test("migration parser enforces the same imported manifest composition as canoni
   const v1 = v1State();
   const v2: MemoryStorageState = { generation: "missing", writes: 0 };
   const migrated = await migrateSubagentRunStoreV2(memoryStorage(v1), memoryStorage(v2));
-  assert.ok(parseSubagentRunDatabaseV2(migrated));
+  const parsed = parseSubagentRunDatabaseV2(migrated);
+  assert.ok(parsed);
+  assert.deepEqual(Object.keys(parsed).sort(), [
+    "approvals",
+    "deletionTransactions",
+    "effects",
+    "manifests",
+    "migration",
+    "pendingChatDeletions",
+    "snapshots",
+    "storeRevision",
+    "version",
+  ]);
   assert.equal(
     parseSubagentRunDatabaseV2({
       ...migrated,
@@ -332,4 +355,123 @@ test("migration parser enforces the same imported manifest composition as canoni
     }),
     undefined,
   );
+});
+
+test("migration parser rejects over-cap arrays, optional mutable keys, non-empty approvals/effects, and v2_native manifests", async () => {
+  const v1 = v1State();
+  const v2: MemoryStorageState = { generation: "missing", writes: 0 };
+  const migrated = await migrateSubagentRunStoreV2(memoryStorage(v1), memoryStorage(v2));
+  const baseSnapshot = migrated.snapshots[0]!;
+  const baseManifest = migrated.manifests[0]!;
+
+  // Over-cap snapshots (> MAX_STORED_SUBAGENT_RUNS)
+  const overCapSnapshots = Array.from({ length: MAX_STORED_SUBAGENT_RUNS + 1 }, (_, index) => ({
+    ...baseSnapshot,
+    runId: `run-${index + 1}`,
+    childId: `child-${index + 1}`,
+  }));
+  const overCapManifests = Array.from({ length: MAX_STORED_SUBAGENT_RUNS + 1 }, (_, index) => ({
+    ...baseManifest,
+    runId: `run-${index + 1}`,
+    childId: `child-${index + 1}`,
+  }));
+  assert.equal(
+    parseSubagentRunDatabaseV2({
+      ...migrated,
+      snapshots: overCapSnapshots,
+      manifests: overCapManifests,
+    }),
+    undefined,
+  );
+
+  // Over-cap pendingChatDeletions (> MAX_SUBAGENT_CHAT_TOMBSTONES)
+  const overCapPendingDeletions = Array.from(
+    { length: MAX_SUBAGENT_CHAT_TOMBSTONES + 1 },
+    (_, index) => `deleted-chat-${index + 1}`,
+  );
+  assert.equal(
+    parseSubagentRunDatabaseV2({
+      ...migrated,
+      pendingChatDeletions: overCapPendingDeletions,
+    }),
+    undefined,
+  );
+
+  // Optional mutable-only top-level keys are accepted by canonical mutable parser but rejected by migration parser
+  for (const optionalKey of ["backgroundRuns", "acceptanceRecords", "workflows"] as const) {
+    const withOptionalKey = { ...migrated, [optionalKey]: [] };
+    assert.ok(parseMutableSubagentRunDatabaseV2(withOptionalKey));
+    assert.equal(parseSubagentRunDatabaseV2(withOptionalKey), undefined);
+  }
+
+  // Non-empty approvals or effects are rejected
+  assert.equal(parseSubagentRunDatabaseV2({ ...migrated, approvals: [{}] }), undefined);
+  assert.equal(parseSubagentRunDatabaseV2({ ...migrated, effects: [{}] }), undefined);
+
+  // v2_native manifests are accepted by canonical mutable parser but rejected by migration parser
+  const nativeSnapshot: SubagentRunSnapshotV2 = {
+    ...baseSnapshot,
+    runId: "run-native-parity",
+    childId: "child-native-parity",
+    authorityRevision: 1,
+  };
+  const authority = createSubagentAuthorityV2({
+    grantId: "grant-native-parity",
+    treeRootId: "tree-native-parity",
+    runId: nativeSnapshot.runId,
+    depth: nativeSnapshot.depth,
+    authorityRevision: 1,
+    generationId: nativeSnapshot.generationId,
+    chatId: nativeSnapshot.chatId,
+    workspaceId: nativeSnapshot.workspaceId,
+    workspaceRevision: "workspace-revision-parity",
+    ownerDocumentId: "1:1:document",
+    providerFingerprint: "provider-fingerprint",
+    modelFingerprint: "model-fingerprint",
+    contextRevision: "context-revision",
+    execution: nativeSnapshot.execution,
+    context: nativeSnapshot.context,
+    thinkingLevel: "high",
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      delegation: false,
+      mcp: [],
+    },
+    budgets: {
+      deadlineMs: 60_000,
+      maxTurns: 8,
+      maxToolCalls: 16,
+      maxOutputChars: 24_000,
+      maxTokens: 40_000,
+      maxLaunches: 1,
+      maxDepth: 1,
+      maxActive: 1,
+      maxQueued: 1,
+      maxNetworkOperations: 1,
+    },
+    expiresAt: 100_000,
+  });
+  const withNativeManifest = {
+    ...migrated,
+    snapshots: [nativeSnapshot],
+    manifests: [
+      {
+        version: 2 as const,
+        provenance: "v2_native" as const,
+        runId: nativeSnapshot.runId,
+        generationId: nativeSnapshot.generationId,
+        childId: nativeSnapshot.childId,
+        chatId: nativeSnapshot.chatId,
+        workspaceId: nativeSnapshot.workspaceId,
+        task: nativeSnapshot.taskPreview,
+        reusableAuthority: false as const,
+        authority,
+      },
+    ],
+  };
+  assert.ok(parseMutableSubagentRunDatabaseV2(withNativeManifest));
+  assert.equal(parseSubagentRunDatabaseV2(withNativeManifest), undefined);
 });

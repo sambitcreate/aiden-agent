@@ -51,7 +51,15 @@ export interface HookProposalApprovalDetails extends HookProposalApprovalHook {
   scriptCoverage?: "partial";
 }
 
-const HOOK_KEYS = ["event", "matcher", "command", "timeoutSeconds", "async", "failClosed", "envAllow"] as const;
+const HOOK_KEYS = [
+  "event",
+  "matcher",
+  "command",
+  "timeoutSeconds",
+  "async",
+  "failClosed",
+  "envAllow",
+] as const;
 const DETAIL_KEYS = [
   "kind",
   "action",
@@ -85,7 +93,9 @@ function isApprovalHook(value: Record<string, unknown>): boolean {
 }
 
 /** Exact shape, bounded text with no control or bidi characters; anything else blocks the card. */
-export function isHookProposalApprovalDetails(value: unknown): value is HookProposalApprovalDetails {
+export function isHookProposalApprovalDetails(
+  value: unknown,
+): value is HookProposalApprovalDetails {
   if (!isRecord(value)) return false;
   const details = value;
   if (!hasExactKeys(details, DETAIL_KEYS, OPTIONAL_DETAIL_KEYS)) return false;
@@ -97,12 +107,18 @@ export function isHookProposalApprovalDetails(value: unknown): value is HookProp
   ) {
     return false;
   }
-  if (Object.prototype.hasOwnProperty.call(details, "scriptCoverage") && details.scriptCoverage !== "partial") return false;
+  if (
+    Object.prototype.hasOwnProperty.call(details, "scriptCoverage") &&
+    details.scriptCoverage !== "partial"
+  )
+    return false;
   if (details.kind !== HOOK_PROPOSAL_APPROVAL_KIND) return false;
-  if (details.action !== "create" && details.action !== "update" && details.action !== "delete") return false;
+  if (details.action !== "create" && details.action !== "update" && details.action !== "delete")
+    return false;
   if (!safeApprovalText(details.name, HOOK_PROPOSAL_LABEL_LIMIT)) return false;
   if (!safeApprovalText(details.scopeLabel, HOOK_PROPOSAL_LABEL_LIMIT)) return false;
-  if (!safeApprovalText(details.digestPrefix, 64) || !/^[a-f0-9]+$/u.test(details.digestPrefix)) return false;
+  if (!safeApprovalText(details.digestPrefix, 64) || !/^[a-f0-9]+$/u.test(details.digestPrefix))
+    return false;
   if (
     !Array.isArray(details.warnings) ||
     details.warnings.length > HOOK_PROPOSAL_MAX_WARNINGS ||
@@ -113,5 +129,10 @@ export function isHookProposalApprovalDetails(value: unknown): value is HookProp
   if (!isApprovalHook(details)) return false;
   if (details.previous === null) return details.action !== "update";
   const previous = isRecord(details.previous) ? details.previous : undefined;
-  return details.action === "update" && previous !== undefined && hasExactKeys(previous, HOOK_KEYS) && isApprovalHook(previous);
+  return (
+    details.action === "update" &&
+    previous !== undefined &&
+    hasExactKeys(previous, HOOK_KEYS) &&
+    isApprovalHook(previous)
+  );
 }

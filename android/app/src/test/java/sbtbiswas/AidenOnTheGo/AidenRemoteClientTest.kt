@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -38,8 +39,6 @@ import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.diagnostics.*
 import sbtbiswas.AidenOnTheGo.features.chat.AidenChatForkErrors
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestStreamSnapshotReasons
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestStreamSnapshotReasons
 import sbtbiswas.AidenOnTheGo.networking.AidenHostQuery
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
@@ -112,10 +111,67 @@ class AidenRemoteClientTest {
                 assertTrue(error.message!!.contains("Update Aiden Agent"))
             }
             val sent = requests.filter { it.first.endsWith("/exchange") }
-            assertEquals("Never retry using an Apple identity", 1, sent.size)
-            assertEquals("android", Json.parseToJsonElement(sent.single().second).jsonObject["deviceType"]!!.jsonPrimitive.content)
-            assertEquals(if (manual) 2 else 1, requests.size)
+            assertEquals("Retry only the frozen four-field shape, never Apple identity", if (oldHost) 2 else 1, sent.size)
+            for ((_, body) in sent) {
+                val objectBody = Json.parseToJsonElement(body).jsonObject
+                assertEquals("android", objectBody["deviceType"]!!.jsonPrimitive.content)
+                if (oldHost && objectBody.keys == setOf("secret", "deviceName", "deviceType", "clientVersion")) {
+                    // The retry keeps the Android identity and drops every additive field.
+                    assertFalse(objectBody.containsKey("acceptsBotCapabilities"))
+                }
+            }
+            assertEquals(if (manual) (if (oldHost) 3 else 2) else (if (oldHost) 2 else 1), requests.size)
         }
+    }
+
+    @Test
+    fun pairingRetriesFrozenFourFieldShapeForMidEraHostRejectingProgressField() = runBlocking {
+        val endpoint = "https://desktop.test/api/aiden/v1"
+        val expires = Instant.now().plusSeconds(120).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        val payload = AidenPairingPayload(
+            bootstrap = AidenPairingBootstrap(instanceId = "desktop", endpoint = endpoint,
+                serverSpkiSha256 = "sha256/" + "A".repeat(43) + "=", secret = "S".repeat(42) + "A", expiresAt = expires),
+            trust = AidenPairingTrust("system")
+        )
+        val exchange = AidenPairingExchange(
+            protocolVersion = 1,
+            instanceId = "desktop",
+            deviceId = "phone",
+            credential = "C".repeat(42) + "A",
+            capabilities = emptyList(),
+            endpoint = endpoint,
+            serverSpkiSha256 = payload.bootstrap.serverSpkiSha256
+        )
+        val bodies = mutableListOf<String>()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val buffer = okio.Buffer(); request.body!!.writeTo(buffer)
+            val sent = buffer.readUtf8()
+            bodies += sent
+            val objectBody = Json.parseToJsonElement(sent).jsonObject
+            val rejected = !objectBody.containsKey("acceptsProgressCapabilities") && !objectBody.containsKey("acceptsDisplayName")
+            if (rejected) {
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200)
+                    .message("ok").body(Json.encodeToString(exchange).toResponseBody()).build()
+            } else {
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(400)
+                    .message("invalid")
+                    .body("""{"error":{"code":"invalid_request","message":"Unknown field","requestId":"pair","retryable":false}}""".toResponseBody())
+                    .build()
+            }
+        }.build()
+        val result = AidenRemoteClient.pair(
+            payload = payload,
+            deviceName = "Phone",
+            deviceType = AidenDeviceType.ANDROID_PHONE,
+            acceptsProgressCapabilities = true,
+            customOkHttpClient = transport
+        )
+        assertEquals("desktop", result.instanceId)
+        assertEquals(2, bodies.size)
+        assertEquals(true, Json.parseToJsonElement(bodies[0]).jsonObject["acceptsProgressCapabilities"]!!.jsonPrimitive.boolean)
+        assertEquals(setOf("secret", "deviceName", "deviceType", "clientVersion"), Json.parseToJsonElement(bodies[1]).jsonObject.keys)
+        assertEquals("android", Json.parseToJsonElement(bodies[1]).jsonObject["deviceType"]!!.jsonPrimitive.content)
     }
 
     @Before
@@ -752,11 +808,17 @@ class AidenRemoteClientTest {
             EndpointCase("Reasoning_Content", 200, "GET", "/api/aiden/v1/chats") { client.chats() },
             EndpointCase("Tool-Arguments", 200, "GET", "/api/aiden/v1/chats/chat-private") { client.chat("chat-private") },
             EndpointCase("tool.result", 201, "POST", "/api/aiden/v1/chats") { client.createChat("workspace-private") },
-            EndpointCase("S_e.c-r e t", 200, "PATCH", "/api/aiden/v1/chats/chat-private") {
-                client.updateChat("chat-private", "revision-private", "Private")
+            EndpointCase("S_e.c-r e t", 201, "POST", "/api/aiden/v1/chats/chat-private/fork") {
+                client.forkChat("chat-private", "revision-private", "message-private", AidenChatForkPosition.AFTER)
             },
-            EndpointCase("Reasoning_Content", 200, "POST", "/api/aiden/v1/chats/chat-private/move") {
-                client.moveChat("chat-private", "revision-private", "workspace-private")
+            EndpointCase("Reasoning_Content", 201, "POST", "/api/aiden/v1/chats/chat-private/fork") {
+                client.continueChatInNewChat("chat-private", "revision-private", "workspace-private")
+            },
+            EndpointCase("Tool-Arguments", 200, "POST", "/api/aiden/v1/chats/chat-private/fork-summary/retry") {
+                client.retryForkSummary("chat-private")
+            },
+            EndpointCase("tool.result", 200, "POST", "/api/aiden/v1/chats/chat-private/fork-summary/skip") {
+                client.skipForkSummary("chat-private")
             },
             EndpointCase("Tool-Arguments", 202, "POST", "/api/aiden/v1/chats/chat-private/turns") {
                 client.startTurn("chat-private", AidenTurnStart(text = "Visible parent text"))
@@ -809,7 +871,7 @@ class AidenRemoteClientTest {
     @Test
     fun testBotCapabilityCatalogRoutesSavedChoicesToTheirBot() = runBlocking {
         val fixture = javaClass.classLoader!!.getResource("contract.json")!!.readText()
-        val catalog = Json { ignoreUnknownKeys = true }.decodeFromString<AidenBotCapabilityCatalog>(
+        val catalog = lenientJson.decodeFromString<AidenBotCapabilityCatalog>(
             Json.parseToJsonElement(fixture).jsonObject.getValue("botCapabilityCatalog").toString()
         )
         val disabled = catalog.copy(skillsEnabled = false, skills = catalog.skills.map { it.copy(available = false) })
@@ -1349,7 +1411,7 @@ class AidenRemoteClientTest {
         }
     }
 
-    // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
+    // --- Contract revision 24: runs started on the Mac or by the scheduler ---
 
     @Test
     fun testPhoneRunCapabilitiesAreNegotiableButNeverInventedByTheMac() = runBlocking {
@@ -1530,7 +1592,7 @@ class AidenRemoteClientTest {
         assertEquals(fixture.getValue("request"), Json.parseToJsonElement(request.body.readUtf8()))
         assertNotNull(UUID.fromString(request.getHeader("Idempotency-Key")))
         assertNull(result.chat.forkedFrom!!.summary)
-        assertEquals(AidenChatForkPosition.BEFORE, result.chat.forkedFrom!!.position)
+        assertEquals(AidenChatForkPosition.BEFORE, result.chat.forkedFrom.position)
         val prefill = result.prefill!!
         assertEquals("Now check the error codes.", prefill.text)
         assertEquals(listOf("codes.txt"), prefill.attachments.map { it.name })
@@ -1699,7 +1761,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(76, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(77, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 
@@ -1756,17 +1818,17 @@ class AidenRemoteClientTest {
             deviceCapabilities = held, serverCapabilities = held, createdAt = Instant.parse("2026-11-18T12:00:00Z")
         )
         val offering = mac(base, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
-        assertTrue(aidenShouldRequestStreamSnapshotReasons(offering, installation(base)))
+        assertTrue(aidenTestWouldRequest(offering, installation(base), AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation(base)).contains(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
-        assertFalse(aidenShouldRequestStreamSnapshotReasons(mac(base, emptyList()), installation(base)))
-        assertFalse(aidenShouldRequestStreamSnapshotReasons(mac(withReason, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)), installation(withReason)))
+        assertFalse(aidenTestWouldRequest(mac(base, emptyList()), installation(base), AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
+        assertFalse(aidenTestWouldRequest(mac(withReason, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)), installation(withReason), AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
 
         val listed = JsonArray(withReason.map { JsonPrimitive(it.rawValue) })
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":$listed}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(
             """{"protocolVersion":1,"instanceId":"inst_65","name":"Mac","appVersion":"1.0.0","connectionMode":"lan","serverTime":"2026-11-18T12:00:00.000Z","capabilities":$listed,"serverCapabilities":$listed}"""
         ))
-        val granted = requireNotNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installation(base)))
         val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -1778,11 +1840,13 @@ class AidenRemoteClientTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody(
             """{"error":{"code":"invalid_request","message":"Unknown capability.","requestId":"req_65","retryable":false}}"""
         ))
-        assertNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
+        assertNull(aidenNegotiateForTest(client, offering, installation(base)))
     }
 
+    private val lenientJson = Json { ignoreUnknownKeys = true }
+
     private fun agentSliderFixture(): AidenAgentSliderFixture =
-        Json { ignoreUnknownKeys = true }.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
+        lenientJson.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
 
     @Test
     fun agentSliderModelsTurnAndChatDecodeTheSharedFixtureThroughTheClient() = runBlocking {
@@ -1954,15 +2018,31 @@ class AidenRemoteClientTest {
             deviceCapabilities = base, serverCapabilities = base, createdAt = Instant.parse("2026-11-24T12:00:00Z")
         )
         // Android turns don't carry the chat's own level yet, so saving them would move the chat
-        // off the stop chosen on the computer.
+        // off the stop chosen on the computer. The grant stays in the shared canonical vocabulary
+        // (store validation and parity with iOS) but the request builder never asks for it.
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation).contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
-        assertFalse(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertFalse(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertFalse(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+    }
+
+    @Test
+    fun negotiableVocabularyMatchesCanonicalFixtureMembership() {
+        val fixture = contractFixture()
+        val canonical = fixture.getValue("phoneNegotiableCapabilities").jsonArray
+            .map { it.jsonPrimitive.content }.toSet()
+        val android = AidenRemoteCapability.NEGOTIABLE.map { it.rawValue }
+        assertEquals("Android negotiable vocabulary must have no duplicates", android.size, android.toSet().size)
+        assertEquals("Android negotiable vocabulary must match the shared canonical fixture by membership", canonical, android.toSet())
+        assertEquals("requestable excludes Android's platform exclusions",
+            AidenRemoteCapability.NEGOTIABLE.toSet() - AidenRemoteCapability.ANDROID_REQUEST_EXCLUSIONS,
+            AidenRemoteCapability.REQUESTABLE.toSet())
     }
 
     @Test
     fun seamlessSyncSharedFixtureDecodesAndEnforcesStrictContract() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(76, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(77, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("seamlessSync").jsonObject
 
         val capabilities = section.getValue("capabilities").jsonArray.map {
@@ -2155,5 +2235,142 @@ class AidenRemoteClientTest {
         val reqWithoutCursor = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/bots/$botId/session/events", reqWithoutCursor.path)
         assertNull(reqWithoutCursor.getHeader("Last-Event-ID"))
+    }
+
+    @Test
+    fun workspaceLinkedFileUsesSingleByPathRequestOnRevision76Host(): Unit = runBlocking {
+        val fileId = "file_" + "a".repeat(43)
+        val version = "b".repeat(64)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/deep/nested/File.kt","content":"val answer = 42\n","version":"$version","truncated":false}"""
+                )
+        )
+
+        val doc = client.workspaceLinkedFile("ws-1", "./src/deep/nested/File.kt")
+        assertEquals(fileId, doc.id)
+        assertEquals("src/deep/nested/File.kt", doc.displayPath)
+        assertEquals("val answer = 42\n", doc.content)
+        assertEquals(version, doc.version)
+        assertFalse(doc.truncated)
+
+        assertEquals(1, server.requestCount)
+        val req = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", req.method)
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files/by-path?path=src%2Fdeep%2Fnested%2FFile.kt", req.path)
+    }
+
+    @Test
+    fun workspaceLinkedFileFallsBackToLegacyWalkOn404NotFoundAndCachesUnsupportedHost(): Unit = runBlocking {
+        val dirId = "file_" + "d".repeat(43)
+        val fileId = "file_" + "f".repeat(43)
+        val version = "c".repeat(64)
+
+        // First call: 404 not_found on by-path -> falls back to root page -> src page -> file read.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(404)
+                .setBody("""{"error":{"code":"not_found","message":"Not found","requestId":"req-404","retryable":false}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_root","entries":[{"id":"$dirId","displayPath":"src","name":"src","kind":"directory"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":""}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_src","entries":[{"id":"$fileId","displayPath":"src/App.kt","name":"App.kt","kind":"file"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":"src"}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/App.kt","content":"class App","version":"$version","truncated":false}"""
+                )
+        )
+
+        val first = client.workspaceLinkedFile("ws-1", "./src/App.kt")
+        assertEquals(fileId, first.id)
+        assertEquals("src/App.kt", first.displayPath)
+        assertEquals(4, server.requestCount)
+        val firstPaths = (1..4).map { server.takeRequest(5, TimeUnit.SECONDS)!!.path!! }
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files/by-path?path=src%2FApp.kt", firstPaths[0])
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files?tree=1", firstPaths[1])
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files?tree=1&directory=$dirId", firstPaths[2])
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files/$fileId", firstPaths[3])
+
+        // Second call in the same session skips by-path and goes directly to the legacy walk (3 requests).
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_root2","entries":[{"id":"$dirId","displayPath":"src","name":"src","kind":"directory"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":""}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_src2","entries":[{"id":"$fileId","displayPath":"src/App.kt","name":"App.kt","kind":"file"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":"src"}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/App.kt","content":"class App","version":"$version","truncated":false}"""
+                )
+        )
+
+        val second = client.workspaceLinkedFile("ws-1", "./src/App.kt")
+        assertEquals(fileId, second.id)
+        assertEquals(7, server.requestCount)
+        val secondPaths = (1..3).map { server.takeRequest(5, TimeUnit.SECONDS)!!.path!! }
+        assertTrue(secondPaths.none { it.contains("/files/by-path") })
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files?tree=1", secondPaths[0])
+    }
+
+    @Test
+    fun workspaceLinkedFileDoesNotFallbackOn409WorkspaceUnavailableOrInvalidDocument(): Unit = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody("""{"error":{"code":"workspace_unavailable","message":"File missing","requestId":"req-409","retryable":false}}""")
+        )
+
+        val error = runCatching {
+            client.workspaceLinkedFile("ws-1", "./src/Missing.kt")
+        }.exceptionOrNull()
+        assertTrue("expected Server 409 error, got $error", error is AidenRemoteClientException.Server)
+        val serverError = error as AidenRemoteClientException.Server
+        assertEquals(409, serverError.statusCode)
+        assertEquals(AidenRemoteErrorCode.WORKSPACE_UNAVAILABLE, serverError.body.code)
+        assertEquals(1, server.requestCount)
+        server.takeRequest(5, TimeUnit.SECONDS)
+
+        // Mismatched displayPath in 200 response fails validation without fallback.
+        val fileId = "file_" + "a".repeat(43)
+        val version = "b".repeat(64)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/Other.kt","content":"wrong","version":"$version","truncated":false}"""
+                )
+        )
+        val mismatch = runCatching {
+            client.workspaceLinkedFile("ws-1", "./src/Expected.kt")
+        }.exceptionOrNull()
+        assertTrue("expected InvalidResponse, got $mismatch", mismatch is AidenRemoteClientException.InvalidResponse)
+        assertEquals(2, server.requestCount)
+        server.takeRequest(5, TimeUnit.SECONDS)
+        Unit
     }
 }

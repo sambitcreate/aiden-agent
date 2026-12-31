@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { INVOKE_PREFIXES, NATIVE_INVOKE_CHANNELS, NOTIFICATION_CHANNELS } from "./preload-channels.js";
+import {
+  INVOKE_PREFIXES,
+  NATIVE_INVOKE_CHANNELS,
+  NOTIFICATION_CHANNELS,
+} from "./preload-channels.js";
 import {
   QUICK_CHAT_INVOKE_CHANNELS,
   QUICK_CHAT_NOTIFICATION_CHANNELS,
@@ -36,7 +40,6 @@ test("Quick Chat preload excludes privileged desktop, terminal, browser, remote,
     "devices:",
     "diagnostics:",
     "storage:",
-    "telegram:",
     "aiden:",
     "mcp:",
     "schedule:",
@@ -59,7 +62,7 @@ test("createQuickChatPreloadApi enforces invoke, notification, and microphone-on
   const calls: Array<{ channel: string; args: unknown[] }> = [];
   const subscribed: string[] = [];
   const api = createQuickChatPreloadApi({
-    invoke: async <T,>(channel: string, ...args: unknown[]) => {
+    invoke: async <T>(channel: string, ...args: unknown[]) => {
       calls.push({ channel, args });
       return true as T;
     },
@@ -95,4 +98,13 @@ test("createQuickChatPreloadApi enforces invoke, notification, and microphone-on
     { channel: NATIVE_INVOKE_CHANNELS.mediaStatus, args: ["microphone"] },
     { channel: NATIVE_INVOKE_CHANNELS.mediaRequest, args: ["microphone"] },
   ]);
+  assert.equal(api.window.compactStage, false);
+
+  const compactApi = createQuickChatPreloadApi({
+    invoke: async <T>() => true as T,
+    onNotification: () => () => {},
+    getPathForFile: () => "/tmp/sample.txt",
+    compactStage: true,
+  });
+  assert.equal(compactApi.window.compactStage, true);
 });

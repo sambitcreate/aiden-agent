@@ -7,7 +7,7 @@ import * as React from "react";
 import { cn } from "../../lib/ui-utils";
 import { richTextPlain } from "../../shared/design-canvas/rich-text";
 import { DESIGN_CANVAS_LIMITS, type DesignFrame } from "../../shared/design-canvas/schema";
-import { useDesignNodeContext } from "./design-node-context";
+import { useDesignNodeActions, useDesignNodeEditing } from "./design-node-context";
 import { focusInFormatBar, richEditorKeyDown } from "./format-bar";
 import { RichTextEditor, type RichTextEditorHandle } from "./rich-text-editor";
 import { RichTextView } from "./rich-text-view";
@@ -42,12 +42,11 @@ export function CanvasText({
   /** Formatted words (Markdown subset) with the format bar, instead of plain ones. */
   rich?: CanvasRichText;
 }) {
-  const canvas = useDesignNodeContext();
-  const editing = canvas.editing === frame.id;
+  const { edit, remove, update } = useDesignNodeActions();
+  const editing = useDesignNodeEditing(frame.id);
   const box = React.useRef<HTMLElement | null>(null);
   const startsUndoStep = React.useRef(true);
   const text = frame.text ?? "";
-  const { update } = canvas;
 
   React.useLayoutEffect(() => {
     if (!grow || !box.current) return;
@@ -70,7 +69,7 @@ export function CanvasText({
         style={style}
         onDoubleClick={(event) => {
           event.stopPropagation();
-          canvas.edit(frame.id);
+          edit(frame.id);
         }}
       >
         {!text ? (
@@ -107,8 +106,8 @@ export function CanvasText({
         }}
         onBlur={(event) => {
           if (focusInFormatBar(event.relatedTarget)) return;
-          canvas.edit(null);
-          if (removeWhenEmpty && !richTextPlain(frame.text ?? "").trim()) canvas.remove(frame.id);
+          edit(null);
+          if (removeWhenEmpty && !richTextPlain(frame.text ?? "").trim()) remove(frame.id);
         }}
         onKeyDown={richEditorKeyDown}
         onSelectionChange={rich.onSelectionChange}
@@ -117,8 +116,8 @@ export function CanvasText({
   }
 
   const finish = (field: HTMLTextAreaElement) => {
-    canvas.edit(null);
-    if (removeWhenEmpty && !field.value.trim()) canvas.remove(frame.id);
+    edit(null);
+    if (removeWhenEmpty && !field.value.trim()) remove(frame.id);
   };
   return (
     <textarea

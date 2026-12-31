@@ -6,12 +6,21 @@ import type { designCanvasApi } from "../lib/ipc-design";
 
 type Rect = { x: number; y: number; width: number; height: number };
 
-const toRect = (value: DOMRect): Rect => ({ x: value.x, y: value.y, width: value.width, height: value.height });
+const toRect = (value: DOMRect): Rect => ({
+  x: value.x,
+  y: value.y,
+  width: value.width,
+  height: value.height,
+});
 
 /** The selection's on-screen union clipped to the canvas, or the canvas; null when the selection is off screen. */
-export function copyImageRect(input: { canvas: DOMRect; selected: readonly DOMRect[] }): { rect: DOMRect; clipped: boolean } | null {
+export function copyImageRect(input: {
+  canvas: DOMRect;
+  selected: readonly DOMRect[];
+}): { rect: DOMRect; clipped: boolean } | null {
   const { canvas, selected } = input;
-  if (selected.length === 0) return { rect: new DOMRect(canvas.x, canvas.y, canvas.width, canvas.height), clipped: false };
+  if (selected.length === 0)
+    return { rect: new DOMRect(canvas.x, canvas.y, canvas.width, canvas.height), clipped: false };
   const left = Math.min(...selected.map((box) => box.left));
   const top = Math.min(...selected.map((box) => box.top));
   const right = Math.max(...selected.map((box) => box.right));
@@ -28,7 +37,10 @@ export function copyImageRect(input: { canvas: DOMRect; selected: readonly DOMRe
 /** Copies running at once; the attribute stays until the last one finishes. */
 let capturing = 0;
 
-const twoFrames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+const twoFrames = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
 
 /**
  * Copies `canvas` (the `.studio-canvas` region) or the selected nodes on it.
@@ -43,9 +55,14 @@ export async function copyCanvasImage(input: {
 }): Promise<"copied" | "clipped" | "off-screen" | "failed"> {
   const wanted = new Set(input.selectedIds);
   // By dataset, never by an attribute selector built from the id (S209).
-  const nodes = [...input.canvas.querySelectorAll<HTMLElement>(".react-flow__node")].filter((node) => wanted.has(node.dataset.id ?? ""));
+  const nodes = [...input.canvas.querySelectorAll<HTMLElement>(".react-flow__node")].filter(
+    (node) => wanted.has(node.dataset.id ?? ""),
+  );
   if (wanted.size > 0 && nodes.length === 0) return "off-screen";
-  const area = copyImageRect({ canvas: input.canvas.getBoundingClientRect(), selected: nodes.map((node) => node.getBoundingClientRect()) });
+  const area = copyImageRect({
+    canvas: input.canvas.getBoundingClientRect(),
+    selected: nodes.map((node) => node.getBoundingClientRect()),
+  });
   if (!area) return "off-screen";
   const root = document.documentElement;
   capturing += 1;

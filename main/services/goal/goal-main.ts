@@ -7,9 +7,16 @@
  */
 import { randomUUID } from "node:crypto";
 import { ipcMain, logger, powerMonitor } from "../../platform.js";
-import { goalLoopEnabled, type GoalView } from "../../../renderer/shared/goal.js";
+import { goalLoopEnabled, goalView, type GoalView } from "../../../renderer/shared/goal.js";
+import { settledGoalNotification } from "../../../renderer/lib/goal-notification.js";
+import { requestAppPath } from "../app-navigation.js";
+import type { NotificationEventCategory } from "../notification-preview.js";
+import { postOsNotification } from "../os-notification-main.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
-import { ATTENDED_TURN_PROMPT_LIFETIME_MS, type OwedTurnPromptLifetime } from "../chat-owed-turn-prompts.js";
+import {
+  ATTENDED_TURN_PROMPT_LIFETIME_MS,
+  type OwedTurnPromptLifetime,
+} from "../chat-owed-turn-prompts.js";
 import { chatActivityRegistry } from "../chat-activity.js";
 import type { GoalNeedsYou } from "../chat-pending-attention.js";
 import { chatStore } from "../chat-store.js";
@@ -37,10 +44,20 @@ import type { OwedTurnContext } from "../chat-owed-turn-start.js";
 import type { Chat } from "../types.js";
 import { goalChatRefusal } from "./goal-core.js";
 import { GoalLoop, type GoalRoundStart } from "./goal-loop.js";
-import { createGoalRoundStarter, type GoalRoundMessage, type RoundStillCurrent, type WindowRoundPayload } from "./goal-round-starter.js";
+import { drainBufferedGoalWindowViews } from "./goal-window-view-cache.js";
+import {
+  createGoalRoundStarter,
+  type GoalRoundMessage,
+  type RoundStillCurrent,
+  type WindowRoundPayload,
+} from "./goal-round-starter.js";
 import { reviewGoal } from "./goal-reviewer.js";
 import { installGoalTurnHooks } from "./goal-turn-hooks.js";
-import { GoalWindowRounds, type GoalWindowDocument, type GoalWindowView } from "./goal-window-rounds.js";
+import {
+  GoalWindowRounds,
+  type GoalWindowDocument,
+  type GoalWindowView,
+} from "./goal-window-rounds.js";
 import { GoalProposals } from "./goal-proposals.js";
 
 const BOOT = randomUUID();
@@ -103,7 +120,7 @@ const goalWindowRounds = new GoalWindowRounds<WindowRoundPayload>({
   },
 });
 
-let cachedLlmClient: Promise<typeof import("../llm-client.js")["llmClient"]> | undefined;
+let cachedLlmClient: Promise<(typeof import("../llm-client.js"))["llmClient"]> | undefined;
 const loadLlmClient = () =>
   (cachedLlmClient ??= import("../llm-client.js").then((mod) => mod.llmClient));
 
@@ -115,9 +132,11 @@ const { startAttendedRound, startGoalRound } = createGoalRoundStarter({
     if (!loaded) throw new Error("Chat generation runtime is not loaded.");
     return loaded.attendedTurnOwner(chatId, `goal:${streamId}`, roundPromptLifetime);
   },
-  beginChatTurn: (chatId, streamId, ownerId) => lazyLlmLifecycleClient.beginChatTurn(chatId, streamId, ownerId),
+  beginChatTurn: (chatId, streamId, ownerId) =>
+    lazyLlmLifecycleClient.beginChatTurn(chatId, streamId, ownerId),
   appendMessage: (chatId, message, options) => chatStore.appendMessage(chatId, message, options),
-  start: async (streamId, params, owner, options) => (await loadLlmClient()).start(streamId, params, owner, options),
+  start: async (streamId, params, owner, options) =>
+    (await loadLlmClient()).start(streamId, params, owner, options),
   transcriptChanged,
   log: (message, error) => logger.warn("goal", message, error),
 });
@@ -156,7 +175,11 @@ export function reportGoalWindowView(
  * own run on `streamId`. Throws when the offer is gone (it timed out, or went
  * to another window), so the window drops it.
  */
-export async function startGoalWindowRound(owner: ChatGenerationOwner, token: string, streamId: string): Promise<StartTurnResult> {
+export async function startGoalWindowRound(
+  owner: ChatGenerationOwner,
+  token: string,
+  streamId: string,
+): Promise<StartTurnResult> {
   const claim = goalWindowRounds.claim(token, owner.documentId);
   if (!claim) throw new Error("This keep-going round is no longer waiting for this window.");
   let result: StartTurnResult = { kind: "unavailable", reason: "The round could not start." };
@@ -164,11 +187,21 @@ export async function startGoalWindowRound(owner: ChatGenerationOwner, token: st
     // Its cards show in the window, and one unanswered for 30 minutes moves the goal to Needs you, as off screen.
     const llmClient = await loadLlmClient();
     const roundOwner = llmClient.attendedWindowOwner(owner, claim.chatId, roundPromptLifetime);
-    result = await startAttendedRound(claim.chatId, claim.payload.context, claim.payload.round, { owner: roundOwner, streamId }, claim.payload.isCurrent);
+    result = await startAttendedRound(
+      claim.chatId,
+      claim.payload.context,
+      claim.payload.round,
+      { owner: roundOwner, streamId },
+      claim.payload.isCurrent,
+    );
     return result;
   } finally {
     claim.payload.outcome = result;
-    claim.settle(result.kind === "started" ? { kind: "started", streamId } : { kind: result.kind === "busy" ? "busy" : "unavailable" });
+    claim.settle(
+      result.kind === "started"
+        ? { kind: "started", streamId }
+        : { kind: result.kind === "busy" ? "busy" : "unavailable" },
+    );
     if (result.kind === "started") goalLoop.windowRoundStarted(claim.chatId);
   }
 }
@@ -186,10 +219,14 @@ export const goalLoop = new GoalLoop({
   delay: (ms, signal) =>
     new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, ms);
-      signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      }, { once: true });
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        },
+        { once: true },
+      );
     }),
   setTimer: (run, ms) => {
     const timer = setTimeout(run, ms);
@@ -203,39 +240,58 @@ export const goalLoop = new GoalLoop({
     chatActivityRegistry.touch();
   },
   eligibility,
-  isChatBusy: (chatId) => lazyLlmLifecycleClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId),
+  isChatBusy: (chatId) =>
+    lazyLlmLifecycleClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId),
   helperRunning: (chatId) => peekLoadedSubsystem("llmClient")?.chatHasLiveHelpers(chatId) ?? false,
   jobsRunning: (chatId) => backgroundJobs.list(chatId).some((job) => job.state === "running"),
   roundActivity: async (chatId) => roundActivity(await chatStore.get(chatId)),
   fallbackContext: async (chatId) => {
     const chat = await chatStore.get(chatId);
     if (!chat?.providerId || !chat.model) return undefined;
-    return { ...(chat.workspaceId ? { workspaceId: chat.workspaceId } : {}), providerId: chat.providerId, model: chat.model };
+    return {
+      ...(chat.workspaceId ? { workspaceId: chat.workspaceId } : {}),
+      providerId: chat.providerId,
+      model: chat.model,
+    };
   },
   review: async (goal, input) => {
     const chat = await chatStore.get(goal.chatId);
-    if (!chat?.providerId || !chat.model) return { kind: "unusable", why: "failed", via: "isolated" };
+    if (!chat?.providerId || !chat.model)
+      return { kind: "unusable", why: "failed", via: "isolated" };
     const runtime = await resolveModelRuntime(chat.providerId, chat.model, input.signal, chat.id);
     const owner = { kind: "chat" as const, id: chat.id };
     const meter = createSpendingMeter({
       spending,
       owner,
-      counts: () => spendCounts({ local: isLocalModelProvider(runtime.provider), provider: runtime.provider, models: runtime.models }),
+      counts: () =>
+        spendCounts({
+          local: isLocalModelProvider(runtime.provider),
+          provider: runtime.provider,
+          models: runtime.models,
+        }),
     });
     const supportsImages = runtime.model.input.includes("image");
     const outcome = await reviewGoal(
       {
         runtime,
         prefix: () => chatSideCallPrefixes.latest(chat.id),
-        messages: async () => chat.messages.map((message) => chatMessageToPiMessage(message, runtime.model, supportsImages)),
+        messages: async () =>
+          chat.messages.map((message) =>
+            chatMessageToPiMessage(message, runtime.model, supportsImages),
+          ),
         spendingRefusal: () => spending.refusal(owner),
         countSpend: (message) => meter.count(message),
         recordUsage: (record) => usageStore.record(record),
-        reportFailure: (area, error) => logger.warn("goal", `The goal review's ${area} step failed.`, error),
+        reportFailure: (area, error) =>
+          logger.warn("goal", `The goal review's ${area} step failed.`, error),
       },
       { goal, allowWait: input.allowWait, signal: input.signal },
     );
-    await meter.settled().catch((error: unknown) => logger.warn("goal", "The goal review's cost could not be counted.", error));
+    await meter
+      .settled()
+      .catch((error: unknown) =>
+        logger.warn("goal", "The goal review's cost could not be counted.", error),
+      );
     return outcome;
   },
   runCheck: (goal, signal) => runGoalCheck(goal.chatId, goal.check!.command, signal),
@@ -245,9 +301,14 @@ export const goalLoop = new GoalLoop({
   waitForIdle: async (chatId, signal) => {
     // Whatever holds the chat may settle no run (a notice saved as a card, a
     // scheduled task's admission): poll until nothing does.
-    while (!signal.aborted && (lazyLlmLifecycleClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId))) {
+    while (
+      !signal.aborted &&
+      (lazyLlmLifecycleClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId))
+    ) {
       const loaded = peekLoadedSubsystem("llmClient");
-      const settled = loaded ? await loaded.waitForChatIdleWithin(chatId, IDLE_POLL_MS) : !lazyLlmLifecycleClient.isChatBusy(chatId);
+      const settled = loaded
+        ? await loaded.waitForChatIdleWithin(chatId, IDLE_POLL_MS)
+        : !lazyLlmLifecycleClient.isChatBusy(chatId);
       if (!settled || noticeDelivery.hasPending(chatId)) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, IDLE_POLL_MS);
@@ -264,17 +325,56 @@ export const goalLoop = new GoalLoop({
     if (event.event === "goal_started") reportAnalyticsEvent("goal_started", event.properties);
     else reportAnalyticsEvent("goal_settled", event.properties);
   },
+  // Shown from main, so a goal that settles while no window is open (Aiden
+  // Remote keeping the app alive) still says so.
+  settled: (goal) => {
+    if (goalWindowRounds.showsFocused(goal.chatId)) return;
+    const view = goalView(goal);
+    const notice = settledGoalNotification(view);
+    if (notice) void showGoalNotification(goal.chatId, view.status, notice);
+  },
   log: (message, error) => logger.warn("goal", message, error),
 });
+
+function categoryForGoalStatus(status: GoalView["status"]): NotificationEventCategory {
+  if (status === "needs-you") return "needs_input";
+  if (status === "done") return "goal_done";
+  return "goal_paused";
+}
+
+async function showGoalNotification(
+  chatId: string,
+  status: GoalView["status"],
+  notice: { title: string; body: string },
+): Promise<void> {
+  await postOsNotification({
+    title: notice.title,
+    body: notice.body,
+    category: categoryForGoalStatus(status),
+    titleFallback: "Goal update",
+    isSuppressed: () => goalWindowRounds.showsFocused(chatId),
+    onClick: async () => {
+      await requestAppPath(`/chat/${encodeURIComponent(chatId)}`);
+    },
+    onError: (stage) => {
+      if (stage === "delivery") {
+        logger.warn("goal", "The goal notification could not be shown.");
+      }
+    },
+  });
+}
 
 /** Goals the agent suggested with `propose_goal`, waiting for Start or Not now. */
 export const goalProposals = new GoalProposals({
   now: Date.now,
-  onChange: (chatId, proposal) => ipcMain.broadcast("chats:goal-proposal-changed", { chatId, proposal }),
+  onChange: (chatId, proposal) =>
+    ipcMain.broadcast("chats:goal-proposal-changed", { chatId, proposal }),
   refusal: async (chatId) => {
     const refusal = await eligibility(chatId);
     if (refusal) return refusal;
-    return goalLoop.get(chatId)?.status === "active" ? "This chat already has a goal at work." : undefined;
+    return goalLoop.get(chatId)?.status === "active"
+      ? "This chat already has a goal at work."
+      : undefined;
   },
 });
 
@@ -286,6 +386,9 @@ export function startGoalLoop(): void {
   if (started || shutDown) return;
   started = true;
   goalLoop.restore(savedFollowThroughGoals());
+  for (const buffered of drainBufferedGoalWindowViews()) {
+    reportGoalWindowView(buffered.document, buffered.view);
+  }
   installGoalTurnHooks({
     kickoff: (chatId) => goalLoop.kickoff(chatId),
     reminder: (chatId) => goalLoop.reminder(chatId),
@@ -309,7 +412,9 @@ export function startGoalLoop(): void {
 /** The chat's goal when it stopped at Needs you, for the Inbox. */
 export function goalNeedsYou(chatId: string): GoalNeedsYou | undefined {
   const goal = goalLoop.get(chatId);
-  return goal?.status === "needs-you" ? { since: goal.updatedAt, reason: goal.reason ?? "The keep-going goal needs you" } : undefined;
+  return goal?.status === "needs-you"
+    ? { since: goal.updatedAt, reason: goal.reason ?? "The keep-going goal needs you" }
+    : undefined;
 }
 
 export function shutdownGoalLoop(): void {
@@ -319,7 +424,9 @@ export function shutdownGoalLoop(): void {
 
 loadedSubsystems.registerLoadedSubsystem?.("goalLoop", {
   goalLoop,
+  goalProposals,
   goalNeedsYou,
+  reportGoalWindowView,
   onGoalLookingChanged,
   shutdownGoalLoop,
 });

@@ -16,12 +16,16 @@ import type { subagentHealthMetrics } from "./services/subagents/subagent-health
 import type { flushPendingSubagentTranscripts } from "./services/subagents/subagent-supervisor-core.js";
 import type { subagentRunStore } from "./services/subagents/subagent-run-store.js";
 import type {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentWorktreeManagerMain,
+} from "./services/subagents/background-subagent-main.js";
+import type {
   aidenRemoteServiceKeepsApplicationAlive,
   stopAidenRemoteServiceAndSettle,
 } from "./services/aiden-remote-service-main.js";
 import type { geminiLiveService } from "./services/gemini-live/service-main.js";
 import type { geminiLiveTranscription } from "./services/gemini-live-transcription.js";
-import type { telegramService } from "./services/telegram/telegram-service.js";
 import type {
   closeDeviceSessionsForChat,
   shutdownDevices,
@@ -46,6 +50,7 @@ import type {
 } from "./services/design-canvas/main.js";
 import type { forgetChatContextProfile } from "./services/context-pressure.js";
 import type { mcpManager } from "./services/mcp.js";
+import type { piCredentialStore } from "./services/pi-credential-store.js";
 import type { shutdownProviderAuthFlow } from "./services/provider-auth-flow.js";
 import type { storageUsageService } from "./services/storage-usage-main.js";
 import type { terminalService } from "./services/terminal.js";
@@ -62,30 +67,40 @@ import type { spending } from "./services/spending-main.js";
 import type { usageLimits } from "./services/usage-limit-main.js";
 import type { disposeDictation } from "./services/dictation.js";
 import type { disposeLocalSpeech } from "./services/local-speech.js";
-import type { destroyPill } from "./windows/pill-window.js";
+import type { destroyPill, isCurrentPillEvent } from "./windows/pill-window.js";
 import type {
   assertQuickChatConversationAccess,
   authorizeQuickChatConversation,
   destroyQuickChat,
   isCurrentQuickChatEvent,
   revokeQuickChatConversation,
+  syncQuickChatSettings,
 } from "./windows/quick-chat-window.js";
 import type {
+  botBubbleOverlayAccess,
   destroyBotBubbleOverlays,
   releaseBotBubbleOverlays,
 } from "./windows/bot-bubbles-window.js";
 import type { scheduleService } from "./services/schedule-service.js";
-import type { stopScheduledTaskTriggers } from "./services/scheduled-task-triggers-main.js";
+import type {
+  flushScheduledTaskTriggers,
+  stopScheduledTaskTriggers,
+} from "./services/scheduled-task-triggers-main.js";
 import type { shutdownFollowThrough } from "./services/follow-through/follow-through-main.js";
 import type {
   goalLoop,
   goalNeedsYou,
+  goalProposals,
   onGoalLookingChanged,
+  reportGoalWindowView,
   shutdownGoalLoop,
 } from "./services/goal/goal-main.js";
 import type { stopKeepAwake } from "./services/keep-awake/keep-awake-main.js";
 import type { botSkillContentWatcher } from "./services/bot-capability-services-main.js";
-import type { shutdownBotSessionRuntime } from "./services/bot-runtime/bot-session-main.js";
+import type {
+  refreshBotConnectCards,
+  shutdownBotSessionRuntime,
+} from "./services/bot-runtime/bot-session-main.js";
 import type { shutdownBotComputers } from "./services/bot-computers/bot-computers-main.js";
 
 export interface LoadedSubsystemMap {
@@ -98,13 +113,17 @@ export interface LoadedSubsystemMap {
     flushPendingSubagentTranscripts: typeof flushPendingSubagentTranscripts;
   };
   subagentRunStore: typeof subagentRunStore;
+  backgroundSubagents: {
+    backgroundSubagentMain: typeof backgroundSubagentMain;
+    backgroundSubagentNoticesMain: typeof backgroundSubagentNoticesMain;
+    subagentWorktreeManagerMain: typeof subagentWorktreeManagerMain;
+  };
   aidenRemote: {
     aidenRemoteServiceKeepsApplicationAlive: typeof aidenRemoteServiceKeepsApplicationAlive;
     stopAidenRemoteServiceAndSettle: typeof stopAidenRemoteServiceAndSettle;
   };
   geminiLiveService: typeof geminiLiveService;
   geminiLiveTranscription: typeof geminiLiveTranscription;
-  telegramService: typeof telegramService;
   devices: {
     closeDeviceSessionsForChat: typeof closeDeviceSessionsForChat;
     shutdownDevices: typeof shutdownDevices;
@@ -133,6 +152,7 @@ export interface LoadedSubsystemMap {
     forgetChatContextProfile: typeof forgetChatContextProfile;
   };
   mcpManager: typeof mcpManager;
+  piCredentialStore: typeof piCredentialStore;
   providerAuthFlow: {
     shutdownProviderAuthFlow: typeof shutdownProviderAuthFlow;
   };
@@ -151,26 +171,34 @@ export interface LoadedSubsystemMap {
   usageLimits: typeof usageLimits;
   dictation: { disposeDictation: typeof disposeDictation };
   localSpeech: { disposeLocalSpeech: typeof disposeLocalSpeech };
-  pillWindow: { destroyPill: typeof destroyPill };
+  pillWindow: { destroyPill: typeof destroyPill; isCurrentPillEvent: typeof isCurrentPillEvent };
   quickChatWindow: {
     destroyQuickChat: typeof destroyQuickChat;
     assertQuickChatConversationAccess: typeof assertQuickChatConversationAccess;
     authorizeQuickChatConversation: typeof authorizeQuickChatConversation;
     isCurrentQuickChatEvent: typeof isCurrentQuickChatEvent;
     revokeQuickChatConversation: typeof revokeQuickChatConversation;
+    syncQuickChatSettings: typeof syncQuickChatSettings;
   };
   botBubblesWindow: {
+    botBubbleOverlayAccess: typeof botBubbleOverlayAccess;
     destroyBotBubbleOverlays: typeof destroyBotBubbleOverlays;
     releaseBotBubbleOverlays: typeof releaseBotBubbleOverlays;
+  };
+  botApprovals: {
+    approvalBotId: (waitId: string) => string | null;
   };
   scheduleService: typeof scheduleService;
   scheduledTaskTriggers: {
     stopScheduledTaskTriggers: typeof stopScheduledTaskTriggers;
+    flushScheduledTaskTriggers: typeof flushScheduledTaskTriggers;
   };
   followThrough: { shutdownFollowThrough: typeof shutdownFollowThrough };
   goalLoop: {
     goalLoop: typeof goalLoop;
+    goalProposals: typeof goalProposals;
     goalNeedsYou: typeof goalNeedsYou;
+    reportGoalWindowView: typeof reportGoalWindowView;
     onGoalLookingChanged: typeof onGoalLookingChanged;
     shutdownGoalLoop: typeof shutdownGoalLoop;
   };
@@ -181,13 +209,12 @@ export interface LoadedSubsystemMap {
   botSkillContentWatcher: typeof botSkillContentWatcher;
   botSessionRuntime: {
     shutdownBotSessionRuntime: typeof shutdownBotSessionRuntime;
+    refreshConnectCards?: typeof refreshBotConnectCards;
   };
   botComputers: { shutdownBotComputers: typeof shutdownBotComputers };
 }
 
-export interface LoadedSubsystemRegistry<
-  TMap extends object = LoadedSubsystemMap,
-> {
+export interface LoadedSubsystemRegistry<TMap extends object = LoadedSubsystemMap> {
   register<K extends keyof TMap>(key: K, value: TMap[K]): TMap[K];
   peek<K extends keyof TMap>(key: K): TMap[K] | undefined;
   isLoaded(key: keyof TMap): boolean;

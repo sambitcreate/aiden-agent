@@ -3,6 +3,7 @@ import type { LookupFunction } from "node:net";
 import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import { createHash, X509Certificate } from "node:crypto";
 import { TextDecoder } from "node:util";
+import { createGunzip, type Gunzip } from "node:zlib";
 import {
   AIDEN_REMOTE_ERROR_CODES,
   assertAidenRemoteEndpoint,
@@ -37,12 +38,19 @@ export interface PeerRequest {
   rawBody?: PeerRawBody;
   /** SSE resume cursor sent as `Last-Event-ID`. */
   lastEventId?: string;
+  /** Conditional GET validator sent as `If-None-Match`. */
+  ifNoneMatch?: string;
   runCheckpoint?: boolean;
   /**
    * Streams only: called once the host accepted the stream, before any frame.
    * A resumed feed may legitimately send nothing until something changes.
    */
   onOpen?(): void;
+  /**
+   * Streams only: called inside `frameBoundary` on every completed SSE frame
+   * and heartbeat comment.
+   */
+  onActivity?(): void;
 }
 
 /** A picture upload's bytes (revision 50). */
@@ -64,9 +72,15 @@ export interface PeerBinary {
   data: Buffer;
 }
 
+/** Structured result for a JSON request, carrying ETag and 304 revalidation state. */
+export type PeerJsonResponse =
+  | { notModified: true; etag?: string }
+  | { notModified: false; value: unknown; etag?: string; bytes: number };
+
 const MAX_JSON_BYTES = 1_048_576;
 const MAX_FRAME_BYTES = 1_048_576;
 const MAX_ERROR_BYTES = 16_384;
+const GUNZIP_CHUNK_BYTES = 16_384;
 export const MAX_PEER_BINARY_BYTES = 8 * 1024 * 1024;
 /** The largest request body any host endpoint accepts: an attachment upload. */
 export const MAX_PEER_UPLOAD_BYTES = 12 * 1024 * 1024;
@@ -116,9 +130,7 @@ export function peerTlsOptions(trust: PeerTrust): {
     rejectUnauthorized: true,
     ...(trust.caCertificateDerBase64
       ? {
-          ca: new X509Certificate(
-            Buffer.from(trust.caCertificateDerBase64, "base64"),
-          ).toString(),
+          ca: new X509Certificate(Buffer.from(trust.caCertificateDerBase64, "base64")).toString(),
         }
       : {}),
     checkServerIdentity: (hostname, certificate) => {
@@ -151,24 +163,16 @@ export class PeerEventFrames {
   private total = 0;
   private frames = 0;
   private decoder = new TextDecoder("utf-8", { fatal: true });
-  push(
-    chunk: Buffer,
-    onFrame: (frame: string) => void,
-    onBoundary: () => void,
-  ): void {
+  push(chunk: Buffer, onFrame: (frame: string) => void, onBoundary: () => void): void {
     for (const byte of chunk) {
-      if (++this.total > 16 * MAX_FRAME_BYTES)
-        throw new Error("Stream byte budget exceeded.");
-      if (this.length >= this.buffer.length)
-        throw new Error("Frame too large.");
+      if (++this.total > 16 * MAX_FRAME_BYTES) throw new Error("Stream byte budget exceeded.");
+      if (this.length >= this.buffer.length) throw new Error("Frame too large.");
       this.buffer[this.length++] = byte;
       if (byte === 10 && this.previousLf) {
-        if (++this.frames > 16_384)
-          throw new Error("Stream frame budget exceeded.");
+        if (++this.frames > 16_384) throw new Error("Stream frame budget exceeded.");
         const raw = this.buffer.subarray(0, this.length);
         const frame = this.decoder.decode(raw).replace(/\r?\n\r?\n$/u, "");
-        if (Buffer.byteLength(frame) > MAX_FRAME_BYTES)
-          throw new Error("Frame too large.");
+        if (Buffer.byteLength(frame) > MAX_FRAME_BYTES) throw new Error("Frame too large.");
         this.length = 0;
         this.previousLf = false;
         this.betweenCr = false;
@@ -222,7 +226,14 @@ export type PeerTransportErrorCode =
   | "unsupported_protocol";
 
 /** Only fixed categories leave the transport, never OS messages or endpoint text. */
-export type PeerConnectionFailure = "timeout" | "dns" | "refused" | "network" | "tls" | "unreachable" | "invalid_response";
+export type PeerConnectionFailure =
+  | "timeout"
+  | "dns"
+  | "refused"
+  | "network"
+  | "tls"
+  | "unreachable"
+  | "invalid_response";
 
 export function peerConnectionFailure(error: unknown): PeerConnectionFailure {
   if (isPeerIdentityTlsError(error)) return "tls";
@@ -231,7 +242,11 @@ export function peerConnectionFailure(error: unknown): PeerConnectionFailure {
   if (code === "ECONNREFUSED") return "refused";
   if (code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT") return "timeout";
   if (code === "ENETUNREACH" || code === "EHOSTUNREACH" || code === "ENETDOWN") return "network";
-  if (typeof code === "string" && (code.startsWith("ERR_TLS_") || code.startsWith("ERR_SSL_") || code.startsWith("CERT_"))) return "tls";
+  if (
+    typeof code === "string" &&
+    (code.startsWith("ERR_TLS_") || code.startsWith("ERR_SSL_") || code.startsWith("CERT_"))
+  )
+    return "tls";
   return "unreachable";
 }
 
@@ -265,12 +280,13 @@ export class PeerTransportError extends Error {
           ? "The other device's identity changed. Pair it again."
           : code === "unsupported_protocol"
             ? "The other device runs an incompatible Aiden version."
-          : code === "request_failed" && remote?.message
-            ? remote.message
-          : "The other device could not complete this request.",
+            : code === "request_failed" && remote?.message
+              ? remote.message
+              : "The other device could not complete this request.",
     );
     if (options?.identitySource !== undefined) this.identitySource = options.identitySource;
-    if (options?.retryableIdentity !== undefined) this.retryableIdentity = options.retryableIdentity;
+    if (options?.retryableIdentity !== undefined)
+      this.retryableIdentity = options.retryableIdentity;
   }
 
   withRetryableIdentity(retryable: boolean): PeerTransportError {
@@ -291,24 +307,18 @@ export function parsePeerErrorEnvelope(text: string): PeerRemoteError | undefine
     const error = value?.error;
     if (!error || typeof error !== "object") return undefined;
     const code = error.code;
-    if (
-      typeof code !== "string" ||
-      !(AIDEN_REMOTE_ERROR_CODES as readonly string[]).includes(code)
-    )
+    if (typeof code !== "string" || !(AIDEN_REMOTE_ERROR_CODES as readonly string[]).includes(code))
       return undefined;
     const raw =
       error.details && typeof error.details === "object"
         ? (error.details as Record<string, unknown>)
         : {};
     const details: NonNullable<PeerRemoteError["details"]> = {};
-    if (raw.decision === "allow" || raw.decision === "deny")
-      details.decision = raw.decision;
-    if (raw.outcome === "answered" || raw.outcome === "expired")
-      details.outcome = raw.outcome;
+    if (raw.decision === "allow" || raw.decision === "deny") details.decision = raw.decision;
+    if (raw.outcome === "answered" || raw.outcome === "expired") details.outcome = raw.outcome;
     for (const key of ["resolvedAt", "currentRevision"] as const) {
       const field = raw[key];
-      if (typeof field === "string" && /^[\x21-\x7e]{1,128}$/u.test(field))
-        details[key] = field;
+      if (typeof field === "string" && /^[\x21-\x7e]{1,128}$/u.test(field)) details[key] = field;
     }
     const retryAfter = raw.retryAfterSeconds;
     if (
@@ -320,7 +330,10 @@ export function parsePeerErrorEnvelope(text: string): PeerRemoteError | undefine
       details.retryAfterSeconds = retryAfter;
     const message =
       typeof error.message === "string"
-        ? error.message.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim()
+        ? error.message
+            .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+            .replace(/\s+/gu, " ")
+            .trim()
         : "";
     return {
       code,
@@ -375,9 +388,7 @@ export function validatePeerTrust(trust: PeerTrust): PeerTrust {
     ) {
       throw new Error("Invalid server trust certificate.");
     }
-    const cert = new X509Certificate(
-      Buffer.from(trust.caCertificateDerBase64, "base64"),
-    );
+    const cert = new X509Certificate(Buffer.from(trust.caCertificateDerBase64, "base64"));
     if (!cert.ca) throw new Error("Server trust certificate must be a CA.");
   }
   return { ...trust };
@@ -396,16 +407,19 @@ export function peerRequestUrl(endpoint: string, route: string): URL {
   }
   const result = new URL(`${endpoint}${route}`);
   const base = new URL(endpoint);
-  if (
-    result.origin !== base.origin ||
-    !result.pathname.startsWith(`${base.pathname}/`)
-  ) {
+  if (result.origin !== base.origin || !result.pathname.startsWith(`${base.pathname}/`)) {
     throw new Error("Peer operation escaped its API endpoint.");
   }
   return result;
 }
 
 type ReadMode = "json" | "events" | "binary";
+
+function parseResponseEtag(header: string | undefined): string | undefined {
+  const trimmed = header?.trim();
+  if (!trimmed || trimmed.length > 256 || !/^[\x20-\x7e]+$/u.test(trimmed)) return undefined;
+  return trimmed;
+}
 
 function headers(input: PeerRequest, mode: ReadMode): Record<string, string> {
   const result: Record<string, string> = {
@@ -416,7 +430,7 @@ function headers(input: PeerRequest, mode: ReadMode): Record<string, string> {
         : mode === "binary"
           ? "image/png, image/jpeg"
           : "application/json",
-    "Accept-Encoding": "identity",
+    "Accept-Encoding": mode === "json" ? "gzip" : "identity",
   };
   if (input.credential !== undefined) {
     if (!/^[A-Za-z0-9_-]{32,256}$/u.test(input.credential))
@@ -430,10 +444,14 @@ function headers(input: PeerRequest, mode: ReadMode): Record<string, string> {
     ["Last-Event-ID", input.lastEventId],
   ] as const) {
     if (value !== undefined) {
-      if (!/^[\x21-\x7e]{1,128}$/u.test(value))
-        throw new Error("Invalid peer operation metadata.");
+      if (!/^[\x21-\x7e]{1,128}$/u.test(value)) throw new Error("Invalid peer operation metadata.");
       result[name] = value;
     }
+  }
+  if (input.ifNoneMatch !== undefined) {
+    if (!/^[\x20-\x7e]{1,256}$/u.test(input.ifNoneMatch) || input.ifNoneMatch.trim().length === 0)
+      throw new Error("Invalid peer operation metadata.");
+    result["If-None-Match"] = input.ifNoneMatch;
   }
   return result;
 }
@@ -481,12 +499,8 @@ export class PeerTransport {
       : input.body === undefined
         ? undefined
         : Buffer.from(JSON.stringify(input.body));
-    const maxBodyBytes = Math.min(
-      input.maxBodyBytes ?? MAX_JSON_BYTES,
-      MAX_PEER_UPLOAD_BYTES,
-    );
-    if (body && body.length > maxBodyBytes)
-      throw new Error("Peer request is too large.");
+    const maxBodyBytes = Math.min(input.maxBodyBytes ?? MAX_JSON_BYTES, MAX_PEER_UPLOAD_BYTES);
+    if (body && body.length > maxBodyBytes) throw new Error("Peer request is too large.");
     if (body) {
       requestHeaders["Content-Type"] = raw?.contentType ?? "application/json";
       requestHeaders["Content-Length"] = String(body.length);
@@ -501,6 +515,7 @@ export class PeerTransport {
       let settled = false;
       let deadline: ReturnType<typeof setTimeout> | undefined;
       let sessionDeadline: ReturnType<typeof setTimeout> | undefined;
+      let activeGunzip: Gunzip | undefined;
       const finish = (error?: Error, value?: unknown) => {
         if (settled) return;
         settled = true;
@@ -521,17 +536,35 @@ export class PeerTransport {
         },
         (response) => {
           const status = response.statusCode ?? 0;
+          const destroyGunzip = () => {
+            if (!activeGunzip) return;
+            response.unpipe(activeGunzip);
+            activeGunzip.destroy();
+          };
           const fail = (error: Error) => {
             finish(error);
+            destroyGunzip();
             response.destroy();
             request.destroy();
           };
           const mime = response.headers["content-type"]?.split(";")[0]?.trim();
-          if (
-            response.headers["content-encoding"] &&
-            response.headers["content-encoding"] !== "identity"
-          ) {
+          const rawEncoding = response.headers["content-encoding"]?.trim().toLowerCase();
+          const gzipped = rawEncoding === "gzip" || rawEncoding === "x-gzip";
+          if (rawEncoding && rawEncoding !== "identity" && (!gzipped || mode !== "json")) {
             fail(new PeerTransportError("invalid_response", status));
+            return;
+          }
+          const etag = mode === "json" ? parseResponseEtag(response.headers.etag) : undefined;
+          if (mode === "json" && status === 304) {
+            if (input.ifNoneMatch === undefined) {
+              fail(new PeerTransportError("invalid_response", 304));
+              return;
+            }
+            response.resume();
+            finish(undefined, {
+              notModified: true,
+              ...(etag === undefined ? {} : { etag }),
+            } satisfies PeerJsonResponse);
             return;
           }
           if (status < 200 || status >= 300) {
@@ -540,15 +573,24 @@ export class PeerTransport {
               fail(peerStatusError(status, undefined));
               return;
             }
+            // Node's streaming createGunzip ignores maxOutputLength; enforce MAX_ERROR_BYTES
+            // per 16 KiB inflate chunk below and unpipe/destroy immediately on overflow.
+            const errorSource = gzipped
+              ? createGunzip({ chunkSize: GUNZIP_CHUNK_BYTES })
+              : response;
+            if (gzipped) {
+              activeGunzip = errorSource as Gunzip;
+              response.pipe(errorSource as Gunzip);
+            }
             const chunks: Buffer[] = [];
             let size = 0;
-            response.on("data", (chunk: Buffer) => {
+            errorSource.on("data", (chunk: Buffer) => {
               if (settled) return;
               size += chunk.length;
               if (size > MAX_ERROR_BYTES) fail(peerStatusError(status, undefined));
               else chunks.push(chunk);
             });
-            response.on("end", () =>
+            errorSource.on("end", () =>
               finish(
                 peerStatusError(
                   status,
@@ -556,8 +598,13 @@ export class PeerTransport {
                 ),
               ),
             );
-            response.on("error", () => finish(peerStatusError(status, undefined)));
-            response.on("aborted", () => finish(peerStatusError(status, undefined)));
+            if (gzipped) {
+              errorSource.on("error", () => fail(peerStatusError(status, undefined)));
+            }
+            response.on("error", () => fail(peerStatusError(status, undefined)));
+            response.once("close", () => {
+              if (!response.complete) fail(peerStatusError(status, undefined));
+            });
             return;
           }
           const binaryMime = mime === "image/png" || mime === "image/jpeg";
@@ -571,33 +618,47 @@ export class PeerTransport {
             return;
           }
           const frames = streaming ? new PeerEventFrames() : undefined;
-          const frameBoundary = () => {
+          const resetDeadline = () => {
             clearTimeout(deadline);
             deadline = setTimeout(timedOut, DEADLINE_MS);
+          };
+          const frameBoundary = () => {
+            resetDeadline();
+            try {
+              input.onActivity?.();
+            } catch {
+              // An observer must not break the stream.
+            }
           };
           if (streaming) {
             // The quiet time before the first frame starts once the stream is accepted,
             // so a slow connect does not shorten it.
-            frameBoundary();
+            resetDeadline();
             try {
               input.onOpen?.();
             } catch {
               // An observer must not break the stream.
             }
           }
+          // Node's streaming createGunzip ignores maxOutputLength; enforce MAX_JSON_BYTES
+          // per 16 KiB inflate chunk below and unpipe/destroy immediately on overflow.
+          const bodySource =
+            gzipped && status !== 204 ? createGunzip({ chunkSize: GUNZIP_CHUNK_BYTES }) : response;
+          if (gzipped && status !== 204) {
+            activeGunzip = bodySource as Gunzip;
+            response.pipe(bodySource as Gunzip);
+          }
           const decoder = new TextDecoder("utf-8", { fatal: true });
           const binary: Buffer[] = [];
           let text = "";
           let bytes = 0;
-          response.on("data", (chunk: Buffer) => {
+          bodySource.on("data", (chunk: Buffer) => {
             if (settled) return;
             try {
               bytes += chunk.length;
-              if (mode === "json" && bytes > MAX_JSON_BYTES)
-                throw new Error("Response too large.");
+              if (mode === "json" && bytes > MAX_JSON_BYTES) throw new Error("Response too large.");
               if (mode === "binary") {
-                if (bytes > MAX_PEER_BINARY_BYTES)
-                  throw new Error("Response too large.");
+                if (bytes > MAX_PEER_BINARY_BYTES) throw new Error("Response too large.");
                 binary.push(chunk);
               } else if (frames && onFrame) {
                 frames.push(chunk, onFrame, frameBoundary);
@@ -606,7 +667,7 @@ export class PeerTransport {
               fail(new PeerTransportError("invalid_response", status));
             }
           });
-          response.on("end", () => {
+          bodySource.on("end", () => {
             try {
               if (mode === "binary") {
                 if (status === 204 || !mime) throw new Error("Empty binary body.");
@@ -622,34 +683,48 @@ export class PeerTransport {
                 undefined,
                 streaming
                   ? ({ reason: "eof" } satisfies PeerStreamEnd)
-                  : status === 204
-                    ? undefined
-                    : parseAidenRemoteJson(text, "peer response"),
+                  : ({
+                      notModified: false,
+                      value:
+                        status === 204 ? undefined : parseAidenRemoteJson(text, "peer response"),
+                      ...(etag === undefined ? {} : { etag }),
+                      bytes,
+                    } satisfies PeerJsonResponse),
               );
             } catch {
               fail(new PeerTransportError("invalid_response", status));
             }
           });
-          response.on("error", () =>
-            finish(new PeerTransportError("unavailable")),
-          );
-          response.on("aborted", () =>
-            finish(new PeerTransportError("unavailable")),
-          );
+          if (gzipped && status !== 204) {
+            bodySource.on("error", () => fail(new PeerTransportError("invalid_response", status)));
+          }
+          response.on("error", () => {
+            destroyGunzip();
+            finish(new PeerTransportError("unavailable"));
+          });
+          response.once("close", () => {
+            if (!response.complete) {
+              destroyGunzip();
+              finish(new PeerTransportError("unavailable"));
+            }
+          });
         },
       );
       const abort = () => {
         finish(new PeerTransportError("unavailable"));
+        activeGunzip?.destroy();
         request.destroy();
       };
       const capped = () => {
         // The cap is a scheduled end, not a failure: the caller resumes from its cursor.
         finish(undefined, { reason: "capped" } satisfies PeerStreamEnd);
+        activeGunzip?.destroy();
         request.destroy();
       };
       input.signal?.addEventListener("abort", abort, { once: true });
       const timedOut = () => {
         finish(new PeerTransportError("unavailable", undefined, undefined, "timeout"));
+        activeGunzip?.destroy();
         request.destroy();
       };
       request.on("error", (error: Error & { code?: unknown }) => {
@@ -671,16 +746,18 @@ export class PeerTransport {
     });
   }
 
-  json(input: PeerRequest): Promise<unknown> {
-    return this.read(input, "json");
+  jsonResponse(input: PeerRequest): Promise<PeerJsonResponse> {
+    return this.read(input, "json") as Promise<PeerJsonResponse>;
+  }
+  async json(input: PeerRequest): Promise<unknown> {
+    const result = await this.jsonResponse(input);
+    if (result.notModified) throw new PeerTransportError("invalid_response", 304);
+    return result.value;
   }
   binary(input: PeerRequest): Promise<PeerBinary> {
     return this.read(input, "binary") as Promise<PeerBinary>;
   }
-  events(
-    input: PeerRequest,
-    onFrame: (frame: string) => void,
-  ): Promise<PeerStreamEnd> {
+  events(input: PeerRequest, onFrame: (frame: string) => void): Promise<PeerStreamEnd> {
     return this.read(input, "events", onFrame) as Promise<PeerStreamEnd>;
   }
 }

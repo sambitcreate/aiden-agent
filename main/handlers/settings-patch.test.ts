@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseSettingsPatch } from "./settings-patch.js";
 
-const parse = (patch: unknown, platform: NodeJS.Platform = "darwin") => parseSettingsPatch(patch, platform);
+const parse = (patch: unknown, platform: NodeJS.Platform = "darwin") =>
+  parseSettingsPatch(patch, platform);
 
 test("rejects a patch that is not an object", () => {
   for (const patch of [null, undefined, "x", 1, true]) {
@@ -45,6 +46,7 @@ test("copies valid simple fields", () => {
     quickChatKeepOpenOnBlur: true,
     botBubblesEnabled: false,
     botBubblesFloatOverApps: true,
+    notificationPreviews: false,
     skillsEnabled: true,
     dictationAccelerator: "F5",
     chatTitleProviderId: "chat-model",
@@ -79,6 +81,7 @@ test("copies valid simple fields", () => {
     quickChatKeepOpenOnBlur: true,
     botBubblesEnabled: false,
     botBubblesFloatOverApps: true,
+    notificationPreviews: false,
     skillsEnabled: true,
     dictationAccelerator: "F5",
     chatTitleProviderId: "chat-model",
@@ -127,6 +130,7 @@ test("throws a field-specific error on a wrong type for strict fields", () => {
     ["quickChatKeepOpenOnBlur", "x", "Invalid Quick Chat blur setting."],
     ["botBubblesEnabled", 1, "Invalid Bot bubbles setting."],
     ["botBubblesFloatOverApps", "x", "Invalid Bot bubbles setting."],
+    ["notificationPreviews", "no", "Invalid notification previews setting."],
     ["skillsEnabled", "x", "Invalid skills enabled setting."],
   ];
   for (const [key, value, message] of cases) {
@@ -141,10 +145,15 @@ test("with several invalid fields the first one checked is reported", () => {
   assert.throws(() => parse({ childChats: 1, botMessaging: 1, cacheWarmingEnabled: 1 }), {
     message: "Invalid cache warming setting.",
   });
-  assert.throws(() => parse({ childChats: 1, botMessaging: 1 }), { message: "Invalid Bot messaging setting." });
-  assert.throws(() => parse({ botBubblesEnabled: 1, quickChatKeepOpenOnBlur: 1, aidenLiveEnabled: 1 }), {
-    message: "Invalid Aiden Live setting.",
+  assert.throws(() => parse({ childChats: 1, botMessaging: 1 }), {
+    message: "Invalid Bot messaging setting.",
   });
+  assert.throws(
+    () => parse({ botBubblesEnabled: 1, quickChatKeepOpenOnBlur: 1, aidenLiveEnabled: 1 }),
+    {
+      message: "Invalid Aiden Live setting.",
+    },
+  );
   assert.throws(() => parse({ computerUseAlwaysAllow: 1, spendingLimits: "x" }), {
     message: "Invalid spending limits.",
   });
@@ -162,7 +171,9 @@ test("lastWorkspaceId is kept only when short and free of NUL", () => {
 
 test("the legacy Bot routines switch can only be turned off", () => {
   assert.deepEqual(parse({ botRoutinesGoAhead: false }).settings, { botRoutinesGoAhead: false });
-  assert.throws(() => parse({ botRoutinesGoAhead: "false" }), { message: "Invalid Bot routines setting." });
+  assert.throws(() => parse({ botRoutinesGoAhead: "false" }), {
+    message: "Invalid Bot routines setting.",
+  });
 });
 
 test("Apple Foundation Models titles are accepted only on macOS", () => {
@@ -176,11 +187,16 @@ test("Apple Foundation Models titles are accepted only on macOS", () => {
 });
 
 test("dictation History settings accept only the offered choices", () => {
-  assert.deepEqual(parse({ dictationHistoryRetention: "30d", dictationHistoryAudio: "all" }).settings, {
-    dictationHistoryRetention: "30d",
-    dictationHistoryAudio: "all",
+  assert.deepEqual(
+    parse({ dictationHistoryRetention: "30d", dictationHistoryAudio: "all" }).settings,
+    {
+      dictationHistoryRetention: "30d",
+      dictationHistoryAudio: "all",
+    },
+  );
+  assert.deepEqual(parse({ dictationHistoryRetention: "off" }).settings, {
+    dictationHistoryRetention: "off",
   });
-  assert.deepEqual(parse({ dictationHistoryRetention: "off" }).settings, { dictationHistoryRetention: "off" });
   assert.throws(() => parse({ dictationHistoryRetention: "365d" }), /retention/u);
   assert.throws(() => parse({ dictationHistoryRetention: 7 }), /retention/u);
   assert.throws(() => parse({ dictationHistoryAudio: "some" }), /audio/u);

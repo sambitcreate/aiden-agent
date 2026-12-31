@@ -9,7 +9,7 @@ import type { BotMemoryTarget } from "../../../renderer/shared/bot-memory.js";
 
 /** Shown to the Bot when such an entry is refused. */
 export const BOT_MEMORY_REACH_OUT_CLAIM_ERROR =
-  "Not saved: it isn't true. You can arrange future turns in this chat with the routines tool (load it with load_tools if it isn't declared yet) and set wake-ups, so you can message the person first at a scheduled time. If a saved entry says otherwise, remove it.";
+  "Not saved: it isn't true. You can arrange future turns in this chat with the routines tool and set wake-ups, so you can message the person first at a scheduled time. If a saved entry says otherwise, remove it.";
 
 const NEGATION = String.raw`(?:can't|cant|cannot|can not|unable to|not able to|(?:have|has) no (?:way|ability|means) to|(?:don't|doesn't|do not|does not) have (?:a way|the ability|any way|the means) to|won't be able to|will not be able to)`;
 
@@ -33,7 +33,10 @@ const ABILITIES = [
 ];
 
 const claim = (subject: string) =>
-  new RegExp(String.raw`${subject}(?:really |actually |still |simply |just )?${NEGATION} (?:${ABILITIES.join("|")})`, "u");
+  new RegExp(
+    String.raw`${subject}(?:really |actually |still |simply |just )?${NEGATION} (?:${ABILITIES.join("|")})`,
+    "u",
+  );
 const NOTE_CLAIM = claim(NOTE_SUBJECT);
 const USER_CLAIM = claim(BOT_SUBJECT);
 
@@ -42,7 +45,10 @@ const USER_CLAIM = claim(BOT_SUBJECT);
  * message first. Entries about the person ('user') are written about them
  * ("Can't start conversations at work."), so there it takes the Bot as subject.
  */
-export function botMemoryClaimsNoReachOut(text: string, target: BotMemoryTarget = "memory"): boolean {
+export function botMemoryClaimsNoReachOut(
+  text: string,
+  target: BotMemoryTarget = "memory",
+): boolean {
   const normalized = text
     .normalize("NFKC")
     .toLowerCase()

@@ -1,4 +1,5 @@
 import { configStore } from "./config-store.js";
+import { ipcMain } from "../platform.js";
 import {
   discoverSkillCandidates,
   discoverSkillCandidatesWithCachedGlobals,
@@ -15,7 +16,12 @@ import { designModeEnabled } from "./studio/feature-flags.js";
 export const skillRegistry = new SkillRegistry({
   listBuiltin: async () => [
     { ...AIDEN_APP_SKILL, stableId: "builtin:aiden-app", source: "builtin", enabled: true },
-    { ...AIDEN_ARTIFACTS_SKILL, stableId: AIDEN_ARTIFACTS_SKILL_ID, source: "builtin", enabled: true },
+    {
+      ...AIDEN_ARTIFACTS_SKILL,
+      stableId: AIDEN_ARTIFACTS_SKILL_ID,
+      source: "builtin",
+      enabled: true,
+    },
     { ...AIDEN_HOOKS_SKILL, stableId: AIDEN_HOOKS_SKILL_ID, source: "builtin", enabled: true },
     // Gone only while AIDEN_DESIGN_MODE=0 turns design mode off.
     ...designCanvasSkills({ designMode: designModeEnabled() }),
@@ -24,9 +30,15 @@ export const skillRegistry = new SkillRegistry({
   getWorkspace: (id) => configStore.getWorkspace(id),
   listConfigured: () => configStore.listSkills(),
   discover: (workspaceRoot) => discoverSkillCandidates(workspaceRoot),
-  discoverWithCachedGlobals: (workspaceRoot) => discoverSkillCandidatesWithCachedGlobals(workspaceRoot),
+  discoverWithCachedGlobals: (workspaceRoot) =>
+    discoverSkillCandidatesWithCachedGlobals(workspaceRoot),
   onInvalidate: invalidateSkillDiscoveryCache,
 });
+
+/** Broadcast explicit skill mutations to renderer windows (never called on disabled read paths). */
+export function publishSkillsChanged(): void {
+  ipcMain.broadcast("skills:changed", {});
+}
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
 registerLoadedSubsystem("skillRegistry", skillRegistry);

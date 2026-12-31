@@ -46,7 +46,10 @@ export function createAidenLoopbackPortsForTest(): AidenLoopbackPorts {
 /** Registers the port a listening server got, and returns its removal. */
 export function registerListeningPort(server: { address(): unknown }): () => void {
   const address = server.address();
-  const port = typeof address === "object" && address !== null ? (address as { port?: unknown }).port : undefined;
+  const port =
+    typeof address === "object" && address !== null
+      ? (address as { port?: unknown }).port
+      : undefined;
   if (!validPort(port)) return () => {};
   aidenLoopbackPorts.add(port);
   let removed = false;
@@ -69,7 +72,8 @@ export function registerLoopbackUrlPort(read: () => string | null | undefined): 
   let port: number | undefined;
   try {
     const url = new URL(read() ?? "");
-    if (url.protocol === "http:" && LOOPBACK_URL_HOSTS.has(url.hostname) && url.port) port = Number(url.port);
+    if (url.protocol === "http:" && LOOPBACK_URL_HOSTS.has(url.hostname) && url.port)
+      port = Number(url.port);
   } catch {
     return () => {};
   }

@@ -8,10 +8,7 @@ final class AidenNewChatUITests: XCTestCase {
     }
 
     private func openNewChat(in app: XCUIApplication) {
-        AidenStateMatrix.openArea("Workspaces", in: app)
-        let compose = app.buttons["New chat"].firstMatch
-        XCTAssertTrue(compose.waitForExistence(timeout: 15), "No New chat button")
-        compose.tap()
+        AidenStateMatrix.newChatButton(in: app, testCase: self).tap()
         XCTAssertTrue(app.buttons["newchat.start"].waitForExistence(timeout: 5), "New chat did not open")
     }
 

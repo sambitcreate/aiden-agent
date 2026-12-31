@@ -101,6 +101,7 @@ export async function writeFileAtomic(
   data: string | Uint8Array,
   options: WriteFileAtomicOptions = {},
 ): Promise<void> {
+  const hasCustomSyncFile = options.io?.syncFile !== undefined;
   const io: DurableFsIo = {
     syncFile,
     syncDirectory,
@@ -116,19 +117,16 @@ export async function writeFileAtomic(
   const staged = stagedPathFor(target);
   let published = false;
   try {
-    const handle = await fs.open(
-      staged,
-      "wx",
-      options.mode === undefined ? 0o666 : options.mode,
-    );
+    const handle = await fs.open(staged, "wx", options.mode === undefined ? 0o666 : options.mode);
     try {
       await handle.writeFile(data);
       // open()'s mode is filtered by the umask; chmod pins the requested bits.
       if (options.mode !== undefined) await handle.chmod(options.mode);
+      if (durable && !hasCustomSyncFile) await handle.sync();
     } finally {
       await handle.close();
     }
-    if (durable) await io.syncFile(staged);
+    if (durable && hasCustomSyncFile) await io.syncFile(staged);
     await options.beforePublish?.();
     options.assertCurrent?.();
     if (options.exclusive) {
@@ -163,9 +161,5 @@ export async function writeJsonAtomic(
   const { space, trailingNewline, ...writeOptions } = options;
   const serialized = JSON.stringify(value, null, space);
   if (serialized === undefined) throw new TypeError("Value is not JSON-serializable.");
-  await writeFileAtomic(
-    target,
-    trailingNewline ? `${serialized}\n` : serialized,
-    writeOptions,
-  );
+  await writeFileAtomic(target, trailingNewline ? `${serialized}\n` : serialized, writeOptions);
 }

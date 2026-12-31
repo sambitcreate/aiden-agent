@@ -6,7 +6,14 @@ import type { DesignAppsSnapshot } from "../../../renderer/shared/design-app.js"
 import { designAppLabel, designPickerApps } from "./app-labels.js";
 
 function snapshot(overrides: Partial<DesignAppsSnapshot> = {}): DesignAppsSnapshot {
-  return { workspaceId: "w", target: "single", apps: [], candidates: [], chosen: [], ...overrides } as DesignAppsSnapshot;
+  return {
+    workspaceId: "w",
+    target: "single",
+    apps: [],
+    candidates: [],
+    chosen: [],
+    ...overrides,
+  } as DesignAppsSnapshot;
 }
 
 test("designAppLabel gives a candidate's name, a started app's framework label for ., and the appRoot itself when it's not in the snapshot", () => {
@@ -15,11 +22,25 @@ test("designAppLabel gives a candidate's name, a started app's framework label f
       { appRoot: "apps/web", name: "Storefront", framework: "next", frameworkLabel: "Next.js" },
       { appRoot: "apps/docs", framework: "vite", frameworkLabel: "Vite" },
     ] as DesignAppsSnapshot["candidates"],
-    apps: [{ workspaceId: "w", appRoot: ".", source: "started", frameworkLabel: "Vite", phase: "running", since: 0, revision: 1 }] as DesignAppsSnapshot["apps"],
+    apps: [
+      {
+        workspaceId: "w",
+        appRoot: ".",
+        source: "started",
+        frameworkLabel: "Vite",
+        phase: "running",
+        since: 0,
+        revision: 1,
+      },
+    ] as DesignAppsSnapshot["apps"],
     chosen: ["apps/kept"],
   });
   assert.equal(designAppLabel(named, "apps/web"), "Storefront");
-  assert.equal(designAppLabel(named, "apps/docs"), "apps/docs", "a nameless candidate other than . goes by its folder");
+  assert.equal(
+    designAppLabel(named, "apps/docs"),
+    "apps/docs",
+    "a nameless candidate other than . goes by its folder",
+  );
   assert.equal(designAppLabel(named, "."), "Vite");
   assert.equal(designAppLabel(named, "apps/kept"), "apps/kept");
   assert.equal(designAppLabel(named, "apps/gone"), "apps/gone");

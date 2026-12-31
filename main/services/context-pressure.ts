@@ -41,7 +41,10 @@ import { buildAgentTools } from "./tools.js";
 import { ambientRuntimeToolEstimate } from "./context-pressure-tools.js";
 import { mcpManager } from "./mcp.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
-import { draftUserPiMessage } from "./generation-messages.js";
+import { draftAttachmentsForProjection, draftUserPiMessage } from "./generation-messages.js";
+import { NATIVE_PDF_APIS, runtimeSupportsPdf } from "./generation-runtime.js";
+import { modelsCatalog } from "./models-catalog.js";
+import { warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
 import { RecentChatCache } from "./recent-chat-cache.js";
 import { chatPromptCacheTelemetry, forgetChatPromptCacheState } from "./chat-prompt-cache-state.js";
 
@@ -86,7 +89,10 @@ export function rememberPromptCacheRefresh(chatId: string, refresh: PromptCacheR
  */
 const promptCacheRetentions = new Map<string, PromptCacheRetentionRecord>();
 
-export function rememberPromptCacheRetention(chatId: string, record: PromptCacheRetentionRecord): void {
+export function rememberPromptCacheRetention(
+  chatId: string,
+  record: PromptCacheRetentionRecord,
+): void {
   promptCacheRetentions.set(chatId, record);
 }
 
@@ -125,31 +131,10 @@ interface DraftContextPressureSelection {
   attachments?: {
     id: string;
     name: string;
-    kind: "image" | "text";
+    kind: "image" | "text" | "document";
     mimeType: string;
     textLength?: number;
   }[];
-}
-
-/**
- * Rebuild a draft attachment descriptor into the shape `draftUserPiMessage`
- * consumes. The estimator prices each image part flat and each text
- * attachment by character count, so only the payload lengths need to match —
- * never the bytes themselves.
- */
-function draftAttachmentsForProjection(
-  attachments: DraftContextPressureSelection["attachments"],
-): Parameters<typeof draftUserPiMessage>[1] {
-  return attachments?.map((attachment) => ({
-    id: attachment.id,
-    name: attachment.name,
-    mimeType: attachment.mimeType,
-    kind: attachment.kind,
-    size: attachment.textLength ?? 0,
-    ...(attachment.kind === "image"
-      ? { data: "x" }
-      : { text: "x".repeat(attachment.textLength ?? 0) }),
-  }));
 }
 
 /**
@@ -180,30 +165,42 @@ async function ambientContextOptions(
   chatId: string,
   contextWindow: number,
   supportsImages: boolean,
+  existing?: {
+    chat: NonNullable<Awaited<ReturnType<typeof chatStore.getWithImageReferences>>>;
+    scope: Awaited<ReturnType<typeof currentInstructionScope>>;
+  },
 ): Promise<GenerationContextOptions | undefined> {
   // Only the chat's settings are needed here, so leave stored image files unread.
-  const chat = await chatStore.getWithImageReferences(chatId);
+  const chat = existing?.chat ?? (await chatStore.getWithImageReferences(chatId));
   if (!chat) return undefined;
   const { workspaceId, workspace, folderPath, permission, instructionRoots } =
-    await currentInstructionScope(chat.workspaceId);
+    existing?.scope ?? (await currentInstructionScope(chat.workspaceId));
   const instructionFingerprint = await agentsInstructionFingerprint(instructionRoots);
   const key = `${contextWindow}:${supportsImages}:${workspaceId ?? ""}:${folderPath ?? ""}:${permission}:${instructionFingerprint}:${JSON.stringify(workspace?.disabledSkills ?? [])}`;
   // Codemode turns declare codemode/tool_search instead of MCP tools (except
   // "Always visible" servers); other turns declare the MCP tools this process
   // already built (never connecting).
   const codemode = Boolean(workspaceId && folderPath) && permission !== "none";
-  const withRuntimeTools = async (options: GenerationContextOptions): Promise<GenerationContextOptions> => {
-    const mcpTools = await configStore.listMcpServers()
-      .then((servers) => mcpManager.peekBuiltTools(
-        withoutWorkspaceDisabledMcpServers(servers, workspace?.disabledMcpServerIds)
-          .filter((server) => server.enabled && mcpServerOffersTools(server))
-          .map((server) => server.id),
-      ))
+  const withRuntimeTools = async (
+    options: GenerationContextOptions,
+  ): Promise<GenerationContextOptions> => {
+    const mcpTools = await configStore
+      .listMcpServers()
+      .then((servers) =>
+        mcpManager.peekBuiltTools(
+          withoutWorkspaceDisabledMcpServers(servers, workspace?.disabledMcpServerIds, workspaceId)
+            .filter((server) => server.enabled && mcpServerOffersTools(server))
+            .map((server) => server.id),
+        ),
+      )
       .catch(() => []);
     const extra = ambientRuntimeToolEstimate({ codemode, mcpTools });
     if (!extra.length) return options;
     const names = new Set(options.tools.map((tool) => tool.name));
-    return { ...options, tools: [...options.tools, ...extra.filter((tool) => !names.has(tool.name))] };
+    return {
+      ...options,
+      tools: [...options.tools, ...extra.filter((tool) => !names.has(tool.name))],
+    };
   };
   const cached = ambientProfiles.get(chatId);
   if (cached?.key === key) return withRuntimeTools(cached.options);
@@ -310,11 +307,34 @@ export async function chatContextPressure(
   const messages = await journalMessages(chatId, chat.createdAt);
   if (!messages) return null;
   const supportsImages = model.input.includes("image");
+  const providerConfig = await configStore.getProvider(providerId).catch(() => undefined);
+  const catalogPdfInput =
+    NATIVE_PDF_APIS.has(model.api) &&
+    supportsImages &&
+    !(model.input as readonly string[]).includes("pdf")
+      ? await modelsCatalog
+          .runtimeLimits(providerConfig ?? { id: providerId, kind: "openai", baseUrl: "" }, modelId)
+          .then((limits) => limits.input)
+          .catch(() => undefined)
+      : undefined;
+  const supportsPdf = runtimeSupportsPdf(model, catalogPdfInput);
+  if (!supportsPdf) {
+    const pdfPayloads: string[] = [];
+    for (const msg of messages) {
+      if ((msg.role === "user" || msg.role === "toolResult") && Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (part.type === "image" && part.mimeType === "application/pdf" && part.data) {
+            pdfPayloads.push(part.data);
+          }
+        }
+      }
+    }
+    if (pdfPayloads.length > 0) {
+      await warmPdfTextCacheFromBase64(pdfPayloads);
+    }
+  }
   const currentScope = await currentInstructionScope(chat.workspaceId);
-  const overrides = await configStore
-    .getProvider(providerId)
-    .then((provider) => provider?.modelMetadata?.[modelId]?.overrides)
-    .catch(() => undefined);
+  const overrides = providerConfig?.modelMetadata?.[modelId]?.overrides;
   const base =
     (await rememberedContextOptions(generationProfiles.get(chatId), {
       providerId,
@@ -324,7 +344,11 @@ export async function chatContextPressure(
       instructionRoots: currentScope.instructionRoots,
       permission: currentScope.permission,
       toolsDisabled: overrides?.toolCall === false,
-    })) ?? (await ambientContextOptions(chatId, model.contextWindow, supportsImages));
+    })) ??
+    (await ambientContextOptions(chatId, model.contextWindow, supportsImages, {
+      chat,
+      scope: currentScope,
+    }));
   if (!base) return null;
   // Keep the generation-accurate static context (tools + system prompt) while
   // overriding the fields a live model/provider change rewrites, including a
@@ -337,23 +361,43 @@ export async function chatContextPressure(
     retainsSystemUpdates: modelRetainsSystemUpdates(model),
     overrides,
   });
+  options.supportsPdf = supportsPdf;
   const settings = await configStore.getCompactionSettings();
-  options.compactionReserveTokens = configuredCompactionReserveTokens(settings.compactionModelOverrides, model, settings.compactionEngine);
+  options.compactionReserveTokens = configuredCompactionReserveTokens(
+    settings.compactionModelOverrides,
+    model,
+    settings.compactionEngine,
+  );
   const hasDraft =
     (draft?.draftText !== undefined && draft.draftText.trim() !== "") ||
     (draft?.attachments?.length ?? 0) > 0;
+  const projectedDraft = hasDraft
+    ? draftAttachmentsForProjection(draft?.attachments, supportsPdf)
+    : undefined;
   const projected = hasDraft
     ? [
         ...messages,
         draftUserPiMessage(
           draft?.draftText ?? "",
-          draftAttachmentsForProjection(draft?.attachments),
+          projectedDraft?.attachments,
           supportsImages,
+          undefined,
+          supportsPdf,
         ),
       ]
     : messages;
-  const pressure = projectChatContextPressure(projected, options);
-  const promptCache = promptCacheWindow(model, messages, promptCacheRefreshes.get(chatId), promptCacheRetentions.get(chatId));
+  const pressure = projectChatContextPressure(
+    projected,
+    options,
+    undefined,
+    projectedDraft?.extraTextChars ?? 0,
+  );
+  const promptCache = promptCacheWindow(
+    model,
+    messages,
+    promptCacheRefreshes.get(chatId),
+    promptCacheRetentions.get(chatId),
+  );
   const lastCacheMiss = lastPromptCacheMiss(chatId);
   return {
     ...pressure,
@@ -366,4 +410,3 @@ import * as loadedSubsystems from "../loaded-subsystems.js";
 loadedSubsystems.registerLoadedSubsystem?.("contextPressure", {
   forgetChatContextProfile,
 });
-

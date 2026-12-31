@@ -345,18 +345,9 @@ final class AidenInstallationStore {
               !capabilities.contains(.botWrite) || capabilities.contains(.botRead) else {
             throw AidenRemoteClientError.invalidResponse
         }
-        let progress = Set([
-            AidenRemoteCapability.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke,
-            .runsObserve, .runsControl, .simulatorsMobile, .botCards, .botActivity, .botHandoffs,
-            .botHandoffNotes, .botHandoffOnMac, .botImages, .botIssues,
-            .botWatches, .botOpenWork, .botRoutineModels, .botPeers,
-            .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
-            .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
-            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
-            .liveVoice,
-        ]).union(AidenRemoteCapability.botUX)
-        let existingNonProgress = Set(installations[index].deviceCapabilities).subtracting(progress)
-        guard existingNonProgress == Set(capabilities).subtracting(progress) else {
+        let negotiable = AidenRemoteCapability.negotiable
+        let existingNonNegotiable = Set(installations[index].deviceCapabilities).subtracting(negotiable)
+        guard existingNonNegotiable == Set(capabilities).subtracting(negotiable) else {
             throw AidenRemoteClientError.invalidResponse
         }
         let previousInstallations = installations

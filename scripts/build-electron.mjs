@@ -1,10 +1,12 @@
-/* global console, URL */
 import { build } from "esbuild";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import { analyticsBuildConfigPlugin, resolveAnalyticsBuildConfig } from "./analytics-build-config.mjs";
+import {
+  analyticsBuildConfigPlugin,
+  resolveAnalyticsBuildConfig,
+} from "./analytics-build-config.mjs";
 
 /**
  * Removes prior `.js` and `.map` build outputs from `outdir` before emitting
@@ -59,6 +61,20 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
       ...common,
       entryPoints: ["main/services/design-canvas/design-md/lint-worker.ts"],
       outfile: "build/main/design-md-lint-worker.js",
+      format: "esm",
+      packages: "external",
+    },
+    {
+      ...common,
+      entryPoints: ["main/services/bot-runtime/sqlite-preflight-worker.ts"],
+      outfile: "build/main/sqlite-preflight-worker.js",
+      format: "esm",
+      packages: "external",
+    },
+    {
+      ...common,
+      entryPoints: ["main/services/memory-fts-indexer-worker.ts"],
+      outfile: "build/main/memory-fts-indexer-worker.js",
       format: "esm",
       packages: "external",
     },
@@ -172,7 +188,11 @@ export function assertNoEmptyMainChunks(outdir = "build/main") {
   }
 }
 
-export async function buildElectronBundles({ production = false, analytics, mainOutdir = "build/main" } = {}) {
+export async function buildElectronBundles({
+  production = false,
+  analytics,
+  mainOutdir = "build/main",
+} = {}) {
   cleanMainBuildOutput(mainOutdir);
   await Promise.all(
     electronBuildOptions({ production, analytics }).map((options) => {

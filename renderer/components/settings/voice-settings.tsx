@@ -16,20 +16,23 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
 } from "../ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { settingsApi } from "../../lib/ipc";
-import {
-  queryKeys,
-  useLocalModels,
-  useProviders,
-  useSettings,
-  useVoiceResolution,
-} from "../../lib/queries";
-import type { GeminiUsageScope, LocalVoiceModel, VoiceProvider } from "../../lib/types";
+import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useLocalModels, useVoiceResolution } from "../../lib/queries-settings";
+import type {
+  AppSettings,
+  GeminiUsageScope,
+  LocalVoiceModel,
+  VoiceProvider,
+} from "../../lib/types";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { GOOGLE_PROVIDER_ID } from "../../shared/google-provider";
 import { defaultGeminiUsageScope } from "../../shared/gemini-usage-scope";
 import {
@@ -42,18 +45,42 @@ import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 import { DictationDictionarySettings } from "./dictation-dictionary-settings";
 import { DictationVocabularySettings } from "./dictation-vocabulary-settings";
 import { DictationHistorySettings } from "./dictation-history-settings";
+import { parseDictationDictionary } from "../../shared/dictation-dictionary";
+import { parseDictationVocabulary } from "../../shared/dictation-vocabulary";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { LocalVoiceSettings } from "./local-voice-settings";
+import { ModelManagerView } from "./model-manager-view";
+import { useSettingsSubpage } from "./settings-page";
 import { automaticVoiceCaption, effectiveLocalModelId } from "../../shared/voice-provider";
-import { effectiveLanguage, effectiveTask, normalizeLanguageIntent } from "../../shared/voice-language";
+import {
+  effectiveLanguage,
+  effectiveTask,
+  normalizeLanguageIntent,
+} from "../../shared/voice-language";
 
 import { localComputerNoun } from "../../shared/computer-noun";
 const AUTOMATIC = "automatic";
 const AUTO_LANGUAGE = "auto";
 /** Languages offered for cloud transcription; both providers detect others. */
 const CLOUD_LANGUAGES = [
-  "en", "es", "fr", "de", "it", "pt", "nl", "ja", "ko", "zh", "hi", "ar", "ru", "pl", "tr", "uk", "sv",
+  "en",
+  "es",
+  "fr",
+  "de",
+  "it",
+  "pt",
+  "nl",
+  "ja",
+  "ko",
+  "zh",
+  "hi",
+  "ar",
+  "ru",
+  "pl",
+  "tr",
+  "uk",
+  "sv",
 ] as const;
 
 let languageNames: Intl.DisplayNames | null | undefined;
@@ -81,22 +108,51 @@ function languageFallbackCaption(model: LocalVoiceModel, intent: string): string
   return `${model.name} doesn't support ${languageName(intent)}. Using ${using}.`;
 }
 
+function VocabularyDisclosure() {
+  const settings = useSettings();
+  const wordCount = React.useMemo(
+    () => parseDictationVocabulary(settings.data?.dictationVocabulary).length,
+    [settings.data?.dictationVocabulary],
+  );
+  const replacementCount = React.useMemo(
+    () => parseDictationDictionary(settings.data?.dictationDictionary).length,
+    [settings.data?.dictationDictionary],
+  );
+  const summary = `${wordCount} ${wordCount === 1 ? "custom word" : "custom words"} · ${replacementCount} ${replacementCount === 1 ? "replacement" : "replacements"}`;
+
+  return (
+    <SettingsDisclosure title="Vocabulary" summary={summary}>
+      <DictationVocabularySettings />
+      <DictationDictionarySettings />
+    </SettingsDisclosure>
+  );
+}
+
 export function VoiceSettings() {
+  const subpage = useSettingsSubpage();
+
+  if (subpage.current?.id === "models") {
+    return <ModelManagerView onBack={() => subpage.pop()} />;
+  }
+
   return (
     <>
-      <VoiceInputSettings />
+      <VoiceInputSettings
+        onManageModels={() =>
+          subpage.push("models", {
+            returnFocus: () => document.getElementById("voice-manage-models"),
+          })
+        }
+      />
       <DictationShortcutSettings />
-      <FieldSet title="Vocabulary">
-        <DictationVocabularySettings />
-        <DictationDictionarySettings />
-      </FieldSet>
+      <VocabularyDisclosure />
       <DictationHistorySettings />
     </>
   );
 }
 
 /** Provider, language and translation rows, plus the on-device engine when it applies. */
-export function VoiceInputSettings() {
+export function VoiceInputSettings({ onManageModels }: { onManageModels?: () => void } = {}) {
   const { platform } = useAppCapabilities();
   const qc = useQueryClient();
   const settings = useSettings();
@@ -143,12 +199,15 @@ export function VoiceInputSettings() {
       ? offeredLanguages
       : [...offeredLanguages, language];
   const languageCaption =
-    activeLocal && language !== AUTO_LANGUAGE ? languageFallbackCaption(activeLocal, language) : null;
+    activeLocal && language !== AUTO_LANGUAGE
+      ? languageFallbackCaption(activeLocal, language)
+      : null;
   const canTranslate = activeLocal?.capabilities.translateToEnglish === true;
   // Translation runs only from a known non-English source, exactly as the worker decides.
   const translateApplies =
     activeLocal !== undefined &&
-    effectiveTask(activeLocal, true, effectiveLanguage(activeLocal, language).language) === "translate";
+    effectiveTask(activeLocal, true, effectiveLanguage(activeLocal, language).language) ===
+      "translate";
   const languageDescription = !activeLocal
     ? "The language you speak. Automatic lets the provider detect it."
     : activeLocal.capabilities.autoDetect
@@ -162,25 +221,23 @@ export function VoiceInputSettings() {
   const [geminiBusy, setGeminiBusy] = React.useState(false);
   const [geminiError, setGeminiError] = React.useState<string | null>(null);
 
-  const patch = async (next: {
-    voiceProvider?: VoiceProvider | null;
-    voiceModel?: string;
-    voiceLanguage?: string;
-    voiceTranslateToEnglish?: boolean;
-  }) => {
-    await settingsApi.set(next);
-    await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
-  };
+  // Voice processing location is a privacy choice: wait for main to confirm
+  // before showing the new provider.
+  const saveState = useSettingsSave({
+    optimistic: false,
+    afterSave: () => qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
+  });
 
-  /** Saves one voice preference, telling the user when it didn't stick. */
-  const savePreference = async (next: Parameters<typeof patch>[0], failure: string) => {
-    try {
-      await patch(next);
-    } catch {
-      toast.error(failure);
-    }
-  };
+  /** Saves one voice preference, showing an inline retry banner when it didn't stick. */
+  const savePreference = (
+    next: {
+      voiceProvider?: VoiceProvider | null;
+      voiceModel?: string;
+      voiceLanguage?: string;
+      voiceTranslateToEnglish?: boolean;
+    },
+    failure: string,
+  ) => saveState.save(next as Partial<AppSettings>, failure);
 
   const openGeminiSetup = () => {
     setGeminiScope(
@@ -244,7 +301,10 @@ export function VoiceInputSettings() {
     else {
       const cloudProvider = p as CloudVoiceProvider;
       void savePreference(
-        { voiceProvider: cloudProvider, voiceModel: resolveCloudVoiceModel(cloudProvider, undefined) },
+        {
+          voiceProvider: cloudProvider,
+          voiceModel: resolveCloudVoiceModel(cloudProvider, undefined),
+        },
         failure,
       );
     }
@@ -252,6 +312,7 @@ export function VoiceInputSettings() {
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       <FieldSet title="Use your voice">
         <Field
           label="Where should your voice be processed?"
@@ -294,15 +355,15 @@ export function VoiceInputSettings() {
             ) : null}
           </div>
         </Field>
-        <Field
-          label="Language"
-          description={languageDescription}
-        >
+        <Field label="Language" description={languageDescription}>
           <div className="flex w-full flex-col">
             <Select
               value={language}
               onValueChange={(value) =>
-                void savePreference({ voiceLanguage: value }, "Aiden couldn’t change the voice language.")
+                void savePreference(
+                  { voiceLanguage: value },
+                  "Aiden couldn’t change the voice language.",
+                )
               }
             >
               <SelectTrigger size="small" aria-label="Language">
@@ -351,7 +412,10 @@ export function VoiceInputSettings() {
             <Select
               value={model}
               onValueChange={(v) =>
-                void savePreference({ voiceModel: v }, "Aiden couldn’t change the transcription model.")
+                void savePreference(
+                  { voiceModel: v },
+                  "Aiden couldn’t change the transcription model.",
+                )
               }
             >
               <SelectTrigger size="small" aria-label="Model">
@@ -369,7 +433,9 @@ export function VoiceInputSettings() {
         ) : null}
       </FieldSet>
 
-      {explicit === "local" || explicit === undefined ? <LocalVoiceSettings /> : null}
+      {explicit === "local" || explicit === undefined ? (
+        <LocalVoiceSettings onManageModels={onManageModels} />
+      ) : null}
 
       <GeminiVoiceSetupDialog
         open={geminiDialogOpen}

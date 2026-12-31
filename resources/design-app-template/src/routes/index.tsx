@@ -10,12 +10,22 @@ const sizes = [
 
 export default function Home() {
   return (
-    <main style={{ maxWidth: 720, margin: "0 auto", padding: "var(--spacing-xl) var(--spacing-lg)" }}>
+    <main
+      style={{ maxWidth: 720, margin: "0 auto", padding: "var(--spacing-xl) var(--spacing-lg)" }}
+    >
       <h1 style={{ fontSize: 32, fontWeight: 600, lineHeight: 1.2, margin: 0 }}>Design app</h1>
       <p style={{ color: "var(--color-muted)", marginTop: "var(--spacing-sm)" }}>
         Pages live in src/routes. Tokens come from DESIGN.md through src/theme.css.
       </p>
-      <section aria-label="Colors" style={{ display: "flex", flexWrap: "wrap", gap: "var(--spacing-md)", marginTop: "var(--spacing-xl)" }}>
+      <section
+        aria-label="Colors"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "var(--spacing-md)",
+          marginTop: "var(--spacing-xl)",
+        }}
+      >
         {colors.map((name) => (
           <figure key={name} style={{ margin: 0, width: 96 }}>
             <div
@@ -32,7 +42,10 @@ export default function Home() {
       </section>
       <section aria-label="Type scale" style={{ marginTop: "var(--spacing-xl)" }}>
         {sizes.map((step) => (
-          <p key={step.name} style={{ fontSize: step.size, fontWeight: step.weight, margin: "var(--spacing-sm) 0" }}>
+          <p
+            key={step.name}
+            style={{ fontSize: step.size, fontWeight: step.weight, margin: "var(--spacing-sm) 0" }}
+          >
             {step.name} · {step.size}px
           </p>
         ))}

@@ -52,10 +52,7 @@ import {
   type SubagentWorktreeAllocationResult,
   type SubagentWorktreeManager,
 } from "./subagent-worktree-manager.js";
-import {
-  subagentAcceptanceGatesEnabled,
-  subagentStructuredOutputEnabled,
-} from "./feature-flag.js";
+import { subagentAcceptanceGatesEnabled, subagentStructuredOutputEnabled } from "./feature-flag.js";
 import { subagentOutputSchemaDigest } from "./subagent-structured-output.js";
 import type { SubagentAcceptanceSpec } from "./subagent-acceptance-core.js";
 
@@ -105,7 +102,9 @@ export interface BackgroundRetryResumeDependencies {
     scope: { readonly chatId: string; readonly workspaceId: string },
   ) => { readonly spec?: SubagentAcceptanceSpec; readonly policyDigest: string } | undefined;
   readonly resolveResponseModelVerification?: () =>
-    | Promise<import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"]>
+    | Promise<
+        import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"]
+      >
     | import("./subagent-child-runner.js").RunSubagentChildInput["responseModelVerification"];
   readonly resolveLspPrepassEnabled?: () => Promise<boolean> | boolean;
   readonly now?: () => number;
@@ -148,9 +147,7 @@ function allocateSafeId(prefix: string, allocateUuid: () => string): string {
 
 function cumulativeTokenBudget(contextWindow: number | undefined): number {
   const perRequest =
-    Number.isSafeInteger(contextWindow) && (contextWindow ?? 0) > 0
-      ? contextWindow!
-      : 1_000_000;
+    Number.isSafeInteger(contextWindow) && (contextWindow ?? 0) > 0 ? contextWindow! : 1_000_000;
   return Math.min(
     MAX_SUBAGENT_CUMULATIVE_TOKENS,
     perRequest * SUBAGENT_CUMULATIVE_TOKEN_MULTIPLIER,
@@ -422,8 +419,8 @@ export function createBackgroundRetryResumeAdapter(
       let taskText = prior.manifest.task;
       if (input.kind === "resume") {
         const rawSeed =
-          (await dependencies.readPriorTranscript
-            ?.(scope.chatId, prior.snapshot.runId)
+          (await dependencies
+            .readPriorTranscript?.(scope.chatId, prior.snapshot.runId)
             .catch(() => undefined)) ??
           prior.terminalReport ??
           prior.snapshot.terminalMarkdown ??

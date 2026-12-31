@@ -17,7 +17,9 @@ export interface ConnectionSetupWindows {
 }
 
 /** The window that should show setup now, or null when no window is open. */
-export function connectionSetupTarget(windows: ConnectionSetupWindows): ConnectionSetupWindow | null {
+export function connectionSetupTarget(
+  windows: ConnectionSetupWindows,
+): ConnectionSetupWindow | null {
   const open = windows.all().filter((window) => !window.isDestroyed());
   const focused = open.find((window) => window.isFocused());
   if (focused) return focused;
@@ -47,5 +49,62 @@ export function createFocusHistory(limit = 32) {
     list(): readonly number[] {
       return ids;
     },
+  };
+}
+
+export interface FocusTrackedWindow {
+  readonly id: number;
+  once(event: "closed", listener: () => void): unknown;
+}
+
+export interface FocusTrackingAppEvents {
+  on(
+    event: "browser-window-focus",
+    listener: (event: unknown, window: FocusTrackedWindow) => void,
+  ): unknown;
+  removeListener(
+    event: "browser-window-focus",
+    listener: (event: unknown, window: FocusTrackedWindow) => void,
+  ): unknown;
+}
+
+export interface ConnectionSetupFocusTracker {
+  /** Attach the `browser-window-focus` listener and return an idempotent disposer. */
+  track(): () => void;
+  /** Remove the `browser-window-focus` listener if attached. */
+  dispose(): void;
+  /** True while the listener is currently attached. */
+  isTracking(): boolean;
+}
+
+export function createConnectionSetupFocusTracker(
+  appEvents: FocusTrackingAppEvents,
+  focusHistory: ReturnType<typeof createFocusHistory>,
+  isShutdownCommitted: () => boolean = () => false,
+): ConnectionSetupFocusTracker {
+  let tracking = false;
+  const onFocus = (_event: unknown, window: FocusTrackedWindow): void => {
+    const id = window.id;
+    focusHistory.focused(id);
+    window.once("closed", () => focusHistory.closed(id));
+  };
+
+  const dispose = (): void => {
+    if (!tracking) return;
+    tracking = false;
+    appEvents.removeListener("browser-window-focus", onFocus);
+  };
+
+  return {
+    track(): () => void {
+      if (isShutdownCommitted()) return () => undefined;
+      if (!tracking) {
+        tracking = true;
+        appEvents.on("browser-window-focus", onFocus);
+      }
+      return dispose;
+    },
+    dispose,
+    isTracking: () => tracking,
   };
 }

@@ -115,7 +115,7 @@ test("ordinary Ask tools retain their captured folder when approval is open", as
     const calls = [
       ["run_command", { command: "touch unapproved-effect", description: "Touch marker" }],
       ["write_file", { path: "unapproved-effect", content: "unapproved" }],
-      ["edit_file", { path: "notes.txt", old_text: "replacement", new_text: "unapproved" }],
+      ["edit_file", { path: "notes.txt", old_string: "replacement", new_string: "unapproved" }],
     ] as const;
     for (const [name, args] of calls) {
       const tool = tools.find((entry) => entry.name === name)!;
@@ -128,7 +128,10 @@ test("ordinary Ask tools retain their captured folder when approval is open", as
 });
 
 /** Runs a real tool call and reports whether it was refused (thrown or error result). */
-async function refusal(tool: AgentTool, args: Record<string, unknown>): Promise<string | undefined> {
+async function refusal(
+  tool: AgentTool,
+  args: Record<string, unknown>,
+): Promise<string | undefined> {
   try {
     const result = (await tool.execute("call", args as never)) as {
       isError?: boolean;
@@ -440,7 +443,10 @@ test("Assistant reaches connector tools only for an explicit, exact MCP grant", 
     sources,
   );
   assert.deepEqual(names(unattended), ["mcp__gmail__send_email"]);
-  assert.deepEqual(calls.mcp.map((ctx) => ctx.mcpServerIds), [["gmail"]]);
+  assert.deepEqual(
+    calls.mcp.map((ctx) => ctx.mcpServerIds),
+    [["gmail"]],
+  );
   assert.equal(calls.webSearch, 0);
 
   assert.deepEqual(

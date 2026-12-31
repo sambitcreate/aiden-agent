@@ -9,41 +9,40 @@ import { ArrowUp, Maximize2, Minus, Square, X } from "lucide-react";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { BotAvatar } from "../components/bot-avatar";
 import { MessageAttachmentPreviewProvider } from "../components/message-attachments";
-import { Button, Callout, Text, toast } from "../components/ui";
+import { Button, Callout, Text } from "../components/ui-core";
+import { toast } from "../components/ui-toast";
 import { applyBotBubbleChange, botBubblesApi } from "../lib/bot-bubbles-api";
-import { botsApi } from "../lib/ipc";
+import { botsApi } from "../lib/ipc-bots";
 import { userFacingErrorMessage } from "../lib/ipc-error";
 import { useLayer } from "../lib/layer-stack";
-import { useBot } from "../lib/queries";
+import { useBot } from "../lib/queries-bots";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
-import { useBotLive } from "../lib/use-bot-live";
+import { useBotLiveCommitted, useBotLivePartial } from "../lib/use-bot-live";
 import { botLastReplyAt, type BotPendingQuestion } from "../shared/bot-live";
 import type { AskUserQuestionResponseV1 } from "../shared/ask-user-question";
 import { botChatActivityOnDevice, showsBotToolActivity } from "../shared/bots";
 import type { BotApprovalPrompt } from "../../main/services/bot-runtime/bot-approvals";
-import { BotApprovalCard, groupBotApprovalPrompts, questionPrompt, useBotApprovals } from "../main/bots/bot-approvals";
+import {
+  BotApprovalCard,
+  groupBotApprovalPrompts,
+  questionPrompt,
+  useBotApprovals,
+} from "../main/bots/bot-approvals";
 import { botReplyQuote } from "../main/bots/bot-message-actions";
-import { botPausedText } from "../main/bots/bot-paused-card";
+import { botPausedText } from "../main/bots/bot-paused-text";
+import { BOT_BUBBLE_HIT_SELECTOR } from "./hit-selector";
 import { BOT_UNAVAILABLE_LABEL } from "../main/bots/bot-session-state";
-import { BOT_WAITING_LINE, BOT_WORKING_LINE, useBotLiveSummary } from "../main/bots/bot-sidebar-rows";
+import {
+  BOT_WAITING_LINE,
+  BOT_WORKING_LINE,
+  useBotLiveSummary,
+} from "../main/bots/bot-sidebar-rows";
 import { BotStatusLine } from "../main/bots/bot-status-line";
 import { BOT_INTERRUPTED_TEXT, TranscriptEntries } from "../main/bots/bot-transcript-entries";
 import { botSidebarPreferenceActions } from "../main/bots/use-bot-sidebar-preferences";
 import type { MiniChatPlacement } from "./head-layout";
 
-/** Selector for everything the bubble layer treats as its own (not click-through, not "outside"). */
-export const BOT_BUBBLE_HIT_SELECTOR = [
-  "[data-bubble-hit]",
-  '[data-slot="popover-content"]',
-  '[role="menu"]',
-  "[data-sonner-toaster]",
-  // An image's full view (and any other dialog) opened from the chat.
-  // check-aiden-rules: allow no-dialog-dom-sniff hit-testing what is under the pointer (closest()), not asking whether a dialog is open
-  '[data-slot="dialog-content"]',
-  '[data-slot="dialog-overlay"]',
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-].join(", ");
+export { BOT_BUBBLE_HIT_SELECTOR };
 
 /** The mini chat's exit is over by now even if no animation end was heard. */
 export const MINI_CHAT_EXIT_FALLBACK_MS = 400;
@@ -58,6 +57,23 @@ function rectOf(element: HTMLElement | null) {
 function report(change: Promise<unknown>, fallback: string) {
   void change.catch((error: unknown) => toast.error(userFacingErrorMessage(error, fallback)));
 }
+
+const BotMiniChatPartialScrollPin = React.memo(function BotMiniChatPartialScrollPin({
+  botId,
+  scrollRef,
+  pinnedToEnd,
+}: {
+  botId: string;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  pinnedToEnd: React.RefObject<boolean>;
+}) {
+  const partial = useBotLivePartial(botId);
+  React.useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller && pinnedToEnd.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [partial, pinnedToEnd, scrollRef]);
+  return null;
+});
 
 export function BotBubbleMiniChat({
   botId,
@@ -82,7 +98,7 @@ export function BotBubbleMiniChat({
   offerAuto?: boolean;
 }) {
   const bot = useBot(botId);
-  const live = useBotLive(botId);
+  const live = useBotLiveCommitted(botId);
   const summary = useBotLiveSummary(botId);
   const toolActivitySetting = useAppearancePreference("showToolActivity");
   const chatRef = React.useRef<HTMLElement | null>(null);
@@ -115,12 +131,21 @@ export function BotBubbleMiniChat({
     if (botFound && !closing) markViewed(botId, replyAt);
   }, [botFound, closing, botId, replyAt, markViewed]);
 
-  const tuck = React.useCallback(() => report(applyBotBubbleChange(botBubblesApi.open(null)), "Aiden couldn’t tuck that chat away."), []);
+  const tuck = React.useCallback(
+    () =>
+      report(applyBotBubbleChange(botBubblesApi.open(null)), "Aiden couldn’t tuck that chat away."),
+    [],
+  );
   const openInAiden = React.useCallback(
-    () => report(applyBotBubbleChange(botBubblesApi.bringBack(botId, rectOf(chatRef.current))), `Aiden couldn’t open ${name}.`),
+    () =>
+      report(
+        applyBotBubbleChange(botBubblesApi.bringBack(botId, rectOf(chatRef.current))),
+        `Aiden couldn’t open ${name}.`,
+      ),
     [botId, name],
   );
-  const closeBubble = () => report(applyBotBubbleChange(botBubblesApi.close(botId)), "Aiden couldn’t close that bubble.");
+  const closeBubble = () =>
+    report(applyBotBubbleChange(botBubblesApi.close(botId)), "Aiden couldn’t close that bubble.");
   // Opening puts the cursor in the message box; closing while the chat held focus gives it back to the head.
   React.useEffect(() => {
     if (botFound && !closing) composerRef.current?.focus({ preventScroll: true });
@@ -130,7 +155,9 @@ export function BotBubbleMiniChat({
     const chat = chatRef.current;
     const giveFocusToHead = () => {
       if (!chat?.contains(document.activeElement)) return;
-      document.querySelector<HTMLElement>(`[data-bubble-head="${botId}"]`)?.focus({ preventScroll: true });
+      document
+        .querySelector<HTMLElement>(`[data-bubble-head="${botId}"]`)
+        ?.focus({ preventScroll: true });
     };
     if (closing) giveFocusToHead();
     return closing ? undefined : giveFocusToHead;
@@ -153,13 +180,25 @@ export function BotBubbleMiniChat({
 
   // Keep the newest message in view unless the person scrolled up to read.
   const entryCount = snapshot?.entries.length ?? 0;
+  const hasPartial = Boolean(snapshot?.partial);
   React.useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (scroller && pinnedToEnd.current) scroller.scrollTop = scroller.scrollHeight;
-  }, [entryCount, snapshot?.partial, approvals.prompts.length, question?.waitId, snapshot?.activity?.phase]);
+  }, [
+    entryCount,
+    hasPartial,
+    approvals.prompts.length,
+    question?.waitId,
+    snapshot?.activity?.phase,
+  ]);
 
   const sendText = async (text: string, requestId: string) => {
-    await botsApi.send({ botId, text, requestId, ...(running ? { whenBusy: "followUp" as const } : {}) });
+    await botsApi.send({
+      botId,
+      text,
+      requestId,
+      ...(running ? { whenBusy: "followUp" as const } : {}),
+    });
   };
 
   const send = async () => {
@@ -167,7 +206,8 @@ export function BotBubbleMiniChat({
     if (!text || sending || !current) return;
     // The same words sent again after a failure replay under the first request id.
     const unsettled = unsettledSend.current;
-    const requestId = unsettled && unsettled.text === text ? unsettled.requestId : crypto.randomUUID();
+    const requestId =
+      unsettled && unsettled.text === text ? unsettled.requestId : crypto.randomUUID();
     unsettledSend.current = null;
     setSending(true);
     setSendError(null);
@@ -226,9 +266,15 @@ export function BotBubbleMiniChat({
   const stop = () => report(botsApi.stop(botId), `Aiden couldn’t stop ${name}.`);
 
   /** One answer for a group of identical waiting calls; only the waits it decided leave. */
-  const answerApprovalGroup = async (group: readonly BotApprovalPrompt[], decision: "allow" | "deny", scope?: "always") => {
+  const answerApprovalGroup = async (
+    group: readonly BotApprovalPrompt[],
+    decision: "allow" | "deny",
+    scope?: "always",
+  ) => {
     const results = await Promise.allSettled(
-      group.map((prompt, index) => botsApi.approve(prompt.waitId, decision, index === 0 ? scope : undefined)),
+      group.map((prompt, index) =>
+        botsApi.approve(prompt.waitId, decision, index === 0 ? scope : undefined),
+      ),
     );
     const decided = (index: number) => {
       const result = results[index];
@@ -244,7 +290,10 @@ export function BotBubbleMiniChat({
     });
   };
 
-  const answerQuestion = async (pending: BotPendingQuestion, response: AskUserQuestionResponseV1) => {
+  const answerQuestion = async (
+    pending: BotPendingQuestion,
+    response: AskUserQuestionResponseV1,
+  ) => {
     setAnswering(true);
     try {
       const { answered } = await botsApi.answerQuestion(botId, pending.waitId, response);
@@ -260,18 +309,21 @@ export function BotBubbleMiniChat({
     showsBotToolActivity(toolActivitySetting, current ? [current] : []),
     current?.chatActivity,
   );
-  const needsYou = summary.data?.needsYou === true || question !== null || approvalGroups.length > 0;
+  const needsYou =
+    summary.data?.needsYou === true || question !== null || approvalGroups.length > 0;
   // Waits the mini chat can't answer: the person finishes them in Aiden.
   const elsewhere = snapshot
     ? Boolean(
         snapshot.handoff ||
-          snapshot.accessRequest ||
-          snapshot.plan?.status === "pending" ||
-          snapshot.entries.some(
-            (entry) =>
-              (entry.type === "issue" && entry.status === "open") ||
-              (entry.type === "settings_change" && entry.change.mode === "held" && entry.status === "pending"),
-          ),
+        snapshot.accessRequest ||
+        snapshot.plan?.status === "pending" ||
+        snapshot.entries.some(
+          (entry) =>
+            (entry.type === "issue" && entry.status === "open") ||
+            (entry.type === "settings_change" &&
+              entry.change.mode === "held" &&
+              entry.status === "pending"),
+        ),
       )
     : false;
   const stateNotice =
@@ -287,7 +339,10 @@ export function BotBubbleMiniChat({
               ? BOT_INTERRUPTED_TEXT
               : null;
   const composerBlocked =
-    state?.kind === "paused" || state?.kind === "unavailable" || state?.kind === "needs_model" || Boolean(snapshot?.handoff);
+    state?.kind === "paused" ||
+    state?.kind === "unavailable" ||
+    state?.kind === "needs_model" ||
+    Boolean(snapshot?.handoff);
   const statusText = needsYou || elsewhere ? BOT_WAITING_LINE : running ? BOT_WORKING_LINE : null;
   const firstGroup = approvalGroups[0];
 
@@ -307,13 +362,30 @@ export function BotBubbleMiniChat({
         // Its own animation only: a card or a message inside animates too.
         if (closing && event.target === event.currentTarget) onClosed?.();
       }}
-      style={{ left: placement.x, top: placement.y, width: placement.width, height: placement.height }}
+      style={{
+        left: placement.x,
+        top: placement.y,
+        width: placement.width,
+        height: placement.height,
+      }}
     >
-      <span aria-hidden="true" className="bot-bubble-caret" data-side={placement.caretSide} style={{ top: placement.caretY }} />
+      <span
+        aria-hidden="true"
+        className="bot-bubble-caret"
+        data-side={placement.caretSide}
+        style={{ top: placement.caretY }}
+      />
       <div className="bot-bubble-chat-body">
         <header className="flex shrink-0 items-center gap-2 px-3 pb-2 pt-3">
           {current ? (
-            <BotAvatar avatar={current.avatar} botId={current.id} name={name} size="small" photoLoading="immediate" working={running} />
+            <BotAvatar
+              avatar={current.avatar}
+              botId={current.id}
+              name={name}
+              size="small"
+              photoLoading="immediate"
+              working={running}
+            />
           ) : (
             <span aria-hidden="true" className="size-7 shrink-0 rounded-card bg-control" />
           )}
@@ -332,13 +404,34 @@ export function BotBubbleMiniChat({
               </Text>
             ) : null}
           </div>
-          <Button iconOnly variant="bar" size="small" aria-label="Open in Aiden" title="Open in Aiden" onClick={openInAiden}>
+          <Button
+            iconOnly
+            variant="bar"
+            size="small"
+            aria-label="Open in Aiden"
+            title="Open in Aiden"
+            onClick={openInAiden}
+          >
             <Maximize2 aria-hidden="true" />
           </Button>
-          <Button iconOnly variant="bar" size="small" aria-label="Shrink" title="Shrink" onClick={tuck}>
+          <Button
+            iconOnly
+            variant="bar"
+            size="small"
+            aria-label="Shrink"
+            title="Shrink"
+            onClick={tuck}
+          >
             <Minus aria-hidden="true" />
           </Button>
-          <Button iconOnly variant="bar" size="small" aria-label="Close bubble" title="Close bubble" onClick={closeBubble}>
+          <Button
+            iconOnly
+            variant="bar"
+            size="small"
+            aria-label="Close bubble"
+            title="Close bubble"
+            onClick={closeBubble}
+          >
             <X aria-hidden="true" />
           </Button>
         </header>
@@ -347,12 +440,17 @@ export function BotBubbleMiniChat({
           className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2"
           onScroll={(event) => {
             const scroller = event.currentTarget;
-            pinnedToEnd.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
+            pinnedToEnd.current =
+              scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
           }}
         >
           {snapshot === null ? (
             live.failed ? (
-              <Callout color="red" role="alert" className="flex-row items-center justify-between gap-2">
+              <Callout
+                color="red"
+                role="alert"
+                className="flex-row items-center justify-between gap-2"
+              >
                 <Text variant="small" color="status-red">
                   Aiden couldn’t load {name}’s chat.
                 </Text>
@@ -371,7 +469,8 @@ export function BotBubbleMiniChat({
               <TranscriptEntries
                 name={name}
                 entries={snapshot.entries}
-                partial={snapshot.partial}
+                partial={null}
+                liveBotId={botId}
                 running={running}
                 level={chatActivity.level}
                 queued={snapshot.queued ?? []}
@@ -385,6 +484,13 @@ export function BotBubbleMiniChat({
               />
             </MessageAttachmentPreviewProvider>
           )}
+          {snapshot !== null ? (
+            <BotMiniChatPartialScrollPin
+              botId={botId}
+              scrollRef={scrollRef}
+              pinnedToEnd={pinnedToEnd}
+            />
+          ) : null}
           {snapshot?.activity ? (
             <BotStatusLine activity={snapshot.activity} wording={chatActivity.wording} />
           ) : null}
@@ -429,7 +535,11 @@ export function BotBubbleMiniChat({
                 ref={composerRef}
                 rows={1}
                 aria-label={`Message ${name}`}
-                placeholder={composerBlocked ? (stateNotice ?? `Answer ${name} in Aiden first.`) : `Ask ${name}`}
+                placeholder={
+                  composerBlocked
+                    ? (stateNotice ?? `Answer ${name} in Aiden first.`)
+                    : `Ask ${name}`
+                }
                 disabled={composerBlocked || !current}
                 value={draft}
                 onChange={(event) => {
@@ -445,7 +555,14 @@ export function BotBubbleMiniChat({
                 className="bot-bubble-textarea field-sizing-content max-h-28 min-h-7 flex-1 py-1 text-regular text-primary placeholder:text-secondary"
               />
               {running && !draft.trim() ? (
-                <Button type="button" iconOnly variant="filled" size="small" aria-label={`Stop ${name}`} onClick={stop}>
+                <Button
+                  type="button"
+                  iconOnly
+                  variant="filled"
+                  size="small"
+                  aria-label={`Stop ${name}`}
+                  onClick={stop}
+                >
                   <Square aria-hidden="true" />
                 </Button>
               ) : (

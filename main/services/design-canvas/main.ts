@@ -7,7 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { findEnvKeys, getProviders } from "@earendil-works/pi-ai/compat";
 import { persistedChatWorkspaceId } from "../../../renderer/shared/chat-workspace.js";
-import { designBrowserServers, type DesignComponentDiscovery } from "../../../renderer/shared/design-app.js";
+import {
+  designBrowserServers,
+  type DesignComponentDiscovery,
+} from "../../../renderer/shared/design-app.js";
 import { app, ipcMain, logger } from "../../platform.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import { browserService } from "../browser/service.js";
@@ -17,14 +20,26 @@ import { DesignCanvasSnapshots } from "./canvas-snapshots.js";
 import { createDesignCanvasCarry } from "./carry.js";
 import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
 import { DesignModeConsent } from "./design-mode-tool.js";
-import { ATTACH_EXCLUDED_PORTS, designAppAttachDeps, type DesignAppAttachDeps } from "./app-server/app-attach.js";
+import {
+  ATTACH_EXCLUDED_PORTS,
+  designAppAttachDeps,
+  type DesignAppAttachDeps,
+} from "./app-server/app-attach.js";
 import { DesignAppConsent } from "./app-server/app-consent.js";
 import { detectWebApp } from "./app-server/app-detect.js";
-import { launchDirsUnchanged, readLaunchSurface, writtenMockLaunchFingerprint } from "./app-server/app-fingerprint.js";
+import {
+  launchDirsUnchanged,
+  readLaunchSurface,
+  writtenMockLaunchFingerprint,
+} from "./app-server/app-fingerprint.js";
 import { providerKeyNames } from "./app-server/app-launch-core.js";
 import { chooseAppPort, defaultOsPort } from "./app-server/app-ports.js";
 import { createDesignAppRecords } from "./app-server/app-records.js";
-import { DESIGN_APP_PRESENCE_GRACE_MS, DesignAppServers, type DesignAppJobs } from "./app-server/app-server-main.js";
+import {
+  DESIGN_APP_PRESENCE_GRACE_MS,
+  DesignAppServers,
+  type DesignAppJobs,
+} from "./app-server/app-server-main.js";
 import { clearAppToolchainCache, resolveDesignToolchain } from "./app-server/app-toolchain.js";
 import { readCanvasConfig, saveCanvasConfigApp } from "./canvas-config.js";
 import {
@@ -62,7 +77,12 @@ import { designGrants } from "./grants-main.js";
 import { designCanvasLoader } from "./lazy-main.js";
 import { createDesignLiveChats } from "./liveness.js";
 import * as loadedSubsystems from "../../loaded-subsystems.js";
-import { DESIGN_CANVAS_UPDATED_CHANNEL, DesignCanvasStore, DesignChatCanvases, type DesignCanvasUpdated } from "./store.js";
+import {
+  DESIGN_CANVAS_UPDATED_CHANNEL,
+  DesignCanvasStore,
+  DesignChatCanvases,
+  type DesignCanvasUpdated,
+} from "./store.js";
 import { createDesignTitleFollow } from "./title-follow.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
 import { DESIGN_FILES_CHANGED_CHANNEL, DesignFileWatcher } from "./watch.js";
@@ -71,7 +91,10 @@ import { installedAppNetwork } from "./app-frames/app-network-main.js";
 import { renderComponentSnapshot } from "./app-frames/app-export.js";
 import { DesignAppFrameErrors } from "./app-frames/app-frame-errors.js";
 import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
-import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
+import {
+  DESIGN_APP_SAVE_WATCH_OFF_CHANNEL,
+  DESIGN_APP_SAVED_CHANNEL,
+} from "../../../renderer/shared/design-canvas/app-saved.js";
 import { createComponentSnapshotQueue } from "./components/component-snapshot-queue.js";
 import {
   createComponentDiscovery,
@@ -109,7 +132,8 @@ export const designCanvasStore = new DesignChatCanvases({
     const meta = await chatStore.getMeta(chatId);
     return meta ? persistedChatWorkspaceId(meta.workspaceId) : null;
   },
-  workspaceExists: async (workspaceId) => (await configStore.getWorkspace(workspaceId)) !== undefined,
+  workspaceExists: async (workspaceId) =>
+    (await configStore.getWorkspace(workspaceId)) !== undefined,
   chatIsLive: designChatIsLive,
 });
 
@@ -153,12 +177,17 @@ export const designCanvasViews = new DesignCanvasViews({
  */
 export const designMdWatcher = new DesignMdWatcher({
   platform: process.platform,
-  workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
+  workspaceRoot: async (workspaceId) =>
+    (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
   refTargets: async (workspaceReal, appRoot, where) => {
     if (!where.file || !where.source) return [];
     const refs = await designMdReader.readComponentRefs(
       workspaceReal,
-      { path: where.file, source: where.source, ...(where.targetFile ? { targetFile: where.targetFile } : {}) },
+      {
+        path: where.file,
+        source: where.source,
+        ...(where.targetFile ? { targetFile: where.targetFile } : {}),
+      },
       appRoot,
     );
     return resolveComponentRefWatchTargets(workspaceReal, appRoot, refs);
@@ -302,7 +331,9 @@ function jobs(): DesignAppJobs {
 function presenceGraceMs(): number {
   const raw = app.isPackaged ? undefined : process.env.AIDEN_E2E_DESIGN_APP_GRACE_MS;
   const value = raw === undefined ? Number.NaN : Number(raw);
-  return Number.isFinite(value) ? Math.min(DESIGN_APP_PRESENCE_GRACE_MS, Math.max(1_000, Math.floor(value))) : DESIGN_APP_PRESENCE_GRACE_MS;
+  return Number.isFinite(value)
+    ? Math.min(DESIGN_APP_PRESENCE_GRACE_MS, Math.max(1_000, Math.floor(value)))
+    : DESIGN_APP_PRESENCE_GRACE_MS;
 }
 
 /** D6: ports never listed or attached: the fixed list, plus the dev renderer's port when one is set. */
@@ -348,13 +379,18 @@ function attachDeps(): DesignAppAttachDeps | undefined {
 
 const designAppAttach = attachDeps();
 
-const designAppRecords = createDesignAppRecords(() => path.join(app.getPath("userData"), "design-apps.json"));
+const designAppRecords = createDesignAppRecords(() =>
+  path.join(app.getPath("userData"), "design-apps.json"),
+);
 
 /** 6a: cached static `*.canvas.{tsx,jsx}` + `.aiden/canvas/setup.*` discovery (5 s TTL). */
 export const designComponentDiscovery = createComponentDiscovery();
 
 /** 6a: classifies the workspace app and discovers its `*.canvas.{tsx,jsx}` cards without running user code. */
-export async function discoverWorkspaceComponents(workspaceRoot: string, appRoot?: string): Promise<DesignComponentDiscovery> {
+export async function discoverWorkspaceComponents(
+  workspaceRoot: string,
+  appRoot?: string,
+): Promise<DesignComponentDiscovery> {
   return discoverWorkspaceComponentsWith(workspaceRoot, appRoot, {
     detect: (root) => detectWebApp(root, { stopAt: os.homedir(), homeDir: os.homedir() }),
     discover: (root, target) => designComponentDiscovery.discover(root, target),
@@ -366,7 +402,10 @@ export async function discoverWorkspaceComponentsForFile(
   workspaceRoot: string,
   relativePath: string,
 ): Promise<DesignComponentDiscovery> {
-  const detected = await detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() });
+  const detected = await detectWebApp(workspaceRoot, {
+    stopAt: os.homedir(),
+    homeDir: os.homedir(),
+  });
   const appRoot = owningAppRootForPath(detected.apps, relativePath);
   if (!appRoot) {
     return { status: "unavailable", message: "No web app found for this component file." };
@@ -384,14 +423,17 @@ export const designAppServers = new DesignAppServers({
     stopDesign: (jobId) => jobs().stopDesign(jobId),
     getDesign: (jobId) => getConnectedDesignAppJobs()?.getDesign(jobId),
     designTail: (jobId) => getConnectedDesignAppJobs()?.designTail(jobId) ?? "",
-    designSockets: (jobIds, roots) => (roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds)),
+    designSockets: (jobIds, roots) =>
+      roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds),
     readDesignLog: (jobId, options) => jobs().readDesignLog(jobId, options),
   },
   onJobChange: (listener) => subscribeDesignAppJobChanges(listener),
-  detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
+  detect: (workspaceRoot) =>
+    detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
   readConfig: readCanvasConfig,
   saveConfigApp: saveCanvasConfigApp,
-  toolchain: (detected) => resolveDesignToolchain(detected, { isPackaged: app.isPackaged, env: process.env }),
+  toolchain: (detected) =>
+    resolveDesignToolchain(detected, { isPackaged: app.isPackaged, env: process.env }),
   fingerprint: readLaunchSurface,
   dirsUnchanged: launchDirsUnchanged,
   records: designAppRecords,
@@ -402,15 +444,24 @@ export const designAppServers = new DesignAppServers({
   workspace: async (workspaceId) => {
     const workspace = await configStore.getWorkspace(workspaceId);
     if (!workspace) return undefined;
-    return { id: workspace.id, ...(workspace.folderPath ? { path: workspace.folderPath } : {}), permission: workspace.permission };
+    return {
+      id: workspace.id,
+      ...(workspace.folderPath ? { path: workspace.folderPath } : {}),
+      permission: workspace.permission,
+    };
   },
   gate: workspaceMutationGate,
   recoveryReady: designAppRecovery,
   launchEnv: () => {
     const env = agentShellCommandEnvironment();
     // pi-ai reads only set variables; every provider key name it finds is scrubbed (D7).
-    const set = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    return { env, providerKeys: providerKeyNames(env, getProviders(), (provider) => findEnvKeys(provider, set)) };
+    const set = Object.fromEntries(
+      Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    );
+    return {
+      env,
+      providerKeys: providerKeyNames(env, getProviders(), (provider) => findEnvKeys(provider, set)),
+    };
   },
   report: (event) => reportAnalyticsEvent("design_app_started", event),
   enabled: () => designLiveEnabled(),
@@ -424,16 +475,33 @@ export const designAppServers = new DesignAppServers({
 });
 
 /** 3d (S102–S115): writing, placing and reporting a design app. Nothing here runs before the scaffold card's Allow. */
-function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof DesignAppServers>[0]["scaffold"]> {
+function designAppScaffoldDeps(): NonNullable<
+  ConstructorParameters<typeof DesignAppServers>[0]["scaffold"]
+> {
   const nodeModules = e2eDesignAppNodeModules({ isPackaged: app.isPackaged, env: process.env });
   return {
-    template: () => readTemplate(designAppTemplateDir({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() })),
+    template: () =>
+      readTemplate(
+        designAppTemplateDir({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+        }),
+      ),
     config: (workspaceRoot, input) => firstMockConfig(workspaceRoot, input),
-    draft: (workspaceRoot, source) => draftMockDesignMd(workspaceRoot, source, { reader: designMdReader }),
-    write: (workspaceRoot, folder, files, options) => writeMockApp(workspaceRoot, folder, files, options),
-    ...(nodeModules ? { afterWrite: (workspaceRoot: string, folder: string) => linkDesignAppNodeModules(workspaceRoot, folder, nodeModules) } : {}),
+    draft: (workspaceRoot, source) =>
+      draftMockDesignMd(workspaceRoot, source, { reader: designMdReader }),
+    write: (workspaceRoot, folder, files, options) =>
+      writeMockApp(workspaceRoot, folder, files, options),
+    ...(nodeModules
+      ? {
+          afterWrite: (workspaceRoot: string, folder: string) =>
+            linkDesignAppNodeModules(workspaceRoot, folder, nodeModules),
+        }
+      : {}),
     // The checkout is the workspace's real path, as readLaunchSurface's is.
-    launchFingerprint: async (workspaceRoot, folder, files) => writtenMockLaunchFingerprint({ checkout: await fs.realpath(workspaceRoot), folder, files }),
+    launchFingerprint: async (workspaceRoot, folder, files) =>
+      writtenMockLaunchFingerprint({ checkout: await fs.realpath(workspaceRoot), folder, files }),
     invalidateRoots: (workspaceRoot) => designAppRoots.invalidate(workspaceRoot),
     placeHome: (input) =>
       designCanvasLoader.track(() =>
@@ -463,13 +531,20 @@ function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof Desig
               const owner = input.owner;
               if (!owner || owner.isDestroyed()) return;
               try {
-                owner.send("designCanvas:focus", { ...request, ...(input.by === "person" ? { own: true } : {}) });
+                owner.send("designCanvas:focus", {
+                  ...request,
+                  ...(input.by === "person" ? { own: true } : {}),
+                });
               } catch {
                 // The window went away; the frame is placed.
               }
             },
             // S115, call site 7: the design app's `/`, after the store commit.
-            onAppFrameAdded: (width) => reportAnalyticsEvent("design_app_frame_added", { source: input.by, device_bucket: deviceBucket(width) }),
+            onAppFrameAdded: (width) =>
+              reportAnalyticsEvent("design_app_frame_added", {
+                source: input.by,
+                device_bucket: deviceBucket(width),
+              }),
           },
         ),
       ),
@@ -485,11 +560,13 @@ export const designBoardServers = createDesignBoardServers({
     stopDesign: (jobId) => jobs().stopDesign(jobId),
     getDesign: (jobId) => getConnectedDesignAppJobs()?.getDesign(jobId),
     designTail: (jobId) => getConnectedDesignAppJobs()?.designTail(jobId) ?? "",
-    designSockets: (jobIds, roots) => (roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds)),
+    designSockets: (jobIds, roots) =>
+      roots ? jobs().designSockets(jobIds, roots) : jobs().designSockets(jobIds),
     readDesignLog: (jobId, options) => jobs().readDesignLog(jobId, options),
   },
   onJobChange: (listener) => subscribeDesignAppJobChanges(listener),
-  detect: (workspaceRoot) => detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
+  detect: (workspaceRoot) =>
+    detectWebApp(workspaceRoot, { stopAt: os.homedir(), homeDir: os.homedir() }),
   resolveRuntime: (workspaceRoot, detectedApp) =>
     resolveBoardRuntime(workspaceRoot, detectedApp, {
       runtime: {
@@ -527,14 +604,23 @@ export const designBoardServers = createDesignBoardServers({
   workspace: async (workspaceId) => {
     const workspace = await configStore.getWorkspace(workspaceId);
     if (!workspace) return undefined;
-    return { id: workspace.id, ...(workspace.folderPath ? { path: workspace.folderPath } : {}), permission: workspace.permission };
+    return {
+      id: workspace.id,
+      ...(workspace.folderPath ? { path: workspace.folderPath } : {}),
+      permission: workspace.permission,
+    };
   },
   gate: workspaceMutationGate,
   recoveryReady: designAppRecovery,
   launchEnv: () => {
     const env = agentShellCommandEnvironment();
-    const set = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    return { env, providerKeys: providerKeyNames(env, getProviders(), (provider) => findEnvKeys(provider, set)) };
+    const set = Object.fromEntries(
+      Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    );
+    return {
+      env,
+      providerKeys: providerKeyNames(env, getProviders(), (provider) => findEnvKeys(provider, set)),
+    };
   },
   userDataDir: () => app.getPath("userData"),
   runnerPath: () =>
@@ -553,7 +639,9 @@ designAppServers.onStatus((snapshot) => ipcMain.broadcast("designApp:status", sn
 // 6a: every window hears each workspace's component board status.
 designBoardServers.onStatus((snapshot) => ipcMain.broadcast("designApp:boardStatus", snapshot));
 // D12: running design apps, started and attached, lead the browser panel's Local servers.
-designAppServers.onStatus((snapshot) => browserService.setDesignServers(snapshot.workspaceId, designBrowserServers(snapshot)));
+designAppServers.onStatus((snapshot) =>
+  browserService.setDesignServers(snapshot.workspaceId, designBrowserServers(snapshot)),
+);
 
 /**
  * 4b (S150–S152, S181): one save watch per running app or component board, broadcast on
@@ -562,7 +650,8 @@ designAppServers.onStatus((snapshot) => browserService.setDesignServers(snapshot
  */
 export const designAppSaveWatcher = new DesignAppSaveWatcher({
   platform: process.platform,
-  workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
+  workspaceRoot: async (workspaceId) =>
+    (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
   readMockAliases,
   onSaved: (event) => {
     designComponentDiscovery.clear();
@@ -587,7 +676,8 @@ designBoardServers.onStatus((snapshot) => designAppFrameErrors.syncBoardStatus(s
 
 /** 6c (S443): sequential global queue for offscreen component card snapshots; zero retained PNG buffers in main. */
 export const designComponentSnapshots = createComponentSnapshotQueue({
-  render: (request, signal) => renderComponentSnapshot(request, () => installedAppNetwork()?.registry ?? null, signal),
+  render: (request, signal) =>
+    renderComponentSnapshot(request, () => installedAppNetwork()?.registry ?? null, signal),
 });
 designBoardServers.onStatus((snapshot) => designComponentSnapshots.syncBoardStatus(snapshot));
 

@@ -6,9 +6,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { claimDefaultSessionWebRequest } from "./default-session-web-request.js";
 
-type BeforeListener = ((details: unknown, callback: (response: { cancel?: boolean }) => void) => void) | null;
+type BeforeListener =
+  | ((details: unknown, callback: (response: { cancel?: boolean }) => void) => void)
+  | null;
 type HeadersListener =
-  | ((details: unknown, callback: (response: { responseHeaders?: Record<string, string[]> }) => void) => void)
+  | ((
+      details: unknown,
+      callback: (response: { responseHeaders?: Record<string, string[]> }) => void,
+    ) => void)
   | null;
 
 function fakeWebRequest() {
@@ -28,7 +33,10 @@ function fakeWebRequest() {
   return { target, calls };
 }
 
-function request(target: { before: BeforeListener }, details: Record<string, unknown> = { url: "https://example.com/" }) {
+function request(
+  target: { before: BeforeListener },
+  details: Record<string, unknown> = { url: "https://example.com/" },
+) {
   let response: { cancel?: boolean } | undefined;
   target.before!(details, (value) => (response = value));
   return response;
@@ -36,16 +44,23 @@ function request(target: { before: BeforeListener }, details: Record<string, unk
 
 function headers(target: { headers: HeadersListener }, responseHeaders: Record<string, string[]>) {
   let response: { responseHeaders?: Record<string, string[]> } | undefined;
-  target.headers!({ url: "http://127.0.0.1:5173/", responseHeaders }, (value) => (response = value));
+  target.headers!(
+    { url: "http://127.0.0.1:5173/", responseHeaders },
+    (value) => (response = value),
+  );
   return response;
 }
 
-const typed = (target: ReturnType<typeof fakeWebRequest>["target"]) => target as unknown as Parameters<typeof claimDefaultSessionWebRequest>[0];
+const typed = (target: ReturnType<typeof fakeWebRequest>["target"]) =>
+  target as unknown as Parameters<typeof claimDefaultSessionWebRequest>[0];
 
 test("a second claim of the same webRequest throws", () => {
   const { target } = fakeWebRequest();
   claimDefaultSessionWebRequest(typed(target));
-  assert.throws(() => claimDefaultSessionWebRequest(typed(target)), /already owned by default-session-web-request\.ts/u);
+  assert.throws(
+    () => claimDefaultSessionWebRequest(typed(target)),
+    /already owned by default-session-web-request\.ts/u,
+  );
 });
 
 test("with no subscriber no Electron listener is set; the first sets it and removing the last clears it", () => {
@@ -97,7 +112,10 @@ test("a throwing before-request subscriber cancels and logs once a minute; a thr
   const { target } = fakeWebRequest();
   const logged: Array<[string, Record<string, unknown>]> = [];
   let now = 0;
-  const dispatcher = claimDefaultSessionWebRequest(typed(target), { log: (event, fields) => logged.push([event, fields]), now: () => now });
+  const dispatcher = claimDefaultSessionWebRequest(typed(target), {
+    log: (event, fields) => logged.push([event, fields]),
+    now: () => now,
+  });
   dispatcher.onBeforeRequest("broken", () => {
     throw new Error("boom");
   });
@@ -126,7 +144,9 @@ test("headers subscribers chain, each seeing the previous one's headers", () => 
     return next;
   });
   dispatcher.onHeadersReceived("no-change", () => undefined);
-  assert.deepEqual(headers(target, { A: ["1"], C: ["3"] }), { responseHeaders: { B: ["2"], C: ["3"] } });
+  assert.deepEqual(headers(target, { A: ["1"], C: ["3"] }), {
+    responseHeaders: { B: ["2"], C: ["3"] },
+  });
 });
 
 test("a duplicate subscriber name throws", () => {
@@ -142,7 +162,10 @@ test("with guardSetters a direct call to the target's setters throws, and the di
   const { target, calls } = fakeWebRequest();
   const dispatcher = claimDefaultSessionWebRequest(typed(target), { guardSetters: true });
   assert.throws(() => target.onBeforeRequest(() => undefined), /default-session-web-request\.ts/u);
-  assert.throws(() => target.onHeadersReceived(() => undefined), /default-session-web-request\.ts/u);
+  assert.throws(
+    () => target.onHeadersReceived(() => undefined),
+    /default-session-web-request\.ts/u,
+  );
   dispatcher.onBeforeRequest("design", () => "cancel");
   assert.deepEqual(calls, ["before:set"]);
   assert.deepEqual(request(target), { cancel: true });

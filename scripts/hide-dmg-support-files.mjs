@@ -1,5 +1,3 @@
-/* global console, process */
-
 import { spawn } from "node:child_process";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
@@ -60,7 +58,15 @@ export async function hideDmgSupportFiles(artifact) {
   let mounted = false;
 
   try {
-    await run("/usr/bin/hdiutil", ["convert", dmg, "-format", "UDRW", "-o", writableImage, "-quiet"]);
+    await run("/usr/bin/hdiutil", [
+      "convert",
+      dmg,
+      "-format",
+      "UDRW",
+      "-o",
+      writableImage,
+      "-quiet",
+    ]);
     await mkdir(mount);
     await run("/usr/bin/hdiutil", [
       "attach",

@@ -1,13 +1,13 @@
 import * as React from "react";
 import { skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { toast } from "../components/ui";
+import { toast } from "../components/ui-toast";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
 import { remoteBotGroups, type RemoteBotGroup } from "../lib/hosts/new-chat-targets";
 import { hostSharesBotSessions } from "../lib/hosts/remote-bot-session";
-import { RemoteHostAdapter } from "../lib/hosts/remote-host-adapter";
-import { RemoteNewChatControl } from "../lib/hosts/remote-new-chat";
+import type { RemoteHostAdapter } from "../lib/hosts/remote-host-adapter";
+import type { RemoteNewChatControl } from "../lib/hosts/remote-new-chat";
 import type { PeerHostFeedSnapshot, PeerHostStatus, PeerHostView } from "../shared/peer-host";
 
 interface HostBotControl {
@@ -38,12 +38,20 @@ export function useRemoteBots(): {
 } {
   const navigate = useNavigate();
   const list = useQuery<PeerHostView[]>({ queryKey: hostQueryKeys.list(), queryFn: skipToken });
-  const statuses = useQuery<PeerHostStatus[]>({ queryKey: hostQueryKeys.statuses(), queryFn: skipToken });
+  const statuses = useQuery<PeerHostStatus[]>({
+    queryKey: hostQueryKeys.statuses(),
+    queryFn: skipToken,
+  });
   const views = React.useMemo(() => (list.data ?? []).filter((view) => view.enabled), [list.data]);
   const feeds = useQueries({
     queries: views.map((view) => ({ queryKey: hostQueryKeys.feed(view.id), queryFn: skipToken })),
     combine: (results) =>
-      new Map(views.map((view, index) => [view.id, results[index]?.data as PeerHostFeedSnapshot | null | undefined])),
+      new Map(
+        views.map((view, index) => [
+          view.id,
+          results[index]?.data as PeerHostFeedSnapshot | null | undefined,
+        ]),
+      ),
   });
   const { platform } = useAppCapabilities();
   const groups = React.useMemo(
@@ -72,6 +80,10 @@ export function useRemoteBots(): {
       current.detach();
       current.adapter.dispose();
     }
+    const [{ RemoteHostAdapter }, { RemoteNewChatControl }] = await Promise.all([
+      import("../lib/hosts/remote-host-adapter"),
+      import("../lib/hosts/remote-new-chat"),
+    ]);
     const adapter = new RemoteHostAdapter(view);
     const control = new RemoteNewChatControl(adapter);
     const detach = control.attach();
@@ -102,7 +114,10 @@ export function useRemoteBots(): {
       if (request !== latestOpen.current) return;
       await navigate({ to: "/host/$hostId/chat/$chatId", params: { hostId, chatId } });
     } catch (error) {
-      if (request === latestOpen.current) toast.error(error instanceof Error ? error.message : "That Bot's chat could not be opened.");
+      if (request === latestOpen.current)
+        toast.error(
+          error instanceof Error ? error.message : "That Bot's chat could not be opened.",
+        );
     } finally {
       if (request === latestOpen.current) setOpening(null);
     }
@@ -111,6 +126,9 @@ export function useRemoteBots(): {
   // `open` keeps one identity, so callers can depend on it without re-running each render.
   const openRef = React.useRef(open);
   openRef.current = open;
-  const stableOpen = React.useCallback((hostId: string, botId: string) => void openRef.current(hostId, botId), []);
+  const stableOpen = React.useCallback(
+    (hostId: string, botId: string) => void openRef.current(hostId, botId),
+    [],
+  );
   return { groups, opening, open: stableOpen };
 }

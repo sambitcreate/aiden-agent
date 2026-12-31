@@ -5,7 +5,11 @@
 // receive it. A workspace that is gone simply stops matching; a damaged file
 // reads as empty, so a Bot may start chats nowhere rather than anywhere.
 
-import { parseBotChatPlaces, type BotChatPlace, type BotChatPlaceApproval } from "../../../renderer/shared/bot-workspace-chats.js";
+import {
+  parseBotChatPlaces,
+  type BotChatPlace,
+  type BotChatPlaceApproval,
+} from "../../../renderer/shared/bot-workspace-chats.js";
 import type { Workspace } from "../types.js";
 
 export interface BotChatPlacesDocument {
@@ -25,9 +29,15 @@ export function emptyBotChatPlacesDocument(): BotChatPlacesDocument {
 }
 
 export function parseBotChatPlacesDocument(value: unknown): BotChatPlacesDocument {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return emptyBotChatPlacesDocument();
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return emptyBotChatPlacesDocument();
   const record = value as Record<string, unknown>;
-  if (record.version !== 1 || !record.bots || typeof record.bots !== "object" || Array.isArray(record.bots)) {
+  if (
+    record.version !== 1 ||
+    !record.bots ||
+    typeof record.bots !== "object" ||
+    Array.isArray(record.bots)
+  ) {
     return emptyBotChatPlacesDocument();
   }
   const bots: Record<string, BotChatPlace[]> = {};
@@ -53,7 +63,9 @@ export function botChatPlaceApproval(
   if (own) return own.approval;
   const repository = workspace.managedWorktree?.repositoryPath;
   if (!repository) return undefined;
-  const source = workspaces.find((candidate) => candidate.managedWorktree === undefined && candidate.folderPath === repository);
+  const source = workspaces.find(
+    (candidate) => candidate.managedWorktree === undefined && candidate.folderPath === repository,
+  );
   return source ? places.find((place) => place.workspaceId === source.id)?.approval : undefined;
 }
 

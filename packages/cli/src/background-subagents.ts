@@ -41,9 +41,7 @@ import type {
   SubagentPendingEscalationView,
 } from "../../../renderer/shared/subagent-escalations.js";
 import type { SubagentRunSnapshotV2 } from "../../../renderer/shared/subagent-runs.js";
-import type {
-  SubagentAcceptanceReviewerRunner,
-} from "../../../main/services/subagents/subagent-acceptance-gate.js";
+import type { SubagentAcceptanceReviewerRunner } from "../../../main/services/subagents/subagent-acceptance-gate.js";
 import {
   cloneSubagentContextMessages,
   createFreshSubagentContext,
@@ -61,7 +59,14 @@ import {
   createSubagentMemoryRefinementsService,
   resolveSubagentAgentProfileRuntimeContext,
 } from "../../../main/services/subagents/agent-refinement-service.js";
-import { createSubagentWatchdogService } from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
+import {
+  createSubagentWatchdogService,
+  WATCHDOG_GUIDANCE_TRUST_FILENAME,
+} from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
+import { subagentMemoryRootDir } from "../../../main/services/subagents/agent-memory-store.js";
+import { subagentRefinementsRootDir } from "../../../main/services/subagents/agent-refinement-store.js";
+import { SUBAGENT_AGENTS_TRUST_FILENAME } from "../../../main/services/subagents/agent-trust-store.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import {
   executeWorkflowLanes,
   type WorkflowLanesExecutorInput,
@@ -97,13 +102,14 @@ export interface CliBackgroundSubagentsOptions {
   onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
   onEscalationRaised?: (view: SubagentPendingEscalationView) => void;
   onEscalationSettled?: (view: SubagentPendingEscalationView) => void;
-  onEscalationChanged?: (
-    chatId: string,
-    pending: readonly SubagentPendingEscalationView[],
-  ) => void;
+  onEscalationChanged?: (chatId: string, pending: readonly SubagentPendingEscalationView[]) => void;
   postNotice?: (post: AgentNoticePost) => Promise<AgentNoticeOutcome>;
-  retryBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["retryBackgroundRun"];
-  resumeBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["resumeBackgroundRun"];
+  retryBackgroundRun?: Parameters<
+    typeof createBackgroundSubagentRuntimeV2
+  >[0]["retryBackgroundRun"];
+  resumeBackgroundRun?: Parameters<
+    typeof createBackgroundSubagentRuntimeV2
+  >[0]["resumeBackgroundRun"];
   runAcceptanceReviewer?: SubagentAcceptanceReviewerRunner;
   homeDir?: () => string;
   listWorkspaces?: () => Promise<readonly SubagentAgentsWorkspaceRef[]>;
@@ -193,15 +199,18 @@ function defaultCliBackgroundChildRunner(agentDir: string, now: () => number) {
       resumeDeadline: () => deadlineController?.resume(),
       withoutInferenceLease: (op) => op(),
     });
-    const childTools = contactSupervisorTool
-      ? [...readTools, contactSupervisorTool]
-      : readTools;
+    const childTools = contactSupervisorTool ? [...readTools, contactSupervisorTool] : readTools;
     return runCliSubagent(
       agentDir,
       input,
       childTools,
       async () => {
-        assertCliBackgroundToolAuthority(authority, input.currentV2Authority?.(), now, input.signal);
+        assertCliBackgroundToolAuthority(
+          authority,
+          input.currentV2Authority?.(),
+          now,
+          input.signal,
+        );
       },
       (error) => {
         process.stderr.write(`aiden: background subagent diagnostic: ${error.message}\n`);
@@ -220,6 +229,18 @@ function defaultCliBackgroundChildRunner(agentDir: string, now: () => number) {
  * by `aiden serve`. Bot subagents remain strictly foreground read-only in
  * `packages/cli/src/bot-subagents.ts`.
  */
+/** The profile's agent trust and memory files, which no agent file tool may change. */
+export function protectProfileAgentFiles(agentDir: string): void {
+  registerProtectedSubagentForksRoot(agentDir);
+  registerProtectedWorkflowTrustRoot(agentDir);
+  addProtectedAgentConfigRoots([
+    join(agentDir, SUBAGENT_AGENTS_TRUST_FILENAME),
+    join(agentDir, WATCHDOG_GUIDANCE_TRUST_FILENAME),
+    subagentMemoryRootDir(agentDir),
+    subagentRefinementsRootDir(agentDir),
+  ]);
+}
+
 export function createCliBackgroundSubagents(
   agentDir: string,
   options: CliBackgroundSubagentsOptions = {},
@@ -227,7 +248,10 @@ export function createCliBackgroundSubagents(
   const storageFactory =
     options.storageFactory ??
     ((directory: string) =>
-      createNativeSubagentRunStoreStorage(directory, resolveCliNativeBinary("aiden-subagent-run-store")));
+      createNativeSubagentRunStoreStorage(
+        directory,
+        resolveCliNativeBinary("aiden-subagent-run-store"),
+      ));
   const transcriptStore = createSubagentTranscriptStore(async () =>
     join(agentDir, SUBAGENT_RUNS_V2_DIRECTORY),
   );
@@ -323,7 +347,7 @@ export function createCliBackgroundSubagents(
         }
       },
     });
-  let noticesRef: BackgroundSubagentNotices | undefined;
+  const noticesRef: { current?: BackgroundSubagentNotices } = {};
   const escalationChangedListeners = new Set<
     (chatId: string, pending: readonly SubagentPendingEscalationView[]) => void
   >();
@@ -356,7 +380,7 @@ export function createCliBackgroundSubagents(
     worktreeManager,
     escalationRegistry,
     onPostEscalationNotice: async (input) => {
-      await noticesRef?.postEscalationNotice(input);
+      await noticesRef.current?.postEscalationNotice(input);
     },
     runChild: options.runChild ?? defaultCliBackgroundChildRunner(agentDir, now),
     ...(options.runAcceptanceReviewer
@@ -429,7 +453,7 @@ export function createCliBackgroundSubagents(
     onTerminal: options.onTerminal,
     onNeedsAttention: options.onNeedsAttention,
     onSnapshot: options.onSnapshot,
-    onStoppedByCaller: (scope, runId) => noticesRef?.markStoppedByCaller(scope, runId),
+    onStoppedByCaller: (scope, runId) => noticesRef.current?.markStoppedByCaller(scope, runId),
     retryBackgroundRun: options.retryBackgroundRun,
     resumeBackgroundRun: options.resumeBackgroundRun,
   });
@@ -458,7 +482,7 @@ export function createCliBackgroundSubagents(
         },
       })
     : undefined;
-  noticesRef = notices;
+  noticesRef.current = notices;
   if (notices) {
     runtime.onTerminal((run) => notices.onTerminal(run));
   }
@@ -605,10 +629,7 @@ export function createCliBackgroundSubagents(
       return store.listAcceptanceRecordsByChat(chatId);
     },
 
-    async markNoticeDelivered(
-      runId: string,
-      scope: { chatId: string; workspaceId: string },
-    ) {
+    async markNoticeDelivered(runId: string, scope: { chatId: string; workspaceId: string }) {
       await ensureInitialized();
       return runtime.markNoticeDelivered(runId, scope);
     },
@@ -752,9 +773,7 @@ export async function answerCliRemoteAgentQuestion(input: {
     | undefined
     | null
   >;
-  getWorkspace: (
-    workspaceId: string,
-  ) => Promise<{ permission: string } | undefined | null>;
+  getWorkspace: (workspaceId: string) => Promise<{ permission: string } | undefined | null>;
   resolveWorkspaceId: (workspaceId?: string | null) => string;
   answerEscalation: CliBackgroundSubagents["answerEscalation"];
 }): Promise<boolean> {

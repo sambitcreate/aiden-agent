@@ -1,9 +1,4 @@
-import {
-  createHash,
-  randomBytes,
-  scrypt,
-  timingSafeEqual,
-} from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { RuntimeProfileId } from "../runtime-profile-core.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
 import path from "node:path";
@@ -31,11 +26,20 @@ import {
 import type { AidenTailscaleOwnership } from "./aiden-remote-tailscale-route.js";
 import type { AidenTailscalePendingRouteOutcome } from "./aiden-remote-tailscale.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
+import {
+  MAX_AIDEN_REMOTE_APPROVED_ROOTS,
+  boundedAidenRemoteString,
+  parseAidenRemoteApprovedRoot,
+  safeAidenRemoteTimestamp,
+  type AidenRemoteApprovedRoot,
+} from "./aiden-remote-approved-root-schema.js";
+
+export type { AidenRemoteApprovedRoot };
 
 const STATE_VERSION = 1 as const;
 const MAX_DEVICES = 32;
 const MAX_RETAINED_DEVICES = 128;
-const MAX_APPROVED_ROOTS = 32;
+const MAX_APPROVED_ROOTS = MAX_AIDEN_REMOTE_APPROVED_ROOTS;
 const LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60_000;
 export const MAX_AIDEN_REMOTE_DISPLAY_NAME_CHARACTERS = 80;
 const FALLBACK_AIDEN_REMOTE_DISPLAY_NAME = "Aiden Agent";
@@ -57,13 +61,17 @@ const AGENT_CLIENT_VERSION = "mcp-1";
  * git, Bots, schedules and settings are deliberately absent: an outside app
  * can read chats and, when Supervised, start and stop turns, nothing more.
  */
-const AGENT_CAPABILITY_CEILING: Readonly<Record<AidenRemoteAgentAccess, readonly AidenRemoteCapability[]>> = {
+const AGENT_CAPABILITY_CEILING: Readonly<
+  Record<AidenRemoteAgentAccess, readonly AidenRemoteCapability[]>
+> = {
   read: ["server:read", "chat:read"],
   supervised: ["server:read", "chat:read", "chat:write"],
 };
 
 /** The capability set an outside app connected at `access` holds. */
-export function aidenRemoteAgentCapabilities(access: AidenRemoteAgentAccess): AidenRemoteCapability[] {
+export function aidenRemoteAgentCapabilities(
+  access: AidenRemoteAgentAccess,
+): AidenRemoteCapability[] {
   return [...AGENT_CAPABILITY_CEILING[access]];
 }
 
@@ -94,9 +102,9 @@ export function isAidenRemotePairedDevice<T extends { type: AidenRemoteDeviceTyp
  * stay in the document as tombstones (Settings lists them as removed), but
  * they neither count as paired nor tie this computer to its saved connection.
  */
-export function isAidenRemoteLivePairedDevice<T extends { type: AidenRemoteDeviceType; revokedAt?: number }>(
-  device: T,
-): device is T & { type: AidenRemotePairedDeviceType } {
+export function isAidenRemoteLivePairedDevice<
+  T extends { type: AidenRemoteDeviceType; revokedAt?: number },
+>(device: T): device is T & { type: AidenRemotePairedDeviceType } {
   return isAidenRemotePairedDevice(device) && device.revokedAt === undefined;
 }
 export type AidenRemoteConnectionMode = "lan" | "tailscale" | "both";
@@ -120,19 +128,6 @@ interface StoredAidenRemoteDevice {
   lastSeenAt: number;
   revokedAt?: number;
   push?: StoredAidenRemotePush;
-}
-
-export interface AidenRemoteApprovedRoot {
-  id: string;
-  label: string;
-  folderPath: string;
-  device: string;
-  inode: string;
-  policyRevision: string;
-  createdAt: number;
-  botsOnly?: true;
-  /** Main-only ownership receipt for compensation of an unfinished folder grant. */
-  botGrantOperationId?: string;
 }
 
 export interface AidenRemoteStateDocument {
@@ -185,6 +180,16 @@ export interface AidenRemoteDeviceProjection {
   revokedAt?: number;
 }
 
+export interface AidenRemoteDeviceReadProjection extends AidenRemoteDeviceProjection {
+  acceptsBotCapabilities: boolean;
+  acceptsProgressCapabilities: boolean;
+}
+
+export interface AidenRemoteHostIdentity {
+  instanceId: string;
+  displayName: string;
+}
+
 export interface AidenRemoteAuthenticatedDevice {
   id: string;
   name: string;
@@ -210,12 +215,7 @@ export interface AidenRemoteStateHostPolicy {
   botCapabilitiesSupported(): boolean;
 }
 
-function boundedString(value: unknown, maximum: number): value is string {
-  if (typeof value !== "string" || value.length === 0) return false;
-  let characters = 0;
-  for (const _character of value) characters += 1;
-  return characters <= maximum;
-}
+const boundedString = boundedAidenRemoteString;
 
 export function normalizeAidenRemoteDisplayName(value: unknown): string {
   if (typeof value !== "string") {
@@ -246,9 +246,7 @@ function digestString(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value);
 }
 
-function safeTimestamp(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) >= 0;
-}
+const safeTimestamp = safeAidenRemoteTimestamp;
 
 function parseCapabilities(value: unknown): AidenRemoteCapability[] | null {
   if (!Array.isArray(value) || value.length > AIDEN_REMOTE_CAPABILITIES.length) {
@@ -393,8 +391,7 @@ function parseDevice(value: unknown): StoredAidenRemoteDevice | null {
     push = parsedPush;
   }
   const acceptsBotCapabilities = record.acceptsBotCapabilities === true;
-  const acceptsProgressCapabilities =
-    record.acceptsProgressCapabilities === true;
+  const acceptsProgressCapabilities = record.acceptsProgressCapabilities === true;
   const capabilities = parsePersistedCapabilities(
     record.capabilities,
     acceptsBotCapabilities,
@@ -439,33 +436,7 @@ function parseDevice(value: unknown): StoredAidenRemoteDevice | null {
   };
 }
 
-function parseApprovedRoot(value: unknown): AidenRemoteApprovedRoot | null {
-  const record = isRecord(value) ? value : null;
-  if (
-    !record ||
-    !hasExactKeys(record, [
-      "id",
-      "label",
-      "folderPath",
-      "device",
-      "inode",
-      "policyRevision",
-      "createdAt",
-    ], ["botsOnly", "botGrantOperationId"]) ||
-    !boundedString(record.id, 128) ||
-    !boundedString(record.label, 160) ||
-    !boundedString(record.folderPath, 4_096) ||
-    !boundedString(record.device, 64) ||
-    !boundedString(record.inode, 64) ||
-    !boundedString(record.policyRevision, 128) ||
-    !safeTimestamp(record.createdAt) ||
-    (record.botsOnly !== undefined && record.botsOnly !== true) ||
-    (record.botGrantOperationId !== undefined && (!boundedString(record.botGrantOperationId, 256) || record.botsOnly !== true))
-  ) {
-    return null;
-  }
-  return record as unknown as AidenRemoteApprovedRoot;
-}
+const parseApprovedRoot = parseAidenRemoteApprovedRoot;
 
 function parseOwnership(value: unknown): AidenTailscaleOwnership | undefined {
   if (value === undefined) return undefined;
@@ -485,8 +456,8 @@ function parsePendingOutcome(value: unknown): AidenTailscalePendingRouteOutcome 
   if (value === undefined) return undefined;
   const record = isRecord(value) ? value : null;
   if (
-    !record
-    || !hasExactKeys(
+    !record ||
+    !hasExactKeys(
       record,
       [
         "operation",
@@ -497,16 +468,16 @@ function parsePendingOutcome(value: unknown): AidenTailscalePendingRouteOutcome 
         "createdAt",
       ],
       ["previousTarget"],
-    )
-    || !["connect", "takeover", "disconnect"].includes(String(record.operation))
-    || !boundedString(record.target, 2_048)
-    || (record.previousTarget !== undefined && !boundedString(record.previousTarget, 2_048))
-    || typeof record.beforeFingerprint !== "string"
-    || !/^[a-f0-9]{64}$/u.test(record.beforeFingerprint)
-    || typeof record.preservedFingerprint !== "string"
-    || !/^[a-f0-9]{64}$/u.test(record.preservedFingerprint)
-    || typeof record.normalizeListenerScaffolding !== "boolean"
-    || !safeTimestamp(record.createdAt)
+    ) ||
+    !["connect", "takeover", "disconnect"].includes(String(record.operation)) ||
+    !boundedString(record.target, 2_048) ||
+    (record.previousTarget !== undefined && !boundedString(record.previousTarget, 2_048)) ||
+    typeof record.beforeFingerprint !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.beforeFingerprint) ||
+    typeof record.preservedFingerprint !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.preservedFingerprint) ||
+    typeof record.normalizeListenerScaffolding !== "boolean" ||
+    !safeTimestamp(record.createdAt)
   ) {
     throw new Error("Aiden Remote state has an invalid pending Tailscale outcome.");
   }
@@ -546,15 +517,15 @@ export function normalizeAidenRemoteStateForRuntimeProfile(
   profile: RuntimeProfileId,
 ): AidenRemoteStateDocument {
   if (
-    profile !== "development"
-    || !isAidenRemoteReservedLanPort(document.lanPort, "production")
-    || document.tailscalePendingOutcome !== undefined
+    profile !== "development" ||
+    !isAidenRemoteReservedLanPort(document.lanPort, "production") ||
+    document.tailscalePendingOutcome !== undefined
   ) {
     return document;
   }
   const migrated = structuredClone(document);
-  migrated.lanPort = AIDEN_REMOTE_DEVELOPMENT_LAN_PORT
-    + (document.lanPort - AIDEN_REMOTE_PRODUCTION_LAN_PORT);
+  migrated.lanPort =
+    AIDEN_REMOTE_DEVELOPMENT_LAN_PORT + (document.lanPort - AIDEN_REMOTE_PRODUCTION_LAN_PORT);
   return migrated;
 }
 
@@ -568,7 +539,13 @@ export function parseAidenRemoteStateDocument(
     !hasExactKeys(
       record,
       ["version", "instanceId", "enabled", "connectionMode", "lanPort", "devices", "approvedRoots"],
-      ["displayName", "lanPortCommitted", "tailscaleOwnership", "tailscalePendingOutcome", "mcpServer"],
+      [
+        "displayName",
+        "lanPortCommitted",
+        "tailscaleOwnership",
+        "tailscalePendingOutcome",
+        "mcpServer",
+      ],
     ) ||
     record.version !== STATE_VERSION ||
     !boundedString(record.instanceId, 128) ||
@@ -608,15 +585,17 @@ export function parseAidenRemoteStateDocument(
   return {
     version: STATE_VERSION,
     instanceId: record.instanceId,
-    displayName: record.displayName === undefined
-      ? defaultAidenRemoteDisplayName(legacyDisplayName)
-      : normalizeAidenRemoteDisplayName(record.displayName),
+    displayName:
+      record.displayName === undefined
+        ? defaultAidenRemoteDisplayName(legacyDisplayName)
+        : normalizeAidenRemoteDisplayName(record.displayName),
     enabled: record.enabled,
     connectionMode: record.connectionMode as AidenRemoteConnectionMode,
     lanPort: Number(record.lanPort),
-    lanPortCommitted: record.lanPortCommitted === undefined
-      ? Boolean(record.enabled || devices.length > 0 || tailscaleOwnership)
-      : record.lanPortCommitted,
+    lanPortCommitted:
+      record.lanPortCommitted === undefined
+        ? Boolean(record.enabled || devices.length > 0 || tailscaleOwnership)
+        : record.lanPortCommitted,
     devices: devices as StoredAidenRemoteDevice[],
     approvedRoots: approvedRoots as AidenRemoteApprovedRoot[],
     ...(tailscaleOwnership ? { tailscaleOwnership } : {}),
@@ -691,6 +670,21 @@ function projectDevice<T extends AidenRemoteDeviceType>(
   };
 }
 
+function projectDeviceRead(device: StoredAidenRemoteDevice): AidenRemoteDeviceReadProjection {
+  return {
+    id: device.id,
+    name: device.name,
+    type: device.type,
+    clientVersion: device.clientVersion,
+    capabilities: [...device.capabilities],
+    acceptsBotCapabilities: device.acceptsBotCapabilities === true,
+    acceptsProgressCapabilities: device.acceptsProgressCapabilities === true,
+    createdAt: device.createdAt,
+    lastSeenAt: device.lastSeenAt,
+    ...(device.revokedAt === undefined ? {} : { revokedAt: device.revokedAt }),
+  };
+}
+
 export function defaultAidenRemoteStateDependencies(): AidenRemoteStateDependencies {
   return {
     now: Date.now,
@@ -714,6 +708,12 @@ export function defaultAidenRemoteStateDependencies(): AidenRemoteStateDependenc
 export class AidenRemoteStateRegistry {
   private document: AidenRemoteStateDocument | null = null;
   private mutationTail: Promise<void> = Promise.resolve();
+  private readonly credentialCacheKey: Buffer;
+  private readonly verifiedCredentials = new Map<
+    string,
+    { credentialSalt: string; credentialDigest: string; tag: Buffer }
+  >();
+  private readonly inFlightDerivations = new Map<string, Promise<Buffer>>();
   private readonly blockedDeviceAuthorizations = new Set<string>();
   private readonly activeDeviceAuthorizations = new Map<string, number>();
   private readonly authorizationWaiters = new Map<string, Set<() => void>>();
@@ -721,12 +721,118 @@ export class AidenRemoteStateRegistry {
 
   constructor(
     private readonly storage: AidenRemoteStateStorage,
-    private readonly dependencies: AidenRemoteStateDependencies =
-      defaultAidenRemoteStateDependencies(),
+    private readonly dependencies: AidenRemoteStateDependencies = defaultAidenRemoteStateDependencies(),
     private readonly hostPolicy: AidenRemoteStateHostPolicy = {
       botCapabilitiesSupported: () => true,
     },
-  ) {}
+  ) {
+    this.credentialCacheKey = dependencies.randomBytes(32);
+  }
+
+  // The document is the only device index: every lookup resolves against the
+  // live document, so a stale secondary index can never fail open and admit a
+  // device that the document no longer contains (or that has since been revoked).
+  private setDocument(document: AidenRemoteStateDocument): void {
+    this.document = document;
+    const devicesById = new Map(document.devices.map((device) => [device.id, device]));
+    for (const [deviceId, cached] of this.verifiedCredentials) {
+      const live = devicesById.get(deviceId);
+      if (
+        !live ||
+        live.revokedAt !== undefined ||
+        this.blockedDeviceAuthorizations.has(deviceId) ||
+        live.credentialSalt !== cached.credentialSalt ||
+        live.credentialDigest !== cached.credentialDigest
+      ) {
+        this.verifiedCredentials.delete(deviceId);
+      }
+    }
+  }
+
+  private computeCredentialTag(
+    credential: string,
+    deviceId: string,
+    credentialSalt: string,
+    credentialDigest: string,
+  ): Buffer {
+    return createHmac("sha256", this.credentialCacheKey)
+      .update(deviceId)
+      .update("\0")
+      .update(credentialSalt)
+      .update("\0")
+      .update(credentialDigest)
+      .update("\0")
+      .update(credential)
+      .digest();
+  }
+
+  private cacheVerifiedCredential(device: StoredAidenRemoteDevice, credential: string): void {
+    if (device.revokedAt !== undefined || this.blockedDeviceAuthorizations.has(device.id)) return;
+    if (
+      !this.verifiedCredentials.has(device.id) &&
+      this.verifiedCredentials.size >= MAX_RETAINED_DEVICES
+    ) {
+      const oldestKey = this.verifiedCredentials.keys().next().value;
+      if (oldestKey !== undefined) this.verifiedCredentials.delete(oldestKey);
+    }
+    this.verifiedCredentials.set(device.id, {
+      credentialSalt: device.credentialSalt,
+      credentialDigest: device.credentialDigest,
+      tag: this.computeCredentialTag(
+        credential,
+        device.id,
+        device.credentialSalt,
+        device.credentialDigest,
+      ),
+    });
+  }
+
+  private deriveCredentialDigestCoalesced(
+    credential: string,
+    salt: Buffer,
+    saltKey: string,
+  ): Promise<Buffer> {
+    const key = createHmac("sha256", this.credentialCacheKey)
+      .update("derive\0")
+      .update(saltKey)
+      .update("\0")
+      .update(credential)
+      .digest("base64url");
+    const existing = this.inFlightDerivations.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve()
+      .then(() => this.dependencies.deriveCredentialDigest(credential, salt))
+      .finally(() => {
+        if (this.inFlightDerivations.get(key) === pending) {
+          this.inFlightDerivations.delete(key);
+        }
+      });
+    this.inFlightDerivations.set(key, pending);
+    return pending;
+  }
+
+  private buildAuthenticatedDevice(
+    device: StoredAidenRemoteDevice,
+  ): AidenRemoteAuthenticatedDevice | null {
+    const acceptsBotCapabilities =
+      this.hostPolicy.botCapabilitiesSupported() && device.acceptsBotCapabilities === true;
+    const capabilities = parsePersistedCapabilities(
+      device.capabilities,
+      acceptsBotCapabilities,
+      device.acceptsProgressCapabilities === true,
+      device.type,
+    );
+    if (!capabilities) return null;
+    return {
+      id: device.id,
+      name: device.name,
+      type: device.type,
+      capabilities: new Set(capabilities),
+      acceptsBotCapabilities,
+      acceptsProgressCapabilities: device.acceptsProgressCapabilities === true,
+      revoked: device.revokedAt !== undefined || this.blockedDeviceAuthorizations.has(device.id),
+    };
+  }
 
   private serialized<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.mutationTail.then(operation, operation);
@@ -740,13 +846,14 @@ export class AidenRemoteStateRegistry {
   async initialize(): Promise<AidenRemoteStateDocument> {
     return this.serialized(async () => {
       if (this.document) return structuredClone(this.document);
+      this.verifiedCredentials.clear();
       const raw = await this.storage.load();
       const loaded = parseAidenRemoteStateDocument(raw);
       const botCapabilitiesSupported = this.hostPolicy.botCapabilitiesSupported();
-      const devicesNeedHostPolicyMigration = !botCapabilitiesSupported
-        && loaded.devices.some(
-          (device) =>
-            device.acceptsBotCapabilities || device.capabilities.some(isBotCapability),
+      const devicesNeedHostPolicyMigration =
+        !botCapabilitiesSupported &&
+        loaded.devices.some(
+          (device) => device.acceptsBotCapabilities || device.capabilities.some(isBotCapability),
         );
       if (devicesNeedHostPolicyMigration) {
         for (const device of loaded.devices) {
@@ -760,33 +867,26 @@ export class AidenRemoteStateRegistry {
       const storageNeedsSave = this.storage.needsSaveAfterLoad
         ? await this.storage.needsSaveAfterLoad()
         : rawRecord?.displayName === undefined || rawRecord?.lanPortCommitted === undefined;
-      const devicesNeedVocabularyMigration = Array.isArray(rawRecord?.devices)
-        && rawRecord.devices.some((device) => {
+      const devicesNeedVocabularyMigration =
+        Array.isArray(rawRecord?.devices) &&
+        rawRecord.devices.some((device) => {
           const record = isRecord(device) ? device : null;
-          return record !== null
-            && (
-              !Object.prototype.hasOwnProperty.call(record, "acceptsBotCapabilities") ||
-              (
-                record.acceptsBotCapabilities !== true &&
+          return (
+            record !== null &&
+            (!Object.prototype.hasOwnProperty.call(record, "acceptsBotCapabilities") ||
+              (record.acceptsBotCapabilities !== true &&
                 Array.isArray(record.capabilities) &&
-                record.capabilities.some(isBotCapability)
-              ) ||
+                record.capabilities.some(isBotCapability)) ||
               !Object.prototype.hasOwnProperty.call(record, "acceptsProgressCapabilities") ||
-              (
-                record.acceptsProgressCapabilities !== true &&
+              (record.acceptsProgressCapabilities !== true &&
                 Array.isArray(record.capabilities) &&
-                record.capabilities.some(isProgressCapability)
-              )
-            );
+                record.capabilities.some(isProgressCapability)))
+          );
         });
-      if (
-        storageNeedsSave ||
-        devicesNeedVocabularyMigration ||
-        devicesNeedHostPolicyMigration
-      ) {
+      if (storageNeedsSave || devicesNeedVocabularyMigration || devicesNeedHostPolicyMigration) {
         await this.storage.save(loaded);
       }
-      this.document = loaded;
+      this.setDocument(loaded);
       return structuredClone(loaded);
     });
   }
@@ -807,7 +907,7 @@ export class AidenRemoteStateRegistry {
       const result = await operation(draft);
       const validated = parseAidenRemoteStateDocument(draft);
       await this.storage.save(validated);
-      this.document = validated;
+      this.setDocument(validated);
       return result;
     });
   }
@@ -824,7 +924,7 @@ export class AidenRemoteStateRegistry {
       if (!result.changed) return result.value;
       const validated = parseAidenRemoteStateDocument(draft);
       await this.storage.save(validated);
-      this.document = validated;
+      this.setDocument(validated);
       return result.value;
     });
   }
@@ -832,6 +932,34 @@ export class AidenRemoteStateRegistry {
   async snapshot(): Promise<AidenRemoteStateDocument> {
     await this.mutationTail;
     return structuredClone(await this.current());
+  }
+
+  /** Clone-free projection of a single device's metadata and grants. */
+  async getDevice(deviceId: string): Promise<AidenRemoteDeviceReadProjection | null> {
+    if (!boundedString(deviceId, 128)) return null;
+    await this.mutationTail;
+    const document = await this.current();
+    const device = document.devices.find((candidate) => candidate.id === deviceId);
+    return device ? projectDeviceRead(device) : null;
+  }
+
+  /** Clone-free live authorization projection for an already-verified device id. */
+  async getAuthenticatedDevice(deviceId: string): Promise<AidenRemoteAuthenticatedDevice | null> {
+    if (!boundedString(deviceId, 128)) return null;
+    await this.mutationTail;
+    const document = await this.current();
+    const device = document.devices.find((candidate) => candidate.id === deviceId);
+    return device ? this.buildAuthenticatedDevice(device) : null;
+  }
+
+  /** Clone-free projection of this host's stable instance id and display name. */
+  async hostIdentity(): Promise<AidenRemoteHostIdentity> {
+    await this.mutationTail;
+    const document = await this.current();
+    return {
+      instanceId: document.instanceId,
+      displayName: document.displayName,
+    };
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
@@ -875,7 +1003,9 @@ export class AidenRemoteStateRegistry {
   }
 
   /** Paired phones, tablets and computers. Outside apps are listed by `listAgentApps`. */
-  async listDevices(): Promise<Array<AidenRemoteDeviceProjection & { type: AidenRemotePairedDeviceType }>> {
+  async listDevices(): Promise<
+    Array<AidenRemoteDeviceProjection & { type: AidenRemotePairedDeviceType }>
+  > {
     const document = await this.snapshot();
     return document.devices.filter(isAidenRemotePairedDevice).map(projectDevice);
   }
@@ -894,7 +1024,8 @@ export class AidenRemoteStateRegistry {
   async setMcpServerEnabled(enabled: boolean): Promise<void> {
     if (typeof enabled !== "boolean") throw new Error("Invalid MCP server setting.");
     await this.mutateIfChanged((draft) => {
-      if ((draft.mcpServer?.enabled ?? false) === enabled) return { changed: false, value: undefined };
+      if ((draft.mcpServer?.enabled ?? false) === enabled)
+        return { changed: false, value: undefined };
       draft.mcpServer = { ...draft.mcpServer, enabled };
       return { changed: true, value: undefined };
     });
@@ -970,12 +1101,14 @@ export class AidenRemoteStateRegistry {
       accepts.length < 1 ||
       accepts.length > AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES.length ||
       new Set(accepts).size !== accepts.length ||
-      accepts.some((capability) =>
-        !isProgressCapability(capability) &&
-        !isSimulatorCapability(capability) &&
-        !isMobileSimulatorCapability(capability) &&
-        !isHostCapability(capability) &&
-        !isOptInCapability(capability))
+      accepts.some(
+        (capability) =>
+          !isProgressCapability(capability) &&
+          !isSimulatorCapability(capability) &&
+          !isMobileSimulatorCapability(capability) &&
+          !isHostCapability(capability) &&
+          !isOptInCapability(capability),
+      )
     ) {
       return null;
     }
@@ -987,8 +1120,7 @@ export class AidenRemoteStateRegistry {
       // Callers check the device type first; a phone can never be granted
       // simulator control or the host feed, only the phone-scoped run subset.
       if (
-        (accepts.some(isSimulatorCapability) &&
-          !mayHoldSimulatorCapabilities(device.type)) ||
+        (accepts.some(isSimulatorCapability) && !mayHoldSimulatorCapabilities(device.type)) ||
         (accepts.some(isMobileSimulatorCapability) &&
           !mayHoldMobileSimulatorCapabilities(device.type)) ||
         accepts.some(
@@ -1112,14 +1244,11 @@ export class AidenRemoteStateRegistry {
     ) {
       throw new Error("Invalid pairing device metadata.");
     }
-    const capabilities = parseCapabilities(
-      input.capabilities ?? AIDEN_REMOTE_LEGACY_CAPABILITIES,
-    );
+    const capabilities = parseCapabilities(input.capabilities ?? AIDEN_REMOTE_LEGACY_CAPABILITIES);
     if (
       !capabilities ||
       (input.acceptsBotCapabilities !== true && capabilities.some(isBotCapability)) ||
-      (input.acceptsProgressCapabilities !== true &&
-        capabilities.some(isProgressCapability)) ||
+      (input.acceptsProgressCapabilities !== true && capabilities.some(isProgressCapability)) ||
       (!mayHoldSimulatorCapabilities(input.type) &&
         (capabilities.some(isSimulatorCapability) || capabilities.some(isHostCapability))) ||
       // The phone simulator grant is negotiated after pairing, never issued by it.
@@ -1153,10 +1282,7 @@ export class AidenRemoteStateRegistry {
     const capabilities = input.capabilities;
     const credential = this.dependencies.randomBytes(32).toString("base64url");
     const salt = this.dependencies.randomBytes(32);
-    const credentialDigest = await this.dependencies.deriveCredentialDigest(
-      credential,
-      salt,
-    );
+    const credentialDigest = await this.dependencies.deriveCredentialDigest(credential, salt);
     if (credentialDigest.length !== 32) {
       throw new Error("Aiden Remote credential derivation failed.");
     }
@@ -1192,12 +1318,12 @@ export class AidenRemoteStateRegistry {
         (entry) => entry.revokedAt === undefined && (entry.type === "agent") === agent,
       ).length;
       if (active >= (agent ? MAX_AIDEN_REMOTE_AGENT_APPS : MAX_DEVICES)) {
-        throw new Error(agent ? "Aiden outside app capacity reached." : "Aiden Remote device capacity reached.");
+        throw new Error(
+          agent ? "Aiden outside app capacity reached." : "Aiden Remote device capacity reached.",
+        );
       }
       if (draft.devices.length >= MAX_RETAINED_DEVICES) {
-        const revokedIndex = draft.devices.findIndex(
-          (entry) => entry.revokedAt !== undefined,
-        );
+        const revokedIndex = draft.devices.findIndex((entry) => entry.revokedAt !== undefined);
         if (revokedIndex < 0) throw new Error("Aiden Remote device capacity reached.");
         draft.devices.splice(revokedIndex, 1);
       }
@@ -1211,48 +1337,95 @@ export class AidenRemoteStateRegistry {
     await this.mutationTail;
     const document = await this.current();
     const lookupDigest = fastLookupDigest(credential);
-    const device = document.devices.find(
-      (candidate) => candidate.lookupDigest === lookupDigest,
-    );
+    const device = document.devices.find((candidate) => candidate.lookupDigest === lookupDigest);
     if (!device) return null;
-    const salt = decodeDigest(device.credentialSalt);
-    const stored = decodeDigest(device.credentialDigest);
-    if (!salt || !stored) return null;
-    const actual = await this.dependencies.deriveCredentialDigest(credential, salt);
-    if (!safeEqual(stored, actual)) return null;
+
+    const cached = this.verifiedCredentials.get(device.id);
+    let verifiedFromCache = false;
+    if (
+      cached &&
+      cached.credentialSalt === device.credentialSalt &&
+      cached.credentialDigest === device.credentialDigest &&
+      device.revokedAt === undefined &&
+      !this.blockedDeviceAuthorizations.has(device.id)
+    ) {
+      const expectedTag = this.computeCredentialTag(
+        credential,
+        device.id,
+        device.credentialSalt,
+        device.credentialDigest,
+      );
+      verifiedFromCache = safeEqual(cached.tag, expectedTag);
+    }
+
+    if (!verifiedFromCache) {
+      const salt = decodeDigest(device.credentialSalt);
+      const stored = decodeDigest(device.credentialDigest);
+      if (!salt || !stored) return null;
+      const actual = await this.deriveCredentialDigestCoalesced(
+        credential,
+        salt,
+        device.credentialSalt,
+      );
+      if (!safeEqual(stored, actual)) return null;
+      // Wait for any revocation or mutation that raced the cold derivation.
+      await this.mutationTail;
+    }
+
+    const liveDocument = await this.current();
+    const live = liveDocument.devices.find((candidate) => candidate.id === device.id);
+    if (
+      !live ||
+      live.credentialSalt !== device.credentialSalt ||
+      live.credentialDigest !== device.credentialDigest
+    ) {
+      return null;
+    }
 
     const now = this.dependencies.now();
-    return this.mutateIfChanged((draft) => {
-      // Re-resolve inside the mutation queue. Revocation or retention may have
-      // changed while the expensive credential digest was being derived.
-      const current = draft.devices.find((candidate) => candidate.id === device.id);
-      if (!current) return { changed: false, value: null };
-      const acceptsBotCapabilities =
-        this.hostPolicy.botCapabilitiesSupported() &&
-        current.acceptsBotCapabilities === true;
-      const capabilities = parsePersistedCapabilities(
-        current.capabilities,
-        acceptsBotCapabilities,
-        current.acceptsProgressCapabilities === true,
-        current.type,
-      );
-      if (!capabilities) return { changed: false, value: null };
-      const authenticated: AidenRemoteAuthenticatedDevice = {
-        id: current.id,
-        name: current.name,
-        type: current.type,
-        capabilities: new Set(capabilities),
-        acceptsBotCapabilities,
-        acceptsProgressCapabilities:
-          current.acceptsProgressCapabilities === true,
-        revoked: current.revokedAt !== undefined,
-      };
-      const shouldPersistLastSeen =
-        !authenticated.revoked &&
-        (current.lastSeenAt === 0 || now - current.lastSeenAt >= LAST_SEEN_WRITE_INTERVAL_MS);
-      if (shouldPersistLastSeen) current.lastSeenAt = now;
-      return { changed: shouldPersistLastSeen, value: authenticated };
-    });
+    const needsLastSeenPersist =
+      live.revokedAt === undefined &&
+      !this.blockedDeviceAuthorizations.has(live.id) &&
+      (live.lastSeenAt === 0 || now - live.lastSeenAt >= LAST_SEEN_WRITE_INTERVAL_MS);
+
+    let authenticated: AidenRemoteAuthenticatedDevice | null;
+    if (needsLastSeenPersist) {
+      authenticated = await this.mutateIfChanged((draft) => {
+        // Re-resolve inside the mutation queue. Revocation or retention may have
+        // changed while the credential was being verified or waiting to persist.
+        const current = draft.devices.find((candidate) => candidate.id === device.id);
+        if (
+          !current ||
+          current.credentialSalt !== device.credentialSalt ||
+          current.credentialDigest !== device.credentialDigest
+        ) {
+          return { changed: false, value: null };
+        }
+        const projected = this.buildAuthenticatedDevice(current);
+        if (!projected) return { changed: false, value: null };
+        const shouldPersistLastSeen =
+          !projected.revoked &&
+          (current.lastSeenAt === 0 || now - current.lastSeenAt >= LAST_SEEN_WRITE_INTERVAL_MS);
+        if (shouldPersistLastSeen) current.lastSeenAt = now;
+        return { changed: shouldPersistLastSeen, value: projected };
+      });
+    } else {
+      authenticated = this.buildAuthenticatedDevice(live);
+    }
+
+    if (!authenticated) return null;
+    if (!verifiedFromCache && !authenticated.revoked) {
+      const latestDocument = await this.current();
+      const latest = latestDocument.devices.find((candidate) => candidate.id === device.id);
+      if (
+        latest &&
+        latest.credentialSalt === device.credentialSalt &&
+        latest.credentialDigest === device.credentialDigest
+      ) {
+        this.cacheVerifiedCredential(latest, credential);
+      }
+    }
+    return authenticated;
   }
 
   acquireDeviceAuthorization(deviceId: string, tracksMutationDrain = true): () => void {
@@ -1303,6 +1476,7 @@ export class AidenRemoteStateRegistry {
     if (inFlight) return inFlight;
     const pending = (async () => {
       this.blockedDeviceAuthorizations.add(deviceId);
+      this.verifiedCredentials.delete(deviceId);
       let status: "revoked" | "already_revoked" | "missing";
       try {
         status = await this.mutate((draft) => {
@@ -1334,18 +1508,7 @@ export class AidenRemoteStateRegistry {
     }
   }
 
-  async setTailscaleOwnership(
-    ownership: AidenTailscaleOwnership | undefined,
-  ): Promise<void> {
-    await this.mutate((draft) => {
-      if (ownership) draft.tailscaleOwnership = ownership;
-      else delete draft.tailscaleOwnership;
-    });
-  }
-
-  async beginTailscalePendingOutcome(
-    outcome: AidenTailscalePendingRouteOutcome,
-  ): Promise<void> {
+  async beginTailscalePendingOutcome(outcome: AidenTailscalePendingRouteOutcome): Promise<void> {
     const validated = parsePendingOutcome(outcome);
     if (!validated) throw new Error("Invalid pending Tailscale outcome.");
     await this.mutate((draft) => {
@@ -1362,9 +1525,7 @@ export class AidenRemoteStateRegistry {
     });
   }
 
-  async commitTailscaleOutcome(
-    ownership: AidenTailscaleOwnership | undefined,
-  ): Promise<void> {
+  async commitTailscaleOutcome(ownership: AidenTailscaleOwnership | undefined): Promise<void> {
     await this.mutate((draft) => {
       if (ownership) draft.tailscaleOwnership = ownership;
       else delete draft.tailscaleOwnership;
@@ -1372,7 +1533,10 @@ export class AidenRemoteStateRegistry {
     });
   }
 
-  async addApprovedRoot(root: AidenRemoteApprovedRoot, assertCurrent: () => void = () => {}): Promise<void> {
+  async addApprovedRoot(
+    root: AidenRemoteApprovedRoot,
+    assertCurrent: () => void = () => {},
+  ): Promise<void> {
     if (!parseApprovedRoot(root)) throw new Error("Invalid approved root.");
     await this.mutate((draft) => {
       assertCurrent();
@@ -1382,14 +1546,23 @@ export class AidenRemoteStateRegistry {
       if (draft.approvedRoots.some((candidate) => candidate.id === root.id)) {
         throw new Error("This approved root already exists.");
       }
-      if (draft.approvedRoots.some((candidate) => {
-        // An explicit phone approval may overlap a separate hidden Bot root.
-        // Keep exact paths unique and keep Bot-created roots from widening scope.
-        if (!root.botsOnly && candidate.botsOnly && candidate.folderPath !== root.folderPath) return false;
-        const a = path.relative(candidate.folderPath, root.folderPath), b = path.relative(root.folderPath, candidate.folderPath);
-        const contains = (relative: string) => relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-        return contains(a) || contains(b);
-      })) throw new Error("This folder would overlap an existing approved root.");
+      if (
+        draft.approvedRoots.some((candidate) => {
+          // An explicit phone approval may overlap a separate hidden Bot root.
+          // Keep exact paths unique and keep Bot-created roots from widening scope.
+          if (!root.botsOnly && candidate.botsOnly && candidate.folderPath !== root.folderPath)
+            return false;
+          const a = path.relative(candidate.folderPath, root.folderPath),
+            b = path.relative(root.folderPath, candidate.folderPath);
+          const contains = (relative: string) =>
+            relative === "" ||
+            (relative !== ".." &&
+              !relative.startsWith(`..${path.sep}`) &&
+              !path.isAbsolute(relative));
+          return contains(a) || contains(b);
+        })
+      )
+        throw new Error("This folder would overlap an existing approved root.");
       draft.approvedRoots.push(root);
     });
   }
@@ -1409,7 +1582,12 @@ export class AidenRemoteStateRegistry {
     return this.mutate((draft) => {
       const index = draft.approvedRoots.findIndex((root) => root.id === rootId);
       if (index < 0) return false;
-      if (ownedBy !== undefined && (draft.approvedRoots[index]!.botGrantOperationId !== ownedBy || !draft.approvedRoots[index]!.botsOnly)) return false;
+      if (
+        ownedBy !== undefined &&
+        (draft.approvedRoots[index]!.botGrantOperationId !== ownedBy ||
+          !draft.approvedRoots[index]!.botsOnly)
+      )
+        return false;
       draft.approvedRoots.splice(index, 1);
       return true;
     });

@@ -86,11 +86,7 @@ function resolveAgentRefinementDir(
   return { rootDir, agentDir };
 }
 
-function resolveRevisionFilePath(
-  rootDir: string,
-  agentDir: string,
-  revisionId: string,
-): string {
+function resolveRevisionFilePath(rootDir: string, agentDir: string, revisionId: string): string {
   if (!isValidRefinementRevisionId(revisionId)) {
     throw new Error("Invalid refinement revision ID.");
   }
@@ -120,7 +116,8 @@ async function readBoundedFileNoFollow(
     };
   }
   const flags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, flags);
@@ -173,7 +170,10 @@ function parseMetaJson(rawText: string): StoredRefinementMeta | undefined {
   } catch {
     return undefined;
   }
-  if (!isRecord(parsed) || !hasExactKeys(parsed, ["version", "activeRevisionId", "updatedAt", "revisions"])) {
+  if (
+    !isRecord(parsed) ||
+    !hasExactKeys(parsed, ["version", "activeRevisionId", "updatedAt", "revisions"])
+  ) {
     return undefined;
   }
   if (parsed.version !== 1) return undefined;
@@ -186,7 +186,10 @@ function parseMetaJson(rawText: string): StoredRefinementMeta | undefined {
   ) {
     return undefined;
   }
-  if (!Array.isArray(parsed.revisions) || parsed.revisions.length > MAX_SUBAGENT_REFINEMENT_REVISIONS) {
+  if (
+    !Array.isArray(parsed.revisions) ||
+    parsed.revisions.length > MAX_SUBAGENT_REFINEMENT_REVISIONS
+  ) {
     return undefined;
   }
   const revisions: SubagentRefinementRevisionView[] = [];
@@ -516,10 +519,7 @@ export function createSubagentRefinementStore(
     });
   };
 
-  const clear = async (
-    scopeKey: string,
-    agentName: string,
-  ): Promise<RefinementMutationOutcome> => {
+  const clear = async (scopeKey: string, agentName: string): Promise<RefinementMutationOutcome> => {
     const lockKey = `${scopeKey}\0${agentName}`;
     return serialize(lockKey, async (): Promise<RefinementMutationOutcome> => {
       const profileDir = options.profileRoot();

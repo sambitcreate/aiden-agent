@@ -61,10 +61,34 @@ test("notification truncates output and opens the dedicated chat on click", asyn
   });
   assert.equal(shown, true);
   assert.equal(options?.title, "Daily brief");
-  assert.equal(options?.body.length, 120);
+  assert.ok((options?.body.length ?? 0) <= 120);
+  assert.ok(
+    options?.body.endsWith("result…"),
+    `expected word-boundary clip, got: ${options?.body}`,
+  );
   click?.();
   await Promise.resolve();
   assert.deepEqual(opened, ["chat-1"]);
+});
+
+test("notification hides body text when previewsEnabled is false", () => {
+  let options: { title: string; body: string } | undefined;
+  const shown = showScheduledNotification(
+    task({ name: "Payroll sync" }),
+    "Transferred $48,000 to account 9912",
+    "chat-1",
+    {
+      isSupported: () => true,
+      previewsEnabled: false,
+      create: (input) => {
+        options = input;
+        return { on: () => undefined, show: () => undefined };
+      },
+      openChat: () => undefined,
+    },
+  );
+  assert.equal(shown, true);
+  assert.deepEqual(options, { title: "Payroll sync", body: "New update in chat" });
 });
 
 test("notification honors task opt-out and platform support", () => {
@@ -199,10 +223,12 @@ async function executionHarness(
     scriptFailure?: boolean;
     output?: string;
     peerOwnsFinal?: boolean;
+    notificationPreviews?: boolean;
     duringScript?: () => void;
   } = {},
 ) {
   const records: ScheduledRun[] = [];
+  const postedNotifications: Array<{ title: string; body: string }> = [];
   const clicks: Array<() => void> = [];
   const navigations: string[] = [];
   const broadcasts: Array<{ channel: string; payload: unknown }> = [];
@@ -214,7 +240,6 @@ async function executionHarness(
   let profile: string | undefined;
   const peerOwnershipChecks: Array<{ botId: string; requestId: string }> = [];
   const syntheticSinks: string[] = [];
-  const telegramDeliveries: Array<{ botId: string; requestId: string; routineName: string; text: string }> = [];
   const ports: Record<string, unknown> = {
     "node:path": path,
     "node:crypto": crypto,
@@ -222,13 +247,17 @@ async function executionHarness(
     "node:fs/promises": fsPromises,
     "../platform.js": {
       // The delivery log lives under the app's userData, as in production.
-      app: { getPath: () => (profile ??= mkdtempSync(path.join(os.tmpdir(), "aiden-schedule-notification-"))) },
+      app: {
+        getPath: () =>
+          (profile ??= mkdtempSync(path.join(os.tmpdir(), "aiden-schedule-notification-"))),
+      },
       Notification: class {
         static isSupported() {
           return true;
         }
-        constructor() {
+        constructor(payload: { title: string; body: string }) {
           if (options.notificationFailure === "create") throw notificationFailure;
+          postedNotifications.push(payload);
         }
         on(_event: string, listener: () => void) {
           clicks.push(listener);
@@ -249,13 +278,24 @@ async function executionHarness(
         appendMessage: async () => chat,
       },
     },
+    "./config-store.js": {
+      configStore: {
+        getSettings: async () => ({
+          ...(options.notificationPreviews !== undefined
+            ? { notificationPreviews: options.notificationPreviews }
+            : {}),
+        }),
+      },
+    },
     "./llm-client.js": {
       llmClient: {
         beginChatTurn: () => ({ release() {}, settleAsyncWork() {} }),
       },
     },
     "./schedule-guard.js": { assertAssistantScheduleExecutionBoundary() {} },
-    "./app-navigation.js": { requestAppPath: async (target: string) => void navigations.push(target) },
+    "./app-navigation.js": {
+      requestAppPath: async (target: string) => void navigations.push(target),
+    },
 
     "./schedule-script.js": {
       assertScheduledScriptBinding: async () => undefined,
@@ -276,7 +316,13 @@ async function executionHarness(
   // and a high limit keep these tests independent of the time of day.
   ports["../bot-store.js"] = {
     botStore: {
-      get: async () => ({ name: "Planner", interruptions: { quietHours: { enabled: false, start: "22:00", end: "07:00" }, dailyLimit: 20 } }),
+      get: async () => ({
+        name: "Planner",
+        interruptions: {
+          quietHours: { enabled: false, start: "22:00", end: "07:00" },
+          dailyLimit: 20,
+        },
+      }),
     },
   };
   ports["./schedule-chat-delivery.js"] = scheduleChatDelivery;
@@ -315,7 +361,10 @@ async function executionHarness(
           // Electron application/runtime graph merely to answer this read.
           const peerSink = `__aidenPeerOwnership_${crypto.randomUUID().replace(/-/gu, "")}`;
           syntheticSinks.push(peerSink);
-          (globalThis as Record<string, unknown>)[peerSink] = (botId: string, requestId: string) => {
+          (globalThis as Record<string, unknown>)[peerSink] = (
+            botId: string,
+            requestId: string,
+          ) => {
             peerOwnershipChecks.push({ botId, requestId });
             return options.peerOwnsFinal === true;
           };
@@ -333,29 +382,20 @@ async function executionHarness(
               throw new Error("Unexpected peer host operation in scheduled notification: " + String(name));
             }});`,
           }));
-          // Telegram is a dynamic import in the funnel; keep it synthetic and
-          // hand each delivery to this harness.
-          const telegramSink = `__aidenTelegramDeliveries_${crypto.randomUUID().replace(/-/gu, "")}`;
-          syntheticSinks.push(telegramSink);
-          (globalThis as Record<string, unknown>)[telegramSink] = (delivery: unknown) =>
-            void telegramDeliveries.push(delivery as (typeof telegramDeliveries)[number]);
-          builder.onResolve({ filter: /^\.\.\/telegram\/telegram-service\.js$/ }, () => ({
-            path: "telegram-service",
-            namespace: "synthetic-telegram",
-          }));
-          builder.onLoad({ filter: /^telegram-service$/, namespace: "synthetic-telegram" }, () => ({
-            loader: "js",
-            contents: `export const telegramService = {
-              deliverBotRoutineResult: async (delivery) => globalThis[${JSON.stringify(telegramSink)}](delivery),
-            };`,
-          }));
           builder.onResolve({ filter: /.*/ }, (args) => {
             if (
               args.importer.endsWith("/schedule-execution.ts") &&
               args.path !== "./schedule-notification.js" &&
+              args.path !== "./os-notification-main.js" &&
               args.path !== "./scheduled-bot-routines.js" &&
               // The Bot delivery funnel is the code under test too.
               args.path !== "./bot-delivery/funnel-main.js"
+            ) {
+              return { path: args.path, external: true };
+            }
+            if (
+              args.importer.endsWith("/os-notification-main.ts") &&
+              (args.path === "../platform.js" || args.path === "./config-store.js")
             ) {
               return { path: args.path, external: true };
             }
@@ -395,11 +435,11 @@ async function executionHarness(
   return {
     execution,
     records,
+    postedNotifications,
     broadcasts,
     warnings,
     clicks,
     navigations,
-    telegramDeliveries,
     peerOwnershipChecks,
     profile: () => profile,
     cleanup: () => {
@@ -415,12 +455,9 @@ test("clicking a Bot routine's notification opens that Bot's chat", async (t) =>
   const run = await h.execution.run(task({ botId: "bot:planner", prompt: "Check my week." }));
   assert.equal(run.result, "success", run.error);
   assert.equal(h.clicks.length, 1, "the notification opens something when clicked");
-  const [telegram] = h.telegramDeliveries;
-  assert.equal(telegram?.botId, "bot:planner");
-  assert.equal(telegram?.routineName, "Daily brief");
-  assert.match(telegram?.requestId ?? "", /^routine:task-1:manual-/u, "Telegram dedupes by the routine fire");
-  assert.equal(telegram?.text, "Your week looks calm.");
-  assert.deepEqual(h.peerOwnershipChecks, [{ botId: "bot:planner", requestId: telegram!.requestId }]);
+  assert.equal(h.peerOwnershipChecks.length, 1);
+  assert.equal(h.peerOwnershipChecks[0]!.botId, "bot:planner");
+  assert.match(h.peerOwnershipChecks[0]!.requestId, /^routine:task-1:manual-/u);
   h.clicks[0]!();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(h.navigations, ["/bots/bot%3Aplanner/chat"]);
@@ -476,23 +513,31 @@ test("a peer-owned routine final preserves run completion without an initial not
   assert.equal(run.result, "success", run.error);
   assert.equal(run.output, "Your week looks calm.");
   assert.equal(h.records.length, 1);
-  assert.deepEqual(h.broadcasts.filter(({ channel }) => channel === "bots:changed"), [
-    { channel: "bots:changed", payload: { taskId: "task-1", botId: "bot:planner", run } },
-  ]);
+  assert.deepEqual(
+    h.broadcasts.filter(({ channel }) => channel === "bots:changed"),
+    [{ channel: "bots:changed", payload: { taskId: "task-1", botId: "bot:planner", run } }],
+  );
   assert.equal(h.peerOwnershipChecks.length, 1);
   assert.equal(h.peerOwnershipChecks[0]!.botId, "bot:planner");
   assert.match(h.peerOwnershipChecks[0]!.requestId, /^routine:task-1:manual-/u);
-  assert.deepEqual(h.telegramDeliveries, []);
   assert.deepEqual(h.clicks, []);
-  assert.equal(h.profile(), undefined, "the reserved peer final suppresses delivery before reading its log");
+  assert.equal(
+    h.profile(),
+    undefined,
+    "the reserved peer final suppresses delivery before reading its log",
+  );
 });
 
 test("a finished task run counts once by its result and what started it", async (t) => {
   const sent = captureAnalyticsEvents(t);
   const script = task({ mode: "script", permission: "full", script: "/synthetic/script.sh" });
   await (await executionHarness({})).execution.run(script);
-  await (await executionHarness({ scriptFailure: true })).execution.run(script, undefined, { kind: "automatic", fireTime: 1 });
-  await (await executionHarness({ output: "" })).execution.run(script, undefined, { kind: "manual", key: "run-3" });
+  await (
+    await executionHarness({ scriptFailure: true })
+  ).execution.run(script, undefined, { kind: "automatic", fireTime: 1 });
+  await (
+    await executionHarness({ output: "" })
+  ).execution.run(script, undefined, { kind: "manual", key: "run-3" });
   assert.deepEqual(sent, [
     { event: "scheduled_task_ran", props: { trigger: "manual", result: "success" } },
     { event: "scheduled_task_ran", props: { trigger: "automatic", result: "failed" } },
@@ -509,4 +554,25 @@ test("a cancelled task run is not counted", async (t) => {
   const run = await h.execution.run(script);
   assert.equal(run.result, "blocked");
   assert.deepEqual(sent, []);
+});
+
+test("real execution redacts scheduled task and Bot routine OS banners when notificationPreviews is false", async (t) => {
+  const scriptHarness = await executionHarness({
+    notificationPreviews: false,
+    output: "Private bank balance: $123,456",
+  });
+  t.after(scriptHarness.cleanup);
+  await scriptHarness.execution.run(
+    task({ mode: "script", permission: "full", script: "/synthetic/script.sh" }),
+  );
+  assert.deepEqual(scriptHarness.postedNotifications, [
+    { title: "Daily brief", body: "New update in chat" },
+  ]);
+
+  const botHarness = await executionHarness({ notificationPreviews: false });
+  t.after(botHarness.cleanup);
+  await botHarness.execution.run(task({ botId: "bot:planner", prompt: "Check my week." }));
+  assert.deepEqual(botHarness.postedNotifications, [
+    { title: "Daily brief", body: "New update in chat" },
+  ]);
 });

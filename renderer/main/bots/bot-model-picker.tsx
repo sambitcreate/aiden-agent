@@ -21,7 +21,9 @@ import type { Provider } from "../../lib/types";
 import type { BotCapabilityCatalog } from "../../shared/bot-capabilities";
 import { findBotModel } from "./bot-model-choice";
 
-export function botModelCapabilityLabel(supportsImages: boolean | undefined): "Reads images" | "Text only" {
+export function botModelCapabilityLabel(
+  supportsImages: boolean | undefined,
+): "Reads images" | "Text only" {
   return supportsImages ? "Reads images" : "Text only";
 }
 
@@ -92,13 +94,16 @@ export function BotModelPicker({
   };
   const selected = findBotModel(catalog, providerId, modelId);
   const isRecommended = Boolean(
-    selected && recommended
-      && recommended.providerId === selected.provider.id
-      && recommended.modelId === selected.model.id,
+    selected &&
+    recommended &&
+    recommended.providerId === selected.provider.id &&
+    recommended.modelId === selected.model.id,
   );
   const groups = catalog.providers
     .map((provider) => {
-      const eligible = provider.models.filter((model) => !imagesOnly || model.supportsImages === true);
+      const eligible = provider.models.filter(
+        (model) => !imagesOnly || model.supportsImages === true,
+      );
       const models = rankMatches(eligible, query, (model) => ({
         title: model.label,
         keywords: [provider.label],
@@ -124,7 +129,9 @@ export function BotModelPicker({
               mark={markFor(selected.provider.label)}
             />
           ) : null}
-          <span className="min-w-0 flex-1 truncate text-left">{selected?.model.label ?? "Choose a model"}</span>
+          <span className="min-w-0 flex-1 truncate text-left">
+            {selected?.model.label ?? "Choose a model"}
+          </span>
           {isRecommended ? <InlineMetadata className="shrink-0">Recommended</InlineMetadata> : null}
           <ChevronDown className="size-4 shrink-0 text-tertiary" aria-hidden="true" />
         </Button>
@@ -149,7 +156,8 @@ export function BotModelPicker({
               >
                 {models.map(({ item: model, ranges }) => {
                   const usable = provider.available && model.available;
-                  const isSelected = selected?.provider.id === provider.id && selected.model.id === model.id;
+                  const isSelected =
+                    selected?.provider.id === provider.id && selected.model.id === model.id;
                   return (
                     <CommandItem
                       key={model.id}
@@ -170,8 +178,12 @@ export function BotModelPicker({
                       <span className="min-w-0 flex-1 truncate">
                         <MatchText text={model.label} ranges={ranges} />
                       </span>
-                      <InlineMetadata className="shrink-0">{botModelCapabilityLabel(model.supportsImages)}</InlineMetadata>
-                      {isSelected ? <Check className="size-4 shrink-0" role="img" aria-label="Selected" /> : null}
+                      <InlineMetadata className="shrink-0">
+                        {botModelCapabilityLabel(model.supportsImages)}
+                      </InlineMetadata>
+                      {isSelected ? (
+                        <Check className="size-4 shrink-0" role="img" aria-label="Selected" />
+                      ) : null}
                     </CommandItem>
                   );
                 })}

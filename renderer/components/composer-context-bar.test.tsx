@@ -21,7 +21,13 @@ let branchesUncommitted: number;
 
 const CLEAN_REPO: GitInfo = { isRepo: true, branch: "main", uncommitted: 0, hasRemote: true };
 
-const DRAFT = { id: "chat-1", title: "New chat", messages: [], createdAt: 1, updatedAt: 1 } as unknown as Chat;
+const DRAFT = {
+  id: "chat-1",
+  title: "New chat",
+  messages: [],
+  createdAt: 1,
+  updatedAt: 1,
+} as unknown as Chat;
 const STARTED = {
   ...DRAFT,
   messages: [{ id: "m1", role: "user", content: "Fix the login", createdAt: 2 }],
@@ -105,7 +111,9 @@ async function mount(props: HarnessProps) {
 }
 
 function bar(): HTMLElement {
-  const element = document.querySelector<HTMLElement>('[role="group"][aria-label="Composer workspace bar"]');
+  const element = document.querySelector<HTMLElement>(
+    '[role="group"][aria-label="Composer workspace bar"]',
+  );
   assert.ok(element !== null, "the context bar is mounted");
   return element;
 }
@@ -119,7 +127,11 @@ function workspaceButton() {
 }
 
 function status(): string {
-  const live = [...document.querySelectorAll('[role="group"][aria-label="Composer workspace bar"] [role="status"]')];
+  const live = [
+    ...document.querySelectorAll(
+      '[role="group"][aria-label="Composer workspace bar"] [role="status"]',
+    ),
+  ];
   return live.map((node) => node.textContent ?? "").join("");
 }
 
@@ -141,7 +153,10 @@ test("a plain folder draft shows the workspace only: no Local label and no PR ch
   assert.ok(workspaceButton() !== null);
   assert.ok(screen.queryByText("Local") === null);
   assert.ok(pullRequestChip() === null);
-  assert.ok(!calls.some((call) => call.channel.startsWith("pullRequests:")), "a draft reads no PR state");
+  assert.ok(
+    !calls.some((call) => call.channel.startsWith("pullRequests:")),
+    "a draft reads no PR state",
+  );
 });
 
 test("a git draft shows the branch with its uncommitted change count", async () => {
@@ -188,18 +203,28 @@ test("after the first message a plain folder hides the bar", async () => {
   assert.ok(bar().getAttribute("data-mode") === "hidden");
   assert.ok(bar().getAttribute("aria-hidden") === "true");
   assert.ok(bar().hasAttribute("inert"));
-  assert.equal(bar().querySelector(".backdrop-blur-md"), null, "a collapsed bar omits backdrop-blur-md");
+  assert.equal(
+    bar().querySelector(".backdrop-blur-md"),
+    null,
+    "context bar never pays a backdrop-blur-md pass",
+  );
 });
 
-test("visible composer context bar keeps backdrop-blur-md in full and summary modes", async () => {
+test("visible composer context bar uses the opaque sidebar-canvas surface without backdrop blur", async () => {
+  const surfaceClass =
+    ".bg-\\[color-mix\\(in_srgb\\,var\\(--theme-sidebar\\)_80\\%\\,var\\(--theme-canvas\\)\\)\\]";
   const fullView = await mount({ chat: DRAFT, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "full");
-  assert.ok(bar().querySelector(".backdrop-blur-md") !== null);
+  assert.equal(bar().querySelector(".backdrop-blur-md"), null);
+  assert.ok(bar().querySelector("[data-composer-eyebrow]") !== null);
+  assert.ok(bar().querySelector(surfaceClass) !== null);
   fullView.unmount();
 
   await mount({ chat: STARTED, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "summary");
-  assert.ok(bar().querySelector(".backdrop-blur-md") !== null);
+  assert.equal(bar().querySelector(".backdrop-blur-md"), null);
+  assert.ok(bar().querySelector("[data-composer-eyebrow]") !== null);
+  assert.ok(bar().querySelector(surfaceClass) !== null);
 });
 
 test("focus on a chip that leaves with the first message returns to the composer input", async () => {
@@ -225,7 +250,10 @@ test("the changes count follows Git status after the branch menu has been opened
     fireEvent.keyDown(trigger, { key: "Enter" });
   });
   await settle();
-  assert.ok(calls.some((call) => call.channel === "git:branches"), "the open menu read branches");
+  assert.ok(
+    calls.some((call) => call.channel === "git:branches"),
+    "the open menu read branches",
+  );
   await act(async () => {
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
   });

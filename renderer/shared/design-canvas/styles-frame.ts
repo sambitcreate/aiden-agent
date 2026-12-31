@@ -23,7 +23,10 @@ import {
 /** A structural copy of main's `ProseBlock` (design-md/prose.ts); shared code doesn't import main. */
 export type StylesProseBlock = { type: "p" | "li"; text: string };
 /** A structural copy of main's `DesignMdComponent`; `kind` is "unresolved" for a reference that didn't resolve. */
-export type DesignMdComponentWire = { name: string; properties: { name: string; kind: string; value: string }[] };
+export type DesignMdComponentWire = {
+  name: string;
+  properties: { name: string; kind: string; value: string }[];
+};
 /** A structural copy of main's `DesignMdComponentRef` (6b, S397, n4). */
 export type DesignMdComponentRefWire = {
   file: string;
@@ -54,7 +57,10 @@ export type StylesDesignSystemReply = {
 };
 
 export type StylesColor = { token: string; hex: string; alpha: boolean };
-export type StylesFontFamily = { status: "ok"; css: string; first: string } | { status: "refused" } | { status: "none" };
+export type StylesFontFamily =
+  | { status: "ok"; css: string; first: string }
+  | { status: "refused" }
+  | { status: "none" };
 export type StylesTypeLevel = {
   token: string;
   family: StylesFontFamily;
@@ -75,7 +81,10 @@ export type StylesComponentRef = {
 };
 export type StylesFindingSeverity = "error" | "warning" | "info";
 export type StylesModel = {
-  colors: { base: StylesColor[]; schemes: { name: string; light?: StylesColor; dark?: StylesColor }[] };
+  colors: {
+    base: StylesColor[];
+    schemes: { name: string; light?: StylesColor; dark?: StylesColor }[];
+  };
   type: StylesTypeLevel[];
   rounded: { token: string; px: number | null; text: string }[];
   spacing: { token: string; px: number | null; text: string }[];
@@ -148,7 +157,8 @@ export function isGenericFontFamily(family: string): boolean {
 function unquote(family: string): string {
   if (family.length >= 2) {
     const first = family[0];
-    if ((first === '"' || first === "'") && family[family.length - 1] === first) return family.slice(1, -1).trim();
+    if ((first === '"' || first === "'") && family[family.length - 1] === first)
+      return family.slice(1, -1).trim();
   }
   return family;
 }
@@ -170,7 +180,9 @@ export function safeStylesFontFamily(input: string): { css: string; families: st
     if (!FAMILY_NAME.test(family)) return null;
     families.push(family);
   }
-  const css = families.map((family) => (isGenericFontFamily(family) ? family : `"${family}"`)).join(", ");
+  const css = families
+    .map((family) => (isGenericFontFamily(family) ? family : `"${family}"`))
+    .join(", ");
   return { css, families };
 }
 
@@ -212,10 +224,13 @@ function typeLevel(token: string, value: string, parts: unknown): StylesTypeLeve
   // Line height and tracking follow the drawn size, so the sample keeps its proportions.
   const em = size ?? FRAME_ROOT_PX;
   const factor = tokenUnitless(part("lineHeight"));
-  const lineHeight = factor !== null ? factor * em : tokenLengthPx(part("lineHeight"), FRAME_ROOT_PX, { em });
-  if (lineHeight !== null) px.lineHeight = clamp(Math.round(lineHeight * 100) / 100, STYLES_DRAW_RANGES.lineHeight);
+  const lineHeight =
+    factor !== null ? factor * em : tokenLengthPx(part("lineHeight"), FRAME_ROOT_PX, { em });
+  if (lineHeight !== null)
+    px.lineHeight = clamp(Math.round(lineHeight * 100) / 100, STYLES_DRAW_RANGES.lineHeight);
   const letterSpacing = tokenLengthPx(part("letterSpacing"), FRAME_ROOT_PX, { em, negative: true });
-  if (letterSpacing !== null) px.letterSpacing = clamp(letterSpacing, STYLES_DRAW_RANGES.letterSpacing);
+  if (letterSpacing !== null)
+    px.letterSpacing = clamp(letterSpacing, STYLES_DRAW_RANGES.letterSpacing);
   const weight = tokenWeight(part("fontWeight"));
   return {
     token,
@@ -228,7 +243,8 @@ function typeLevel(token: string, value: string, parts: unknown): StylesTypeLeve
 
 function schemeOf(rest: string): { scheme: "light" | "dark"; name: string } | null {
   for (const scheme of ["light", "dark"] as const) {
-    if (rest.startsWith(`${scheme}.`) && rest.length > scheme.length + 1) return { scheme, name: rest.slice(scheme.length + 1) };
+    if (rest.startsWith(`${scheme}.`) && rest.length > scheme.length + 1)
+      return { scheme, name: rest.slice(scheme.length + 1) };
   }
   return null;
 }
@@ -247,7 +263,10 @@ function componentsOf(value: unknown): StylesComponent[] {
     const name = text(field(entry, "name"));
     if (name === null) continue;
     const properties: StylesComponentProperty[] = [];
-    for (const property of listOf(field(entry, "properties")).slice(0, STYLES_MODEL_LIMITS.properties)) {
+    for (const property of listOf(field(entry, "properties")).slice(
+      0,
+      STYLES_MODEL_LIMITS.properties,
+    )) {
       const propertyName = text(field(property, "name"));
       const kind = text(field(property, "kind"));
       const propertyValue = text(field(property, "value"));
@@ -279,7 +298,12 @@ function findingsOf(value: unknown): StylesModel["findings"] {
     const severity: StylesFindingSeverity = raw === "error" || raw === "warning" ? raw : "info";
     const rule = text(field(finding, "rule"));
     const path = text(field(finding, "path"));
-    out.push({ severity, ...(rule !== null ? { rule } : {}), ...(path !== null ? { path } : {}), message });
+    out.push({
+      severity,
+      ...(rule !== null ? { rule } : {}),
+      ...(path !== null ? { path } : {}),
+      message,
+    });
   }
   return out;
 }
@@ -323,7 +347,10 @@ export function stylesModel(reply: StylesDesignSystemReply): StylesModel {
     spacing: [],
     components: componentsOf(reply.components),
     componentRefs: stylesComponentRefs(reply.componentRefs),
-    prose: { overview: proseOf(reply.prose?.overview), dosAndDonts: proseOf(reply.prose?.dosAndDonts) },
+    prose: {
+      overview: proseOf(reply.prose?.overview),
+      dosAndDonts: proseOf(reply.prose?.dosAndDonts),
+    },
     findings: findingsOf(reply.findings),
   };
   const schemes = new Map<string, StylesModel["colors"]["schemes"][number]>();
@@ -347,7 +374,8 @@ export function stylesModel(reply: StylesDesignSystemReply): StylesModel {
       }
       if (!row[scheme.scheme]) row[scheme.scheme] = color;
     } else if (path.startsWith("typography.")) {
-      if (field(token, "kind") === "typography") model.type.push(typeLevel(path, value, field(token, "parts")));
+      if (field(token, "kind") === "typography")
+        model.type.push(typeLevel(path, value, field(token, "parts")));
     } else if (path.startsWith("rounded.")) {
       model.rounded.push({ token: path, px: drawnPx(value, "radius"), text: value });
     } else if (path.startsWith("spacing.")) {
@@ -358,7 +386,9 @@ export function stylesModel(reply: StylesDesignSystemReply): StylesModel {
 }
 
 function isLengthClass(value: string): value is Exclude<TokenClass, "color"> {
-  return value === "radius" || value === "spacing" || value === "fontSize" || value === "lineHeight";
+  return (
+    value === "radius" || value === "spacing" || value === "fontSize" || value === "lineHeight"
+  );
 }
 
 /** A live app's root CSS variables, for a frame with no DESIGN.md (S239), through 5a's `classifyCssVars`. */
@@ -368,10 +398,13 @@ export function cssVarSnapshot(vars: readonly AppCssVar[], rootFontSize: number)
   const colors: StylesColor[] = [];
   const lengths: CssVarSnapshot["lengths"] = [];
   for (const token of classified.tokens) {
-    if (token.class === "color" && token.hex) colors.push({ token: token.name, hex: token.hex, alpha: token.hex.length === 9 });
-    else if (isLengthClass(token.class) && token.px !== undefined) lengths.push({ name: token.name, class: token.class, px: token.px });
+    if (token.class === "color" && token.hex)
+      colors.push({ token: token.name, hex: token.hex, alpha: token.hex.length === 9 });
+    else if (isLengthClass(token.class) && token.px !== undefined)
+      lengths.push({ name: token.name, class: token.class, px: token.px });
   }
-  if (classified.spacingBase) lengths.push({ name: "unit", class: "spacing", px: classified.spacingBase.px });
+  if (classified.spacingBase)
+    lengths.push({ name: "unit", class: "spacing", px: classified.spacingBase.px });
   const fonts = classified.named
     .filter((token) => token.class === "fontFamily")
     .map((token) => ({ name: token.name, text: token.text }));

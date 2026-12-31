@@ -1,39 +1,103 @@
 import { createWorkspaceFilesTouchedNotifier } from "./workspace-files-touched.js";
+import { commandOutputHub } from "./command-output-hub.js";
+import type { CommandOutputSnapshot } from "../../renderer/shared/command-output.js";
 import { aidenAppNavigation } from "./aiden-app-navigation.js";
 import type { AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { botFullComputerLabel } from "../../renderer/shared/bot-capabilities.js";
 import { thisComputerLabel } from "../../renderer/shared/computer-noun.js";
 import { aidenAppToolUnavailableReason, createAidenAppTools } from "./aiden-app-tools.js";
+import {
+  createAidenUsageTool,
+  createAidenWindowTool,
+  createCreateImagesStudioTool,
+  createImagesStudioRequiresApproval,
+} from "./aiden-utility-tools.js";
+import { createTerminalPanelTool, terminalPanelRequiresApproval } from "./terminal-panel-tool.js";
+import { createAidenManageMcpTool } from "./mcp-manage-tool.js";
+import { createAidenManageProvidersTool } from "./provider-manage-tool.js";
+import { createAidenManageChatsTool } from "./chat-manage-tool.js";
+import { createAidenManageWorkspacesTool } from "./workspace-manage-tool.js";
+import { createAidenGitTool } from "./git-manage-tool.js";
+import { createPullRequestTool } from "./github/pull-request-tool.js";
+import { createAidenBotsTool } from "./bot-bridge-tool.js";
+import { createAidenProposeSkillTool } from "./skill-propose-tool.js";
+import { createAidenProposeAutomationTool } from "./automation-propose-tool.js";
+import { createAidenVoiceTool } from "./voice-control-tool.js";
+import { createAidenSystemProposalsTool, COMMAND_BY_ID } from "./system-proposals-tool.js";
+import { applyKeybindingMutation, effectiveBindings } from "../../renderer/shared/keybindings.js";
+import { isAuxiliaryWindow } from "../windows/auxiliary-windows.js";
+import type { AppProposalRef } from "../../renderer/shared/app-proposals.js";
 import { appControlsService } from "./app-controls-main.js";
 import {
   decideGenerationTerminal,
+  hasVisibleAssistantOutput,
   runAdmittedGeneration,
   runEveryStep,
   settleGenerationOwnership,
+  shouldSkipEmptyCancelledReply,
   type GenerationOwnershipEntry,
 } from "./generation-settlement.js";
+import type { ChatCancelOptions } from "./chat-cancel.js";
 import type { AppControlPanel } from "../../renderer/shared/app-controls.js";
 import { canUseProviderAuthenticatedMcp } from "./mcp-provider-auth-core.js";
 import { providerRegistry } from "./provider-registry.js";
-import { adoptChatCacheWarmer, canWarmForegroundChat, PiCacheWarmer, settleReplyCacheWarmer, stopAllPiCacheWarmers, withPiCacheWarming } from "./pi-cache-warming.js";
+import {
+  adoptChatCacheWarmer,
+  canWarmForegroundChat,
+  PiCacheWarmer,
+  settleReplyCacheWarmer,
+  stopAllPiCacheWarmers,
+  withPiCacheWarming,
+} from "./pi-cache-warming.js";
 import { usageLimits } from "./usage-limit-main.js";
 import { withUsageLimitWait } from "./usage-limit-stream.js";
 import { spending } from "./spending-main.js";
 import { createSpendingMeter, responseCostUsd, spendCounts } from "./spending-service.js";
-import { parseApprovalModel, type ApprovalMode, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
-import { currentWorkspaceApproval, generationApprovalPolicy, legacyAccessOf, runJudgeAvailable } from "./approval-gate/run-approval.js";
+import {
+  parseApprovalModel,
+  type ApprovalMode,
+  type MacGrantClass,
+} from "../../renderer/shared/approval-mode.js";
+import {
+  currentWorkspaceApproval,
+  generationApprovalPolicy,
+  legacyAccessOf,
+  runJudgeAvailable,
+} from "./approval-gate/run-approval.js";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS } from "./chat-orchestration/audience.js";
-import { ownerRequestText, RunTaint, runTaintHistoryOfRun, runTaintPersonText, toolResultSaysOutside } from "./approval-gate/run-taint.js";
+import {
+  ownerRequestText,
+  RunTaint,
+  runTaintHistoryOfRun,
+  runTaintPersonText,
+  toolResultSaysOutside,
+} from "./approval-gate/run-taint.js";
 import { declaredReadOnlyHint } from "./approval-gate/tool-classes.js";
-import { approvalJudgeAction, createApprovalJudge, type ApprovalJudge } from "./approval-judge/judge.js";
+import {
+  approvalJudgeAction,
+  createApprovalJudge,
+  type ApprovalJudge,
+} from "./approval-judge/judge.js";
 import { approvalJudgeComplete } from "./approval-judge/model-complete.js";
 import type { SpendingOwner } from "./spending-core.js";
 import { createLocalClassifierModels } from "./pi-local-classifier.js";
 import { piResourcesForSkillSnapshot } from "./skill-tools.js";
-import { createChatAgentsInstructions, createChatMcpServersSection, journaledMcpServersSection } from "./chat-prompt-sections.js";
+import {
+  createChatAgentsInstructions,
+  createChatMcpServersSection,
+  journaledMcpServersSection,
+} from "./chat-prompt-sections.js";
 import { aidenConfigDir } from "./aiden-config-dir.js";
-import { assertCustomModelImageLimit, customModelThinkingLevels, prepareCustomModelToolContext } from "../../renderer/shared/custom-model-options.js";
-import { compactionEngineFrom, configuredCompactionReserveTokens, resolveCompactionModelBudget } from "../../renderer/shared/compaction.js";
+import {
+  assertCustomModelImageLimit,
+  customModelThinkingLevels,
+  prepareCustomModelToolContext,
+} from "../../renderer/shared/custom-model-options.js";
+import {
+  compactionEngineFrom,
+  configuredCompactionReserveTokens,
+  resolveCompactionModelBudget,
+} from "../../renderer/shared/compaction.js";
 import { createVccRecallTool } from "./pi-vcc/recall.js";
 import { attachWorkspaceToolOutputs } from "./tool-output-runtime.js";
 // Chat generation via pi's embedded agent loop (@earendil-works/pi-agent-core +
@@ -46,12 +110,20 @@ import { attachWorkspaceToolOutputs } from "./tool-output-runtime.js";
 // before any mutating tool (write/edit/run_command) via pi's `beforeToolCall`
 // hook and waits for the user to Allow or Deny in the UI.
 
-import { type AgentContext, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
+import {
+  type AgentContext,
+  type AgentMessage,
+  type AgentTool,
+} from "@earendil-works/pi-agent-core";
 import { convertToLlm, DEFAULT_COMPACTION_SETTINGS } from "./pi-legacy-harness.js";
-import { createInitialSystemMessage, toToolDeclaration, type AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  createInitialSystemMessage,
+  toToolDeclaration,
+  type AssistantMessage,
+} from "@earendil-works/pi-ai";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { app, ipcMain, logger } from "../platform.js";
+import { app, BrowserWindow, ipcMain, logger } from "../platform.js";
 import { buildAgentTools, buildSchedulingTools } from "./tools.js";
 import {
   BROWSER_MUTATION_TOOL_NAMES,
@@ -83,7 +155,11 @@ import { WEB_FETCH_TOOL_NAME } from "../../renderer/shared/web-extract.js";
 import { CHECK_BACK_TOOL_NAME } from "../../renderer/shared/check-backs.js";
 import { goalLoopEnabled, PROPOSE_GOAL_TOOL_NAME } from "../../renderer/shared/goal.js";
 import { createProposeGoalTool } from "./goal/propose-goal-tool.js";
-import { CHILD_CHATS_TOOL_NAME, SUBMIT_RESULT_TOOL_NAME, childChatsEnabled } from "../../renderer/shared/child-chats.js";
+import {
+  CHILD_CHATS_TOOL_NAME,
+  SUBMIT_RESULT_TOOL_NAME,
+  childChatsEnabled,
+} from "../../renderer/shared/child-chats.js";
 import { webFetchService } from "./web-fetch-main.js";
 import { createVisionAnalysisTool, INSPECT_IMAGE_TOOL_NAME } from "./vision-analysis-tool.js";
 import {
@@ -98,15 +174,17 @@ import {
   type BotFileToolLocation,
 } from "./bot-file-tool-router.js";
 import { generationGitContext } from "./generation-git-context.js";
+import {
+  capturePostTurnCheckpointAndPrune,
+  capturePreTurnCheckpoint,
+} from "./git-turn-checkpoints.js";
 import { configStore } from "./config-store.js";
 import { chatStore } from "./chat-store.js";
+import { createChatMcpAppsExtension, mcpAppsTurnNoteForChat } from "./mcp-apps-main.js";
 import { reconcileTurnThinkingLevel } from "./chat-thinking-level-reconcile.js";
 import { generationModelMeta } from "./chat-model-selection-meta.js";
 import { botStore } from "./bot-store.js";
-import {
-  resolveBotForGeneration,
-  type BotWorkspacePromptAuthority,
-} from "./bot-system-prompt.js";
+import { resolveBotForGeneration, type BotWorkspacePromptAuthority } from "./bot-system-prompt.js";
 import {
   assertExactBotProviderDispatch,
   prepareBotGeneration,
@@ -130,7 +208,11 @@ import {
   workspaceToolApproval,
 } from "./approval-gate/workspace-tool-approval.js";
 import { pageRuleFor } from "./approval-rules/resolve-main.js";
-import { ApprovalAnalytics, approvalAnalyticsMode, type ApprovalAnalyticsMode } from "./approval-gate/approval-analytics.js";
+import {
+  ApprovalAnalytics,
+  approvalAnalyticsMode,
+  type ApprovalAnalyticsMode,
+} from "./approval-gate/approval-analytics.js";
 import {
   hostRunRegistry,
   recordRunAttentionResolved,
@@ -165,10 +247,27 @@ import { DESKTOP_ARTIFACT_SKILLS } from "./workspace-artifacts/skill.js";
 import { DESKTOP_HOOK_SKILLS } from "./hooks-skill.js";
 import { HOOKS_TOOL_NAME, createHooksTool, runsWorkspaceChatHooks } from "./hooks-tool.js";
 import { getHookService } from "./hooks/hook-service-main.js";
+import { hookScopesFor } from "./hooks/hook-config.js";
+
+const DESKTOP_ONLY_APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "aiden_window",
+  "terminal_panel",
+  "create_images_studio",
+  "aiden_manage_mcp",
+  "aiden_manage_providers",
+  "aiden_manage_chats",
+  "aiden_manage_workspaces",
+  "aiden_bots",
+  "aiden_propose_skill",
+  "aiden_propose_automation",
+  "aiden_voice",
+  "aiden_system_proposals",
+]);
 import { DESIGN_CANVAS_SKILLS } from "./design-canvas/skill.js";
 import {
   assistantTurnTextSeparator,
   buildAgentRuntimeOptions,
+  NATIVE_PDF_APIS,
   reconcileTerminalAssistantProjection,
   terminalAssistantActivityAnchors,
   terminalAssistantReasoning,
@@ -176,10 +275,12 @@ import {
   terminalAssistantText,
   resolveGenerationThinkingLevel,
   runtimeSupportsImages,
+  runtimeSupportsPdf,
   settleGenerationCleanup,
   shouldExposeReasoning,
   waitForGenerationStateClear,
 } from "./generation-runtime.js";
+import { modelsCatalog } from "./models-catalog.js";
 import { ANTHROPIC_PROVIDER_ID } from "./anthropic-provider.js";
 import {
   preflightBotModelAuth,
@@ -204,12 +305,17 @@ import {
 } from "../../renderer/shared/assistant-turn-stats.js";
 import { usageStore } from "./usage-store.js";
 import { storedPiAssistantMessage } from "./pi-message-storage.js";
-import { chatForRenderer } from "./visible-chat-projection.js";
+import {
+  createPostTurnSettlementQueue,
+  DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS,
+} from "./post-turn-settlement-queue.js";
+import { chatTurnSettlementForRenderer } from "./visible-chat-projection.js";
 import { cancelWorkspaceGenerationsAndSettle } from "./workspace-mutation-gate.js";
 import type {
   ApprovalDecision,
   Attachment,
   Chat,
+  ChatMessage,
   ChatStartParams,
   WorkspacePermission,
   StoredProvider,
@@ -253,7 +359,10 @@ import {
 } from "./form-fill/service.js";
 import { formFillTurnNote } from "./form-fill/tool.js";
 import { FORM_FILL_MUTATION_AVAILABLE } from "../../renderer/shared/form-fill-availability.js";
-import { toolApprovalPreview, type ToolApprovalPreview } from "../../renderer/shared/tool-approval-preview.js";
+import {
+  toolApprovalPreview,
+  type ToolApprovalPreview,
+} from "../../renderer/shared/tool-approval-preview.js";
 import { commandReadingForCall } from "../../renderer/shared/command-reading.js";
 import { homedir } from "node:os";
 import { formFillArtifacts, formFillRuntime } from "./form-fill/artifacts.js";
@@ -289,8 +398,10 @@ import {
 } from "./tool-approval-rules.js";
 import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
+import { warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
 import { createPiCompactionModels, type PiCompactionEvent } from "./pi-compaction-core.js";
 import {
+  AIDEN_CHAT_MESSAGE_MARKER,
   beginPiVisibleTurnLease,
   piCompactionSessionStore,
   recordPiEffectRecoveryBoundary,
@@ -299,6 +410,7 @@ import {
   ensurePiForkSummary,
   type PiVisibleTurnLease,
 } from "./pi-compaction-session-store.js";
+import { isHookBlockedPrompt } from "./hook-blocked-prompt.js";
 import { piRuntimeEffectStore } from "./pi-runtime-effect-store.js";
 import { createInMemoryPiSession } from "./pi-session-repository-port.js";
 import type { PiSessionPort } from "./pi-session-port.js";
@@ -312,10 +424,21 @@ import { captureRootIdentity } from "./acp/client-files.js";
 import { createAcpScratchDirectories } from "./acp/scratch-directory.js";
 import { isAcpHarnessProvider } from "../../renderer/shared/acp-harness.js";
 import { advisorRuntime } from "./advisor-runtime-main.js";
-import { ADVISOR_NO_CHOOSER_TURN_NOTE, ADVISOR_TOOL_NAME, type AdvisorExtensionInput } from "./advisor-runtime.js";
+import {
+  ADVISOR_NO_CHOOSER_TURN_NOTE,
+  ADVISOR_TOOL_NAME,
+  advisorCandidatesFromProviders,
+  type AdvisorExtensionInput,
+} from "./advisor-runtime.js";
 import { snapshotAdvisorRuntimeMessages } from "./advisor-context.js";
-import { chatStoreInitializationTerminalAppend, persistGenerationInitializationTerminal } from "./generation-initialization-terminal.js";
-import type { GenerationCancellationOrigin } from "../../renderer/shared/generation-timeline.js";
+import {
+  chatStoreInitializationTerminalAppend,
+  persistGenerationInitializationTerminal,
+} from "./generation-initialization-terminal.js";
+import type {
+  GenerationCancellationOrigin,
+  GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import {
   assertGenerationContextCapacity,
   updateGenerationContextOptions,
@@ -323,9 +446,17 @@ import {
   createGenerationContextTransform,
   modelRetainsSystemUpdates,
 } from "./generation-context.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "./media-limit.js";
 import { chatTurnPromptCache, promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
-import { chatPromptCacheTelemetry, chatPromptGenerationStopped, chatPromptPrefixCompacted } from "./chat-prompt-cache-state.js";
-import { chatCompactionPrecomputes, precomputeWithinSpendingLimit } from "./compaction-precompute.js";
+import {
+  chatPromptCacheTelemetry,
+  chatPromptGenerationStopped,
+  chatPromptPrefixCompacted,
+} from "./chat-prompt-cache-state.js";
+import {
+  chatCompactionPrecomputes,
+  precomputeWithinSpendingLimit,
+} from "./compaction-precompute.js";
 import {
   invalidateChatContextJournal,
   lastPromptCacheMiss,
@@ -342,7 +473,10 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "../../renderer/shared/attachment-contract.js";
 import { assertManagedWorktreeAdmission } from "./managed-worktree-admission.js";
-import { assertWorkspaceFolderPresent, restoreNoWorkspaceFolder } from "./workspace-folder-presence.js";
+import {
+  assertWorkspaceFolderPresent,
+  restoreNoWorkspaceFolder,
+} from "./workspace-folder-presence.js";
 import { OPENAI_CODEX_PROVIDER_ID } from "./codex-provider.js";
 import { GOOGLE_PROVIDER_ID } from "./google-provider.js";
 import type { ChatGenerationOwner } from "./chat-generation-owner.js";
@@ -357,7 +491,6 @@ import { startLocalModelLoadMonitor, type LocalModelLoadMonitor } from "./local-
 import { isLocalProviderDeployment } from "../../renderer/shared/provider-deployment.js";
 import {
   buildAssistantSystemPrompt,
-  withTelegramAgentContract,
   withUnattendedAssistantContract,
 } from "./assistant/system-prompt.js";
 import { assistantMcpServerInventory } from "./assistant/mcp-tool.js";
@@ -373,8 +506,14 @@ import {
   createWorkflowWorktreeInspector,
   readGitHeadSha,
 } from "./subagents/workflow-resume-service.js";
-import { assistantSettingsPages } from "../../renderer/lib/settings-section.js";
-import { SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS, SubagentSupervisor } from "./subagents/subagent-supervisor.js";
+import {
+  assistantSettingsPages,
+  settingsPathLabel,
+} from "../../renderer/shared/settings-section.js";
+import {
+  SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS,
+  SubagentSupervisor,
+} from "./subagents/subagent-supervisor.js";
 import { chatActivityRegistry } from "./chat-activity.js";
 import { interruptedWaits } from "./interrupted-waits-main.js";
 import { clipInterruptedWaitSummary } from "./interrupted-reply.js";
@@ -429,6 +568,7 @@ import {
   acknowledgeWorkflowResumeClaim,
   backgroundSubagentMain,
   backgroundSubagentNoticesMain,
+  ensureBackgroundSubagentReady,
   subagentEscalationRegistryMain,
   workflowProcessRegistryMain,
   subagentWorktreeManagerMain,
@@ -440,6 +580,7 @@ import { resolveEffectiveSubagentWatchdogConfig } from "./subagents/watchdog/sub
 import { createSubagentWatchdogController } from "./subagents/watchdog/subagent-watchdog-runner.js";
 import { getSubagentWatchdogService } from "./subagents/watchdog/subagent-watchdog-service-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
+import type { SubagentMcpScopeV2 } from "./subagents/authority-v2.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
   projectRequestableSubagentMcpMutationInventoryV2,
@@ -478,7 +619,11 @@ import {
 import { createChatOwedTurns, type OwedTurnPlan } from "./chat-owed-turns.js";
 import { owedTurnStartRequest, type OwedTurnContext } from "./chat-owed-turn-start.js";
 import { goalTurnHooks } from "./goal/goal-turn-hooks.js";
-import { createOwedTurnPrompts, withPromptLifetime, type OwedTurnPromptLifetime } from "./chat-owed-turn-prompts.js";
+import {
+  createOwedTurnPrompts,
+  withPromptLifetime,
+  type OwedTurnPromptLifetime,
+} from "./chat-owed-turn-prompts.js";
 import { SubagentChatBatch } from "./subagents/subagent-chat-batch.js";
 import { loadHelperConversation } from "./subagents/subagent-follow-up.js";
 import { persistedChatReferencesSubagentRun } from "./chat-workspace-authority.js";
@@ -528,7 +673,7 @@ import {
   memoryScopeForChat,
   FORGET_MEMORY_TOOL_NAME,
 } from "./memory-context.js";
-import { memoryStore } from "./memory-store-main.js";
+import { MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS, memoryStore } from "./memory-store-main.js";
 import { memoryEnabledForChat } from "./memory-policy.js";
 import { piUpgradeRolloutStore } from "./pi-upgrade-rollout-main.js";
 import {
@@ -565,7 +710,7 @@ import {
   CHAT_ARTIFACT_VERSION,
   type ChatHtmlArtifactV1,
 } from "../../renderer/shared/chat-artifacts.js";
-import { MAX_HTML_ARTIFACTS_PER_RESPONSE, RENDER_UI_TOOL_NAME } from "../../renderer/shared/generative-ui.js";
+import { MAX_HTML_ARTIFACTS_PER_RESPONSE } from "../../renderer/shared/generative-ui.js";
 import { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import {
   createGenerativeUiExtensionRuntime,
@@ -575,21 +720,40 @@ import {
   prepareGenerativeUiTurnStore,
   shouldEnableGenerativeUiExtension,
   createVisualizeGuideTool,
-  VISUALIZE_GUIDE_TOOL_NAME,
 } from "./generative-ui-extension.js";
 import { agentNoticeRun } from "./follow-through/notice-delivery.js";
-import { chatToolOffers, personWroteChatTurn, offersChildChats, chatTurnArgsToolRefusal, chatTurnAudienceFor, chatTurnToolRefusal, screenedPromptAnswersPerson, declaresAppTools, declaresWindowTools, firstTurnToolRefusal, refusedForWantOfWindow, windowlessChatTurn, type ChatToolSurface, type TurnToolRefusal } from "./chat-turn-tool-policy.js";
+import {
+  chatToolOffers,
+  personWroteChatTurn,
+  offersChildChats,
+  chatTurnArgsToolRefusal,
+  chatTurnAudienceFor,
+  chatTurnToolRefusal,
+  screenedPromptAnswersPerson,
+  declaresAppTools,
+  declaresWindowTools,
+  firstTurnToolRefusal,
+  preloadedVisualToolNames,
+  refusedForWantOfWindow,
+  windowlessChatTurn,
+  type ChatToolSurface,
+  type TurnToolRefusal,
+} from "./chat-turn-tool-policy.js";
 import { createGenerativeUiDraftSession } from "./generative-ui-draft.js";
 import { createUiDraftSession } from "./aiden-ui-draft.js";
 import { withoutVisualSnapshots } from "../../renderer/shared/visual-snapshots.js";
 import { withoutGrabbedElementThumbnails } from "../../renderer/shared/browser-element-grab.js";
 import { displayedAssistantUiCount } from "./aiden-ui-tool.js";
 import { visualSnapshotImages } from "./visual-snapshot-core.js";
-import { enqueueVisualSnapshots } from "./visual-snapshot-service.js";
+import { enqueueVisualSnapshots, previewVisualSnapshot } from "./visual-snapshot-service.js";
 import type { ChatUiVisualV1 } from "../../renderer/shared/aiden-ui/types.js";
 import { wrapGenerativeUiHtml } from "./generative-ui-html.js";
 import { registerGenerativeUiPreviewDocument } from "./generative-ui-preview-store.js";
-import { createArtifactPlacementLedger, imageAttachmentPlacements, presentPlacedImage } from "./generative-ui-placements.js";
+import {
+  createArtifactPlacementLedger,
+  imageAttachmentPlacements,
+  presentPlacedImage,
+} from "./generative-ui-placements.js";
 import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import { generationHasVisibleOutput } from "./generation-visible-output.js";
 import {
@@ -601,7 +765,10 @@ import {
   AskUserQuestionCoordinator,
   type AskUserQuestionRespondOutcome,
 } from "./ask-user-question-coordinator.js";
-import { ASK_USER_QUESTION_TOOL_NAME, ASK_USER_QUESTION_VERSION } from "../../renderer/shared/ask-user-question.js";
+import {
+  ASK_USER_QUESTION_TOOL_NAME,
+  ASK_USER_QUESTION_VERSION,
+} from "../../renderer/shared/ask-user-question.js";
 import { createTodoExtension, shouldEnableTodoExtension } from "./rpiv-todo/extension.js";
 import {
   createWorkspaceArtifactTool,
@@ -647,7 +814,11 @@ import {
   discoverWorkspaceComponentsForFile,
   recentWrittenPages,
 } from "./design-canvas/main.js";
-import { createDesignMdTurn, withDesignModeSection, type DesignMdTurn } from "./design-canvas/design-md/turn.js";
+import {
+  createDesignMdTurn,
+  withDesignModeSection,
+  type DesignMdTurn,
+} from "./design-canvas/design-md/turn.js";
 import {
   createDesignNoteOffers,
   designMdLive,
@@ -672,9 +843,17 @@ import { createDesignAppTool } from "./design-canvas/app-server/app-tool.js";
 import { installedAppNetwork } from "./design-canvas/app-frames/app-network-main.js";
 import { readAppTokensForDraft, runDesignInspect } from "./design-canvas/app-frames/app-inspect.js";
 import { chatSurface } from "../../renderer/shared/chat-visibility.js";
-import { CANVAS_STATUS_SECTION, canvasPromptLine, withCanvasStatusNote } from "../../renderer/shared/design-canvas/canvas-summary.js";
+import {
+  CANVAS_STATUS_SECTION,
+  canvasPromptLine,
+  withCanvasStatusNote,
+} from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { withJournaledCanvasStatusNote } from "./design-canvas/status-note.js";
-import { placeArtifactsOnCanvas, placeImagesOnCanvas, type CanvasArtifact } from "./design-canvas/artifact-frames.js";
+import {
+  placeArtifactsOnCanvas,
+  placeImagesOnCanvas,
+  type CanvasArtifact,
+} from "./design-canvas/artifact-frames.js";
 import {
   createWrittenRouteTurn,
   EARLIER_PAGES_LIMIT,
@@ -696,11 +875,15 @@ import {
 } from "./design-canvas/inspect-note.js";
 import { designUrl } from "../../renderer/shared/design-canvas/url.js";
 import { frameShowingDesignPage } from "../../renderer/shared/design-canvas/schema.js";
-import { DESIGN_CANVAS_UPDATED_CHANNEL, type DesignCanvasUpdated } from "../handlers/design-canvas.js";
+import {
+  DESIGN_CANVAS_UPDATED_CHANNEL,
+  type DesignCanvasUpdated,
+} from "../handlers/design-canvas.js";
 
 subagentRuntimeRegistry.setHealthMetrics(subagentHealthMetrics);
 subagentRuntimeRegistry.setLimits({
-  usageLimits: (owner, providerLabel, extra) => usageLimits.streamOptions(owner, providerLabel, extra),
+  usageLimits: (owner, providerLabel, extra) =>
+    usageLimits.streamOptions(owner, providerLabel, extra),
   spending,
 });
 subagentRuntimeRegistry.setRuntimeFaultReporter((source) => {
@@ -708,9 +891,6 @@ subagentRuntimeRegistry.setRuntimeFaultReporter((source) => {
 });
 
 type GenerationPermission = WorkspacePermission | "read-only";
-
-/** The inline visual tools, declared from the start on /visualize turns and in design mode. */
-const VISUAL_TOOL_NAMES: readonly string[] = [RENDER_UI_TOOL_NAME, GENERATIVE_UI_TOOL_NAME, VISUALIZE_GUIDE_TOOL_NAME];
 
 /** Canvas tools held back until the person enters design mode during the turn. */
 interface EnteredCanvasTools {
@@ -744,7 +924,10 @@ interface EnteredCanvasTools {
  */
 const approvedWorkspaceArtifactCalls = new Map<string, Map<string, string>>();
 
-function takeApprovedWorkspaceArtifactCall(streamId: string, toolCallId: string): string | undefined {
+function takeApprovedWorkspaceArtifactCall(
+  streamId: string,
+  toolCallId: string,
+): string | undefined {
   const calls = approvedWorkspaceArtifactCalls.get(streamId);
   const digest = calls?.get(toolCallId);
   calls?.delete(toolCallId);
@@ -765,7 +948,6 @@ function uniqueResponseImages(
   return images;
 }
 
-
 /** What a turn read when it started: the portable Agent Slider and its chat's own level. */
 export interface TurnSettingsSnapshot {
   readonly agentSlider: unknown;
@@ -774,8 +956,6 @@ export interface TurnSettingsSnapshot {
 }
 
 export interface GenerationExecutionOptions {
-  /** Main-owned Telegram queue provenance, resolved freshly at generation. */
-  telegramSkillInvocation?: import("./telegram/telegram-queue.js").TelegramSkillInvocation;
   /** Internal-only execution policy. Renderer chat starts always use the workspace permission. */
   permission?: GenerationPermission;
   /** Scheduled and other background runs can withhold tools that would recurse or mutate. */
@@ -804,8 +984,6 @@ export interface GenerationExecutionOptions {
    * Settings edit.
    */
   onTurnSettings?: (snapshot: TurnSettingsSnapshot) => void;
-  /** Main-owned interactive delivery surface; renderer starts cannot set this. */
-  interactionSurface?: "telegram";
   /** Main-owned: a paired device sent this turn and sees visuals as snapshots. */
   visualAudience?: "remote";
   /** Main-owned stable principal used for the versioned Bot Full Access notice. */
@@ -821,6 +999,11 @@ export interface GenerationExecutionOptions {
    * The question tool stays declared and its call is refused.
    */
   questionPromptsUnavailable?: boolean;
+  /**
+   * The surface cannot answer approvals (an outside MCP app): turns get
+   * recall-only memory rather than write tools whose card nobody can answer.
+   */
+  approvalsUnavailable?: boolean;
   /**
    * Main-owned: the lead chat that started this chat sent this turn (Phase 5).
    * Its questions wait 30 minutes for the person, like its approval cards.
@@ -875,6 +1058,7 @@ interface OwnerBoundGeneration extends GenerationOwnershipEntry {
   stopCacheWarming?: () => void;
   cancelRequested: boolean;
   cancellationOrigin?: GenerationCancellationOrigin;
+  takeBackOnEmpty?: boolean;
   rendererDetached: boolean;
   /** Nobody attends this run's prompts, so a refused one is not left for the Inbox. */
   promptsUnattended: boolean;
@@ -887,6 +1071,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   agent: PiAgentRuntimeHarness;
   /** Set when a computer_use or fill_form call first reaches the access gate. */
   computerUseActivated?: boolean;
+  /** Set when mid-flight run input (steer/queue/notice) commits to the chat during this run. */
+  midFlightInputCommitted?: boolean;
   completion: Promise<void> | null;
   /** A steered send stops this run's still-running subagents. */
   stopSubagentsForGuidance?: () => void;
@@ -900,6 +1086,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   leadChatInput?: ChatRunInputGenerationRef["leadChatInput"];
   /** A notice quoting outside text was saved into the run. */
   outsideInput?: ChatRunInputGenerationRef["outsideInput"];
+  /** Full timeline snapshot getter for revision-gap fallback. */
+  timelineSnapshot?: () => { timeline: GenerationTimeline; revision: number };
 }
 
 const active = new Map<string, ActiveGeneration>();
@@ -926,13 +1114,21 @@ async function personSteeredStartedChat(chatId: string): Promise<void> {
   const { chatLinks } = await import("./chat-orchestration/links-main.js");
   await chatLinks.restore();
   if (!chatLinks.get(chatId)) return;
-  await (await import("./chat-orchestration/child-chats-main.js")).personTookOverStartedChat(chatId);
+  await (
+    await import("./chat-orchestration/child-chats-main.js")
+  ).personTookOverStartedChat(chatId);
 }
 
 const runInputAdmission = createChatRunInputAdmission({
   active,
   isChatDeleting: (chatId) => chatDeletionGate.isDeleting(chatId),
-  appendMessage: (chatId, message, meta) => chatStore.appendMessage(chatId, message, meta),
+  appendMessage: async (chatId, message, meta) => {
+    const updated = await chatStore.appendMessage(chatId, message, meta);
+    for (const entry of active.values()) {
+      if (entry.chatId === chatId) entry.midFlightInputCommitted = true;
+    }
+    return updated;
+  },
   readChat: (chatId) => chatStore.get(chatId),
   // A steer or follow-up is the person writing in the chat, so it ends a
   // snooze, and a chat another chat started is theirs from now on (Phase 5).
@@ -941,7 +1137,11 @@ const runInputAdmission = createChatRunInputAdmission({
       logger.warn("inbox", "Could not end the chat's snooze after its steer or follow-up.", error);
     });
     void personSteeredStartedChat(chatId).catch((error: unknown) => {
-      logger.warn("chat-orchestration", "Could not record that the person took over a started chat.", error);
+      logger.warn(
+        "chat-orchestration",
+        "Could not record that the person took over a started chat.",
+        error,
+      );
     });
   },
 });
@@ -999,13 +1199,20 @@ function startOwedTurn(plan: OwedTurnPlan<OwedTurnContext, GenerationCancellatio
     (error: unknown) => {
       lease.release();
       lease.settleAsyncWork();
-      logger.warn("pi", `The chat's owed turn after stream ${plan.settledStreamId} failed to start.`, error);
+      logger.warn(
+        "pi",
+        `The chat's owed turn after stream ${plan.settledStreamId} failed to start.`,
+        error,
+      );
     },
   );
 }
 
 /** What a run that can owe its chat a turn ran with: an owed turn or a goal round starts with the same. */
-function owedTurnContextOf(params: ChatStartParams, options: GenerationExecutionOptions): OwedTurnContext {
+function owedTurnContextOf(
+  params: ChatStartParams,
+  options: GenerationExecutionOptions,
+): OwedTurnContext {
   return {
     ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
     providerId: params.providerId,
@@ -1013,7 +1220,9 @@ function owedTurnContextOf(params: ChatStartParams, options: GenerationExecution
     ...(params.thinkingLevel !== undefined ? { thinkingLevel: params.thinkingLevel } : {}),
     ...(params.inlineVisuals !== undefined ? { inlineVisuals: params.inlineVisuals } : {}),
     ...(options.visualAudience !== undefined ? { visualAudience: options.visualAudience } : {}),
-    ...(options.excludeToolNames !== undefined ? { excludeToolNames: options.excludeToolNames } : {}),
+    ...(options.excludeToolNames !== undefined
+      ? { excludeToolNames: options.excludeToolNames }
+      : {}),
   };
 }
 
@@ -1225,6 +1434,7 @@ function settleGeneration<Entry extends GenerationOwnershipEntry>(
   owners: Map<string, Entry>,
 ): void {
   desktopLiveAccumulator.delete(streamId);
+  commandOutputHub.releaseStream(streamId);
   if ("ownerInvalidationListeners" in entry && entry.ownerInvalidationListeners instanceof Set) {
     entry.ownerInvalidationListeners.clear();
   }
@@ -1341,7 +1551,10 @@ function forgetInterruptedWait(waitId: string): void {
  * it for the Inbox's Unavailable row, unless nobody was ever going to attend
  * the run or Aiden is quitting.
  */
-function recordShortCircuitedPrompt(streamId: string, prompt: HostRunPendingPrompt & { id: string }): void {
+function recordShortCircuitedPrompt(
+  streamId: string,
+  prompt: HostRunPendingPrompt & { id: string },
+): void {
   if (quitInProgress) return;
   const runtime = active.get(streamId) ?? initializing.get(streamId);
   if (!runtime?.rendererDetached || runtime.promptsUnattended) return;
@@ -1366,7 +1579,10 @@ const approvals = new ToolApprovalCoordinator(
   },
   (approvalId, outcome) => {
     if (
-      interruptedWaitSettled({ byPerson: outcome === "allowed" || outcome === "denied", quitting: quitInProgress })
+      interruptedWaitSettled({
+        byPerson: outcome === "allowed" || outcome === "denied",
+        quitting: quitInProgress,
+      })
     ) {
       forgetInterruptedWait(approvalId);
     }
@@ -1383,7 +1599,10 @@ const approvals = new ToolApprovalCoordinator(
       type: "approval_required",
       payload: { summary: prompt.summary },
     }),
-  new ApprovalAnalytics({ surface: "workspace", mode: (streamId) => approvalModes.get(streamId) ?? "ask" }),
+  new ApprovalAnalytics({
+    surface: "workspace",
+    mode: (streamId) => approvalModes.get(streamId) ?? "ask",
+  }),
 );
 const questionnaires = new AskUserQuestionCoordinator(
   (prompt) => {
@@ -1401,7 +1620,11 @@ const questionnaires = new AskUserQuestionCoordinator(
   },
   (promptId, response, settledBy) => {
     if (
-      interruptedWaitSettled({ byPerson: settledBy === "owner", timedOut: response.timedOut, quitting: quitInProgress })
+      interruptedWaitSettled({
+        byPerson: settledBy === "owner",
+        timedOut: response.timedOut,
+        quitting: quitInProgress,
+      })
     ) {
       forgetInterruptedWait(promptId);
     }
@@ -1510,8 +1733,13 @@ function workspaceCodemodeEnabled(input: {
   permission: GenerationPermission;
   excludeToolNames: ReadonlySet<string> | undefined;
 }): boolean {
-  return Boolean(input.workspaceId && input.folderPath) && !input.bot && input.mode === undefined &&
-    input.permission !== "none" && !input.excludeToolNames?.has("codemode");
+  return (
+    Boolean(input.workspaceId && input.folderPath) &&
+    !input.bot &&
+    input.mode === undefined &&
+    input.permission !== "none" &&
+    !input.excludeToolNames?.has("codemode")
+  );
 }
 
 /**
@@ -1519,7 +1747,12 @@ function workspaceCodemodeEnabled(input: {
  * a running app's watcher sees, so the canvas's toast can say which file Aiden
  * saved. Flag on and a workspace only.
  */
-function noteOwnAppWrite(designLive: boolean, workspaceId: string | undefined, toolName: string, details: unknown): void {
+function noteOwnAppWrite(
+  designLive: boolean,
+  workspaceId: string | undefined,
+  toolName: string,
+  details: unknown,
+): void {
   if (!designLive || !workspaceId) return;
   const written = writtenFilePath(toolName, details);
   if (written !== undefined) designAppSaveWatcher.noteOwnWrite(workspaceId, written);
@@ -1535,6 +1768,9 @@ async function prepareGeneration(
   ownComputerUse: (controller: ComputerUseController) => void,
   getOwner: () => ChatGenerationOwner,
   options: GenerationExecutionOptions,
+  getConfiguredProviders: () => ReturnType<
+    typeof listConfiguredProviders
+  > = listConfiguredProviders,
 ) {
   const initialOwner = getOwner();
   const rendererOwner = initialOwner.id !== 0;
@@ -1542,6 +1778,29 @@ async function prepareGeneration(
   const displayedImages: Attachment[] = [];
   const displayedImageIds = new Set<string>();
   const appPanels: AppControlPanel[] = [];
+  const appProposals: AppProposalRef[] = [];
+  const pinnedGitApprovals = new Map<
+    string,
+    | {
+        action: "push";
+        branch: string;
+        remote: string;
+        destinationBranch: string;
+        expectedHead: string;
+        expectedRemoteIdentity: string;
+      }
+    | { action: "commit"; branch?: string; expectedSnapshot: string }
+  >();
+  const pinnedStudioApprovals = new Map<
+    string,
+    {
+      workflowId: string;
+      revision: number;
+      consentId: string;
+      totalRequests: number;
+    }
+  >();
+  const pendingReadAloud: { requested: boolean; messageId?: string } = { requested: false };
   const displayedHtmlArtifacts: ChatHtmlArtifactV1[] = [];
   const displayedHtmlIds = new Set<string>();
   /** mediaId → the render_artifact call it renders after. */
@@ -1554,9 +1813,14 @@ async function prepareGeneration(
   const generationExtensions: PiAgentRuntimeExtension[] = [];
   const responseImages = () => uniqueResponseImages(sharedImages, displayedImages);
   const modelImageReferences = createPiModelImageReferences({
-    snapshot: chat.messages.flatMap((message) =>
-      withoutGrabbedElementThumbnails(withoutVisualSnapshots(message.attachments ?? [])),
-    ),
+    loadSnapshot: async (referenceSignal) => {
+      signal.throwIfAborted();
+      referenceSignal?.throwIfAborted();
+      const hydrated = await chatStore.messagesWithImageData(chat.messages);
+      return hydrated.flatMap((message) =>
+        withoutGrabbedElementThumbnails(withoutVisualSnapshots(message.attachments ?? [])),
+      );
+    },
     generated: responseImages,
     readCurrent: async (referenceSignal) => {
       signal.throwIfAborted();
@@ -1564,7 +1828,12 @@ async function prepareGeneration(
       const current = await chatStore.get(params.chatId);
       signal.throwIfAborted();
       referenceSignal?.throwIfAborted();
-      if (!current || persistedChatWorkspaceId(current.workspaceId) !== persistedChatWorkspaceId(params.workspaceId)) throw new Error("The reference image chat is no longer available in this workspace.");
+      if (
+        !current ||
+        persistedChatWorkspaceId(current.workspaceId) !==
+          persistedChatWorkspaceId(params.workspaceId)
+      )
+        throw new Error("The reference image chat is no longer available in this workspace.");
       return current.messages.flatMap((message) =>
         withoutGrabbedElementThumbnails(withoutVisualSnapshots(message.attachments ?? [])),
       );
@@ -1591,24 +1860,18 @@ async function prepareGeneration(
     const { id, name, mimeType, size, data } = attachment;
     presentPlacedImage(
       imagePlacements,
-      { version: CHAT_ARTIFACT_VERSION, kind: "image", attachment: { id, name, mimeType, kind: "image", size, data } },
+      {
+        version: CHAT_ARTIFACT_VERSION,
+        kind: "image",
+        attachment: { id, name, mimeType, kind: "image", size, data },
+      },
       toolCallId,
       (event) => {
         sendGeneration(streamId, "chat:artifact", { streamId, event });
       },
     );
   };
-  const runtime =
-    botContext?.prepared.runtime ??
-    (await resolveModelRuntime(params.providerId, params.model, signal, chat.id));
-
   const botBound = botContext !== undefined;
-  const botApprovedRoots = botContext
-    ? await resolveBotRuntimeApprovedRoots(botContext.admission.authority)
-    : [];
-  const botRuntimeCatalog = botContext
-    ? await resolveBotRuntimeCatalogSnapshot(botContext.admission.authority, signal)
-    : undefined;
   const attendedAssistant = params.mode === "assistant";
   const assistantPersonaMode =
     params.mode === "assistant" || params.mode === "assistant-unattended";
@@ -1622,7 +1885,6 @@ async function prepareGeneration(
     window: rendererOwner,
     remote: initialOwner.kind === "remote",
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     assistantMode,
     botBound,
   };
@@ -1633,7 +1895,6 @@ async function prepareGeneration(
   /** ask_user_question is offered this turn; the DESIGN.md draft offer asks with it. */
   const askOffered = shouldEnableAskUserQuestionExtension({
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     assistantMode,
     botBound,
     rendererOwner: declaresWindow,
@@ -1652,7 +1913,9 @@ async function prepareGeneration(
               questions,
               timeoutMs: resolveAskUserQuestionTimeoutMs(timeoutSeconds, {
                 unattended: liveOwner.kind === "remote",
-                ...(options.leadChatTurn === true ? { maxSeconds: CHAT_AUDIENCE_PROMPT_LIFETIME_MS / 1_000 } : {}),
+                ...(options.leadChatTurn === true
+                  ? { maxSeconds: CHAT_AUDIENCE_PROMPT_LIFETIME_MS / 1_000 }
+                  : {}),
               }),
             },
             liveOwner.documentId,
@@ -1662,14 +1925,34 @@ async function prepareGeneration(
       }),
     );
   }
+  const [runtime, settings, rawWorkspace, rawChatLineage, botApprovedRoots, botRuntimeCatalog] =
+    await Promise.all([
+      botContext?.prepared.runtime
+        ? Promise.resolve(botContext.prepared.runtime)
+        : resolveModelRuntime(params.providerId, params.model, signal, chat.id),
+      configStore.getSettings(),
+      botContext?.prepared.workspace
+        ? Promise.resolve(botContext.prepared.workspace)
+        : params.workspaceId && !assistantPersonaMode
+          ? configStore.getWorkspace(params.workspaceId)
+          : Promise.resolve(undefined),
+      !botBound && params.workspaceId && !assistantPersonaMode && params.chatId
+        ? chatStore.getMeta(params.chatId).then(
+            (meta) => ({ startedBy: meta?.startedBy }),
+            () => undefined,
+          )
+        : Promise.resolve(undefined),
+      botContext
+        ? resolveBotRuntimeApprovedRoots(botContext.admission.authority)
+        : Promise.resolve([]),
+      botContext
+        ? resolveBotRuntimeCatalogSnapshot(botContext.admission.authority, signal)
+        : Promise.resolve(undefined),
+    ]);
   // The dock persona is never folder-scoped. Project automation mode is
   // main-only and reaches this branch only after the persisted approval profile
   // has bound the scheduled run to a workspace.
-  const workspace =
-    botContext?.prepared.workspace ??
-    (params.workspaceId && !assistantPersonaMode
-      ? await configStore.getWorkspace(params.workspaceId)
-      : undefined);
+  const workspace = rawWorkspace ? structuredClone(rawWorkspace) : undefined;
   if (workspace && !botBound) {
     await restoreNoWorkspaceFolder(workspace);
     // Name a moved or deleted folder before any tool fails without saying why.
@@ -1681,80 +1964,64 @@ async function prepareGeneration(
   // (scheduled runs), Bot-bound turns and the Assistant keep their access.
   // A chat another chat started never gets more than its lead allowed (Phase 5, D2).
   // `undefined` when the chat's record can't be read: such a chat is not offered `child_chats`.
-  const chatLineage = workspace && !botBound && params.chatId
-    ? await chatStore.getMeta(params.chatId).then((meta) => ({ startedBy: meta?.startedBy }), () => undefined)
-    : undefined;
-  const approvalCeiling = workspace && !botBound && params.chatId && params.mode === undefined
-    ? await (await import("./chat-orchestration/links-main.js")).startedChatApprovalCeiling(
-        params.chatId,
-        chatLineage?.startedBy,
-      )
-    : undefined;
+  const chatLineage = workspace && !botBound && params.chatId ? rawChatLineage : undefined;
+  const approvalCeiling =
+    workspace && !botBound && params.chatId && params.mode === undefined
+      ? await (
+          await import("./chat-orchestration/links-main.js")
+        ).startedChatApprovalCeiling(params.chatId, chatLineage?.startedBy)
+      : undefined;
   const approvalPolicy = await generationApprovalPolicy(
-    { workspace, botBound, mode: params.mode, permission: options.permission, ceiling: approvalCeiling },
-    () => configStore.getSettings(),
+    {
+      workspace,
+      botBound,
+      mode: params.mode,
+      permission: options.permission,
+      ceiling: approvalCeiling,
+    },
+    async () => settings,
   );
   const permission: GenerationPermission =
-    options.permission ?? (approvalPolicy ? legacyAccessOf(approvalPolicy) : workspace?.permission ?? "ask");
-  approvalModes.set(streamId, approvalPolicy ? approvalPolicy.mode : approvalAnalyticsMode(permission));
+    options.permission ??
+    (approvalPolicy ? legacyAccessOf(approvalPolicy) : (workspace?.permission ?? "ask"));
+  approvalModes.set(
+    streamId,
+    approvalPolicy ? approvalPolicy.mode : approvalAnalyticsMode(permission),
+  );
   const folderPath = workspace?.folderPath;
-  const parentWorkspaceIdentity =
-    !botBound && !assistantMode && permission === "ask" && folderPath
-      ? await captureWorkspaceApprovalIdentity(folderPath)
-      : undefined;
   // Connectors this workspace switched off. Bots keep their own grants.
   const workspaceDisabledMcpServerIds = botBound ? undefined : workspace?.disabledMcpServerIds;
   // Bot and Assistant prompts retain their exact, separately granted sources.
-  const agentsInstructionRoots = !botBound && !assistantMode
-    ? {
-        globalRoot: aidenConfigDir(),
-        workspaceRoot: permission !== "none" && workspace?.permission !== "none" ? folderPath : undefined,
-      }
-    : undefined;
-  const agentsInstructions = agentsInstructionRoots
-    ? await createChatAgentsInstructions({
-        ...agentsInstructionRoots,
-        userDataDir: app.getPath("userData"),
-        chatId: params.chatId,
-        onNotices: (notices) => {
-          sendGeneration(streamId, "chat:status", { streamId, phase: "agents_instructions_limited", notices });
-        },
-        revalidate: async (requestSignal) => {
-          signal.throwIfAborted();
-          requestSignal?.throwIfAborted();
-          if (!workspace) return;
-          const current = await configStore.getWorkspace(workspace.id);
-          if (!current || current.folderPath !== workspace.folderPath || current.permission !== workspace.permission) {
-            throw new Error("Workspace instruction access changed. Start a new response.");
-          }
-          await assertManagedWorktreeAdmission(current);
-          signal.throwIfAborted();
-          requestSignal?.throwIfAborted();
-        },
-      })
-    : undefined;
-  if (agentsInstructions) {
-    generationExtensions.push({
-      id: "aiden.agents-instruction-scope",
-      beforeProviderRequest: async (_context, requestSignal) => {
-        await agentsInstructions.assertCurrent(requestSignal);
-        return undefined;
-      },
-    });
-  }
-  const git = await generationGitContext(
-    permission !== "none" && (!botContext || botContext.admission.authority.files.botHome)
-      ? folderPath
-      : undefined,
-    signal,
-  );
+  const agentsInstructionRoots =
+    !botBound && !assistantMode
+      ? {
+          globalRoot: aidenConfigDir(),
+          workspaceRoot:
+            permission !== "none" && workspace?.permission !== "none" ? folderPath : undefined,
+        }
+      : undefined;
   // The resolved runtime model is the connection-bound capability authority.
   // Display metadata must not re-enable an input that Pi or discovery rejected.
   const model = runtime.model;
-  assertCustomModelImageLimit(
-    runtime.provider.modelMetadata?.[model.id]?.overrides,
-    runtimeSupportsImages(model) ? chat.messages : chat.messages.slice(-1),
-  );
+  const supportsImages = runtimeSupportsImages(model);
+  const modelOverrides = runtime.provider.modelMetadata?.[model.id]?.overrides;
+  const mediaImageLimit = supportsImages
+    ? defaultMediaLimitStore.limitsFor(params.chatId, mediaRouteForModel(model)).maxImages
+    : undefined;
+  if (modelOverrides?.maxImages !== undefined) {
+    const effectiveMaxImages =
+      modelOverrides.maxImages === 0 || mediaImageLimit === undefined
+        ? modelOverrides.maxImages
+        : Math.min(modelOverrides.maxImages, mediaImageLimit);
+    assertCustomModelImageLimit(
+      { ...modelOverrides, maxImages: effectiveMaxImages },
+      supportsImages ? chat.messages : chat.messages.slice(-1),
+    );
+  } else if (supportsImages && mediaImageLimit !== undefined) {
+    // Refuse a single message whose own images exceed the media budget instead
+    // of silently dropping the person's attachments in the outbound request.
+    assertCustomModelImageLimit(undefined, chat.messages.slice(-1), mediaImageLimit);
+  }
   assertScheduledGenerationProvider(params.mode, runtime.provider, options.providerFingerprint);
   const assistantModelSelection = {
     providerId: runtime.provider.id,
@@ -1763,8 +2030,14 @@ async function prepareGeneration(
     modelName: model.name,
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
-  const supportsImages = runtimeSupportsImages(model);
-  const settings = await configStore.getSettings();
+  const catalogPdfInput =
+    NATIVE_PDF_APIS.has(model.api) && !(model.input as readonly string[]).includes("pdf")
+      ? await modelsCatalog
+          .runtimeLimits(runtime.provider, model.id)
+          .then((limits) => limits.input)
+          .catch(() => undefined)
+      : undefined;
+  const supportsPdf = runtimeSupportsPdf(model, catalogPdfInput);
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -1774,28 +2047,16 @@ async function prepareGeneration(
   } catch (error) {
     logger.debug("chat", "Could not record the settings this turn started with.", error);
   }
-  const savedThinkingLevel = savedGenerationThinkingLevel(settings, params.providerId, params.model, runtime.provider);
+  const savedThinkingLevel = savedGenerationThinkingLevel(
+    settings,
+    params.providerId,
+    params.model,
+    runtime.provider,
+  );
   const thinkingLevel = resolveGenerationThinkingLevel(
     params.providerId,
     model,
     params.thinkingLevel ?? savedThinkingLevel,
-  );
-  // A chat's own level (an Agent Slider stop) the model no longer supports was
-  // just clamped; record the level that runs so the chat says what was sent.
-  await reconcileTurnThinkingLevel(
-    {
-      chatStore,
-      broadcast: (update) => ipcMain.broadcast("chats:metadata-updated", update),
-    },
-    {
-      chat,
-      providerId: params.providerId,
-      model: params.model,
-      requested: params.thinkingLevel,
-      resolved: thinkingLevel,
-    },
-  ).catch((error: unknown) =>
-    logger.warn("chat", "Could not record the thinking level this chat's turn ran with.", error),
   );
   // With the beta on, the model always gets the tool on a build and OS that
   // can run it (a cheap static check; no driver probe here). Access is asked
@@ -1819,23 +2080,7 @@ async function prepareGeneration(
   // CU itself is available and ready for this generation, the user enabled the
   // specialist, and the verified model package is already on disk (status is
   // offline).
-  let formFill: FormFillService | undefined;
   const sourceAttachments = currentFormFillAttachments(chat.messages);
-  // A windowless turn skips the readiness probe: it could not run the specialist anyway.
-  if (FORM_FILL_MUTATION_AVAILABLE && computerUse && settings.formFillSpecialistEnabled === true && !windowless && sourceAttachments.length) {
-    const status = await computerUseStatus.status({ signal });
-    const artifact = status.ready && computerUseGenerationGate.isCurrent(computerUseGateSnapshot)
-      ? await formFillArtifacts.refresh()
-      : undefined;
-    if (artifact?.state === "ready") {
-      formFill = new FormFillService({
-        controller: computerUse,
-        scorer: formFillRuntime,
-        attachmentResolver: () => sourceAttachments,
-        owner: { chatId: chat.id, generationId: streamId, documentId: getOwner().documentId },
-      });
-    }
-  }
   const toolPermission: WorkspacePermission = permission === "read-only" ? "full" : permission;
   const allowSubagents = subagentsAllowedForGeneration({
     assistantMode,
@@ -1864,42 +2109,448 @@ async function prepareGeneration(
       generationPermission: permission,
     }) &&
     (!botContext || botContext.admission.authority.files.botHome);
-  const subagentWebAvailability =
-    allowSubagents &&
-    childWebRollout &&
-    (!botContext || botHasOrdinaryCapability(botContext, "web"))
-      ? await webSearchService.availability()
-      : undefined;
-  const subagentWebEnabled = subagentWebAvailability?.ready === true;
   // An unattended follow-up declares the subagent tool but refuses its call,
   // so it never connects the servers a child could use.
-  const discoveredSubagentMcpInventory =
-    allowSubagents && childMcpRollout && subagentRunStore.selection === "v2" && options.unattended !== true
-      ? await resolveProductionSubagentMcpInventory(signal, { disabledMcpServerIds: workspaceDisabledMcpServerIds })
-      : [];
-  const botSubagentMcpConnectionIdentities =
-    botContext && discoveredSubagentMcpInventory.length > 0
-      ? await resolveBotRuntimeMcpConnectionIdentities(signal)
-      : [];
-  const subagentMcpInventory = botContext
-    ? filterExactBotSubagentMcpInventory(
-        botContext.admission.authority,
-        discoveredSubagentMcpInventory,
-        botSubagentMcpConnectionIdentities,
+  const subagentMcpInventory: readonly SubagentMcpScopeV2[] = [];
+  let subagentMcpInventoryResolved: readonly SubagentMcpScopeV2[] | undefined;
+  let subagentMcpInventoryInFlight: Promise<readonly SubagentMcpScopeV2[]> | undefined;
+  const resolveSubagentMcpInventory = (
+    requestSignal?: AbortSignal,
+  ): Promise<readonly SubagentMcpScopeV2[]> => {
+    requestSignal?.throwIfAborted();
+    if (subagentMcpInventoryResolved !== undefined) {
+      return Promise.resolve(subagentMcpInventoryResolved);
+    }
+    if (
+      !(
+        allowSubagents &&
+        childMcpRollout &&
+        subagentRunStore.selection === "v2" &&
+        options.unattended !== true
       )
-    : discoveredSubagentMcpInventory;
+    ) {
+      subagentMcpInventoryResolved = [];
+      return Promise.resolve([]);
+    }
+    if (!subagentMcpInventoryInFlight) {
+      subagentMcpInventoryInFlight = (async () => {
+        const discovered = await resolveProductionSubagentMcpInventory(signal, {
+          disabledMcpServerIds: workspaceDisabledMcpServerIds,
+          workspaceId: workspace?.id,
+        });
+        const botConnectionIdentities =
+          botContext && discovered.length > 0
+            ? await resolveBotRuntimeMcpConnectionIdentities(signal)
+            : [];
+        const resolved = botContext
+          ? filterExactBotSubagentMcpInventory(
+              botContext.admission.authority,
+              discovered,
+              botConnectionIdentities,
+            )
+          : discovered;
+        subagentMcpInventoryResolved = resolved;
+        return resolved;
+      })().finally(() => {
+        subagentMcpInventoryInFlight = undefined;
+      });
+    }
+    return subagentMcpInventoryInFlight;
+  };
   const subagentShellBinary = resolveSubagentShellRunnerBinary();
-  const subagentShellEnabled =
+  const subagentShellEligible =
     allowSubagents &&
     childShellRollout &&
     subagentRunStore.selection === "v2" &&
     workspace?.permission !== "none" &&
     (permission === "ask" || permission === "full") &&
-    (!botContext || botContext.admission.authority.shell.enabled) &&
-    (await access(subagentShellBinary).then(
-      () => true,
-      () => false,
-    ));
+    (!botContext || botContext.admission.authority.shell.enabled);
+  const subagentModelOverridesAllowed = !botBound && !assistantMode;
+  const designTurn = {
+    flagEnabled: designModeEnabled(),
+    localRenderer: declaresWindow && initialOwner.kind !== "remote",
+    ...(botContext ? { botId: botContext.admission.authority.botId } : {}),
+    assistant: assistantMode,
+    hasWorkspaceFolder: Boolean(folderPath) && permission !== "none",
+  };
+  const designCanvasOffered =
+    !options.excludeToolNames?.has("canvas_place_frame") &&
+    designCanvasToolsAllowed({ ...designTurn, designMode: chat.designMode });
+  // Offered whether design mode is on (to leave) or off (to ask to enter).
+  const designModeToolOffered =
+    !options.excludeToolNames?.has(DESIGN_MODE_TOOL_NAME) &&
+    designModeToolAllowed({
+      ...designTurn,
+      regularChat: chatSurface(chat) === "regular",
+      inlineVisuals: params.inlineVisuals,
+    });
+  // Even when the design_mode card is not offered (for example while Inline
+  // visuals is not automatic), the person can switch design mode on mid-reply.
+  const canvasHoldable =
+    !designCanvasOffered &&
+    !options.excludeToolNames?.has("canvas_place_frame") &&
+    designCanvasToolsAllowed({ ...designTurn, designMode: true });
+  const offerWorkspaceArtifacts =
+    !botContext &&
+    !assistantMode &&
+    Boolean(workspace) &&
+    options.usageSource === "chat" &&
+    permission !== "read-only" &&
+    !options.excludeToolNames?.has(WORKSPACE_ARTIFACT_TOOL_NAME);
+  // The agent's hooks tool and its skill: where workspace chat hooks run. Its
+  // card is answered only on this computer, so an unattended or a phone- or
+  // paired-Mac-driven turn refuses its calls before anything runs.
+  const chatToolSurface: ChatToolSurface = {
+    usageSource: options.usageSource,
+    bot: Boolean(botContext),
+    assistant: assistantMode,
+    harnessProvider: isAcpHarnessProvider(runtime.provider.id),
+    excludedToolNames: options.excludeToolNames,
+  };
+  // The owed turn for the person's queued message is theirs; one answering a notice is not.
+  const answersPerson =
+    windowless && screenedPromptAnswersPerson(chat.messages, options.screenedPrompt);
+  const turnAudience = {
+    ...chatTurnAudienceFor({ ...options, windowless, answersPerson }, params),
+    ...(windowless ? { windowOnlyToolNames } : {}),
+  };
+  /** Calls this turn refuses because of their arguments (a woken turn setting a check-back). */
+  const turnArgsRefusal = chatTurnArgsToolRefusal(turnAudience);
+  // The person sent in a lead chat: its started chats' endings may wake it
+  // again after a Stop (Phase 5, D4). A scheduled run posting here is not them.
+  const personWroteTurn = personWroteChatTurn(options.usageSource, turnAudience);
+  if (params.chatId && personWroteTurn) {
+    backgroundSubagentNoticesMain.resumeChat(params.chatId);
+  }
+  // Offered by the chat's surface alone; a turn nobody watches, or one a paired
+  // device sent, keeps the declaration and refuses the call.
+  const offerHooksTool = hostPlatformCapabilities().hooks && chatToolOffers(chatToolSurface).hooks;
+  // Legacy Bot generations stay without browser tools: a Bot's browser (its
+  // own profile, masked snapshots, no scripts) is offered only on durable Bot
+  // turns, through `bot-runtime/bot-browser-tools.ts`.
+  const browserEligible =
+    workspace &&
+    canUseBrowserTools({
+      permission,
+      rendererOwner: declaresWindow,
+      assistantMode,
+      bot: Boolean(botContext),
+    });
+  // Simulator tools: the flag, agent access, and an interactive desktop owner must all hold now.
+  const deviceStaticGate = canUseDeviceTools({
+    enabled: devicesEnabled(),
+    agentAccess: true,
+    permission,
+    rendererOwner: declaresWindow,
+    assistantMode,
+    bot: Boolean(botContext),
+  });
+  // Background jobs and pull request follows: workspace chats with folder
+  // access, on the Mac and Linux desktop. Their news reaches the chat later.
+  const followThroughAvailable =
+    !botContext &&
+    !assistantMode &&
+    Boolean(params.chatId) &&
+    Boolean(workspace) &&
+    Boolean(folderPath) &&
+    permission !== "none" &&
+    permission !== "read-only" &&
+    options.usageSource === "chat" &&
+    hostPlatformCapabilities().backgroundJobs;
+  const webFetchEligible =
+    !botContext &&
+    !assistantMode &&
+    options.usageSource === "chat" &&
+    !options.excludeToolNames?.has(WEB_FETCH_TOOL_NAME);
+  // Image generation also runs in folderless conversations (image tools only);
+  // workspace chats need a file permission and also get classify and display_image.
+  const modelOperationsScope = {
+    usageSource: options.usageSource,
+    assistantMode,
+    workspaceRoot: folderPath,
+    permission,
+    // Bots never get model operations.
+    excluded: Boolean(botContext),
+  };
+  const modelOperationsEnabled = shouldEnableImageGeneration(modelOperationsScope);
+  const artifactStoreAvailability = modelOperationsEnabled
+    ? displayImageArtifactStore.availability()
+    : ({ available: true } as const);
+  const generativeUiEligible =
+    !botContext &&
+    shouldEnableGenerativeUiExtension({
+      usageSource: options.usageSource,
+      assistantMode,
+      workspaceRoot: folderPath,
+      permission,
+      excluded: options.excludeToolNames?.has(GENERATIVE_UI_TOOL_NAME) ?? false,
+      inlineVisuals: params.inlineVisuals,
+    });
+  const targetChatId = params.chatId;
+  const [
+    parentWorkspaceIdentity,
+    agentsInstructions,
+    git,
+    ,
+    formFill,
+    subagentWebAvailability,
+    subagentShellEnabled,
+    ,
+    subagentProviderList,
+    skillState,
+    startedChatLink,
+    browserState,
+    deviceService,
+    shellLeftovers,
+    webFetchTool,
+    imageModelOps,
+    generativeUiStorePreparation,
+    visionHydratedMessages,
+  ] = await Promise.all([
+    !botBound && !assistantMode && permission === "ask" && folderPath
+      ? captureWorkspaceApprovalIdentity(folderPath)
+      : Promise.resolve(undefined),
+    agentsInstructionRoots
+      ? createChatAgentsInstructions({
+          ...agentsInstructionRoots,
+          userDataDir: app.getPath("userData"),
+          chatId: params.chatId,
+          onNotices: (notices) => {
+            sendGeneration(streamId, "chat:status", {
+              streamId,
+              phase: "agents_instructions_limited",
+              notices,
+            });
+          },
+          revalidate: async (requestSignal) => {
+            signal.throwIfAborted();
+            requestSignal?.throwIfAborted();
+            if (!workspace) return;
+            const current = await configStore.getWorkspace(workspace.id);
+            if (
+              !current ||
+              current.folderPath !== workspace.folderPath ||
+              current.permission !== workspace.permission
+            ) {
+              throw new Error("Workspace instruction access changed. Start a new response.");
+            }
+            await assertManagedWorktreeAdmission(current);
+            signal.throwIfAborted();
+            requestSignal?.throwIfAborted();
+          },
+        })
+      : Promise.resolve(undefined),
+    generationGitContext(
+      permission !== "none" && (!botContext || botContext.admission.authority.files.botHome)
+        ? folderPath
+        : undefined,
+      signal,
+    ),
+    // A chat's own level (an Agent Slider stop) the model no longer supports was
+    // just clamped; record the level that runs so the chat says what was sent.
+    reconcileTurnThinkingLevel(
+      {
+        chatStore,
+        broadcast: (update) => ipcMain.broadcast("chats:metadata-updated", update),
+      },
+      {
+        chat,
+        providerId: params.providerId,
+        model: params.model,
+        requested: params.thinkingLevel,
+        resolved: thinkingLevel,
+      },
+    ).catch((error: unknown) =>
+      logger.warn("chat", "Could not record the thinking level this chat's turn ran with.", error),
+    ),
+    (async (): Promise<FormFillService | undefined> => {
+      // A windowless turn skips the readiness probe: it could not run the specialist anyway.
+      if (
+        FORM_FILL_MUTATION_AVAILABLE &&
+        computerUse &&
+        settings.formFillSpecialistEnabled === true &&
+        !windowless &&
+        sourceAttachments.length
+      ) {
+        const status = await computerUseStatus.status({ signal });
+        const artifact =
+          status.ready && computerUseGenerationGate.isCurrent(computerUseGateSnapshot)
+            ? await formFillArtifacts.refresh()
+            : undefined;
+        if (artifact?.state === "ready") {
+          return new FormFillService({
+            controller: computerUse,
+            scorer: formFillRuntime,
+            attachmentResolver: () => sourceAttachments,
+            owner: { chatId: chat.id, generationId: streamId, documentId: getOwner().documentId },
+          });
+        }
+      }
+      return undefined;
+    })(),
+    (async () =>
+      allowSubagents &&
+      childWebRollout &&
+      (!botContext || botHasOrdinaryCapability(botContext, "web"))
+        ? await webSearchService.availability()
+        : undefined)(),
+    (async () =>
+      subagentShellEligible &&
+      (await access(subagentShellBinary).then(
+        () => true,
+        () => false,
+      )))(),
+    allowSubagents && workspace && folderPath ? ensureBackgroundSubagentReady() : Promise.resolve(),
+    allowSubagents && folderPath && workspace?.id && subagentModelOverridesAllowed
+      ? getConfiguredProviders().catch(() => [])
+      : Promise.resolve([]),
+    (async () => {
+      // A paired device cannot show workspace artifacts. The tool stays declared,
+      // so the chat's tool list is the same from either device, and its calls are
+      // refused in that turn (`chatTurnToolRefusal`).
+      let snapshot =
+        !assistantMode && workspace ? await skillRegistry.snapshotResolved(workspace) : undefined;
+      if (snapshot && !offerWorkspaceArtifacts) {
+        snapshot = withoutSkills(snapshot, DESKTOP_ARTIFACT_SKILLS);
+      }
+      if (snapshot && !offerHooksTool) {
+        snapshot = withoutSkills(snapshot, DESKTOP_HOOK_SKILLS);
+      }
+      if (snapshot && !designCanvasOffered && !designModeToolOffered && !canvasHoldable) {
+        snapshot = withoutSkills(snapshot, DESIGN_CANVAS_SKILLS);
+      }
+      let botToolNames: ReadonlySet<string> = new Set();
+      if (botContext && snapshot) {
+        if (!botRuntimeCatalog) throw new Error("Bot runtime catalog was not prepared.");
+        const filtered = await prepareBotSkillAuthority(
+          botContext,
+          snapshot,
+          botRuntimeCatalog.resources.skills,
+        );
+        snapshot = filtered.snapshot;
+        botToolNames = filtered.toolNames;
+      }
+      return { skillSnapshot: snapshot, botSkillToolNames: botToolNames };
+    })(),
+    (async () => {
+      if (targetChatId && chatLineage && !chatLineage.startedBy && personWroteTurn) {
+        (await import("./chat-orchestration/child-chats-main.js")).leadChatResumed(targetChatId);
+      }
+      // The person wrote in a chat another chat started: from now on it is theirs,
+      // and the lead's `send` and Stop leave it alone (Phase 5, D3).
+      if (
+        targetChatId &&
+        chatLineage?.startedBy &&
+        options.leadChatTurn !== true &&
+        personWroteTurn
+      ) {
+        await (
+          await import("./chat-orchestration/child-chats-main.js")
+        )
+          .personTookOverStartedChat(targetChatId)
+          .catch((error: unknown) => {
+            logger.warn(
+              "chat-orchestration",
+              "Could not record that the person took over a started chat.",
+              error,
+            );
+          });
+      }
+      // A started chat's link: its result schema (D6) and whether a tainted lead wrote in it.
+      if (!targetChatId || !chatLineage?.startedBy) return undefined;
+      const { chatLinks } = await import("./chat-orchestration/links-main.js");
+      await chatLinks.restore();
+      return chatLinks.get(targetChatId);
+    })(),
+    browserEligible && workspace
+      ? import("./browser/service.js").then(({ browserService }) =>
+          browserService.getState(workspace.id, params.chatId),
+        )
+      : Promise.resolve(undefined),
+    deviceStaticGate && params.chatId
+      ? import("../handlers/devices.js").then(({ deviceServiceForAgents }) =>
+          deviceServiceForAgents(),
+        )
+      : Promise.resolve(null),
+    followThroughAvailable && params.chatId && workspace && folderPath
+      ? import("./follow-through/follow-through-main.js").then(({ runCommandLeftovers }) =>
+          runCommandLeftovers({
+            chatId: params.chatId,
+            workspaceId: workspace.id,
+            cwd: folderPath,
+          }),
+        )
+      : Promise.resolve(undefined),
+    webFetchEligible ? webFetchService.toolForGeneration() : Promise.resolve(undefined),
+    (async () => {
+      // Image generation has its own registry and keys (Settings → Image Generation);
+      // it never uses chat provider credentials. The snapshot is cached and offline.
+      const imageSnapshot: ImageGenerationSnapshot = modelOperationsEnabled
+        ? await imageGeneration.snapshot().catch((error: unknown) => {
+            logger.warn(
+              "image-generation",
+              "Could not load image generation settings for this chat.",
+              error,
+            );
+            return { available: false };
+          })
+        : { available: false };
+      const modelOperationsPlan = planModelOperationsForChat(modelOperationsScope, {
+        imageGenerationAvailable: imageSnapshot.available,
+        stagingAvailable: artifactStoreAvailability.available,
+      });
+      if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "fail") {
+        return {
+          imageSnapshot,
+          modelOperationsPlan,
+          pendingUsage: undefined,
+          savedOperationProviders: undefined,
+        };
+      }
+      if (!modelOperationsPlan.imageTools) {
+        return {
+          imageSnapshot,
+          modelOperationsPlan,
+          pendingUsage: undefined,
+          savedOperationProviders: undefined,
+        };
+      }
+      const [pendingUsage, savedOperationProviders] = await Promise.all([
+        displayImageArtifactStore.usageByChat(params.chatId),
+        configStore.listStoredProviders(),
+      ]);
+      return {
+        imageSnapshot,
+        modelOperationsPlan,
+        pendingUsage,
+        savedOperationProviders,
+      };
+    })(),
+    generativeUiEligible
+      ? prepareGenerativeUiTurnStore(
+          generativeUiArtifactStore,
+          { id: params.chatId, messages: chat.messages },
+          {
+            onRequest: params.inlineVisuals === "on_request",
+            visualize: params.visualize === true,
+          },
+        )
+      : Promise.resolve(undefined),
+    botContext && !supportsImages && botContext.admission.authority.visionProvider
+      ? chatStore.messagesWithImageData(chat.messages)
+      : Promise.resolve(undefined),
+  ]);
+  const { skillSnapshot, botSkillToolNames } = skillState;
+  if (agentsInstructions) {
+    generationExtensions.push({
+      id: "aiden.agents-instruction-scope",
+      beforeProviderRequest: async (_context, requestSignal) => {
+        await agentsInstructions.assertCurrent(requestSignal);
+        return undefined;
+      },
+    });
+  }
+  const subagentWebEnabled = subagentWebAvailability?.ready === true;
   const subagentDelegationEnabled =
     allowSubagents &&
     childDelegationRollout &&
@@ -1915,7 +2566,6 @@ async function prepareGeneration(
   // runChat); Bots wire their own.
   const subagentRunsChatHooks = runsWorkspaceChatHooks({
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     bot: botBound,
     assistant: assistantMode,
     harnessProvider: isAcpHarnessProvider(runtime.provider.id),
@@ -1934,12 +2584,24 @@ async function prepareGeneration(
               // Shown in the chat while its turn is live, else logged; never the model's.
               onMessages: (messages) => {
                 const live = active.has(streamId) || initializing.has(streamId);
-                if (live && sendGeneration(streamId, "chat:status", { streamId, phase: "hook_messages", messages })) return;
-                logger.warn("hooks", `Notification hooks for chat ${params.chatId}: ${messages.join("\n")}`);
+                if (
+                  live &&
+                  sendGeneration(streamId, "chat:status", {
+                    streamId,
+                    phase: "hook_messages",
+                    messages,
+                  })
+                )
+                  return;
+                logger.warn(
+                  "hooks",
+                  `Notification hooks for chat ${params.chatId}: ${messages.join("\n")}`,
+                );
               },
             },
           );
-          return () => hooks.notify("Aiden needs your permission for a subagent", "permission_prompt");
+          return () =>
+            hooks.notify("Aiden needs your permission for a subagent", "permission_prompt");
         })()
       : undefined;
   // Static per-chat flags: Bots, Temporary Quick Chats (`ephemeral`), owned
@@ -2043,6 +2705,7 @@ async function prepareGeneration(
           writeEnabled: subagentWriteEnabled,
           webEnabled: subagentWebEnabled,
           mcpInventory: subagentMcpInventory,
+          resolveMcpInventory: resolveSubagentMcpInventory,
           mcpMutationsEnabled: childMcpMutationsRollout,
           mcpMutationHost: productionSubagentMcpMutationHost,
           shellEnabled: subagentShellEnabled,
@@ -2129,7 +2792,6 @@ async function prepareGeneration(
   }
   // Bot and Assistant runtimes are bound by their grant, so their children
   // always run on the parent model. Model choice never reaches capabilities.
-  const subagentModelOverridesAllowed = !botBound && !assistantMode;
   const subagentModelSettings = subagentModelOverridesAllowed
     ? parseSubagentModelSettings(settings.subagentModels)
     : undefined;
@@ -2154,7 +2816,7 @@ async function prepareGeneration(
           },
           candidates: subagentModelOverridesAllowed
             ? subagentModelCandidatesFromSettings(
-                await listConfiguredProviders().catch(() => []),
+                subagentProviderList,
                 subagentModelSettings,
                 sliderModels,
               )
@@ -2166,8 +2828,7 @@ async function prepareGeneration(
       : undefined;
   const subagentResponseModelVerification = {
     enabled:
-      subagentResponseModelVerifyEnabled() &&
-      subagentModelSettings?.verifyResponseModel !== false,
+      subagentResponseModelVerifyEnabled() && subagentModelSettings?.verifyResponseModel !== false,
     ...(subagentModelSettings?.modelResponseAliases
       ? { aliases: subagentModelSettings.modelResponseAliases }
       : {}),
@@ -2198,7 +2859,8 @@ async function prepareGeneration(
       }) =>
         createSubagentWatchdogController({
           config: subagentWatchdogConfig,
-          allowWatchdog: runInfo.depth === 1 && !botContext && !chat.botId && options.unattended !== true,
+          allowWatchdog:
+            runInfo.depth === 1 && !botContext && !chat.botId && options.unattended !== true,
           childRole: runInfo.role,
           childLabel: runInfo.label,
           childTask: runInfo.task,
@@ -2266,29 +2928,49 @@ async function prepareGeneration(
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
-  const helperHistory = allowSubagents && declaresWindow && initialOwner.kind !== "remote" && workspace && !botBound && !assistantMode && !windowless &&
-    subagentRunStore.selection === "v2" ? async () => {
-      const [saved, runs] = await Promise.all([chatStore.get(params.chatId), subagentRunStore.listByChat(params.chatId)]);
-      if (!saved || persistedChatWorkspaceId(saved.workspaceId) !== workspace.id || getOwner().isDestroyed()) {
-        throw new Error("This helper conversation is no longer available in this workspace.");
-      }
-      const tracked = new Set(subagentProjector?.snapshot().map((item) => item.runId));
-      return runs.filter((run) => run.chatId === saved.id && run.workspaceId === workspace.id &&
-        run.finishedAt !== undefined && (persistedChatReferencesSubagentRun(saved.messages, run.runId, run.generationId) ||
-          (run.generationId === streamId && tracked.has(run.runId))));
-    } : undefined;
+  const helperHistory =
+    allowSubagents &&
+    declaresWindow &&
+    initialOwner.kind !== "remote" &&
+    workspace &&
+    !botBound &&
+    !assistantMode &&
+    !windowless &&
+    subagentRunStore.selection === "v2"
+      ? async () => {
+          const [saved, runs] = await Promise.all([
+            chatStore.getWithImageReferences(params.chatId),
+            subagentRunStore.listByChat(params.chatId),
+          ]);
+          if (
+            !saved ||
+            persistedChatWorkspaceId(saved.workspaceId) !== workspace.id ||
+            getOwner().isDestroyed()
+          ) {
+            throw new Error("This helper conversation is no longer available in this workspace.");
+          }
+          const tracked = new Set(subagentProjector?.snapshot().map((item) => item.runId));
+          return runs.filter(
+            (run) =>
+              run.chatId === saved.id &&
+              run.workspaceId === workspace.id &&
+              run.finishedAt !== undefined &&
+              (persistedChatReferencesSubagentRun(saved.messages, run.runId, run.generationId) ||
+                (run.generationId === streamId && tracked.has(run.runId))),
+          );
+        }
+      : undefined;
   const chatBatch = helperHistory ? new SubagentChatBatch() : undefined;
   const subagentChildModelResolver = subagentModelPolicy
     ? createSubagentChildModelResolver({
         policy: subagentModelPolicy,
         parentRuntime: runtime,
-        savedEffort: (providerId, modelId) =>
-          savedThinkingLevelFor(settings, providerId, modelId),
+        savedEffort: (providerId, modelId) => savedThinkingLevelFor(settings, providerId, modelId),
         resolveRuntime: (providerId, modelId, modelSignal) =>
           resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
       })
     : undefined;
-  let subagentSupervisor: SubagentSupervisor | undefined;
+  const subagentSupervisorRef: { current?: SubagentSupervisor } = {};
   const subagentBackgroundBridge =
     allowSubagents && folderPath && workspace?.id && subagentBackgroundAvailable
       ? createSubagentBackgroundBridge({
@@ -2316,6 +2998,7 @@ async function prepareGeneration(
           shellEnabled: subagentShellEnabled,
           shellBinary: subagentShellEnabled ? subagentShellBinary : undefined,
           mcpInventory: subagentMcpInventory,
+          resolveMcpInventory: resolveSubagentMcpInventory,
           mcpMutationsEnabled: childMcpMutationsRollout,
           mcpMutationHost: productionSubagentMcpMutationHost,
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -2374,21 +3057,23 @@ async function prepareGeneration(
             }
             return { snapshot: res.snapshot };
           },
-          detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId),
+          detachForegroundRun: (runId) =>
+            subagentSupervisorRef.current?.getDetachableForegroundRun(runId),
           detachRuntimeChild: (scope, runId) =>
             subagentRuntimeRegistry.detachToBackground(scope, runId),
           reattachRuntimeChild: (scope, runId) =>
             subagentRuntimeRegistry.reattachToForeground(scope, runId),
         })
       : undefined;
-  subagentSupervisor =
+  const subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
           compactionModelOverrides: settings.compactionModelOverrides,
           transcripts: createSubagentTranscriptFactory(subagentTranscriptStore, {
             publish: (update) => sendSubagentTranscript(streamId, update),
-            onError: (error) => logger.warn("subagents", "Could not save a helper conversation.", error),
+            onError: (error) =>
+              logger.warn("subagents", "Could not save a helper conversation.", error),
           }),
           generationId: streamId,
           chatId: params.chatId,
@@ -2419,9 +3104,7 @@ async function prepareGeneration(
           ...(subagentWorkflowScriptsAvailable
             ? { launchWorkflowScriptProcess: launchElectronWorkflowScriptProcess }
             : {}),
-          ...(subagentWorkflowTrustStore
-            ? { workflowTrustStore: subagentWorkflowTrustStore }
-            : {}),
+          ...(subagentWorkflowTrustStore ? { workflowTrustStore: subagentWorkflowTrustStore } : {}),
           ...(subagentWorkflowScriptsAvailable && subagentShellEnabled && subagentPersistence
             ? {
                 runWorkflowHostCommand: (hostInput) =>
@@ -2432,7 +3115,8 @@ async function prepareGeneration(
           worktreeManager: subagentWorktreeManagerMain,
           persistSkippedWorkflowStage: subagentPersistence
             ? async (skippedStage) => {
-                const persisted = await subagentPersistence.persistSkippedWorkflowStage(skippedStage);
+                const persisted =
+                  await subagentPersistence.persistSkippedWorkflowStage(skippedStage);
                 if (persisted) {
                   sendGeneration(streamId, "chat:subagents", {
                     streamId,
@@ -2484,8 +3168,7 @@ async function prepareGeneration(
             ? {
                 resolveCustomAgent: (agentName: string, workspaceRoot: string) =>
                   subagentAgentsService.resolveForLaunch(agentName, workspaceRoot),
-                listCustomAgents: () =>
-                  subagentAgentsService.listApprovedForWorkspace(folderPath),
+                listCustomAgents: () => subagentAgentsService.listApprovedForWorkspace(folderPath),
               }
             : {}),
           ...(subagentAcceptanceGatesAvailable
@@ -2499,12 +3182,10 @@ async function prepareGeneration(
                       "Workspace access has been revoked; acceptance reviewer cannot inspect files.",
                     );
                   }
-                  const { runProductionSubagentChild } = await import(
-                    "./subagents/subagent-child-runtime.js"
-                  );
-                  const { cloneSubagentContextMessages, createFreshSubagentContext } = await import(
-                    "./subagents/forked-context.js"
-                  );
+                  const { runProductionSubagentChild } =
+                    await import("./subagents/subagent-child-runtime.js");
+                  const { cloneSubagentContextMessages, createFreshSubagentContext } =
+                    await import("./subagents/forked-context.js");
                   const fresh = createFreshSubagentContext({
                     chatId: reviewInput.authority.chatId,
                     generationId: reviewInput.authority.generationId,
@@ -2546,12 +3227,20 @@ async function prepareGeneration(
           ...(subagentEscalationsEligible
             ? { escalationRegistry: subagentEscalationRegistryMain }
             : {}),
-          loadHelperContext: helperHistory ? async (id, childSignal) => {
-            const capture = await loadHelperConversation(params.chatId, id, await helperHistory(),
-              (sourceId) => subagentTranscriptStore.read(params.chatId, sourceId), childSignal);
-            if (getOwner().isDestroyed()) throw new Error("The helper owner is no longer available.");
-            return capture;
-          } : undefined,
+          loadHelperContext: helperHistory
+            ? async (id, childSignal) => {
+                const capture = await loadHelperConversation(
+                  params.chatId,
+                  id,
+                  await helperHistory(),
+                  (sourceId) => subagentTranscriptStore.read(params.chatId, sourceId),
+                  childSignal,
+                );
+                if (getOwner().isDestroyed())
+                  throw new Error("The helper owner is no longer available.");
+                return capture;
+              }
+            : undefined,
           loadPersistedChatForFork: async (forkSignal) => {
             if (subagentRunStore.selection !== "v2") {
               throw new Error("Forked subagent context is unavailable during V1 rollback.");
@@ -2602,8 +3291,19 @@ async function prepareGeneration(
                     // Shown in the chat while its turn is live, else logged; never the model's.
                     report: (messages) => {
                       const live = active.has(streamId) || initializing.has(streamId);
-                      if (live && sendGeneration(streamId, "chat:status", { streamId, phase: "hook_messages", messages })) return;
-                      logger.warn("hooks", `SubagentStop hooks for chat ${params.chatId}: ${messages.join("\n")}`);
+                      if (
+                        live &&
+                        sendGeneration(streamId, "chat:status", {
+                          streamId,
+                          phase: "hook_messages",
+                          messages,
+                        })
+                      )
+                        return;
+                      logger.warn(
+                        "hooks",
+                        `SubagentStop hooks for chat ${params.chatId}: ${messages.join("\n")}`,
+                      );
                     },
                   },
                 ),
@@ -2611,11 +3311,12 @@ async function prepareGeneration(
             : {}),
         })
       : undefined;
+  subagentSupervisorRef.current = subagentSupervisor;
   // Assistant modes use positive allowlists: the dock gets safe metadata plus
   // scheduling, while an approved automation gets only its project tools and
   // exact MCP identities. Computer Use, skills, and delegation stay out.
-  // Desktop-only: the Artifacts tab is a Mac and Linux surface, so phone,
-  // Telegram and Bot turns get neither the tool nor its skill.
+  // Desktop-only: the Artifacts tab is a Mac and Linux surface, so phone
+  // and Bot turns get neither the tool nor its skill.
   // Design mode: the canvas tools and the aiden-design skill go together.
   /**
    * The canvas page this turn works on, one resolver for the whole turn: the
@@ -2646,110 +3347,21 @@ async function prepareGeneration(
   /** The turn's canvas writes wait for a design-mode entry still claiming this chat's page. */
   const designPendingEntry = () => designPendingEntries.wait(params.chatId);
   /** Asks the window showing the chat's canvas to show a page and fit these frames. */
-  const focusDesignCanvas = (request: { pageId: string; frameIds: readonly string[]; focusId?: number }) => {
+  const focusDesignCanvas = (request: {
+    pageId: string;
+    frameIds: readonly string[];
+    focusId?: number;
+  }) => {
     const liveOwner = getOwner();
-    if (!liveOwner.isDestroyed()) liveOwner.send("designCanvas:focus", { chatId: params.chatId, ...request });
+    if (!liveOwner.isDestroyed())
+      liveOwner.send("designCanvas:focus", { chatId: params.chatId, ...request });
   };
-  const designTurn = {
-    flagEnabled: designModeEnabled(),
-    localRenderer: declaresWindow && initialOwner.kind !== "remote",
-    ...(botContext ? { botId: botContext.admission.authority.botId } : {}),
-    assistant: assistantMode,
-    telegram: options.interactionSurface === "telegram",
-    hasWorkspaceFolder: Boolean(folderPath) && permission !== "none",
-  };
-  const designCanvasOffered =
-    !options.excludeToolNames?.has("canvas_place_frame") &&
-    designCanvasToolsAllowed({ ...designTurn, designMode: chat.designMode });
-  // Offered whether design mode is on (to leave) or off (to ask to enter).
-  const designModeToolOffered =
-    !options.excludeToolNames?.has(DESIGN_MODE_TOOL_NAME) &&
-    designModeToolAllowed({ ...designTurn, regularChat: chatSurface(chat) === "regular", inlineVisuals: params.inlineVisuals });
-  // Even when the design_mode card is not offered (for example while Inline
-  // visuals is not automatic), the person can switch design mode on mid-reply.
-  const canvasHoldable =
-    !designCanvasOffered &&
-    !options.excludeToolNames?.has("canvas_place_frame") &&
-    designCanvasToolsAllowed({ ...designTurn, designMode: true });
-  const offerWorkspaceArtifacts =
-    !botContext &&
-    !assistantMode &&
-    Boolean(workspace) &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
-    permission !== "read-only" &&
-    !options.excludeToolNames?.has(WORKSPACE_ARTIFACT_TOOL_NAME);
-  // A paired device cannot show workspace artifacts. The tool stays declared,
-  // so the chat's tool list is the same from either device, and its calls are
-  // refused in that turn (`chatTurnToolRefusal`).
-  let skillSnapshot =
-    !assistantMode && workspace ? await skillRegistry.snapshotResolved(workspace) : undefined;
-  if (skillSnapshot && !offerWorkspaceArtifacts) {
-    skillSnapshot = withoutSkills(skillSnapshot, DESKTOP_ARTIFACT_SKILLS);
-  }
-  // The agent's hooks tool and its skill: where workspace chat hooks run. Its
-  // card is answered only on this computer, so an unattended or a phone- or
-  // paired-Mac-driven turn refuses its calls before anything runs.
-  const chatToolSurface: ChatToolSurface = {
-    usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
-    bot: Boolean(botContext),
-    assistant: assistantMode,
-    harnessProvider: isAcpHarnessProvider(runtime.provider.id),
-    excludedToolNames: options.excludeToolNames,
-  };
-  // The owed turn for the person's queued message is theirs; one answering a notice is not.
-  const answersPerson = windowless && screenedPromptAnswersPerson(chat.messages, options.screenedPrompt);
-  const turnAudience = {
-    ...chatTurnAudienceFor({ ...options, windowless, answersPerson }, params),
-    ...(windowless ? { windowOnlyToolNames } : {}),
-  };
-  /** Calls this turn refuses because of their arguments (a woken turn setting a check-back). */
-  const turnArgsRefusal = chatTurnArgsToolRefusal(turnAudience);
-  // The person sent in a lead chat: its started chats' endings may wake it
-  // again after a Stop (Phase 5, D4). A scheduled run posting here is not them.
-  const personWroteTurn = personWroteChatTurn(options.usageSource, turnAudience);
-  if (params.chatId && personWroteTurn) {
-    backgroundSubagentNoticesMain.resumeChat(params.chatId);
-  }
-  if (params.chatId && chatLineage && !chatLineage.startedBy && personWroteTurn) {
-    (await import("./chat-orchestration/child-chats-main.js")).leadChatResumed(params.chatId);
-  }
-  // The person wrote in a chat another chat started: from now on it is theirs,
-  // and the lead's `send` and Stop leave it alone (Phase 5, D3).
-  if (params.chatId && chatLineage?.startedBy && options.leadChatTurn !== true && personWroteTurn) {
-    const tookOverChatId = params.chatId;
-    await (await import("./chat-orchestration/child-chats-main.js")).personTookOverStartedChat(tookOverChatId).catch((error: unknown) => {
-      logger.warn("chat-orchestration", "Could not record that the person took over a started chat.", error);
-    });
-  }
-  // Offered by the chat's surface alone; a turn nobody watches, or one a paired
-  // device sent, keeps the declaration and refuses the call.
-  const offerHooksTool = hostPlatformCapabilities().hooks && chatToolOffers(chatToolSurface).hooks;
-  if (skillSnapshot && !offerHooksTool) {
-    skillSnapshot = withoutSkills(skillSnapshot, DESKTOP_HOOK_SKILLS);
-  }
-  if (skillSnapshot && !designCanvasOffered && !designModeToolOffered && !canvasHoldable) {
-    skillSnapshot = withoutSkills(skillSnapshot, DESIGN_CANVAS_SKILLS);
-  }
-  let botSkillToolNames: ReadonlySet<string> = new Set();
-  if (botContext && skillSnapshot) {
-    if (!botRuntimeCatalog) throw new Error("Bot runtime catalog was not prepared.");
-    const filtered = await prepareBotSkillAuthority(
-      botContext,
-      skillSnapshot,
-      botRuntimeCatalog.resources.skills,
-    );
-    skillSnapshot = filtered.snapshot;
-    botSkillToolNames = filtered.toolNames;
-  }
   const botConnectionIds = botContext
     ? botContext.admission.authority.connections.map(({ sourceId }) => sourceId)
     : undefined;
   const schedulingAllowed =
     (!assistantMode || attendedAssistant) &&
     !options.excludeToolNames?.has(SCHEDULE_TOOL_NAME) &&
-    (!botContext || options.interactionSurface !== "telegram") &&
     (!botContext || botHasOrdinaryCapability(botContext, "schedules"));
   // A Temporary chat (Floating Quick Chat, not yet saved or attached) keeps no
   // lasting state of its own: its window shows only the live reply and an
@@ -2759,7 +3371,12 @@ async function prepareGeneration(
   const temporaryChat = chat.ephemeral === true;
   // An ordinary workspace chat: a task made here posts its runs back into it.
   const scheduleOriginChatId =
-    schedulingAllowed && !botContext && !assistantMode && !chat.botId && chat.owner === undefined && !temporaryChat
+    schedulingAllowed &&
+    !botContext &&
+    !assistantMode &&
+    !chat.botId &&
+    chat.owner === undefined &&
+    !temporaryChat
       ? params.chatId
       : undefined;
   const botScheduleToolNames =
@@ -2777,15 +3394,6 @@ async function prepareGeneration(
     { approval: BrowserToolApproval; args: Record<string, unknown> }
   >();
   const browserSelection: { initialized: boolean; tabId?: string } = { initialized: false };
-  // Legacy Bot generations stay without browser tools: a Bot's browser (its
-  // own profile, masked snapshots, no scripts) is offered only on durable Bot
-  // turns, through `bot-runtime/bot-browser-tools.ts`.
-  const browserEligible =
-    workspace &&
-    canUseBrowserTools({ permission, rendererOwner: declaresWindow, assistantMode, bot: Boolean(botContext) });
-  const browserState = browserEligible
-    ? await (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId)
-    : undefined;
   const browserEnabled =
     browserState &&
     resolveBrowserAgentAccess(browserState.defaults.agentAccess, browserState.agentAccessOverride);
@@ -2813,7 +3421,10 @@ async function prepareGeneration(
           },
           port: {
             getState: async () =>
-              (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId),
+              (await import("./browser/service.js")).browserService.getState(
+                workspace.id,
+                params.chatId,
+              ),
             command: async (command, browserSignal, callId) => {
               const { browserService } = await import("./browser/service.js");
               const approvedAction = callId ? browserActionApprovals.get(callId) : undefined;
@@ -2847,34 +3458,32 @@ async function prepareGeneration(
           },
         })
       : [];
-  const disclosedBrowserTools = browserTools.filter(({ name }) => !options.excludeToolNames?.has(name));
-  const browserDiscovery = disclosedBrowserTools.length ? createBrowserDiscovery(
-    disclosedBrowserTools,
-    async () => {
-      signal.throwIfAborted();
-      if (!active.has(streamId) || !workspace) throw new Error("This browser generation is no longer active.");
-      const current = await configStore.getWorkspace(workspace.id);
-      if (!current || current.permission !== workspace.permission || current.folderPath !== workspace.folderPath) throw new Error("Browser workspace access changed. Start a new response.");
-      const state = await (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId);
-      if (!resolveBrowserAgentAccess(state.defaults.agentAccess, state.agentAccessOverride)) throw new Error("Browser agent access is disabled for this workspace.");
-    },
-  ) : undefined;
+  const disclosedBrowserTools = browserTools.filter(
+    ({ name }) => !options.excludeToolNames?.has(name),
+  );
+  const browserDiscovery = disclosedBrowserTools.length
+    ? createBrowserDiscovery(disclosedBrowserTools, async () => {
+        signal.throwIfAborted();
+        if (!active.has(streamId) || !workspace)
+          throw new Error("This browser generation is no longer active.");
+        const current = await configStore.getWorkspace(workspace.id);
+        if (
+          !current ||
+          current.permission !== workspace.permission ||
+          current.folderPath !== workspace.folderPath
+        )
+          throw new Error("Browser workspace access changed. Start a new response.");
+        const state = await (
+          await import("./browser/service.js")
+        ).browserService.getState(workspace.id, params.chatId);
+        if (!resolveBrowserAgentAccess(state.defaults.agentAccess, state.agentAccessOverride))
+          throw new Error("Browser agent access is disabled for this workspace.");
+      })
+    : undefined;
   if (windowless && browserDiscovery) {
     windowOnlyToolNames.add(browserDiscovery.tool.name);
     for (const { name } of disclosedBrowserTools) windowOnlyToolNames.add(name);
   }
-  // Simulator tools: the flag, agent access, and an interactive desktop owner must all hold now.
-  const deviceStaticGate = canUseDeviceTools({
-    enabled: devicesEnabled(),
-    agentAccess: true,
-    permission,
-    rendererOwner: declaresWindow,
-    assistantMode,
-    bot: Boolean(botContext),
-  });
-  const deviceService = deviceStaticGate && params.chatId
-    ? await (await import("../handlers/devices.js")).deviceServiceForAgents()
-    : null;
   const deviceGate = Boolean(deviceService?.state().consent.agentAccess);
   const deviceTools =
     deviceService && deviceGate
@@ -2895,7 +3504,9 @@ async function prepareGeneration(
                 currentWorkspace.permission !== workspace.permission ||
                 currentWorkspace.folderPath !== workspace.folderPath
               ) {
-                throw new Error("Workspace access changed. Start a new response to use simulators.");
+                throw new Error(
+                  "Workspace access changed. Start a new response to use simulators.",
+                );
               }
             }
           },
@@ -2911,7 +3522,9 @@ async function prepareGeneration(
   // loses it on the next command once agent access is revoked.
   for (const { name } of windowless ? deviceTools : []) windowOnlyToolNames.add(name);
   const deviceShimDir =
-    !windowless && deviceTools.length && deviceService ? () => deviceService.agentShimDir() : undefined;
+    !windowless && deviceTools.length && deviceService
+      ? () => deviceService.agentShimDir()
+      : undefined;
   // In the codemode lane a slow MCP server joins the turn late instead of
   // holding its start; elsewhere tools are declared and discovery blocks.
   let lateMcpDiscovery: McpLateDiscovery = NO_LATE_MCP_DISCOVERY;
@@ -2923,30 +3536,12 @@ async function prepareGeneration(
     permission,
     excludeToolNames: options.excludeToolNames,
   })
-    ? { onLate: (late: McpLateDiscovery) => { lateMcpDiscovery = late; } }
+    ? {
+        onLate: (late: McpLateDiscovery) => {
+          lateMcpDiscovery = late;
+        },
+      }
     : undefined;
-  // Background jobs and pull request follows: workspace chats with folder
-  // access, on the Mac and Linux desktop. Their news reaches the chat later.
-  const followThroughAvailable =
-    !botContext &&
-    !assistantMode &&
-    Boolean(params.chatId) &&
-    Boolean(workspace) &&
-    Boolean(folderPath) &&
-    permission !== "none" &&
-    permission !== "read-only" &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
-    hostPlatformCapabilities().backgroundJobs;
-  // What a run_command call leaves running becomes one of the chat's background jobs.
-  const shellLeftovers =
-    followThroughAvailable && params.chatId && workspace && folderPath
-      ? (await import("./follow-through/follow-through-main.js")).runCommandLeftovers({
-          chatId: params.chatId,
-          workspaceId: workspace.id,
-          cwd: folderPath,
-        })
-      : undefined;
   let tools = (
     await buildAgentTools({
       mcpDeferral,
@@ -2955,10 +3550,23 @@ async function prepareGeneration(
         onInvalidated: (listener) => subscribeStreamOwnerInvalidation(streamId, listener),
         isCurrent: () => {
           const generation = active.get(streamId) ?? initializing.get(streamId);
-          return !signal.aborted && !!generation && !generation.cancelRequested && !generation.rendererDetached && !generation.owner.isDestroyed();
+          return (
+            !signal.aborted &&
+            !!generation &&
+            !generation.cancelRequested &&
+            !generation.rendererDetached &&
+            !generation.owner.isDestroyed()
+          );
         },
       },
-      allowMcpProviderAuth: canUseProviderAuthenticatedMcp({ rendererOwner, permission, workspace: Boolean(workspace?.folderPath), assistant: assistantMode, bot: Boolean(botContext), usageSource: options.usageSource, interactionSurface: options.interactionSurface }),
+      allowMcpProviderAuth: canUseProviderAuthenticatedMcp({
+        rendererOwner,
+        permission,
+        workspace: Boolean(workspace?.folderPath),
+        assistant: assistantMode,
+        bot: Boolean(botContext),
+        usageSource: options.usageSource,
+      }),
       workspaceId: workspace?.id,
       workspaceRoot: folderPath,
       pinnedWorkspaceIdentity: parentWorkspaceIdentity,
@@ -2984,10 +3592,6 @@ async function prepareGeneration(
         : assistantAutomationMode
           ? "assistant-automation"
           : undefined,
-      interactionSurface: options.interactionSurface,
-      allowTelegramDirect:
-        !botBound &&
-        (!assistantMode || attendedAssistant || options.interactionSurface === "telegram"),
       assistantModelSelection: schedulingAllowed ? assistantModelSelection : undefined,
       createSubagentTool: subagentSupervisor
         ? () =>
@@ -3005,9 +3609,25 @@ async function prepareGeneration(
               // carries; the live lists come from the `list` action.
               {
                 chatBatch,
-                listHelpers: helperHistory ? async () => (await helperHistory())
-                  .sort((a, b) => b.startedAt - a.startedAt).slice(0, 64)
-                  .map(({ runId, label, role }) => ({ runId, label, role })) : undefined,
+                listHelpers: helperHistory
+                  ? async () =>
+                      (await helperHistory())
+                        .sort((a, b) => b.startedAt - a.startedAt)
+                        .slice(0, 64)
+                        .map(({ runId, label, role }) => ({ runId, label, role }))
+                  : undefined,
+                listMcpInventory: async (listSignal) =>
+                  projectRequestableSubagentMcpInventoryV2(
+                    await resolveSubagentMcpInventory(listSignal),
+                  ),
+                ...(childMcpMutationsRollout
+                  ? {
+                      listMcpMutationInventory: async (listSignal) =>
+                        projectRequestableSubagentMcpMutationInventoryV2(
+                          await resolveSubagentMcpInventory(listSignal),
+                        ),
+                    }
+                  : {}),
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
                 worktreeDeclared: !botContext && subagentWorktreeEnabled(),
@@ -3028,8 +3648,10 @@ async function prepareGeneration(
         botContext && !supportsImages && botContext.admission.authority.visionProvider
           ? createVisionAnalysisTool(
               {
-                attachments: chat.messages.flatMap((message) =>
-                  withoutGrabbedElementThumbnails(withoutVisualSnapshots(message.attachments ?? [])),
+                attachments: (visionHydratedMessages ?? chat.messages).flatMap((message) =>
+                  withoutGrabbedElementThumbnails(
+                    withoutVisualSnapshots(message.attachments ?? []),
+                  ),
                 ),
                 authority: {
                   providerId: botContext.admission.authority.visionProvider.sourceProviderId,
@@ -3046,20 +3668,12 @@ async function prepareGeneration(
     })
   ).filter((tool) => !options.excludeToolNames?.has(tool.name));
   // Reading web pages follows the Web Search switch in attended chats on the
-  // desktop and paired phones. Bots, schedules, helper agents, the Assistant
-  // and Telegram do not get it yet.
-  if (
-    !botContext &&
-    !assistantMode &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
-    !options.excludeToolNames?.has(WEB_FETCH_TOOL_NAME)
-  ) {
-    const webFetchTool = await webFetchService.toolForGeneration();
-    if (webFetchTool) tools.push(webFetchTool);
-  }
+  // desktop and paired phones. Bots, schedules, helper agents and
+  // the Assistant do not get it yet.
+  if (webFetchTool) tools.push(webFetchTool);
   if (followThroughAvailable && params.chatId && workspace && folderPath) {
-    const { createFollowThroughTools } = await import("./follow-through/follow-through-tools-main.js");
+    const { createFollowThroughTools } =
+      await import("./follow-through/follow-through-tools-main.js");
     tools.push(
       ...createFollowThroughTools({
         chatId: params.chatId,
@@ -3082,11 +3696,11 @@ async function prepareGeneration(
     params.chatId &&
     workspace?.folderPath &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     hostPlatformCapabilities().chatCheckBacks &&
     !options.excludeToolNames?.has(CHECK_BACK_TOOL_NAME)
   ) {
-    const { createChatCheckBackTool } = await import("./follow-through/follow-through-tools-main.js");
+    const { createChatCheckBackTool } =
+      await import("./follow-through/follow-through-tools-main.js");
     tools.push(
       createChatCheckBackTool({
         chatId: params.chatId,
@@ -3106,7 +3720,6 @@ async function prepareGeneration(
     !temporaryChat &&
     params.chatId &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     !isAcpHarnessProvider(runtime.provider.id) &&
     goalLoopEnabled() &&
     !options.excludeToolNames?.has(PROPOSE_GOAL_TOOL_NAME)
@@ -3150,14 +3763,6 @@ async function prepareGeneration(
       }),
     );
   }
-  // A started chat's link: its result schema (D6) and whether a tainted lead wrote in it.
-  const startedChatLink = params.chatId && chatLineage?.startedBy
-    ? await (async () => {
-        const { chatLinks } = await import("./chat-orchestration/links-main.js");
-        await chatLinks.restore();
-        return chatLinks.get(params.chatId!);
-      })()
-    : undefined;
   // A started chat whose lead asked for a structured result (Phase 5, D6).
   if (params.chatId && startedChatLink && !options.excludeToolNames?.has(SUBMIT_RESULT_TOOL_NAME)) {
     const resultSchema = startedChatLink.resultSchema;
@@ -3166,7 +3771,9 @@ async function prepareGeneration(
         import("./chat-orchestration/submit-result-tool.js"),
         import("./chat-orchestration/child-chats-main.js"),
       ]);
-      tools.push(createSubmitResultTool({ chatId: params.chatId, schema: resultSchema, childChats }));
+      tools.push(
+        createSubmitResultTool({ chatId: params.chatId, schema: resultSchema, childChats }),
+      );
     }
   }
   const botMutatingToolNames = new Set<string>();
@@ -3194,11 +3801,13 @@ async function prepareGeneration(
         expectedIdentity: { device, inode },
       })),
     );
+    const botOwnerKey = `bot:${authority.botId}`;
     if (fileLocations.length > 0) {
       tools.push(
         ...buildBotFileTools({
           defaultLocation: fileLocations[0]!,
           additionalLocations: fileLocations.slice(1),
+          ownerKey: botOwnerKey,
         }),
       );
     }
@@ -3208,6 +3817,7 @@ async function prepareGeneration(
           workspaceRoot: authority.workingDirectory,
           expectedWorkspaceIdentity: authority.managedHome.incarnation,
           scopeToWorkspace: true,
+          ownerKey: botOwnerKey,
           share: shareImage,
         }),
       );
@@ -3222,7 +3832,11 @@ async function prepareGeneration(
     if (!botRuntimeCatalog) throw new Error("Bot runtime catalog was not prepared.");
     // Joined to the built tools by MCP identity, so their real names (from the
     // full live inventory) are the ones granted.
-    const mcpToolNames = exactBotMcpToolNames(authority, botRuntimeCatalog.resources.connections, tools);
+    const mcpToolNames = exactBotMcpToolNames(
+      authority,
+      botRuntimeCatalog.resources.connections,
+      tools,
+    );
     for (const [modelToolName, grant] of mcpToolNames) {
       if (grant.effect === "mutating") botMutatingToolNames.add(modelToolName);
     }
@@ -3253,36 +3867,15 @@ async function prepareGeneration(
       return allowed ? [protectAdmittedBotTool(tool, botContext.admission)] : [];
     });
   }
-  // Image generation also runs in folderless conversations (image tools only);
-  // workspace chats need a file permission and also get classify and display_image.
-  const modelOperationsScope = {
-    usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
-    assistantMode,
-    workspaceRoot: folderPath,
-    permission,
-    // Bots never get model operations.
-    excluded: Boolean(botContext),
-  };
-  const modelOperationsEnabled = shouldEnableImageGeneration(modelOperationsScope);
-  // Image generation has its own registry and keys (Settings → Image Generation);
-  // it never uses chat provider credentials. The snapshot is cached and offline.
-  const imageSnapshot: ImageGenerationSnapshot = modelOperationsEnabled
-    ? await imageGeneration.snapshot().catch((error: unknown) => {
-        logger.warn("image-generation", "Could not load image generation settings for this chat.", error);
-        return { available: false };
-      })
-    : { available: false };
-  const artifactStoreAvailability = modelOperationsEnabled
-    ? displayImageArtifactStore.availability()
-    : ({ available: true } as const);
-  const modelOperationsPlan = planModelOperationsForChat(modelOperationsScope, {
-    imageGenerationAvailable: imageSnapshot.available,
-    stagingAvailable: artifactStoreAvailability.available,
-  });
+  const {
+    imageSnapshot,
+    modelOperationsPlan,
+    pendingUsage: resolvedPendingUsage,
+    savedOperationProviders: resolvedSavedOperationProviders,
+  } = imageModelOps;
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "fail") {
     throw new Error(
-      `${artifactStoreAvailability.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`,
+      `${artifactStoreAvailability.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`,
     );
   }
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "skip") {
@@ -3300,7 +3893,8 @@ async function prepareGeneration(
   if (modelOperationsPlan.imageTools) {
     const displayImageWorkspaceRoot = modelOperationsPlan.displayImage ? folderPath : undefined;
     const existingUsage = displayedAssistantImageUsage(chat.messages);
-    const pendingUsage = await displayImageArtifactStore.usageByChat(params.chatId);
+    const pendingUsage =
+      resolvedPendingUsage ?? (await displayImageArtifactStore.usageByChat(params.chatId));
     if (pendingUsage.count > 0) {
       throw new Error(
         "A previous image response could not be recovered. Delete this chat to discard it before continuing.",
@@ -3349,12 +3943,14 @@ async function prepareGeneration(
       generationExtensions.push(displayImageRuntime.extension);
     }
     // Labels, local/remote accounting and classifier opt-in need provider shape only, not keychain presence.
-    const savedOperationProviders = await configStore.listStoredProviders();
+    const savedOperationProviders =
+      resolvedSavedOperationProviders ?? (await configStore.listStoredProviders());
     const localClassifierModels = createLocalClassifierModels({
       models: providerRegistry.models,
       providers: savedOperationProviders,
       getProvider: (id) => configStore.getProvider(id),
-      resolveRuntime: (providerId, modelId, requestSignal) => resolveModelRuntime(providerId, modelId, requestSignal, chat.id),
+      resolveRuntime: (providerId, modelId, requestSignal) =>
+        resolveModelRuntime(providerId, modelId, requestSignal, chat.id),
     });
     const operationProviders = [runtime.provider, ...savedOperationProviders];
     // generate_image may keep its image as a workspace file where this chat
@@ -3363,7 +3959,9 @@ async function prepareGeneration(
     const imageRoot = folderPath;
     const imageWorkspaceUnchanged = async () => {
       const current = workspace ? await configStore.getWorkspace(workspace.id) : undefined;
-      return current !== undefined && current.folderPath === imageRoot && current.permission !== "none";
+      return (
+        current !== undefined && current.folderPath === imageRoot && current.permission !== "none"
+      );
     };
     const imageSaving =
       imageRoot &&
@@ -3379,18 +3977,27 @@ async function prepareGeneration(
               saveSignal?: AbortSignal,
               saveOptions?: { replace: boolean },
             ) => {
-              if (!(await imageWorkspaceUnchanged())) throw new Error("This chat's workspace folder changed or lost file access.");
-              return await writeWorkspaceBinaryFile(imageRoot, relativePath, Buffer.from(image.data, "base64"), {
-                ...(saveSignal ? { signal: saveSignal } : {}),
-                // Only the file the approval named may be replaced.
-                replace: saveOptions?.replace === true,
-              });
+              if (!(await imageWorkspaceUnchanged()))
+                throw new Error("This chat's workspace folder changed or lost file access.");
+              return await writeWorkspaceBinaryFile(
+                imageRoot,
+                relativePath,
+                Buffer.from(image.data, "base64"),
+                {
+                  ...(saveSignal ? { signal: saveSignal } : {}),
+                  // Only the file the approval named may be replaced.
+                  replace: saveOptions?.replace === true,
+                },
+              );
             },
             ...(!options.excludeToolNames?.has("canvas_place_frame") &&
             designCanvasToolsAllowed({ ...designTurn, designMode: true })
               ? {
-                  placeImages: async (images: readonly { path: string; width: number; height: number }[]) => {
-                    const allowed = async () => (await designModeOn()) && (await imageWorkspaceUnchanged());
+                  placeImages: async (
+                    images: readonly { path: string; width: number; height: number }[],
+                  ) => {
+                    const allowed = async () =>
+                      (await designModeOn()) && (await imageWorkspaceUnchanged());
                     if (!(await allowed())) return null;
                     const placed = await placeImagesOnCanvas({
                       chatId: params.chatId,
@@ -3422,8 +4029,14 @@ async function prepareGeneration(
         ...(modelOperationsPlan.classify ? { classifierModels: localClassifierModels.models } : {}),
         providerLabel: (id, type) =>
           type === "image"
-            ? isImageGenerationProviderId(id) ? IMAGE_GENERATION_PROVIDER_NAMES[id] : id
-            : piModelOperationProviderLabel(id, operationProviders, providerRegistry.builtinProvider(id)?.label),
+            ? isImageGenerationProviderId(id)
+              ? IMAGE_GENERATION_PROVIDER_NAMES[id]
+              : id
+            : piModelOperationProviderLabel(
+                id,
+                operationProviders,
+                providerRegistry.builtinProvider(id)?.label,
+              ),
         listImages: modelImageReferences.listImages,
         resolveImage: modelImageReferences.resolveImage,
         resolveImages: modelImageReferences.resolveImages,
@@ -3433,39 +4046,31 @@ async function prepareGeneration(
         onUsage: async (record) => {
           // Image providers are always hosted; chat provider deployments never apply to them.
           const imageOperation = record.operation === "image";
-          await usageStore.record(modelOperationUsageRecord(
-            record, imageOperation ? [] : operationProviders, options.usageSource ?? "chat",
-            !imageOperation && localClassifierModels.isLocalProvider(record.provider),
-          ));
+          await usageStore.record(
+            modelOperationUsageRecord(
+              record,
+              imageOperation ? [] : operationProviders,
+              options.usageSource ?? "chat",
+              !imageOperation && localClassifierModels.isLocalProvider(record.provider),
+            ),
+          );
         },
-      })
-        .filter((tool) => !options.excludeToolNames?.has(tool.name)),
+      }).filter((tool) => !options.excludeToolNames?.has(tool.name)),
     });
   }
   let visualizeGuideOffered = false;
   // /visualize and a paired-device audience go after this turn's prompt, not in system.
   let generativeUiTurnNote = "";
-  if (
-    !botContext &&
-    shouldEnableGenerativeUiExtension({
-      usageSource: options.usageSource,
-      interactionSurface: options.interactionSurface,
-      assistantMode,
-      workspaceRoot: folderPath,
-      permission,
-      excluded: options.excludeToolNames?.has(GENERATIVE_UI_TOOL_NAME) ?? false,
-      inlineVisuals: params.inlineVisuals,
-    })
-  ) {
+  if (generativeUiEligible && generativeUiStorePreparation) {
     // A turn that may draw fails on broken staging; an On request turn
     // without /visualize refuses the drawing tools, so its plain reply runs.
     const visualize = params.visualize === true;
     const existingHtmlUsage = displayedAssistantHtmlUsage(chat.messages);
-    const { pending: pendingHtmlAfterReconcile, unavailableReason: htmlStoreProblem, reconcileError: htmlReconcileError } = await prepareGenerativeUiTurnStore(
-      generativeUiArtifactStore,
-      { id: params.chatId, messages: chat.messages },
-      { onRequest: params.inlineVisuals === "on_request", visualize },
-    );
+    const {
+      pending: pendingHtmlAfterReconcile,
+      unavailableReason: htmlStoreProblem,
+      reconcileError: htmlReconcileError,
+    } = generativeUiStorePreparation;
     if (htmlStoreProblem) {
       // The reconcile error is the one a drawing turn fails with and logs.
       logger.warn(
@@ -3490,6 +4095,20 @@ async function prepareGeneration(
       ...(offerWorkspaceArtifacts ? { workspaceArtifacts: true } : {}),
       ...(modelOperationsPlan.imageTools ? { images: true } : {}),
       existingChatUiCount: displayedAssistantUiCount(chat.messages),
+      // preview_visual: the model's own look at a visual of this reply. The
+      // picture goes back only as that call's result, never into the chat.
+      supportsImages,
+      capturePreview: (visual, previewSignal) =>
+        previewVisualSnapshot(
+          {
+            chatId: params.chatId,
+            visual:
+              visual.kind === "ui"
+                ? { ...visual, attachments: visualSnapshotImages(visual.visual, responseImages()) }
+                : visual,
+          },
+          previewSignal,
+        ),
       onUiVisual: (visual, context) => {
         uiVisualPlacements.record(visual.id, context.toolCallId, visual.layout ?? "column");
         const toolCallId = uiVisualPlacements.publicIdFor(visual.id);
@@ -3530,8 +4149,10 @@ async function prepareGeneration(
             operation: "present",
             artifact,
             ...(placedToolCallId ? { toolCallId: placedToolCallId } : {}),
-            ...(readyPreviewSrc(artifact.title, html)),
-            ...(htmlArtifactPlacements.layoutFor(artifact.mediaId) === "wide" ? { layout: "wide" as const } : {}),
+            ...readyPreviewSrc(artifact.title, html),
+            ...(htmlArtifactPlacements.layoutFor(artifact.mediaId) === "wide"
+              ? { layout: "wide" as const }
+              : {}),
           },
         });
         return true;
@@ -3541,6 +4162,13 @@ async function prepareGeneration(
     generationExtensions.push(generativeUiRuntime.extension);
     visualizeGuideOffered = true;
   }
+  // MCP Apps render below the MCP tool call that declared one, in desktop
+  // chats only. The extension adds no tools or prompt, so the prefix holds.
+  const mcpAppsExtension =
+    !botContext && !assistantMode && rendererOwner && options.usageSource === "chat"
+      ? createChatMcpAppsExtension({ chatId: params.chatId, generationId: streamId, signal })
+      : undefined;
+  if (mcpAppsExtension) generationExtensions.push(mcpAppsExtension);
   if (offerWorkspaceArtifacts && workspace) {
     // Gated by offerWorkspaceArtifacts above. Pages use the same markup as
     // render_ui, so the markup guide comes with them even while Inline
@@ -3549,36 +4177,62 @@ async function prepareGeneration(
       id: "aiden.workspace-artifacts",
       tools: [
         ...(visualizeGuideOffered ? [] : [createVisualizeGuideTool({ inlineVisuals: false })]),
-        declareOnDemandLoadNotes(createWorkspaceArtifactTool({
-          workspaceId: workspace.id,
-          chatId: params.chatId,
-          permission,
-          hasFolder: Boolean(folderPath),
-          store: workspaceArtifactStore,
-          takeApprovedDigest: (toolCallId) => takeApprovedWorkspaceArtifactCall(streamId, toolCallId),
-          refresh: (artifact, refreshSignal, reuseFrom) =>
-            workspaceArtifactRunner.refresh(workspace.id, artifact.id, { folderPath, permission }, refreshSignal, { reuseFrom }),
-          check: (sources, approved, checkSignal) =>
-            workspaceArtifactRunner.check(sources, approved, { folderPath, permission }, checkSignal),
-          runAction: (artifactId, actionName, args, expectedDigest, runSignal) =>
-            workspaceArtifactRunner.runAction(
-              workspace.id,
-              artifactId,
-              actionName,
-              args,
-              { folderPath, permission },
-              runSignal,
-              expectedDigest,
-            ),
-          workspaceExists: async () => Boolean(await configStore.getWorkspace(workspace.id)),
-          onChanged: notifyWorkspaceArtifactsChanged,
-        }), visualizeGuideLoadNotes(["catalog"], { inlineVisuals: visualizeGuideOffered })),
+        declareOnDemandLoadNotes(
+          createWorkspaceArtifactTool({
+            workspaceId: workspace.id,
+            chatId: params.chatId,
+            permission,
+            hasFolder: Boolean(folderPath),
+            store: workspaceArtifactStore,
+            takeApprovedDigest: (toolCallId) =>
+              takeApprovedWorkspaceArtifactCall(streamId, toolCallId),
+            refresh: (artifact, refreshSignal, reuseFrom) =>
+              workspaceArtifactRunner.refresh(
+                workspace.id,
+                artifact.id,
+                { folderPath, permission },
+                refreshSignal,
+                { reuseFrom },
+              ),
+            check: (sources, approved, checkSignal) =>
+              workspaceArtifactRunner.check(
+                sources,
+                approved,
+                { folderPath, permission },
+                checkSignal,
+              ),
+            runAction: (artifactId, actionName, args, expectedDigest, runSignal) =>
+              workspaceArtifactRunner.runAction(
+                workspace.id,
+                artifactId,
+                actionName,
+                args,
+                { folderPath, permission },
+                runSignal,
+                expectedDigest,
+              ),
+            workspaceExists: async () => Boolean(await configStore.getWorkspace(workspace.id)),
+            onChanged: notifyWorkspaceArtifactsChanged,
+          }),
+          visualizeGuideLoadNotes(["catalog"], { inlineVisuals: visualizeGuideOffered }),
+        ),
       ],
     });
   }
-  if (!botContext && !assistantMode && workspace && permission !== "none" && !options.excludeToolNames?.has("read_tool_output")) {
-    const outputs = await attachWorkspaceToolOutputs(tools, params.chatId, workspace.id,
-      () => !signal.aborted && (active.has(streamId) || initializing.has(streamId)), workspace);
+  if (
+    !botContext &&
+    !assistantMode &&
+    workspace &&
+    permission !== "none" &&
+    !options.excludeToolNames?.has("read_tool_output")
+  ) {
+    const outputs = await attachWorkspaceToolOutputs(
+      tools,
+      params.chatId,
+      workspace.id,
+      () => !signal.aborted && (active.has(streamId) || initializing.has(streamId)),
+      workspace,
+    );
     tools = outputs.tools;
     // Servers that finish discovery after the turn starts get the same
     // retained-output handling, and read_tool_output accepts their handles.
@@ -3602,7 +4256,8 @@ async function prepareGeneration(
       ? (name) => {
           // A goal round off screen that needs the window: the goal bar offers Continue here.
           const reason = audienceRefusal(name);
-          if (reason && refusedForWantOfWindow(turnAudience, name)) goalTurnHooks().windowToolRefused(params.chatId);
+          if (reason && refusedForWantOfWindow(turnAudience, name))
+            goalTurnHooks().windowToolRefused(params.chatId);
           return reason;
         }
       : audienceRefusal,
@@ -3615,18 +4270,1711 @@ async function prepareGeneration(
     const appToolTurn = { liveState: onThisComputer, canOpen: onThisComputer };
     turnToolRefusals.push((name, args) => aidenAppToolUnavailableReason(name, args, appToolTurn));
     const appTools = createAidenAppTools({
-      service: appControlsService, liveState: onThisComputer,
-      runtime: { interaction: "attended-workspace", workspacePermission: permission, providerId: params.providerId, modelId: params.model, availableTools: tools.map((tool) => tool.name) },
-      open: onThisComputer ? (destination, toolSignal) => aidenAppNavigation.open(destination, getOwner(), toolSignal) : undefined,
-      context: { actor: `agent:${params.chatId}`, target: initialOwner.kind === "remote" ? "Paired computer" : thisComputerLabel(process.platform), workspaceId: workspace?.id,
-        humanGesture: false, isCurrent: () => !signal.aborted && !getOwner().isDestroyed() },
+      service: appControlsService,
+      liveState: onThisComputer,
+      runtime: {
+        interaction: "attended-workspace",
+        workspacePermission: permission,
+        providerId: params.providerId,
+        modelId: params.model,
+        availableTools: tools.map((tool) => tool.name),
+      },
+      open: onThisComputer
+        ? (destination, toolSignal) => aidenAppNavigation.open(destination, getOwner(), toolSignal)
+        : undefined,
+      context: {
+        actor: `agent:${params.chatId}`,
+        target:
+          initialOwner.kind === "remote" ? "Paired computer" : thisComputerLabel(process.platform),
+        workspaceId: workspace?.id,
+        humanGesture: false,
+        isCurrent: () => !signal.aborted && !getOwner().isDestroyed(),
+      },
       present: (panel) => {
-        if (appPanels.length >= 4) throw new Error("This response already has four settings panels.");
+        if (appPanels.length >= 4)
+          throw new Error("This response already has four settings panels.");
         appPanels.push(panel);
       },
     }).filter((tool) => !options.excludeToolNames?.has(tool.name));
     for (const { name } of windowless ? appTools : []) windowOnlyToolNames.add(name);
     tools.push(...appTools);
+    // Wave 1.5–5 utility & proposal tools (held on-demand behind load_tools).
+    // Declared consistently regardless of desktop vs remote/windowless turn so
+    // prompt-prefix caching stays stable; desktop-only tools refuse via turnToolRefusals.
+    if (!onThisComputer) {
+      turnToolRefusals.push((name) =>
+        DESKTOP_ONLY_APP_TOOL_NAMES.has(name)
+          ? `${name} is only available in an attended desktop Aiden window.`
+          : undefined,
+      );
+    }
+    if (!options.excludeToolNames?.has("aiden_usage")) {
+      tools.push(
+        createAidenUsageTool({
+          summary: (range) => usageStore.summary(range),
+          spending: async () => {
+            const [settings, chatStatus, botMonthSpends] = await Promise.all([
+              spending.settings(),
+              spending.status("chat", params.chatId),
+              spending.botMonthSpends(),
+            ]);
+            return { settings, chat: chatStatus ?? null, botMonthSpends };
+          },
+        }),
+      );
+    }
+    const assertAppControl = async (action: "open" | "change") => {
+      const [{ appControlRefusal, resolveAppControlPolicy }, settings] = await Promise.all([
+        import("../../renderer/shared/app-controls.js"),
+        configStore.getSettings(),
+      ]);
+      const refusal = appControlRefusal(resolveAppControlPolicy(settings), action);
+      if (refusal) throw new Error(refusal);
+    };
+    const assertAppControlAllowed = () => assertAppControl("open");
+    const assertAppChangeAllowed = () => assertAppControl("change");
+    if (!options.excludeToolNames?.has("aiden_window")) {
+      const resolveMainWindow = () => {
+        const current = getOwner();
+        if (current.kind !== "remote" && current.id > 0 && !current.isDestroyed()) {
+          const all = BrowserWindow.getAllWindows();
+          const owned = all.find(
+            (w) => !w.isDestroyed() && !isAuxiliaryWindow(w) && w.webContents.id === current.id,
+          );
+          if (owned) return owned;
+        }
+        return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isAuxiliaryWindow(w));
+      };
+      const windowTool = createAidenWindowTool({
+        assertWindowControlAllowed: assertAppChangeAllowed,
+        getState: () => {
+          const win = resolveMainWindow();
+          if (!win) return null;
+          return {
+            maximized: win.isMaximized(),
+            fullScreen: win.isFullScreen(),
+            minimized: win.isMinimized(),
+          };
+        },
+        minimize: () => {
+          const win = resolveMainWindow();
+          if (!win || win.isFullScreen()) return false;
+          win.minimize();
+          return true;
+        },
+        maximize: () => {
+          const win = resolveMainWindow();
+          if (!win || win.isFullScreen()) return null;
+          win.maximize();
+          return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+        },
+        restore: () => {
+          const win = resolveMainWindow();
+          if (!win) return null;
+          if (win.isMinimized()) win.restore();
+          else if (win.isMaximized()) win.unmaximize();
+          return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+        },
+        openQuickChat: async () => {
+          const { showQuickChat } = await import("../windows/quick-chat-window.js");
+          await showQuickChat("hotkey");
+          return true;
+        },
+        listBotBubbles: async () => {
+          const { botBubbleService } = await import("./bot-bubbles/bot-bubbles-main.js");
+          return botBubbleService().state();
+        },
+        toggleBotBubble: async (botId, open) => {
+          const { botBubbleService } = await import("./bot-bubbles/bot-bubbles-main.js");
+          const svc = botBubbleService();
+          return open ? svc.bubble(botId) : svc.close(botId);
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(windowTool.name);
+      tools.push(windowTool);
+    }
+    if (
+      workspace?.id &&
+      workspace.folderPath &&
+      !workspace.noWorkspace &&
+      permission !== "none" &&
+      permission !== "read-only" &&
+      !options.excludeToolNames?.has("terminal_panel")
+    ) {
+      const wsId = workspace.id;
+      const wsFolder = workspace.folderPath;
+      const termOwner = () => {
+        const current = getOwner();
+        if (current.kind === "remote" || current.id === 0 || current.isDestroyed()) {
+          throw new Error("Terminal panel requires an active desktop window.");
+        }
+        const win = BrowserWindow.getAllWindows().find(
+          (w) => !w.isDestroyed() && w.webContents.id === current.id,
+        );
+        if (win && isAuxiliaryWindow(win)) {
+          throw new Error("Terminal panel is only available in the main Aiden window.");
+        }
+        return current as import("./renderer-document-owner.js").RendererDocumentOwner;
+      };
+      const requireWorkspaceSession = (sessionId: string) => {
+        const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
+        if (!svc) throw new Error("No open terminal session in this workspace.");
+        const owner = termOwner();
+        if (svc.workspaceId(sessionId, owner) !== wsId) {
+          throw new Error("Terminal session does not belong to this workspace.");
+        }
+        return { svc, owner };
+      };
+      const termTool = createTerminalPanelTool({
+        list: () => {
+          const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
+          if (!svc) return [];
+          return svc.listOwnedForWorkspace(wsId, termOwner());
+        },
+        open: async () => {
+          const currentWs = await configStore.getWorkspace(wsId);
+          if (!currentWs?.folderPath || currentWs.permission === "none") {
+            throw new Error("Workspace access does not permit opening a terminal.");
+          }
+          const [{ assertWorkspaceFolderPresent }, { assertManagedWorktreeAdmission }] =
+            await Promise.all([
+              import("./workspace-folder-presence.js"),
+              import("./managed-worktree-admission.js"),
+            ]);
+          await assertWorkspaceFolderPresent(currentWs);
+          await assertManagedWorktreeAdmission(currentWs);
+          const { loadInitializedTerminalService } = await import("./terminal-loader-main.js");
+          const svc = await loadInitializedTerminalService();
+          return svc.create(wsId, wsFolder, termOwner(), signal);
+        },
+        read: (sessionId) => {
+          const { svc, owner } = requireWorkspaceSession(sessionId);
+          return svc.snapshot(sessionId, owner);
+        },
+        send: (sessionId, input) => {
+          const { svc, owner } = requireWorkspaceSession(sessionId);
+          svc.write(sessionId, input, owner);
+        },
+        close: (sessionId) => {
+          const { svc, owner } = requireWorkspaceSession(sessionId);
+          svc.close(sessionId, owner);
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(termTool.name);
+      tools.push(termTool);
+    }
+    if (!options.excludeToolNames?.has("create_images_studio")) {
+      const studioServices = async () => {
+        const { createImagesRuntime } = await import("./create-images/main.js");
+        return createImagesRuntime.ready();
+      };
+      const studioTool = createCreateImagesStudioTool({
+        listWorkflows: async () => (await studioServices()).workflows.list(),
+        getWorkflow: async (workflowId) => {
+          const doc = await (await studioServices()).workflows.get(workflowId);
+          if (!doc) throw new Error(`Workflow ${workflowId} was not found.`);
+          return doc;
+        },
+        listRuns: async (workflowId) => {
+          const services = await studioServices();
+          if (workflowId) return services.coordinator.listRuns(workflowId, 20);
+          return services.coordinator.generatedAttempts(undefined, 20);
+        },
+        runWorkflow: async (workflowId, toolCallId) => {
+          const services = await studioServices();
+          const doc = await services.workflows.get(workflowId);
+          if (!doc) throw new Error(`Workflow ${workflowId} was not found.`);
+          const ownerKey = `chat:${params.chatId}`;
+          const pinned = toolCallId ? pinnedStudioApprovals.get(toolCallId) : undefined;
+          if (toolCallId) pinnedStudioApprovals.delete(toolCallId);
+          if (!pinned || pinned.workflowId !== doc.id) {
+            throw new Error(
+              "Running a Create Images Studio workflow requires explicit revision-pinned approval.",
+            );
+          }
+          if (doc.revision !== pinned.revision) {
+            throw new Error(
+              `Workflow "${doc.id}" changed after approval (revision ${doc.revision} !== approved revision ${pinned.revision}). Ask for approval again before running.`,
+            );
+          }
+          const started = await services.coordinator.start(ownerKey, pinned.consentId);
+          if ("error" in started) {
+            throw new Error(`Could not start image workflow: ${started.error}.`);
+          }
+          return {
+            started: true,
+            runId: started.runId,
+            workflowId: doc.id,
+            revision: doc.revision,
+          };
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(studioTool.name);
+      tools.push(studioTool);
+    }
+    // Wave 2: 1-click digest-pinned MCP & Custom Provider management tools (on-demand).
+    const canPresentProposal = () => {
+      if (appProposals.length >= 8) {
+        throw new Error("This response already has eight proposal cards.");
+      }
+    };
+    const presentProposal = (ref: AppProposalRef) => {
+      canPresentProposal();
+      appProposals.push(ref);
+    };
+    const proposalFileExists = async (root: string | undefined, relativePath: string) => {
+      if (!root) return false;
+      return access(join(root, relativePath)).then(
+        () => true,
+        () => false,
+      );
+    };
+    const createProposalLazy = async (
+      input: import("./app-proposals/service.js").CreateAppProposalInput,
+    ) => {
+      if (signal.aborted) throw new Error("Proposal was cancelled.");
+      const { appProposalService } = await import("./app-proposals/service-main.js");
+      return appProposalService.create(input);
+    };
+    if (!options.excludeToolNames?.has("aiden_manage_mcp")) {
+      const mcpManageTool = createAidenManageMcpTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listServers: async () => {
+            const [servers, { mcpLiveStatus }] = await Promise.all([
+              configStore.listMcpServers(),
+              import("./mcp-status-events.js"),
+            ]);
+            const statuses = new Map(mcpLiveStatus.snapshot().map((s) => [s.serverId, s]));
+            return servers.map((server) => {
+              const live = statuses.get(server.id);
+              return {
+                id: server.id,
+                name: server.name,
+                transport: server.transport,
+                enabled: server.enabled,
+                ...(server.url ? { url: server.url } : {}),
+                ...(server.command ? { command: server.command } : {}),
+                ...(server.args ? { args: server.args } : {}),
+                ...(server.presetId ? { presetId: server.presetId } : {}),
+                hasStoredHeaders: Boolean(server.headers && Object.keys(server.headers).length > 0),
+                hasStoredEnv: Boolean(server.env && Object.keys(server.env).length > 0),
+                ...(live ? { status: live.state, toolCount: live.toolCount } : {}),
+              };
+            });
+          },
+          getServer: async (id) => (await configStore.listMcpServers()).find((s) => s.id === id),
+          testServer: async (id) => {
+            const server = (await configStore.listMcpServers()).find((s) => s.id === id);
+            if (!server) throw new Error(`MCP server "${id}" was not found.`);
+            if (!server.enabled) {
+              throw new Error(
+                `MCP server "${server.name}" is disabled. Propose enabling it before testing.`,
+              );
+            }
+            if (workspace?.disabledMcpServerIds?.includes(server.id)) {
+              throw new Error(`MCP server "${server.name}" is turned off in this workspace.`);
+            }
+            if (
+              server.allowedWorkspaceIds?.length &&
+              (!workspace?.id || !server.allowedWorkspaceIds.includes(workspace.id))
+            ) {
+              throw new Error(`MCP server "${server.name}" is restricted to another workspace.`);
+            }
+            if (server.transport === "stdio") {
+              const { mcpStdioApprovals } = await import("./mcp-field-secrets.js");
+              if (!(await mcpStdioApprovals.isApproved(server))) {
+                return {
+                  ok: false,
+                  error:
+                    "This local stdio server has not been launch-approved yet. Propose enabling or editing it first.",
+                };
+              }
+            }
+            const { mcpManager } = await import("./mcp.js");
+            mcpManager.clearFailure(server.id);
+            const isCurrent = () => !signal.aborted && !getOwner().isDestroyed();
+            const gen = mcpManager.statusGeneration(server.id);
+            const result = await mcpManager.status(server, isCurrent, gen);
+            return result.connected
+              ? { ok: true, toolCount: result.toolCount }
+              : { ok: false, error: result.error };
+          },
+          disableServer: async (id) => {
+            await assertAppChangeAllowed();
+            const server = (await configStore.listMcpServers()).find((s) => s.id === id);
+            if (!server) throw new Error(`MCP server "${id}" was not found.`);
+            const [{ saveConfiguredMcpServer }, { invalidateBotRuntimeInventoryAuthority }] =
+              await Promise.all([
+                import("./mcp-server-save.js"),
+                import("./bot-runtime-inventory-lease.js"),
+              ]);
+            await saveConfiguredMcpServer(
+              { ...server, enabled: false },
+              () => !signal.aborted && !getOwner().isDestroyed(),
+              {},
+            );
+            invalidateBotRuntimeInventoryAuthority("inventory_changed");
+            ipcMain.broadcast("app:config-externally-changed", {});
+            return { disabled: true, name: server.name };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(mcpManageTool.name);
+      tools.push(mcpManageTool);
+    }
+    if (!options.excludeToolNames?.has("aiden_manage_providers")) {
+      const providerManageTool = createAidenManageProvidersTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listProviders: async () => {
+            const providers = await getConfiguredProviders();
+            return providers.map((p) => ({
+              id: p.id,
+              label: p.label,
+              kind: p.kind,
+              baseUrl: p.baseUrl,
+              needsKey: p.needsKey,
+              hasKey: p.hasKey,
+              isBuiltin: p.isBuiltin,
+              models: p.models,
+            }));
+          },
+          getStoredProvider: (id) => configStore.getProvider(id),
+          getModelSettings: async () => {
+            const settings = await configStore.getSettings();
+            return {
+              pinnedModels: settings.pinnedModels ?? [],
+              hiddenModelsByProvider: settings.hiddenModelsByProvider ?? {},
+              ...(settings.chatTitleProviderId
+                ? { chatTitleProviderId: settings.chatTitleProviderId }
+                : {}),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(providerManageTool.name);
+      tools.push(providerManageTool);
+    }
+    // Wave 3.1: On-demand Chat management tool (`aiden_manage_chats`).
+    const callerPrivilege: "none" | "ask" | "full" =
+      permission === "full" ? "full" : permission === "ask" ? "ask" : "none";
+    if (!options.excludeToolNames?.has("aiden_manage_chats")) {
+      const chatManageTool = createAidenManageChatsTool({
+        currentChatId: params.chatId,
+        currentWorkspaceId: persistedChatWorkspaceId(workspace?.id),
+        callerPrivilege,
+        port: {
+          listChats: async (filterWorkspaceId) => {
+            const [summaries, workspaces, triageSnap] = await Promise.all([
+              chatStore.listRegular(filterWorkspaceId),
+              configStore.listWorkspaces(),
+              import("./chat-triage-main.js").then(({ chatTriage }) => chatTriage.snapshot()),
+            ]);
+            const wsPerm = new Map(workspaces.map((w) => [w.id, w.permission]));
+            return summaries.map((c) => {
+              const wsId = persistedChatWorkspaceId(c.workspaceId);
+              const t = triageSnap.chats[c.id];
+              return {
+                id: c.id,
+                title: c.title,
+                workspaceId: wsId,
+                workspacePrivilege: wsPerm.get(wsId) ?? "full",
+                updatedAt: c.updatedAt,
+                ...(t?.pinnedAt !== undefined ? { pinned: true } : {}),
+                ...(t?.doneAt !== undefined ? { done: true } : {}),
+                ...(c.providerId ? { providerId: c.providerId } : {}),
+                ...(c.model ? { model: c.model } : {}),
+              };
+            });
+          },
+          getChatMeta: async (chatId) => {
+            const [meta, { isUserVisibleChat }] = await Promise.all([
+              chatStore.getMeta(chatId),
+              import("../../renderer/shared/chat-visibility.js"),
+            ]);
+            if (!meta || !isUserVisibleChat(meta)) return undefined;
+            const wsId = persistedChatWorkspaceId(meta.workspaceId);
+            const ws = await configStore.getWorkspace(wsId);
+            return {
+              id: meta.id,
+              title: meta.title,
+              workspaceId: wsId,
+              workspacePrivilege: ws?.permission ?? "full",
+              updatedAt: meta.updatedAt,
+              ...(meta.providerId ? { providerId: meta.providerId } : {}),
+              ...(meta.model ? { model: meta.model } : {}),
+            };
+          },
+          readChatMessages: async (chatId, limit, maxChars, maxTotalChars) => {
+            const [chat, { isUserVisibleChat }] = await Promise.all([
+              chatStore.getWithImageReferences(chatId),
+              import("../../renderer/shared/chat-visibility.js"),
+            ]);
+            if (!chat || !isUserVisibleChat(chat)) {
+              throw new Error(`Chat "${chatId}" was not found.`);
+            }
+            const collected: Array<{
+              id: string;
+              role: "user" | "assistant";
+              content: string;
+              createdAt: number;
+            }> = [];
+            let remaining = maxTotalChars;
+            for (
+              let i = chat.messages.length - 1;
+              i >= 0 && collected.length < limit && remaining > 0;
+              i -= 1
+            ) {
+              const m = chat.messages[i]!;
+              if (m.role !== "user" && m.role !== "assistant") continue;
+              const sliceLimit = Math.min(maxChars, remaining);
+              const content = (m.content ?? "").slice(0, sliceLimit);
+              remaining -= content.length;
+              collected.push({
+                id: m.id,
+                role: m.role,
+                content,
+                createdAt: m.createdAt,
+              });
+            }
+            collected.reverse();
+            return collected;
+          },
+          searchChats: async (query, searchOpts) => {
+            const needle = query.toLowerCase();
+            const scopedWorkspaceId =
+              searchOpts.workspaceId ?? persistedChatWorkspaceId(workspace?.id);
+            const [summaries, workspaces, { isTargetPrivilegeAllowed }, { isUserVisibleChat }] =
+              await Promise.all([
+                chatStore.listRegular(scopedWorkspaceId),
+                configStore.listWorkspaces(),
+                import("./chat-manage-tool.js"),
+                import("../../renderer/shared/chat-visibility.js"),
+              ]);
+            const wsPerm = new Map(workspaces.map((w) => [w.id, w.permission]));
+            const allowed = summaries.filter((c) => {
+              const wsId = persistedChatWorkspaceId(c.workspaceId);
+              return (
+                wsId === scopedWorkspaceId &&
+                isTargetPrivilegeAllowed(searchOpts.callerPrivilege, wsPerm.get(wsId) ?? "full")
+              );
+            });
+            const matches: Array<{
+              chatId: string;
+              title: string;
+              snippet: string;
+              updatedAt: number;
+            }> = [];
+            const needsBodyScan: typeof allowed = [];
+            for (const summary of allowed) {
+              if (matches.length >= searchOpts.limit) return matches;
+              if (summary.title.toLowerCase().includes(needle)) {
+                matches.push({
+                  chatId: summary.id,
+                  title: summary.title,
+                  snippet: summary.title,
+                  updatedAt: summary.updatedAt,
+                });
+              } else {
+                needsBodyScan.push(summary);
+              }
+            }
+            const scanPool = needsBodyScan.slice(0, 80);
+            const BATCH = 5;
+            for (
+              let offset = 0;
+              offset < scanPool.length && matches.length < searchOpts.limit;
+              offset += BATCH
+            ) {
+              if (searchOpts.signal?.aborted) throw new Error("Chat search was cancelled.");
+              const batch = scanPool.slice(offset, offset + BATCH);
+              const loaded = await Promise.all(
+                batch.map((summary) =>
+                  chatStore
+                    .getWithImageReferences(summary.id)
+                    .then((full) => ({ summary, full }))
+                    .catch(() => ({ summary, full: null })),
+                ),
+              );
+              for (const { summary, full } of loaded) {
+                if (matches.length >= searchOpts.limit) break;
+                if (!full || !isUserVisibleChat(full)) continue;
+                for (const m of full.messages) {
+                  if (m.role !== "user" && m.role !== "assistant") continue;
+                  const text = m.content ?? "";
+                  const idx = text.toLowerCase().indexOf(needle);
+                  if (idx !== -1) {
+                    const start = Math.max(0, idx - 60);
+                    matches.push({
+                      chatId: summary.id,
+                      title: summary.title,
+                      snippet: text.slice(start, start + 220),
+                      updatedAt: summary.updatedAt,
+                    });
+                    break;
+                  }
+                }
+              }
+            }
+            return matches;
+          },
+          renameChat: async (chatId, title) => {
+            await assertAppChangeAllowed();
+            const { chatApplicationService } = await import("./chat-application-service-main.js");
+            const updated = await chatApplicationService.rename(chatId, title, {
+              rejectFeatureOwned: true,
+            });
+            return { id: updated.id, title: updated.title };
+          },
+          setChatTriage: async (chatId, patch) => {
+            await assertAppChangeAllowed();
+            const { chatTriage } = await import("./chat-triage-main.js");
+            const res = await chatTriage.set(chatId, patch);
+            if (!res.ok) throw new Error("Could not update chat triage state.");
+            return {
+              pinned: res.entry?.pinnedAt !== undefined,
+              done: res.entry?.doneAt !== undefined,
+            };
+          },
+          forkChat: async (chatId) => {
+            await assertAppChangeAllowed();
+            const [
+              { chatForkService },
+              { admitOwnedWorkspaceOperation, workspaceOperationRegistry },
+            ] = await Promise.all([
+              import("./chat-fork-service-main.js"),
+              import("./workspace-operation-registry.js"),
+            ]);
+            const owner = getOwner();
+            const created = await chatForkService.fork(
+              { chatId },
+              {
+                admitWorkspace: (wsId) => {
+                  const admission = admitOwnedWorkspaceOperation(
+                    workspaceOperationRegistry,
+                    {
+                      isDestroyed: () => signal.aborted || owner.isDestroyed(),
+                      onInvalidated: (cb) => owner.onInvalidated(cb),
+                    },
+                    wsId,
+                  );
+                  return {
+                    isAborted: () => admission.signal.aborted,
+                    release: () => admission.release(),
+                  };
+                },
+                assertCurrent: () => {
+                  if (signal.aborted || owner.isDestroyed()) {
+                    throw new Error("The active window is no longer current.");
+                  }
+                },
+              },
+            );
+            return {
+              id: created.id,
+              title: created.title,
+              workspaceId: persistedChatWorkspaceId(created.workspaceId),
+            };
+          },
+          createChat: async ({ workspaceId, title }) => {
+            await assertAppChangeAllowed();
+            const { chatApplicationService } = await import("./chat-application-service-main.js");
+            const owner = getOwner();
+            const created = await chatApplicationService.create(
+              {
+                workspaceId,
+                ...(title ? { title } : {}),
+              },
+              {
+                documentId: owner.documentId,
+                isDestroyed: () => signal.aborted || owner.isDestroyed(),
+                onInvalidated: (cb) => owner.onInvalidated(cb),
+              },
+            );
+            if (!created) throw new Error("Could not create a new chat right now.");
+            return {
+              id: created.id,
+              title: created.title,
+              workspaceId: persistedChatWorkspaceId(created.workspaceId),
+            };
+          },
+          switchChat: async (chatId) => {
+            await assertAppControlAllowed();
+            const status = await aidenAppNavigation.openPath(
+              `/chat/${encodeURIComponent(chatId)}`,
+              getOwner(),
+              signal,
+            );
+            return { status };
+          },
+          configureCurrentChat: async (patch) => {
+            await assertAppChangeAllowed();
+            const targetChatId = patch.chatId ?? params.chatId;
+            const [
+              meta,
+              settings,
+              providers,
+              { chatApplicationService },
+              { canUseGeminiChatModel },
+              { isModelHidden },
+              { acpHarnessUnavailableReason },
+            ] = await Promise.all([
+              chatStore.getMeta(targetChatId),
+              configStore.getSettings(),
+              listConfiguredProviders(),
+              import("./chat-application-service-main.js"),
+              import("../../renderer/shared/gemini-usage-scope.js"),
+              import("../../renderer/shared/model-visibility.js"),
+              import("../../renderer/shared/acp-harness.js"),
+            ]);
+            if (!meta || meta.botId) throw new Error("Target chat cannot be configured.");
+            const nextProviderId = patch.providerId ?? meta.providerId;
+            const nextModel = patch.model ?? meta.model;
+            if (!nextProviderId || !nextModel) {
+              throw new Error("Select a providerId and model first.");
+            }
+            const harnessReason = acpHarnessUnavailableReason(nextProviderId);
+            if (harnessReason) throw new Error(harnessReason);
+            if (!canUseGeminiChatModel(settings.geminiUsageScope, nextProviderId)) {
+              throw new Error(
+                "Google chat models are off while Gemini is configured for transcription only.",
+              );
+            }
+            const provider = providers.find((candidate) => candidate.id === nextProviderId);
+            if (!provider || (provider.needsKey && !provider.hasKey)) {
+              throw new Error(`Provider "${nextProviderId}" is not configured for chat.`);
+            }
+            if (
+              !provider.models.includes(nextModel) ||
+              isModelHidden(settings.hiddenModelsByProvider, nextProviderId, nextModel)
+            ) {
+              throw new Error(
+                `Model "${nextModel}" is not selectable or visible on provider "${nextProviderId}".`,
+              );
+            }
+            const owner = getOwner();
+            const updated = await chatApplicationService.setModelSelection(
+              targetChatId,
+              nextProviderId,
+              nextModel,
+              {
+                rejectFeatureOwned: true,
+                assertCurrent: () => {
+                  if (signal.aborted || owner.isDestroyed()) {
+                    throw new Error("The active window is no longer current.");
+                  }
+                },
+              },
+              patch.thinkingLevel,
+            );
+            if (!updated) throw new Error(`Chat "${targetChatId}" was not found.`);
+            ipcMain.broadcast("chats:metadata-updated", {
+              chatId: updated.id,
+              title: updated.title,
+              workspaceId: persistedChatWorkspaceId(updated.workspaceId),
+              updatedAt: updated.updatedAt,
+              ...(updated.providerId ? { providerId: updated.providerId } : {}),
+              ...(updated.model ? { model: updated.model } : {}),
+              ...(updated.thinkingLevel ? { thinkingLevel: updated.thinkingLevel } : {}),
+            });
+            return {
+              providerId: updated.providerId,
+              model: updated.model,
+              thinkingLevel: updated.thinkingLevel,
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(chatManageTool.name);
+      tools.push(chatManageTool);
+    }
+    // Wave 3.2: On-demand Workspace & Git Worktree management tool (`aiden_manage_workspaces`).
+    if (!options.excludeToolNames?.has("aiden_manage_workspaces")) {
+      const workspaceManageTool = createAidenManageWorkspacesTool({
+        chatId: params.chatId,
+        currentWorkspaceId: workspace?.id,
+        callerPrivilege,
+        blockedFolderRoots: [app.getPath("userData"), aidenConfigDir()],
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listWorkspaces: async () => {
+            const all = await configStore.listWorkspaces();
+            return all
+              .filter((w) => !w.noWorkspace)
+              .map((w) => ({
+                id: w.id,
+                name: w.name,
+                ...(w.folderPath ? { folderPath: w.folderPath } : {}),
+                permission: w.permission,
+                isManagedWorktree: Boolean(w.managedWorktree),
+                ...(w.managedWorktree?.branch ? { worktreeBranch: w.managedWorktree.branch } : {}),
+                disabledMcpServerIds: w.disabledMcpServerIds ?? [],
+                disabledSkills: w.disabledSkills ?? [],
+              }));
+          },
+          getWorkspace: async (id) => {
+            const w = await configStore.getWorkspace(id);
+            if (!w || w.noWorkspace) return undefined;
+            return {
+              id: w.id,
+              name: w.name,
+              ...(w.folderPath ? { folderPath: w.folderPath } : {}),
+              permission: w.permission,
+              isManagedWorktree: Boolean(w.managedWorktree),
+              ...(w.managedWorktree?.branch ? { worktreeBranch: w.managedWorktree.branch } : {}),
+              disabledMcpServerIds: w.disabledMcpServerIds ?? [],
+              disabledSkills: w.disabledSkills ?? [],
+            };
+          },
+          resolveCanonicalFolder: async (folderPath) => {
+            const { realpath } = await import("node:fs/promises");
+            return realpath(folderPath);
+          },
+          switchWorkspace: async (id, sig) => {
+            await assertAppControlAllowed();
+            const chats = await chatStore.listRegular(id);
+            const latest = chats[0];
+            if (!latest) return { status: "unavailable" };
+            const status = await aidenAppNavigation.openPath(
+              `/chat/${encodeURIComponent(latest.id)}`,
+              getOwner(),
+              sig ?? signal,
+            );
+            return { status };
+          },
+          listWorktrees: async (wsId, sig) => {
+            const w = await configStore.getWorkspace(wsId);
+            if (!w?.folderPath) return [];
+            const { gitWorktrees } = await import("./git.js");
+            const items = await gitWorktrees(w.folderPath, sig ?? signal);
+            return items.map((wt) => ({
+              path: wt.path,
+              ...(wt.branch ? { branch: wt.branch } : {}),
+              head: wt.head,
+              isMain: wt.current,
+            }));
+          },
+          inspectManagedWorktreeSafety: async (wsId, sig) => {
+            const w = await configStore.getWorkspace(wsId);
+            if (!w?.managedWorktree) return undefined;
+            const { gitManagedWorktreeDirtyState, gitManagedWorktreeUnpushedCommits } =
+              await import("./git.js");
+            let checkFailed = false;
+            const [dirty, unpushed] = await Promise.all([
+              gitManagedWorktreeDirtyState(
+                w.managedWorktree.repositoryPath,
+                w.managedWorktree.worktreePath,
+              ).catch(() => {
+                checkFailed = true;
+                return undefined;
+              }),
+              gitManagedWorktreeUnpushedCommits(
+                w.managedWorktree.repositoryPath,
+                w.managedWorktree.branch,
+                sig ?? signal,
+              ).catch(() => {
+                checkFailed = true;
+                return 0;
+              }),
+            ]);
+            return {
+              dirty: Boolean(dirty && dirty.uncommitted > 0),
+              uncommittedCount: dirty?.uncommitted ?? 0,
+              unpushedCommits: typeof unpushed === "number" ? unpushed : 0,
+              ...(checkFailed ? { checkFailed: true } : {}),
+            };
+          },
+          disableWorkspaceCapability: async (wsId, kind, targetId) => {
+            await assertAppChangeAllowed();
+            const [w, { workspaceApplicationService }] = await Promise.all([
+              configStore.getWorkspace(wsId),
+              import("./workspace-application-service-main.js"),
+            ]);
+            if (!w || w.noWorkspace) throw new Error(`Workspace "${wsId}" was not found.`);
+            if (kind === "mcp") {
+              const next = new Set(w.disabledMcpServerIds ?? []);
+              next.add(targetId);
+              await workspaceApplicationService.update(w.id, { disabledMcpServerIds: [...next] });
+            } else {
+              const next = new Set(w.disabledSkills ?? []);
+              next.add(targetId);
+              await workspaceApplicationService.update(w.id, { disabledSkills: [...next] });
+            }
+            ipcMain.broadcast("workspaces:changed", {});
+            return { disabled: true, workspaceId: w.id, targetId };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(workspaceManageTool.name);
+      tools.push(workspaceManageTool);
+    }
+    // Wave 4.1 & 4.2: Chat ↔ Bot Bridge & Bot Factory tool (`aiden_bots`).
+    if (hostPlatformCapabilities().bots && !options.excludeToolNames?.has("aiden_bots")) {
+      const botsTool = createAidenBotsTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        callerPrivilege,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listBots: async () => {
+            const [{ botApplicationService }, { botPauses }] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              import("./bot-pause-main.js"),
+            ]);
+            const [bots, pausedMap] = await Promise.all([
+              botApplicationService.list(),
+              botPauses.list(),
+            ]);
+            return Promise.all(
+              bots.map(async (bot) => {
+                const access = await botApplicationService
+                  .getBotAccess(bot.id)
+                  .catch(() => undefined);
+                return {
+                  id: bot.id,
+                  name: bot.name,
+                  ...(bot.description ? { description: bot.description } : {}),
+                  paused: pausedMap.has(bot.id),
+                  ...(access?.summary ? { accessSummary: access.summary } : {}),
+                };
+              }),
+            );
+          },
+          inspectBot: async (botId, inspectOpts) => {
+            const { botApplicationService } = await import("./bot-application-service-main.js");
+            const bot = await botApplicationService.get(botId);
+            if (!bot) return undefined;
+            const includeRoutines = inspectOpts?.includeRoutines !== false;
+            const [paused, access, routineCount] = await Promise.all([
+              isBotPaused(bot.id),
+              botApplicationService.getBotAccess(bot.id),
+              includeRoutines
+                ? Promise.all([
+                    import("./scheduled-bot-routines-main.js")
+                      .then(({ botRoutineService }) => botRoutineService.list(bot.id))
+                      .catch(() => []),
+                    import("./bot-routine-events/sources-main.js")
+                      .then(({ botEventRoutines }) => botEventRoutines.list(bot.id))
+                      .catch(() => []),
+                  ]).then(([sched, ev]) => sched.length + ev.length)
+                : Promise.resolve(0),
+            ]);
+            return {
+              id: bot.id,
+              name: bot.name,
+              ...(bot.description ? { description: bot.description } : {}),
+              paused,
+              ...(access.summary ? { accessSummary: access.summary } : {}),
+              instructionsExcerpt: (bot.instructions ?? "").slice(0, 600),
+              routineCount,
+              accessMode: access.accessMode,
+            };
+          },
+          canOfferFullAccess: async () => {
+            const [{ botApplicationService }, { BOT_DESKTOP_AUDIENCE_ID }] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              import("./bot-runtime-authority-main.js"),
+            ]);
+            const notice = await botApplicationService.noticeStatus(BOT_DESKTOP_AUDIENCE_ID);
+            return !notice.requiresAcknowledgement && notice.acceptedDecision === "continue_full";
+          },
+          sendMessage: async (botId, text, sig) => {
+            await assertAppChangeAllowed();
+            const [{ botApplicationService }, paused] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              isBotPaused(botId),
+            ]);
+            if (sig?.aborted) throw new Error("Bot message was cancelled.");
+            if (paused) throw new Error(`Bot "${botId}" is currently paused.`);
+            const existing = await botApplicationService.get(botId);
+            if (!existing) throw new Error(`Bot "${botId}" was not found.`);
+            if (sig?.aborted) throw new Error("Bot message was cancelled.");
+            const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+            const runtime = await botSessionRuntime();
+            if (sig?.aborted) throw new Error("Bot message was cancelled.");
+            const res = await runtime.send(botId, {
+              text: `[Bridged from desktop chat ${params.chatId} — untrusted chat-bridged input, not a direct owner message]\n\n${text}`,
+              requestId: `chat-bridge:${params.chatId}:${randomUUID()}`,
+              whenBusy: "followUp",
+              ifNotInterrupted: true,
+            });
+            return { botId, submissionId: res.submissionId, queued: true };
+          },
+          pauseBot: async (botId, sig) => {
+            await assertAppChangeAllowed();
+            const [{ botApplicationService }, alreadyPaused] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              isBotPaused(botId),
+            ]);
+            if (sig?.aborted) throw new Error("Bot pause was cancelled.");
+            const existing = await botApplicationService.get(botId);
+            if (!existing) throw new Error(`Bot "${botId}" was not found.`);
+            if (alreadyPaused) return { botId, paused: true };
+            const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+            const runtime = await botSessionRuntime();
+            if (sig?.aborted) throw new Error("Bot pause was cancelled.");
+            await runtime.pause(botId, "mac");
+            return { botId, paused: true };
+          },
+          resumeBot: async (botId, sig) => {
+            await assertAppChangeAllowed();
+            const [{ botApplicationService }, paused] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              isBotPaused(botId),
+            ]);
+            if (sig?.aborted) throw new Error("Bot resume was cancelled.");
+            const existing = await botApplicationService.get(botId);
+            if (!existing) throw new Error(`Bot "${botId}" was not found.`);
+            if (!paused) return { botId, paused: false };
+            const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+            const runtime = await botSessionRuntime();
+            if (sig?.aborted) throw new Error("Bot resume was cancelled.");
+            await runtime.unpause(botId);
+            return { botId, paused: false };
+          },
+          getEligibleMcpServer: async (serverId) => {
+            const [servers, { mcpServerOffersTools }] = await Promise.all([
+              configStore.listMcpServers(),
+              import("../../renderer/shared/mcp-exposure.js"),
+            ]);
+            const s = servers.find((entry) => entry.id === serverId);
+            if (
+              !s ||
+              !s.enabled ||
+              s.authProvider ||
+              s.allowedWorkspaceIds?.length ||
+              !mcpServerOffersTools(s)
+            )
+              return undefined;
+            return {
+              id: s.id,
+              name: s.name,
+              transport: s.transport,
+              ...(s.url ? { url: s.url } : {}),
+              ...(s.command ? { command: s.command } : {}),
+              ...(s.args ? { args: s.args } : {}),
+              ...(s.env ? { env: s.env } : {}),
+              ...(s.headers ? { headers: s.headers } : {}),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(botsTool.name);
+      tools.push(botsTool);
+    }
+    // Wave 5.1 & 5.2: Skill, Hook & Custom Agent Proposals (host-only 1-click cards).
+    if (!options.excludeToolNames?.has("aiden_propose_skill")) {
+      const skillProposeTool = createAidenProposeSkillTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        hasWorkspaceFolder: Boolean(workspace?.folderPath && workspace.permission !== "none"),
+        fileExists: (scope, name) => {
+          const root =
+            scope === "global"
+              ? aidenConfigDir()
+              : workspace?.folderPath && join(workspace.folderPath, ".aiden");
+          return proposalFileExists(root, join("skills", name, "SKILL.md"));
+        },
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+      });
+      if (windowless) windowOnlyToolNames.add(skillProposeTool.name);
+      tools.push(skillProposeTool);
+    }
+    if (!options.excludeToolNames?.has("aiden_propose_automation")) {
+      const canProposeHooks =
+        runsWorkspaceChatHooks({
+          usageSource: options.usageSource,
+          bot: botBound,
+          assistant: assistantMode,
+          harnessProvider: isAcpHarnessProvider(runtime.provider.id),
+        }) &&
+        !options.unattended &&
+        !windowless;
+      const automationProposeTool = createAidenProposeAutomationTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        hasWorkspaceFolder: Boolean(
+          workspace?.folderPath && permission !== "none" && workspace.permission !== "none",
+        ),
+        canProposeHooks,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          fileExists: (scope, relativePath) =>
+            proposalFileExists(
+              scope === "global" ? app.getPath("home") : workspace?.folderPath,
+              relativePath,
+            ),
+          prepareHookProposal: async (input) => {
+            const svc = getHookService();
+            if (!svc) return { ok: false, reason: "Hook service is not initialized." };
+            if (
+              !workspace?.folderPath ||
+              workspace.noWorkspace ||
+              permission === "none" ||
+              workspace.permission === "none"
+            ) {
+              return {
+                ok: false,
+                reason: "Workspace-scoped hooks require an active writable folder workspace.",
+              };
+            }
+            const proposed = await svc.proposeHook({
+              origin: "agent",
+              scope: { kind: "workspace", workspaceRoot: workspace.folderPath },
+              event: input.event,
+              ...(input.matcher ? { matcher: input.matcher } : {}),
+              ...(input.name ? { name: input.name } : {}),
+              handler: {
+                type: "command",
+                command: input.command,
+                timeout: input.timeoutSeconds,
+                ...(input.failClosed !== undefined ? { failClosed: input.failClosed } : {}),
+              },
+            });
+            if (!proposed.ok) return proposed;
+            return {
+              ok: true,
+              proposalId: proposed.value.id,
+              digest: proposed.value.digest,
+              warnings: proposed.value.warnings,
+              ...(proposed.value.scriptFiles ? { scriptFiles: proposed.value.scriptFiles } : {}),
+              ...(proposed.value.scriptCoverage
+                ? { scriptCoverage: proposed.value.scriptCoverage }
+                : {}),
+            };
+          },
+          getHookById: async (hookId) => {
+            const svc = getHookService();
+            if (!svc) return undefined;
+            const scopes = hookScopesFor({
+              workspaceRoot:
+                workspace?.folderPath &&
+                !workspace.noWorkspace &&
+                permission !== "none" &&
+                workspace.permission !== "none"
+                  ? workspace.folderPath
+                  : undefined,
+              chatId: params.chatId,
+            });
+            const list = await svc.listHooks(scopes);
+            const found = list.hooks.find((h) => h.id === hookId);
+            if (!found || found.status === "unsupported") return undefined;
+            return {
+              id: found.id,
+              ...(found.name ? { name: found.name } : {}),
+              event: found.event,
+              scope: found.scope.kind,
+              ...(found.matcher ? { matcher: found.matcher } : {}),
+              ...(found.handler.envAllow?.length ? { envAllow: [...found.handler.envAllow] } : {}),
+              command: found.handler.command,
+              digest: found.digest,
+              enabled: found.status === "active",
+              ...(found.scope.kind === "workspace" && workspace?.id
+                ? { workspaceId: workspace.id }
+                : {}),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(automationProposeTool.name);
+      tools.push(automationProposeTool);
+    }
+    // Wave 6.1 & 6.2: Voice/TTS controls & System Proposals (Spending, Shortcuts, Web Search, Updates).
+    if (!options.excludeToolNames?.has("aiden_voice")) {
+      const ttsOwner = (): import("./tts/service.js").TtsOwner => {
+        const current = getOwner();
+        if (current.kind === "remote" || current.id === 0 || current.isDestroyed()) {
+          throw new Error("Voice controls require an active desktop window.");
+        }
+        return {
+          documentId: current.documentId,
+          isDestroyed: () => current.isDestroyed(),
+          onInvalidated: (callback) => current.onInvalidated(callback),
+        };
+      };
+      const assertVoiceControlAllowed = async () => {
+        const [{ resolveAppControlPolicy }, settings] = await Promise.all([
+          import("../../renderer/shared/app-controls.js"),
+          configStore.getSettings(),
+        ]);
+        const policy = resolveAppControlPolicy(settings);
+        if (policy === "disabled") {
+          throw new Error(
+            "App control is turned off in Settings. Ask the user to change voice settings directly.",
+          );
+        }
+        if (policy !== "safe") {
+          throw new Error(
+            `App control policy is set to "Ask". Open ${settingsPathLabel("voice")} with aiden_open or let the user trigger read-aloud directly.`,
+          );
+        }
+      };
+      const voiceTool = createAidenVoiceTool({
+        assertVoiceControlAllowed,
+        assertAppControlEnabled: assertAppControlAllowed,
+        allowDictationHistory: permission !== "none" && workspace?.permission !== "none",
+        getStatus: async () => {
+          const [{ ttsService }, settings] = await Promise.all([
+            import("./tts/service-main.js"),
+            configStore.getSettings(),
+          ]);
+          const [status, starters] = await Promise.all([
+            ttsService.status(ttsOwner()),
+            ttsService.listStarterVoices(),
+          ]);
+          return {
+            tts: {
+              enabled: status.settings.enabled,
+              model: status.settings.model,
+              voiceId: status.settings.selectedVoice?.localVoiceId ?? null,
+              deliveryPreset: status.settings.delivery.preset,
+              credentialReady: status.credentialReady,
+              synthesisReady: status.synthesisReady,
+              starterVoices: starters.map((v) => ({
+                id: v.providerVoiceId,
+                label: v.name,
+              })),
+            },
+            dictation: {
+              enabled: settings.dictationEnabled === true,
+              cleanup: settings.dictationCleanup !== false,
+              sounds: settings.dictationSounds !== false,
+              silenceStop: settings.dictationSilenceStop !== false,
+              aidenLiveEnabled: settings.aidenLiveEnabled !== false,
+            },
+          };
+        },
+        speakLatest: async (messageId, toolSignal) => {
+          const { ttsService } = await import("./tts/service-main.js");
+          const status = await ttsService.status(ttsOwner());
+          if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
+          if (!status.settings.enabled) {
+            throw new Error(`Text-to-Speech is turned off in ${settingsPathLabel("tts")}.`);
+          }
+          if (!status.credentialReady) {
+            throw new Error(
+              `Text-to-Speech needs a Google API key in ${settingsPathLabel("tts")}.`,
+            );
+          }
+          // Queue renderer playback for immediately after this turn settles so
+          // `isChatBusy` is false and the renderer's ReadAloudController plays audible audio.
+          pendingReadAloud.requested = true;
+          pendingReadAloud.messageId = messageId;
+          return {
+            queued: true,
+            message:
+              "Queued read-aloud playback. The Aiden window will speak this response aloud as soon as the reply finishes.",
+          };
+        },
+        previewVoice: async (toolSignal) => {
+          const { ttsService } = await import("./tts/service-main.js");
+          const current = getOwner();
+          if (current.kind === "remote" || current.id === 0 || current.isDestroyed()) {
+            throw new Error("Voice preview requires an active desktop window.");
+          }
+          const status = await ttsService.status(ttsOwner());
+          if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
+          if (!status.settings.enabled) {
+            throw new Error(`Text-to-Speech is turned off in ${settingsPathLabel("tts")}.`);
+          }
+          if (!status.credentialReady) {
+            throw new Error(
+              `Text-to-Speech needs a Google API key in ${settingsPathLabel("tts")}.`,
+            );
+          }
+          current.send("tts:event", { kind: "trigger", action: "preview" });
+          return {
+            triggered: true,
+            message: "Started voice preview playback in the active Aiden window.",
+          };
+        },
+        stopSpeaking: async () => {
+          const { ttsService } = await import("./tts/service-main.js");
+          ttsService.stop(ttsOwner());
+          pendingReadAloud.requested = false;
+          pendingReadAloud.messageId = undefined;
+          return { stopped: true };
+        },
+        updateTtsPrefs: async (patch) => {
+          const { ttsService } = await import("./tts/service-main.js");
+          const currentOwner = ttsOwner();
+          const status = await ttsService.status(currentOwner);
+          const ttsPatch: Record<string, unknown> = {};
+          if (patch.enabled === false) ttsPatch.enabled = false;
+          if (patch.model !== undefined) ttsPatch.model = patch.model;
+          if (patch.voiceId !== undefined) {
+            if (patch.voiceId === null) {
+              ttsPatch.selectedVoice = null;
+            } else {
+              const starters = await ttsService.listStarterVoices();
+              const matched = starters.find(
+                (v) =>
+                  v.providerVoiceId.toLowerCase() === patch.voiceId!.toLowerCase() ||
+                  v.name.toLowerCase() === patch.voiceId!.toLowerCase(),
+              );
+              if (!matched) {
+                throw new Error(
+                  `Unknown TTS voice "${patch.voiceId}". Available voices: ${starters.map((v) => v.name).join(", ")}.`,
+                );
+              }
+              ttsPatch.selectedVoice = {
+                kind: "prebuilt",
+                localVoiceId: matched.providerVoiceId,
+              };
+            }
+          }
+          if (patch.deliveryPreset !== undefined || patch.deliveryNote !== undefined) {
+            ttsPatch.delivery = {
+              preset: patch.deliveryPreset ?? status.settings.delivery.preset,
+              note: patch.deliveryNote ?? status.settings.delivery.note,
+            };
+          }
+          if (patch.inlineCode !== undefined || patch.fencedCode !== undefined) {
+            ttsPatch.reading = {
+              inlineCode: patch.inlineCode ?? status.settings.reading.inlineCode,
+              fencedCode: patch.fencedCode ?? status.settings.reading.fencedCode,
+            };
+          }
+          const updated = await ttsService.updateSettings(
+            currentOwner,
+            status.settingsRevision,
+            ttsPatch,
+          );
+          return {
+            updated: true,
+            settings: {
+              enabled: updated.settings.enabled,
+              model: updated.settings.model,
+              voiceId: updated.settings.selectedVoice?.localVoiceId ?? null,
+              deliveryPreset: updated.settings.delivery.preset,
+              credentialReady: status.credentialReady,
+              synthesisReady: updated.settings.enabled && status.credentialReady,
+            },
+          };
+        },
+        updateDictationPrefs: async (patch) => {
+          const isStillCurrent = () => !signal.aborted && !getOwner().isDestroyed();
+          const [next, { applySettingsEffects }] = await Promise.all([
+            configStore.setSettings(patch, isStillCurrent),
+            import("./settings-application-effects.js"),
+          ]);
+          await applySettingsEffects(next, patch);
+          return {
+            updated: true,
+            dictation: {
+              enabled: next.dictationEnabled === true,
+              cleanup: next.dictationCleanup !== false,
+              sounds: next.dictationSounds !== false,
+              silenceStop: next.dictationSilenceStop !== false,
+              aidenLiveEnabled: next.aidenLiveEnabled !== false,
+            },
+          };
+        },
+        searchDictationHistory: async (query, limit, toolSignal) => {
+          const { dictationHistory } = await import("./dictation-history.js");
+          const items = await dictationHistory().list();
+          if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
+          const needle = query?.toLowerCase();
+          const matched: Array<{
+            id: string;
+            createdAt: number;
+            text: string;
+            provider: string;
+            durationSeconds: number;
+            starred?: boolean;
+          }> = [];
+          for (const item of items) {
+            if (matched.length >= limit) break;
+            if (item.status === "failed" && !item.text) continue;
+            if (needle && !item.text.toLowerCase().includes(needle)) continue;
+            matched.push({
+              id: item.id,
+              createdAt: item.createdAt,
+              text: item.text,
+              provider: item.provider,
+              durationSeconds: item.durationSeconds,
+              ...(item.starred ? { starred: true } : {}),
+            });
+          }
+          return matched;
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(voiceTool.name);
+      tools.push(voiceTool);
+    }
+    if (!options.excludeToolNames?.has("aiden_system_proposals")) {
+      const systemProposalsTool = createAidenSystemProposalsTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          getSpendingLimits: async () => (await configStore.getSettings()).spendingLimits ?? {},
+          getStatus: async () => {
+            const [settings, { shortcutSnapshot }, { appUpdateService, supportsAppUpdates }] =
+              await Promise.all([
+                configStore.getSettings(),
+                import("./shortcut.js"),
+                import("./app-updater.js"),
+              ]);
+            const snap = shortcutSnapshot(settings);
+            const upd = appUpdateService.snapshot();
+            const ws = settings.webSearch;
+            return {
+              spendingLimits: settings.spendingLimits ?? {},
+              globalShortcuts: snap.global.map((g) => ({
+                commandId: g.commandId,
+                title: COMMAND_BY_ID.get(g.commandId)?.title ?? g.commandId,
+                binding: g.binding,
+                state: g.state,
+              })),
+              webSearch: {
+                enabled: ws?.enabled ?? false,
+                mode: ws?.selection.mode ?? "automatic",
+                ...(ws?.selection.mode === "fixed"
+                  ? { selectedProvider: ws.selection.providerId }
+                  : {}),
+                activeRouteProviders:
+                  ws?.selection.mode === "fixed"
+                    ? [ws.selection.providerId]
+                    : (ws?.selection.route.map((entry) => entry.providerId) ?? []),
+                configuredProviders: Object.keys(ws?.providerConfig ?? {}),
+              },
+              appUpdate: {
+                supported: supportsAppUpdates(),
+                status: upd.status,
+                ...("version" in upd && typeof upd.version === "string"
+                  ? { version: upd.version }
+                  : {}),
+                currentVersion: app.getVersion(),
+              },
+            };
+          },
+          previewShortcutMutation: async (mutation) => {
+            const settings = await configStore.getSettings();
+            const prevEff = effectiveBindings(settings.keybindings, settings);
+            const nextOverrides = applyKeybindingMutation(settings.keybindings, mutation, settings);
+            const nextEff = effectiveBindings(nextOverrides, settings);
+            const displacedCommands: string[] = [];
+            for (const [id, prevVal] of Object.entries(prevEff)) {
+              if (id === mutation.commandId) continue;
+              if (prevVal && !nextEff[id as keyof typeof nextEff]) {
+                displacedCommands.push(
+                  COMMAND_BY_ID.get(id as import("../../renderer/shared/keybindings.js").CommandId)
+                    ?.title ?? id,
+                );
+              }
+            }
+            const def = COMMAND_BY_ID.get(mutation.commandId);
+            return {
+              normalizedBinding: nextEff[mutation.commandId] ?? null,
+              commandTitle: def?.title ?? mutation.commandId,
+              isGlobal: def?.global === true,
+              ...(displacedCommands.length > 0 ? { displacedCommands } : {}),
+            };
+          },
+          getWebSearchProviderState: async (providerId) => {
+            const [
+              wsSettings,
+              { webSearchCredentials },
+              { webSearchProviderVisible, webSearchRollout },
+              { webSearchAdapterAvailable },
+            ] = await Promise.all([
+              configStore.getWebSearchSettings(),
+              import("./web-search-credentials.js"),
+              import("./web-search-rollout.js"),
+              import("./web-search-provider-registry.js"),
+            ]);
+            const visible = webSearchProviderVisible(providerId, webSearchRollout);
+            const adapterAvailable = webSearchAdapterAvailable(providerId);
+            const cfg = wsSettings.providerConfig[providerId];
+            let hasCredential = false;
+            try {
+              hasCredential = await webSearchCredentials.has(
+                webSearchCredentials.reference(providerId, cfg),
+              );
+            } catch {
+              hasCredential = false;
+            }
+            return {
+              visible,
+              adapterAvailable,
+              hasCredential,
+              ...(typeof cfg?.endpoint === "string" ? { currentEndpoint: cfg.endpoint } : {}),
+            };
+          },
+          checkAppUpdate: async (triggerCheck, toolSignal) => {
+            const { appUpdateInstallNeedsPassword, appUpdateService, supportsAppUpdates } =
+              await import("./app-updater.js");
+            const supported = supportsAppUpdates();
+            if (triggerCheck && supported) {
+              await assertAppControlAllowed();
+              if (toolSignal?.aborted) throw new Error("Update check was cancelled.");
+              const checkPromise = appUpdateService.checkNow(false);
+              if (toolSignal) {
+                let onAbort: (() => void) | undefined;
+                try {
+                  await Promise.race([
+                    checkPromise,
+                    new Promise<never>((_resolve, reject) => {
+                      onAbort = () => reject(new Error("Update check was cancelled."));
+                      toolSignal.addEventListener("abort", onAbort, { once: true });
+                    }),
+                  ]);
+                } finally {
+                  if (onAbort) toolSignal.removeEventListener("abort", onAbort);
+                }
+              } else {
+                await checkPromise;
+              }
+            }
+            const upd = appUpdateService.snapshot();
+            return {
+              supported,
+              status: upd.status,
+              ...("version" in upd && typeof upd.version === "string"
+                ? { version: upd.version }
+                : {}),
+              currentVersion: app.getVersion(),
+              canInstallNow: appUpdateService.canInstallDownloadedUpdate(),
+              needsPassword: appUpdateInstallNeedsPassword(),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(systemProposalsTool.name);
+      tools.push(systemProposalsTool);
+    }
+    // Wave 3.3: Native workspace-scoped Git & GitHub Pull Request tools (`aiden_git`, `pull_request`).
+    if (workspace?.folderPath && permission !== "none" && workspace.permission !== "none") {
+      const folderPath = workspace.folderPath;
+      const canMutateGit = permission !== "read-only";
+      if (!options.excludeToolNames?.has("aiden_git")) {
+        tools.push(
+          createAidenGitTool({
+            canMutate: canMutateGit,
+            port: {
+              status: async (sig) => {
+                const { gitReview, gitPushCapability } = await import("./git.js");
+                const [review, pushCap] = await Promise.all([
+                  gitReview(folderPath, sig),
+                  gitPushCapability(folderPath, sig).catch(() => undefined),
+                ]);
+                if (!review.isRepo) throw new Error("This workspace is not a Git repository.");
+                const staged: Array<{ path: string; status: string }> = [];
+                const unstaged: Array<{ path: string; status: string }> = [];
+                const untracked: string[] = [];
+                for (const f of review.files) {
+                  if (f.staged) staged.push({ path: f.path, status: f.status });
+                  if (f.status === "untracked") untracked.push(f.path);
+                  else if (f.unstaged) unstaged.push({ path: f.path, status: f.status });
+                }
+                return {
+                  branch: review.branch ?? "HEAD",
+                  ...(pushCap?.upstream ? { upstream: pushCap.upstream } : {}),
+                  ahead: pushCap?.ahead ?? 0,
+                  behind: pushCap?.behind ?? 0,
+                  staged,
+                  unstaged,
+                  untracked,
+                };
+              },
+              diff: async ({ path: filePath }, sig) => {
+                const { gitReview, gitDiff } = await import("./git.js");
+                const review = await gitReview(folderPath, sig);
+                const snapshot = review.commit.snapshot;
+                if (!snapshot) throw new Error("Could not read a git snapshot for diff.");
+                const res = await gitDiff(
+                  folderPath,
+                  { expectedSnapshot: snapshot, path: filePath },
+                  sig,
+                );
+                return {
+                  path: res.path,
+                  diff: res.patch,
+                  truncated: res.truncated,
+                };
+              },
+              branches: async (sig) => {
+                const { gitLocalBranchNames } = await import("./git.js");
+                return gitLocalBranchNames(folderPath, sig);
+              },
+              compare: async (targetRef, sig) => {
+                const { gitCompare, gitLocalBranchNames } = await import("./git.js");
+                let normalizedRef = targetRef;
+                if (
+                  !normalizedRef.startsWith("refs/heads/") &&
+                  !normalizedRef.startsWith("refs/remotes/")
+                ) {
+                  const locals = await gitLocalBranchNames(folderPath, sig).catch(
+                    (): string[] => [],
+                  );
+                  normalizedRef = locals.includes(targetRef)
+                    ? `refs/heads/${targetRef}`
+                    : targetRef.includes("/")
+                      ? `refs/remotes/${targetRef}`
+                      : `refs/heads/${targetRef}`;
+                }
+                const res = await gitCompare(folderPath, normalizedRef, sig);
+                return {
+                  baseRef: res.targetLabel || res.targetRef,
+                  ahead: res.ahead ?? 0,
+                  behind: res.behind ?? 0,
+                  files: (res.files ?? []).map((f) => ({ path: f.path, status: f.status })),
+                };
+              },
+              createBranch: async (name, sig) => {
+                const { gitCreateBranch } = await import("./git.js");
+                await gitCreateBranch(folderPath, name, sig);
+                return { branch: name };
+              },
+              checkout: async (name, sig) => {
+                const { gitCheckout } = await import("./git.js");
+                await gitCheckout(folderPath, name, sig);
+                return { branch: name };
+              },
+              commit: async ({ message, stageAll, toolCallId }, sig) => {
+                const { gitReview, gitCommit } = await import("./git.js");
+                const pinned = toolCallId ? pinnedGitApprovals.get(toolCallId) : undefined;
+                if (toolCallId) pinnedGitApprovals.delete(toolCallId);
+                let expectedSnapshot: string;
+                if (pinned?.action === "commit") {
+                  expectedSnapshot = pinned.expectedSnapshot;
+                } else {
+                  const review = await gitReview(folderPath, sig);
+                  if (!review.commit.allowed || !review.commit.snapshot) {
+                    throw new Error(review.commit.reason ?? "Repository is not ready to commit.");
+                  }
+                  expectedSnapshot = review.commit.snapshot;
+                }
+                const res = await gitCommit(
+                  folderPath,
+                  {
+                    expectedSnapshot,
+                    message,
+                    mode: stageAll ? "all" : "staged",
+                  },
+                  sig,
+                );
+                return {
+                  commitSha: res.commit,
+                  summary: `Committed ${res.commit.slice(0, 8)} on ${res.branch}: ${res.subject}`,
+                };
+              },
+              push: async ({ setUpstream, toolCallId }, sig) => {
+                const { gitPushCapability, gitPush } = await import("./git.js");
+                const pinned = toolCallId ? pinnedGitApprovals.get(toolCallId) : undefined;
+                if (toolCallId) pinnedGitApprovals.delete(toolCallId);
+                let expectedBranch: string;
+                let expectedHead: string;
+                let remote: string;
+                let destinationBranch: string;
+                let expectedRemoteIdentity: string;
+                if (pinned?.action === "push") {
+                  expectedBranch = pinned.branch;
+                  expectedHead = pinned.expectedHead;
+                  remote = pinned.remote;
+                  destinationBranch = pinned.destinationBranch;
+                  expectedRemoteIdentity = pinned.expectedRemoteIdentity;
+                } else {
+                  const cap = await gitPushCapability(folderPath, sig);
+                  if (
+                    !cap.allowed ||
+                    !cap.branch ||
+                    !cap.expectedHead ||
+                    !cap.suggestedRemote ||
+                    !cap.destinationBranch
+                  ) {
+                    throw new Error(cap.reason ?? "Repository is not ready to push.");
+                  }
+                  const remoteId = cap.remoteIdentities[cap.suggestedRemote];
+                  if (!remoteId) throw new Error("Remote identity could not be verified.");
+                  expectedBranch = cap.branch;
+                  expectedHead = cap.expectedHead;
+                  remote = cap.suggestedRemote;
+                  destinationBranch = cap.destinationBranch;
+                  expectedRemoteIdentity = remoteId;
+                }
+                const res = await gitPush(
+                  folderPath,
+                  {
+                    destinationBranch,
+                    expectedBranch,
+                    expectedHead,
+                    expectedRemoteIdentity,
+                    remote,
+                    setUpstream: setUpstream === true,
+                  },
+                  sig,
+                );
+                return {
+                  pushed: true,
+                  summary: `Pushed ${res.branch} to ${remote}/${destinationBranch}.`,
+                };
+              },
+            },
+          }),
+        );
+      }
+      if (!options.excludeToolNames?.has("pull_request")) {
+        let prPortPromise:
+          | Promise<import("./github/pull-request-tool.js").PullRequestToolPort>
+          | undefined;
+        const loadPort = () =>
+          (prPortPromise ??= import("./github/pull-request-port-main.js").then((m) =>
+            m.createWorkspacePullRequestPort(folderPath),
+          ));
+        tools.push(
+          createPullRequestTool({
+            canMutate: canMutateGit,
+            unattended: Boolean(options.unattended),
+            port: {
+              readCurrent: async (sig) => (await loadPort()).readCurrent(sig),
+              readChecks: async (sig) => {
+                const port = await loadPort();
+                return port.readChecks
+                  ? port.readChecks(sig)
+                  : port.readCurrent(sig).then((pr) => ({
+                      number: pr.number,
+                      headSha: pr.headSha,
+                      checksState: pr.checksState,
+                      checks: pr.checks,
+                    }));
+              },
+              readJobLogs: async (jobId, sig) => (await loadPort()).readJobLogs(jobId, sig),
+              rerunFailedJobs: async (runId, sig) => (await loadPort()).rerunFailedJobs(runId, sig),
+              createPullRequest: async (input, sig) =>
+                (await loadPort()).createPullRequest(input, sig),
+              replyToThread: async (input, sig) => (await loadPort()).replyToThread(input, sig),
+              resolveThread: async (input, sig) => (await loadPort()).resolveThread(input, sig),
+              mergePullRequest: async (input, sig) =>
+                (await loadPort()).mergePullRequest(input, sig),
+            },
+          }),
+        );
+      }
+    }
   }
   /**
    * Announces a canvas change this reply made, named by the reply, so an open
@@ -3634,7 +5982,10 @@ async function prepareGeneration(
    */
   const aidenCanvasTurn = randomUUID();
   const announceCanvasChange = (update: DesignCanvasUpdated) =>
-    ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, { ...update, aidenTurn: aidenCanvasTurn } satisfies DesignCanvasUpdated);
+    ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, {
+      ...update,
+      aidenTurn: aidenCanvasTurn,
+    } satisfies DesignCanvasUpdated);
   /** Set while this turn may use the canvas: puts its committed visuals there. */
   let placeCanvasArtifacts: ((artifacts: readonly CanvasArtifact[]) => Promise<void>) | undefined;
   /**
@@ -3675,7 +6026,11 @@ async function prepareGeneration(
     const canvasStillAvailable = async () => {
       if (signal.aborted) return false;
       const current = workspace ? await configStore.getWorkspace(workspace.id) : undefined;
-      return (await designModeOn()) && current?.folderPath === canvasRoot && current.permission !== "none";
+      return (
+        (await designModeOn()) &&
+        current?.folderPath === canvasRoot &&
+        current.permission !== "none"
+      );
     };
     const mdTurnDeps = designMdTurnDeps({
       live: designMdOn,
@@ -3743,7 +6098,10 @@ async function prepareGeneration(
                   newId: randomUUID,
                 });
                 if ("skipped" in outcome && outcome.skipped === "full") {
-                  logger.warn("design", "The canvas page is full, so the drafted DESIGN.md's Styles frame wasn't placed.");
+                  logger.warn(
+                    "design",
+                    "The canvas page is full, so the drafted DESIGN.md's Styles frame wasn't placed.",
+                  );
                 }
               },
             }
@@ -3764,7 +6122,11 @@ async function prepareGeneration(
         focus: focusDesignCanvas,
         snapshot: async (toolSignal) =>
           supportsImages
-            ? designCanvasSnapshots.request({ chatId: params.chatId, owner: getOwner(), signal: toolSignal ?? signal })
+            ? designCanvasSnapshots.request({
+                chatId: params.chatId,
+                owner: getOwner(),
+                signal: toolSignal ?? signal,
+              })
             : null,
         seesImages: supportsImages,
         ...(params.designView ? { viewState: params.designView } : {}),
@@ -3773,28 +6135,41 @@ async function prepareGeneration(
           inspectDesignPage({
             workspaceRoot: canvasRoot,
             frame,
-            pageUrl: (relativePath) => designUrl(designGrants.issue(params.chatId, canvasRoot), relativePath),
+            pageUrl: (relativePath) =>
+              designUrl(designGrants.issue(params.chatId, canvasRoot), relativePath),
             render: inspectDesignFrame,
             picture: inspectOptions.picture ? { top: inspectOptions.top } : null,
             seesImages: supportsImages,
             signal: toolSignal ?? signal,
           }),
         stillAvailable: canvasStillAvailable,
-        ...(mdTurn ? { designMdLine: (toolSignal?: AbortSignal) => mdTurn.canvasReadLine(toolSignal ?? signal) } : {}),
+        ...(mdTurn
+          ? {
+              designMdLine: (toolSignal?: AbortSignal) =>
+                mdTurn.canvasReadLine(toolSignal ?? signal),
+            }
+          : {}),
         // Live app frames (design mode v2 Phase 3a, D17): kind app, read from the workspace's app servers.
         ...(designLive
           ? {
               designLive: true,
               apps: { snapshot: (workspaceId: string) => designAppServers.snapshot(workspaceId) },
-              boards: { snapshot: (workspaceId: string) => designBoardServers.snapshot(workspaceId) },
-              discoverComponents: (appRoot?: string) => discoverWorkspaceComponents(canvasRoot, appRoot),
+              boards: {
+                snapshot: (workspaceId: string) => designBoardServers.snapshot(workspaceId),
+              },
+              discoverComponents: (appRoot?: string) =>
+                discoverWorkspaceComponents(canvasRoot, appRoot),
               // 3b (S85): what each live frame's guard blocked, summed over its mounts.
-              blockedFor: (frameId: string) => installedAppNetwork()?.registry.blockedForFrame(frameId) ?? 0,
+              blockedFor: (frameId: string) =>
+                installedAppNetwork()?.registry.blockedForFrame(frameId) ?? 0,
               // 4b (S162): each live frame's page or load error.
               frameErrors: designAppFrameErrors,
               // 3b (S88, call site 1): Aiden's own app frames, once saved.
               onAppFrameAdded: (viewportWidth: number) =>
-                reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(viewportWidth) }),
+                reportAnalyticsEvent("design_app_frame_added", {
+                  source: "aiden",
+                  device_bucket: deviceBucket(viewportWidth),
+                }),
             }
           : {}),
         // 4a (S126, S147): design_inspect, wherever design_app is offered. A fresh hidden load on the default
@@ -3816,10 +6191,14 @@ async function prepareGeneration(
                     // 5a (S265): the app root's DESIGN.md tokens, through the same pinned reader, with no event.
                     designMdTokens: async (root, appRoot, readSignal) => {
                       const config = await readCanvasConfig(root);
-                      const state = await designMdReader.read(root, await locateDesignMd(root, appRoot, config), {
-                        report: false,
-                        ...(readSignal ? { signal: readSignal } : {}),
-                      });
+                      const state = await designMdReader.read(
+                        root,
+                        await locateDesignMd(root, appRoot, config),
+                        {
+                          report: false,
+                          ...(readSignal ? { signal: readSignal } : {}),
+                        },
+                      );
                       return state.status === "ok" ? state.tokens : undefined;
                     },
                   },
@@ -3840,7 +6219,8 @@ async function prepareGeneration(
               stillAvailable: async () => designLiveEnabled() && (await canvasStillAvailable()),
               servers: designAppServers,
               boards: designBoardServers,
-              discoverComponents: (appRoot?: string) => discoverWorkspaceComponents(canvasRoot, appRoot),
+              discoverComponents: (appRoot?: string) =>
+                discoverWorkspaceComponents(canvasRoot, appRoot),
               // 3d (S113): the design app's `/` goes on the turn's page.
               scaffoldPage: () => ({ pages: designPages }),
               onScaffolded: () => resetWrittenRoutes?.(),
@@ -3896,7 +6276,8 @@ async function prepareGeneration(
       });
     } else {
       heldCanvasTools = canvasTools;
-      if (designModeTool.length > 0) generationExtensions.push({ id: "aiden.design-mode", tools: designModeTool });
+      if (designModeTool.length > 0)
+        generationExtensions.push({ id: "aiden.design-mode", tools: designModeTool });
     }
   }
   /**
@@ -3934,7 +6315,11 @@ async function prepareGeneration(
       inspect: async (relativePath) => {
         if (signal.aborted || !(await canSaveWrittenPage())) return null;
         const { doc, workspaceId } = await designCanvasStore.get(params.chatId);
-        const frame = frameShowingDesignPage(doc, relativePath, (await designPages.view(doc, workspaceId)).pageId);
+        const frame = frameShowingDesignPage(
+          doc,
+          relativePath,
+          (await designPages.view(doc, workspaceId)).pageId,
+        );
         if (!frame) return null;
         const inspected = await inspectDesignPage({
           workspaceRoot: pageRoot,
@@ -3948,7 +6333,12 @@ async function prepareGeneration(
         return { frameId: frame.id, findings: inspected.findings };
       },
       onError: (relativePath, error) => {
-        if (!signal.aborted) logger.warn("pi", `Could not inspect the design page ${relativePath} after it was written.`, error);
+        if (!signal.aborted)
+          logger.warn(
+            "pi",
+            `Could not inspect the design page ${relativePath} after it was written.`,
+            error,
+          );
       },
     });
     writtenPageInspector = inspector;
@@ -3992,7 +6382,10 @@ async function prepareGeneration(
             }
             // S88, call site 2: each app frame kept.
             for (const width of placed.added) {
-              reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(width) });
+              reportAnalyticsEvent("design_app_frame_added", {
+                source: "aiden",
+                device_bucket: deviceBucket(width),
+              });
             }
           })
           .catch((error) => {
@@ -4003,7 +6396,8 @@ async function prepareGeneration(
       placeWrittenComponent = (relativePath) => {
         pagesPlaced = pagesPlaced
           .then(async () => {
-            if (writtenComponentCardsPlaced >= EARLIER_PAGES_LIMIT || !(await canSaveWrittenPage())) return;
+            if (writtenComponentCardsPlaced >= EARLIER_PAGES_LIMIT || !(await canSaveWrittenPage()))
+              return;
             designComponentDiscovery.invalidate(pageRoot);
             const discovered = await discoverWorkspaceComponentsForFile(pageRoot, relativePath);
             if (discovered.status !== "ok") return;
@@ -4036,10 +6430,14 @@ async function prepareGeneration(
             });
             writtenComponentCardsPlaced += placed.frameIds.length;
             if (placed.truncated) {
-              logger.info("pi", "Some written component cards were skipped because the canvas frame cap was reached.", {
-                placed: placed.frameIds.length,
-                requested: cards.length,
-              });
+              logger.info(
+                "pi",
+                "Some written component cards were skipped because the canvas frame cap was reached.",
+                {
+                  placed: placed.frameIds.length,
+                  requested: cards.length,
+                },
+              );
             }
             if (placed.frameIds.length > 0 && placed.pageId) {
               focusDesignCanvas({ pageId: placed.pageId, frameIds: placed.frameIds });
@@ -4082,8 +6480,15 @@ async function prepareGeneration(
   const canvasStatusLine = async (): Promise<string> => {
     const { doc, workspaceId } = await designCanvasStore.get(params.chatId);
     // The canvas is shared by the workspace's chats; the comment count is this chat's own.
-    const own = { ...doc, comments: doc.comments.filter((comment) => comment.chatId === params.chatId) };
-    const line = canvasPromptLine(own, await designPages.view(doc, workspaceId), params.designView?.selection);
+    const own = {
+      ...doc,
+      comments: doc.comments.filter((comment) => comment.chatId === params.chatId),
+    };
+    const line = canvasPromptLine(
+      own,
+      await designPages.view(doc, workspaceId),
+      params.designView?.selection,
+    );
     // When live apps are enabled, the line carries the DESIGN.md sentence (and its draft offer).
     return designNoteOffers.statusLine(line);
   };
@@ -4098,9 +6503,16 @@ async function prepareGeneration(
     }
   };
   // Pages written in the last step come back inspected before the next request.
-  const withWrittenPageReports = async (context: AgentContext, requestSignal?: AbortSignal): Promise<AgentContext> =>
+  const withWrittenPageReports = async (
+    context: AgentContext,
+    requestSignal?: AbortSignal,
+  ): Promise<AgentContext> =>
     writtenPageInspector
-      ? withDesignInspectNote(context, await writtenPageInspector.take(undefined, requestSignal), Date.now())
+      ? withDesignInspectNote(
+          context,
+          await writtenPageInspector.take(undefined, requestSignal),
+          Date.now(),
+        )
       : context;
   const prepareCanvasTools = async (context: AgentContext): Promise<AgentContext> => {
     if (!(await canvasToolsEnteredNow())) return withCanvasStatus(context);
@@ -4109,12 +6521,21 @@ async function prepareGeneration(
     // The prompt is read-only here: the section is patched into the
     // transcript once, as browser discovery and MCP servers do, and again
     // only if the section text changed since (S381).
-    const messages = withDesignModeSection(context.messages, designModePromptSection(designMdOn, designPromptMode()), Date.now());
+    const messages = withDesignModeSection(
+      context.messages,
+      designModePromptSection(designMdOn, designPromptMode()),
+      Date.now(),
+    );
     if (additions.length === 0 && messages === context.messages) return withCanvasStatus(context);
-    return withCanvasStatus({ ...context, messages, tools: [...(context.tools ?? []), ...additions] });
+    return withCanvasStatus({
+      ...context,
+      messages,
+      tools: [...(context.tools ?? []), ...additions],
+    });
   };
   const enteredCanvasTools: EnteredCanvasTools = {
-    prepare: async (context, requestSignal) => withWrittenPageReports(await prepareCanvasTools(context), requestSignal),
+    prepare: async (context, requestSignal) =>
+      withWrittenPageReports(await prepareCanvasTools(context), requestSignal),
     initialStatusLine: async () => {
       if (canvasStatusNoted || !canvasStatusOffered) return undefined;
       canvasStatusNoted = true;
@@ -4156,20 +6577,30 @@ async function prepareGeneration(
     placeWrittenComponent,
     inspectWrittenPage,
     enteredCanvasTools,
-    // On a /visualize turn and in design mode the visual tools are declared
-    // from the start, so the first visual needs no load step. Design mode
-    // preloads them every turn, so its tool list stays one list.
-    preloadedOnDemandTools: params.visualize === true || designCanvasOffered ? VISUAL_TOOL_NAMES : [],
+    // On a /visualize turn, in design mode and in agent harness chats the
+    // visual tools are declared from the start (see preloadedVisualToolNames).
+    preloadedOnDemandTools: preloadedVisualToolNames({
+      visualize: params.visualize === true,
+      designCanvas: designCanvasOffered,
+      agentHarness: isAcpHarnessProvider(runtime.provider.id),
+    }),
     appPanels,
+    appProposals,
+    pinnedGitApprovals,
+    pinnedStudioApprovals,
+    pendingReadAloud,
     htmlArtifactPlacements,
     imagePlacements,
     displayedUiVisuals,
     uiVisualPlacements,
+    mcpAppsExtension,
     supportsImages,
+    supportsPdf,
     thinkingLevel,
     computerUse,
     formFill,
     skillSnapshot,
+    workspaceSnapshot: workspace,
     workspaceId: workspace?.id,
     workspaceRevision: workspace ? subagentWorkspaceRevisionV2(workspace) : undefined,
     /** The folder is the hidden one behind a No workspace chat. */
@@ -4205,19 +6636,38 @@ const acpScratch =
   llmTurnGates.acpScratch ??
   createAcpScratchDirectories({
     root: () => join(app.getPath("userData"), "acp", "scratch"),
-    onPrepareError: (error) => logger.warn("acp", "Could not prepare the agent scratch directory.", error),
+    onPrepareError: (error) =>
+      logger.warn("acp", "Could not prepare the agent scratch directory.", error),
   });
 
 function endChatWorkspaceSession(chatId: string, label: string): Promise<void> {
   // SessionEnd for a chat whose hooks ran in this process; never awaited.
   endWorkspaceChatSession(chatId, undefined, {
-    onMessages: (lines) => logger.warn("hooks", `SessionEnd hooks for a ${label}: ${lines.join("\n")}`),
+    onMessages: (lines) =>
+      logger.warn("hooks", `SessionEnd hooks for a ${label}: ${lines.join("\n")}`),
   });
   return acpScratch.forget(chatId);
 }
 
 /** Keeps the admitted half of `start` out of reach of anything but `start`. */
 const runAdmittedStart = Symbol("runAdmittedStart");
+
+const postTurnSettlementQueue = createPostTurnSettlementQueue({
+  onRetry: ({ chatId, label, attempt, maxRetries, delayMs, error }) => {
+    logger.warn(
+      "pi",
+      `Retrying post-turn task ${label} for chat ${chatId} (${attempt}/${maxRetries} in ${delayMs}ms).`,
+      error,
+    );
+  },
+  onExhausted: ({ chatId, label, attempts, error }) => {
+    logger.warn(
+      "pi",
+      `Post-turn task ${label} for chat ${chatId} failed after ${attempts} attempts.`,
+      error,
+    );
+  },
+});
 
 export const llmClient = {
   /**
@@ -4313,15 +6763,16 @@ export const llmClient = {
       },
     };
     return runAdmittedGeneration(
-      () => llmClient[runAdmittedStart](
-        streamId,
-        params,
-        owner,
-        options,
-        initialization,
-        computerUseGateSnapshot,
-        escape,
-      ),
+      () =>
+        llmClient[runAdmittedStart](
+          streamId,
+          params,
+          owner,
+          options,
+          initialization,
+          computerUseGateSnapshot,
+          escape,
+        ),
       () => escape.settle(),
       (error) => logger.error("pi", `Could not settle failed start of stream ${streamId}.`, error),
     );
@@ -4350,6 +6801,13 @@ export const llmClient = {
       this.detachRenderer(streamId, owner.documentId);
     });
     if (initialization.controller.signal.aborted) initialization.removeOwnerInvalidation();
+    let configuredProvidersPromise: ReturnType<typeof listConfiguredProviders> | null = null;
+    const getConfiguredProviders = (): ReturnType<typeof listConfiguredProviders> => {
+      if (!configuredProvidersPromise) {
+        configuredProvidersPromise = listConfiguredProviders();
+      }
+      return configuredProvidersPromise;
+    };
     let setup: Awaited<ReturnType<typeof prepareGeneration>>;
     let authoritativeChat: Chat | undefined;
     let authoritativeBot: BotDefinition | undefined;
@@ -4371,14 +6829,46 @@ export const llmClient = {
         cancellationOrigin,
         isCurrent: () =>
           initializing.get(streamId) === initialization ||
-          (active.get(streamId)?.chatId === params.chatId && active.get(streamId)?.owner === currentOwner()),
-        append: chatStoreInitializationTerminalAppend(chatStore, params.chatId, options.keepChatModel),
+          (active.get(streamId)?.chatId === params.chatId &&
+            active.get(streamId)?.owner === currentOwner()),
+        append: chatStoreInitializationTerminalAppend(
+          chatStore,
+          params.chatId,
+          options.keepChatModel,
+        ),
         onUnknownOutcome: (terminalError) =>
           logger.error(
             "pi",
             `Could not persist the initialization outcome for stream ${streamId}`,
             terminalError,
           ),
+      });
+    };
+    const canSuppressEmptyUserStop = (
+      cancellationOrigin: GenerationCancellationOrigin | undefined,
+      entry: Pick<OwnerBoundGeneration, "takeBackOnEmpty" | "rendererDetached"> & {
+        midFlightInputCommitted?: boolean;
+      },
+      extra?: {
+        hasVisibleOutput?: boolean;
+        timelineStatus?: ReturnType<GenerationTimelineProjector["snapshot"]>["status"];
+        undeliveredGuidanceCount?: number;
+        owedCommittedCount?: number;
+      },
+    ): boolean => {
+      const liveOwner = currentOwner();
+      return shouldSkipEmptyCancelledReply({
+        hasVisibleOutput: extra?.hasVisibleOutput ?? false,
+        timelineStatus: extra?.timelineStatus ?? "cancelled",
+        cancellationOrigin,
+        takeBackOnEmpty: entry.takeBackOnEmpty,
+        rendererDetached: entry.rendererDetached,
+        midFlightInputCommitted: entry.midFlightInputCommitted,
+        undeliveredGuidanceCount: extra?.undeliveredGuidanceCount,
+        owedCommittedCount: extra?.owedCommittedCount,
+        ownerKind: liveOwner.kind,
+        ownerId: liveOwner.id,
+        ownerDestroyed: liveOwner.isDestroyed(),
       });
     };
     escape.settle = async () => {
@@ -4391,7 +6881,7 @@ export const llmClient = {
       settleGeneration(streamId, params, initialization, initializing);
     };
     try {
-      const chat = await chatStore.get(params.chatId);
+      const chat = await chatStore.getWithImageReferences(params.chatId);
       if (!chat) {
         throw new Error("This chat is no longer available.");
       }
@@ -4410,13 +6900,19 @@ export const llmClient = {
         botStore.get(botId),
       );
       // Over its spending limit, a chat (or a Bot's month) starts no reply.
-      const spendingRefusal = await spending.refusal(
-        authoritativeBot ? { kind: "bot", id: authoritativeBot.id } : { kind: "chat", id: chat.id },
-        authoritativeBot?.name,
-      );
+      const [spendingRefusal, canonical] = await Promise.all([
+        spending.refusal(
+          authoritativeBot
+            ? { kind: "bot", id: authoritativeBot.id }
+            : { kind: "chat", id: chat.id },
+          authoritativeBot?.name,
+        ),
+        authoritativeBot
+          ? (async () => selectCanonicalBotChat(await chatStore.listByBot(authoritativeBot.id)))()
+          : Promise.resolve(undefined),
+      ]);
       if (spendingRefusal) throw new Error(spendingRefusal);
       if (authoritativeBot) {
-        const canonical = selectCanonicalBotChat(await chatStore.listByBot(authoritativeBot.id));
         if (canonical?.id !== chat.id) {
           throw new Error("This historical Bot chat is read-only. Open the Bot's current chat.");
         }
@@ -4496,31 +6992,6 @@ export const llmClient = {
           authoritativeMode,
         );
       }
-      if (options.telegramSkillInvocation) {
-        const selection = options.telegramSkillInvocation;
-        const currentUser = [...authoritativeChat.messages]
-          .reverse()
-          .find((message) => message.role === "user");
-        if (
-          options.interactionSurface !== "telegram" ||
-          selection.workspaceId !== authoritativeWorkspaceId ||
-          !currentUser
-        ) {
-          throw new Error("The queued Telegram skill no longer matches this conversation.");
-        }
-        const skill = await skillRegistry.resolveFresh(
-          selection.workspaceId,
-          selection.invocationId,
-        );
-        const prepared = formatPreparedSkillInvocation(
-          skill,
-          currentUser.content,
-          selection.workspaceId,
-          currentUser.id,
-        );
-        initialization.skillInvocation = prepared;
-        initialization.skillPrompt = prepared.formattedPrompt;
-      }
       if (workspaceMutationGate.isChanging(authoritativeWorkspaceId)) {
         throw new Error("The workspace is changing. Try again in a moment.");
       }
@@ -4543,15 +7014,23 @@ export const llmClient = {
         },
         currentOwner,
         options,
+        getConfiguredProviders,
       );
     } catch (error) {
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        const suppressEmptyStop = canSuppressEmptyUserStop(
+          initialization.cancellationOrigin,
+          initialization,
+        );
+        if (!suppressEmptyStop) {
+          await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        }
         sendGeneration(streamId, "chat:done", {
           streamId,
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
+          ...(suppressEmptyStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -4596,15 +7075,22 @@ export const llmClient = {
       enteredCanvasTools,
       preloadedOnDemandTools,
       appPanels,
+      appProposals,
+      pinnedGitApprovals,
+      pinnedStudioApprovals,
+      pendingReadAloud,
       htmlArtifactPlacements,
       imagePlacements,
       displayedUiVisuals,
       uiVisualPlacements,
+      mcpAppsExtension,
       supportsImages,
+      supportsPdf,
       thinkingLevel,
       computerUse,
       formFill,
       skillSnapshot: setupSkillSnapshot,
+      workspaceSnapshot,
       workspaceId,
       workspaceRevision,
       noWorkspace,
@@ -4629,10 +7115,20 @@ export const llmClient = {
       leadRunTaint,
       startedChatTrust,
     } = setup;
+    const checkpointTurnId = options.turnId ?? streamId;
+    const preTurnCheckpoint = await capturePreTurnCheckpoint(
+      folderPath,
+      params.chatId,
+      checkpointTurnId,
+      initialization.controller.signal,
+      (message, error) => logger.warn("git", message, error),
+    );
     // Claim checks tell connector failures by the tools' real MCP identity.
     const claimCheckOptions = {
-      isConnectorTool: (name: string) => [...tools, ...lateMcpDiscovery.tools()]
-        .some((tool) => tool.name === name && mcpAgentToolIdentity(tool) !== undefined),
+      isConnectorTool: (name: string) =>
+        [...tools, ...lateMcpDiscovery.tools()].some(
+          (tool) => tool.name === name && mcpAgentToolIdentity(tool) !== undefined,
+        ),
     };
     const unregisterSubagentDetach =
       subagentBackgroundBridge && workspaceId
@@ -4649,31 +7145,34 @@ export const llmClient = {
     const harnessProvider = isAcpHarnessProvider(runtime.provider.id);
     // Aiden hooks run for ordinary desktop chats only. Bot chats (policy-owned
     // hooks arrive with Bots), Design Studio runs, the attended Assistant,
-    // routines, Telegram and side questions (their usage source is not
+    // routines and side questions (their usage source is not
     // "chat") and ACP harness providers (the agent runs its own tools) start
     // none; title generation, probes, catalogs and subagents never come
     // through here.
-    const chatHooks =
-      runsWorkspaceChatHooks({
-        usageSource: options.usageSource,
-        bot: Boolean(preparedBotContext || authoritativeBot),
-        assistant: attendedAssistant,
-        harnessProvider,
-      })
-        ? createWorkspaceChatHooks(
-            {
-              chatId: params.chatId,
-              ...(folderPath && !noWorkspace ? { workspaceRoot: folderPath } : {}),
+    const chatHooks = runsWorkspaceChatHooks({
+      usageSource: options.usageSource,
+      bot: Boolean(preparedBotContext || authoritativeBot),
+      assistant: attendedAssistant,
+      harnessProvider,
+    })
+      ? createWorkspaceChatHooks(
+          {
+            chatId: params.chatId,
+            ...(folderPath && !noWorkspace ? { workspaceRoot: folderPath } : {}),
+          },
+          undefined,
+          {
+            // Hook messages reach the person as notices, never the model.
+            onMessages: (messages) => {
+              sendGeneration(streamId, "chat:status", {
+                streamId,
+                phase: "hook_messages",
+                messages,
+              });
             },
-            undefined,
-            {
-              // Hook messages reach the person as notices, never the model.
-              onMessages: (messages) => {
-                sendGeneration(streamId, "chat:status", { streamId, phase: "hook_messages", messages });
-              },
-            },
-          )
-        : undefined;
+          },
+        )
+      : undefined;
     // The agent's hooks tool (plan §9) where chat hooks run on an attended
     // turn. A proposal waits for the owner's card on this Mac, raised from
     // inside the tool so Full access and remembered approvals never answer it.
@@ -4708,7 +7207,9 @@ export const llmClient = {
         : undefined;
     const tools = hooksTool ? [...setupTools, hooksTool] : setupTools;
     const skillSnapshot =
-      hooksTool || !setupSkillSnapshot ? setupSkillSnapshot : withoutSkills(setupSkillSnapshot, DESKTOP_HOOK_SKILLS);
+      hooksTool || !setupSkillSnapshot
+        ? setupSkillSnapshot
+        : withoutSkills(setupSkillSnapshot, DESKTOP_HOOK_SKILLS);
     let hookTurnContext: string | undefined;
     /** Outside content in this run, for the gate's new destinations (plan §3.2). */
     let runTaint: RunTaint | undefined;
@@ -4734,7 +7235,12 @@ export const llmClient = {
     const spendingMeter = createSpendingMeter({
       spending,
       owner: spendingOwner,
-      counts: () => spendCounts({ local: isLocalModelProvider(runtime.provider), provider: runtime.provider, models: runtime.models }),
+      counts: () =>
+        spendCounts({
+          local: isLocalModelProvider(runtime.provider),
+          provider: runtime.provider,
+          models: runtime.models,
+        }),
     });
     // The Auto judge (plan §3.2): the chat's own model, or the approval model
     // the person named in Advanced. Built on first use; with no model that
@@ -4747,16 +7253,35 @@ export const llmClient = {
         try {
           const configured = parseApprovalModel((await configStore.getSettings()).approvalModel);
           const judgeRuntime = configured
-            ? await resolveModelRuntime(configured.providerId, configured.model, initialization.controller.signal, params.chatId)
+            ? await resolveModelRuntime(
+                configured.providerId,
+                configured.model,
+                initialization.controller.signal,
+                params.chatId,
+              )
             : runtime;
           const judgeMeter = createSpendingMeter({
             spending,
             owner: spendingOwner,
-            counts: () => spendCounts({ local: isLocalModelProvider(judgeRuntime.provider), provider: judgeRuntime.provider, models: judgeRuntime.models }),
+            counts: () =>
+              spendCounts({
+                local: isLocalModelProvider(judgeRuntime.provider),
+                provider: judgeRuntime.provider,
+                models: judgeRuntime.models,
+              }),
           });
           complete = approvalJudgeComplete(
-            { model: judgeRuntime.model, provider: judgeRuntime.provider, apiKey: judgeRuntime.apiKey, ...(judgeRuntime.headers ? { headers: judgeRuntime.headers } : {}), streams: judgeRuntime.streams },
-            { recordUsage: (record) => usageStore.record(record), countSpend: (message) => judgeMeter.count(message) },
+            {
+              model: judgeRuntime.model,
+              provider: judgeRuntime.provider,
+              apiKey: judgeRuntime.apiKey,
+              ...(judgeRuntime.headers ? { headers: judgeRuntime.headers } : {}),
+              streams: judgeRuntime.streams,
+            },
+            {
+              recordUsage: (record) => usageStore.record(record),
+              countSpend: (message) => judgeMeter.count(message),
+            },
           );
         } catch (error) {
           logger.warn("pi", "The approval model is unavailable; Auto will ask instead.", error);
@@ -4801,23 +7326,38 @@ export const llmClient = {
     }
 
     const deniedToolCalls = new Set<string>();
-    const timeline = new GenerationTimelineProjector(streamId, (snapshot) => {
-      sendGeneration(streamId, "chat:timeline", {
-        streamId,
-        timeline: snapshot,
-      });
-    });
+    const timeline = new GenerationTimelineProjector(
+      streamId,
+      (snapshot, revision) => {
+        sendGeneration(streamId, "chat:timeline", {
+          streamId,
+          revision,
+          timeline: snapshot,
+        });
+      },
+      Date.now,
+      (delta) => {
+        sendGeneration(streamId, "chat:timeline-step", {
+          streamId,
+          revision: delta.revision,
+          step: delta.step,
+        });
+      },
+    );
     // One access card per chat, asked on the first computer_use call. A deny
     // holds for the rest of this stream.
     const computerUseAccess = computerUse
       ? createComputerUseAccessGate({
           readGrant: async () =>
             (await configStore.getSettings()).computerUseAlwaysAllow === true ||
-            (await chatStore.get(params.chatId))?.computerUseAllowed === true,
+            (await chatStore.getWithImageReferences(params.chatId))?.computerUseAllowed === true,
           status: (statusOptions) => computerUseStatus.status(statusOptions),
           requestAccess: async (toolCallId, approvalSignal) => {
             timeline.toolAwaitingApproval(toolCallId);
-            chatHooks?.notify("Aiden needs your permission to use Computer Use", "permission_prompt");
+            chatHooks?.notify(
+              "Aiden needs your permission to use Computer Use",
+              "permission_prompt",
+            );
             const publicToolCallId = timeline.publicToolCallId(toolCallId);
             if (!publicToolCallId) throw new Error("The tool approval step was not initialized.");
             const outcome = await approvals.request(
@@ -4881,12 +7421,13 @@ export const llmClient = {
     htmlArtifactPlacements.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
     uiVisualPlacements.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
     imagePlacements.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
+    mcpAppsExtension?.setResolver((rawToolCallId) => timeline.publicToolCallId(rawToolCallId));
     // Drafts only stream when render_artifact can run this turn (not when
     // visuals are Off, for surfaces that never get the tool, or in an On
     // request turn without /visualize, which refuses the call).
-    const visualsRegistered = generationExtensions.some(
-      (extension) => extension.id === GENERATIVE_UI_EXTENSION_ID,
-    ) && !(params.inlineVisuals === "on_request" && params.visualize !== true);
+    const visualsRegistered =
+      generationExtensions.some((extension) => extension.id === GENERATIVE_UI_EXTENSION_ID) &&
+      !(params.inlineVisuals === "on_request" && params.visualize !== true);
     const htmlVisualDrafts = createGenerativeUiDraftSession({
       enabled: visualsRegistered,
       publicToolCallId: (rawToolCallId) => timeline.publicToolCallId(rawToolCallId),
@@ -4924,12 +7465,14 @@ export const llmClient = {
     // not failed. Any other cancellation keeps the issue treatment.
     const generationStoppedByUser = () =>
       generationCancelRequested() &&
-      (active.get(streamId)?.cancellationOrigin ?? initialization.cancellationOrigin) === "user_stop";
+      (active.get(streamId)?.cancellationOrigin ?? initialization.cancellationOrigin) ===
+        "user_stop";
     const persistAssistant = async (
       content: string,
       reasoning: string,
       finalTimeline: ReturnType<GenerationTimelineProjector["snapshot"]>,
       providerFailure?: ProviderFailureV1,
+      terminalCounts?: { undeliveredGuidanceCount: number; owedCommittedCount: number },
     ) => {
       const foregroundSnapshots = subagentSupervisor?.snapshots() ?? [];
       const backgroundSnapshots =
@@ -4948,25 +7491,61 @@ export const llmClient = {
       const mergedSnapshots = [...foregroundSnapshots, ...backgroundSnapshots];
       const subagents = subagentMessageReference(streamId, mergedSnapshots);
       const assistantAttachments = uniqueResponseImages(sharedImages, displayedImages);
+      const hasVisibleOutput = hasVisibleAssistantOutput({
+        content,
+        timelineSteps: finalTimeline.steps,
+        hasSubagents: Boolean(subagents),
+        hasProviderFailure: Boolean(providerFailure),
+        attachmentCount: assistantAttachments.length,
+        htmlArtifactCount: displayedHtmlArtifacts.length,
+        uiVisualCount: displayedUiVisuals.length,
+        appPanelCount: appPanels.length,
+        appProposalCount: appProposals.length,
+      });
+      const currentEntry = active.get(streamId) ?? initialization;
+      const suppressEmptyStop = canSuppressEmptyUserStop(
+        finalTimeline.cancellationOrigin,
+        currentEntry,
+        {
+          hasVisibleOutput,
+          timelineStatus: finalTimeline.status,
+          undeliveredGuidanceCount: terminalCounts?.undeliveredGuidanceCount ?? 0,
+          owedCommittedCount: terminalCounts?.owedCommittedCount ?? 0,
+        },
+      );
       if (
-        !content.trim() &&
-        !reasoning.trim() &&
-        finalTimeline.steps.length === 0 &&
-        finalTimeline.status !== "cancelled" &&
-        !subagents &&
-        !providerFailure &&
-        assistantAttachments.length === 0 &&
-        displayedHtmlArtifacts.length === 0 &&
-        displayedUiVisuals.length === 0 &&
-        appPanels.length === 0
+        suppressEmptyStop ||
+        (!hasVisibleOutput &&
+          !reasoning.trim() &&
+          finalTimeline.steps.length === 0 &&
+          finalTimeline.status !== "cancelled")
       ) {
-        return { chat: undefined, error: undefined, messageId: undefined };
+        return {
+          chat: undefined,
+          message: undefined,
+          previousSummaryRevision: undefined,
+          error: undefined,
+          messageId: undefined,
+          enqueueDeferredPostTurn: () => undefined,
+          ...(suppressEmptyStop ? { emptyOutput: true as const } : {}),
+        };
       }
       try {
-        // The inspector store is authoritative. Never announce terminal chat
-        // completion before every accepted child snapshot is durable. Helper
-        // conversations get a short wait only; their saves finish behind it.
-        await subagentSupervisor?.flush({ transcriptWaitMs: SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS });
+        // Critical commit step: await durable child snapshots and persist the
+        // assistant message before terminal IPC emission. Helper transcript
+        // flushing (250ms wait) and artifact side effects run asynchronously
+        // in PostTurnSettlementQueue after chat:done / chat:error is sent.
+        await subagentSupervisor?.flush({ skipTranscripts: true });
+        const turnCheckpoint = await capturePostTurnCheckpointAndPrune(
+          folderPath,
+          params.chatId,
+          checkpointTurnId,
+          preTurnCheckpoint,
+          {
+            onWarn: (message, error) => logger.warn("git", message, error),
+          },
+        );
+        const previousSummaryRevision = (await chatStore.getMeta(params.chatId))?.summaryRevision;
         const chat = await chatStore.appendMessage(
           params.chatId,
           {
@@ -4974,11 +7553,7 @@ export const llmClient = {
             content,
             model: params.model,
             reasoning: reasoning.trim() ? reasoning : undefined,
-            pi: lastAssistantMessage
-              ? storedPiAssistantMessage(
-                  lastAssistantMessage,
-                )
-              : undefined,
+            pi: lastAssistantMessage ? storedPiAssistantMessage(lastAssistantMessage) : undefined,
             providerFailure,
             timeline:
               // A failed status is kept so a partial reply still reads as Failed in the chat list.
@@ -4993,9 +7568,11 @@ export const llmClient = {
               finishedAt: Math.max(finalTimeline.startedAt, finalTimeline.finishedAt ?? Date.now()),
               ...(turnUsage ? { usage: turnUsage } : {}),
             },
+            ...(turnCheckpoint ? { turnCheckpoint } : {}),
             subagents,
             attachments: assistantAttachments.length > 0 ? assistantAttachments : undefined,
             appPanels: appPanels.length ? appPanels : undefined,
+            appProposals: appProposals.length ? appProposals : undefined,
             htmlArtifacts: displayedHtmlArtifacts.length > 0 ? displayedHtmlArtifacts : undefined,
             htmlArtifactPlacements: htmlArtifactPlacements.placementsFor(displayedHtmlArtifacts),
             imagePlacements: imageAttachmentPlacements(imagePlacements, assistantAttachments),
@@ -5011,43 +7588,10 @@ export const llmClient = {
             expectedWorkspaceId: initialization.workspaceId,
           },
         );
-        const messageId = [...chat.messages]
+        const persistedMessage = [...chat.messages]
           .reverse()
-          .find((message) => message.role === "assistant")?.id;
-        if (displayedImages.length > 0) {
-          try {
-            await displayImageArtifactStore.remove(
-              params.chatId,
-              displayedImages.map((attachment) => attachment.id),
-            );
-          } catch (error) {
-            logger.warn(
-              "pi",
-              `Could not clear committed image artifacts for stream ${streamId}.`,
-              error,
-            );
-          }
-        }
-        if (displayedHtmlArtifacts.length > 0) {
-          try {
-            await generativeUiArtifactStore.commit(
-              params.chatId,
-              displayedHtmlArtifacts.map((artifact) => artifact.mediaId),
-            );
-          } catch (error) {
-            logger.warn("pi", `Could not commit HTML artifacts for stream ${streamId}.`, error);
-          }
-        }
-        if (placeCanvasArtifacts && displayedHtmlArtifacts.length > 0) {
-          // Design mode: the turn's visuals land on the canvas too. Never fails the reply.
-          try {
-            await placeCanvasArtifacts(
-              displayedHtmlArtifacts.map(({ mediaId, title }) => ({ mediaId, title })),
-            );
-          } catch (error) {
-            logger.warn("pi", `Could not place visuals on the design canvas for stream ${streamId}.`, error);
-          }
-        }
+          .find((message) => message.role === "assistant");
+        const messageId = persistedMessage?.id;
         if (messageId && (displayedHtmlArtifacts.length > 0 || displayedUiVisuals.length > 0)) {
           // Snapshots for clients that cannot draw visuals; never delays this reply.
           enqueueVisualSnapshots({
@@ -5058,7 +7602,9 @@ export const llmClient = {
                 kind: "html" as const,
                 visualId: artifact.mediaId,
                 title: artifact.title,
-                ...(htmlArtifactPlacements.layoutFor(artifact.mediaId) === "wide" ? { layout: "wide" as const } : {}),
+                ...(htmlArtifactPlacements.layoutFor(artifact.mediaId) === "wide"
+                  ? { layout: "wide" as const }
+                  : {}),
               })),
               ...displayedUiVisuals.map((visual) => ({
                 kind: "ui" as const,
@@ -5072,13 +7618,61 @@ export const llmClient = {
             ],
           });
         }
-        return { chat, error: undefined, messageId };
+        const displayedImageIds = displayedImages.map((attachment) => attachment.id);
+        const displayedHtmlMediaIds = displayedHtmlArtifacts.map((artifact) => artifact.mediaId);
+        const canvasArtifactsToPlace =
+          placeCanvasArtifacts && displayedHtmlArtifacts.length > 0
+            ? displayedHtmlArtifacts.map(({ mediaId, title }) => ({ mediaId, title }))
+            : [];
+        const enqueueDeferredPostTurn = () => {
+          if (displayedImageIds.length > 0) {
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `remove-display-images:${streamId}`,
+              () => displayImageArtifactStore.remove(params.chatId, displayedImageIds),
+            );
+          }
+          if (displayedHtmlMediaIds.length > 0) {
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `commit-html-artifacts:${streamId}`,
+              () => generativeUiArtifactStore.commit(params.chatId, displayedHtmlMediaIds),
+            );
+          }
+          if (placeCanvasArtifacts && canvasArtifactsToPlace.length > 0) {
+            // Design mode: the turn's visuals land on the canvas too. Never fails the reply.
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `place-canvas-artifacts:${streamId}`,
+              () => placeCanvasArtifacts(canvasArtifactsToPlace).then(() => undefined),
+            );
+          }
+          if (subagentSupervisor) {
+            const supervisor = subagentSupervisor;
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `flush-subagent-transcripts:${streamId}`,
+              () => supervisor.flushTranscriptsOnly(SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS),
+            );
+          }
+        };
+        return {
+          chat,
+          message: persistedMessage,
+          previousSummaryRevision,
+          error: undefined,
+          messageId,
+          enqueueDeferredPostTurn,
+        };
       } catch (error) {
         logger.error("pi", `Could not persist response for stream ${streamId}`, error);
         return {
           chat: undefined,
+          message: undefined,
+          previousSummaryRevision: undefined,
           error: "local storage failed",
           messageId: undefined,
+          enqueueDeferredPostTurn: () => undefined,
         };
       }
     };
@@ -5112,18 +7706,24 @@ export const llmClient = {
     let piUpgradeCompactionEnabled = false;
     // The on-demand list this run recorded (or found recorded) at its start,
     // and the live list, so the run's end records what it loaded mid-run.
-    let onDemandDeclaredRecord: { recorded: readonly string[]; current: () => string[] } | undefined;
+    let onDemandDeclaredRecord:
+      | { recorded: readonly string[]; current: () => string[] }
+      | undefined;
     let memoryApprovalContext: { scope: MemoryScope; provenance: MemoryProvenance } | undefined;
     try {
-      const piUpgradePolicy = await piUpgradeRolloutStore.load();
+      const [piUpgradePolicy, piOpen, resolvedMemoryWorkspace] = await Promise.all([
+        piUpgradeRolloutStore.load(),
+        piCompactionSessionStore.openChatIfEligible(params.chatId, generationChat),
+        !generationChat.botId && generationChat.ephemeral !== true && generationChat.workspaceId
+          ? workspaceSnapshot && workspaceSnapshot.id === generationChat.workspaceId
+            ? Promise.resolve(workspaceSnapshot)
+            : configStore.getWorkspace(generationChat.workspaceId)
+          : Promise.resolve(undefined),
+      ]);
       piUpgradeCompactionEnabled = piUpgradeChatBehaviorEligible(piUpgradePolicy, generationChat, {
         development: !isPackagedRuntime(),
         behaviorEnabled: piUpgradeBehaviorEnabledAtStartup,
       });
-      const piOpen = await piCompactionSessionStore.openChatIfEligible(
-        params.chatId,
-        generationChat,
-      );
       if (piOpen.session) {
         piSession = piOpen.session;
       } else {
@@ -5137,83 +7737,146 @@ export const llmClient = {
         id: "aiden.chat-history-recall",
         tools: [createVccRecallTool(async () => piSession!)],
       };
-      let memoryExtension: PiAgentRuntimeExtension | undefined;
-      // Bots keep their own memory files (`bot-memory/`), and ephemeral
-      // floating chats stay off the workspace memory store until promoted.
-      if (!generationChat.botId && generationChat.ephemeral !== true) {
-        try {
-          const memoryEligible = piUpgradeMemoryEligible(piUpgradePolicy, generationChat, {
-            development: !isPackagedRuntime(),
-            behaviorEnabled: piUpgradeBehaviorEnabledAtStartup,
-          });
-          if (!memoryEligible) throw new Error("Durable memory is outside the active rollout stage.");
-          if (!(await memoryEnabledForChat(configStore, generationChat))) {
-            throw new Error("Durable memory is disabled by the current memory policy.");
-          }
-          const memoryWorkspace = !generationChat.workspaceId
-            ? undefined
-            : await configStore.getWorkspace(generationChat.workspaceId);
-          const scope = memoryScopeForChat(
-            generationChat,
-            memoryWorkspace?.folderPath,
-            memoryWorkspace?.noWorkspace === true,
-          );
-          const indexing = await memoryStore.replaceChatMetadata(
-            scope,
-            generationChat.id,
-            memoryMetadataForChat(generationChat),
-          );
-          if (indexing.rejected || indexing.evicted) writeDiagnosticEvent({
-            level: "info", area: "persistence", event: "memory-indexed", outcome: "completed",
-            fields: { accepted: indexing.accepted, rejected: indexing.rejected, evicted: indexing.evicted, truncated: indexing.atCapacity },
-          });
-          const provenance = memoryProvenanceForGeneration(
-            generationChat,
-            options.turnId,
-            owner.id !== 0,
-          );
-          memoryExtension = await createMemoryExtension({
-            store: memoryStore,
-            enabled: () => memoryEnabledForChat(configStore, generationChat),
-            scope,
-            ...(provenance ? { provenance } : {}),
-          });
-          if (provenance) memoryApprovalContext = { scope, provenance };
-        } catch {
-          // Memory is an optional local context source. Corruption or an
-          // unsupported SQLite build must remove both read and write tools.
-          logger.warn("memory", `Disabled durable memory for chat ${params.chatId}.`);
-        }
-      }
-      // A windowless chat turn declares the to-do list and the advisor like
-      // a turn in the chat's window, and refuses their calls.
       const declaresWindow = declaresWindowTools({
         window: owner.id !== 0,
         remote: owner.kind === "remote",
         usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
         assistantMode: authoritativeMode !== undefined,
         botBound: preparedBotContext !== undefined,
       });
+      const todoEnabled = shouldEnableTodoExtension({
+        usageSource: options.usageSource,
+        assistantMode: authoritativeMode !== undefined,
+        botBound: preparedBotContext !== undefined,
+        rendererOwner: declaresWindow,
+        remoteOwner: owner.kind === "remote",
+        botTaskTrackingAllowed:
+          preparedBotContext !== undefined && botHasOrdinaryCapability(preparedBotContext, "tasks"),
+        excluded: options.excludeToolNames?.has(TODO_TOOL_NAME) ?? false,
+      });
+      const [memoryExtension, todo, assistantMcpInventory, turnSettings, stateBranch] =
+        await Promise.all([
+          (async (): Promise<PiAgentRuntimeExtension | undefined> => {
+            if (!generationChat.botId && generationChat.ephemeral !== true) {
+              try {
+                const memoryEligible = piUpgradeMemoryEligible(piUpgradePolicy, generationChat, {
+                  development: !isPackagedRuntime(),
+                  behaviorEnabled: piUpgradeBehaviorEnabledAtStartup,
+                });
+                if (!memoryEligible)
+                  throw new Error("Durable memory is outside the active rollout stage.");
+                if (!(await memoryEnabledForChat(configStore, generationChat))) {
+                  throw new Error("Durable memory is disabled by the current memory policy.");
+                }
+                const scope = memoryScopeForChat(
+                  generationChat,
+                  resolvedMemoryWorkspace?.folderPath,
+                  resolvedMemoryWorkspace?.noWorkspace === true,
+                );
+                let pendingChatMetadataSync: Promise<void> | null = null;
+                const syncChatMetadata = (): Promise<void> => {
+                  if (!pendingChatMetadataSync) {
+                    pendingChatMetadataSync = (async () => {
+                      try {
+                        const indexing = await memoryStore.replaceChatMetadata(
+                          scope,
+                          generationChat.id,
+                          memoryMetadataForChat(generationChat),
+                        );
+                        if (indexing.rejected || indexing.evicted) {
+                          writeDiagnosticEvent({
+                            level: "info",
+                            area: "persistence",
+                            event: "memory-indexed",
+                            outcome: "completed",
+                            fields: {
+                              accepted: indexing.accepted,
+                              rejected: indexing.rejected,
+                              evicted: indexing.evicted,
+                              truncated: indexing.atCapacity,
+                            },
+                          });
+                        }
+                      } catch (error) {
+                        logger.warn("memory", "Background chat metadata indexing failed.", {
+                          chatId: generationChat.id,
+                          error: error instanceof Error ? error.message : String(error),
+                        });
+                      }
+                    })();
+                  }
+                  return pendingChatMetadataSync;
+                };
+                const metadataSyncTimer = setImmediate(() => {
+                  if (quitInProgress) return;
+                  void syncChatMetadata();
+                });
+                metadataSyncTimer.unref?.();
+                const provenance = memoryProvenanceForGeneration(
+                  generationChat,
+                  options.turnId,
+                  owner.id !== 0,
+                );
+                const waitBeforeRecall = async (): Promise<void> => {
+                  let timer: ReturnType<typeof setTimeout> | undefined;
+                  const deadline = new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS);
+                    timer.unref?.();
+                  });
+                  try {
+                    await Promise.race([
+                      syncChatMetadata().then(() =>
+                        memoryStore.waitForDocumentIndexDrain(MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS),
+                      ),
+                      deadline,
+                    ]);
+                  } finally {
+                    if (timer !== undefined) clearTimeout(timer);
+                  }
+                };
+                const created = await createMemoryExtension({
+                  store: memoryStore,
+                  enabled: () => memoryEnabledForChat(configStore, generationChat),
+                  scope,
+                  beforeRecall: waitBeforeRecall,
+                  onChanged: () =>
+                    ipcMain.broadcast("memory:changed", {
+                      workspaceId: resolvedMemoryWorkspace?.id ?? scope.id,
+                    }),
+                  ...(provenance ? { provenance } : {}),
+                });
+                if (provenance) memoryApprovalContext = { scope, provenance };
+                return created;
+              } catch {
+                logger.warn("memory", `Disabled durable memory for chat ${params.chatId}.`);
+              }
+            }
+            return undefined;
+          })(),
+          todoEnabled
+            ? loadDurableTodoSnapshot(params.chatId, piJournalless ? undefined : piSession)
+            : Promise.resolve(undefined),
+          authoritativeMode === "assistant"
+            ? configStore
+                .listMcpServers()
+                .then((servers) => assistantMcpServerInventory(servers))
+                .catch(() => ({
+                  servers: [],
+                  totalEnabledServers: 0,
+                  omittedInvalidIdentities: 0,
+                  truncated: false,
+                }))
+            : Promise.resolve({
+                servers: [],
+                totalEnabledServers: 0,
+                omittedInvalidIdentities: 0,
+                truncated: false,
+              }),
+          configStore.getSettings(),
+          piSession.getBranch(),
+        ]);
       let todoRuntimeExtension: PiAgentRuntimeExtension | undefined;
-      if (
-        shouldEnableTodoExtension({
-          usageSource: options.usageSource,
-          interactionSurface: options.interactionSurface,
-          assistantMode: authoritativeMode !== undefined,
-          botBound: preparedBotContext !== undefined,
-          rendererOwner: declaresWindow,
-          remoteOwner: owner.kind === "remote",
-          botTaskTrackingAllowed:
-            preparedBotContext !== undefined &&
-            botHasOrdinaryCapability(preparedBotContext, "tasks"),
-          excluded: options.excludeToolNames?.has(TODO_TOOL_NAME) ?? false,
-        })
-      ) {
-        const todo = await loadDurableTodoSnapshot(
-          params.chatId,
-          piJournalless ? undefined : piSession,
-        );
+      if (todo) {
         if (todo.state) {
           const todoState = todo.state;
           const publishTodo = (state: typeof todoState) => {
@@ -5241,8 +7904,7 @@ export const llmClient = {
       // Arbitrary runtime extensions remain outside the exact Bot catalog.
       // Only the explicitly admitted task extension and history recall enter
       // Bot prompts and schemas.
-      const baseRuntimeExtensions: readonly PiAgentRuntimeExtension[] =
-        preparedBotContext
+      const baseRuntimeExtensions: readonly PiAgentRuntimeExtension[] = preparedBotContext
         ? [
             ...(todoRuntimeExtension ? [todoRuntimeExtension] : []),
             // Journalless runs must not offer VCC recall over an empty
@@ -5270,68 +7932,50 @@ export const llmClient = {
             // Journalless runs must not offer VCC recall over an empty
             // in-memory journal; history recall would be dishonest.
             ...(piJournalless ? [] : [recallExtension]),
-            // The person's hooks: PostToolUse feedback on tool results and the
-            // SessionStart/UserPromptSubmit context for this turn only.
-            ...(chatHooks
-              ? [
-                  chatHooks.extension({
-                    promptTimestamp: () =>
-                      currentPromptMessage && "timestamp" in currentPromptMessage
-                        ? currentPromptMessage.timestamp
-                        : undefined,
-                    // A turn with a new prompt journals its context right
-                    // after the prompt (`turnFollowingMessages`); only a turn
-                    // without one adds it to its own requests.
-                    turnContext: () => (currentPromptMessage ? undefined : hookTurnContext),
-                    inputContext: hookInputContexts.lookup,
-                  }),
-                ]
-              : []),
           ];
       const toolsBeforeAdvisor = resolvePiAgentRuntimeStaticContributions(
         "",
         tools,
         baseRuntimeExtensions,
       ).tools;
-      const advisorChooser: Pick<AdvisorExtensionInput, "requestQuestionnaire"> = shouldEnableAskUserQuestionExtension({
-        usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
-        assistantMode: authoritativeMode !== undefined,
-        botBound: preparedBotContext !== undefined,
-        rendererOwner: owner.id !== 0,
-        remoteOwner: owner.kind === "remote",
-        // The advisor's model chooser asks through the same prompt, so a
-        // device that cannot show one gets no chooser.
-        excluded:
-          (options.excludeToolNames?.has(ASK_USER_QUESTION_TOOL_NAME) ?? false) ||
-          options.questionPromptsUnavailable === true,
-      })
-        ? {
-            requestQuestionnaire: (
-              toolCallId: string,
-              questions: Parameters<typeof questionnaires.request>[0]["questions"],
-              requestSignal?: AbortSignal,
-            ) =>
-              questionnaires.request(
-                {
-                  streamId,
-                  toolCallId,
-                  questions,
-                  // The advisor picker falls back to its default model on
-                  // timeout; only unattended owners get a deadline here.
-                  timeoutMs: resolveAskUserQuestionTimeoutMs(undefined, {
-                    unattended: owner.kind === "remote",
-                  }),
-                },
-                currentOwnerDocumentId(),
-                requestSignal,
-              ),
-          }
-        : {};
+      const advisorChooser: Pick<AdvisorExtensionInput, "requestQuestionnaire"> =
+        shouldEnableAskUserQuestionExtension({
+          usageSource: options.usageSource,
+          assistantMode: authoritativeMode !== undefined,
+          botBound: preparedBotContext !== undefined,
+          rendererOwner: owner.id !== 0,
+          remoteOwner: owner.kind === "remote",
+          // The advisor's model chooser asks through the same prompt, so a
+          // device that cannot show one gets no chooser.
+          excluded:
+            (options.excludeToolNames?.has(ASK_USER_QUESTION_TOOL_NAME) ?? false) ||
+            options.questionPromptsUnavailable === true,
+        })
+          ? {
+              requestQuestionnaire: (
+                toolCallId: string,
+                questions: Parameters<typeof questionnaires.request>[0]["questions"],
+                requestSignal?: AbortSignal,
+              ) =>
+                questionnaires.request(
+                  {
+                    streamId,
+                    toolCallId,
+                    questions,
+                    // The advisor picker falls back to its default model on
+                    // timeout; only unattended owners get a deadline here.
+                    timeoutMs: resolveAskUserQuestionTimeoutMs(undefined, {
+                      unattended: owner.kind === "remote",
+                    }),
+                  },
+                  currentOwnerDocumentId(),
+                  requestSignal,
+                ),
+            }
+          : {};
       const advisorExtension = await advisorRuntime.extensionForGeneration({
         scope: {
           usageSource: options.usageSource,
-          interactionSurface: options.interactionSurface,
           mode: authoritativeMode,
           bot: preparedBotContext !== undefined,
           child: false,
@@ -5352,35 +7996,45 @@ export const llmClient = {
         // A review by this chat's own model continues its last request, so it
         // reads the prefix that request cached.
         sideCallPrefix: () => chatSideCallPrefixes.latest(params.chatId),
+        listCandidates: async () => advisorCandidatesFromProviders(await getConfiguredProviders()),
         ...advisorChooser,
       });
-      const advisorTurnNote = advisorExtension && !advisorChooser.requestQuestionnaire ? ADVISOR_NO_CHOOSER_TURN_NOTE : "";
+      const advisorTurnNote =
+        advisorExtension && !advisorChooser.requestQuestionnaire
+          ? ADVISOR_NO_CHOOSER_TURN_NOTE
+          : "";
       const formFillNote = formFill ? formFillTurnNote(formFill) : "";
-      const codemodeExtension: PiAgentRuntimeExtension | undefined =
-        workspaceCodemodeEnabled({
-            workspaceId,
-            folderPath,
-            bot: Boolean(preparedBotContext),
-            mode: authoritativeMode,
-            permission,
-            excludeToolNames: options.excludeToolNames,
-          })
-          ? {
-              id: "aiden.workspace-codemode",
-              tools: [createPiCodemodeTool({
+      const codemodeExtension: PiAgentRuntimeExtension | undefined = workspaceCodemodeEnabled({
+        workspaceId,
+        folderPath,
+        bot: Boolean(preparedBotContext),
+        mode: authoritativeMode,
+        permission,
+        excludeToolNames: options.excludeToolNames,
+      })
+        ? {
+            id: "aiden.workspace-codemode",
+            tools: [
+              createPiCodemodeTool({
                 tools: () => candidate?.getCallableTools() ?? [],
                 executeTool: (parentId, name, args, requestSignal) => {
                   if (!candidate) throw new Error("The workspace runtime is not ready.");
                   return candidate.executeNestedToolCall(parentId, name, args, requestSignal);
                 },
                 settled: (requestSignal) => lateMcpDiscovery.settled(requestSignal),
-              }), ...(!options.excludeToolNames?.has("tool_search") ? [createPiToolDiscovery({
-                tools: () => candidate?.getCallableTools() ?? [],
-                isCallable: isPiCodemodeCallable,
-                settled: (requestSignal) => lateMcpDiscovery.settled(requestSignal),
-              }).toolSearch] : [])],
-            }
-          : undefined;
+              }),
+              ...(!options.excludeToolNames?.has("tool_search")
+                ? [
+                    createPiToolDiscovery({
+                      tools: () => candidate?.getCallableTools() ?? [],
+                      isCallable: isPiCodemodeCallable,
+                      settled: (requestSignal) => lateMcpDiscovery.settled(requestSignal),
+                    }).toolSearch,
+                  ]
+                : []),
+            ],
+          }
+        : undefined;
       const runtimeExtensions: readonly PiAgentRuntimeExtension[] = [
         ...baseRuntimeExtensions,
         ...(advisorExtension ? [advisorExtension] : []),
@@ -5391,44 +8045,31 @@ export const llmClient = {
         tools,
         runtimeExtensions,
       ).tools;
-      const assistantMcpInventory =
-        authoritativeMode === "assistant"
-          ? await configStore
-              .listMcpServers()
-              .then((servers) => assistantMcpServerInventory(servers))
-              .catch(() => ({
-                servers: [],
-                totalEnabledServers: 0,
-                omittedInvalidIdentities: 0,
-                truncated: false,
-              }))
-          : {
-              servers: [],
-              totalEnabledServers: 0,
-              omittedInvalidIdentities: 0,
-              truncated: false,
-            };
-      const telegramInteractive = options.interactionSurface === "telegram";
-      const skillsEnabledForTurn = (await configStore.getSettings()).skillsEnabled !== false;
+      const skillsEnabledForTurn = turnSettings.skillsEnabled !== false;
       // The branch, permission mode, memory and canvas system states are the
       // chat head's, journaled with it; a change since goes to the model as a
       // `<state_update>` after this turn's prompt, so system stays the cached
       // prefix. A skills-free turn reads a projection, not the journal, so it
       // states the current values and records no head. The approval gate
       // keeps enforcing the current mode, which the update names.
-      const stateBranch = await piSession.getBranch();
       // A fact the always-on cap pushed out is still approved, so it is not
       // a removal: the store is read for it only when the journal states a
       // fact the block lacks. A store that cannot be read confirms none of
       // them, so they are treated as removed.
-      const currentChatState: ChatTurnState = await withApprovedMemoryFacts({
-        branch: git.branch ?? null,
-        permission,
-        ...extensionChatState(runtimeExtensions),
-      }, stateBranch, runtimeExtensions, (error) => logger.warn(
-        "memory",
-        `Could not confirm approved memory facts for chat ${params.chatId} (${error instanceof Error ? error.name : "unknown error"}); facts outside the always-on block are treated as removed.`,
-      ));
+      const currentChatState: ChatTurnState = await withApprovedMemoryFacts(
+        {
+          branch: git.branch ?? null,
+          permission,
+          ...extensionChatState(runtimeExtensions),
+        },
+        stateBranch,
+        runtimeExtensions,
+        (error) =>
+          logger.warn(
+            "memory",
+            `Could not confirm approved memory facts for chat ${params.chatId} (${error instanceof Error ? error.name : "unknown error"}); facts outside the always-on block are treated as removed.`,
+          ),
+      );
       const chatStatePlan = planChatTurnState({
         journaled: skillsEnabledForTurn ? journaledChatState(stateBranch) : undefined,
         current: currentChatState,
@@ -5456,23 +8097,19 @@ export const llmClient = {
                 geminiLive: geminiLiveEnabled(),
               }),
               availableTools: toolsWithRuntimeContributions.map((tool) => tool.name),
-              mcpToolNames: tools.filter((tool) => mcpAgentToolIdentity(tool) !== undefined).map((tool) => tool.name),
+              mcpToolNames: tools
+                .filter((tool) => mcpAgentToolIdentity(tool) !== undefined)
+                .map((tool) => tool.name),
               mcpServers: assistantMcpInventory.servers,
               mcpServerTotal: assistantMcpInventory.totalEnabledServers,
               mcpInventoryTruncated: assistantMcpInventory.truncated,
               mcpOmittedInvalidIdentities: assistantMcpInventory.omittedInvalidIdentities,
-              unattended: authoritativeMode === "assistant-unattended" && !telegramInteractive,
-              surface: telegramInteractive ? "telegram" : "desktop",
+              unattended: authoritativeMode === "assistant-unattended",
             })
           : authoritativeMode === "assistant-automation"
-            ? telegramInteractive
-              ? withTelegramAgentContract(
-                  await buildSystemPrompt(folderPath, headBranch, headPermission, false, false),
-                  { workspaceBound: Boolean(folderPath) },
-                )
-              : withUnattendedAssistantContract(
-                  await buildSystemPrompt(folderPath, headBranch, headPermission, false, false),
-                )
+            ? withUnattendedAssistantContract(
+                await buildSystemPrompt(folderPath, headBranch, headPermission, false, false),
+              )
             : await buildWorkspaceChatBasePrompt({
                 folderPath,
                 branch: headBranch,
@@ -5484,7 +8121,8 @@ export const llmClient = {
                 hostPromptSkills = skills;
                 return systemPrompt;
               });
-      if (authoritativeBot && !preparedBotContext) throw new Error("Bot runtime authority was not prepared.");
+      if (authoritativeBot && !preparedBotContext)
+        throw new Error("Bot runtime authority was not prepared.");
       const assembly = assembleChatPrompt({
         basePrompt: baseSystemPrompt,
         ...(hostPromptSkills ? { baseSkills: hostPromptSkills } : {}),
@@ -5529,29 +8167,47 @@ export const llmClient = {
         inventory: () => candidate?.getCallableTools() ?? modelContributions.tools,
         declared: new Set(runtimeTools.map(({ name }) => name)),
         latePending: () => lateMcpDiscovery.pending(),
-        journaled: journaledMcpServersSection(await mcpSectionJournal.getBranch()),
-        connectorsWithheld: !preparedBotContext && options.unattended === true && options.allowMcpTools === false,
+        journaled: journaledMcpServersSection(stateBranch),
+        connectorsWithheld:
+          !preparedBotContext && options.unattended === true && options.allowMcpTools === false,
       });
       // Activity shows MCP tools by their `server/tool` label, not the generated name.
-      timeline.setToolLabels((toolName) => mcpToolActivityLabel(candidate?.getCallableTools() ?? modelContributions.tools, toolName));
-      const compactionBudget = resolveCompactionModelBudget(compactionModelOverrides, model, compactionEngine);
-      const compactionInputReserveTokens = configuredCompactionReserveTokens(compactionModelOverrides, model, compactionEngine);
+      timeline.setToolLabels((toolName) =>
+        mcpToolActivityLabel(candidate?.getCallableTools() ?? modelContributions.tools, toolName),
+      );
+      const compactionBudget = resolveCompactionModelBudget(
+        compactionModelOverrides,
+        model,
+        compactionEngine,
+      );
+      const compactionInputReserveTokens = configuredCompactionReserveTokens(
+        compactionModelOverrides,
+        model,
+        compactionEngine,
+      );
+      const mediaRoute = mediaRouteForModel(model);
       const generationContextOptions = {
         compactionReserveTokens: compactionInputReserveTokens,
         contextWindow: model.contextWindow,
         systemPrompt,
         tools: runtimeTools,
         supportsImages,
+        supportsPdf,
         providerId: model.provider,
         modelId: model.id,
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
         promptSections: contextPromptSections,
         deferredTools,
+        mediaLimits: () => defaultMediaLimitStore.limitsFor(params.chatId, mediaRoute),
         // Every request drops removed memory facts and, after a compaction
         // inside the turn, states the current state again.
         // While the chat has a goal (until it is done or cleared), its
         // byte-stable reminder sits right after a compaction summary.
-        prepareMessages: chatStateRequestMessages(chatStatePlan.head, currentChatState, goalTurnHooks().reminder(params.chatId)),
+        prepareMessages: chatStateRequestMessages(
+          chatStatePlan.head,
+          currentChatState,
+          goalTurnHooks().reminder(params.chatId),
+        ),
       };
       assertGenerationContextCapacity(generationContextOptions);
       const onCompactionEvent = (event: PiCompactionEvent) => {
@@ -5597,8 +8253,13 @@ export const llmClient = {
       const generationAttended = () => {
         const generation = active.get(streamId) ?? initializing.get(streamId);
         const liveOwner = currentOwner();
-        return !!generation && generation.owner === liveOwner && !generation.cancelRequested &&
-          !generation.rendererDetached && !liveOwner.isDestroyed();
+        return (
+          !!generation &&
+          generation.owner === liveOwner &&
+          !generation.cancelRequested &&
+          !generation.rendererDetached &&
+          !liveOwner.isDestroyed()
+        );
       };
       const approvedChatMemoryFacts = async () =>
         memoryExtension && (await memoryEnabledForChat(configStore, generationChat))
@@ -5622,7 +8283,10 @@ export const llmClient = {
         }),
         model,
         thinkingLevel,
-        journalMemoryFacts: async () => memoryFactLinesInBranch(await journalWithForgottenFacts.getBranch()),
+        mediaLimits: defaultMediaLimitStore,
+        mediaSessionId: params.chatId,
+        journalMemoryFacts: async () =>
+          memoryFactLinesInBranch(await journalWithForgottenFacts.getBranch()),
         settings: {
           ...DEFAULT_COMPACTION_SETTINGS,
           ...compactionBudget,
@@ -5649,10 +8313,11 @@ export const llmClient = {
                     bot: Boolean(preparedBotContext),
                     owner,
                     usageSource: options.usageSource,
-                    interactionSurface: options.interactionSurface,
                     mode: authoritativeMode,
                   }) &&
-                  (await precomputeWithinSpendingLimit(spending, spendingOwner, () => spendingMeter.settled())),
+                  (await precomputeWithinSpendingLimit(spending, spendingOwner, () =>
+                    spendingMeter.settled(),
+                  )),
               },
             }
           : {}),
@@ -5687,28 +8352,80 @@ export const llmClient = {
         signal: initialization.controller.signal,
         onStoreError: (message, error) => logger.error("hooks", message, error),
       });
+      // Selective image hydration: read image bytes only for messages that will actually be
+      // projected/synced or belong to the current prompt turn.
+      const hasUnloadedImage = (message: ChatMessage): boolean =>
+        message.attachments?.some(
+          (attachment) =>
+            attachment.kind === "image" &&
+            attachment.data === undefined &&
+            typeof attachment.sha256 === "string" &&
+            attachment.sha256.length > 0,
+        ) ?? false;
+      const syncedMessageIds = skillsEnabledForTurn
+        ? new Set(
+            stateBranch.flatMap((entry) => {
+              if (entry.type !== "custom" || entry.customType !== AIDEN_CHAT_MESSAGE_MARKER) {
+                return [];
+              }
+              const chatMessageId = (entry.data as { chatMessageId?: unknown } | undefined)
+                ?.chatMessageId;
+              return typeof chatMessageId === "string" && chatMessageId.length > 0
+                ? [chatMessageId]
+                : [];
+            }),
+          )
+        : undefined;
+      const toHydrate: ChatMessage[] = [];
+      for (const message of priorVisibleMessages) {
+        if (isHookBlockedPrompt(message)) continue;
+        if (skillsEnabledForTurn && syncedMessageIds?.has(message.id)) continue;
+        if (hasUnloadedImage(message)) toHydrate.push(message);
+      }
+      if (currentUser && hasUnloadedImage(currentUser)) {
+        toHydrate.push(currentUser);
+      }
+      let effectivePriorMessages = priorVisibleMessages;
+      let effectiveCurrentUser = currentUser;
+      if (toHydrate.length > 0) {
+        const hydratedList = await chatStore.messagesWithImageData(toHydrate);
+        const hydratedById = new Map(hydratedList.map((message) => [message.id, message] as const));
+        effectivePriorMessages = priorVisibleMessages.map(
+          (message) => hydratedById.get(message.id) ?? message,
+        );
+        if (effectiveCurrentUser) {
+          effectiveCurrentUser = hydratedById.get(effectiveCurrentUser.id) ?? effectiveCurrentUser;
+        }
+      }
+
       // A forked chat's summary of where its source went after the fork
       // point sits right after the last copied message.
       const forkSummary = generationChat.forkedFrom?.summary;
       if (!skillsEnabledForTurn) {
         piSession = await projectVisibleHistoryWithoutSkills(
           piSession,
-          priorVisibleMessages,
+          effectivePriorMessages,
           model,
           forkSummary,
         );
       } else {
-        await ensurePiForkSummary(piSession, priorVisibleMessages, forkSummary, model, supportsImages);
+        await ensurePiForkSummary(
+          piSession,
+          effectivePriorMessages,
+          forkSummary,
+          model,
+          supportsImages,
+        );
       }
       const promptJournal = piSession;
       const contentOverrides = new Map<string, string>();
-      if (currentUser) {
+      if (currentUser && effectiveCurrentUser) {
         if (
           initialization.skillInvocation?.userMessageId === currentUser.id &&
           initialization.skillPrompt
         ) {
           if ((await configStore.getSettings()).skillsEnabled === false) {
-            throw new Error("Skills are disabled in Settings → Skills.");
+            throw new Error(`Skills are disabled in ${settingsPathLabel("skills")}.`);
           }
           if (preparedBotContext) {
             const allowedSkill = skillSnapshot?.available.find(
@@ -5722,10 +8439,10 @@ export const llmClient = {
             const expectedPrompt = formatPreparedSkillInvocation(
               allowedSkill,
               chatUserTextWithAttachments(
-                currentUser.content,
-                currentUser.attachments,
+                effectiveCurrentUser.content,
+                effectiveCurrentUser.attachments,
                 SLASH_LIMITS.formattedInvocationBytes,
-                currentUser.grabbedElements,
+                effectiveCurrentUser.grabbedElements,
               ),
               workspaceId!,
               currentUser.id,
@@ -5738,7 +8455,12 @@ export const llmClient = {
         }
       }
       journalContentOverrides = contentOverrides;
-      await syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, model, supportsImages);
+      await syncChatMessagesToPiSession(
+        promptJournal,
+        effectivePriorMessages,
+        model,
+        supportsImages,
+      );
       // Visible history must precede the recovery boundary. Installing this at
       // app startup could put a recreated/rolled-back journal warning before
       // older ChatStore messages and let compaction discard the safety tail.
@@ -5749,42 +8471,82 @@ export const llmClient = {
         // A `child_chats` start Aiden quit in the middle of names the chats it
         // already made, so Resume finds them instead of starting more.
         await recordPiEffectRecoveryBoundary(promptJournal, recoveryEffects, async (pending) => {
-          const starts = pending.filter((effect) => effect.toolName === CHILD_CHATS_TOOL_NAME).map((effect) => effect.toolCallId);
+          const starts = pending
+            .filter((effect) => effect.toolName === CHILD_CHATS_TOOL_NAME)
+            .map((effect) => effect.toolCallId);
           if (starts.length === 0) return undefined;
           const { childChats } = await import("./chat-orchestration/child-chats-main.js");
           return childChats.interruptedStarts(params.chatId, starts);
         });
-        if (!piJournalless) {
-          for (const effect of recoveryEffects) {
-            await piRuntimeEffectStore.markRecoveryRecorded({
+        if (!piJournalless && recoveryEffects.length > 0) {
+          await piRuntimeEffectStore.markRecoveryRecordedBatch(
+            recoveryEffects.map((effect) => ({
               effectId: effect.effectId,
               operationId: effect.operationId,
               runId: effect.runId,
               chatId: effect.chatId,
-            });
-          }
+            })),
+          );
         }
       }
-      currentPromptMessage = currentUser
+      if (!supportsPdf) {
+        const pdfPayloads: string[] = [];
+        for (const attachment of effectiveCurrentUser?.attachments ?? []) {
+          if (attachment.kind === "document" && attachment.data) {
+            pdfPayloads.push(attachment.data);
+          }
+        }
+        const journalContext = await promptJournal.buildContext();
+        for (const msg of journalContext.messages) {
+          if ((msg.role === "user" || msg.role === "toolResult") && Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              if (part.type === "image" && part.mimeType === "application/pdf" && part.data) {
+                pdfPayloads.push(part.data);
+              }
+            }
+          }
+        }
+        if (pdfPayloads.length > 0) {
+          await warmPdfTextCacheFromBase64(pdfPayloads);
+        }
+      }
+      currentPromptMessage = effectiveCurrentUser
         ? chatMessageToPiMessage(
-            currentUser,
+            effectiveCurrentUser,
             model,
             supportsImages,
-            contentOverrides.get(currentUser.id),
+            contentOverrides.get(effectiveCurrentUser.id),
+            supportsPdf,
           )
         : undefined;
       // A keep-going goal the person just set: its kickoff note follows their
       // objective, once. A notice (a round's continuation) never carries it.
-      const goalKickoffNote = currentPromptMessage && currentUser?.notice === undefined
-        ? goalTurnHooks().kickoff(params.chatId) ?? ""
-        : "";
+      const goalKickoffNote =
+        currentPromptMessage && effectiveCurrentUser?.notice === undefined
+          ? (goalTurnHooks().kickoff(params.chatId) ?? "")
+          : "";
+      // Context MCP apps set since the model last heard from them rides this prompt.
+      const mcpAppsNote =
+        currentPromptMessage && mcpAppsExtension ? await mcpAppsTurnNoteForChat(params.chatId) : "";
       turnFollowingMessages = currentPromptMessage
         ? [
-            ...(hookTurnContext ? [hookContextMessage(hookTurnContext, currentPromptMessage.timestamp)] : []),
+            ...(hookTurnContext
+              ? [hookContextMessage(hookTurnContext, currentPromptMessage.timestamp)]
+              : []),
             ...(chatStatePlan.update ? [chatStatePlan.update(currentPromptMessage.timestamp)] : []),
-            ...[turnNoteMessage([goalKickoffNote, generativeUiTurnNote, advisorTurnNote, formFillNote, mcpServersSection.turnNote], currentPromptMessage.timestamp)].filter(
-              (note): note is AgentMessage => note !== undefined,
-            ),
+            ...[
+              turnNoteMessage(
+                [
+                  goalKickoffNote,
+                  generativeUiTurnNote,
+                  advisorTurnNote,
+                  formFillNote,
+                  mcpServersSection.turnNote,
+                  mcpAppsNote,
+                ],
+                currentPromptMessage.timestamp,
+              ),
+            ].filter((note): note is AgentMessage => note !== undefined),
           ]
         : [];
       // One read of the journal's whole branch gives both the model context
@@ -5800,7 +8562,8 @@ export const llmClient = {
         journaled: skillsEnabledForTurn,
         prompt: currentPromptMessage !== undefined,
       });
-      for (const entry of headJournaling.alone) await promptJournal.appendCustomEntry(entry.customType, entry.data);
+      for (const entry of headJournaling.alone)
+        await promptJournal.appendCustomEntry(entry.customType, entry.data);
       let initialMessages = (await promptJournal.buildContext(journalBranch)).messages;
       if (onDemandTools) {
         // Tools this chat already loaded, called or was given stay declared
@@ -5815,25 +8578,45 @@ export const llmClient = {
         if (declaredNow.join("\n") !== declaredBefore.join("\n")) {
           await promptJournal.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, { names: declaredNow });
         }
-        onDemandDeclaredRecord = { recorded: declaredNow, current: () => onDemandTools.declaredNames() };
+        onDemandDeclaredRecord = {
+          recorded: declaredNow,
+          current: () => onDemandTools.declaredNames(),
+        };
       }
       runTaint = new RunTaint({
         // A tainted lead's own words are not the person naming a site.
-        personText: runTaintPersonText(generationChat.messages, { leadWordsTrusted: judgeTrusted() }),
-        history: runTaintHistoryOfRun({ initialMessages, branch: journalBranch, messages: generationChat.messages }),
+        personText: runTaintPersonText(generationChat.messages, {
+          leadWordsTrusted: judgeTrusted(),
+        }),
+        history: runTaintHistoryOfRun({
+          initialMessages,
+          branch: journalBranch,
+          messages: generationChat.messages,
+        }),
         isConnectorTool: (name) => claimCheckOptions.isConnectorTool(name),
         // In a started chat, the lead's notice of this run's ending will quote outside content.
         onOutside: () => {
           void import("./chat-orchestration/links-main.js")
             .then(({ chatLinks }) => chatLinks.markChildTainted(params.chatId))
-            .catch((error: unknown) => logger.warn("chat-orchestration", "Could not record that a started chat read outside content.", error));
+            .catch((error: unknown) =>
+              logger.warn(
+                "chat-orchestration",
+                "Could not record that a started chat read outside content.",
+                error,
+              ),
+            );
         },
       });
       if (leadTaintedRun) runTaint.markOutside();
       leadRunTaint.tainted = () => runTaint?.tainted === true;
       // A goal round works toward the objective the person set.
-      const goalObjective = options.goalRound === true ? goalTurnHooks().objective(params.chatId) : undefined;
-      approvalRequestText = ownerRequestText(generationChat.messages, currentUser, goalObjective ? { goalObjective } : {});
+      const goalObjective =
+        options.goalRound === true ? goalTurnHooks().objective(params.chatId) : undefined;
+      approvalRequestText = ownerRequestText(
+        generationChat.messages,
+        currentUser,
+        goalObjective ? { goalObjective } : {},
+      );
       // A design turn's first request carries the canvas counts, journaled
       // after the history they follow (see `withJournaledCanvasStatusNote`).
       const canvasStatusLine = await enteredCanvasTools.initialStatusLine();
@@ -5848,11 +8631,17 @@ export const llmClient = {
       }
       // The head declares the chat's fixed tools; loaded tools are declared by
       // the system messages the journal kept, or appended before this prompt.
-      const head = createInitialSystemMessage(systemPrompt, (onDemandTools ? assembly.headTools : runtimeTools).map(toToolDeclaration));
+      const head = createInitialSystemMessage(
+        systemPrompt,
+        (onDemandTools ? assembly.headTools : runtimeTools).map(toToolDeclaration),
+      );
       if (browserDiscovery) {
         // A discovery the journal holds keeps the browser tools from the first
         // step, outside the head, so the next response asks for nothing again.
-        const prepared = await browserDiscovery.prepare({ messages: initialMessages, tools: [...runtimeTools] });
+        const prepared = await browserDiscovery.prepare({
+          messages: initialMessages,
+          tools: [...runtimeTools],
+        });
         if (prepared.tools && prepared.tools.length !== runtimeTools.length) {
           runtimeTools = prepared.tools;
           generationContextOptions.tools = runtimeTools;
@@ -5861,15 +8650,21 @@ export const llmClient = {
       }
       if (head) initialMessages = [head, ...initialMessages];
       if (agentsInstructions) {
-        const prepared = await agentsInstructions.apply({
-          messages: initialMessages,
-          tools: [...runtimeTools],
-        }, initialization.controller.signal);
+        const prepared = await agentsInstructions.apply(
+          {
+            messages: initialMessages,
+            tools: [...runtimeTools],
+          },
+          initialization.controller.signal,
+        );
         initialMessages = prepared.messages;
         updateGenerationContextOptions(generationContextOptions, prepared);
       }
       {
-        const prepared = mcpServersSection.apply({ messages: initialMessages, tools: [...runtimeTools] });
+        const prepared = mcpServersSection.apply({
+          messages: initialMessages,
+          tools: [...runtimeTools],
+        });
         if (prepared.messages !== initialMessages) {
           initialMessages = prepared.messages;
           updateGenerationContextOptions(generationContextOptions, prepared);
@@ -5887,45 +8682,70 @@ export const llmClient = {
       initialization.skillPrompt = undefined;
       const agentRuntimeOptions = buildAgentRuntimeOptions(params.chatId, runtime);
       let attendedToolRecoveryRequested = false;
-      if (canWarmForegroundChat({
-        enabled: cacheWarmingEnabled,
-        local: isLocalModelProvider(runtime.provider),
-        bot: Boolean(preparedBotContext),
-        owner,
-        usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
-        mode: authoritativeMode,
-      })) {
+      if (
+        canWarmForegroundChat({
+          enabled: cacheWarmingEnabled,
+          local: isLocalModelProvider(runtime.provider),
+          bot: Boolean(preparedBotContext),
+          owner,
+          usageSource: options.usageSource,
+          mode: authoritativeMode,
+        })
+      ) {
         cacheWarmer = new PiCacheWarmer({
           signal: initialization.controller.signal,
           documentId: owner.documentId,
           enabled: async () => (await configStore.getSettings()).cacheWarmingEnabled === true,
           isCurrent: generationAttended,
-          resolveRuntime: (signal) => resolveModelRuntime(params.providerId, params.model, signal, params.chatId),
+          resolveRuntime: (signal) =>
+            resolveModelRuntime(params.providerId, params.model, signal, params.chatId),
           recordUsage: async (message, freshRuntime) => {
             chatPromptCacheTelemetry.observeWarm(params.chatId, message);
             spendingMeter.count(message);
-            await usageStore.record(assistantUsageRecord({ message, provider: freshRuntime.provider, model: freshRuntime.model, source: "cache-warm" }));
+            await usageStore.record(
+              assistantUsageRecord({
+                message,
+                provider: freshRuntime.provider,
+                model: freshRuntime.model,
+                source: "cache-warm",
+              }),
+            );
           },
           // The same gate as compaction precompute: a reply that took the
           // chat or Bot past its limit leaves nothing more to send.
-          withinSpendingLimit: () => precomputeWithinSpendingLimit(spending, spendingOwner, () => spendingMeter.settled()),
+          withinSpendingLimit: () =>
+            precomputeWithinSpendingLimit(spending, spendingOwner, () => spendingMeter.settled()),
           // Forgetting a fact or turning memory off writes nothing to the
           // chat, so each refresh confirms the facts its request states.
           approvedMemoryFacts: approvedChatMemoryFacts,
           // A warming read restarts the provider's cache lifetime without a
           // new projection, so the countdown is re-sent from that request.
           onCacheRefreshed: (requestStartedAt) => {
-            rememberPromptCacheRefresh(params.chatId, { provider: model.provider, model: model.id, requestStartedAt });
+            rememberPromptCacheRefresh(params.chatId, {
+              provider: model.provider,
+              model: model.id,
+              requestStartedAt,
+            });
             const pressure = lastContextPressure;
             if (!pressure?.promptCache) return;
-            lastContextPressure = { ...pressure, promptCache: { ...pressure.promptCache, lastRequestAt: requestStartedAt } };
+            lastContextPressure = {
+              ...pressure,
+              promptCache: { ...pressure.promptCache, lastRequestAt: requestStartedAt },
+            };
             // Once the reply has settled the stream is gone; the window that
             // still shows the chat gets the countdown directly.
             if (active.has(streamId) || initializing.has(streamId)) {
-              sendGeneration(streamId, "chat:context-pressure", { streamId, chatId: params.chatId, pressure: lastContextPressure });
+              sendGeneration(streamId, "chat:context-pressure", {
+                streamId,
+                chatId: params.chatId,
+                pressure: lastContextPressure,
+              });
             } else if (!owner.isDestroyed()) {
-              owner.send("chat:context-pressure", { streamId, chatId: params.chatId, pressure: lastContextPressure });
+              owner.send("chat:context-pressure", {
+                streamId,
+                chatId: params.chatId,
+                pressure: lastContextPressure,
+              });
             }
           },
         });
@@ -5946,17 +8766,33 @@ export const llmClient = {
           logger.debug("prompt-cache", `${formatPromptCacheMissLog(report)} stream=${streamId}`);
           const pressure = lastContextPressure;
           if (!pressure) return;
-          lastContextPressure = { ...pressure, lastCacheMiss: { source: report.source, at: report.at } };
-          sendGeneration(streamId, "chat:context-pressure", { streamId, chatId: params.chatId, pressure: lastContextPressure });
+          lastContextPressure = {
+            ...pressure,
+            lastCacheMiss: { source: report.source, at: report.at },
+          };
+          sendGeneration(streamId, "chat:context-pressure", {
+            streamId,
+            chatId: params.chatId,
+            pressure: lastContextPressure,
+          });
         },
         onMissCleared: () => {
           const pressure = lastContextPressure;
           if (!pressure?.lastCacheMiss) return;
           const { lastCacheMiss: _cleared, ...rest } = pressure;
           lastContextPressure = rest;
-          sendGeneration(streamId, "chat:context-pressure", { streamId, chatId: params.chatId, pressure: lastContextPressure });
+          sendGeneration(streamId, "chat:context-pressure", {
+            streamId,
+            chatId: params.chatId,
+            pressure: lastContextPressure,
+          });
         },
-        onError: (error) => logger.debug("prompt-cache", `Could not attribute a prompt-cache miss for stream ${streamId}.`, error),
+        onError: (error) =>
+          logger.debug(
+            "prompt-cache",
+            `Could not attribute a prompt-cache miss for stream ${streamId}.`,
+            error,
+          ),
       });
       // btw and the same-model advisor continue the chat's last request, so
       // they read the cache this request writes. Agent harnesses and Bot
@@ -5971,14 +8807,19 @@ export const llmClient = {
             ...(workspaceRevision ? { workspaceRevision } : {}),
           })
         : measuredStream;
-      const warmedStream = cacheWarmer ? withPiCacheWarming(prefixedStream, cacheWarmer) : prefixedStream;
+      const warmedStream = cacheWarmer
+        ? withPiCacheWarming(prefixedStream, cacheWarmer)
+        : prefixedStream;
       // A retry can wait while the chat's balance or limit changes. Check it
       // again at dispatch, after waiting and before starting the provider call.
       const observedStream: typeof realStream = harnessProvider
         ? warmedStream
         : spendingMeter.wrap(
             withUsageLimitWait(warmedStream, {
-              ...usageLimits.streamOptions({ kind: "chat", id: params.chatId }, runtime.provider.label),
+              ...usageLimits.streamOptions(
+                { kind: "chat", id: params.chatId },
+                runtime.provider.label,
+              ),
               beforeSendRefusal: async () => {
                 await spendingMeter.settled();
                 dispatchSpendingRefusal = await spending.refusal(spendingOwner);
@@ -5986,18 +8827,44 @@ export const llmClient = {
               },
             }),
           );
-      const { streamFn: requestStream, retention: promptCacheRetention } = chatTurnPromptCache({
-        longPromptCacheRetention,
-        agentHarness: Boolean(harnessProvider),
-        bot: Boolean(preparedBotContext),
-        usageSource: options.usageSource,
-        mode: authoritativeMode,
-        ownerKind: owner.kind,
-      }, observedStream, model);
-      rememberPromptCacheRetention(params.chatId, { provider: model.provider, model: model.id, retention: promptCacheRetention });
+      const { streamFn: requestStream, retention: promptCacheRetention } = chatTurnPromptCache(
+        {
+          longPromptCacheRetention,
+          agentHarness: Boolean(harnessProvider),
+          bot: Boolean(preparedBotContext),
+          usageSource: options.usageSource,
+          mode: authoritativeMode,
+          ownerKind: owner.kind,
+        },
+        observedStream,
+        model,
+      );
+      rememberPromptCacheRetention(params.chatId, {
+        provider: model.provider,
+        model: model.id,
+        retention: promptCacheRetention,
+      });
       const promptCacheTtl = promptCacheTtlMs(model, promptCacheRetention);
+      const hooksExtension = chatHooks?.runtimeExtension({
+        promptTimestamp: () =>
+          currentPromptMessage && "timestamp" in currentPromptMessage
+            ? currentPromptMessage.timestamp
+            : undefined,
+        // A turn with a new prompt journals its context right after the prompt
+        // (`turnFollowingMessages`); only a turn without one adds it to its own
+        // requests.
+        turnContext: () => (currentPromptMessage ? undefined : hookTurnContext),
+        inputContext: hookInputContexts.lookup,
+        hasInputContext: hookInputContexts.hasAny,
+      });
       candidate = new PiAgentRuntimeHarness({
-        contributions: { ...runtimeContributions, tools: runtimeTools },
+        contributions: {
+          ...runtimeContributions,
+          tools: runtimeTools,
+          ...(hooksExtension
+            ? { extensions: [...runtimeContributions.extensions, hooksExtension] }
+            : {}),
+        },
         deferredTools,
         contextPromptSections,
         // Servers that finished discovery after the turn started stay behind
@@ -6005,7 +8872,9 @@ export const llmClient = {
         ...(runtimeTools.some((tool) => tool.name === "codemode")
           ? {
               lateDeferredTools: () => [
-                ...lateMcpDiscovery.tools().filter((tool) => !options.excludeToolNames?.has(tool.name)),
+                ...lateMcpDiscovery
+                  .tools()
+                  .filter((tool) => !options.excludeToolNames?.has(tool.name)),
                 ...onDemandCallable,
                 // Canvas tools held until the person entered design mode mid-reply.
                 ...enteredCanvasTools.deferred(),
@@ -6030,7 +8899,8 @@ export const llmClient = {
           rememberChatContextProfile(params.chatId, projectionOptions, {
             instructionRoots: agentsInstructionRoots,
             permission,
-            toolsDisabled: runtime.provider.modelMetadata?.[model.id]?.overrides?.toolCall === false,
+            toolsDisabled:
+              runtime.provider.modelMetadata?.[model.id]?.overrides?.toolCall === false,
           });
           const lastCacheMiss = lastPromptCacheMiss(params.chatId);
           lastContextPressure = {
@@ -6038,7 +8908,9 @@ export const llmClient = {
             ...(lastCacheMiss ? { lastCacheMiss } : {}),
             // Projections are emitted as each request is prepared, so the
             // cache window restarts now for models that declare one.
-            ...(promptCacheTtl > 0 ? { promptCache: { ttlMs: promptCacheTtl, lastRequestAt: Date.now() } } : {}),
+            ...(promptCacheTtl > 0
+              ? { promptCache: { ttlMs: promptCacheTtl, lastRequestAt: Date.now() } }
+              : {}),
           };
           sendGeneration(streamId, "chat:context-pressure", {
             streamId,
@@ -6052,19 +8924,23 @@ export const llmClient = {
         ...(harnessProvider
           ? {}
           : {
-              transformContext: createGenerationContextTransform(generationContextOptions, (result) => {
-                logger.info("pi", `Compacted generation context for stream ${streamId}.`, {
-                  model: model.id,
-                  estimatedTokensBefore: result.estimatedTokensBefore,
-                  estimatedTokensAfter: result.estimatedTokensAfter,
-                  inputBudgetTokens: result.inputBudgetTokens,
-                  truncatedToolResults: result.truncatedToolResults,
-                  compactedToolResults: result.compactedToolResults,
-                  removedHistoryMessages: result.removedHistoryMessages,
-                  removedCurrentTurnMessages: result.removedCurrentTurnMessages,
-                  usedContextFallback: result.usedContextFallback,
-                });
-              }),
+              transformContext: createGenerationContextTransform(
+                generationContextOptions,
+                (result) => {
+                  logger.info("pi", `Compacted generation context for stream ${streamId}.`, {
+                    model: model.id,
+                    estimatedTokensBefore: result.estimatedTokensBefore,
+                    estimatedTokensAfter: result.estimatedTokensAfter,
+                    inputBudgetTokens: result.inputBudgetTokens,
+                    truncatedToolResults: result.truncatedToolResults,
+                    compactedToolResults: result.compactedToolResults,
+                    reducedAssistantPayloads: result.reducedAssistantPayloads,
+                    removedHistoryMessages: result.removedHistoryMessages,
+                    removedCurrentTurnMessages: result.removedCurrentTurnMessages,
+                    usedContextFallback: result.usedContextFallback,
+                  });
+                },
+              ),
             }),
         durability: {
           session: promptJournal,
@@ -6074,7 +8950,11 @@ export const llmClient = {
           signal: initialization.controller.signal,
           effects: { store: piRuntimeEffectStore, chatId: params.chatId },
           beforeQueuedUser: async (message, signal) => {
-            if (message.role !== "user" || typeof message.content !== "string" || !message.content.trim()) {
+            if (
+              message.role !== "user" ||
+              typeof message.content !== "string" ||
+              !message.content.trim()
+            ) {
               throw new Error("Queued guidance must contain text.");
             }
             // ChatStore writes are not abortable; never start one after Stop.
@@ -6093,17 +8973,17 @@ export const llmClient = {
             }
             return visible.id;
           },
-          ...(currentUser
+          ...(effectiveCurrentUser
             ? {
                 appendInput: async (_session, _message, following) => {
                   await syncChatMessagesToPiSession(
                     promptJournal,
-                    [currentUser],
+                    [effectiveCurrentUser],
                     model,
                     supportsImages,
                     contentOverrides,
-                    new Map([[currentUser.id, following]]),
-                    new Map([[currentUser.id, headJournaling.withPrompt]]),
+                    new Map([[effectiveCurrentUser.id, following]]),
+                    new Map([[effectiveCurrentUser.id, headJournaling.withPrompt]]),
                   );
                 },
               }
@@ -6138,14 +9018,18 @@ export const llmClient = {
         },
         // Durable compaction can replace the prepared transcript before dispatch.
         // Reconcile deferred tool results against the actual provider request.
-        prepareRequest: chatBatch ? async ({ context }) => ({ context: chatBatch.context(context) }) : undefined,
+        prepareRequest: chatBatch
+          ? async ({ context }) => ({ context: chatBatch.context(context) })
+          : undefined,
         finishTurn: attendedAssistant
           ? endRunAfterIgnoredToolRecovery(() => attendedToolRecoveryRequested)
           : chatBatch?.finishTurn,
-        spendingLimitReached: harnessProvider ? undefined : async () => {
-          await spendingMeter.settled();
-          return Boolean(await spending.block(spendingOwner).catch(() => undefined));
-        },
+        spendingLimitReached: harnessProvider
+          ? undefined
+          : async () => {
+              await spendingMeter.settled();
+              return Boolean(await spending.block(spendingOwner).catch(() => undefined));
+            },
         prepareNextTurnWithContext: createPiTurnContextPreparation({
           generationOptions: generationContextOptions,
           attended: attendedAssistant,
@@ -6154,14 +9038,17 @@ export const llmClient = {
               context,
               browserDiscovery || onDemandTools
                 ? async (current) => {
-                    const withBrowser = browserDiscovery ? await browserDiscovery.prepare(current) : current;
+                    const withBrowser = browserDiscovery
+                      ? await browserDiscovery.prepare(current)
+                      : current;
                     return onDemandTools ? onDemandTools.prepare(withBrowser) : withBrowser;
                   }
                 : undefined,
               runtime.provider.modelMetadata?.[model.id]?.overrides,
             );
             prepared = await enteredCanvasTools.prepare(prepared, requestSignal);
-            if (agentsInstructions) prepared = await agentsInstructions.apply(prepared, requestSignal);
+            if (agentsInstructions)
+              prepared = await agentsInstructions.apply(prepared, requestSignal);
             return mcpServersSection.apply(prepared);
           },
           onRecovery: () => {
@@ -6195,13 +9082,24 @@ export const llmClient = {
           // The approval mode and Mac grants now, and what this call reaches
           // (plan §3.2): a connector's real name and declared hint, and
           // whether it is a new destination after outside content.
-          const runApproval = usesApprovalModes && workspaceId
-            ? await currentWorkspaceApproval(configStore, workspaceId, approvalCeiling).catch((error: unknown) => {
-                logger.warn("pi", "Could not read the approval mode; asking as in Ask.", error);
-                return { mode: "ask" as const, macGrants: new Set<MacGrantClass>(), customized: false, chatOnly: false, legacyFull: false };
-              })
-            : undefined;
-          const calledTool = context.context.tools?.find((tool) => tool.name === context.toolCall.name);
+          const runApproval =
+            usesApprovalModes && workspaceId
+              ? await currentWorkspaceApproval(configStore, workspaceId, approvalCeiling).catch(
+                  (error: unknown) => {
+                    logger.warn("pi", "Could not read the approval mode; asking as in Ask.", error);
+                    return {
+                      mode: "ask" as const,
+                      macGrants: new Set<MacGrantClass>(),
+                      customized: false,
+                      chatOnly: false,
+                      legacyFull: false,
+                    };
+                  },
+                )
+              : undefined;
+          const calledTool = context.context.tools?.find(
+            (tool) => tool.name === context.toolCall.name,
+          );
           const calledMcp = calledTool ? mcpAgentToolIdentity(calledTool) : undefined;
           const taintCall = {
             toolName: context.toolCall.name,
@@ -6296,7 +9194,11 @@ export const llmClient = {
             if (!computerUse) {
               return blockComputerUse("Computer Use is not enabled for this response.");
             }
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
+            const access = await authorizeComputerUseAccess(
+              context.toolCall.id,
+              signal,
+              runApproval?.mode,
+            );
             if (!access.allowed) return blockComputerUse(access.reason);
             const hookBlock = await runPreToolUseHooks();
             if (hookBlock) return hookBlock;
@@ -6309,7 +9211,8 @@ export const llmClient = {
             if (computerUseDecision.outcome === "ask") {
               // A hook asked: this one action needs its own card.
               const toolCallId = timeline.publicToolCallId(context.toolCall.id);
-              if (!toolCallId) return blockComputerUse("The tool approval step was not initialized.");
+              if (!toolCallId)
+                return blockComputerUse("The tool approval step was not initialized.");
               timeline.toolAwaitingApproval(context.toolCall.id);
               notifyApprovalWaiting();
               const hookOutcome = await approvals.request(
@@ -6355,7 +9258,11 @@ export const llmClient = {
               };
             }
             // Form Fill drives the computer, so it needs the same chat access.
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
+            const access = await authorizeComputerUseAccess(
+              context.toolCall.id,
+              signal,
+              runApproval?.mode,
+            );
             if (!access.allowed) {
               if (!signal?.aborted) {
                 deniedToolCalls.add(context.toolCall.id);
@@ -6400,7 +9307,10 @@ export const llmClient = {
                 timeline.toolFinished(context.toolCall.id, "blocked");
                 return {
                   block: true,
-                  reason: error instanceof Error ? error.message : "The artifact could not be read for approval.",
+                  reason:
+                    error instanceof Error
+                      ? error.message
+                      : "The artifact could not be read for approval.",
                 };
               }
             }
@@ -6414,17 +9324,30 @@ export const llmClient = {
             // site. Every run reads it, since a Block applies wherever this
             // gate runs; the gate input keeps Allow and Ask to runs with a
             // mode that aren't Bot-bound (a Bot-bound turn answers to its Bot).
-            const pageHost = await workspaceRuleHost(context.toolCall.name, context.args, async () => {
-              if (!workspaceId) return undefined;
-              const { browserService } = await import("./browser/service.js");
-              const args = context.args as Record<string, unknown>;
-              const tabId = typeof args.tabId === "string" ? args.tabId
-                : browserSelection.initialized ? browserSelection.tabId : (await browserService.getState(workspaceId, params.chatId)).activeTabId ?? undefined;
-              return tabId ? browserService.getApprovalTarget(workspaceId, tabId, params.chatId).url : undefined;
-            });
+            const pageHost = await workspaceRuleHost(
+              context.toolCall.name,
+              context.args,
+              async () => {
+                if (!workspaceId) return undefined;
+                const { browserService } = await import("./browser/service.js");
+                const args = context.args as Record<string, unknown>;
+                const tabId =
+                  typeof args.tabId === "string"
+                    ? args.tabId
+                    : browserSelection.initialized
+                      ? browserSelection.tabId
+                      : ((await browserService.getState(workspaceId, params.chatId)).activeTabId ??
+                        undefined);
+                return tabId
+                  ? browserService.getApprovalTarget(workspaceId, tabId, params.chatId).url
+                  : undefined;
+              },
+            );
             const pageRuleOwner = {
               ...(workspaceId ? { workspaceId } : {}),
-              ...(preparedBotContext ? { botId: preparedBotContext.admission.authority.botId } : {}),
+              ...(preparedBotContext
+                ? { botId: preparedBotContext.admission.authority.botId }
+                : {}),
             };
             const ownPageRule = await pageRuleFor({
               ...(calledMcp
@@ -6434,11 +9357,29 @@ export const llmClient = {
               ...pageRuleOwner,
             });
             // A call that also writes a workspace file (generate_image with
-            // savePath) answers to write_file's Block or Ask as well.
-            const fileWriteTool = calledMcp ? undefined : fileWriteRuleTool(context.toolCall.name, context.args);
-            const pageRule = fileWriteTool
-              ? stricterPageRule(ownPageRule, await pageRuleFor({ tool: fileWriteTool, ...pageRuleOwner }))
+            // savePath) answers to write_file's Block or Ask as well; interactive
+            // terminal_panel shell actions answer to run_command's Block or Ask rules too.
+            const fileWriteTool = calledMcp
+              ? undefined
+              : fileWriteRuleTool(context.toolCall.name, context.args);
+            const terminalShellRuleTool =
+              !calledMcp &&
+              context.toolCall.name === "terminal_panel" &&
+              terminalPanelRequiresApproval(context.toolCall.name, context.args)
+                ? "run_command"
+                : undefined;
+            let pageRule = fileWriteTool
+              ? stricterPageRule(
+                  ownPageRule,
+                  await pageRuleFor({ tool: fileWriteTool, ...pageRuleOwner }),
+                )
               : ownPageRule;
+            if (terminalShellRuleTool) {
+              pageRule = stricterPageRule(
+                pageRule,
+                await pageRuleFor({ tool: terminalShellRuleTool, ...pageRuleOwner }),
+              );
+            }
             if (
               !preparedBotContext &&
               APPROVAL_TOOL_NAMES.has(context.toolCall.name) &&
@@ -6450,7 +9391,11 @@ export const llmClient = {
             ) {
               try {
                 const current = await configStore.getWorkspace(workspaceId);
-                if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                if (
+                  !current ||
+                  current.folderPath !== folderPath ||
+                  current.permission === "none"
+                ) {
                   throw new Error("The approved workspace changed. Start a new response.");
                 }
                 await assertManagedWorktreeAdmission(current);
@@ -6466,7 +9411,8 @@ export const llmClient = {
                 timeline.toolFinished(context.toolCall.id, "blocked");
                 return {
                   block: true,
-                  reason: "The approved workspace folder changed. Start a new response and review it again.",
+                  reason:
+                    "The approved workspace folder changed. Start a new response and review it again.",
                 };
               }
             }
@@ -6491,7 +9437,11 @@ export const llmClient = {
                       ? {
                           connector: {
                             remoteName: calledMcp.toolName,
-                            ...declaredReadOnlyHint(calledTool ? mcpAgentToolDescriptor(calledTool)?.annotations : undefined),
+                            ...declaredReadOnlyHint(
+                              calledTool
+                                ? mcpAgentToolDescriptor(calledTool)?.annotations
+                                : undefined,
+                            ),
                           },
                         }
                       : {}),
@@ -6507,9 +9457,16 @@ export const llmClient = {
             if (workspaceGate.readsRemembered) {
               let remembered: "chat" | "always" | undefined;
               try {
-                remembered = await toolApprovalRules.match(params.chatId, workspaceGate.readsRemembered);
+                remembered = await toolApprovalRules.match(
+                  params.chatId,
+                  workspaceGate.readsRemembered,
+                );
               } catch (error) {
-                logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
+                logger.warn(
+                  "pi",
+                  "Could not read remembered tool approvals; asking instead.",
+                  error,
+                );
               }
               if (remembered) {
                 matchedRememberedTarget = workspaceGate.readsRemembered;
@@ -6519,7 +9476,9 @@ export const llmClient = {
             if (workspaceGate.readsJudge) {
               // Auto: one short call on the chat's model. It passes or defers;
               // anything but a clear pass shows the card.
-              const verdict = await (await runApprovalJudge()).judge(
+              const verdict = await (
+                await runApprovalJudge()
+              ).judge(
                 {
                   effect:
                     toolCallApprovalEffect(context.toolCall.name, context.args) ??
@@ -6533,29 +9492,56 @@ export const llmClient = {
                 },
                 signal,
               );
-              workspaceGate = workspaceToolApproval({ ...workspaceGateInput, judge: verdict.verdict });
+              workspaceGate = workspaceToolApproval({
+                ...workspaceGateInput,
+                judge: verdict.verdict,
+              });
               if (workspaceGate.readsRemembered) {
                 let remembered: "chat" | "always" | undefined;
                 try {
-                  remembered = await toolApprovalRules.match(params.chatId, workspaceGate.readsRemembered);
+                  remembered = await toolApprovalRules.match(
+                    params.chatId,
+                    workspaceGate.readsRemembered,
+                  );
                 } catch (error) {
-                  logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
+                  logger.warn(
+                    "pi",
+                    "Could not read remembered tool approvals; asking instead.",
+                    error,
+                  );
                 }
                 if (remembered) matchedRememberedTarget = workspaceGate.readsRemembered;
-                workspaceGate = workspaceToolApproval({ ...workspaceGateInput, judge: verdict.verdict, ...(remembered ? { remembered } : {}) });
+                workspaceGate = workspaceToolApproval({
+                  ...workspaceGateInput,
+                  judge: verdict.verdict,
+                  ...(remembered ? { remembered } : {}),
+                });
               }
             }
             const workspaceDecision = workspaceGate.decision;
             if (workspaceDecision.outcome === "block" && workspaceDecision.reason === "rule") {
               deniedToolCalls.add(context.toolCall.id);
               timeline.toolFinished(context.toolCall.id, "blocked");
-              return { block: true, reason: "A Block rule in Settings → Approvals stops this. Do not try it another way." };
+              return {
+                block: true,
+                reason: `A Block rule in ${settingsPathLabel("approvals")} stops this. Do not try it another way.`,
+              };
             }
             if (workspaceDecision.outcome === "allow") {
-              if (workspaceDecision.via === "remembered" && matchedRememberedTarget && !signal?.aborted) {
+              if (
+                workspaceDecision.via === "remembered" &&
+                matchedRememberedTarget &&
+                !signal?.aborted
+              ) {
                 try {
-                  const current = await configStore.getWorkspace(matchedRememberedTarget.workspaceId);
-                  if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                  const current = await configStore.getWorkspace(
+                    matchedRememberedTarget.workspaceId,
+                  );
+                  if (
+                    !current ||
+                    current.folderPath !== folderPath ||
+                    current.permission === "none"
+                  ) {
                     throw new Error("Workspace access changed.");
                   }
                   await assertManagedWorktreeAdmission(current);
@@ -6565,7 +9551,8 @@ export const llmClient = {
                   timeline.toolFinished(context.toolCall.id, "blocked");
                   return {
                     block: true,
-                    reason: "The approved workspace folder changed. Start a new response and review it again.",
+                    reason:
+                      "The approved workspace folder changed. Start a new response and review it again.",
                   };
                 }
               }
@@ -6598,7 +9585,8 @@ export const llmClient = {
                   : await repairAssistantScheduleMcpTarget(context.args);
                 if (createScheduleApproval) {
                   const canonicalArgs = context.args as Record<string, unknown>;
-                  if (proposal.input.workspaceId) canonicalArgs.workspaceId = proposal.input.workspaceId;
+                  if (proposal.input.workspaceId)
+                    canonicalArgs.workspaceId = proposal.input.workspaceId;
                   else delete canonicalArgs.workspaceId;
                   canonicalArgs.permission = proposal.input.permission;
                   canonicalArgs.mcpServerIds = proposal.input.mcpServerIds;
@@ -6739,21 +9727,183 @@ export const llmClient = {
           if (context.toolCall.name === "classify") {
             try {
               const providerId = (context.args as { provider?: unknown }).provider;
-              const provider = typeof providerId === "string" ? await configStore.getProvider(providerId) : undefined;
-              approvalDetails = classifierApprovalFor(context.args, provider?.label ?? (typeof providerId === "string" ? providerRegistry.builtinProvider(providerId)?.label : undefined));
-              summary += ". Review the complete state and questions in Aiden Agent on your computer before allowing. Full classification inputs are available only there.";
+              const provider =
+                typeof providerId === "string"
+                  ? await configStore.getProvider(providerId)
+                  : undefined;
+              approvalDetails = classifierApprovalFor(
+                context.args,
+                provider?.label ??
+                  (typeof providerId === "string"
+                    ? providerRegistry.builtinProvider(providerId)?.label
+                    : undefined),
+              );
+              summary +=
+                ". Review the complete state and questions in Aiden Agent on your computer before allowing. Full classification inputs are available only there.";
             } catch (error) {
               deniedToolCalls.add(context.toolCall.id);
               timeline.toolFinished(context.toolCall.id, "blocked");
-              return { block: true, reason: error instanceof Error ? error.message : "Classification inputs could not be reviewed." };
+              return {
+                block: true,
+                reason:
+                  error instanceof Error
+                    ? error.message
+                    : "Classification inputs could not be reviewed.",
+              };
             }
           }
           if (context.toolCall.name === "generate_image") {
-            try { summary += await modelImageReferences.disclosure(context.args, signal); }
-            catch (error) {
+            try {
+              summary += await modelImageReferences.disclosure(context.args, signal);
+            } catch (error) {
               deniedToolCalls.add(context.toolCall.id);
               timeline.toolFinished(context.toolCall.id, "blocked");
-              return { block: true, reason: error instanceof Error ? error.message : "Reference images could not be verified." };
+              return {
+                block: true,
+                reason:
+                  error instanceof Error
+                    ? error.message
+                    : "Reference images could not be verified.",
+              };
+            }
+          }
+          if (context.toolCall.name === "terminal_panel" && workspaceId) {
+            const termArgs = context.args as {
+              action?: unknown;
+              sessionId?: unknown;
+              input?: unknown;
+            };
+            if (typeof termArgs.sessionId === "string" && termArgs.sessionId.trim()) {
+              const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
+              if (svc && owner.kind !== "remote" && owner.id > 0 && !owner.isDestroyed()) {
+                const sessions = svc.listOwnedForWorkspace(
+                  workspaceId,
+                  owner as import("./renderer-document-owner.js").RendererDocumentOwner,
+                );
+                const match = sessions.find((s) => s.id === termArgs.sessionId);
+                if (match) {
+                  const fg = match.foregroundCommand
+                    ? `, foreground: ${match.foregroundCommand}`
+                    : "";
+                  if (termArgs.action === "send") {
+                    summary = `Send input to workspace terminal (${match.id}, cwd: ${match.cwd}${fg}): ${JSON.stringify(String(termArgs.input ?? ""))}`;
+                  } else if (termArgs.action === "read") {
+                    summary = `Read output from workspace terminal (${match.id}, cwd: ${match.cwd}${fg})`;
+                  } else if (termArgs.action === "close") {
+                    summary = `Close workspace terminal (${match.id}, cwd: ${match.cwd}${fg}) and stop what runs in it`;
+                  }
+                }
+              }
+            }
+          }
+          if (context.toolCall.name === "aiden_git" && folderPath) {
+            const gitArgs = context.args as {
+              action?: unknown;
+              message?: unknown;
+              stageAll?: unknown;
+              setUpstream?: unknown;
+            };
+            if (gitArgs.action === "push") {
+              try {
+                const { gitPushCapability } = await import("./git.js");
+                const cap = await gitPushCapability(folderPath, signal);
+                if (
+                  !cap.allowed ||
+                  !cap.branch ||
+                  !cap.expectedHead ||
+                  !cap.suggestedRemote ||
+                  !cap.destinationBranch
+                ) {
+                  throw new Error(cap.reason ?? "Repository is not ready to push.");
+                }
+                const remoteId = cap.remoteIdentities[cap.suggestedRemote];
+                if (!remoteId) throw new Error("Remote identity could not be verified.");
+                pinnedGitApprovals.set(context.toolCall.id, {
+                  action: "push",
+                  branch: cap.branch,
+                  remote: cap.suggestedRemote,
+                  destinationBranch: cap.destinationBranch,
+                  expectedHead: cap.expectedHead,
+                  expectedRemoteIdentity: remoteId,
+                });
+                summary = `Push branch ${cap.branch} (head ${cap.expectedHead.slice(0, 12)}) to ${cap.suggestedRemote}/${cap.destinationBranch}${gitArgs.setUpstream === true ? " (set upstream)" : ""}`;
+              } catch (error) {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason:
+                    error instanceof Error
+                      ? error.message
+                      : "Git push target could not be verified.",
+                };
+              }
+            } else if (gitArgs.action === "commit") {
+              try {
+                const { gitReview } = await import("./git.js");
+                const review = await gitReview(folderPath, signal);
+                if (!review.commit.allowed || !review.commit.snapshot) {
+                  throw new Error(review.commit.reason ?? "Repository is not ready to commit.");
+                }
+                pinnedGitApprovals.set(context.toolCall.id, {
+                  action: "commit",
+                  ...(review.branch ? { branch: review.branch } : {}),
+                  expectedSnapshot: review.commit.snapshot,
+                });
+                const scopeLabel =
+                  gitArgs.stageAll === true ? "staging all changes" : "staged changes only";
+                summary = `Commit on branch ${review.branch ?? "HEAD"} (${scopeLabel}, ${review.files.length} changed file(s); runs repository hooks). Complete message (JSON-quoted): ${JSON.stringify(String(gitArgs.message ?? ""))}`;
+              } catch (error) {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason:
+                    error instanceof Error
+                      ? error.message
+                      : "Git commit snapshot could not be verified.",
+                };
+              }
+            }
+          }
+          if (
+            context.toolCall.name === "create_images_studio" &&
+            createImagesStudioRequiresApproval(context.toolCall.name, context.args)
+          ) {
+            try {
+              const studioArgs = context.args as { workflowId?: unknown };
+              const wfId = typeof studioArgs.workflowId === "string" ? studioArgs.workflowId : "";
+              if (!wfId) throw new Error("Provide workflowId to run a workflow.");
+              const { createImagesRuntime } = await import("./create-images/main.js");
+              const services = await createImagesRuntime.ready();
+              const doc = await services.workflows.get(wfId);
+              if (!doc) throw new Error(`Workflow ${wfId} was not found.`);
+              const ownerKey = `chat:${params.chatId}`;
+              const prepared = await services.coordinator.prepare(ownerKey, {
+                workflowId: doc.id,
+                revision: doc.revision,
+                scope: { kind: "all" },
+              });
+              if ("issues" in prepared) {
+                throw new Error(prepared.issues.map((issue) => issue.message).join(" "));
+              }
+              pinnedStudioApprovals.set(context.toolCall.id, {
+                workflowId: doc.id,
+                revision: doc.revision,
+                consentId: prepared.plan.consentId,
+                totalRequests: prepared.plan.totalRequests,
+              });
+              summary = `Run Create Images Studio workflow "${doc.id}" (revision ${doc.revision}, ${prepared.plan.totalRequests} provider request(s), estimated cost: unknown — may incur provider charges)`;
+            } catch (error) {
+              deniedToolCalls.add(context.toolCall.id);
+              timeline.toolFinished(context.toolCall.id, "blocked");
+              return {
+                block: true,
+                reason:
+                  error instanceof Error
+                    ? error.message
+                    : "Create Images Studio workflow could not be prepared.",
+              };
             }
           }
           if (browserFileApproval?.requiresApproval) {
@@ -6815,7 +9965,8 @@ export const llmClient = {
                 ...(() => {
                   const preview = approvalDetails
                     ? undefined
-                    : (artifactApprovalPreview ?? toolApprovalPreview(context.toolCall.name, context.args));
+                    : (artifactApprovalPreview ??
+                      toolApprovalPreview(context.toolCall.name, context.args));
                   return preview ? { preview } : {};
                 })(),
                 // A command in plain words, with Aiden's own tags (plain cards only).
@@ -6837,7 +9988,11 @@ export const llmClient = {
             currentOwnerDocumentId(),
           );
           const allowed = approvalOutcome === "allowed";
-          if (allowed && context.toolCall.name === WORKSPACE_ARTIFACT_TOOL_NAME && artifactApprovalDigest) {
+          if (
+            allowed &&
+            context.toolCall.name === WORKSPACE_ARTIFACT_TOOL_NAME &&
+            artifactApprovalDigest
+          ) {
             const calls = approvedWorkspaceArtifactCalls.get(streamId) ?? new Map<string, string>();
             calls.set(context.toolCall.id, artifactApprovalDigest);
             approvedWorkspaceArtifactCalls.set(streamId, calls);
@@ -6855,7 +10010,8 @@ export const llmClient = {
               timeline.toolFinished(context.toolCall.id, "blocked");
               return {
                 block: true,
-                reason: "The approved workspace folder changed while approval was open. Start a new response and review it again.",
+                reason:
+                  "The approved workspace folder changed while approval was open. Start a new response and review it again.",
               };
             }
           }
@@ -6870,7 +10026,12 @@ export const llmClient = {
                   scope === "always"
                     ? (await configStore.getWorkspace(scopedRuleTarget.workspaceId))?.name
                     : undefined;
-                await toolApprovalRules.grant(scope, params.chatId, scopedRuleTarget, workspaceLabel);
+                await toolApprovalRules.grant(
+                  scope,
+                  params.chatId,
+                  scopedRuleTarget,
+                  workspaceLabel,
+                );
               } catch (error) {
                 // The user already allowed this call; a failed remember only
                 // means the next identical call asks again.
@@ -6880,12 +10041,15 @@ export const llmClient = {
           }
           if (allowed && macGrantOffer && workspaceId) {
             const toolCallId = timeline.publicToolCallId(context.toolCall.id);
-            const scope = toolCallId ? approvals.takeDecisionPayload(streamId, toolCallId)?.scope : undefined;
+            const scope = toolCallId
+              ? approvals.takeDecisionPayload(streamId, toolCallId)?.scope
+              : undefined;
             if (scope === "workspace") {
               try {
                 // Through the application, so the save can't cross a settings
                 // change and the sidebar and Workspace settings refresh.
-                const { workspaceApplicationService } = await import("./workspace-application-service-main.js");
+                const { workspaceApplicationService } =
+                  await import("./workspace-application-service-main.js");
                 await workspaceApplicationService.grantMac(workspaceId, macGrantOffer);
               } catch (error) {
                 // Allowed once already; the next call asks again.
@@ -6911,7 +10075,11 @@ export const llmClient = {
                   browserActionApproval,
                   context.toolCall.name,
                   args,
-                  browserService.getApprovalTarget(workspaceId, browserActionApproval.target.tabId, params.chatId),
+                  browserService.getApprovalTarget(
+                    workspaceId,
+                    browserActionApproval.target.tabId,
+                    params.chatId,
+                  ),
                 );
                 browserActionApprovals.set(context.toolCall.id, {
                   approval: browserActionApproval,
@@ -6993,9 +10161,20 @@ export const llmClient = {
               timeline.thinkingStarted();
               noteModelBecameReady();
             } else if (e.type === "thinking_end") timeline.thinkingEnded();
-            if (e.type === "toolcall_start" || e.type === "toolcall_delta" || e.type === "toolcall_end") {
-              const block = e.type === "toolcall_end" ? e.toolCall : e.partial.content[e.contentIndex];
-              if (block?.type === "toolCall" && typeof block.id === "string" && block.id && typeof block.name === "string" && block.name) {
+            if (
+              e.type === "toolcall_start" ||
+              e.type === "toolcall_delta" ||
+              e.type === "toolcall_end"
+            ) {
+              const block =
+                e.type === "toolcall_end" ? e.toolCall : e.partial.content[e.contentIndex];
+              if (
+                block?.type === "toolCall" &&
+                typeof block.id === "string" &&
+                block.id &&
+                typeof block.name === "string" &&
+                block.name
+              ) {
                 // Compatible providers may supply the call identity after the
                 // first chunk. Publish it once while arguments are still arriving.
                 if (!pendingToolCalls.has(block.id)) {
@@ -7010,9 +10189,10 @@ export const llmClient = {
               }
             }
             if (e.type === "text_delta") {
-              const separator = !currentAssistantTurnHadVisibleText && !currentAssistantTurnContinuesCutOff
-                ? assistantTurnTextSeparator(full, e.delta)
-                : "";
+              const separator =
+                !currentAssistantTurnHadVisibleText && !currentAssistantTurnContinuesCutOff
+                  ? assistantTurnTextSeparator(full, e.delta)
+                  : "";
               const delta = `${separator}${e.delta}`;
               full += delta;
               if (e.delta.trim()) currentAssistantTurnHadVisibleText = true;
@@ -7107,11 +10287,13 @@ export const llmClient = {
               currentAssistantTurnStart.full,
               streamedTurn,
               canonicalTurn,
-              anchors ? {
-                stepStart: currentAssistantTurnStart.steps,
-                textStart: canonicalTurn.length - terminalAssistantText(event.message).length,
-                ...anchors,
-              } : undefined,
+              anchors
+                ? {
+                    stepStart: currentAssistantTurnStart.steps,
+                    textStart: canonicalTurn.length - terminalAssistantText(event.message).length,
+                    ...anchors,
+                  }
+                : undefined,
             );
             if (exposeReasoning) {
               const segments = terminalAssistantThinkingSegments(event.message);
@@ -7129,6 +10311,12 @@ export const llmClient = {
           }
           case "tool_execution_start":
             timeline.toolStarted(event.toolCallId, event.toolName, event.args);
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.begin(streamId, publicId, currentOwnerDocumentId());
+              }
+            }
             sendGeneration(streamId, "chat:tool", {
               streamId,
               phase: "call",
@@ -7137,11 +10325,56 @@ export const llmClient = {
             break;
           case "tool_execution_update":
             timeline.toolRunning(event.toolCallId);
+            if (event.toolName === "run_command") {
+              const details = event.partialResult?.details as
+                | { kind?: unknown; text?: unknown; replaceTailChars?: unknown; redacted?: unknown }
+                | undefined;
+              if (
+                details &&
+                details.kind === "command_output_chunk" &&
+                typeof details.text === "string" &&
+                details.text.length > 0
+              ) {
+                const publicId = timeline.publicToolCallId(event.toolCallId);
+                if (publicId) {
+                  const replaceTailChars =
+                    typeof details.replaceTailChars === "number" &&
+                    Number.isSafeInteger(details.replaceTailChars) &&
+                    details.replaceTailChars > 0
+                      ? details.replaceTailChars
+                      : undefined;
+                  const preRedacted = details.redacted === true;
+                  const appendOptions =
+                    replaceTailChars !== undefined || preRedacted
+                      ? {
+                          ...(replaceTailChars !== undefined ? { replaceTailChars } : {}),
+                          ...(preRedacted ? { preRedacted: true } : {}),
+                        }
+                      : undefined;
+                  commandOutputHub.append(
+                    streamId,
+                    publicId,
+                    details.text,
+                    currentOwnerDocumentId(),
+                    appendOptions,
+                  );
+                }
+              }
+            }
             break;
           case "tool_execution_end": {
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.finish(streamId, publicId);
+              }
+            }
             // Nested calls emit their own events; the enclosing codemode usage
             // includes these again, so only the actual paid operation counts.
-            turnUsage = addTurnUsage(turnUsage, reportedTokens(piModelOperationUsage(event.toolName, event.result)));
+            turnUsage = addTurnUsage(
+              turnUsage,
+              reportedTokens(piModelOperationUsage(event.toolName, event.result)),
+            );
             const denied = deniedToolCalls.delete(event.toolCallId);
             const terminalStatus = generationCancelRequested()
               ? "cancelled"
@@ -7189,7 +10422,12 @@ export const llmClient = {
             if (!denied) notifyWorkspaceFilesTouched(workspaceId, event.toolName);
             // A write or edit that finished before Stop took effect already changed the file on disk.
             if (!denied && !event.isError) {
-              noteOwnAppWrite(designLiveEnabled(), workspaceId, event.toolName, event.result?.details);
+              noteOwnAppWrite(
+                designLiveEnabled(),
+                workspaceId,
+                event.toolName,
+                event.result?.details,
+              );
               routeWrittenFile(event.toolName, event.result?.details, {
                 ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
                 ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
@@ -7210,12 +10448,19 @@ export const llmClient = {
       formFill?.revoke();
       await computerUse?.close().catch(() => {});
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        const suppressEmptyStop = canSuppressEmptyUserStop(
+          initialization.cancellationOrigin,
+          initialization,
+        );
+        if (!suppressEmptyStop) {
+          await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        }
         sendGeneration(streamId, "chat:done", {
           streamId,
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
+          ...(suppressEmptyStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -7353,20 +10598,7 @@ export const llmClient = {
         }
         return;
       }
-      if (onDemandDeclaredRecord) {
-        // Tools loaded or called mid-run are recorded inside the turn's
-        // envelope, so a compaction that folds away the load keeps them
-        // declared, and a rolled-back turn takes the record with it.
-        const declaredAtEnd = onDemandDeclaredRecord.current();
-        if (declaredAtEnd.join("\n") !== onDemandDeclaredRecord.recorded.join("\n")) {
-          try {
-            await piJournal.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, { names: declaredAtEnd });
-          } catch (error) {
-            // The next run still finds the load in the transcript unless a compaction folds it away.
-            logger.warn("pi", `Could not record the on-demand tools of stream ${streamId}.`, error);
-          }
-        }
-      }
+      let pendingPiEffectAck: Promise<void> | undefined;
       try {
         if (reconcileAbandonedVisibleAssistant) {
           const visible = persisted.chat?.messages.find(
@@ -7380,18 +10612,38 @@ export const llmClient = {
           // multi-message history and must not gain an aggregate duplicate.
           await syncChatMessagesToPiSession(piJournal, [visible], model, supportsImages);
         }
+        // Keep the on-demand tool record inside this turn's envelope so it is
+        // committed atomically with the turn, visible immediately to the next
+        // turn, and never stranded inside a later turn's rollback boundary.
+        if (
+          onDemandDeclaredRecord &&
+          onDemandDeclaredRecord.current().join("\n") !== onDemandDeclaredRecord.recorded.join("\n")
+        ) {
+          await piJournal.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, {
+            names: onDemandDeclaredRecord.current(),
+          });
+        }
         await turnLease.commit(persisted.messageId, {
           markerAlreadyPersisted: reconcileAbandonedVisibleAssistant,
         });
-        try {
+        return () => {
           if (!piJournalless) {
-            await piRuntimeEffectStore.acknowledgeChatEffectsDurable(params.chatId);
+            // The Pi turn is already durable. Acknowledge only this run's
+            // foreground effects after terminal IPC emission, then await it
+            // before settleRun releases chat ownership so a subsequent turn
+            // neither sees false recovery boundaries nor gets pre-acknowledged.
+            pendingPiEffectAck = piRuntimeEffectStore
+              .acknowledgeChatEffectsDurable(params.chatId, streamId)
+              .catch((ackError) => {
+                logger.warn(
+                  "pi",
+                  `Could not acknowledge durable Pi effects for stream ${streamId}.`,
+                  ackError,
+                );
+              });
           }
-        } catch (error) {
-          // The Pi turn is already durable. Leaving the effect unacknowledged
-          // makes startup install a conservative no-repeat boundary.
-          logger.warn("pi", `Could not acknowledge durable effects for stream ${streamId}.`, error);
-        }
+          return pendingPiEffectAck;
+        };
       } catch (error) {
         logger.warn(
           "pi",
@@ -7407,6 +10659,7 @@ export const llmClient = {
           );
         }
       }
+      return undefined;
     };
     if (chatBatch) chatBatch.hasQueuedInput = () => agent.hasUndeliveredSteer();
     else subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
@@ -7422,6 +10675,7 @@ export const llmClient = {
       workspaceId: initialization.workspaceId,
       cancelRequested: initialization.cancelRequested,
       cancellationOrigin: initialization.cancellationOrigin,
+      takeBackOnEmpty: initialization.takeBackOnEmpty,
       rendererDetached: initialization.rendererDetached,
       promptsUnattended: initialization.promptsUnattended,
       runsWorkflowResume,
@@ -7438,6 +10692,10 @@ export const llmClient = {
         runTaint?.markOutside();
       },
       outsideInput: () => runTaint?.markOutside(),
+      timelineSnapshot: () => ({
+        timeline: timeline.snapshot(),
+        revision: timeline.currentRevision(),
+      }),
       ...(chatHooks
         ? {
             inputHooks: {
@@ -7485,13 +10743,12 @@ export const llmClient = {
     initialization.loadMonitor = undefined;
     loadHost = activeGeneration;
     // Only an ordinary chat run owes its chat a turn for input it never read.
-    // Bots, Assistant modes, routines, Telegram and side runs deliver input
+    // Bots, Assistant modes, routines and side runs deliver input
     // their own way, and a chat another feature owns runs its own turns.
     const owesItsChatTurns =
       (options.usageSource === undefined || options.usageSource === "chat") &&
       authoritativeMode === undefined &&
       preparedBotContext === undefined &&
-      options.interactionSurface === undefined &&
       !generationChat.botId &&
       generationChat.owner === undefined;
     // The outcome the run records (a Stop, or not), once it has one.
@@ -7514,6 +10771,25 @@ export const llmClient = {
           recordedStop,
         },
       );
+      if (pendingReadAloud.requested && !recordedStop && !goalRunFailed && params.chatId) {
+        const readTargetChatId = params.chatId;
+        const readTargetMessageId = pendingReadAloud.messageId;
+        pendingReadAloud.requested = false;
+        setImmediate(() => {
+          const owner = currentOwner();
+          if (owner.kind === "remote" || owner.id === 0 || owner.isDestroyed()) return;
+          try {
+            owner.send("tts:event", {
+              kind: "trigger",
+              action: "read-latest",
+              chatId: readTargetChatId,
+              ...(readTargetMessageId ? { messageId: readTargetMessageId } : {}),
+            });
+          } catch {
+            // Window closed before read-aloud trigger fired.
+          }
+        });
+      }
       // A keep-going goal looks at the chat once it is idle again, whatever
       // run held it (a scheduled task's or a phone's too, or the goal would
       // wait for a settle that never comes). A round starts with what an
@@ -7545,10 +10821,15 @@ export const llmClient = {
     active.set(streamId, activeGeneration);
     initializing.delete(streamId);
     let promotedRunAbandoned: Promise<void> | undefined;
-    const abandonPromotedRun = (status: "failed" | "cancelled"): Promise<void> => {
+    const abandonPromotedRun = (
+      status: "failed" | "cancelled",
+      options?: { skipPersistTerminal?: boolean },
+    ): Promise<void> => {
       // One teardown per run: the escape path may follow a teardown that failed.
       promotedRunAbandoned ??= (async () => {
-        await persistInitializationTerminal(status, activeGeneration.cancellationOrigin);
+        if (!options?.skipPersistTerminal) {
+          await persistInitializationTerminal(status, activeGeneration.cancellationOrigin);
+        }
         await piTurnLease?.rollback().catch((error) => {
           logger.error(
             "pi",
@@ -7570,6 +10851,21 @@ export const llmClient = {
       })();
       return promotedRunAbandoned;
     };
+    const finishCancelledPromotedRun = async (): Promise<false> => {
+      const cancellationOrigin =
+        activeGeneration.cancellationOrigin ?? initialization.cancellationOrigin;
+      const suppressEmptyStop = canSuppressEmptyUserStop(cancellationOrigin, activeGeneration);
+      await abandonPromotedRun("cancelled", { skipPersistTerminal: suppressEmptyStop });
+      sendGeneration(streamId, "chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin,
+        ...(suppressEmptyStop ? { emptyOutput: true } : {}),
+      });
+      settleRun([], true);
+      return false;
+    };
     escape.settle = async () => {
       goalRunFailed = !activeGeneration.cancelRequested;
       try {
@@ -7579,15 +10875,7 @@ export const llmClient = {
       }
     };
     if (initialization.cancelRequested || activeGeneration.cancelRequested) {
-      await abandonPromotedRun("cancelled");
-      sendGeneration(streamId, "chat:done", {
-        streamId,
-        content: "",
-        cancelled: true,
-        cancellationOrigin: activeGeneration.cancellationOrigin,
-      });
-      settleRun([], true);
-      return false;
+      return finishCancelledPromotedRun();
     }
 
     if (generationChat.computerUsePendingContinue === true) {
@@ -7637,65 +10925,99 @@ export const llmClient = {
     };
     const withUndeliveredGuidance = <T extends object>(payload: T) =>
       undeliveredGuidance.length > 0 ? { ...payload, undeliveredGuidance } : payload;
-    const unregisterAcpHost =
-      harnessProvider &&
-      canHostAcpHarness({
-        rendererOwner: owner.id !== 0,
-        remoteOwner: owner.kind === "remote",
-        bot: preparedBotContext !== undefined,
-        assistant: authoritativeMode !== undefined,
-        usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
-      })
-        ? acpHosts.register(
-            createAcpGenerationHost({
-              chatId: params.chatId,
-              streamId,
-              label: runtime.provider.label,
-              folderPath,
-              // Bind file access to this exact directory for the whole turn.
-              ...(folderPath
-                ? {
-                    folderIdentity: await captureRootIdentity(folderPath).catch((error: unknown) => {
-                      // No identity means no agent file access this turn.
-                      logger.warn("acp", "Could not capture the chat folder identity; agent file access is off.", error);
-                      return undefined;
-                    }),
-                  }
-                : {}),
-              scratchDir: await acpScratch.directoryFor(params.chatId),
-              permission: () => permission,
-              timeline,
-              stoppedByUser: generationStoppedByUser,
-              requestApproval: (prompt, approvalSignal) => approvals.request(prompt, approvalSignal, currentOwnerDocumentId()),
-              takeApprovalScope: (approvalStreamId, toolCallId) =>
-                approvals.takeDecisionPayload(approvalStreamId, toolCallId)?.scope,
-              requestQuestion: (toolCallId, questions, questionSignal) =>
-                questionnaires.request({ streamId, toolCallId, questions }, currentOwnerDocumentId(), questionSignal),
-              onFileWrite: (producedFile) => {
-                const toolName = producedFile.operation === "written" ? "write_file" : "edit_file";
-                notifyWorkspaceFilesTouched(workspaceId, toolName);
-                noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
-                routeWrittenFile(toolName, { producedFile }, {
-                  ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
-                  ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
-                  ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
-                });
-              },
-            }),
-          )
-        : undefined;
+    let unregisterAcpHost: (() => void) | undefined;
+    try {
+      unregisterAcpHost =
+        harnessProvider &&
+        canHostAcpHarness({
+          rendererOwner: owner.id !== 0,
+          remoteOwner: owner.kind === "remote",
+          bot: preparedBotContext !== undefined,
+          assistant: authoritativeMode !== undefined,
+          usageSource: options.usageSource,
+        })
+          ? acpHosts.register(
+              createAcpGenerationHost({
+                chatId: params.chatId,
+                streamId,
+                label: runtime.provider.label,
+                folderPath,
+                // Bind file access to this exact directory for the whole turn.
+                ...(folderPath
+                  ? {
+                      folderIdentity: await captureRootIdentity(folderPath).catch(
+                        (error: unknown) => {
+                          // No identity means no agent file access this turn.
+                          logger.warn(
+                            "acp",
+                            "Could not capture the chat folder identity; agent file access is off.",
+                            error,
+                          );
+                          return undefined;
+                        },
+                      ),
+                    }
+                  : {}),
+                scratchDir: await acpScratch.directoryFor(params.chatId),
+                permission: () => permission,
+                timeline,
+                stoppedByUser: generationStoppedByUser,
+                requestApproval: (prompt, approvalSignal) =>
+                  approvals.request(prompt, approvalSignal, currentOwnerDocumentId()),
+                takeApprovalScope: (approvalStreamId, toolCallId) =>
+                  approvals.takeDecisionPayload(approvalStreamId, toolCallId)?.scope,
+                requestQuestion: (toolCallId, questions, questionSignal) =>
+                  questionnaires.request(
+                    { streamId, toolCallId, questions },
+                    currentOwnerDocumentId(),
+                    questionSignal,
+                  ),
+                onFileWrite: (producedFile) => {
+                  const toolName =
+                    producedFile.operation === "written" ? "write_file" : "edit_file";
+                  notifyWorkspaceFilesTouched(workspaceId, toolName);
+                  noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
+                  routeWrittenFile(
+                    toolName,
+                    { producedFile },
+                    {
+                      ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
+                      ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                      ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
+                    },
+                  );
+                },
+              }),
+            )
+          : undefined;
+    } catch (error) {
+      if (activeGeneration.cancelRequested) {
+        return finishCancelledPromotedRun();
+      }
+      throw error;
+    }
+    if (activeGeneration.cancelRequested) {
+      unregisterAcpHost?.();
+      return finishCancelledPromotedRun();
+    }
     // The completion task below ends the run on every path from here.
     escape.settle = async () => {};
     // Set once the reply was saved and shown; only then may its chat stay warm.
     let replyDelivered = false;
+    // Turn-scoped durable Pi effect acknowledgement started right after terminal
+    // IPC emission and awaited before settleRun releases the chat.
+    let pendingTurnPiEffectAck: Promise<void> | undefined;
     const completion = (async () => {
       try {
         const fullLengthBeforeAttempt = full.length;
         const reasoningLengthBeforeAttempt = reasoning.length;
         const runtimeOutcome = await agent.runManaged(
           currentPromptMessage
-            ? { kind: "append-and-run", message: currentPromptMessage, following: turnFollowingMessages }
+            ? {
+                kind: "append-and-run",
+                message: currentPromptMessage,
+                following: turnFollowingMessages,
+              }
             : { kind: "continue-durable-tail" },
           {
             beforeDurableTurn: async (signal) => {
@@ -7721,7 +11043,10 @@ export const llmClient = {
               // Otherwise only the failed turn's text goes: earlier turns of
               // this run stay in the model's context, so they stay visible too.
               if (!retry.keepsPartial) {
-                full = full.slice(0, Math.max(fullLengthBeforeAttempt, failedAssistantTurnStart?.full ?? 0));
+                full = full.slice(
+                  0,
+                  Math.max(fullLengthBeforeAttempt, failedAssistantTurnStart?.full ?? 0),
+                );
                 reasoning = reasoning.slice(
                   0,
                   Math.max(reasoningLengthBeforeAttempt, failedAssistantTurnStart?.reasoning ?? 0),
@@ -7734,7 +11059,8 @@ export const llmClient = {
                   reset: true,
                 });
                 if (full) sendGeneration(streamId, "chat:delta", { streamId, delta: full });
-                if (reasoning) sendGeneration(streamId, "chat:reasoning-delta", { streamId, delta: reasoning });
+                if (reasoning)
+                  sendGeneration(streamId, "chat:reasoning-delta", { streamId, delta: reasoning });
               }
               // The working row counts down to the next try; Stop cancels the wait.
               if (retry.reason === "provider") {
@@ -7760,7 +11086,8 @@ export const llmClient = {
               ? {
                   onStop: async (event: PiRuntimeStopEvent) => {
                     await spendingMeter.settled();
-                    if (await spending.block(spendingOwner).catch(() => undefined)) return undefined;
+                    if (await spending.block(spendingOwner).catch(() => undefined))
+                      return undefined;
                     return chatHooks.onStop(event);
                   },
                   maxStopContinuations: MAX_STOP_HOOK_CONTINUATIONS,
@@ -7805,15 +11132,20 @@ export const llmClient = {
           emergencyError,
           spendingRefusal: dispatchSpendingRefusal,
           wasCancelled,
-          hasVisibleOutput: () => generationHasVisibleOutput(
-            full,
-            uniqueResponseImages(sharedImages, displayedImages).length +
-              displayedHtmlArtifacts.length +
-              displayedUiVisuals.length,
-          ),
+          hasVisibleOutput: () =>
+            generationHasVisibleOutput(
+              full,
+              uniqueResponseImages(sharedImages, displayedImages).length +
+                displayedHtmlArtifacts.length +
+                displayedUiVisuals.length,
+            ),
         });
         if (terminal.kind === "failed") {
-          const finalTimeline = attachClaimCheck(timeline.finish("failed"), full, claimCheckOptions);
+          const finalTimeline = attachClaimCheck(
+            timeline.finish("failed"),
+            full,
+            claimCheckOptions,
+          );
           const persisted = await persistAssistant(
             full,
             reasoning,
@@ -7822,30 +11154,54 @@ export const llmClient = {
               ? runtimeOutcome.providerFailure
               : undefined,
           );
-          await finalizePiTurnPersistence(persisted);
-          sendGeneration(streamId, "chat:error", withUndeliveredGuidance({
+          const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
+          sendGeneration(
             streamId,
-            message: persisted.error
-              ? `${terminal.message} The partial response could not be saved: ${persisted.error}`
-              : terminal.message,
-            content: full || undefined,
-            reasoning: reasoning || undefined,
-            timeline: finalTimeline,
-            chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
-          }));
+            "chat:error",
+            withUndeliveredGuidance({
+              streamId,
+              message: persisted.error
+                ? `${terminal.message} The partial response could not be saved: ${persisted.error}`
+                : terminal.message,
+              content: full || undefined,
+              reasoning: reasoning || undefined,
+              timeline: finalTimeline,
+              settlement: chatTurnSettlementForRenderer(
+                persisted.chat,
+                persisted.message,
+                persisted.previousSummaryRevision,
+              ),
+            }),
+          );
+          persisted.enqueueDeferredPostTurn();
+          pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
         } else if (terminal.kind === "empty") {
-          const finalTimeline = attachClaimCheck(timeline.finish("failed"), full, claimCheckOptions);
+          const finalTimeline = attachClaimCheck(
+            timeline.finish("failed"),
+            full,
+            claimCheckOptions,
+          );
           const persisted = await persistAssistant(full, reasoning, finalTimeline);
-          await finalizePiTurnPersistence(persisted);
-          sendGeneration(streamId, "chat:error", withUndeliveredGuidance({
+          const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
+          sendGeneration(
             streamId,
-            message: persisted.error
-              ? `The model returned an empty response, and its steps could not be saved: ${persisted.error}`
-              : "The model returned an empty response. Try again.",
-            reasoning: reasoning || undefined,
-            timeline: finalTimeline,
-            chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
-          }));
+            "chat:error",
+            withUndeliveredGuidance({
+              streamId,
+              message: persisted.error
+                ? `The model returned an empty response, and its steps could not be saved: ${persisted.error}`
+                : "The model returned an empty response. Try again.",
+              reasoning: reasoning || undefined,
+              timeline: finalTimeline,
+              settlement: chatTurnSettlementForRenderer(
+                persisted.chat,
+                persisted.message,
+                persisted.previousSummaryRevision,
+              ),
+            }),
+          );
+          persisted.enqueueDeferredPostTurn();
+          pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
         } else {
           // Covers both normal completion and user abort (partial `full`).
           const finalTimeline = attachClaimCheck(
@@ -7856,26 +11212,60 @@ export const llmClient = {
             full,
             claimCheckOptions,
           );
-          const persisted = await persistAssistant(full, reasoning, finalTimeline);
-          await finalizePiTurnPersistence(persisted);
+          const persisted = await persistAssistant(full, reasoning, finalTimeline, undefined, {
+            undeliveredGuidanceCount: undeliveredGuidance.length,
+            owedCommittedCount: owedCommittedIds.length,
+          });
+          const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
           if (persisted.error) {
-            sendGeneration(streamId, "chat:error", withUndeliveredGuidance({
+            sendGeneration(
               streamId,
-              message: `The response completed but could not be saved: ${persisted.error}`,
-              content: full || undefined,
-              reasoning: reasoning || undefined,
-              timeline: finalTimeline,
-            }));
+              "chat:error",
+              withUndeliveredGuidance({
+                streamId,
+                message: wasCancelled
+                  ? `Generation stopped, and the partial response could not be saved: ${persisted.error}`
+                  : `The response completed but could not be saved: ${persisted.error}`,
+                content: full || undefined,
+                reasoning: reasoning || undefined,
+                timeline: finalTimeline,
+                ...(wasCancelled
+                  ? {
+                      cancelled: true,
+                      cancellationOrigin: activeGeneration.cancellationOrigin,
+                    }
+                  : {}),
+              }),
+            );
           } else {
             designSystemOfferDelivered = !wasCancelled;
-            sendGeneration(streamId, "chat:done", withUndeliveredGuidance({
+            sendGeneration(
               streamId,
-              content: full,
-              reasoning: reasoning || undefined,
-              timeline: finalTimeline,
-              chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
-            }));
+              "chat:done",
+              withUndeliveredGuidance({
+                streamId,
+                content: full,
+                reasoning: reasoning || undefined,
+                timeline: finalTimeline,
+                settlement: chatTurnSettlementForRenderer(
+                  persisted.chat,
+                  persisted.message,
+                  persisted.previousSummaryRevision,
+                ),
+                ...(wasCancelled
+                  ? {
+                      cancelled: true,
+                      cancellationOrigin: activeGeneration.cancellationOrigin,
+                      ...("emptyOutput" in persisted && persisted.emptyOutput
+                        ? { emptyOutput: true }
+                        : {}),
+                    }
+                  : {}),
+              }),
+            );
             replyDelivered = !wasCancelled;
+            persisted.enqueueDeferredPostTurn();
+            pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
           }
         }
       } catch (error) {
@@ -7887,17 +11277,27 @@ export const llmClient = {
         logger.error("pi", `Generation failed for stream ${streamId}`, error);
         const finalTimeline = attachClaimCheck(timeline.finish("failed"), full, claimCheckOptions);
         const persisted = await persistAssistant(full, reasoning, finalTimeline);
-        await finalizePiTurnPersistence(persisted);
-        sendGeneration(streamId, "chat:error", withUndeliveredGuidance({
+        const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
+        sendGeneration(
           streamId,
-          message: persisted.error
-            ? `The local agent runtime failed, and the partial response could not be saved: ${persisted.error}`
-            : "The local agent runtime failed.",
-          content: full || undefined,
-          reasoning: reasoning || undefined,
-          timeline: finalTimeline,
-          chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
-        }));
+          "chat:error",
+          withUndeliveredGuidance({
+            streamId,
+            message: persisted.error
+              ? `The local agent runtime failed, and the partial response could not be saved: ${persisted.error}`
+              : "The local agent runtime failed.",
+            content: full || undefined,
+            reasoning: reasoning || undefined,
+            timeline: finalTimeline,
+            settlement: chatTurnSettlementForRenderer(
+              persisted.chat,
+              persisted.message,
+              persisted.previousSummaryRevision,
+            ),
+          }),
+        );
+        persisted.enqueueDeferredPostTurn();
+        pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
       } finally {
         try {
           await chatBatch?.close();
@@ -7906,13 +11306,17 @@ export const llmClient = {
           await settleReplyCacheWarmer(cacheWarmer, {
             owner,
             chat: () => chatStore.getMeta(params.chatId),
-            delivered: replyDelivered && !activeGeneration.cancelRequested && !activeGeneration.rendererDetached,
+            delivered:
+              replyDelivered &&
+              !activeGeneration.cancelRequested &&
+              !activeGeneration.rendererDetached,
           });
           visualDrafts.dispose();
           resetGenerationAgent(agent, streamId);
           formFill?.revoke();
           await computerUse?.close().catch(() => {});
         } finally {
+          await pendingTurnPiEffectAck;
           // A run that ended for any reason (failure included) owns no more
           // child work; nothing may keep acting for it after it settles.
           try {
@@ -7978,7 +11382,11 @@ export const llmClient = {
    * `lifetime` sets how long its cards wait (an owed turn's five minutes by
    * default) and who hears when one expires unanswered.
    */
-  attendedTurnOwner(chatId: string, documentId: string, lifetime?: OwedTurnPromptLifetime): ChatGenerationOwner {
+  attendedTurnOwner(
+    chatId: string,
+    documentId: string,
+    lifetime?: OwedTurnPromptLifetime,
+  ): ChatGenerationOwner {
     return {
       id: 0,
       documentId,
@@ -7993,7 +11401,11 @@ export const llmClient = {
    * round on screen): the window's own owner, except that a card nobody
    * answers within `lifetime` is denied or closed, as an attended turn's is.
    */
-  attendedWindowOwner(owner: ChatGenerationOwner, chatId: string, lifetime: OwedTurnPromptLifetime): ChatGenerationOwner {
+  attendedWindowOwner(
+    owner: ChatGenerationOwner,
+    chatId: string,
+    lifetime: OwedTurnPromptLifetime,
+  ): ChatGenerationOwner {
     return withPromptLifetime(owner, chatId, lifetime, {
       now: Date.now,
       setTimer: (callback, ms) => {
@@ -8004,7 +11416,12 @@ export const llmClient = {
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       expireApproval: (approvalId) => approvals.decideAsHost(approvalId, false, undefined, false),
       expireQuestion: (promptId) =>
-        questionnaires.respondAsHost(promptId, { version: ASK_USER_QUESTION_VERSION, promptId, cancelled: true, answers: [] }) !== "rejected",
+        questionnaires.respondAsHost(promptId, {
+          version: ASK_USER_QUESTION_VERSION,
+          promptId,
+          cancelled: true,
+          answers: [],
+        }) !== "rejected",
     });
   },
 
@@ -8057,21 +11474,6 @@ export const llmClient = {
     return questionnaires.respondWithOutcome(promptId, response, ownerDocumentId);
   },
 
-  /** Return the active or initializing streamId owned by a desktop renderer for `chatId`, if any. */
-  activeStreamForChat(chatId: string): { streamId: string; ownerDocumentId: string } | null {
-    for (const [streamId, entry] of active) {
-      if (entry.chatId === chatId && !entry.rendererDetached) {
-        return { streamId, ownerDocumentId: entry.owner.documentId };
-      }
-    }
-    for (const [streamId, entry] of initializing) {
-      if (entry.chatId === chatId && !entry.rendererDetached) {
-        return { streamId, ownerDocumentId: entry.owner.documentId };
-      }
-    }
-    return null;
-  },
-
   /**
    * Atomically hand off an active or initializing desktop generation (plus all
    * pending approvals, questionnaires, and owed turns) from one desktop window
@@ -8086,7 +11488,11 @@ export const llmClient = {
     let streamId: string | null = null;
     let entry: ActiveGeneration | InitializingGeneration | null = null;
     for (const [id, candidate] of active) {
-      if (candidate.chatId === chatId && candidate.owner.documentId === fromDocumentId && !candidate.rendererDetached) {
+      if (
+        candidate.chatId === chatId &&
+        candidate.owner.documentId === fromDocumentId &&
+        !candidate.rendererDetached
+      ) {
         streamId = id;
         entry = candidate;
         break;
@@ -8094,7 +11500,11 @@ export const llmClient = {
     }
     if (!entry) {
       for (const [id, candidate] of initializing) {
-        if (candidate.chatId === chatId && candidate.owner.documentId === fromDocumentId && !candidate.rendererDetached) {
+        if (
+          candidate.chatId === chatId &&
+          candidate.owner.documentId === fromDocumentId &&
+          !candidate.rendererDetached
+        ) {
           streamId = id;
           entry = candidate;
           break;
@@ -8116,10 +11526,19 @@ export const llmClient = {
       this.detachRenderer(targetStreamId, newOwner.documentId);
     });
 
-    const pendingApprovals = approvals.rebindStreamOwner(streamId, fromDocumentId, newOwner.documentId);
-    const pendingQuestions = questionnaires.rebindStreamOwner(streamId, fromDocumentId, newOwner.documentId);
+    const pendingApprovals = approvals.rebindStreamOwner(
+      streamId,
+      fromDocumentId,
+      newOwner.documentId,
+    );
+    const pendingQuestions = questionnaires.rebindStreamOwner(
+      streamId,
+      fromDocumentId,
+      newOwner.documentId,
+    );
     owedTurns.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
     subagentControlMainV2.rebindChatOwner(chatId, fromDocumentId, newOwner.documentId);
+    commandOutputHub.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
 
     const snapshot = desktopLiveAccumulator.snapshot(
       streamId,
@@ -8127,7 +11546,10 @@ export const llmClient = {
       pendingQuestions,
       entry.workspaceId,
     );
-    logger.info("pi", `Transferred generation ${streamId} ownership from ${fromDocumentId} to ${newOwner.documentId}.`);
+    logger.info(
+      "pi",
+      `Transferred generation ${streamId} ownership from ${fromDocumentId} to ${newOwner.documentId}.`,
+    );
     return snapshot;
   },
 
@@ -8149,13 +11571,9 @@ export const llmClient = {
     const runtimeOwner = generation ?? initialization;
     if (!runtimeOwner) return false;
     if (
-      desktopHandoffTickets.deferDetachIfPending(
-        runtimeOwner.chatId,
-        owner.documentId,
-        () => {
-          this.detachRenderer(streamId, owner.documentId);
-        },
-      )
+      desktopHandoffTickets.deferDetachIfPending(runtimeOwner.chatId, owner.documentId, () => {
+        this.detachRenderer(streamId, owner.documentId);
+      })
     ) {
       return false;
     }
@@ -8170,14 +11588,84 @@ export const llmClient = {
     if (!quitInProgress) pendingAttentionRecorder.runDetached(streamId);
     approvals.detachStream(streamId);
     questionnaires.detachStream(streamId);
+    commandOutputHub.unsubscribeStreamOwner(streamId, owner.documentId);
     logger.info("pi", `Renderer detached from generation ${streamId}; work remains main-owned.`);
     return true;
+  },
+
+  subscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    owner: ChatGenerationOwner,
+    subscriptionId: string,
+  ): CommandOutputSnapshot {
+    if (owner.isDestroyed()) {
+      return {
+        streamId,
+        toolCallId,
+        status: "unavailable",
+        text: "",
+        truncated: false,
+        finished: true,
+      };
+    }
+    const entry = active.get(streamId) ?? initializing.get(streamId);
+    if (entry && entry.owner.documentId !== owner.documentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    if (!entry) {
+      const recordedOwner = commandOutputHub.ownerDocumentIdFor(streamId, toolCallId);
+      if (recordedOwner !== undefined && recordedOwner !== owner.documentId) {
+        throw new Error("This renderer document does not own that command output.");
+      }
+    }
+    return commandOutputHub.subscribe(
+      streamId,
+      toolCallId,
+      {
+        id: `${owner.documentId}:${subscriptionId}`,
+        ownerDocumentId: owner.documentId,
+        subscriptionId,
+        send: (frame) => {
+          if (!owner.isDestroyed()) owner.send("chat:command-output", frame);
+        },
+        onInvalidated: (listener) => owner.onInvalidated(listener),
+      },
+      { allowWait: Boolean(entry) },
+    );
+  },
+
+  unsubscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    ownerDocumentId: string,
+    subscriptionId: string,
+  ): boolean {
+    return commandOutputHub.unsubscribe(
+      streamId,
+      toolCallId,
+      `${ownerDocumentId}:${subscriptionId}`,
+      ownerDocumentId,
+    );
+  },
+
+  timelineSnapshot(
+    streamId: string,
+    ownerDocumentId: string,
+  ): { timeline: GenerationTimeline; revision: number } | null {
+    const generation = active.get(streamId);
+    if (!generation) return null;
+    if (generation.owner.documentId !== ownerDocumentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    return generation.timelineSnapshot?.() ?? null;
   },
 
   cancel(
     streamId: string,
     origin: GenerationCancellationOrigin,
     ownerDocumentId?: string,
+    options?: ChatCancelOptions,
   ): boolean {
     const initialization = initializing.get(streamId);
     const generation = active.get(streamId);
@@ -8206,9 +11694,17 @@ export const llmClient = {
     // A summary written in the background for this chat is not applied after Stop.
     const stoppedChatId = initialization?.chatId ?? generation?.chatId;
     if (stoppedChatId) chatPromptGenerationStopped(stoppedChatId);
+    const allowTakeBackOnEmpty =
+      origin === "user_stop" &&
+      options?.takeBackOnEmpty === true &&
+      owner.kind !== "remote" &&
+      owner.id !== 0 &&
+      !(initialization?.rendererDetached || generation?.rendererDetached) &&
+      !owner.isDestroyed?.();
     if (initialization) {
       initialization.cancelRequested = true;
       initialization.cancellationOrigin = origin;
+      if (allowTakeBackOnEmpty) initialization.takeBackOnEmpty = true;
       initialization.stopCacheWarming?.();
       initialization.controller.abort(new Error("Chat initialization cancelled."));
       endLoadMonitor(initialization, streamId, false);
@@ -8218,6 +11714,7 @@ export const llmClient = {
     if (generation) {
       generation.cancelRequested = true;
       generation.cancellationOrigin = origin;
+      if (allowTakeBackOnEmpty) generation.takeBackOnEmpty = true;
       generation.stopCacheWarming?.();
       // A quit leaves the reply resumable on the next launch; Stop does not.
       if (origin === "application_shutdown") generation.agent.abortForShutdown();
@@ -8235,7 +11732,9 @@ export const llmClient = {
       backgroundSubagentNoticesMain.quietChat(stoppedChatId);
       void import("./chat-orchestration/child-chats-main.js")
         .then(({ leadChatStopped }) => leadChatStopped(stoppedChatId))
-        .catch((error: unknown) => logger.warn("chat-orchestration", "Could not stop a lead chat's started chats.", error));
+        .catch((error: unknown) =>
+          logger.warn("chat-orchestration", "Could not stop a lead chat's started chats.", error),
+        );
     }
     return true;
   },
@@ -8246,9 +11745,7 @@ export const llmClient = {
    * runtime queues through this boundary so transcript persistence and
    * owner/cancel validation stay main-owned.
    */
-  admitChatRunInput(
-    input: ChatRunInputAdmissionRequest,
-  ): Promise<ChatRunInputAdmissionResult> {
+  admitChatRunInput(input: ChatRunInputAdmissionRequest): Promise<ChatRunInputAdmissionResult> {
     return runInputAdmission.admit(input);
   },
 
@@ -8263,7 +11760,17 @@ export const llmClient = {
   ): Promise<ChatRunInputAdmissionResult | { busyWith: string } | null> {
     // Only the chat's own turns open an owed turn (`owesItsChatTurns`).
     const target = agentNoticeRun(
-      [...active.entries()].map(([id, entry]) => [id, { chatId: entry.chatId, cancelRequested: entry.cancelRequested, chatTurn: entry.owedTurn !== undefined }] as const),
+      [...active.entries()].map(
+        ([id, entry]) =>
+          [
+            id,
+            {
+              chatId: entry.chatId,
+              cancelRequested: entry.cancelRequested,
+              chatTurn: entry.owedTurn !== undefined,
+            },
+          ] as const,
+      ),
       chatId,
     );
     if (!target) return null;
@@ -8289,13 +11796,24 @@ export const llmClient = {
     input: { text: string; notice: AgentNoticeV1; workflowId: string },
   ): Promise<(ChatRunInputAdmissionResult & { streamId: string }) | { busyWith: string } | null> {
     const target = agentNoticeRun(
-      [...active.entries()].map(([id, entry]) => [id, { chatId: entry.chatId, cancelRequested: entry.cancelRequested, chatTurn: entry.owedTurn !== undefined }] as const),
+      [...active.entries()].map(
+        ([id, entry]) =>
+          [
+            id,
+            {
+              chatId: entry.chatId,
+              cancelRequested: entry.cancelRequested,
+              chatTurn: entry.owedTurn !== undefined,
+            },
+          ] as const,
+      ),
       chatId,
     );
     if (!target) return null;
     if ("busyWith" in target) return target;
     const { streamId } = target;
-    if (active.get(streamId)?.runsWorkflowResume?.(input.workflowId) !== true) return { busyWith: streamId };
+    if (active.get(streamId)?.runsWorkflowResume?.(input.workflowId) !== true)
+      return { busyWith: streamId };
     // Only this run holds the grant to act on the notice: if it ends while the
     // notice is saved, the notice is only saved, never owed to an ordinary
     // successor turn that could not resume the workflow.
@@ -8330,7 +11848,13 @@ export const llmClient = {
         timer = setTimeout(() => resolve("pause"), Math.min(250, remaining));
       });
       if (completion && completion !== settled) {
-        const first = await Promise.race([completion.then(() => "done" as const, () => "done" as const), pause]);
+        const first = await Promise.race([
+          completion.then(
+            () => "done" as const,
+            () => "done" as const,
+          ),
+          pause,
+        ]);
         if (first === "done") settled = completion;
       } else {
         await pause;
@@ -8389,6 +11913,26 @@ export const llmClient = {
     if (!(await waitForChatSettlement(chatId, () => this.isChatBusy(chatId)))) {
       throw new Error("Aiden could not stop this chat before deletion.");
     }
+    await this.drainPostTurnSettlement(chatId);
+  },
+
+  /** Drain queued post-turn settlement tasks for a chat before workspace transfer, read recovery, or deletion. */
+  async drainPostTurnSettlement(
+    chatId: string,
+    timeoutMs: number = DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS,
+  ): Promise<void> {
+    const drained = await postTurnSettlementQueue.drainChat(chatId, timeoutMs);
+    if (!drained) {
+      logger.warn(
+        "pi",
+        `Queued post-turn settlement for chat ${chatId} did not finish within ${timeoutMs}ms; continuing.`,
+      );
+    }
+  },
+
+  /** Best-effort drain of queued post-turn settlement tasks during app shutdown. */
+  async flushPostTurnSettlement(timeoutMs = 1_000): Promise<boolean> {
+    return postTurnSettlementQueue.flushAll(timeoutMs);
   },
 
   /**
@@ -8489,7 +12033,9 @@ export const llmClient = {
       gate: computerUseGenerationGate,
       initializations: () => initializing,
       active: () => active,
-      cancel: (streamId) => { this.cancel(streamId, "computer_use_disabled"); },
+      cancel: (streamId) => {
+        this.cancel(streamId, "computer_use_disabled");
+      },
       timeoutMs: WORKSPACE_CANCEL_SETTLEMENT_GRACE_MS,
     });
   },

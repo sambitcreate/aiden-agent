@@ -1,7 +1,7 @@
 // A Bot's settings, in the side panel's Settings tab (id: "advanced"). The
 // panel hero above holds the Bot's look (colour, shape and photo, in a popover)
 // and its name, read first and edited on click. The groups follow in one order:
-// Notifications, Open work, Memory, Model, Computer, Permissions, Replies,
+// Notifications, Open work, Memory, Model, Computer, Permissions,
 // Instructions, How other Bots see it, Tools, Spending, then Clear.
 //
 // Switches and actions save at once. The name, the subtitle, the model and its
@@ -11,7 +11,7 @@
 // opens again, saying so.
 
 import * as React from "react";
-import { ChevronRight, Link2, RotateCcw, Unlink } from "lucide-react";
+import { ChevronRight, RotateCcw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { MatchText } from "../../components/match-text";
@@ -26,7 +26,6 @@ import {
   CommandItem,
   CommandList,
   Dialog,
-  EmptyState,
   Field,
   FieldRowButton,
   FieldSet,
@@ -42,22 +41,25 @@ import {
 } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
 import { rankMatches } from "../../lib/text-match";
-import { botsApi, type BotAccessState } from "../../lib/ipc";
+import { botsApi, type BotAccessState } from "../../lib/ipc-bots";
+import { scheduleApi } from "../../lib/ipc-schedule";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
+import { queryKeys, useSettings } from "../../lib/queries";
 import {
-  queryKeys,
   useBotAccess,
   useBotCapabilityCatalog,
   useBotModelThinkingLevels,
-  useBotTelegramBinding,
-  useBotTelegramTargets,
-  useSettings,
-} from "../../lib/queries";
-import { settingsLocation } from "../../lib/settings-section";
+} from "../../lib/queries-bots";
+import { settingsLocation, settingsPathLabel } from "../../lib/settings-section";
 import { rebaseBotEditorAccessDraft } from "../../shared/bot-editor-save";
-import { BOT_THINKING_LEVEL_LABELS, effectiveBotThinkingLevel, type BotRoutineThinkingLevel } from "../../shared/bot-routine-models";
+import {
+  BOT_THINKING_LEVEL_LABELS,
+  effectiveBotThinkingLevel,
+  type BotRoutineThinkingLevel,
+} from "../../shared/bot-routine-models";
 import {
   BOT_FULL_ACCESS_NOTICE_VERSION,
+  BOT_SCHEDULES_CAPABILITY_LABEL,
   nextBotFileScopeIds,
   type BotCapabilityCatalog,
   type BotCapabilityOption,
@@ -128,16 +130,21 @@ function ThinkingField({
 }) {
   const effective = effectiveBotThinkingLevel(supported, requested);
   if (!effective) return null;
-  const description = supported.length === 1
-    ? effective === "off"
-      ? "This model answers without thinking first."
-      : `This model always thinks at ${BOT_THINKING_LEVEL_LABELS[effective]}.`
-    : effective === requested
-      ? "More thinking can help with harder work, but replies take longer and cost more."
-      : `This model can’t use ${BOT_THINKING_LEVEL_LABELS[requested]}, so it uses ${BOT_THINKING_LEVEL_LABELS[effective]}.`;
+  const description =
+    supported.length === 1
+      ? effective === "off"
+        ? "This model answers without thinking first."
+        : `This model always thinks at ${BOT_THINKING_LEVEL_LABELS[effective]}.`
+      : effective === requested
+        ? "More thinking can help with harder work, but replies take longer and cost more."
+        : `This model can’t use ${BOT_THINKING_LEVEL_LABELS[requested]}, so it uses ${BOT_THINKING_LEVEL_LABELS[effective]}.`;
   return (
     <Field label="Thinking" description={description}>
-      <Select value={effective} disabled={disabled || supported.length < 2} onValueChange={(next) => onChange(next as BotRoutineThinkingLevel)}>
+      <Select
+        value={effective}
+        disabled={disabled || supported.length < 2}
+        onValueChange={(next) => onChange(next as BotRoutineThinkingLevel)}
+      >
         <SelectTrigger size="small" className="w-36 max-w-full" aria-label="Thinking">
           <SelectValue />
         </SelectTrigger>
@@ -164,7 +171,11 @@ function ModelSection({
   catalog: BotCapabilityCatalog;
   draft: BotAccessDraft;
   /** The chosen model's levels (absent while loading or unknown) and the Bot's requested level. */
-  thinking: { supported: readonly BotRoutineThinkingLevel[] | null | undefined; requested: BotRoutineThinkingLevel; onChange(next: BotRoutineThinkingLevel): void };
+  thinking: {
+    supported: readonly BotRoutineThinkingLevel[] | null | undefined;
+    requested: BotRoutineThinkingLevel;
+    onChange(next: BotRoutineThinkingLevel): void;
+  };
   disabled: boolean;
   onChange(next: BotAccessDraft): void;
   onSetUpModel(): void;
@@ -173,12 +184,16 @@ function ModelSection({
   const usingRecommended = sameBotModelChoice(recommended, draft);
   const primary = findBotModel(catalog, draft.providerId, draft.modelId);
   const visionAvailable = catalog.providers.some(
-    (candidate) => candidate.available && candidate.models.some((item) => item.available && item.supportsImages),
+    (candidate) =>
+      candidate.available && candidate.models.some((item) => item.available && item.supportsImages),
   );
   if (!firstAvailableModel(catalog)) {
     return (
       <FieldSet title="Model">
-        <Field label="No AI model yet" description="Add one in Settings → Providers so this Bot can reply.">
+        <Field
+          label="No AI model yet"
+          description={`Add one in ${settingsPathLabel("providers")} so this Bot can reply.`}
+        >
           <Button size="small" variant="filled" onClick={onSetUpModel}>
             Set up
           </Button>
@@ -188,21 +203,33 @@ function ModelSection({
   }
   return (
     <FieldSet title="Model">
-      <Field label="Model" description={primary ? botModelCapabilityLabel(primary.model.supportsImages) : undefined}>
+      <Field
+        label="Model"
+        description={primary ? botModelCapabilityLabel(primary.model.supportsImages) : undefined}
+      >
         <BotModelPicker
           catalog={catalog}
           label="AI model"
           providerId={draft.providerId}
           modelId={draft.modelId}
-          recommended={recommended.providerId && recommended.modelId
-            ? { providerId: recommended.providerId, modelId: recommended.modelId }
-            : undefined}
+          recommended={
+            recommended.providerId && recommended.modelId
+              ? { providerId: recommended.providerId, modelId: recommended.modelId }
+              : undefined
+          }
           disabled={disabled}
-          onSelect={(providerId, modelId) => onChange({ ...draft, ...chooseBotModel(catalog, draft, providerId, modelId) })}
+          onSelect={(providerId, modelId) =>
+            onChange({ ...draft, ...chooseBotModel(catalog, draft, providerId, modelId) })
+          }
         />
       </Field>
       {thinking.supported?.length ? (
-        <ThinkingField supported={thinking.supported} requested={thinking.requested} disabled={disabled} onChange={thinking.onChange} />
+        <ThinkingField
+          supported={thinking.supported}
+          requested={thinking.requested}
+          disabled={disabled}
+          onChange={thinking.onChange}
+        />
       ) : null}
       {primary && !primary.model.supportsImages ? (
         visionAvailable ? (
@@ -218,17 +245,21 @@ function ModelSection({
               modelId={draft.visionModelId}
               disabled={disabled}
               onSelect={(providerId, modelId) =>
-                onChange({ ...draft, ...chooseBotVisionModel(catalog, draft, providerId, modelId) })}
+                onChange({ ...draft, ...chooseBotVisionModel(catalog, draft, providerId, modelId) })
+              }
             />
           </Field>
         ) : (
           <Field
             label="Model for photos"
-            description={`${primary.model.label} reads text only, and no model that reads images is set up. Add one in Settings → Providers.`}
+            description={`${primary.model.label} reads text only, and no model that reads images is set up. Add one in ${settingsPathLabel("providers")}.`}
           />
         )
       ) : null}
-      <Field label="Recommended" description="The first model you set up, plus an image model when it reads text only.">
+      <Field
+        label="Recommended"
+        description="The first model you set up, plus an image model when it reads text only."
+      >
         <Button
           size="small"
           variant="filled"
@@ -277,7 +308,12 @@ function ToggleFields({
 }
 
 /** Advanced → Tools' picker: one tool this Bot will no longer use. */
-function DisableToolDialog({ open, onOpenChange, tools, onPick }: {
+function DisableToolDialog({
+  open,
+  onOpenChange,
+  tools,
+  onPick,
+}: {
   open: boolean;
   onOpenChange(open: boolean): void;
   tools: readonly BotTool[];
@@ -291,7 +327,11 @@ function DisableToolDialog({ open, onOpenChange, tools, onPick }: {
     () =>
       rankMatches(tools, query, (tool) => ({
         title: tool.label,
-        keywords: [tool.group, `${tool.key}:${tool.id}`, ...(tool.description ? [tool.description] : [])],
+        keywords: [
+          tool.group,
+          `${tool.key}:${tool.id}`,
+          ...(tool.description ? [tool.description] : []),
+        ],
       })),
     [tools, query],
   );
@@ -300,18 +340,38 @@ function DisableToolDialog({ open, onOpenChange, tools, onPick }: {
     groups.set(entry.item.group, [...(groups.get(entry.item.group) ?? []), entry]);
   }
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Disable a tool" description="This Bot won’t use it until you turn it back on." confirmHidden cancelLabel="Cancel">
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Disable a tool"
+      description="This Bot won’t use it until you turn it back on."
+      confirmHidden
+      cancelLabel="Cancel"
+    >
       <Command label="Tools" shouldFilter={false} className="rounded-card bg-well">
-        <CommandInput placeholder="Search tools" aria-label="Search tools" value={query} onValueChange={setQuery} />
+        <CommandInput
+          placeholder="Search tools"
+          aria-label="Search tools"
+          value={query}
+          onValueChange={setQuery}
+        />
         <CommandList className="h-[min(260px,calc(100vh-16rem))]">
           {ranked.length === 0 ? <CommandEmpty>No tool matches.</CommandEmpty> : null}
           {[...groups].map(([group, items]) => (
             <CommandGroup key={group} heading={group}>
               {items.map(({ item: tool, ranges }) => (
-                <CommandItem key={`${tool.key}:${tool.id}`} value={`${tool.label} ${tool.group} ${tool.key}:${tool.id}`} onSelect={() => onPick(tool)}>
+                <CommandItem
+                  key={`${tool.key}:${tool.id}`}
+                  value={`${tool.label} ${tool.group} ${tool.key}:${tool.id}`}
+                  onSelect={() => onPick(tool)}
+                >
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate"><MatchText text={tool.label} ranges={ranges} /></span>
-                    {tool.description ? <span className="truncate text-small text-secondary">{tool.description}</span> : null}
+                    <span className="truncate">
+                      <MatchText text={tool.label} ranges={ranges} />
+                    </span>
+                    {tool.description ? (
+                      <span className="truncate text-small text-secondary">{tool.description}</span>
+                    ) : null}
                   </span>
                 </CommandItem>
               ))}
@@ -341,37 +401,99 @@ function AccessSection({
   onChange(next: BotAccessDraft): void;
 }) {
   const [picking, setPicking] = React.useState(false);
+  const [enablingSchedules, setEnablingSchedules] = React.useState(false);
+  const queryClient = useQueryClient();
   const { on, off } = botToolsOf(catalog, draft);
   const full = draft.usesFullAccess;
   const computer = localComputerNoun(useAppCapabilities().platform);
+  const schedulesDisabledGlobally = catalog.otherCapabilities.some(
+    (option) => option.label === BOT_SCHEDULES_CAPABILITY_LABEL && !option.available,
+  );
+  const turnOnGlobalSchedules = async () => {
+    if (enablingSchedules) return;
+    setEnablingSchedules(true);
+    try {
+      const next = await scheduleApi.settings({ enabled: true });
+      queryClient.setQueryData(queryKeys.scheduledSettings, next);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.botCapabilityCatalog });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      toast.success("Scheduled tasks turned on");
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, "Could not turn on Scheduled tasks."));
+    } finally {
+      setEnablingSchedules(false);
+    }
+  };
   return (
     <>
       <FieldSet
         title="Tools"
         action={
-          <Button size="small" variant="transparent" disabled={disabled || on.length === 0} onClick={() => setPicking(true)}>
+          <Button
+            size="small"
+            variant="transparent"
+            disabled={disabled || on.length === 0}
+            onClick={() => setPicking(true)}
+          >
             Disable a tool
           </Button>
         }
       >
         <Field
-          description={full
-            ? `Everything Aiden can use on this ${computer}, including apps you connect later. Approvals and rules still apply.`
-            : "Everything except the tools below. Apps you connect later start off for this Bot."}
+          description={
+            full
+              ? `Everything Aiden can use on this ${computer}, including apps you connect later. Approvals and rules still apply.`
+              : "Everything except the tools below. Apps you connect later start off for this Bot."
+          }
         />
         {off.map((tool) => (
-          <Field key={`${tool.key}:${tool.id}`} label={tool.label} description={`${tool.group} · Off for this Bot`}>
+          <Field
+            key={`${tool.key}:${tool.id}`}
+            label={tool.label}
+            description={`${tool.group} · Off for this Bot`}
+          >
             <div className="flex justify-end">
-              <Button size="small" variant="transparent" disabled={disabled} aria-label={`Turn on ${tool.label}`} onClick={() => onChange(enableBotTool(draft, tool))}>
+              <Button
+                size="small"
+                variant="transparent"
+                disabled={disabled}
+                aria-label={`Turn on ${tool.label}`}
+                onClick={() => onChange(enableBotTool(draft, tool))}
+              >
                 Turn on
               </Button>
             </div>
           </Field>
         ))}
-        {!full ? (
-          <Field label="Use everything" description="Turn every tool back on, including apps you connect later.">
+        {schedulesDisabledGlobally ? (
+          <Field
+            label="Schedules"
+            description="Scheduled tasks are turned off in Aiden Settings. Turn them on so this Bot can run routines."
+          >
             <div className="flex justify-end">
-              <Button size="small" variant="filled" disabled={disabled} onClick={() => onChange({ ...draft, usesFullAccess: true })}>
+              <Button
+                size="small"
+                variant="filled"
+                disabled={disabled || enablingSchedules}
+                onClick={() => void turnOnGlobalSchedules()}
+              >
+                {enablingSchedules ? "Turning on…" : "Turn on Scheduled tasks"}
+              </Button>
+            </div>
+          </Field>
+        ) : null}
+        {!full ? (
+          <Field
+            label="Use everything"
+            description="Turn every tool back on, including apps you connect later."
+          >
+            <div className="flex justify-end">
+              <Button
+                size="small"
+                variant="filled"
+                disabled={disabled}
+                onClick={() => onChange({ ...draft, usesFullAccess: true })}
+              >
                 Use everything
               </Button>
             </div>
@@ -384,7 +506,17 @@ function AccessSection({
             options={catalog.fileScopes}
             selected={draft.fileScopeIds}
             disabled={disabled}
-            onToggle={(id, checked) => onChange({ ...draft, fileScopeIds: nextBotFileScopeIds(draft.fileScopeIds, catalog.fileScopes, id, checked) })}
+            onToggle={(id, checked) =>
+              onChange({
+                ...draft,
+                fileScopeIds: nextBotFileScopeIds(
+                  draft.fileScopeIds,
+                  catalog.fileScopes,
+                  id,
+                  checked,
+                ),
+              })
+            }
           />
         </FieldSet>
       ) : null}
@@ -398,134 +530,6 @@ function AccessSection({
         }}
       />
     </>
-  );
-}
-
-/**
- * Telegram is an account link, not a setting: Connect opens a chooser and
- * Disconnect acts at once, as the provider and connection rows in Settings do.
- */
-function TelegramSection({ bot }: { bot: Pick<BotDefinition, "id"> }) {
-  const qc = useQueryClient();
-  const binding = useBotTelegramBinding(bot.id);
-  const [open, setOpen] = React.useState(false);
-  const [target, setTarget] = React.useState("");
-  const [saving, setSaving] = React.useState(false);
-  const targets = useBotTelegramTargets(open);
-  const bind = async () => {
-    const chosen = targets.data?.[Number(target)];
-    if (!chosen) return;
-    setSaving(true);
-    try {
-      const next = await botsApi.bindTelegram({
-        botId: bot.id,
-        profile: chosen.profile,
-        ...(chosen.threadId === undefined ? {} : { threadId: chosen.threadId }),
-      });
-      qc.setQueryData(queryKeys.botTelegramBinding(bot.id), next);
-      setOpen(false);
-      toast.success("Telegram connected");
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, "Aiden couldn’t connect this Telegram chat."));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const unbind = async () => {
-    setSaving(true);
-    try {
-      await botsApi.unbindTelegram(bot.id);
-      qc.setQueryData(queryKeys.botTelegramBinding(bot.id), null);
-      toast.success("Telegram disconnected");
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, "Aiden couldn’t disconnect this Telegram chat."));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <FieldSet title="Replies">
-      <Field
-        label="Telegram chat"
-        description={
-          binding.isLoading
-            ? "Checking…"
-            : binding.isError
-              ? "Aiden couldn’t check the Telegram connection."
-              : binding.data
-                ? `Connected to ${binding.data.profile}${binding.data.threadId ? ` · topic ${binding.data.threadId}` : ""}.`
-                : "Talk to this Bot from one of your paired Telegram chats."
-        }
-      >
-        {binding.isError ? (
-          <Button size="small" variant="filled" onClick={() => void binding.refetch()}>
-            <RotateCcw /> Try again
-          </Button>
-        ) : binding.data ? (
-          <Button size="small" variant="filled" disabled={saving} onClick={() => void unbind()}>
-            <Unlink /> Disconnect
-          </Button>
-        ) : (
-          <Button
-            size="small"
-            variant="filled"
-            disabled={binding.isLoading}
-            onClick={() => {
-              setTarget("");
-              setOpen(true);
-            }}
-          >
-            <Link2 /> Connect Telegram
-          </Button>
-        )}
-      </Field>
-      <Dialog
-        open={open}
-        onOpenChange={setOpen}
-        title="Connect a Telegram chat"
-        description="Messages in this chat go to this Bot. A chat can belong to only one Bot."
-        confirmLabel="Connect"
-        confirmDisabled={!target || targets.isLoading || targets.isError}
-        busy={saving}
-        onConfirm={bind}
-      >
-        {targets.isLoading ? (
-          <div role="status" aria-label="Loading Telegram chats" className="h-8 w-full rounded-control bg-control motion-safe:animate-pulse" />
-        ) : targets.isError ? (
-          <Callout color="red" role="alert" className="flex-row items-center justify-between gap-3">
-            <Text variant="small" color="red">
-              Aiden couldn’t load your Telegram chats.
-            </Text>
-            <Button size="small" variant="filled" onClick={() => void targets.refetch()}>
-              <RotateCcw /> Try again
-            </Button>
-          </Callout>
-        ) : (targets.data?.length ?? 0) === 0 ? (
-          <EmptyState
-            placement="inline"
-            title="No Telegram chats yet"
-            description="Set up Telegram in Settings → Connections → Telegram first."
-          />
-        ) : (
-          <Select value={target} onValueChange={setTarget}>
-            <SelectTrigger className="w-full" aria-label="Telegram chat">
-              <SelectValue placeholder="Choose a chat" />
-            </SelectTrigger>
-            <SelectContent>
-              {targets.data?.map((candidate, index) => (
-                <SelectItem
-                  key={`${candidate.profile}:${candidate.threadId ?? "dm"}`}
-                  value={String(index)}
-                  disabled={!candidate.enabled || !candidate.workspaceId}
-                >
-                  {candidate.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </Dialog>
-    </FieldSet>
   );
 }
 
@@ -563,11 +567,7 @@ export function getUnsavedBotName(botId: string): string | null {
 export function clearUnsavedBotName(botId: string): void {
   const existing = unsavedDrafts.get(botId);
   if (!existing) return;
-  if (
-    existing.description === null &&
-    existing.thinking === null &&
-    existing.access === null
-  ) {
+  if (existing.description === null && existing.thinking === null && existing.access === null) {
     unsavedDrafts.delete(botId);
     return;
   }
@@ -603,7 +603,10 @@ function ChevronRow({
       <span className="min-w-0 flex-1">
         <span className="block text-strong font-medium text-primary">{label}</span>
         {description ? (
-          <span id={value ? undefined : describedId} className="mt-0.5 block truncate text-small text-secondary">
+          <span
+            id={value ? undefined : describedId}
+            className="mt-0.5 block truncate text-small text-secondary"
+          >
             {description}
           </span>
         ) : null}
@@ -620,7 +623,9 @@ function ChevronRow({
 
 /** "Quiet 10:00 PM–7:00 AM", or "Off". */
 function quietHoursValue(value: BotInterruptions): string {
-  return value.quietHours.enabled ? `${clockLabel(value.quietHours.start)}–${clockLabel(value.quietHours.end)}` : "Off";
+  return value.quietHours.enabled
+    ? `${clockLabel(value.quietHours.start)}–${clockLabel(value.quietHours.end)}`
+    : "Off";
 }
 
 /** The daily limit "When it finishes or needs input" goes back to, per Bot, for this window. */
@@ -646,20 +651,42 @@ function NotificationsSection({
   const on = value.dailyLimit > 0;
   const change = (next: boolean) => {
     if (!next) lastDailyLimit.set(bot.id, value.dailyLimit);
-    const dailyLimit = next ? lastDailyLimit.get(bot.id) || DEFAULT_BOT_INTERRUPTIONS.dailyLimit : 0;
+    const dailyLimit = next
+      ? lastDailyLimit.get(bot.id) || DEFAULT_BOT_INTERRUPTIONS.dailyLimit
+      : 0;
     void updateBotIdentity(qc, bot.id, {
-      interruptions: { ...value, dailyLimit: Math.min(BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, dailyLimit) },
-    }).catch((error: unknown) => toast.error(userFacingErrorMessage(error, `Aiden couldn’t save ${bot.name}’s notifications.`)));
+      interruptions: {
+        ...value,
+        dailyLimit: Math.min(BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, dailyLimit),
+      },
+    }).catch((error: unknown) =>
+      toast.error(
+        userFacingErrorMessage(error, `Aiden couldn’t save ${bot.name}’s notifications.`),
+      ),
+    );
   };
   return (
     <FieldSet title="Notifications">
       <Field
         label="When it finishes or needs input"
-        description={on ? `Up to ${value.dailyLimit} a day. Anything only you can fix always arrives.` : "Results stay in the chat. Anything only you can fix still arrives."}
+        description={
+          on
+            ? `Up to ${value.dailyLimit} a day. Anything only you can fix always arrives.`
+            : "Results stay in the chat. Anything only you can fix still arrives."
+        }
       >
-        <Switch aria-label="When it finishes or needs input" checked={on} onCheckedChange={change} />
+        <Switch
+          aria-label="When it finishes or needs input"
+          checked={on}
+          onCheckedChange={change}
+        />
       </Field>
-      <ChevronRow buttonRef={quietButtonRef} label="Quiet hours" value={quietHoursValue(value)} onClick={onOpenQuietHours} />
+      <ChevronRow
+        buttonRef={quietButtonRef}
+        label="Quiet hours"
+        value={quietHoursValue(value)}
+        onClick={onOpenQuietHours}
+      />
     </FieldSet>
   );
 }
@@ -692,7 +719,10 @@ function QuietHoursDialog({
       returnFocus={returnFocus}
     >
       <div className="settings-responsive settings-page">
-        <BotInterruptionsFields value={resolveBotInterruptions(bot.interruptions)} onChange={change} />
+        <BotInterruptionsFields
+          value={resolveBotInterruptions(bot.interruptions)}
+          onChange={change}
+        />
       </div>
     </Dialog>
   );
@@ -718,13 +748,20 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
   const [saving, setSaving] = React.useState<"wakeUps" | "messaging" | null>(null);
   const [pairsOpen, setPairsOpen] = React.useState(false);
   const [chatPlacesOpen, setChatPlacesOpen] = React.useState(false);
-  const chatPlaces = useQuery({ queryKey: botChatPlacesKey(bot.id), queryFn: () => botsApi.chatPlaces(bot.id) });
+  const chatPlaces = useQuery({
+    queryKey: botChatPlacesKey(bot.id),
+    queryFn: () => botsApi.chatPlaces(bot.id),
+  });
   const messagingAllowed = botMessagingEnabled(settings.data);
-  const save = async (key: "wakeUps" | "messaging", patch: Parameters<typeof updateBotIdentity>[2]) => {
+  const save = async (
+    key: "wakeUps" | "messaging",
+    patch: Parameters<typeof updateBotIdentity>[2],
+  ) => {
     setSaving(key);
     try {
       await updateBotIdentity(qc, bot.id, patch);
-      if (key === "wakeUps" && patch.selfWakeUps === false) void qc.invalidateQueries({ queryKey: botRoutinesKey(bot.id) });
+      if (key === "wakeUps" && patch.selfWakeUps === false)
+        void qc.invalidateQueries({ queryKey: botRoutinesKey(bot.id) });
     } catch (error) {
       toast.error(userFacingErrorMessage(error, "Aiden couldn’t save this setting."));
     } finally {
@@ -749,7 +786,7 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
         description={
           messagingAllowed
             ? `${bot.name} and other Bots can ask each other for help.`
-            : "Bot messaging is off for every Bot in Settings → Approvals → Advanced."
+            : `Bot messaging is off for every Bot in ${settingsPathLabel("bots")}.`
         }
       >
         <Switch
@@ -774,15 +811,35 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
         description={`What ${bot.name} may do without asking, in Settings`}
         onClick={() => void navigate(settingsLocation("approvals"))}
       />
-      {pairsOpen ? <BotPeerManagerDialog key={bot.id} botId={bot.id} botName={bot.name} onClose={() => setPairsOpen(false)} /> : null}
-      {chatPlacesOpen ? <BotChatPlacesDialog key={bot.id} botId={bot.id} botName={bot.name} onClose={() => setChatPlacesOpen(false)} /> : null}
+      {pairsOpen ? (
+        <BotPeerManagerDialog
+          key={bot.id}
+          botId={bot.id}
+          botName={bot.name}
+          onClose={() => setPairsOpen(false)}
+        />
+      ) : null}
+      {chatPlacesOpen ? (
+        <BotChatPlacesDialog
+          key={bot.id}
+          botId={bot.id}
+          botName={bot.name}
+          onClose={() => setChatPlacesOpen(false)}
+        />
+      ) : null}
     </FieldSet>
   );
 }
 
 /** The first line of the instructions, as a one-line preview. */
 function instructionsPreview(instructions: string): string {
-  return instructions.trim().split(/\r?\n/u).find((line) => line.trim())?.trim() ?? "";
+  return (
+    instructions
+      .trim()
+      .split(/\r?\n/u)
+      .find((line) => line.trim())
+      ?.trim() ?? ""
+  );
 }
 
 /** Saves the access draft against the stored access, rebased over changes made elsewhere. */
@@ -792,7 +849,10 @@ async function saveAccessDraft(
   current: BotAccessDraft,
   start: BotAccessDraft,
 ): Promise<BotAccessDraft> {
-  const [state, readCatalog] = await Promise.all([botsApi.getBotAccess(botId), botsApi.getCapabilityCatalog(botId)]);
+  const [state, readCatalog] = await Promise.all([
+    botsApi.getBotAccess(botId),
+    botsApi.getCapabilityCatalog(botId),
+  ]);
   if (!state) throw new Error("This Bot’s settings couldn’t be read.");
   let latestCatalog = readCatalog;
   const authoritative = accessDraftFromState(state, latestCatalog);
@@ -809,7 +869,11 @@ async function saveAccessDraft(
   if (botAccessDiffers(update, state)) {
     // The answer is the saved access view alone: it takes the access query's
     // `access` now, and the model choices beside it reread in the background.
-    const saved = await botsApi.updateBotAccess({ botId, expectedRevision: state.access.revision, access: update });
+    const saved = await botsApi.updateBotAccess({
+      botId,
+      expectedRevision: state.access.revision,
+      access: update,
+    });
     qc.setQueryData<BotAccessState>(queryKeys.botAccess(botId), { ...state, access: saved });
     void qc.invalidateQueries({ queryKey: queryKeys.botAccess(botId) });
   } else {
@@ -851,10 +915,16 @@ export function BotAdvancedTab({
   const [restored, setRestored] = React.useState(kept.current !== undefined);
   const nameEdit = externalNameDraft.nameEdit;
   const setNameEdit = externalNameDraft.onNameChange;
-  const [descriptionEdit, setDescriptionEdit] = React.useState<string | null>(kept.current?.description ?? null);
-  const [thinkingEdit, setThinkingEdit] = React.useState<BotRoutineThinkingLevel | null>(kept.current?.thinking ?? null);
+  const [descriptionEdit, setDescriptionEdit] = React.useState<string | null>(
+    kept.current?.description ?? null,
+  );
+  const [thinkingEdit, setThinkingEdit] = React.useState<BotRoutineThinkingLevel | null>(
+    kept.current?.thinking ?? null,
+  );
   const [draft, setDraft] = React.useState<BotAccessDraft | null>(kept.current?.access ?? null);
-  const [baseline, setBaseline] = React.useState<BotAccessDraft | null>(kept.current?.accessBaseline ?? null);
+  const [baseline, setBaseline] = React.useState<BotAccessDraft | null>(
+    kept.current?.accessBaseline ?? null,
+  );
   const [saving, setSaving] = React.useState(false);
   const [nameError, setNameError] = React.useState<string | null>(null);
   const nameErrorRef = React.useRef<HTMLParagraphElement | null>(null);
@@ -876,8 +946,10 @@ export function BotAdvancedTab({
   }, [accessQuery.data, accessQuery.isSuccess, catalog, draft]);
 
   const nameDirty = nameEdit !== null && nameEdit.trim() !== bot.name;
-  const descriptionDirty = descriptionEdit !== null && descriptionEdit.trim() !== (bot.description ?? "").trim();
-  const accessChanged = draft !== null && baseline !== null && JSON.stringify(draft) !== JSON.stringify(baseline);
+  const descriptionDirty =
+    descriptionEdit !== null && descriptionEdit.trim() !== (bot.description ?? "").trim();
+  const accessChanged =
+    draft !== null && baseline !== null && JSON.stringify(draft) !== JSON.stringify(baseline);
   const storedThinking = bot.thinkingLevel ?? "off";
   const thinkingDirty = thinkingEdit !== null && thinkingEdit !== storedThinking;
   const dirty = nameDirty || descriptionDirty || thinkingDirty || accessChanged;
@@ -897,17 +969,36 @@ export function BotAdvancedTab({
       unsavedDrafts.delete(bot.id);
       setRestored(false);
     }
-  }, [accessChanged, baseline, bot.id, descriptionDirty, descriptionEdit, dirty, draft, nameDirty, nameEdit, thinkingDirty, thinkingEdit]);
+  }, [
+    accessChanged,
+    baseline,
+    bot.id,
+    descriptionDirty,
+    descriptionEdit,
+    dirty,
+    draft,
+    nameDirty,
+    nameEdit,
+    thinkingDirty,
+    thinkingEdit,
+  ]);
 
   React.useEffect(() => {
-    if (!sectionRequest || sectionRequest.botId !== bot.id || handledSectionRequestKeys.get(bot.id) === sectionRequest.key) return;
+    if (
+      !sectionRequest ||
+      sectionRequest.botId !== bot.id ||
+      handledSectionRequestKeys.get(bot.id) === sectionRequest.key
+    )
+      return;
     handledSectionRequestKeys.set(bot.id, sectionRequest.key);
     if (sectionRequest.section === "instructions") setInstructionsOpen(true);
     else if (sectionRequest.section === "quiet-hours") setQuietOpen(true);
     else {
       const frame = requestAnimationFrame(() => {
         modelRef.current?.scrollIntoView({ block: "start" });
-        returnFocus([() => modelRef.current?.querySelector<HTMLElement>("button:not([disabled])") ?? null]);
+        returnFocus([
+          () => modelRef.current?.querySelector<HTMLElement>("button:not([disabled])") ?? null,
+        ]);
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -949,7 +1040,11 @@ export function BotAdvancedTab({
         setDraft(saved);
         setBaseline(saved);
       }
-      const patch: { name?: string; description?: string; thinkingLevel?: BotRoutineThinkingLevel } = {};
+      const patch: {
+        name?: string;
+        description?: string;
+        thinkingLevel?: BotRoutineThinkingLevel;
+      } = {};
       if (nameDirty) patch.name = nameEdit!.trim();
       if (descriptionDirty) patch.description = descriptionEdit!.trim();
       if (thinkingDirty) patch.thinkingLevel = thinkingEdit!;
@@ -989,7 +1084,11 @@ export function BotAdvancedTab({
           </Text>
         </Callout>
       ) : null}
-      <NotificationsSection bot={bot} quietButtonRef={quietButtonRef} onOpenQuietHours={() => setQuietOpen(true)} />
+      <NotificationsSection
+        bot={bot}
+        quietButtonRef={quietButtonRef}
+        onOpenQuietHours={() => setQuietOpen(true)}
+      />
       <FieldSet title="Open work">
         <BotOpenWorkRow botId={bot.id} onOpen={() => openPage("open-work")} />
       </FieldSet>
@@ -1008,7 +1107,11 @@ export function BotAdvancedTab({
       </FieldSet>
       <div ref={modelRef} className="scroll-mt-4">
         {failed ? (
-          <Callout color="red" role="alert" className="mb-7 flex-row items-center justify-between gap-4">
+          <Callout
+            color="red"
+            role="alert"
+            className="mb-7 flex-row items-center justify-between gap-4"
+          >
             <div>
               <Text variant="small-strong" color="red">
                 The model and tools couldn’t be loaded
@@ -1036,10 +1139,16 @@ export function BotAdvancedTab({
           <ModelSection
             catalog={catalog}
             draft={draft}
-            thinking={{ supported: thinkingQuery.data, requested: thinkingEdit ?? storedThinking, onChange: setThinkingEdit }}
+            thinking={{
+              supported: thinkingQuery.data,
+              requested: thinkingEdit ?? storedThinking,
+              onChange: setThinkingEdit,
+            }}
             disabled={saving}
             onChange={setDraft}
-            onSetUpModel={() => void navigate({ to: "/settings", search: { section: "providers" } })}
+            onSetUpModel={() =>
+              void navigate({ to: "/settings", search: { section: "providers" } })
+            }
           />
         )}
         <FieldSet>
@@ -1054,7 +1163,6 @@ export function BotAdvancedTab({
       {/* Apple silicon only; renders nothing elsewhere. Its actions confirm and act at once. */}
       <BotComputerSection bot={bot} />
       <PermissionsSection bot={bot} />
-      <TelegramSection bot={bot} />
       <FieldSet title="Instructions">
         <ChevronRow
           buttonRef={instructionsButtonRef}
@@ -1064,7 +1172,10 @@ export function BotAdvancedTab({
         />
       </FieldSet>
       <FieldSet title="How other Bots see it">
-        <Field label="Subtitle" description="A few words under its name. Other Bots read it to know what it helps with.">
+        <Field
+          label="Subtitle"
+          description="A few words under its name. Other Bots read it to know what it helps with."
+        >
           <Input
             aria-label="Subtitle"
             value={descriptionEdit ?? bot.description ?? ""}
@@ -1075,17 +1186,28 @@ export function BotAdvancedTab({
           />
         </Field>
       </FieldSet>
-      {catalog && draft ? <AccessSection catalog={catalog} draft={draft} disabled={saving} onChange={setDraft} /> : null}
+      {catalog && draft ? (
+        <AccessSection catalog={catalog} draft={draft} disabled={saving} onChange={setDraft} />
+      ) : null}
       <BotSpendingSection bot={bot} />
       <FieldSet title="Clear">
-        <ChevronRow label="Forget all" description={`Opens Memory, where you can clear everything ${bot.name} remembers.`} onClick={() => panel.show("memory")} />
+        <ChevronRow
+          label="Forget all"
+          description={`Opens Memory, where you can clear everything ${bot.name} remembers.`}
+          onClick={() => panel.show("memory")}
+        />
         <Field label="Delete Bot" description={`${bot.name}, its chat, memory and routines.`}>
           <Button size="small" variant="destructive" onClick={() => setDeleting(true)}>
             Delete Bot…
           </Button>
         </Field>
       </FieldSet>
-      <Text as="p" variant="small" color="tertiary" className={dirty ? "px-1 pb-3 text-center" : "px-1 pb-5 text-center"}>
+      <Text
+        as="p"
+        variant="small"
+        color="tertiary"
+        className={dirty ? "px-1 pb-3 text-center" : "px-1 pb-5 text-center"}
+      >
         Switches save as you change them and apply from the next message.
       </Text>
       {dirty ? (

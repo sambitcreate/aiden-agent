@@ -38,8 +38,20 @@ import {
 } from "../../follow-through/background-jobs.js";
 import type { JobSockets } from "../../follow-through/listening-ports.js";
 import type { WorkspaceMutationGate } from "../../workspace-mutation-gate.js";
-import { attachRoots, configuredRoots, type CanvasConfig, type CanvasConfigInspection } from "../canvas-config.js";
-import { attachOrigins, deepestRoot, parseAttachUrl, type AttachCheck, type AttachRecheck, type DesignAppAttachDeps } from "./app-attach.js";
+import {
+  attachRoots,
+  configuredRoots,
+  type CanvasConfig,
+  type CanvasConfigInspection,
+} from "../canvas-config.js";
+import {
+  attachOrigins,
+  deepestRoot,
+  parseAttachUrl,
+  type AttachCheck,
+  type AttachRecheck,
+  type DesignAppAttachDeps,
+} from "./app-attach.js";
 import {
   attachConsentKey,
   isDesktopOwner,
@@ -110,8 +122,14 @@ export interface DesignAppJobs {
   getDesign(jobId: string): DesignJobView | undefined;
   designTail(jobId: string): string;
   /** 2c: `roots` maps `attach:<key>` to an attached server's holder pid, answered from a separate socket read (D9, B-B3). */
-  designSockets(jobIds: readonly string[], roots?: ReadonlyMap<string, number>): Promise<Map<string, JobSockets>>;
-  readDesignLog(jobId: string, options: { after: number; maxBytes: number }): Promise<DesignLogRead>;
+  designSockets(
+    jobIds: readonly string[],
+    roots?: ReadonlyMap<string, number>,
+  ): Promise<Map<string, JobSockets>>;
+  readDesignLog(
+    jobId: string,
+    options: { after: number; maxBytes: number },
+  ): Promise<DesignLogRead>;
 }
 
 export interface DesignAppServersDeps {
@@ -119,23 +137,37 @@ export interface DesignAppServersDeps {
   onJobChange(listener: (view: DesignJobView) => void): () => void;
   detect(workspaceRoot: string): Promise<WebAppDetection>;
   readConfig(workspaceRoot: string): Promise<CanvasConfig | null>;
-  saveConfigApp(workspaceRoot: string, app: { root: string; script: string }, signal?: AbortSignal): Promise<"saved" | "unknown-version">;
+  saveConfigApp(
+    workspaceRoot: string,
+    app: { root: string; script: string },
+    signal?: AbortSignal,
+  ): Promise<"saved" | "unknown-version">;
   toolchain(app: DetectedApp): Promise<AppToolchain>;
-  fingerprint(workspaceRoot: string, app: DetectedApp): Promise<LaunchSurfaceRead | LaunchSurfaceProblem>;
+  fingerprint(
+    workspaceRoot: string,
+    app: DetectedApp,
+  ): Promise<LaunchSurfaceRead | LaunchSurfaceProblem>;
   /** Whether the folders a surface read validated are still those folders (`launchDirsUnchanged`). */
   dirsUnchanged(dirs: LaunchSurfaceRead["dirs"]): Promise<boolean>;
   records: DesignAppRecords;
   choosePort(input: { sticky?: number; fallback: number }): Promise<number>;
   osPort(): Promise<number>;
   consent: Pick<DesignAppConsent, "request" | "forgetDecline" | "closeAll" | "isDeclined">;
-  views: { visible(workspaceId: string): number; onPresence(listener: (workspaceId: string, visibleCount: number) => void): () => void };
+  views: {
+    visible(workspaceId: string): number;
+    onPresence(listener: (workspaceId: string, visibleCount: number) => void): () => void;
+  };
   workspace(workspaceId: string): Promise<DesignWorkspace | undefined>;
   gate: Pick<WorkspaceMutationGate, "admit">;
   /** Settles true once the last session's leftover processes are reaped. */
   recoveryReady: Promise<boolean>;
   /** The base environment and the provider key names to scrub from it (D7). */
   launchEnv(): { env: NodeJS.ProcessEnv; providerKeys: Iterable<string> };
-  report(event: { framework: FrameworkId; manager?: PackageManagerName; outcome: "running" | "crashed" | "failed" }): void;
+  report(event: {
+    framework: FrameworkId;
+    manager?: PackageManagerName;
+    outcome: "running" | "crashed" | "failed";
+  }): void;
   /** False when AIDEN_DESIGN_LIVE=0. */
   enabled?(): boolean;
   platform?: NodeJS.Platform;
@@ -163,12 +195,27 @@ export interface DesignAppServersDeps {
 /** What `scaffold` writes, places and reports through; every disk and canvas effect is here. */
 export interface DesignAppScaffoldDeps {
   /** The template from Aiden's bundle, read bounded (S107). */
-  template(): Promise<{ ok: true; files: ReadonlyMap<string, Buffer> } | { ok: false; problem: "template" }>;
+  template(): Promise<
+    { ok: true; files: ReadonlyMap<string, Buffer> } | { ok: false; problem: "template" }
+  >;
   /** Main's first aiden.mock.json (S109). */
-  config(workspaceRoot: string, input: { kind: DesignMockKind; source?: string; shell?: "electron" | "tauri"; reactNative?: boolean }): Promise<MockConfigFile>;
+  config(
+    workspaceRoot: string,
+    input: {
+      kind: DesignMockKind;
+      source?: string;
+      shell?: "electron" | "tauri";
+      reactNative?: boolean;
+    },
+  ): Promise<MockConfigFile>;
   /** The drafted DESIGN.md pair, in memory (S110). */
   draft(workspaceRoot: string, source: string): Promise<MockDesignMd>;
-  write(workspaceRoot: string, folder: string, files: ReadonlyMap<string, Buffer>, options: { admission: { signal: AbortSignal } }): Promise<MockWriteResult>;
+  write(
+    workspaceRoot: string,
+    folder: string,
+    files: ReadonlyMap<string, Buffer>,
+    options: { admission: { signal: AbortSignal } },
+  ): Promise<MockWriteResult>;
   /** E2E only, in an unpackaged build: links a prepared node_modules into the new app, so no install reaches the network. */
   afterWrite?(workspaceRoot: string, folder: string): Promise<void>;
   /**
@@ -176,7 +223,11 @@ export interface DesignAppScaffoldDeps {
    * out from those bytes (`writtenMockLaunchFingerprint`); null for files that
    * can't be a design app. The approval needs the disk read to match it (S107).
    */
-  launchFingerprint(workspaceRoot: string, folder: string, files: ReadonlyMap<string, Buffer>): Promise<string | null>;
+  launchFingerprint(
+    workspaceRoot: string,
+    folder: string,
+    files: ReadonlyMap<string, Buffer>,
+  ): Promise<string | null>;
   /** DESIGN.md's roots forget the workspace's detection, so they see the new app at once (S110). */
   invalidateRoots(workspaceRoot: string): void;
   /** `/` on the canvas (S113, `placeMockHome`). */
@@ -196,11 +247,17 @@ export interface DesignAppScaffoldDeps {
 }
 
 /** Where `/` goes: the person's page on screen (checked by the caller), or the turn's pages (S84). */
-export type DesignAppScaffoldPage = { pageId: string } | { pages: Pick<DesignTurnPages, "resolver" | "show"> };
+export type DesignAppScaffoldPage =
+  | { pageId: string }
+  | { pages: Pick<DesignTurnPages, "resolver" | "show"> };
 
 export type ScaffoldPhase = "card" | "writing" | "app";
 
-type ScaffoldInFlight = { work: Promise<DesignAppScaffoldResult>; phase?: ScaffoldPhase; listeners: Set<(phase: ScaffoldPhase) => void> };
+type ScaffoldInFlight = {
+  work: Promise<DesignAppScaffoldResult>;
+  phase?: ScaffoldPhase;
+  listeners: Set<(phase: ScaffoldPhase) => void>;
+};
 
 export interface DesignAppScaffoldInput {
   workspaceId: string;
@@ -242,7 +299,10 @@ export interface MockOfferInputs {
 /** 3b (S81): how long one app root's route walk is reused. canvas.json is read fresh on every call. */
 export const DESIGN_APP_ROUTES_CACHE_MS = 5_000;
 
-export type DesignAppRoutesResult = AppRouteList | { error: "unknown-root" | "choose-root"; roots: string[] } | { error: "unavailable" };
+export type DesignAppRoutesResult =
+  | AppRouteList
+  | { error: "unknown-root" | "choose-root"; roots: string[] }
+  | { error: "unavailable" };
 
 export interface DesignAppLimits {
   readyIdleMs: number;
@@ -287,7 +347,10 @@ export interface DesignAppConnectInput {
   pid: number;
 }
 
-type StartOutcome = { kind: "ready"; port: number } | { kind: "exited"; view: DesignJobView } | { kind: "problem"; problem: DesignAppProblem };
+type StartOutcome =
+  | { kind: "ready"; port: number }
+  | { kind: "exited"; view: DesignJobView }
+  | { kind: "problem"; problem: DesignAppProblem };
 
 interface ServerWatch {
   jobId: string;
@@ -340,7 +403,10 @@ interface Entry {
   workspaceId: string;
   appRoot: string;
   status: DesignAppStatus;
-  meta: Pick<DesignAppStatus, "framework" | "frameworkLabel" | "manager" | "script" | "startedBy" | "mock">;
+  meta: Pick<
+    DesignAppStatus,
+    "framework" | "frameworkLabel" | "manager" | "script" | "startedBy" | "mock"
+  >;
   queue: Promise<void>;
   attempt?: Attempt;
   server?: ServerWatch;
@@ -420,15 +486,20 @@ function isIpv4Loopback(address: string): boolean {
 /** Loopback URL ports the server printed: the job must also hold one for it to count. */
 function printedPorts(tail: string): number[] {
   const ports: number[] = [];
-  for (const match of tail.matchAll(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{2,5})\b/gu)) ports.push(Number(match[1]));
+  for (const match of tail.matchAll(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{2,5})\b/gu))
+    ports.push(Number(match[1]));
   return ports.reverse();
 }
 
 const keyOf = (workspaceId: string, appRoot: string) => `${workspaceId}\0${appRoot}`;
 
 /** A workspace a dev server may run in: it has a folder, and its access is neither none nor read-only. */
-function runnable(workspace: DesignWorkspace | undefined): workspace is DesignWorkspace & { path: string } {
-  return !!workspace?.path && workspace.permission !== "none" && workspace.permission !== "read-only";
+function runnable(
+  workspace: DesignWorkspace | undefined,
+): workspace is DesignWorkspace & { path: string } {
+  return (
+    !!workspace?.path && workspace.permission !== "none" && workspace.permission !== "read-only"
+  );
 }
 
 export class DesignAppServers {
@@ -436,9 +507,15 @@ export class DesignAppServers {
   /** Every stop() counts here, by key, even for a root with no entry yet, so connect can tell one landed during its checks. */
   private stopTick = 0;
   private readonly stopTicks = new Map<string, number>();
-  private readonly cache = new Map<string, { detection: WebAppDetection; config: CanvasConfig | null }>();
+  private readonly cache = new Map<
+    string,
+    { detection: WebAppDetection; config: CanvasConfig | null }
+  >();
   /** 3b: route walks by `<workspaceId>\0<appRoot>`, with the framework they read and when. */
-  private readonly routeWalks = new Map<string, { at: number; app: RouteApp; walk: Promise<{ patterns: string[]; truncated: boolean } | null> }>();
+  private readonly routeWalks = new Map<
+    string,
+    { at: number; app: RouteApp; walk: Promise<{ patterns: string[]; truncated: boolean } | null> }
+  >();
   private readonly served = new Map<string, Set<string>>();
   /** 3d: each workspace's design app offer as last read, and a toolchain problem its last scaffold hit. */
   private readonly mockOffers = new Map<string, DesignMockOffer>();
@@ -457,7 +534,10 @@ export class DesignAppServers {
   private polling = false;
   private readonly now: () => number;
   private readonly limits: DesignAppLimits;
-  private readonly timers: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
+  private readonly timers: {
+    set(fn: () => void, ms: number): unknown;
+    clear(handle: unknown): void;
+  };
 
   constructor(private readonly deps: DesignAppServersDeps) {
     this.now = deps.now ?? Date.now;
@@ -505,12 +585,16 @@ export class DesignAppServers {
     if (!this.available()) return { error: "unavailable" };
     const workspace = await this.deps.workspace(workspaceId);
     if (!workspace?.path || workspace.permission === "none") return { error: "unavailable" };
-    const cached = this.cache.get(workspaceId) ?? (await this.detectFor(workspace.id, workspace.path));
+    const cached =
+      this.cache.get(workspaceId) ?? (await this.detectFor(workspace.id, workspace.path));
     const config = await this.deps.readConfig(workspace.path).catch(() => null);
     const roots = this.knownRoots(cached.detection, config);
     let root = appRoot;
     if (root === undefined) {
-      if (roots.length !== 1) return roots.length === 0 ? { error: "unknown-root", roots } : { error: "choose-root", roots };
+      if (roots.length !== 1)
+        return roots.length === 0
+          ? { error: "unknown-root", roots }
+          : { error: "choose-root", roots };
       root = roots[0];
     } else if (!roots.includes(root)) {
       return { error: "unknown-root", roots };
@@ -518,10 +602,18 @@ export class DesignAppServers {
     const found = cached.detection.apps.find((app) => app.root === root && app.kind === "web");
     const framework = found?.framework;
     // 3d (S108): a design app's routes follow TanStack's flat-file rules, so the walk keys on the marker too.
-    const routeApp: RouteApp = { ...(framework ? { framework } : {}), ...(found?.mock ? { mock: true as const } : {}) };
+    const routeApp: RouteApp = {
+      ...(framework ? { framework } : {}),
+      ...(found?.mock ? { mock: true as const } : {}),
+    };
     const key = keyOf(workspaceId, root);
     let walk = this.routeWalks.get(key);
-    if (!walk || walk.app.framework !== routeApp.framework || walk.app.mock !== routeApp.mock || this.now() - walk.at > DESIGN_APP_ROUTES_CACHE_MS) {
+    if (
+      !walk ||
+      walk.app.framework !== routeApp.framework ||
+      walk.app.mock !== routeApp.mock ||
+      this.now() - walk.at > DESIGN_APP_ROUTES_CACHE_MS
+    ) {
       const discover = this.deps.discoverRoutes ?? discoverRoutes;
       const promise = discover(workspace.path, root, routeApp).catch(() => null);
       walk = { at: this.now(), app: routeApp, walk: promise };
@@ -533,7 +625,14 @@ export class DesignAppServers {
       appRoot: root,
       ...(framework ? { framework } : {}),
       discovered,
-      ...(entry && (entry.routes || entry.params) ? { config: { ...(entry.routes ? { routes: entry.routes } : {}), ...(entry.params ? { params: entry.params } : {}) } } : {}),
+      ...(entry && (entry.routes || entry.params)
+        ? {
+            config: {
+              ...(entry.routes ? { routes: entry.routes } : {}),
+              ...(entry.params ? { params: entry.params } : {}),
+            },
+          }
+        : {}),
     });
   }
 
@@ -549,11 +648,15 @@ export class DesignAppServers {
   ): Promise<DesignMockOffer | undefined> {
     const before = this.mockOffers.get(workspace.id);
     const offer = await this.readMockOfferNow(workspace, detection);
-    if (options.announce && JSON.stringify(before) !== JSON.stringify(offer)) this.emit(workspace.id);
+    if (options.announce && JSON.stringify(before) !== JSON.stringify(offer))
+      this.emit(workspace.id);
     return offer;
   }
 
-  private async readMockOfferNow(workspace: DesignWorkspace & { path: string }, detection: WebAppDetection): Promise<DesignMockOffer | undefined> {
+  private async readMockOfferNow(
+    workspace: DesignWorkspace & { path: string },
+    detection: WebAppDetection,
+  ): Promise<DesignMockOffer | undefined> {
     const kind = designTarget(detection).kind;
     if (!this.deps.mockInputs || (kind !== "react-nonweb" && kind !== "none")) {
       this.mockOffers.delete(workspace.id);
@@ -564,13 +667,22 @@ export class DesignAppServers {
       this.mockOffers.delete(workspace.id);
       return undefined;
     }
-    const offer = mockOffer(detection, inputs.config, inputs.folders, inputs.patterns, workspace.permission === "none" || workspace.permission === "read-only" ? "read-only" : "write");
+    const offer = mockOffer(
+      detection,
+      inputs.config,
+      inputs.folders,
+      inputs.patterns,
+      workspace.permission === "none" || workspace.permission === "read-only"
+        ? "read-only"
+        : "write",
+    );
     this.mockOffers.set(workspace.id, offer);
     return offer;
   }
 
   private forgetRouteWalks(workspaceId: string): void {
-    for (const key of [...this.routeWalks.keys()]) if (key.startsWith(`${workspaceId}\0`)) this.routeWalks.delete(key);
+    for (const key of [...this.routeWalks.keys()])
+      if (key.startsWith(`${workspaceId}\0`)) this.routeWalks.delete(key);
   }
 
   async start(input: DesignAppStartInput): Promise<DesignAppStatus> {
@@ -578,12 +690,16 @@ export class DesignAppServers {
     if (refusal) return refusal;
     let appRoot = input.appRoot;
     if (appRoot === undefined) {
-      if (!(await this.recovered())) return this.statusWith(input.workspaceId, ".", { problem: "recovery-failed" });
+      if (!(await this.recovered()))
+        return this.statusWith(input.workspaceId, ".", { problem: "recovery-failed" });
       const workspace = await this.deps.workspace(input.workspaceId);
-      if (!runnable(workspace)) return this.statusWith(input.workspaceId, ".", { problem: "no-access" });
+      if (!runnable(workspace))
+        return this.statusWith(input.workspaceId, ".", { problem: "no-access" });
       const cached = await this.detectFor(workspace.id, workspace.path);
-      appRoot = this.toggleRoots(cached.detection, cached.config)[0] ?? attachRoots(cached.config)[0]?.root;
-      if (appRoot === undefined) return this.statusWith(input.workspaceId, ".", { problem: "not-web" });
+      appRoot =
+        this.toggleRoots(cached.detection, cached.config)[0] ?? attachRoots(cached.config)[0]?.root;
+      if (appRoot === undefined)
+        return this.statusWith(input.workspaceId, ".", { problem: "not-web" });
     }
     return this.begin(this.ensure(input.workspaceId, appRoot), input);
   }
@@ -615,7 +731,10 @@ export class DesignAppServers {
     if (refusal) return refusal;
     const entry = this.ensure(input.workspaceId, input.appRoot);
     if (entry.attached) return { ...entry.status, problem: { problem: "already-running" } };
-    return this.begin(entry, { ...input, choose: { ...(input.script !== undefined ? { script: input.script } : {}) } });
+    return this.begin(entry, {
+      ...input,
+      choose: { ...(input.script !== undefined ? { script: input.script } : {}) },
+    });
   }
 
   /**
@@ -631,12 +750,17 @@ export class DesignAppServers {
     if (!entry) return this.start(input);
     if (entry.lastChoose) {
       const { install: _install, ...rest } = input;
-      return this.choose({ ...rest, ...(entry.lastChoose.script !== undefined ? { script: entry.lastChoose.script } : {}) });
+      return this.choose({
+        ...rest,
+        ...(entry.lastChoose.script !== undefined ? { script: entry.lastChoose.script } : {}),
+      });
     }
     const { status } = entry;
     const problem = status.problem?.problem;
     const reinstall =
-      problem === "install-failed" || problem === "install-timeout" || (status.phase === "crashed" && missingModuleHint(status.tail ?? "") !== undefined);
+      problem === "install-failed" ||
+      problem === "install-timeout" ||
+      (status.phase === "crashed" && missingModuleHint(status.tail ?? "") !== undefined);
     return this.restart({ ...input, ...(reinstall ? { install: true } : {}) });
   }
 
@@ -645,8 +769,17 @@ export class DesignAppServers {
    * the person asked. Busy roots (a started server or a pending attempt) are
    * listed but not connectable.
    */
-  async running(input: { workspaceId: string; owner?: DesignAppConsentOwner; permission: WorkspaceGatePermission }): Promise<DesignAppRunningScan> {
-    const refused: DesignAppRunningScan = { workspaceId: input.workspaceId, ok: false, incomplete: false, servers: [] };
+  async running(input: {
+    workspaceId: string;
+    owner?: DesignAppConsentOwner;
+    permission: WorkspaceGatePermission;
+  }): Promise<DesignAppRunningScan> {
+    const refused: DesignAppRunningScan = {
+      workspaceId: input.workspaceId,
+      ok: false,
+      incomplete: false,
+      servers: [],
+    };
     const attach = this.deps.attach;
     if (!attach || this.refusal(input.workspaceId, ".", input)) return refused;
     const workspace = await this.deps.workspace(input.workspaceId);
@@ -654,11 +787,24 @@ export class DesignAppServers {
     const cached = await this.detectFor(workspace.id, workspace.path);
     const busyRoots = new Set(
       [...this.entries.values()]
-        .filter((entry) => entry.workspaceId === workspace.id && (entry.attempt !== undefined || entry.server !== undefined))
+        .filter(
+          (entry) =>
+            entry.workspaceId === workspace.id &&
+            (entry.attempt !== undefined || entry.server !== undefined),
+        )
         .map((entry) => entry.appRoot),
     );
-    const scan = await attach.scan({ workspacePath: workspace.path, roots: this.knownRoots(cached.detection, cached.config), busyRoots });
-    return { workspaceId: input.workspaceId, ok: scan.ok, incomplete: scan.ok ? scan.incomplete : false, servers: scan.ok ? scan.servers : [] };
+    const scan = await attach.scan({
+      workspacePath: workspace.path,
+      roots: this.knownRoots(cached.detection, cached.config),
+      busyRoots,
+    });
+    return {
+      workspaceId: input.workspaceId,
+      ok: scan.ok,
+      incomplete: scan.ok ? scan.incomplete : false,
+      servers: scan.ok ? scan.servers : [],
+    };
   }
 
   /**
@@ -672,27 +818,40 @@ export class DesignAppServers {
     const attach = this.deps.attach;
     if (!attach) return this.statusWith(input.workspaceId, ".", { problem: "unavailable" });
     const workspace = await this.deps.workspace(input.workspaceId);
-    if (!runnable(workspace)) return this.statusWith(input.workspaceId, ".", { problem: "no-access" });
+    if (!runnable(workspace))
+      return this.statusWith(input.workspaceId, ".", { problem: "no-access" });
     const workspacePath = workspace.path;
     // A stop for the root asked for from here on wins, even one that lands while the checks run.
     const begun = this.stopTick;
-    const first = await attach.check({ workspacePath, appRoot: ".", port: input.port, pid: input.pid });
+    const first = await attach.check({
+      workspacePath,
+      appRoot: ".",
+      port: input.port,
+      pid: input.pid,
+    });
     if (!first.ok) return this.statusWith(input.workspaceId, ".", { problem: first.problem });
     // A folder shortened for display can't name a root.
-    if (first.folder.endsWith("…")) return this.statusWith(input.workspaceId, ".", { problem: "attach-not-in-app" });
+    if (first.folder.endsWith("…"))
+      return this.statusWith(input.workspaceId, ".", { problem: "attach-not-in-app" });
     const cached = await this.detectFor(workspace.id, workspacePath);
     const appRoot = deepestRoot(this.knownRoots(cached.detection, cached.config), first.folder);
-    const found = appRoot === "." ? first : await attach.check({ workspacePath, appRoot, port: input.port, pid: first.pid });
+    const found =
+      appRoot === "."
+        ? first
+        : await attach.check({ workspacePath, appRoot, port: input.port, pid: first.pid });
     if (!found.ok) return this.statusWith(input.workspaceId, appRoot, { problem: found.problem });
     const entry = this.ensure(input.workspaceId, appRoot);
     return this.enqueue(entry, async () => {
-      if (entry.attempt || entry.server) return { ...entry.status, problem: { problem: "already-running", started: true } };
+      if (entry.attempt || entry.server)
+        return { ...entry.status, problem: { problem: "already-running", started: true } };
       // A stop asked for while this was checked wins.
       if ((this.stopTicks.get(entry.key) ?? 0) > begun) return { ...entry.status };
       if (entry.attached) this.detach(entry);
       const current = await this.deps.workspace(input.workspaceId);
-      if (!runnable(current)) return this.setPhase(entry, "stopped", { problem: { problem: "no-access" } });
-      if (current.path !== workspacePath) return this.setPhase(entry, "stopped", { problem: { problem: "interrupted" } });
+      if (!runnable(current))
+        return this.setPhase(entry, "stopped", { problem: { problem: "no-access" } });
+      if (current.path !== workspacePath)
+        return this.setPhase(entry, "stopped", { problem: { problem: "interrupted" } });
       entry.url = undefined;
       return this.register(entry, found, workspacePath, "person", cached.detection);
     });
@@ -730,7 +889,10 @@ export class DesignAppServers {
         }
       }
     } else {
-      const created: ScaffoldInFlight = { work: Promise.resolve({ status: "problem", problem: { problem: "interrupted" } }), listeners: new Set(input.onPhase ? [input.onPhase] : []) };
+      const created: ScaffoldInFlight = {
+        work: Promise.resolve({ status: "problem", problem: { problem: "interrupted" } }),
+        listeners: new Set(input.onPhase ? [input.onPhase] : []),
+      };
       const onPhase = (phase: ScaffoldPhase) => {
         created.phase = phase;
         for (const listener of created.listeners) {
@@ -741,7 +903,9 @@ export class DesignAppServers {
           }
         }
       };
-      created.work = this.runScaffold({ ...input, onPhase }).finally(() => this.scaffolds.delete(input.workspaceId));
+      created.work = this.runScaffold({ ...input, onPhase }).finally(() =>
+        this.scaffolds.delete(input.workspaceId),
+      );
       this.scaffolds.set(input.workspaceId, created);
       entry = created;
     }
@@ -765,19 +929,25 @@ export class DesignAppServers {
   }
 
   private scaffoldRefusal(input: DesignAppScaffoldInput): DesignAppProblem | null {
-    if (!this.available() || !this.deps.scaffold || !this.deps.mockInputs) return { problem: "unavailable" };
+    if (!this.available() || !this.deps.scaffold || !this.deps.mockInputs)
+      return { problem: "unavailable" };
     if (!isDesktopOwner(input.owner)) return { problem: "desktop-only" };
-    if (input.permission === "none" || input.permission === "read-only") return { problem: "no-access" };
+    if (input.permission === "none" || input.permission === "read-only")
+      return { problem: "no-access" };
     return null;
   }
 
   private async runScaffold(input: DesignAppScaffoldInput): Promise<DesignAppScaffoldResult> {
-    const problem = (value: DesignAppProblem): DesignAppScaffoldResult => ({ status: "problem", problem: value });
+    const problem = (value: DesignAppProblem): DesignAppScaffoldResult => ({
+      status: "problem",
+      problem: value,
+    });
     const scaffold = this.deps.scaffold;
     if (!scaffold) return problem({ problem: "unavailable" });
     if (!(await this.recovered())) return problem({ problem: "recovery-failed" });
     const workspace = await this.deps.workspace(input.workspaceId);
-    if (!runnable(workspace) || workspace.permission === "read-only") return problem({ problem: "no-access" });
+    if (!runnable(workspace) || workspace.permission === "read-only")
+      return problem({ problem: "no-access" });
     const workspacePath = workspace.path;
     // The person's own ask finds a Node installed since the last look (S112).
     if (input.by === "person") this.deps.clearToolchainCache?.();
@@ -786,11 +956,26 @@ export class DesignAppServers {
     if (!offer) {
       // A workspace with a web app (a design app included) is that app's.
       const existing = designTarget(cached.detection);
-      if (existing.kind === "single" && existing.app.mock) return { status: "existing", root: existing.app.root, app: this.statusWith(workspace.id, existing.app.root) };
+      if (existing.kind === "single" && existing.app.mock)
+        return {
+          status: "existing",
+          root: existing.app.root,
+          app: this.statusWith(workspace.id, existing.app.root),
+        };
       return problem({ problem: "scaffold-refused", why: "has-web-app" });
     }
-    if (offer.offer === "existing") return { status: "existing", root: offer.folder, app: this.statusWith(workspace.id, offer.folder) };
-    if (offer.offer === "refused") return problem({ problem: "scaffold-refused", why: offer.why, ...(offer.folder ? { folder: offer.folder } : {}) });
+    if (offer.offer === "existing")
+      return {
+        status: "existing",
+        root: offer.folder,
+        app: this.statusWith(workspace.id, offer.folder),
+      };
+    if (offer.offer === "refused")
+      return problem({
+        problem: "scaffold-refused",
+        why: offer.why,
+        ...(offer.folder ? { folder: offer.folder } : {}),
+      });
     const kind: DesignMockKind = offer.offer;
     const folder = offer.folder;
 
@@ -815,14 +1000,28 @@ export class DesignAppServers {
     const cardless = input.by === "aiden" && this.deps.consent.isDeclined(consentKey);
     input.onPhase?.("card");
     // The card's own wait: never the caller's signal (S102).
-    const answer = await this.deps.consent.request({ key: consentKey, by: input.by, request: card, ...(input.owner ? { owner: input.owner } : {}) });
+    const answer = await this.deps.consent.request({
+      key: consentKey,
+      by: input.by,
+      request: card,
+      ...(input.owner ? { owner: input.owner } : {}),
+    });
     if (answer !== "allow") {
       if (answer === "decline" && !cardless) this.reportScaffold(kind, "declined");
-      return problem({ problem: answer === "decline" ? "consent-declined" : answer === "unanswered" ? "consent-unanswered" : "consent-unavailable" });
+      return problem({
+        problem:
+          answer === "decline"
+            ? "consent-declined"
+            : answer === "unanswered"
+              ? "consent-unanswered"
+              : "consent-unavailable",
+      });
     }
 
     input.onPhase?.("writing");
-    const failed = (step: "template" | "changed" | "write" | "verify" | "design-md"): DesignAppScaffoldResult => {
+    const failed = (
+      step: "template" | "changed" | "write" | "verify" | "design-md",
+    ): DesignAppScaffoldResult => {
       this.reportScaffold(kind, "failed");
       return problem({ problem: "scaffold-failed", step });
     };
@@ -838,7 +1037,12 @@ export class DesignAppServers {
     try {
       // The workspace is still there, with the same folder and write access, after the card's wait.
       const current = await this.deps.workspace(workspace.id);
-      if (!runnable(current) || current.path !== workspacePath || current.permission === "read-only") return failed("write");
+      if (
+        !runnable(current) ||
+        current.path !== workspacePath ||
+        current.permission === "read-only"
+      )
+        return failed("write");
       // S103 and S104 again, under the admission (S104 checks twice): the card may have
       // been open for minutes, and the workspace may have changed under it.
       const recheck = await this.detectFor(workspace.id, workspacePath);
@@ -849,7 +1053,11 @@ export class DesignAppServers {
       }
       if (again.offer === "refused") {
         this.reportScaffold(kind, "failed");
-        return problem({ problem: "scaffold-refused", why: again.why, ...(again.folder ? { folder: again.folder } : {}) });
+        return problem({
+          problem: "scaffold-refused",
+          why: again.why,
+          ...(again.folder ? { folder: again.folder } : {}),
+        });
       }
       if (!sameMockOffer(offer, again)) return failed("changed");
       const source = offer.offer === "react-nonweb" ? offer.source : undefined;
@@ -859,7 +1067,10 @@ export class DesignAppServers {
         ...(offer.offer === "react-nonweb" && offer.shell ? { shell: offer.shell } : {}),
         ...(offer.offer === "react-nonweb" && offer.reactNative ? { reactNative: true } : {}),
       });
-      designMd = source !== undefined ? await scaffold.draft(workspacePath, source) : { designMd: "starter", styleSources: [], reason: "no-tokens" };
+      designMd =
+        source !== undefined
+          ? await scaffold.draft(workspacePath, source)
+          : { designMd: "starter", styleSources: [], reason: "no-tokens" };
       if (admission.signal.aborted) return failed("write");
       const files = mockFiles(template.files, config, designMd);
       const result = await scaffold.write(workspacePath, folder, files, { admission });
@@ -878,9 +1089,18 @@ export class DesignAppServers {
         const fresh = await this.detectFor(workspace.id, workspacePath);
         const app = this.resolveApp(fresh.detection, fresh.config, folder);
         if (!app || !app.mock) return false;
-        const [surface, shown] = await Promise.all([this.deps.fingerprint(workspacePath, app), scaffold.launchFingerprint(workspacePath, folder, files)]);
+        const [surface, shown] = await Promise.all([
+          this.deps.fingerprint(workspacePath, app),
+          scaffold.launchFingerprint(workspacePath, folder, files),
+        ]);
         if ("problem" in surface || shown === null) return false;
-        return this.deps.records.approveShown(workspace.id, folder, { script: app.script!, installShown: true }, shown, surface.fingerprint);
+        return this.deps.records.approveShown(
+          workspace.id,
+          folder,
+          { script: app.script!, installShown: true },
+          shown,
+          surface.fingerprint,
+        );
       })().catch(() => false);
       if (!approved) return failed("verify");
     } finally {
@@ -925,7 +1145,8 @@ export class DesignAppServers {
       permission: workspace.permission,
     });
     delete home.onPlacing;
-    let placed: "placed" | "already" | "pending" | "none" = this.homes.get(key) === home ? "pending" : "none";
+    let placed: "placed" | "already" | "pending" | "none" =
+      this.homes.get(key) === home ? "pending" : "none";
     if (placing) {
       const outcome = await placing;
       placed = outcome === "refused" ? "none" : outcome;
@@ -975,7 +1196,11 @@ export class DesignAppServers {
     if (home.attemptsLeft <= 0) this.homes.delete(entry.key);
   }
 
-  async logs(workspaceId: string, appRoot: string, options: { after?: number; run?: string; maxBytes: number }): Promise<DesignAppLogs> {
+  async logs(
+    workspaceId: string,
+    appRoot: string,
+    options: { after?: number; run?: string; maxBytes: number },
+  ): Promise<DesignAppLogs> {
     const entry = this.entries.get(keyOf(workspaceId, appRoot));
     // Aiden doesn't own an attached server's output (D9, B-M4).
     const jobId = entry?.attached ? undefined : entry?.lastJobId;
@@ -986,11 +1211,19 @@ export class DesignAppServers {
       const read = await this.deps.jobs.readDesignLog(jobId, { after, maxBytes });
       if (after <= read.end) return { run: jobId, ...read };
     }
-    return { run: jobId, ...(await this.deps.jobs.readDesignLog(jobId, { after: 0, maxBytes })), truncated: true };
+    return {
+      run: jobId,
+      ...(await this.deps.jobs.readDesignLog(jobId, { after: 0, maxBytes })),
+      truncated: true,
+    };
   }
 
   /** D4: the person turned design mode on; starts the configured roots together, or the single web app. Fire and forget. */
-  designModeEntered(input: { chatId: string; workspaceId: string; owner: DesignAppConsentOwner }): void {
+  designModeEntered(input: {
+    chatId: string;
+    workspaceId: string;
+    owner: DesignAppConsentOwner;
+  }): void {
     void (async () => {
       if (!this.available() || !isDesktopOwner(input.owner)) return;
       if (!(await this.recovered())) return;
@@ -1005,10 +1238,19 @@ export class DesignAppServers {
       ];
       await Promise.all(
         roots.map((appRoot) =>
-          this.start({ workspaceId: workspace.id, appRoot, by: "person", chatId: input.chatId, owner: input.owner, permission: workspace.permission }),
+          this.start({
+            workspaceId: workspace.id,
+            appRoot,
+            by: "person",
+            chatId: input.chatId,
+            owner: input.owner,
+            permission: workspace.permission,
+          }),
         ),
       );
-    })().catch((error: unknown) => this.deps.log?.("design-app-toggle-failed", { error: String(error) }));
+    })().catch((error: unknown) =>
+      this.deps.log?.("design-app-toggle-failed", { error: String(error) }),
+    );
   }
 
   async forgetWorkspace(workspaceId: string): Promise<void> {
@@ -1020,13 +1262,15 @@ export class DesignAppServers {
       await this.halt(entry, { quiet: true });
     }
     for (const entry of entries) this.entries.delete(entry.key);
-    for (const key of [...this.stopTicks.keys()]) if (key.startsWith(`${workspaceId}\0`)) this.stopTicks.delete(key);
+    for (const key of [...this.stopTicks.keys()])
+      if (key.startsWith(`${workspaceId}\0`)) this.stopTicks.delete(key);
     this.served.delete(workspaceId);
     this.cache.delete(workspaceId);
     this.forgetRouteWalks(workspaceId);
     this.mockOffers.delete(workspaceId);
     this.mockProblems.delete(workspaceId);
-    for (const key of [...this.homes.keys()]) if (key.startsWith(`${workspaceId}\0`)) this.homes.delete(key);
+    for (const key of [...this.homes.keys()])
+      if (key.startsWith(`${workspaceId}\0`)) this.homes.delete(key);
     this.deps.consent.closeAll(`${workspaceId}\0`);
     await this.deps.records.forgetWorkspace(workspaceId);
     if (originsGo) this.originsChanged();
@@ -1044,14 +1288,23 @@ export class DesignAppServers {
       if (attached) {
         // While the holder is gone, whatever holds the port isn't the server that was checked (A-m3).
         if (attached.lost || attached.port !== port) continue;
-        const exact = host === "127.0.0.1" ? attached.held.some((address) => address === "127.0.0.1" || address === "::ffff:127.0.0.1") : attached.held.includes("::1");
+        const exact =
+          host === "127.0.0.1"
+            ? attached.held.some(
+                (address) => address === "127.0.0.1" || address === "::ffff:127.0.0.1",
+              )
+            : attached.held.includes("::1");
         if (exact) return { workspaceId: entry.workspaceId, appRoot: entry.appRoot };
         continue;
       }
       const watch = entry.server;
       if (!watch?.running || entry.status.port !== port) continue;
       const held = watch.held.some(
-        (socket) => socket.port === port && (host === "127.0.0.1" ? socket.address === "127.0.0.1" || socket.address === "::ffff:127.0.0.1" : socket.address === "::1"),
+        (socket) =>
+          socket.port === port &&
+          (host === "127.0.0.1"
+            ? socket.address === "127.0.0.1" || socket.address === "::ffff:127.0.0.1"
+            : socket.address === "::1"),
       );
       if (held) return { workspaceId: entry.workspaceId, appRoot: entry.appRoot };
     }
@@ -1095,8 +1348,10 @@ export class DesignAppServers {
     input: { owner?: DesignAppConsentOwner; permission: WorkspaceGatePermission },
   ): DesignAppStatus | undefined {
     if (!this.available()) return this.statusWith(workspaceId, appRoot, { problem: "unavailable" });
-    if (!isDesktopOwner(input.owner)) return this.statusWith(workspaceId, appRoot, { problem: "desktop-only" });
-    if (input.permission === "none" || input.permission === "read-only") return this.statusWith(workspaceId, appRoot, { problem: "no-access" });
+    if (!isDesktopOwner(input.owner))
+      return this.statusWith(workspaceId, appRoot, { problem: "desktop-only" });
+    if (input.permission === "none" || input.permission === "read-only")
+      return this.statusWith(workspaceId, appRoot, { problem: "no-access" });
     return undefined;
   }
 
@@ -1119,7 +1374,12 @@ export class DesignAppServers {
     return entry;
   }
 
-  private blankStatus(workspaceId: string, appRoot: string, app?: DetectedApp, source: DesignAppStatus["source"] = "started"): DesignAppStatus {
+  private blankStatus(
+    workspaceId: string,
+    appRoot: string,
+    app?: DetectedApp,
+    source: DesignAppStatus["source"] = "started",
+  ): DesignAppStatus {
     return {
       workspaceId,
       appRoot,
@@ -1136,8 +1396,14 @@ export class DesignAppServers {
   }
 
   /** The current status with a problem, for an answer that changes nothing. */
-  private statusWith(workspaceId: string, appRoot: string, problem?: DesignAppProblem): DesignAppStatus {
-    const current = this.entries.get(keyOf(workspaceId, appRoot))?.status ?? this.blankStatus(workspaceId, appRoot);
+  private statusWith(
+    workspaceId: string,
+    appRoot: string,
+    problem?: DesignAppProblem,
+  ): DesignAppStatus {
+    const current =
+      this.entries.get(keyOf(workspaceId, appRoot))?.status ??
+      this.blankStatus(workspaceId, appRoot);
     return { ...current, ...(problem ? { problem } : {}) };
   }
 
@@ -1163,23 +1429,38 @@ export class DesignAppServers {
       if (input.choose && entry.stops !== stops) return { promise: this.afterQueued(entry) };
       // An attached root never launches (D1): a start answers the attachment, a choose is refused.
       if (entry.attached) {
-        return { promise: Promise.resolve<DesignAppStatus>(input.choose ? { ...entry.status, problem: { problem: "already-running" } } : { ...entry.status }) };
+        return {
+          promise: Promise.resolve<DesignAppStatus>(
+            input.choose
+              ? { ...entry.status, problem: { problem: "already-running" } }
+              : { ...entry.status },
+          ),
+        };
       }
       if (entry.attempt) {
         const pending = entry.attempt.promise;
         if (!input.choose) return { promise: pending };
-        const resume = () => (entry.stops === stops ? this.begin(entry, input) : this.afterQueued(entry));
+        const resume = () =>
+          entry.stops === stops ? this.begin(entry, input) : this.afterQueued(entry);
         return { promise: pending.then(resume, resume) };
       }
       if (entry.server?.running) {
-        return { promise: input.choose ? this.chooseOverRunning(entry, input) : Promise.resolve({ ...entry.status }) };
+        return {
+          promise: input.choose
+            ? this.chooseOverRunning(entry, input)
+            : Promise.resolve({ ...entry.status }),
+        };
       }
-      const attempt: Attempt = { controller: new AbortController(), promise: Promise.resolve(entry.status) };
+      const attempt: Attempt = {
+        controller: new AbortController(),
+        promise: Promise.resolve(entry.status),
+      };
       entry.attempt = attempt;
       attempt.promise = this.runAttempt(entry, input, attempt)
         .then((status) => {
           // D5: Retry replays a choose that ended with a problem; anything else ending clears it.
-          entry.lastChoose = input.choose && status.phase !== "running" && status.problem ? input.choose : undefined;
+          entry.lastChoose =
+            input.choose && status.phase !== "running" && status.problem ? input.choose : undefined;
           this.attemptEnded(entry, status);
           return status;
         })
@@ -1207,10 +1488,17 @@ export class DesignAppServers {
     await stopping;
     // A stop asked for meanwhile wins: the app stays stopped.
     if (entry.stops !== stops) return this.afterQueued(entry);
-    return this.begin(entry, { ...input, ...(keepPort !== undefined && input.keepPort === undefined ? { keepPort } : {}) });
+    return this.begin(entry, {
+      ...input,
+      ...(keepPort !== undefined && input.keepPort === undefined ? { keepPort } : {}),
+    });
   }
 
-  private async runAttempt(entry: Entry, input: AttemptInput, attempt: Attempt): Promise<DesignAppStatus> {
+  private async runAttempt(
+    entry: Entry,
+    input: AttemptInput,
+    attempt: Attempt,
+  ): Promise<DesignAppStatus> {
     const { controller } = attempt;
     const signal = controller.signal;
     const callerAbort = () => controller.abort(STOP);
@@ -1254,9 +1542,21 @@ export class DesignAppServers {
         if (urlRoot) {
           // Design mode never runs a url root, so it has no script to choose and no launch card (A-m5).
           if (input.choose) throw new End({ problem: "not-web" });
-          return await this.runAttach(entry, input, urlRoot, workspacePath, cached.detection, signal);
+          return await this.runAttach(
+            entry,
+            input,
+            urlRoot,
+            workspacePath,
+            cached.detection,
+            signal,
+          );
         }
-        const app = this.resolveApp(cached.detection, cached.config, entry.appRoot, input.choose?.script);
+        const app = this.resolveApp(
+          cached.detection,
+          cached.config,
+          entry.appRoot,
+          input.choose?.script,
+        );
         if (!app) throw new End({ problem: "not-web" });
         framework = app.framework;
         entry.meta = {
@@ -1275,7 +1575,10 @@ export class DesignAppServers {
         manager = toolchain.manager.name;
         const surface = await race(this.deps.fingerprint(workspacePath, app), signal);
         if ("problem" in surface) throw new End(surface);
-        const installRecord = await race(this.deps.records.installOf(entry.workspaceId, app.installRoot), signal);
+        const installRecord = await race(
+          this.deps.records.installOf(entry.workspaceId, app.installRoot),
+          signal,
+        );
         const install = needsInstall({
           installed: app.installed,
           lockfileLevelsUp: app.packageManager.lockfileLevelsUp,
@@ -1284,19 +1587,29 @@ export class DesignAppServers {
           manager: toolchain.manager.name,
           forced: input.install === true && !installDone,
         });
-        if (install === "outside-workspace") throw new End({ problem: "install-outside-workspace" }, "failed");
+        if (install === "outside-workspace")
+          throw new End({ problem: "install-outside-workspace" }, "failed");
         const willInstall = install === "install";
 
         // Allow approves only what the card showed, and only while it is still what's on disk.
         if (shown) {
           const stored = await race(
-            this.deps.records.approveShown(entry.workspaceId, entry.appRoot, { script: shown.script, installShown: shown.installShown }, shown.fingerprint, surface.fingerprint),
+            this.deps.records.approveShown(
+              entry.workspaceId,
+              entry.appRoot,
+              { script: shown.script, installShown: shown.installShown },
+              shown.fingerprint,
+              surface.fingerprint,
+            ),
             signal,
           );
           shown = undefined;
           if (stored && input.choose) chooseAsked = true;
         }
-        const consent = await race(this.deps.records.consentOf(entry.workspaceId, entry.appRoot), signal);
+        const consent = await race(
+          this.deps.records.consentOf(entry.workspaceId, entry.appRoot),
+          signal,
+        );
         const reason: LaunchConsentCard["reason"] | undefined =
           input.choose && !chooseAsked
             ? "choose"
@@ -1319,24 +1632,43 @@ export class DesignAppServers {
             frameworkLabel: appLabel(app),
             reason,
             runCommand: surface.surface.runArgv.join(" "),
-            ...(willInstall ? { installCommand: (() => {
-              const command = installCommand(app.packageManager);
-              return [command.command, ...command.args].join(" ");
-            })() } : {}),
+            ...(willInstall
+              ? {
+                  installCommand: (() => {
+                    const command = installCommand(app.packageManager);
+                    return [command.command, ...command.args].join(" ");
+                  })(),
+                }
+              : {}),
             scripts: surface.scripts,
             launchFiles: surface.launchFiles,
             savesChoice: input.choose !== undefined,
           };
           if (input.by === "person") this.deps.consent.forgetDecline(entry.key);
           this.setPhase(entry, "consent");
-          const answer = await this.deps.consent.request({ key: entry.key, by: input.by, request: card, ...(input.owner ? { owner: input.owner } : {}), signal });
+          const answer = await this.deps.consent.request({
+            key: entry.key,
+            by: input.by,
+            request: card,
+            ...(input.owner ? { owner: input.owner } : {}),
+            signal,
+          });
           if (signal.aborted) throw new Aborted();
           if (answer !== "allow") {
             throw new End({
-              problem: answer === "decline" ? "consent-declined" : answer === "unanswered" ? "consent-unanswered" : "consent-unavailable",
+              problem:
+                answer === "decline"
+                  ? "consent-declined"
+                  : answer === "unanswered"
+                    ? "consent-unanswered"
+                    : "consent-unavailable",
             });
           }
-          shown = { fingerprint: surface.fingerprint, installShown: willInstall, script: app.script! };
+          shown = {
+            fingerprint: surface.fingerprint,
+            installShown: willInstall,
+            script: app.script!,
+          };
           allowed = true;
           continue;
         }
@@ -1349,7 +1681,14 @@ export class DesignAppServers {
           // The card said Allow saves the choice: without the save, nothing runs.
           let outcome: "saved" | "unknown-version" | "failed";
           try {
-            outcome = await race(this.deps.saveConfigApp(workspacePath, { root: entry.appRoot, script: app.script! }, signal), signal);
+            outcome = await race(
+              this.deps.saveConfigApp(
+                workspacePath,
+                { root: entry.appRoot, script: app.script! },
+                signal,
+              ),
+              signal,
+            );
           } catch (error) {
             if (error instanceof Aborted) throw error;
             outcome = "failed";
@@ -1366,9 +1705,17 @@ export class DesignAppServers {
         const platform = this.deps.platform ?? process.platform;
 
         if (willInstall) {
-          await race(this.deps.records.markInstall(entry.workspaceId, app.installRoot, { state: "started", manager: toolchain.manager.name, lockHash: surface.lockHash }), signal);
+          await race(
+            this.deps.records.markInstall(entry.workspaceId, app.installRoot, {
+              state: "started",
+              manager: toolchain.manager.name,
+              lockHash: surface.lockHash,
+            }),
+            signal,
+          );
           // Last thing before the spawn: the folder is still the one this pass's read validated.
-          if (!(await race(this.deps.dirsUnchanged(surface.dirs), signal))) throw new End({ problem: "interrupted" });
+          if (!(await race(this.deps.dirsUnchanged(surface.dirs), signal)))
+            throw new End({ problem: "interrupted" });
           this.setPhase(entry, "installing");
           const command = installCommand(app.packageManager);
           const job = this.spawn(entry, attempt, {
@@ -1385,37 +1732,76 @@ export class DesignAppServers {
           const ended = await this.waitInstall(job.id, signal);
           if (ended.state !== "exited" || ended.exitCode !== 0) {
             throw new End(
-              { problem: "install-failed", exitCode: ended.exitCode ?? null, tail: lastLines(this.deps.jobs.designTail(job.id), TAIL_LINES, TAIL_CHARS) },
+              {
+                problem: "install-failed",
+                exitCode: ended.exitCode ?? null,
+                tail: lastLines(this.deps.jobs.designTail(job.id), TAIL_LINES, TAIL_CHARS),
+              },
               "failed",
             );
           }
           // An install with no lockfile writes one (A-M1): read the surface again, and when that is all
           // that changed, the consent moves to it and the stamp takes the new lockfile's hash.
           let lockHash = surface.lockHash;
-          const after = await race(this.readSurface(entry, workspacePath, input.choose?.script), signal);
+          const after = await race(
+            this.readSurface(entry, workspacePath, input.choose?.script),
+            signal,
+          );
           if (after) {
             lockHash = after.lockHash;
-            if (consent && consent.fingerprint === surface.fingerprint && installOnlyAddedLockfile(surface.surface, after.surface)) {
+            if (
+              consent &&
+              consent.fingerprint === surface.fingerprint &&
+              installOnlyAddedLockfile(surface.surface, after.surface)
+            ) {
               await race(
-                this.deps.records.approveShown(entry.workspaceId, entry.appRoot, { script: consent.script, installShown: consent.installShown }, after.fingerprint, after.fingerprint),
+                this.deps.records.approveShown(
+                  entry.workspaceId,
+                  entry.appRoot,
+                  { script: consent.script, installShown: consent.installShown },
+                  after.fingerprint,
+                  after.fingerprint,
+                ),
                 signal,
               );
             }
           }
-          await race(this.deps.records.markInstall(entry.workspaceId, app.installRoot, { state: "done", manager: toolchain.manager.name, lockHash }), signal);
+          await race(
+            this.deps.records.markInstall(entry.workspaceId, app.installRoot, {
+              state: "done",
+              manager: toolchain.manager.name,
+              lockHash,
+            }),
+            signal,
+          );
           installDone = true;
           continue;
         }
 
         if (port === undefined || !portChosen) {
-          const sticky = port ?? (await race(this.deps.records.portOf(entry.workspaceId, entry.appRoot), signal));
-          port = await race(this.deps.choosePort({ ...(sticky !== undefined ? { sticky } : {}), fallback: defaultPort(app.framework) }), signal);
+          const sticky =
+            port ??
+            (await race(this.deps.records.portOf(entry.workspaceId, entry.appRoot), signal));
+          port = await race(
+            this.deps.choosePort({
+              ...(sticky !== undefined ? { sticky } : {}),
+              fallback: defaultPort(app.framework),
+            }),
+            signal,
+          );
           portChosen = true;
         }
         const script = app.script!;
-        const plan = launchPlan(app, { [script]: surface.surface.scripts[`app:${script}`] ?? undefined }, port, env, { binDirs, providerKeys: keys, platform });
+        const plan = launchPlan(
+          app,
+          { [script]: surface.surface.scripts[`app:${script}`] ?? undefined },
+          port,
+          env,
+          { binDirs, providerKeys: keys, platform },
+        );
         // Last thing before the spawn: the folder is still the one this pass's read validated.
-        if (!(await race(this.deps.dirsUnchanged(surface.dirs), signal))) throw new End({ problem: "interrupted" });
+        if (!(await race(this.deps.dirsUnchanged(surface.dirs), signal)))
+          throw new End({ problem: "interrupted" });
         this.setPhase(entry, "starting");
         const job = this.spawn(entry, attempt, {
           workspaceId: entry.workspaceId,
@@ -1430,14 +1816,19 @@ export class DesignAppServers {
         if (outcome.kind === "ready") {
           entry.port = outcome.port;
           admission.release();
-          await this.deps.records.setPort(entry.workspaceId, entry.appRoot, outcome.port).catch(() => undefined);
+          await this.deps.records
+            .setPort(entry.workspaceId, entry.appRoot, outcome.port)
+            .catch(() => undefined);
           const watch = entry.server;
           if (!watch || watch.jobId !== job.id || !watch.running) {
             // It stopped or crashed while the port was recorded.
             return { ...entry.status };
           }
           this.serve(entry, outcome.port, watch.held);
-          const status = this.setPhase(entry, "running", { origin: `http://127.0.0.1:${outcome.port}`, port: outcome.port });
+          const status = this.setPhase(entry, "running", {
+            origin: `http://127.0.0.1:${outcome.port}`,
+            port: outcome.port,
+          });
           this.originsChanged();
           report("running");
           return status;
@@ -1465,7 +1856,8 @@ export class DesignAppServers {
       if (entry.server && !entry.server.running) this.clearWatch(entry);
       const jobId = attempt.jobId;
       this.jobWaiters.delete(jobId ?? "");
-      if (jobId && this.deps.jobs.getDesign(jobId)?.state === "running") await this.deps.jobs.stopDesign(jobId).catch(() => undefined);
+      if (jobId && this.deps.jobs.getDesign(jobId)?.state === "running")
+        await this.deps.jobs.stopDesign(jobId).catch(() => undefined);
       if (error instanceof Aborted || signal.aborted) {
         let problem: DesignAppProblem | undefined;
         if (signal.reason === GATE) {
@@ -1476,9 +1868,14 @@ export class DesignAppServers {
       }
       if (error instanceof End) {
         if (error.outcome) report(error.outcome);
-        return this.setPhase(entry, error.phase, { ...error.extra, ...(error.problem ? { problem: error.problem } : {}) });
+        return this.setPhase(entry, error.phase, {
+          ...error.extra,
+          ...(error.problem ? { problem: error.problem } : {}),
+        });
       }
-      this.deps.log?.("design-app-start-failed", { error: error instanceof Error ? error.name : "unknown" });
+      this.deps.log?.("design-app-start-failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
       return this.setPhase(entry, "stopped", { problem: { problem: "unavailable" } });
     } finally {
       input.signal?.removeEventListener("abort", callerAbort);
@@ -1511,20 +1908,42 @@ export class DesignAppServers {
     let shown: Extract<AttachCheck, { ok: true }> | undefined;
     let cards = 0;
     for (;;) {
-      const found = await race(attach.check({ workspacePath, appRoot: entry.appRoot, port: parsed.port }), signal);
+      const found = await race(
+        attach.check({ workspacePath, appRoot: entry.appRoot, port: parsed.port }),
+        signal,
+      );
       if (!found.ok) throw new End({ problem: found.problem });
       const workspaceReal = await race(attach.realpath(workspacePath), signal);
       if (shown) {
-        const same = found.pid === shown.pid && found.processName === shown.processName && found.folder === shown.folder && found.origin === shown.origin;
+        const same =
+          found.pid === shown.pid &&
+          found.processName === shown.processName &&
+          found.folder === shown.folder &&
+          found.origin === shown.origin;
         shown = undefined;
         if (same) {
-          await race(this.deps.records.approveAttach(entry.workspaceId, entry.appRoot, { origin: found.origin, configUrl, workspaceReal }), signal);
+          await race(
+            this.deps.records.approveAttach(entry.workspaceId, entry.appRoot, {
+              origin: found.origin,
+              configUrl,
+              workspaceReal,
+            }),
+            signal,
+          );
           return this.registerChecked(entry, found, workspacePath, input.by, detection);
         }
         if (cards >= ATTACH_CARDS) throw new End({ problem: "attach-unreachable" });
       } else {
-        const record = await race(this.deps.records.attachOf(entry.workspaceId, entry.appRoot), signal);
-        if (record && record.origin === found.origin && record.configUrl === configUrl && record.workspaceReal === workspaceReal) {
+        const record = await race(
+          this.deps.records.attachOf(entry.workspaceId, entry.appRoot),
+          signal,
+        );
+        if (
+          record &&
+          record.origin === found.origin &&
+          record.configUrl === configUrl &&
+          record.workspaceReal === workspaceReal
+        ) {
           return this.registerChecked(entry, found, workspacePath, input.by, detection);
         }
       }
@@ -1541,10 +1960,23 @@ export class DesignAppServers {
       const key = attachConsentKey(entry.workspaceId, entry.appRoot);
       if (input.by === "person") this.deps.consent.forgetDecline(key);
       this.setPhase(entry, "consent");
-      const answer = await this.deps.consent.request({ key, by: input.by, request: card, ...(input.owner ? { owner: input.owner } : {}), signal });
+      const answer = await this.deps.consent.request({
+        key,
+        by: input.by,
+        request: card,
+        ...(input.owner ? { owner: input.owner } : {}),
+        signal,
+      });
       if (signal.aborted) throw new Aborted();
       if (answer !== "allow") {
-        throw new End({ problem: answer === "decline" ? "consent-declined" : answer === "unanswered" ? "consent-unanswered" : "consent-unavailable" });
+        throw new End({
+          problem:
+            answer === "decline"
+              ? "consent-declined"
+              : answer === "unanswered"
+                ? "consent-unanswered"
+                : "consent-unavailable",
+        });
       }
       shown = found;
       cards += 1;
@@ -1574,10 +2006,27 @@ export class DesignAppServers {
     detection: WebAppDetection,
   ): DesignAppStatus {
     const port = Number(new URL(found.origin).port);
-    const app = detection.apps.find((candidate) => candidate.root === entry.appRoot && candidate.kind === "web");
-    entry.meta = { ...(app?.framework ? { framework: app.framework } : {}), frameworkLabel: appLabel(app), startedBy: by };
+    const app = detection.apps.find(
+      (candidate) => candidate.root === entry.appRoot && candidate.kind === "web",
+    );
+    entry.meta = {
+      ...(app?.framework ? { framework: app.framework } : {}),
+      frameworkLabel: appLabel(app),
+      startedBy: by,
+    };
     entry.source = "attached";
-    entry.attached = { pid: found.pid, ppid: found.ppid, ident: found.ident, port, origin: found.origin, held: [...found.held], workspacePath, failedLooks: 0, lostTicks: 0, lost: false };
+    entry.attached = {
+      pid: found.pid,
+      ppid: found.ppid,
+      ident: found.ident,
+      port,
+      origin: found.origin,
+      held: [...found.held],
+      workspacePath,
+      failedLooks: 0,
+      lostTicks: 0,
+      lost: false,
+    };
     this.serveAttached(entry, entry.attached);
     const status = this.setPhase(entry, "running", { origin: found.origin, port });
     this.originsChanged();
@@ -1586,7 +2035,10 @@ export class DesignAppServers {
   }
 
   /** Ends an attachment. It never signals anything: the person's server keeps running (D9, A-m4). */
-  private detach(entry: Entry, options: { problem?: DesignAppProblem; quiet?: boolean } = {}): void {
+  private detach(
+    entry: Entry,
+    options: { problem?: DesignAppProblem; quiet?: boolean } = {},
+  ): void {
     if (!entry.attached) return;
     entry.attached = undefined;
     this.stopPollerIfIdle();
@@ -1600,7 +2052,8 @@ export class DesignAppServers {
     try {
       job = this.deps.jobs.startDesign(input);
     } catch (error) {
-      if (error instanceof BackgroundJobLimitError) throw new End({ problem: "job-limit" }, "failed");
+      if (error instanceof BackgroundJobLimitError)
+        throw new End({ problem: "job-limit" }, "failed");
       throw error;
     }
     attempt.jobId = job.id;
@@ -1637,11 +2090,32 @@ export class DesignAppServers {
   }
 
   /** Waits until the server is ready on a port it holds, exits, or fails its readiness or exposure check (D8, D9). */
-  private watchStart(entry: Entry, jobId: string, planned: number, workspacePath: string, signal: AbortSignal): Promise<StartOutcome> {
+  private watchStart(
+    entry: Entry,
+    jobId: string,
+    planned: number,
+    workspacePath: string,
+    signal: AbortSignal,
+  ): Promise<StartOutcome> {
     return new Promise<StartOutcome>((resolve, reject) => {
-      const watch: ServerWatch = { jobId, planned, workspacePath, running: false, failedReads: 0, outputBytes: 0, held: [] };
+      const watch: ServerWatch = {
+        jobId,
+        planned,
+        workspacePath,
+        running: false,
+        failedReads: 0,
+        outputBytes: 0,
+        held: [],
+      };
       entry.server = watch;
-      const notReady = () => watch.settle?.({ kind: "problem", problem: { problem: "not-ready", tail: lastLines(this.deps.jobs.designTail(jobId), TAIL_LINES, TAIL_CHARS) } });
+      const notReady = () =>
+        watch.settle?.({
+          kind: "problem",
+          problem: {
+            problem: "not-ready",
+            tail: lastLines(this.deps.jobs.designTail(jobId), TAIL_LINES, TAIL_CHARS),
+          },
+        });
       const stopTimers = () => {
         this.timers.clear(watch.idleTimer);
         this.timers.clear(watch.capTimer);
@@ -1673,7 +2147,10 @@ export class DesignAppServers {
       (() =>
         watch.settle?.({
           kind: "problem",
-          problem: { problem: "not-ready", tail: lastLines(this.deps.jobs.designTail(watch.jobId), TAIL_LINES, TAIL_CHARS) },
+          problem: {
+            problem: "not-ready",
+            tail: lastLines(this.deps.jobs.designTail(watch.jobId), TAIL_LINES, TAIL_CHARS),
+          },
         }));
     this.timers.clear(watch.idleTimer);
     watch.idleTimer = this.timers.set(notReady, this.limits.readyIdleMs);
@@ -1683,7 +2160,9 @@ export class DesignAppServers {
 
   private jobChanged(view: DesignJobView): void {
     if (view.state !== "running") this.jobWaiters.get(view.id)?.(view);
-    const entry = [...this.entries.values()].find((candidate) => candidate.server?.jobId === view.id);
+    const entry = [...this.entries.values()].find(
+      (candidate) => candidate.server?.jobId === view.id,
+    );
     const watch = entry?.server;
     if (!entry || !watch) return;
     if (view.state === "running") {
@@ -1698,12 +2177,20 @@ export class DesignAppServers {
     const tail = lastLines(this.deps.jobs.designTail(view.id), TAIL_LINES, TAIL_CHARS);
     this.clearWatch(entry);
     if (view.state === "stopped") this.setPhase(entry, "stopped");
-    else this.setPhase(entry, "crashed", { exitCode: view.exitCode ?? null, ...(view.signal ? { signal: view.signal } : {}), tail });
+    else
+      this.setPhase(entry, "crashed", {
+        exitCode: view.exitCode ?? null,
+        ...(view.signal ? { signal: view.signal } : {}),
+        tail,
+      });
     this.originsChanged();
   }
 
   /** Stops a pending attempt, then the running server. A stop someone asked for leaves no problem. */
-  private async halt(entry: Entry, options: { problem?: DesignAppProblem; quiet?: boolean } = {}): Promise<void> {
+  private async halt(
+    entry: Entry,
+    options: { problem?: DesignAppProblem; quiet?: boolean } = {},
+  ): Promise<void> {
     const attempt = entry.attempt;
     if (attempt) {
       attempt.controller.abort(STOP);
@@ -1720,7 +2207,8 @@ export class DesignAppServers {
     if (entry.server !== watch) return;
     const wasRunning = watch.running;
     this.clearWatch(entry);
-    if (!options.quiet) this.setPhase(entry, "stopped", options.problem ? { problem: options.problem } : {});
+    if (!options.quiet)
+      this.setPhase(entry, "stopped", options.problem ? { problem: options.problem } : {});
     if (wasRunning && !options.quiet) this.originsChanged();
   }
 
@@ -1750,7 +2238,9 @@ export class DesignAppServers {
 
   private ensurePoller(): void {
     if (this.polling) return;
-    const delay = this.watches().some((watch) => !watch.running) ? DESIGN_APP_POLL_STARTING_MS : DESIGN_APP_POLL_RUNNING_MS;
+    const delay = this.watches().some((watch) => !watch.running)
+      ? DESIGN_APP_POLL_STARTING_MS
+      : DESIGN_APP_POLL_RUNNING_MS;
     if (this.pollTimer !== undefined && this.pollDelay <= delay) return;
     if (this.pollTimer !== undefined) this.timers.clear(this.pollTimer);
     this.schedulePoll();
@@ -1760,7 +2250,9 @@ export class DesignAppServers {
     this.pollTimer = undefined;
     const watches = this.watches();
     if (!watches.length && !this.attachedEntries().length) return;
-    this.pollDelay = watches.some((watch) => !watch.running) ? DESIGN_APP_POLL_STARTING_MS : DESIGN_APP_POLL_RUNNING_MS;
+    this.pollDelay = watches.some((watch) => !watch.running)
+      ? DESIGN_APP_POLL_STARTING_MS
+      : DESIGN_APP_POLL_RUNNING_MS;
     this.pollTimer = this.timers.set(() => {
       this.pollTimer = undefined;
       void this.tick();
@@ -1776,24 +2268,38 @@ export class DesignAppServers {
     this.polling = true;
     try {
       const entries = [...this.entries.values()].filter((entry) => entry.server);
-      const attached = this.attachedEntries().map((entry) => ({ entry, watch: entry.attached!, key: `attach:${entry.key}` }));
+      const attached = this.attachedEntries().map((entry) => ({
+        entry,
+        watch: entry.attached!,
+        key: `attach:${entry.key}`,
+      }));
       if (!entries.length && !attached.length) return;
       const ids = entries.map((entry) => entry.server!.jobId);
       const roots = new Map(attached.map(({ watch, key }) => [key, watch.pid]));
       let results: Map<string, JobSockets>;
       try {
-        results = await (roots.size ? this.deps.jobs.designSockets(ids, roots) : this.deps.jobs.designSockets(ids));
+        results = await (roots.size
+          ? this.deps.jobs.designSockets(ids, roots)
+          : this.deps.jobs.designSockets(ids));
       } catch {
         results = new Map();
       }
       for (const entry of entries) {
         const watch = entry.server;
         if (!watch || !ids.includes(watch.jobId)) continue;
-        await this.checkSockets(entry, watch, results.get(watch.jobId) ?? { ok: false, reason: "not read" });
+        await this.checkSockets(
+          entry,
+          watch,
+          results.get(watch.jobId) ?? { ok: false, reason: "not read" },
+        );
       }
       for (const { entry, watch, key } of attached) {
         if (entry.attached !== watch) continue;
-        await this.checkAttached(entry, watch, results.get(key) ?? { ok: false, reason: "not read" });
+        await this.checkAttached(
+          entry,
+          watch,
+          results.get(key) ?? { ok: false, reason: "not read" },
+        );
       }
     } catch (error) {
       this.deps.log?.("design-app-poll-failed", { error: String(error) });
@@ -1815,7 +2321,8 @@ export class DesignAppServers {
     this.noteOutput(watch, this.deps.jobs.getDesign(watch.jobId)?.outputBytes);
     if (!result.ok) {
       // A failed read never marks a server ready; three in a row stop a running one.
-      if (watch.running && ++watch.failedReads >= DESIGN_APP_EXPOSURE_FAILURES) await this.halt(entry, { problem: { problem: "exposure-unknown" } });
+      if (watch.running && ++watch.failedReads >= DESIGN_APP_EXPOSURE_FAILURES)
+        await this.halt(entry, { problem: { problem: "exposure-unknown" } });
       return;
     }
     watch.failedReads = 0;
@@ -1826,19 +2333,27 @@ export class DesignAppServers {
     }
     watch.held = result.sockets.map((socket) => ({ address: socket.address, port: socket.port }));
     if (!watch.running) {
-      const owned = result.sockets.filter((socket) => isIpv4Loopback(socket.address)).map((socket) => socket.port);
-      const port = readyPort({ owned, printed: printedPorts(this.deps.jobs.designTail(watch.jobId)), planned: watch.planned });
+      const owned = result.sockets
+        .filter((socket) => isIpv4Loopback(socket.address))
+        .map((socket) => socket.port);
+      const port = readyPort({
+        owned,
+        printed: printedPorts(this.deps.jobs.designTail(watch.jobId)),
+        planned: watch.planned,
+      });
       if (port !== undefined && watch.settle) {
         watch.running = true;
         watch.settle({ kind: "ready", port });
       }
       return;
     }
-    if (entry.status.port !== undefined && this.serve(entry, entry.status.port, watch.held)) this.originsChanged();
+    if (entry.status.port !== undefined && this.serve(entry, entry.status.port, watch.held))
+      this.originsChanged();
     const workspace = await this.deps.workspace(entry.workspaceId).catch(() => undefined);
     if (entry.server !== watch) return;
     if (!runnable(workspace)) await this.halt(entry, { problem: { problem: "no-access" } });
-    else if (workspace.path !== watch.workspacePath) await this.halt(entry, { problem: { problem: "interrupted" } });
+    else if (workspace.path !== watch.workspacePath)
+      await this.halt(entry, { problem: { problem: "interrupted" } });
   }
 
   /** D9's rules for an attached server, each tick. Every way out detaches; nothing is ever signalled. */
@@ -1862,7 +2377,13 @@ export class DesignAppServers {
       // checks (the same pid included); otherwise it detaches after three ticks.
       watch.lost = true;
       const next = await this.deps.attach
-        ?.rebind({ ppid: watch.ppid, port: watch.port, held: watch.held, workspacePath: watch.workspacePath, appRoot: entry.appRoot })
+        ?.rebind({
+          ppid: watch.ppid,
+          port: watch.port,
+          held: watch.held,
+          workspacePath: watch.workspacePath,
+          appRoot: entry.appRoot,
+        })
         .catch(() => undefined);
       if (entry.attached !== watch) return;
       if (next?.ok) {
@@ -1885,16 +2406,31 @@ export class DesignAppServers {
       this.detach(entry, { problem: { problem: "attach-not-loopback" } });
       return;
     }
-    const held = [...new Set(result.sockets.filter((socket) => socket.port === watch.port).map((socket) => socket.address))];
+    const held = [
+      ...new Set(
+        result.sockets
+          .filter((socket) => socket.port === watch.port)
+          .map((socket) => socket.address),
+      ),
+    ];
     const ipv4 = watch.origin.startsWith("http://127.0.0.1:");
-    if (!held.some((address) => (ipv4 ? address === "127.0.0.1" || address === "::ffff:127.0.0.1" : address === "::1"))) {
+    if (
+      !held.some((address) =>
+        ipv4 ? address === "127.0.0.1" || address === "::ffff:127.0.0.1" : address === "::1",
+      )
+    ) {
       this.detach(entry, { problem: { problem: "attach-unreachable" } });
       return;
     }
     // The identity can't show a same-name exec in place (it keeps the pid, start time and command), so the attach
     // check's folder and job rules run again on every tick, over this tick's subtree. Nothing is signalled.
-    const recheck = await this.deps.attach!
-      .recheck({ holder: watch.pid, subtree: rows.map((row) => row.pid), workspacePath: watch.workspacePath, appRoot: entry.appRoot })
+    const recheck = await this.deps
+      .attach!.recheck({
+        holder: watch.pid,
+        subtree: rows.map((row) => row.pid),
+        workspacePath: watch.workspacePath,
+        appRoot: entry.appRoot,
+      })
       .catch((error: unknown): AttachRecheck => ({ ok: false, reason: String(error) }));
     if (entry.attached !== watch) return;
     if (!recheck.ok) {
@@ -1908,31 +2444,42 @@ export class DesignAppServers {
     const workspace = await this.deps.workspace(entry.workspaceId).catch(() => undefined);
     if (entry.attached !== watch) return;
     if (!runnable(workspace)) this.detach(entry, { problem: { problem: "no-access" } });
-    else if (workspace.path !== watch.workspacePath) this.detach(entry, { problem: { problem: "interrupted" } });
+    else if (workspace.path !== watch.workspacePath)
+      this.detach(entry, { problem: { problem: "interrupted" } });
   }
 
   /** A failed look of an attached server: its socket read or its re-check. Three in a row detach it (D9, B-B3). */
   private failedAttachLook(entry: Entry, watch: AttachWatch): void {
-    if (++watch.failedLooks >= DESIGN_APP_EXPOSURE_FAILURES) this.detach(entry, { problem: { problem: "attach-unreachable" } });
+    if (++watch.failedLooks >= DESIGN_APP_EXPOSURE_FAILURES)
+      this.detach(entry, { problem: { problem: "attach-unreachable" } });
   }
 
   /** D9, B-m6: exactly the loopback origins an attached server holds, plus the localhost alias. True when one was added. */
   private serveAttached(entry: Entry, watch: AttachWatch): boolean {
     const origins = this.served.get(entry.workspaceId) ?? new Set<string>();
     const before = origins.size;
-    for (const origin of attachOrigins(watch.held.map((address) => ({ address, port: watch.port })), watch.port)) origins.add(origin);
+    for (const origin of attachOrigins(
+      watch.held.map((address) => ({ address, port: watch.port })),
+      watch.port,
+    ))
+      origins.add(origin);
     origins.add(`http://localhost:${watch.port}`);
     this.served.set(entry.workspaceId, origins);
     return origins.size > before;
   }
 
   /** Every origin this session served stays an app origin until the workspace is forgotten (3a). True when one was added. */
-  private serve(entry: Entry, port: number, held: ReadonlyArray<{ address: string; port: number }>): boolean {
+  private serve(
+    entry: Entry,
+    port: number,
+    held: ReadonlyArray<{ address: string; port: number }>,
+  ): boolean {
     const origins = this.served.get(entry.workspaceId) ?? new Set<string>();
     const before = origins.size;
     origins.add(`http://127.0.0.1:${port}`);
     origins.add(`http://localhost:${port}`);
-    if (held.some((socket) => socket.port === port && socket.address === "::1")) origins.add(`http://[::1]:${port}`);
+    if (held.some((socket) => socket.port === port && socket.address === "::1"))
+      origins.add(`http://[::1]:${port}`);
     this.served.set(entry.workspaceId, origins);
     return origins.size > before;
   }
@@ -1949,7 +2496,9 @@ export class DesignAppServers {
 
   private activeIn(workspaceId: string): boolean {
     return [...this.entries.values()].some(
-      (entry) => entry.workspaceId === workspaceId && (entry.attempt !== undefined || entry.server !== undefined || entry.attached !== undefined),
+      (entry) =>
+        entry.workspaceId === workspaceId &&
+        (entry.attempt !== undefined || entry.server !== undefined || entry.attached !== undefined),
     );
   }
 
@@ -1961,7 +2510,11 @@ export class DesignAppServers {
         this.presenceTimers.delete(workspaceId);
         if (this.deps.views.visible(workspaceId) > 0) return;
         for (const entry of [...this.entries.values()]) {
-          if (entry.workspaceId === workspaceId && (entry.attempt || entry.server || entry.attached)) void this.stop(workspaceId, entry.appRoot);
+          if (
+            entry.workspaceId === workspaceId &&
+            (entry.attempt || entry.server || entry.attached)
+          )
+            void this.stop(workspaceId, entry.appRoot);
         }
       }, this.limits.graceMs),
     );
@@ -1977,7 +2530,11 @@ export class DesignAppServers {
   // ── Detection and status ──
 
   /** The launch surface read again, for an app that still resolves; undefined otherwise. */
-  private async readSurface(entry: Entry, workspacePath: string, chosen: string | undefined): Promise<LaunchSurfaceRead | undefined> {
+  private async readSurface(
+    entry: Entry,
+    workspacePath: string,
+    chosen: string | undefined,
+  ): Promise<LaunchSurfaceRead | undefined> {
     const cached = await this.detectFor(entry.workspaceId, workspacePath);
     const app = this.resolveApp(cached.detection, cached.config, entry.appRoot, chosen);
     if (!app) return undefined;
@@ -1986,21 +2543,35 @@ export class DesignAppServers {
   }
 
   private async detectFor(workspaceId: string, workspacePath: string) {
-    const [detection, config] = await Promise.all([this.deps.detect(workspacePath), this.deps.readConfig(workspacePath).catch(() => null)]);
+    const [detection, config] = await Promise.all([
+      this.deps.detect(workspacePath),
+      this.deps.readConfig(workspacePath).catch(() => null),
+    ]);
     const cached = { detection, config };
     const before = this.cache.get(workspaceId);
-    if (before && detectionShape(before.detection) !== detectionShape(detection)) this.forgetRouteWalks(workspaceId);
+    if (before && detectionShape(before.detection) !== detectionShape(detection))
+      this.forgetRouteWalks(workspaceId);
     this.cache.set(workspaceId, cached);
     return cached;
   }
 
   /** A web candidate at `appRoot` with a script it may run: the choice's, else a configured one, else 2a's pick. */
-  private resolveApp(detection: WebAppDetection, config: CanvasConfig | null, appRoot: string, chosen?: string): DetectedApp | undefined {
-    const app = detection.apps.find((candidate) => candidate.root === appRoot && candidate.kind === "web");
+  private resolveApp(
+    detection: WebAppDetection,
+    config: CanvasConfig | null,
+    appRoot: string,
+    chosen?: string,
+  ): DetectedApp | undefined {
+    const app = detection.apps.find(
+      (candidate) => candidate.root === appRoot && candidate.kind === "web",
+    );
     if (!app) return undefined;
-    const runnable = (script: string | undefined): script is string => !!script && isSafeScriptName(script) && app.scripts.includes(script);
+    const runnable = (script: string | undefined): script is string =>
+      !!script && isSafeScriptName(script) && app.scripts.includes(script);
     if (chosen !== undefined) return runnable(chosen) ? { ...app, script: chosen } : undefined;
-    const configured = config?.apps.find((entry) => entry.root === appRoot && runnable(entry.script))?.script;
+    const configured = config?.apps.find(
+      (entry) => entry.root === appRoot && runnable(entry.script),
+    )?.script;
     const script = configured ?? app.script;
     return runnable(script) ? { ...app, script } : undefined;
   }
@@ -2016,11 +2587,16 @@ export class DesignAppServers {
     if (configured.length > 0 || urls.size > 0) {
       return configured.filter((root) => {
         const entry = config?.apps.find((candidate) => candidate.root === root && candidate.script);
-        return entry?.script !== undefined && this.resolveApp(detection, null, root, entry.script) !== undefined;
+        return (
+          entry?.script !== undefined &&
+          this.resolveApp(detection, null, root, entry.script) !== undefined
+        );
       });
     }
     const target = designTarget(detection);
-    return target.kind === "single" && this.resolveApp(detection, config, target.app.root) ? [target.app.root] : [];
+    return target.kind === "single" && this.resolveApp(detection, config, target.app.root)
+      ? [target.app.root]
+      : [];
   }
 
   /** The roots a running server's folder can belong to (D6): the candidates, the chosen roots and the url roots. */
@@ -2032,7 +2608,11 @@ export class DesignAppServers {
     return [...roots];
   }
 
-  private setPhase(entry: Entry, phase: DesignAppPhase, extra: Partial<DesignAppStatus> = {}): DesignAppStatus {
+  private setPhase(
+    entry: Entry,
+    phase: DesignAppPhase,
+    extra: Partial<DesignAppStatus> = {},
+  ): DesignAppStatus {
     entry.status = {
       workspaceId: entry.workspaceId,
       appRoot: entry.appRoot,
@@ -2049,7 +2629,8 @@ export class DesignAppServers {
       revision: entry.status.revision + 1,
       ...extra,
     };
-    if (phase === "starting" && this.deps.views.visible(entry.workspaceId) === 0) this.armPresence(entry.workspaceId);
+    if (phase === "starting" && this.deps.views.visible(entry.workspaceId) === 0)
+      this.armPresence(entry.workspaceId);
     if (phase === "running") this.placePendingHome(entry);
     this.emit(entry.workspaceId);
     return { ...entry.status };
@@ -2059,7 +2640,11 @@ export class DesignAppServers {
     const cached = this.cache.get(workspaceId);
     const known = [...this.entries.values()].filter((entry) => entry.workspaceId === workspaceId);
     const apps = known.map((entry) => ({ ...entry.status }));
-    const target: DesignAppsSnapshot["target"] = !this.available() ? "unavailable" : cached ? designTarget(cached.detection).kind : "none";
+    const target: DesignAppsSnapshot["target"] = !this.available()
+      ? "unavailable"
+      : cached
+        ? designTarget(cached.detection).kind
+        : "none";
     const candidates: DesignAppCandidate[] = [];
     let chosen: string[] = [];
     if (cached) {
@@ -2077,13 +2662,26 @@ export class DesignAppServers {
       chosen = configuredRoots(cached.config, cached.detection);
       for (const root of this.toggleRoots(cached.detection, cached.config)) {
         if (known.some((entry) => entry.appRoot === root)) continue;
-        apps.push(this.blankStatus(workspaceId, root, this.resolveApp(cached.detection, cached.config, root)));
+        apps.push(
+          this.blankStatus(
+            workspaceId,
+            root,
+            this.resolveApp(cached.detection, cached.config, root),
+          ),
+        );
       }
       // D7: url roots are listed as attached apps; a refused url says why (B-m4).
       for (const root of attachRoots(cached.config)) {
         if (known.some((entry) => entry.appRoot === root.root)) continue;
-        const app = cached.detection.apps.find((candidate) => candidate.root === root.root && candidate.kind === "web");
-        const blank = this.blankStatus(workspaceId, root.root, app ? { ...app, script: undefined } : undefined, "attached");
+        const app = cached.detection.apps.find(
+          (candidate) => candidate.root === root.root && candidate.kind === "web",
+        );
+        const blank = this.blankStatus(
+          workspaceId,
+          root.root,
+          app ? { ...app, script: undefined } : undefined,
+          "attached",
+        );
         apps.push({
           ...blank,
           ...(root.url !== undefined ? { url: root.url } : {}),
@@ -2091,9 +2689,19 @@ export class DesignAppServers {
         });
       }
     }
-    const offer = this.available() && cached && (target === "react-nonweb" || target === "none") ? this.mockOffers.get(workspaceId) : undefined;
+    const offer =
+      this.available() && cached && (target === "react-nonweb" || target === "none")
+        ? this.mockOffers.get(workspaceId)
+        : undefined;
     const problem = this.mockProblems.get(workspaceId);
-    return { workspaceId, target, apps, candidates, chosen, ...(offer ? { mock: { ...offer, ...(problem ? { problem } : {}) } } : {}) };
+    return {
+      workspaceId,
+      target,
+      apps,
+      candidates,
+      chosen,
+      ...(offer ? { mock: { ...offer, ...(problem ? { problem } : {}) } } : {}),
+    };
   }
 
   private emit(workspaceId: string): void {
@@ -2131,7 +2739,11 @@ export class DesignAppServers {
 
 /** 3b: what a route walk depends on in a detection — each web root, its framework and (3d) the design app marker. */
 function detectionShape(detection: WebAppDetection): string {
-  return JSON.stringify(detection.apps.filter((app) => app.kind === "web").map((app) => [app.root, app.framework ?? null, app.mock === true]));
+  return JSON.stringify(
+    detection.apps
+      .filter((app) => app.kind === "web")
+      .map((app) => [app.root, app.framework ?? null, app.mock === true]),
+  );
 }
 
 /** The design app as detection will see it once written: Vite on npm, in its own install root (S108). */
@@ -2145,7 +2757,12 @@ function mockAppFor(folder: string): DetectedApp {
     script: "dev",
     scripts: ["dev"],
     usesReact: true,
-    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+    packageManager: {
+      name: "npm",
+      source: "lockfile",
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 0,
+    },
     installRoot: folder,
     installed: false,
     mock: true,
@@ -2161,7 +2778,12 @@ function sameMockOffer(
   now: Exclude<DesignMockOffer, { offer: "refused" }>,
 ): boolean {
   if (now.offer !== shown.offer || now.folder !== shown.folder) return false;
-  if (shown.offer === "react-nonweb" && now.offer === "react-nonweb") return now.source === shown.source && now.shell === shown.shell && now.reactNative === shown.reactNative;
+  if (shown.offer === "react-nonweb" && now.offer === "react-nonweb")
+    return (
+      now.source === shown.source &&
+      now.shell === shown.shell &&
+      now.reactNative === shown.reactNative
+    );
   return true;
 }
 
@@ -2173,7 +2795,11 @@ function scaffoldCard(
 ): ScaffoldConsentCard | undefined {
   const pkgBytes = files.get("package.json");
   if (!pkgBytes) return undefined;
-  let pkg: { scripts?: Record<string, unknown>; dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> };
+  let pkg: {
+    scripts?: Record<string, unknown>;
+    dependencies?: Record<string, unknown>;
+    devDependencies?: Record<string, unknown>;
+  };
   try {
     pkg = JSON.parse(pkgBytes.toString("utf8"));
   } catch {
@@ -2181,11 +2807,21 @@ function scaffoldCard(
   }
   const dev = pkg.scripts?.dev;
   if (typeof dev !== "string") return undefined;
-  const packages = [...Object.entries(pkg.dependencies ?? {}), ...Object.entries(pkg.devDependencies ?? {})]
+  const packages = [
+    ...Object.entries(pkg.dependencies ?? {}),
+    ...Object.entries(pkg.devDependencies ?? {}),
+  ]
     .filter((entry): entry is [string, string] => typeof entry[1] === "string")
     .slice(0, MAX_CARD_PACKAGES)
     .map(([name, version]) => ({ name, version }));
-  const shellLabel = offer.offer === "react-nonweb" ? (offer.reactNative ? "React Native" : offer.shell ? SHELL_LABELS[offer.shell] : undefined) : undefined;
+  const shellLabel =
+    offer.offer === "react-nonweb"
+      ? offer.reactNative
+        ? "React Native"
+        : offer.shell
+          ? SHELL_LABELS[offer.shell]
+          : undefined
+      : undefined;
   return {
     kind: "scaffold",
     chatId: input.chatId,

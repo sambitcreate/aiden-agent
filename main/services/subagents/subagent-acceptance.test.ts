@@ -271,7 +271,8 @@ function makeHostShell(options: {
     parentPermission: options.workspace.permission,
     ledger: new SubagentApprovalLedgerV2(),
     journal,
-    currentAuthority: (runId) => (runId === options.authority.runId ? options.authority : undefined),
+    currentAuthority: (runId) =>
+      runId === options.authority.runId ? options.authority : undefined,
     currentWorkspace: async (workspaceId) =>
       workspaceId === options.workspace.id ? options.workspace : undefined,
     validateWorkspace: async () => undefined,
@@ -406,11 +407,9 @@ test("parseSubagentAcceptanceInput and parseSubagentToolRequest fail closed on i
   );
   assert.throws(
     () =>
-      parseSubagentAcceptanceInput(
-        { mode: "checked", unknownField: true },
-        undefined,
-        { allowAcceptanceGates: true },
-      ),
+      parseSubagentAcceptanceInput({ mode: "checked", unknownField: true }, undefined, {
+        allowAcceptanceGates: true,
+      }),
     /plain object/iu,
   );
 });
@@ -498,7 +497,8 @@ test("D7 role-inferred acceptance defaults and attestation parser enforce strict
   // Reviewer verdict parser returns structured verdicts; malformed shapes return undefined.
   assert.ok(ACCEPTANCE_REVIEWER_OUTPUT_SCHEMA);
   assert.equal(
-    parseAcceptanceReviewerVerdict({ verdict: "approve", summary: "Looks good", blockers: [] })?.verdict,
+    parseAcceptanceReviewerVerdict({ verdict: "approve", summary: "Looks good", blockers: [] })
+      ?.verdict,
     "approve",
   );
   assert.equal(
@@ -506,7 +506,11 @@ test("D7 role-inferred acceptance defaults and attestation parser enforce strict
     undefined,
   );
   assert.equal(
-    parseAcceptanceReviewerVerdict({ verdict: "reject", summary: "Missing tests", blockers: ["Add test"] })?.verdict,
+    parseAcceptanceReviewerVerdict({
+      verdict: "reject",
+      summary: "Missing tests",
+      blockers: ["Add test"],
+    })?.verdict,
     "reject",
   );
 });
@@ -567,7 +571,7 @@ test("host verify gate enforces Ask approval, preGrantedShellRunGrant, cleanupCo
       childId: "child-1",
       childLabel: "Edit",
       originalTask: "Edit file",
-      childResult: makeChildResult({ summary: "ACCEPTANCE: passed\n{\"ok\":true,\"token\":\"fake\"}" }),
+      childResult: makeChildResult({ summary: 'ACCEPTANCE: passed\n{"ok":true,"token":"fake"}' }),
       workspaceRoot: wsDir,
       runtime,
       thinkingLevel: "low",
@@ -622,7 +626,10 @@ test("host verify gate enforces Ask approval, preGrantedShellRunGrant, cleanupCo
       token: "[REDACTED CREDENTIAL]",
     });
     assert.equal(approvedShell.approvalRequests.length, 1);
-    assert.equal(approvedShell.effectFinishes[approvedShell.effectFinishes.length - 1]?.state, "completed");
+    assert.equal(
+      approvedShell.effectFinishes[approvedShell.effectFinishes.length - 1]?.state,
+      "completed",
+    );
 
     // 3. Ask mode with preGrantedShellRunGrant skips duplicate prompt.
     const preAuth = makeAuthority(askWs, { runId: "run-pregranted", execution: "foreground" });
@@ -817,7 +824,9 @@ test("independent read-only reviewer enforces isolation, zero recursion, abort p
     });
     assert.equal(rejected.status, "rejected");
     assert.equal(rejected.result.status, "failed");
-    assert.ok(rejected.result.acceptanceBlockers?.some((b) => b.includes("Add unit test for empty input")));
+    assert.ok(
+      rejected.result.acceptanceBlockers?.some((b) => b.includes("Add unit test for empty input")),
+    );
 
     // 2b. Approving reviewer with non-empty blockers MUST still be rejected!
     const contradictory = await evaluateSubagentAcceptanceGate({
@@ -884,10 +893,18 @@ test("independent read-only reviewer enforces isolation, zero recursion, abort p
 test("V2 snapshot monotonicity, V1 rollback stripping, and V2 store acceptanceRecords persistence + deleteChat purge", async () => {
   // 1. V2 snapshot monotonicity and V1 rollback stripping.
   const s1 = parseSubagentRunSnapshotV2(
-    makeSnapshotV2({ revision: 2, milestones: ["reading", "verifying"], acceptanceStatus: "pending" }),
+    makeSnapshotV2({
+      revision: 2,
+      milestones: ["reading", "verifying"],
+      acceptanceStatus: "pending",
+    }),
   );
   const s2 = parseSubagentRunSnapshotV2(
-    makeSnapshotV2({ revision: 3, milestones: ["reading", "verifying"], acceptanceStatus: "pending_review" }),
+    makeSnapshotV2({
+      revision: 3,
+      milestones: ["reading", "verifying"],
+      acceptanceStatus: "pending_review",
+    }),
   );
   const s3 = parseSubagentRunSnapshotV2(
     makeSnapshotV2({
@@ -1278,10 +1295,12 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
       },
       dummyHosts,
     );
-    assert.deepEqual(
-      assembledAsk.tools.map((t) => t.name).sort(),
-      ["glob", "grep", "list_dir", "read_file"],
-    );
+    assert.deepEqual(assembledAsk.tools.map((t) => t.name).sort(), [
+      "glob",
+      "grep",
+      "list_dir",
+      "read_file",
+    ]);
     assert.equal(assembledAsk.workspaceWriteApprovalBindings.length, 0);
     assert.equal(assembledAsk.shellApprovalBindings.length, 0);
     assert.equal(assembledAsk.outboundApprovalBindings.length, 0);
@@ -1301,7 +1320,10 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
 
     // Security #4: workspace.folderPath !== workspaceRoot fails closed before approval/dispatch.
     const mismatchedWs = makeWorkspace(otherDir, "ask");
-    const mismatchAuth = makeAuthority(mismatchedWs, { runId: "run-sec4-mismatch", execution: "foreground" });
+    const mismatchAuth = makeAuthority(mismatchedWs, {
+      runId: "run-sec4-mismatch",
+      execution: "foreground",
+    });
     let mismatchRan = false;
     const mismatchShell = makeHostShell({
       workspace: mismatchedWs,
@@ -1412,7 +1434,10 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
     });
     await approvalOpened;
     // Stop/revoke while approval is pending, then resolve approval as true.
-    await revokeRuntime.stopForChat({ chatId: "chat-acc", workspaceId: askWs.id }, "run-sec2-revoke");
+    await revokeRuntime.stopForChat(
+      { chatId: "chat-acc", workspaceId: askWs.id },
+      "run-sec2-revoke",
+    );
     resolvePendingApproval?.(true);
     const revokedRun = await revokeSettled;
     assert.equal(shellDispatchedAfterRevoke, false);
@@ -1457,7 +1482,13 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
     let capturedDetachedHostShell: SubagentAcceptanceHostShellDependencies | undefined;
     let capturedLaunchedHostShell: SubagentAcceptanceHostShellDependencies | undefined;
     const fakeBgRuntime = {
-      launch: async (launchInput: { execution: { acceptanceHostShell?: SubagentAcceptanceHostShellDependencies; detachedRunner?: unknown }; prepared: { snapshot: SubagentRunSnapshotV2 } }) => {
+      launch: async (launchInput: {
+        execution: {
+          acceptanceHostShell?: SubagentAcceptanceHostShellDependencies;
+          detachedRunner?: unknown;
+        };
+        prepared: { snapshot: SubagentRunSnapshotV2 };
+      }) => {
         if (launchInput.execution.detachedRunner) {
           capturedDetachedHostShell = launchInput.execution.acceptanceHostShell;
         } else {
@@ -1516,7 +1547,10 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
           : undefined,
     });
     await fullBridge.detachRun("run-fg-gate");
-    assert.ok(capturedDetachedHostShell, "detached foreground gate run must receive acceptanceHostShell");
+    assert.ok(
+      capturedDetachedHostShell,
+      "detached foreground gate run must receive acceptanceHostShell",
+    );
     assert.equal(capturedDetachedHostShell.workspace.folderPath, wsDir);
 
     // Detached run without a worktree record must NOT spoof folderPath when target.workspaceRoot drifts.
@@ -1538,7 +1572,10 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
       chatExists: async () => true,
       backgroundRuntime: {
         ...fakeBgRuntime,
-        launch: async (launchInput: { execution: { acceptanceHostShell?: SubagentAcceptanceHostShellDependencies }; prepared: { snapshot: SubagentRunSnapshotV2 } }) => {
+        launch: async (launchInput: {
+          execution: { acceptanceHostShell?: SubagentAcceptanceHostShellDependencies };
+          prepared: { snapshot: SubagentRunSnapshotV2 };
+        }) => {
           capturedDriftedHostShell = launchInput.execution.acceptanceHostShell;
           return {
             accepted: true as const,
@@ -1591,9 +1628,14 @@ test("Round 2 security fixes: reviewer read-only tools, live runtime revocation 
           },
         ],
       },
-      identities: [{ runId: "run-full-bg-1", childId: "child-full-bg-1", groupId: "group-full-bg" }],
+      identities: [
+        { runId: "run-full-bg-1", childId: "child-full-bg-1", groupId: "group-full-bg" },
+      ],
     });
-    assert.ok(capturedLaunchedHostShell, "Full-mode background launch without requestApproval must receive acceptanceHostShell");
+    assert.ok(
+      capturedLaunchedHostShell,
+      "Full-mode background launch without requestApproval must receive acceptanceHostShell",
+    );
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(otherDir, { recursive: true, force: true });
@@ -1726,7 +1768,11 @@ test("Round 2 blast-radius fixes: foreground/background SubagentRunStoreV2 manif
       ],
     });
     await projector.flush();
-    assert.equal(upsertError, undefined, `SubagentRunStoreV2 upsert must not reject: ${String(upsertError)}`);
+    assert.equal(
+      upsertError,
+      undefined,
+      `SubagentRunStoreV2 upsert must not reject: ${String(upsertError)}`,
+    );
     assert.match(fgFormatted, /Acceptance: accepted/u);
     assert.match(fgFormatted, /Structured Output \(host_gate\): valid/u);
     const persistedSnapshots = await v2Store.listByChat("chat-blast");
@@ -2009,7 +2055,11 @@ test("Round 2 blast-radius fixes: foreground/background SubagentRunStoreV2 manif
       tasks: [{ role: "implementer", label: "No-Shell Writer", task: "Edit file" }],
     });
     await noShellProjector.flush();
-    assert.equal(noShellUpsertError, undefined, `No-shell upsert failed: ${String(noShellUpsertError)}`);
+    assert.equal(
+      noShellUpsertError,
+      undefined,
+      `No-shell upsert failed: ${String(noShellUpsertError)}`,
+    );
     assert.match(noShellFormatted, /Acceptance: accepted/u);
     const noShellSnaps = await v2Store.listByChat("chat-blast-noshell");
     assert.equal(noShellSnaps.length, 1);

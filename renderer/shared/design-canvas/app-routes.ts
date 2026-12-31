@@ -47,7 +47,13 @@ function segmentParam(segment: string): RouteParam | null | undefined {
 const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/iu;
 
 function patternSegments(value: string): string[] | null {
-  if (typeof value !== "string" || !value.startsWith("/") || value.includes("?") || value.includes("#")) return null;
+  if (
+    typeof value !== "string" ||
+    !value.startsWith("/") ||
+    value.includes("?") ||
+    value.includes("#")
+  )
+    return null;
   if (value === "/") return [];
   const segments = value.slice(1).split("/");
   for (const segment of segments) {
@@ -85,7 +91,9 @@ export function isConcreteRoute(value: string): boolean {
   if (!isAppRoute(value) || value.includes("[") || value.includes("]")) return false;
   const query = value.search(/[?#]/u);
   const segments = (query < 0 ? value : value.slice(0, query)).slice(1).split("/");
-  return segments.every((segment, index) => (segment === "" ? index === segments.length - 1 : !DOT_SEGMENT.test(segment)));
+  return segments.every((segment, index) =>
+    segment === "" ? index === segments.length - 1 : !DOT_SEGMENT.test(segment),
+  );
 }
 
 /** The parameters of a pattern, in order; `[]` for a concrete route or a non-pattern. */
@@ -129,7 +137,9 @@ export function fillRoute(pattern: string, values: Record<string, string>): stri
       out.push(segment);
       continue;
     }
-    const value = Object.prototype.hasOwnProperty.call(values, param.name) ? values[param.name] : undefined;
+    const value = Object.prototype.hasOwnProperty.call(values, param.name)
+      ? values[param.name]
+      : undefined;
     if (param.optional && (value === undefined || value === "")) continue;
     if (typeof value !== "string" || !isParamValue(value, param.catchAll)) return null;
     out.push(...value.split("/").map((part) => encodeURIComponent(part)));

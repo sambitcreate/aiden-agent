@@ -89,8 +89,6 @@ export interface HookMatcherGroup {
   hooks: HookCommandHandler[];
 }
 
-export type HooksConfig = Partial<Record<HookEvent, HookMatcherGroup[]>>;
-
 /** One hook after parsing: a single handler with its event, matcher and scope. */
 export interface HookDefinition {
   /** Stable id: `${scopeKey}:${event}:${index}` style, stable across reloads of the same file. */
@@ -219,10 +217,16 @@ export interface HookDispatchContext {
    * the model. Without it they reach only the hook's run log.
    */
   reportAsync?: (lines: string[]) => void;
+  /** Kill a hook's process group if this process exits while the hook still runs. */
+  killOnExit?: boolean;
 }
 
 export interface HookDispatcher {
-  dispatch(event: HookEvent, payload: HookPayload, context: HookDispatchContext): Promise<HookOutcome>;
+  dispatch(
+    event: HookEvent,
+    payload: HookPayload,
+    context: HookDispatchContext,
+  ): Promise<HookOutcome>;
   /** True when at least one active hook could match; lets callers skip building payloads. */
   hasHooks(event: HookEvent, scopes: HookScope[], toolName?: string): boolean;
 }

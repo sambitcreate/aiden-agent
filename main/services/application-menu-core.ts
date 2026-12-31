@@ -52,10 +52,7 @@ export function applicationMenuTemplate({
   /** Commands the renderer can run now; null until it says, when all are enabled. */
   available?: ReadonlySet<string> | null;
 }): MenuItemConstructorOptions[] {
-  const commandItem = (
-    label: string,
-    commandId: string,
-  ): MenuItemConstructorOptions => ({
+  const commandItem = (label: string, commandId: string): MenuItemConstructorOptions => ({
     label,
     accelerator: platformMenuAccelerator(bindings[commandId], platform),
     click: () => actions.deliverCommand(commandId),
@@ -79,10 +76,7 @@ export function applicationMenuTemplate({
     commandItem("New Chat", "chat.new"),
     commandItem("New Chat in…", "chat.newIn"),
     commandItem("Open Folder…", "workspace.openFolder"),
-    commandItem(
-      "Open Workspace in Preferred Editor",
-      "workspace.openPreferredEditor",
-    ),
+    commandItem("Open Workspace in Preferred Editor", "workspace.openPreferredEditor"),
   ];
   if (platform !== "darwin") {
     fileItems.push(
@@ -182,6 +176,7 @@ export function applicationMenuTemplate({
         shownItem("Compact", "chat.compact"),
         shownItem("Export", "chat.export"),
         shownItem("Copy Last Reply", "chat.copyLatest"),
+        shownItem("Copy Chat Link", "chat.copyLink"),
         shownItem("Chat Details", "chat.details"),
         shownItem("Change Folder Access", "workspace.access"),
         { type: "separator" },

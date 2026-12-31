@@ -274,7 +274,9 @@ export function isDeviceNodeExecutable(
   return isStandaloneNodeExecutable(candidate, env, { minMajor: 22, appExecutable, isElectron });
 }
 
-export function defaultDeviceNodeResolutionDeps(env: NodeJS.ProcessEnv = process.env): NpmResolutionDeps {
+export function defaultDeviceNodeResolutionDeps(
+  env: NodeJS.ProcessEnv = process.env,
+): NpmResolutionDeps {
   const nodeLookup = loginShellCommandLookup({ env, maxBuffer: 16_384 });
   return {
     env,

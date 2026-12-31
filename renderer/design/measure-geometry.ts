@@ -5,13 +5,22 @@
 import type { DesignGaps } from "../shared/design-canvas/inspect-values";
 
 export type Box = { left: number; top: number; right: number; bottom: number };
-export type MeasureSegment = { x: number; y: number; length: number; vertical: boolean; value: number };
+export type MeasureSegment = {
+  x: number;
+  y: number;
+  length: number;
+  vertical: boolean;
+  value: number;
+};
 
 /** The lines between the selected box and the target, labelled with the gaps' values. */
 export function measureSegments(selected: Box, target: Box, gaps: DesignGaps): MeasureSegment[] {
   const midX = (selected.left + selected.right) / 2;
   const midY = (selected.top + selected.bottom) / 2;
-  const across = (from: number, to: number) => ({ start: Math.min(from, to), length: Math.abs(to - from) });
+  const across = (from: number, to: number) => ({
+    start: Math.min(from, to),
+    length: Math.abs(to - from),
+  });
   if (gaps.kind === "inside") {
     const top = across(target.top, selected.top);
     const bottom = across(selected.bottom, target.bottom);
@@ -32,12 +41,30 @@ export function measureSegments(selected: Box, target: Box, gaps: DesignGaps): M
     return end > start ? (start + end) / 2 : fallback;
   };
   if (gaps.horizontal !== null) {
-    const span = target.left >= selected.right ? across(selected.right, target.left) : across(target.right, selected.left);
-    segments.push({ x: span.start, y: band(selected.top, selected.bottom, target.top, target.bottom, midY), length: span.length, vertical: false, value: gaps.horizontal });
+    const span =
+      target.left >= selected.right
+        ? across(selected.right, target.left)
+        : across(target.right, selected.left);
+    segments.push({
+      x: span.start,
+      y: band(selected.top, selected.bottom, target.top, target.bottom, midY),
+      length: span.length,
+      vertical: false,
+      value: gaps.horizontal,
+    });
   }
   if (gaps.vertical !== null) {
-    const span = target.top >= selected.bottom ? across(selected.bottom, target.top) : across(target.bottom, selected.top);
-    segments.push({ x: band(selected.left, selected.right, target.left, target.right, midX), y: span.start, length: span.length, vertical: true, value: gaps.vertical });
+    const span =
+      target.top >= selected.bottom
+        ? across(selected.bottom, target.top)
+        : across(target.bottom, selected.top);
+    segments.push({
+      x: band(selected.left, selected.right, target.left, target.right, midX),
+      y: span.start,
+      length: span.length,
+      vertical: true,
+      value: gaps.vertical,
+    });
   }
   return segments;
 }

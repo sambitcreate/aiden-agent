@@ -4,14 +4,22 @@
 // workspace page's.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
+import {
+  emitBotTestNotification,
+  installBotTestIpc,
+  type BotTestIpcCall,
+} from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
-import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import {
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "../shared/design-canvas/schema";
 import type { DesignAppsSnapshot } from "../shared/design-app";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { resetDesignAppChipForTests } from "./design-app-chip";
@@ -20,7 +28,8 @@ import { resetDesignBoardClientForTests } from "./design-board-client";
 // The canvas imports React Flow's CSS, which Node cannot load; tests get an empty module.
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
     return next(specifier, context);
   },
 });
@@ -67,7 +76,17 @@ const running: DesignAppsSnapshot = {
   workspaceId: "workspace-1",
   target: "single",
   apps: [
-    { workspaceId: "workspace-1", appRoot: ".", source: "started", frameworkLabel: "Vite", phase: "running", since: 1, origin: ORIGIN, port: 5173, revision: 2 },
+    {
+      workspaceId: "workspace-1",
+      appRoot: ".",
+      source: "started",
+      frameworkLabel: "Vite",
+      phase: "running",
+      since: 1,
+      origin: ORIGIN,
+      port: 5173,
+      revision: 2,
+    },
   ],
   candidates: [],
   chosen: [],
@@ -101,7 +120,17 @@ function setup(
 
 function measureCanvasAt1000x800() {
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 0, y: 0, top: 0, left: 0, width: 1000, height: 800, right: 1000, bottom: 800, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 1000,
+      height: 800,
+      right: 1000,
+      bottom: 800,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
 }
 
@@ -109,13 +138,30 @@ async function mount(options: { designLive?: boolean } = {}) {
   // Frames go live only inside a measured view.
   measureCanvasAt1000x800();
   render(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={false} />
+    <AppCapabilitiesProvider
+      capabilities={{
+        ...DISABLED_APP_CAPABILITIES,
+        designMode: true,
+        designLive: options.designLive ?? true,
+      }}
+    >
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DesignCanvasRegion
+          chatId="chat-1"
+          workspaceId="workspace-1"
+          width={1000}
+          placement="split"
+          hidden={false}
+        />
       </QueryClientProvider>
     </AppCapabilitiesProvider>,
   );
-  await waitFor(() => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true), WAIT);
+  await waitFor(
+    () => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true),
+    WAIT,
+  );
   const region = screen.getByRole("region", { name: "Design canvas" });
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -150,7 +196,15 @@ test("double-click or Enter enters an app frame; the page's Esc or the canvas's 
   await waitFor(() => assert.equal(appIframe()!.hasAttribute("inert"), false));
   // Esc inside the entered page reaches the canvas through the bridge.
   const { guest } = giveWindow(appIframe()!);
-  act(() => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:escape" }, source: guest, origin: ORIGIN })));
+  act(() =>
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-app:escape" },
+        source: guest,
+        origin: ORIGIN,
+      }),
+    ),
+  );
   await waitFor(() => assert.equal(appIframe()!.hasAttribute("inert"), true));
   assert.equal(document.activeElement === region, true, "the next key goes to the canvas");
 
@@ -163,20 +217,46 @@ test("double-click or Enter enters an app frame; the page's Esc or the canvas's 
 });
 
 test("while presenting, an app frame stays inert and the arrows still step the presentation", async () => {
-  const note: DesignFrame = { id: "n1", kind: "note", title: "Sticky", x: 0, y: 600, w: 240, h: 160, text: "hi", pageId: "page-1", createdBy: "person" };
+  const note: DesignFrame = {
+    id: "n1",
+    kind: "note",
+    title: "Sticky",
+    x: 0,
+    y: 600,
+    w: 240,
+    h: 160,
+    text: "hi",
+    pageId: "page-1",
+    createdBy: "person",
+  };
   setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame, note] });
   const region = await mount();
   await liveAppIframe();
   fireEvent.click(screen.getByRole("button", { name: "Present this page" }));
   const bar = await screen.findByRole("toolbar", { name: "Presentation" });
-  assert.equal(appIframe()?.hasAttribute("inert") ?? true, true, "presenting doesn't enter the app");
+  assert.equal(
+    appIframe()?.hasAttribute("inert") ?? true,
+    true,
+    "presenting doesn't enter the app",
+  );
   assert.ok(bar.textContent?.includes("1 of 2"));
   region.focus();
   fireEvent.keyDown(region, { key: "ArrowRight", code: "ArrowRight" });
-  await waitFor(() => assert.ok(screen.getByRole("toolbar", { name: "Presentation" }).textContent?.includes("2 of 2")));
+  await waitFor(() =>
+    assert.ok(
+      screen.getByRole("toolbar", { name: "Presentation" }).textContent?.includes("2 of 2"),
+    ),
+  );
 });
 
-type PageCommand = { type: string; requestId?: string; x?: number; y?: number; wide?: boolean; items?: { commentId: string }[] };
+type PageCommand = {
+  type: string;
+  requestId?: string;
+  x?: number;
+  y?: number;
+  wide?: boolean;
+  items?: { commentId: string }[];
+};
 
 /** A stand-in page that answers the canvas's commands from its own window, as the app bridge does. */
 function answeringWindow(
@@ -187,12 +267,21 @@ function answeringWindow(
   const sent: PageCommand[] = [];
   const guest = {
     postMessage(data: unknown) {
-      const command = { ...(data as PageCommand), type: (data as PageCommand).type.replace(/^aiden-app:/u, "") };
+      const command = {
+        ...(data as PageCommand),
+        type: (data as PageCommand).type.replace(/^aiden-app:/u, ""),
+      };
       sent.push(command);
       const reply = answer(command);
       if (reply) {
         setTimeout(() => {
-          window.dispatchEvent(new window.MessageEvent("message", { data: { ...reply, type: `aiden-app:${reply.type as string}` }, source: guest as unknown as Window, origin }));
+          window.dispatchEvent(
+            new window.MessageEvent("message", {
+              data: { ...reply, type: `aiden-app:${reply.type as string}` },
+              source: guest as unknown as Window,
+              origin,
+            }),
+          );
         }, 0);
       }
     },
@@ -200,24 +289,47 @@ function answeringWindow(
   Object.defineProperty(iframe, "contentWindow", { configurable: true, get: () => guest });
   const say = (data: Record<string, unknown>) =>
     act(() => {
-      window.dispatchEvent(new window.MessageEvent("message", { data: { ...data, type: `aiden-app:${data.type as string}` }, source: guest as unknown as Window, origin }));
+      window.dispatchEvent(
+        new window.MessageEvent("message", {
+          data: { ...data, type: `aiden-app:${data.type as string}` },
+          source: guest as unknown as Window,
+          origin,
+        }),
+      );
     });
   return { sent, say };
 }
 
-const priceCard = { selector: "#main > section:nth-of-type(2)", text: "Pro plan", tag: "section", rect: { x: 40, y: 120, w: 320, h: 200 } };
+const priceCard = {
+  selector: "#main > section:nth-of-type(2)",
+  text: "Pro plan",
+  tag: "section",
+  rect: { x: 40, y: 120, w: 320, h: 200 },
+};
 const pickedCard = (command: PageCommand) =>
   command.type === "pick-at"
-    ? { type: "picked", requestId: command.requestId, element: priceCard, point: [command.x, command.y], source: { component: "PriceCard", owners: [], path: "src/PriceCard.tsx", line: 12 } }
+    ? {
+        type: "picked",
+        requestId: command.requestId,
+        element: priceCard,
+        point: [command.x, command.y],
+        source: { component: "PriceCard", owners: [], path: "src/PriceCard.tsx", line: 12 },
+      }
     : undefined;
 const resolvesInWeb = (_chatId: unknown, request: unknown) => {
   const { path, line } = request as { path: string; line?: number };
   return { path: `web/${path}`, ...(line !== undefined ? { line } : {}) };
 };
 
-async function commentAt(at: { clientX: number; clientY: number; altKey?: boolean }, note = "Bigger price") {
+async function commentAt(
+  at: { clientX: number; clientY: number; altKey?: boolean },
+  note = "Bigger price",
+) {
   fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-  fireEvent.click(screen.getByRole("group", { name: "Pricing app" }).closest(".react-flow__node")!, at);
+  fireEvent.click(
+    screen.getByRole("group", { name: "Pricing app" }).closest(".react-flow__node")!,
+    at,
+  );
   await screen.findByRole("dialog", { name: "New comment" }, WAIT);
   fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), { target: { value: note } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Send to Aiden" }));
@@ -225,7 +337,10 @@ async function commentAt(at: { clientX: number; clientY: number; altKey?: boolea
 }
 
 test("4a: C + click on a live app frame anchors the comment on the picked element, with the resolved source", async () => {
-  const { saved, calls } = setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame] }, { "designCanvas:elementSource": resolvesInWeb });
+  const { saved, calls } = setup(
+    { ...emptyDesignCanvas(), revision: 1, frames: [appFrame] },
+    { "designCanvas:elementSource": resolvesInWeb },
+  );
   await mount();
   const page = answeringWindow(await liveAppIframe(), pickedCard);
   await commentAt({ clientX: 140, clientY: 150 });
@@ -236,11 +351,27 @@ test("4a: C + click on a live app frame anchors the comment on the picked elemen
   // The 1280-wide page shows 1000 wide: 1.28 page px to a screen px, on both axes.
   assert.deepEqual([pick.x, pick.y, pick.wide], [140 * 1.28, 150 * 1.28, false]);
   assert.deepEqual(
-    { selector: comment.anchor?.selector, tag: comment.anchor?.tag, sourcePath: comment.anchor?.sourcePath, point: comment.anchor?.point },
-    { selector: priceCard.selector, tag: "section", sourcePath: "web/src/PriceCard.tsx:12", point: [140 * 1.28, 150 * 1.28] },
+    {
+      selector: comment.anchor?.selector,
+      tag: comment.anchor?.tag,
+      sourcePath: comment.anchor?.sourcePath,
+      point: comment.anchor?.point,
+    },
+    {
+      selector: priceCard.selector,
+      tag: "section",
+      sourcePath: "web/src/PriceCard.tsx:12",
+      point: [140 * 1.28, 150 * 1.28],
+    },
   );
-  assert.deepEqual(calls.find((call) => call.channel === "designCanvas:elementSource")?.args, ["chat-1", { frameId: "a1", path: "src/PriceCard.tsx", line: 12 }]);
-  assert.ok(page.sent.some((command) => command.type === "highlight"), "the element is outlined while the box is open");
+  assert.deepEqual(calls.find((call) => call.channel === "designCanvas:elementSource")?.args, [
+    "chat-1",
+    { frameId: "a1", path: "src/PriceCard.tsx", line: 12 },
+  ]);
+  assert.ok(
+    page.sent.some((command) => command.type === "highlight"),
+    "the element is outlined while the box is open",
+  );
 });
 
 test("4a: with the flag off, the Comment tool pins a comment to an app frame with no element anchor", async () => {
@@ -254,7 +385,10 @@ test("4a: with the flag off, the Comment tool pins a comment to an app frame wit
 });
 
 test("4a: ⌥ + click picks the parent on an app frame, as on a page", async () => {
-  setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame] }, { "designCanvas:elementSource": resolvesInWeb });
+  setup(
+    { ...emptyDesignCanvas(), revision: 1, frames: [appFrame] },
+    { "designCanvas:elementSource": resolvesInWeb },
+  );
   await mount();
   const page = answeringWindow(await liveAppIframe(), pickedCard);
   await commentAt({ clientX: 140, clientY: 150, altKey: true });
@@ -262,7 +396,10 @@ test("4a: ⌥ + click picks the parent on an app frame, as on a page", async () 
 });
 
 test("4a: a comment whose source doesn't resolve is saved on the element without one", async () => {
-  const { saved } = setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame] }, { "designCanvas:elementSource": () => null });
+  const { saved } = setup(
+    { ...emptyDesignCanvas(), revision: 1, frames: [appFrame] },
+    { "designCanvas:elementSource": () => null },
+  );
   await mount();
   answeringWindow(await liveAppIframe(), pickedCard);
   await commentAt({ clientX: 140, clientY: 150 });
@@ -275,17 +412,29 @@ test("4a: leaving Comment before a slow pick answers opens no comment box", asyn
   let finish: (() => void) | undefined;
   setup(
     { ...emptyDesignCanvas(), revision: 1, frames: [appFrame] },
-    { "designCanvas:elementSource": (chatId, request) => new Promise((resolve) => (finish = () => resolve(resolvesInWeb(chatId, request)))) },
+    {
+      "designCanvas:elementSource": (chatId, request) =>
+        new Promise((resolve) => (finish = () => resolve(resolvesInWeb(chatId, request)))),
+    },
   );
   await mount();
   answeringWindow(await liveAppIframe(), pickedCard);
   fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-  fireEvent.click(screen.getByRole("group", { name: "Pricing app" }).closest(".react-flow__node")!, { clientX: 140, clientY: 150 });
-  for (let i = 0; i < 20 && !finish; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  fireEvent.click(
+    screen.getByRole("group", { name: "Pricing app" }).closest(".react-flow__node")!,
+    { clientX: 140, clientY: 150 },
+  );
+  for (let i = 0; i < 20 && !finish; i += 1)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
   assert.ok(finish, "the source is being named");
   // The person leaves Comment while the page's source is still being named.
   fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-  assert.equal(screen.getByRole("button", { name: "Comment" }).getAttribute("aria-pressed"), "false");
+  assert.equal(
+    screen.getByRole("button", { name: "Comment" }).getAttribute("aria-pressed"),
+    "false",
+  );
   await act(async () => {
     finish!();
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -294,13 +443,26 @@ test("4a: leaving Comment before a slow pick answers opens no comment box", asyn
 });
 
 test("4a: a pick near the bottom of a tall app frame lands on the element under the pointer", async () => {
-  setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame] }, { "designCanvas:elementSource": resolvesInWeb });
+  setup(
+    { ...emptyDesignCanvas(), revision: 1, frames: [appFrame] },
+    { "designCanvas:elementSource": resolvesInWeb },
+  );
   await mount();
   const iframe = await liveAppIframe();
   // A page 2000 px tall drawn at 0.5: the iframe is 1280 × 4000 CSS px, 640 × 1000 on screen.
   Object.defineProperty(iframe, "getBoundingClientRect", {
     configurable: true,
-    value: () => ({ x: 0, y: 36, left: 0, top: 36, width: 640, height: 1000, right: 640, bottom: 1036, toJSON: () => ({}) }),
+    value: () => ({
+      x: 0,
+      y: 36,
+      left: 0,
+      top: 36,
+      width: 640,
+      height: 1000,
+      right: 640,
+      bottom: 1036,
+      toJSON: () => ({}),
+    }),
   });
   const page = answeringWindow(iframe, pickedCard);
   await commentAt({ clientX: 100, clientY: 36 + 900 });
@@ -319,12 +481,27 @@ const anchoredOnApp = (id: string, selector: string, state: "open" | "sent" = "o
   state,
   anchorState: "anchored" as const,
   createdAt: "2026-11-27T10:00:00.000Z",
-  anchor: { commentId: id, selector, text: "", tag: "section", rect: { x: 0, y: 0, w: 100, h: 40 }, point: [10, 10] as [number, number] },
+  anchor: {
+    commentId: id,
+    selector,
+    text: "",
+    tag: "section",
+    rect: { x: 0, y: 0, w: 100, h: 40 },
+    point: [10, 10] as [number, number],
+  },
 });
-const found = (selector: string) => ({ byId: { selector, text: "", tag: "section", rect: { x: 0, y: 400, w: 100, h: 40 } }, candidates: [] });
+const found = (selector: string) => ({
+  byId: { selector, text: "", tag: "section", rect: { x: 0, y: 400, w: 100, h: 40 } },
+  candidates: [],
+});
 
 test("4a: after hmr the comments are located again once settled; one found on the retry isn't marked lost, one still lost is", async () => {
-  const doc: DesignCanvas = { ...emptyDesignCanvas(), revision: 1, frames: [appFrame], comments: [anchoredOnApp("c1", "#late"), anchoredOnApp("c2", "#gone")] };
+  const doc: DesignCanvas = {
+    ...emptyDesignCanvas(),
+    revision: 1,
+    frames: [appFrame],
+    comments: [anchoredOnApp("c1", "#late"), anchoredOnApp("c2", "#gone")],
+  };
   const { saved } = setup(doc);
   await mount();
   let locates = 0;
@@ -332,7 +509,10 @@ test("4a: after hmr the comments are located again once settled; one found on th
     if (command.type !== "locate") return undefined;
     locates += 1;
     // Fast Refresh commits after Vite's afterUpdate: the first look finds neither.
-    const results = locates === 1 ? { c1: { candidates: [] }, c2: { candidates: [] } } : { c1: found("#late"), c2: { candidates: [] } };
+    const results =
+      locates === 1
+        ? { c1: { candidates: [] }, c2: { candidates: [] } }
+        : { c1: found("#late"), c2: { candidates: [] } };
     return { type: "anchors", requestId: command.requestId, results };
   });
   page.say({ type: "hmr" });
@@ -344,22 +524,40 @@ test("4a: after hmr the comments are located again once settled; one found on th
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
-  const notFound = () => screen.queryAllByRole("button", { name: /element not found/u }).map((pin) => pin.getAttribute("aria-label"));
+  const notFound = () =>
+    screen
+      .queryAllByRole("button", { name: /element not found/u })
+      .map((pin) => pin.getAttribute("aria-label"));
   assert.deepEqual(notFound(), [], "nothing is marked lost on the first look");
   await waitFor(() => assert.equal(locates, 2), { timeout: 3000 });
   await waitFor(() => assert.equal(notFound().length, 1), WAIT);
-  await waitFor(() => assert.equal(saved()?.comments.find((comment) => comment.id === "c2")?.anchorState, "lost"), WAIT);
+  await waitFor(
+    () =>
+      assert.equal(saved()?.comments.find((comment) => comment.id === "c2")?.anchorState, "lost"),
+    WAIT,
+  );
   const c1 = saved()!.comments.find((comment) => comment.id === "c1")!;
   assert.equal(c1.anchorState, "anchored");
-  assert.deepEqual(c1.anchor?.rect, { x: 0, y: 400, w: 100, h: 40 }, "moved to where the page found it");
+  assert.deepEqual(
+    c1.anchor?.rect,
+    { x: 0, y: 400, w: 100, h: 40 },
+    "moved to where the page found it",
+  );
 });
 
 test("4a: a ready app page is asked where its comments are, and a sent app-frame comment never resolves by itself", async () => {
-  const doc: DesignCanvas = { ...emptyDesignCanvas(), revision: 1, frames: [appFrame], comments: [anchoredOnApp("c1", "#card", "sent")] };
+  const doc: DesignCanvas = {
+    ...emptyDesignCanvas(),
+    revision: 1,
+    frames: [appFrame],
+    comments: [anchoredOnApp("c1", "#card", "sent")],
+  };
   const { saved } = setup(doc);
   await mount();
   const page = answeringWindow(await liveAppIframe(), (command) =>
-    command.type === "locate" ? { type: "anchors", requestId: command.requestId, results: { c1: found("#card") } } : undefined,
+    command.type === "locate"
+      ? { type: "anchors", requestId: command.requestId, results: { c1: found("#card") } }
+      : undefined,
   );
   page.say({ type: "ready" });
   await waitFor(() => assert.equal(saved()?.comments[0]?.anchor?.rect?.y, 400), WAIT);
@@ -385,7 +583,18 @@ test("a v1 page message from an app frame's window is never taken as a workspace
     revision: 1,
     frames: [appFrame, page],
     comments: [
-      { id: "c1", pageId: "page-1", frameId: "f1", x: 10, y: 10, note: "Hero", state: "open", anchorState: "anchored", createdAt: "2026-11-27T10:00:00.000Z", anchor: anchored },
+      {
+        id: "c1",
+        pageId: "page-1",
+        frameId: "f1",
+        x: 10,
+        y: 10,
+        note: "Hero",
+        state: "open",
+        anchorState: "anchored",
+        createdAt: "2026-11-27T10:00:00.000Z",
+        anchor: anchored,
+      },
     ],
   };
   setup(doc);
@@ -399,11 +608,26 @@ test("a v1 page message from an app frame's window is never taken as a workspace
   const file = giveWindow(pageIframe);
 
   // A page that reports in is asked where its comments' elements are now.
-  act(() => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-design:ready", docHeight: 800 }, source: app.guest, origin: ORIGIN })));
+  act(() =>
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-design:ready", docHeight: 800 },
+        source: app.guest,
+        origin: ORIGIN,
+      }),
+    ),
+  );
   assert.deepEqual(app.posted, [], "the app page is not asked to locate anything");
   assert.deepEqual(file.posted, []);
 
-  act(() => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-design:ready", docHeight: 800 }, source: file.guest })));
+  act(() =>
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-design:ready", docHeight: 800 },
+        source: file.guest,
+      }),
+    ),
+  );
   await waitFor(() =>
     assert.ok(
       file.posted.some((message) => (message as { type?: string }).type === "aiden-design:locate"),
@@ -411,13 +635,26 @@ test("a v1 page message from an app frame's window is never taken as a workspace
     ),
   );
   assert.equal(
-    app.posted.some((message) => String((message as { type?: string }).type).startsWith("aiden-design:")),
+    app.posted.some((message) =>
+      String((message as { type?: string }).type).startsWith("aiden-design:"),
+    ),
     false,
   );
 });
 
 test("an app frame entered while presenting is left when the presentation steps on, and the canvas's click leaves it too", async () => {
-  const note: DesignFrame = { id: "n1", kind: "note", title: "Sticky", x: 0, y: 600, w: 240, h: 160, text: "hi", pageId: "page-1", createdBy: "person" };
+  const note: DesignFrame = {
+    id: "n1",
+    kind: "note",
+    title: "Sticky",
+    x: 0,
+    y: 600,
+    w: 240,
+    h: 160,
+    text: "hi",
+    pageId: "page-1",
+    createdBy: "person",
+  };
   setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame, note] });
   const region = await mount();
   await liveAppIframe();
@@ -427,11 +664,23 @@ test("an app frame entered while presenting is left when the presentation steps 
   await waitFor(() => assert.equal(appIframe()?.hasAttribute("inert"), false), WAIT);
   region.focus();
   fireEvent.keyDown(region, { key: "ArrowRight", code: "ArrowRight" });
-  await waitFor(() => assert.ok(screen.getByRole("toolbar", { name: "Presentation" }).textContent?.includes("2 of 2")));
+  await waitFor(() =>
+    assert.ok(
+      screen.getByRole("toolbar", { name: "Presentation" }).textContent?.includes("2 of 2"),
+    ),
+  );
   fireEvent.keyDown(region, { key: "ArrowLeft", code: "ArrowLeft" });
-  await waitFor(() => assert.ok(screen.getByRole("toolbar", { name: "Presentation" }).textContent?.includes("1 of 2")));
+  await waitFor(() =>
+    assert.ok(
+      screen.getByRole("toolbar", { name: "Presentation" }).textContent?.includes("1 of 2"),
+    ),
+  );
   await liveAppIframe();
-  assert.equal(appIframe()!.hasAttribute("inert"), true, "back on the slide, the app isn't entered");
+  assert.equal(
+    appIframe()!.hasAttribute("inert"),
+    true,
+    "back on the slide, the app isn't entered",
+  );
 
   fireEvent.doubleClick(screen.getByRole("group", { name: "Pricing app" }));
   await waitFor(() => assert.equal(appIframe()?.hasAttribute("inert"), false), WAIT);
@@ -451,7 +700,15 @@ test("when the app restarts under an entered frame, the frame is left without ta
   document.body.append(composer);
   try {
     composer.focus();
-    const moved = { ...running, apps: running.apps.map((app) => ({ ...app, origin: "http://127.0.0.1:5174", port: 5174, revision: 9 })) };
+    const moved = {
+      ...running,
+      apps: running.apps.map((app) => ({
+        ...app,
+        origin: "http://127.0.0.1:5174",
+        port: 5174,
+        revision: 9,
+      })),
+    };
     act(() => emitBotTestNotification("designApp:status", moved));
     await waitFor(() => assert.equal(appIframe() !== null && appIframe() !== first, true), WAIT);
     await waitFor(() => assert.equal(appIframe()!.hasAttribute("inert"), true), WAIT);
@@ -500,7 +757,16 @@ test("component card: C + click anchors comments with resolved source and HMR re
       "designCanvas:appFrameMount": () => ({ origin: boardOrigin }),
       "designApp:boardStatus:get": () => ({
         workspaceId: "workspace-1",
-        boards: [{ workspaceId: "workspace-1", appRoot: ".", phase: "running", origin: boardOrigin, port: 5179, revision: 1 }],
+        boards: [
+          {
+            workspaceId: "workspace-1",
+            appRoot: ".",
+            phase: "running",
+            origin: boardOrigin,
+            port: 5179,
+            revision: 1,
+          },
+        ],
       }),
       "designCanvas:elementSource": resolvesInWeb,
     },
@@ -513,7 +779,17 @@ test("component card: C + click anchors comments with resolved source and HMR re
   }, WAIT);
   Object.defineProperty(iframe, "getBoundingClientRect", {
     configurable: true,
-    value: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, toJSON: () => ({}) }),
+    value: () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 300,
+      right: 400,
+      bottom: 300,
+      toJSON: () => ({}),
+    }),
   });
   let locates = 0;
   const page = answeringWindow(
@@ -523,7 +799,13 @@ test("component card: C + click anchors comments with resolved source and HMR re
       if (command.type === "locate") {
         locates += 1;
         const itemId = command.items?.[0]?.commentId;
-        return itemId ? { type: "anchors", requestId: command.requestId, results: { [itemId]: found(priceCard.selector) } } : undefined;
+        return itemId
+          ? {
+              type: "anchors",
+              requestId: command.requestId,
+              results: { [itemId]: found(priceCard.selector) },
+            }
+          : undefined;
       }
       return undefined;
     },
@@ -532,23 +814,31 @@ test("component card: C + click anchors comments with resolved source and HMR re
   // Component card sends ready, then we comment on an element inside it.
   page.say({ type: "ready" });
   fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-  fireEvent.click(screen.getByRole("group", { name: "Primary Button" }).closest(".react-flow__node")!, { clientX: 120, clientY: 80 });
+  fireEvent.click(
+    screen.getByRole("group", { name: "Primary Button" }).closest(".react-flow__node")!,
+    { clientX: 120, clientY: 80 },
+  );
   await screen.findByRole("dialog", { name: "New comment" }, WAIT);
-  fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), { target: { value: "Tighten padding" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+    target: { value: "Tighten padding" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => assert.equal(saved()?.comments.length, 1), WAIT);
   const comment = saved()!.comments[0]!;
   assert.equal(comment.frameId, "comp-1");
   assert.equal(comment.anchor?.selector, priceCard.selector);
   assert.equal(comment.anchor?.sourcePath, "web/src/PriceCard.tsx:12");
-  assert.deepEqual(
-    calls.find((call) => call.channel === "designCanvas:elementSource")?.args,
-    ["chat-1", { frameId: "comp-1", path: "src/PriceCard.tsx", line: 12 }],
-  );
+  assert.deepEqual(calls.find((call) => call.channel === "designCanvas:elementSource")?.args, [
+    "chat-1",
+    { frameId: "comp-1", path: "src/PriceCard.tsx", line: 12 },
+  ]);
 
   // Trigger an HMR update on the component card and verify locate runs after settle.
   const locatesBefore = locates;
   page.say({ type: "hmr" });
-  await waitFor(() => assert.ok(locates > locatesBefore, "HMR re-anchors component card comments"), WAIT);
+  await waitFor(
+    () => assert.ok(locates > locatesBefore, "HMR re-anchors component card comments"),
+    WAIT,
+  );
   assert.ok(page.sent.some((command) => command.type === "locate"));
 });

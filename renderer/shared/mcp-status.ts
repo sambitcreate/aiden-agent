@@ -24,7 +24,7 @@ export interface McpLiveStatus {
   /** Tools listed by the last successful discovery. */
   toolCount?: number;
   /**
-   * Opaque identity of that discovery's tool list (names and titles). Changes
+   * Opaque identity of that discovery's tool list (names, titles and read-only grouping). Changes
    * whenever the list does, even when the count stays the same.
    */
   toolsRevision?: string;
@@ -40,6 +40,12 @@ export interface McpLiveStatus {
 export interface McpToolSummary {
   name: string;
   title?: string;
+  /**
+   * True for a tool that only looks things up: the server's `readOnlyHint` and
+   * Aiden's own name check agree. False when it can make changes; absent when
+   * the server sends no hint.
+   */
+  readOnly?: boolean;
 }
 
 /** A local (stdio) server not approved to run on this device, with exactly what it would run. */

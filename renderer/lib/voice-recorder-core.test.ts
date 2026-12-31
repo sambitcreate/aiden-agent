@@ -183,7 +183,12 @@ for (const provider of ["openai", "gemini", "local"] as const) {
 }
 
 test("local transcription sends clamped, rounded PCM16 samples as binary", async (t) => {
-  const conversion = deferredConversion(t, "local", undefined, new Float32Array([0, 0.25, -0.25, 1.5, -1.5, 1, -1]));
+  const conversion = deferredConversion(
+    t,
+    "local",
+    undefined,
+    new Float32Array([0, 0.25, -0.25, 1.5, -1.5, 1, -1]),
+  );
   const local = t.mock.method(voiceApi, "transcribeLocal", async () => "text");
   const pending = transcribeBlob(new Blob(["audio"], { type: "audio/webm" }), {
     provider: "local",
@@ -257,7 +262,11 @@ for (const provider of ["openai", "gemini", "local"] as const) {
         wallClock += offset < 0 ? 86_400_000 : -86_400_000;
       };
       // Local work has no base64 step: its synchronous encoding follows decode.
-      const conversion = deferredConversion(t, provider, provider === "gemini" ? undefined : consumeBudget);
+      const conversion = deferredConversion(
+        t,
+        provider,
+        provider === "gemini" ? undefined : consumeBudget,
+      );
       if (provider === "gemini") {
         const encode = globalThis.btoa;
         t.mock.method(globalThis, "btoa", (input: string) => {
@@ -304,11 +313,15 @@ for (const provider of ["openai", "gemini", "local"] as const) {
 }
 
 test("captured on-device PCM reaches the model as is, with no decode step", async (t) => {
-  replaceGlobal(t, "AudioContext", class {
-    constructor() {
-      throw new Error("captured PCM must not be decoded again");
-    }
-  });
+  replaceGlobal(
+    t,
+    "AudioContext",
+    class {
+      constructor() {
+        throw new Error("captured PCM must not be decoded again");
+      }
+    },
+  );
   const local = t.mock.method(voiceApi, "transcribeLocal", async () => "  hello there  ");
   const pcm = Int16Array.from([0, 8192, -8192, 32767]);
   const text = await transcribePcm16(pcm, { localModel: "parakeet-v3", operationId: "captured" });
@@ -345,12 +358,16 @@ test("captured on-device PCM that outlasts its budget is cancelled in main", asy
 for (const provider of ["openai", "gemini"] as const) {
   test(`a long ${provider} recording is sent as WAV chunks cut at a pause, and the texts join in order`, async (t) => {
     const samples = new Float32Array(150 * 16_000);
-    for (let index = 0; index < samples.length; index += 1) samples[index] = index % 2 === 0 ? 0.4 : -0.4;
+    for (let index = 0; index < samples.length; index += 1)
+      samples[index] = index % 2 === 0 ? 0.4 : -0.4;
     samples.fill(0, 70 * 16_000, 71 * 16_000);
     // The decode mocks are the same for every cloud provider.
     const conversion = deferredConversion(t, "gemini", undefined, samples);
-    const transcribe = t.mock.method(voiceApi, "transcribe", async (_wav: string, _mime: string, _provider: string, _model: string, id: string) =>
-      id.includes("-c0-") ? "first half" : "second half",
+    const transcribe = t.mock.method(
+      voiceApi,
+      "transcribe",
+      async (_wav: string, _mime: string, _provider: string, _model: string, id: string) =>
+        id.includes("-c0-") ? "first half" : "second half",
     );
     const pending = transcribeBlob(new Blob(["audio"], { type: "audio/webm" }), {
       provider,
@@ -363,10 +380,13 @@ for (const provider of ["openai", "gemini"] as const) {
     assert.equal(await pending, "first half second half");
     const calls = transcribe.mock.calls.map((call) => call.arguments);
     assert.equal(calls.length, 2);
-    assert.deepEqual(calls.map((args) => [args[1], args[2], args[4]]), [
-      ["audio/wav", provider, "long-c0-0"],
-      ["audio/wav", provider, "long-c1-0"],
-    ]);
+    assert.deepEqual(
+      calls.map((args) => [args[1], args[2], args[4]]),
+      [
+        ["audio/wav", provider, "long-c0-0"],
+        ["audio/wav", provider, "long-c1-0"],
+      ],
+    );
     // The cut sits inside the pause: the first WAV holds about 70.5 s of 16-bit samples.
     const firstBytes = Buffer.from(calls[0]![0] as string, "base64").byteLength - 44;
     assert.ok(firstBytes > 70 * 32_000 && firstBytes < 71 * 32_000);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BotIssue, BotIssueAction } from "../../shared/bot-issues";
-import { BotIssueCard } from "./bot-issue-card";
+import { BOT_DISMISSED_UNKNOWN_COST_HINT, BotIssueCard } from "./bot-issue-card";
 
 afterEach(() => cleanup());
 
@@ -47,9 +47,17 @@ test("an open issue shows its title, body and action buttons and calls onAct", a
 
 test("an access issue offers Allow this folder and calls onAct with allow_folder", async () => {
   const actions: BotIssueAction[] = [];
-  render(<BotIssueCard issue={{ ...ISSUE, kind: "access_needed", actions: [{ kind: "allow_folder" }] }} onAct={(action) => { actions.push(action); }} />);
+  render(
+    <BotIssueCard
+      issue={{ ...ISSUE, kind: "access_needed", actions: [{ kind: "allow_folder" }] }}
+      onAct={(action) => {
+        actions.push(action);
+      }}
+    />,
+  );
   const button = screen.getByRole("button", { name: "Allow this folder" });
-  button.focus(); assert.equal(document.activeElement, button);
+  button.focus();
+  assert.equal(document.activeElement, button);
   fireEvent.click(button);
   await waitFor(() => assert.deepEqual(actions, [{ kind: "allow_folder" }]));
 });
@@ -59,7 +67,10 @@ test("buttons keep focus-visible styling", () => {
   const buttons = screen.getAllByRole("button");
   // Tab order is document order for controls at tabIndex 0; nothing is
   // removed from it, and each action can take keyboard focus.
-  assert.deepEqual(buttons.map((button) => button.tabIndex), [0, 0]);
+  assert.deepEqual(
+    buttons.map((button) => button.tabIndex),
+    [0, 0],
+  );
   for (const button of buttons) {
     button.focus();
     assert.equal(document.activeElement, button, button.textContent ?? "");
@@ -68,14 +79,56 @@ test("buttons keep focus-visible styling", () => {
   for (const button of buttons) assert.equal(button.tagName, "BUTTON");
 });
 
-
 test("an access issue has a Not now exit that sends only dismissal", async () => {
   const actions: BotIssueAction[] = [];
-  render(<BotIssueCard issue={{ ...ISSUE, kind: "access_needed", actions: [{kind: "dismiss_access"}, {kind: "open_settings", section: "access"}] }} onAct={(action) => { actions.push(action); }} />);
+  render(
+    <BotIssueCard
+      issue={{
+        ...ISSUE,
+        kind: "access_needed",
+        actions: [{ kind: "dismiss_access" }, { kind: "open_settings", section: "access" }],
+      }}
+      onAct={(action) => {
+        actions.push(action);
+      }}
+    />,
+  );
   assert.deepEqual(buttonNames(), ["Not now", "Review access"]);
-  const dismiss = screen.getByRole("button", {name: "Not now"});
+  const dismiss = screen.getByRole("button", { name: "Not now" });
   dismiss.focus();
   assert.equal(document.activeElement, dismiss);
   fireEvent.click(dismiss);
-  await waitFor(() => assert.deepEqual(actions, [{kind: "dismiss_access"}]));
+  await waitFor(() => assert.deepEqual(actions, [{ kind: "dismiss_access" }]));
+});
+
+test("in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed", async () => {
+  const costIssue: BotIssue = {
+    ...ISSUE,
+    kind: "preflight_failed",
+    dedupeKey: "execution-cost:dispatch-1",
+    title: "Review this run before resuming",
+    body: "500: Connection error — The prior provider request may have incurred charges, but its cost is unknown.",
+    actions: [{ kind: "open_chat" }],
+  };
+
+  let resumed = 0;
+  const { rerender } = render(
+    <BotIssueCard
+      issue={costIssue}
+      inChat
+      onResumeRun={() => {
+        resumed += 1;
+      }}
+      onAct={() => undefined}
+    />,
+  );
+  assert.equal(screen.queryByRole("button", { name: "Open chat" }), null);
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => assert.equal(resumed, 1));
+
+  // After the interrupted turn is dismissed, no dead button remains and the hint explains how to confirm.
+  rerender(<BotIssueCard issue={costIssue} inChat onAct={() => undefined} />);
+  assert.equal(screen.queryByRole("button", { name: "Open chat" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Resume" }), null);
+  screen.getByText(BOT_DISMISSED_UNKNOWN_COST_HINT);
 });

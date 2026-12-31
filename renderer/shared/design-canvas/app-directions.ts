@@ -49,11 +49,17 @@ function directionNumber(originalPath: string, page: string): number | null {
 }
 
 const rootOf = (frame: DesignFrame) => frame.appRoot ?? ".";
-const pathOf = (frame: DesignFrame) => (frame.route === undefined ? undefined : pagePath(frame.route).path);
+const pathOf = (frame: DesignFrame) =>
+  frame.route === undefined ? undefined : pagePath(frame.route).path;
 const isAppWithRoute = (frame: DesignFrame | undefined): frame is DesignFrame & { route: string } =>
   frame?.kind === "app" && frame.route !== undefined;
 
-export type DirectionOf = { original: DesignFrame; direction: DesignFrame; n: number; base: string };
+export type DirectionOf = {
+  original: DesignFrame;
+  direction: DesignFrame;
+  n: number;
+  base: string;
+};
 
 /**
  * Whether `frameId` is a direction (S245): an app frame whose `variantOf`
@@ -65,7 +71,8 @@ export function directionOf(doc: DesignCanvas, frameId: string): DirectionOf | n
   const direction = doc.frames.find((entry) => entry.id === frameId);
   if (!isAppWithRoute(direction) || direction.variantOf === undefined) return null;
   const original = variantRootOf(doc, direction);
-  if (original === direction || !isAppWithRoute(original) || rootOf(original) !== rootOf(direction)) return null;
+  if (original === direction || !isAppWithRoute(original) || rootOf(original) !== rootOf(direction))
+    return null;
   const originalPath = pathOf(original)!;
   const n = directionNumber(originalPath, pathOf(direction)!);
   return n === null ? null : { original, direction, n, base: variantBase(originalPath) };
@@ -78,12 +85,20 @@ export function directionOf(doc: DesignCanvas, frameId: string): DirectionOf | n
  * (`frameIds`, what Adopt takes off); and the original's views, the set's
  * other frames of the original's own page path, which stay.
  */
-export function setDirections(doc: DesignCanvas, original: DesignFrame): { paths: string[]; frameIds: string[]; views: string[] } {
+export function setDirections(
+  doc: DesignCanvas,
+  original: DesignFrame,
+): { paths: string[]; frameIds: string[]; views: string[] } {
   if (!isAppWithRoute(original)) return { paths: [], frameIds: [], views: [] };
   const appRoot = rootOf(original);
   const originalPath = pathOf(original)!;
   const members = doc.frames.filter(
-    (entry) => entry.pageId === original.pageId && entry.variantOf === original.id && entry.id !== original.id && isAppWithRoute(entry) && rootOf(entry) === appRoot,
+    (entry) =>
+      entry.pageId === original.pageId &&
+      entry.variantOf === original.id &&
+      entry.id !== original.id &&
+      isAppWithRoute(entry) &&
+      rootOf(entry) === appRoot,
   );
   const numbers = new Map<string, number>();
   const views: string[] = [];
@@ -99,7 +114,13 @@ export function setDirections(doc: DesignCanvas, original: DesignFrame): { paths
   const paths = [...numbers.keys()].sort((a, b) => numbers.get(a)! - numbers.get(b)!);
   const wanted = new Set(paths);
   const frameIds = doc.frames
-    .filter((entry) => isAppWithRoute(entry) && rootOf(entry) === appRoot && entry.id !== original.id && wanted.has(pathOf(entry)!))
+    .filter(
+      (entry) =>
+        isAppWithRoute(entry) &&
+        rootOf(entry) === appRoot &&
+        entry.id !== original.id &&
+        wanted.has(pathOf(entry)!),
+    )
     .map((entry) => entry.id);
   return { paths, frameIds, views };
 }
@@ -110,13 +131,19 @@ type AdoptCanvasInput = { originalId: string; appRoot: string; directionPaths: r
 function directionFrames(doc: DesignCanvas, input: AdoptCanvasInput): DesignFrame[] {
   const paths = new Set(input.directionPaths);
   return doc.frames.filter(
-    (entry) => entry.id !== input.originalId && isAppWithRoute(entry) && rootOf(entry) === input.appRoot && paths.has(pathOf(entry)!),
+    (entry) =>
+      entry.id !== input.originalId &&
+      isAppWithRoute(entry) &&
+      rootOf(entry) === input.appRoot &&
+      paths.has(pathOf(entry)!),
   );
 }
 
 /** The unlocked or locked `kind: "group"` frames that hold any of `frames`; artboards are never changed (S335). */
 function groupsHolding(doc: DesignCanvas, frames: readonly DesignFrame[]): DesignFrame[] {
-  const ids = new Set(frames.map((entry) => entry.groupId).filter((id): id is string => id !== undefined));
+  const ids = new Set(
+    frames.map((entry) => entry.groupId).filter((id): id is string => id !== undefined),
+  );
   return doc.frames.filter((entry) => ids.has(entry.id) && entry.kind === "group");
 }
 
@@ -161,7 +188,9 @@ export function adoptCanvasChange(
   const dissolved: string[] = [];
   const fitted: string[] = [];
   for (const group of touched) {
-    const left = doc.frames.filter((entry) => entry.groupId === group.id && entry.pageId === group.pageId && !gone.has(entry.id));
+    const left = doc.frames.filter(
+      (entry) => entry.groupId === group.id && entry.pageId === group.pageId && !gone.has(entry.id),
+    );
     if (left.length <= 1) dissolved.push(group.id);
     else fitted.push(group.id);
   }
@@ -174,8 +203,15 @@ export function adoptCanvasChange(
       const { groupId: _groupId, ...rest } = entry;
       return rest;
     });
-  let next = syncConnectors({ ...doc, frames, comments: commentsWithoutFrames(doc.comments, deleted) });
-  const setGroup = original?.groupId !== undefined && fitted.includes(original.groupId) ? original.groupId : undefined;
+  let next = syncConnectors({
+    ...doc,
+    frames,
+    comments: commentsWithoutFrames(doc.comments, deleted),
+  });
+  const setGroup =
+    original?.groupId !== undefined && fitted.includes(original.groupId)
+      ? original.groupId
+      : undefined;
   if (setGroup !== undefined) next = fitGroupToMembers(next, setGroup);
   next = refitGroups(
     next,

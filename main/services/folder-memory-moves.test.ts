@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFolderMemoryMoves, parseFolderMemoryMoves, type FolderMemoryMove } from "./folder-memory-moves.js";
+import {
+  createFolderMemoryMoves,
+  parseFolderMemoryMoves,
+  type FolderMemoryMove,
+} from "./folder-memory-moves.js";
 
 /**
  * One app-data file and one memory database shared by every "launch": each

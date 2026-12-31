@@ -27,16 +27,17 @@ import type { ScheduledTaskTrigger } from "./scheduled-task-trigger.js";
 import type { SkillProvenanceV1 } from "./slash-commands.js";
 import type { SubagentMessageReferenceV1 } from "./subagent-runs.js";
 import type { VisualSnapshotRefV1 } from "./visual-snapshots.js";
+import type { TurnCheckpointSummaryV1 } from "./turn-checkpoints.js";
 
 export type ChatRole = "user" | "assistant" | "system";
 
-export type AttachmentKind = "image" | "text";
+export type AttachmentKind = "image" | "text" | "document";
 
 /**
  * A durable file attached to a chat message. Text files carry inlined `text`.
- * An image carries base64 `data`, a `sha256` naming its file in the chat image
- * store, or both: chat files on disk keep only the hash, and the chat store
- * fills `data` back in for main-process readers.
+ * An image or PDF document carries base64 `data`, a `sha256` naming its file
+ * in the chat blob store, or both: chat files on disk keep only the hash, and
+ * the chat store fills `data` back in for main-process readers.
  */
 export interface Attachment {
   id: string;
@@ -44,14 +45,14 @@ export interface Attachment {
   mimeType: string;
   kind: AttachmentKind;
   size: number;
-  /** base64 (no data: prefix) for image attachments. */
+  /** base64 (no data: prefix) for image and document attachments. */
   data?: string;
-  /** SHA-256 (lowercase hex) of a stored image's bytes. */
+  /** SHA-256 (lowercase hex) of a stored image or document's bytes. */
   sha256?: string;
   /** Pixel size of a stored image, so a transcript reserves its box before the bytes load. */
   width?: number;
   height?: number;
-  /** Renderer only: private `aiden-attachment:` link to a stored image's bytes. */
+  /** Renderer only: private `aiden-attachment:` link to a stored image or document's bytes. */
   url?: string;
   /** UTF-8 contents for text/code attachments (truncated). */
   text?: string;
@@ -78,7 +79,7 @@ export interface ChatMessage {
   attachments?: Attachment[];
   /** Interactive HTML artifacts; bytes remain in the generative-ui store. */
   appPanels?: AppControlPanel[];
-  /** Host-owned App Proposal card references (Remote revision 75). */
+  /** Host-owned 1-click proposal cards (MCP, Providers, Workspaces, Bots, etc.). */
   appProposals?: AppProposalRef[];
   htmlArtifacts?: ChatHtmlArtifactV1[];
   /** Producing tool call per HTML artifact, so it renders at that point in the reply. */
@@ -105,6 +106,8 @@ export interface ChatMessage {
   timeline?: GenerationTimeline;
   /** Content-free turn duration and provider-reported token totals for the footer. */
   turnStats?: AssistantTurnStatsV1;
+  /** Per-turn Git checkpoint refs and bounded diff summary for diff/rollback UI. */
+  turnCheckpoint?: TurnCheckpointSummaryV1;
   /** Bounded references to separately persisted renderer-safe child run records. */
   subagents?: SubagentMessageReferenceV1;
 }
@@ -117,11 +120,7 @@ export interface ModelCost {
   cacheWrite?: number;
 }
 
-export type ModelMetadataSource =
-  | "local"
-  | "provider"
-  | "models-dev"
-  | "fallback";
+export type ModelMetadataSource = "local" | "provider" | "models-dev" | "fallback";
 
 /** Normalized model metadata after applying local and bundled-source precedence. */
 export interface ModelInfo {
@@ -157,7 +156,7 @@ export interface ModelInfo {
   matched: boolean;
 }
 
-/** Renderer-safe chat metadata; list-projection `preview` and `summaryRevision` stay in main. */
+/** Renderer-safe chat metadata; list-projection `preview` stays in main. */
 export interface ChatMeta {
   id: string;
   title: string;
@@ -216,10 +215,74 @@ export interface ChatCore<TMessage = ChatMessage> extends ChatMeta {
 
 /** Renderer-projected chat; omits main-only `firstMessageCommit` and adds image recovery flags. */
 export interface Chat extends ChatCore<ChatMessage> {
+  /**
+   * Main-owned optimistic-concurrency token updated on each durable chat write.
+   * Used by renderer delta settlement to detect cache divergence.
+   */
+  summaryRevision?: string;
   /** Main-owned crash stage exists and must be recovered before another chat mutation. */
   imageArtifactRecoveryPending?: boolean;
   /** Main-owned image staging could not be opened or quarantined automatically. */
   imageArtifactRecoveryUnavailable?: boolean;
+  /** True when older messages exist before `messages[0]` in the local store. */
+  windowHasOlder?: boolean;
+  /** True when newer messages exist after the last message in `messages` (user is viewing history). */
+  windowHasNewer?: boolean;
+  /** Total persisted message count for this chat when hydrated via a windowed read. */
+  totalMessageCount?: number;
+  /** Zero-based index of `messages[0]` in the full persisted transcript when windowed. */
+  windowStartIndex?: number;
+  /** Main-process revision token for the chat window read. */
+  windowRevision?: string;
+  /** False when a cursor-based `chats:getWindow` request referenced an unknown message ID. */
+  windowCursorFound?: boolean;
+}
+
+/** Cursor request for `chats:getWindow`. */
+export interface ChatWindowRequest {
+  /** Return up to `limit` messages strictly older than this message ID. */
+  before?: string;
+  /** Return up to `limit` messages strictly newer than this message ID. */
+  after?: string;
+  /** Return a window centered around this message ID (e.g., for search jumps). */
+  around?: string;
+  /** Jump directly to the oldest or newest edge when no cursor ID is provided. */
+  edge?: "oldest" | "newest";
+  /** Maximum number of messages to return (defaults to 50). */
+  limit?: number;
+}
+
+/** One in-chat search hit returned by `chats:search`. */
+export interface ChatSearchMatch {
+  messageId: string;
+  messageIndex: number;
+  matchIndexInMessage: number;
+}
+
+/** Main-process full-transcript search result returned by `chats:search`. */
+export interface ChatSearchResponse {
+  totalMatches: number;
+  truncated: boolean;
+  matches: ChatSearchMatch[];
+}
+
+/**
+ * Constant-size terminal delta payload emitted on `chat:done` / `chat:error`
+ * so the renderer merges only the newly persisted assistant message instead of
+ * cloning and transferring the full conversation history over IPC.
+ */
+export interface ChatTurnSettlement {
+  chatId: string;
+  /** Projected assistant message persisted for this turn, if any. */
+  message?: ChatMessage;
+  /** Updated chat metadata (timestamps, model/provider, lastAssistant*, etc.). */
+  meta: ChatMeta;
+  /** New optimistic-concurrency revision after persisting this turn. */
+  summaryRevision?: string;
+  /** Revision prior to this turn's write, used to detect renderer cache drift. */
+  previousSummaryRevision?: string;
+  /** Total persisted message count in the chat after this turn. */
+  messageCount: number;
 }
 
 export type ScheduledTaskMode = "llm" | "script";
@@ -254,6 +317,14 @@ export interface ScheduledTask {
   originChatId?: string;
   /** What starts the task instead of its schedule; `cron` is empty when set. */
   trigger?: ScheduledTaskTrigger;
+  /** Optional one-shot execution timestamp (epoch ms, up to 1 year ahead); `cron` is empty when set. */
+  runAt?: number;
+  /** Optional auto-stop timestamp (epoch ms) after which the task stops for good. */
+  expiresAt?: number;
+  /** Main-owned timestamp when a one-shot, expiring, or `{ done: true }` codemode task completed. */
+  completedAt?: number;
+  /** Optional zero-token JS codemode pre-check gate that runs before invoking the LLM on cron runs. */
+  precheck?: import("./scheduled-task-trigger.js").ScheduledTaskCodemodePrecheck;
   notify: boolean;
   lastResult?: ScheduledRunResult;
   lastError?: string;
@@ -295,7 +366,21 @@ export interface ScheduledTaskInput {
   webSearchEnabled?: boolean;
   /** What starts the task instead of `cron`; `null` turns a trigger task back into a scheduled one. */
   trigger?: ScheduledTaskTrigger | null;
+  /** Optional one-shot execution timestamp (epoch ms); `null` clears it. */
+  runAt?: number | null;
+  /** Optional auto-stop timestamp (epoch ms); `null` clears it. */
+  expiresAt?: number | null;
+  /** Optional zero-token JS codemode pre-check gate; `null` clears it. */
+  precheck?: import("./scheduled-task-trigger.js").ScheduledTaskCodemodePrecheck | null;
   notify?: boolean;
+}
+
+export interface ScheduledTaskQuietHours {
+  enabled: boolean;
+  /** Local wall-clock HH:MM (24-hour), e.g. "22:00". */
+  start: string;
+  /** Local wall-clock HH:MM (24-hour), e.g. "07:00". */
+  end: string;
 }
 
 export interface ScheduledTaskSettings {
@@ -313,6 +398,11 @@ export interface ScheduledTaskSettings {
    * `/server/keep-awake` (Aiden Remote contract revision 71).
    */
   keepAwakeWhileWorking: boolean;
+  keepAwakeForBotRoutines?: boolean;
+  /** Optional quiet hours for scheduled task OS notifications (defers to a morning digest). */
+  quietHours?: ScheduledTaskQuietHours;
+  /** Optional daily cap on unprompted scheduled task OS notifications (0 disables cap; default 20). */
+  dailyNotificationLimit?: number;
 }
 
 /** Shared generation-start parameters; main adds `messages` and unattended Assistant modes. */
@@ -336,7 +426,7 @@ export interface ChatStartParamsBase<TMode extends string = "assistant"> {
   designView?: DesignViewState;
 }
 
-export interface ChatStartParams extends ChatStartParamsBase<"assistant"> {}
+export type ChatStartParams = ChatStartParamsBase<"assistant">;
 
 /** A pending request for the user to approve a mutating tool call ("ask" mode). */
 export interface ApprovalRequest {

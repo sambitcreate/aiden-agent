@@ -1,77 +1,33 @@
 import type { DesignCanvasFocusRequest } from "./ipc-design";
+import type { AppBootstrapPayload, AppBootstrapRequest } from "../shared/app-bootstrap";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
-import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import type {
   AttachToWorkspaceRequest,
   AttachToWorkspaceResult,
   InspectAttachFilesResult,
 } from "../shared/chat-attach-workspace";
-import type {
-  ClaimedDesktopHandoff,
-  ClaimHandoffRequest,
-} from "../shared/chat-handoff";
+import type { ClaimedDesktopHandoff, ClaimHandoffRequest } from "../shared/chat-handoff";
 import type {
   QuickChatExpandRequest,
   QuickChatExpandResult,
   QuickChatWindowMode,
 } from "../shared/quick-chat";
 import type { SettingsSection } from "../shared/settings-section";
-import type {
-  DesignAppConsentClosed,
-  DesignAppConsentRequest,
-} from "../shared/design-app";
+import type { DesignAppConsentClosed, DesignAppConsentRequest } from "../shared/design-app";
 import type {
   BufferedGenerationNotification,
   GenerationStreamBuffer,
   GenerationStreamProjection,
 } from "./generation-stream";
-import { createBotPeerApi } from "./bot-peers-api";
-import { parseBotChatPlacesView, type BotChatPlace, type BotChatPlacesView } from "../shared/bot-workspace-chats";
-import { parseBotExecutionResumeStatus } from "../shared/bot-execution-resume";
-import { parseBotRoutineModelSettings, parseBotRoutineModelCatalog, parseBotRoutineModelResult, parseBotRoutineModelRuns, type BotRoutineModelSave, type BotRoutineThinkingLevel } from "../shared/bot-routine-models";
+import type { PeerOperationOutcome } from "../shared/peer-host";
 import type { PeerProjectSource } from "../shared/peer-project-clone";
-import { BOT_CONNECTOR_WATCH_CHANNELS as watchChannels } from "../shared/bot-connector-watches";
-import type * as ConnectorWatch from "../shared/bot-connector-watches";
-import { BOT_OPEN_WORK_CHANNELS as openWorkChannels, parseBotOpenWorkSnapshot, parseBotOpenWorkResult, parseBotOpenWorkEvidence, type BotOpenWorkMutation } from "../shared/bot-open-work";
-import { BOT_PLAN_CHANNELS, type BotPlanDecision } from "../shared/bot-plans.js";
-import type { AppControlSnapshot, AppControlOperation, AppControlReceipt } from "../shared/app-controls";
 import type { InterruptedWaitV1 } from "../shared/interrupted-reply";
 import type { ChatPendingAttention } from "../shared/chat-pending-attention";
-import {
-  parseSubagentHistoryDetailWithTranscript,
-  type SubagentHistoryDetailWithTranscriptV1,
-  type SubagentTranscriptUpdateV1,
-} from "../shared/subagent-transcript";
-import type { SavedChatIntent } from "../shared/chat-intent";
+import type { SubagentTranscriptUpdateV1 } from "../shared/subagent-transcript";
 import type { CompactionEngine } from "../shared/compaction";
 import type { WorkspaceFolderPresenceResult } from "../shared/workspace-folder-presence";
-import { KEEP_AWAKE_CHANGED_CHANNEL, parseKeepAwakeStatus, type KeepAwakeStatus } from "../shared/keep-awake";
 import { parseWindowControlsState, type WindowControlsState } from "../shared/window-chrome";
-import {
-  parseUsageLimitWaits,
-  USAGE_LIMITS_CHANGED_CHANNEL,
-  type UsageLimitWaitView,
-  type UsageLimitsChangedEvent,
-} from "../shared/usage-limits";
-import {
-  parseSpendingLimitUsd,
-  parseSpendingStatusView,
-  SPENDING_CHANGED_CHANNEL,
-  type SpendingChangedEvent,
-  type SpendingStatusView,
-} from "../shared/spending";
-import type { AnalyticsNoticeChoice, AnalyticsRegistryView, AnalyticsStatusView } from "../shared/analytics";
-import {
-  HOOKS_CHANGED_CHANNEL,
-  isHooksOverview,
-  type HookListing,
-  type HookRunRecord,
-  type HookSaveRequest,
-  type HooksChangedEvent,
-  type HooksOverview,
-  type HookTestResult,
-} from "../shared/hooks-settings";
 import type {
   WorkspaceClonePreview,
   WorkspaceCloneProgress,
@@ -84,32 +40,8 @@ import type {
   FirstMessageWorktreeRequest,
   FirstMessageWorktreeResult,
 } from "../shared/worktree-on-send";
-import { ACP_HARNESS_STATUS_CHANNEL, parseAcpHarnessStatus, type AcpHarnessStatus } from "../shared/acp-harness.js";
-import {
-  BOT_COMPUTER_CHANNELS,
-  BOT_COMPUTERS_CHANGED_CHANNEL,
-  parseBotComputerPointer,
-  parseBotComputerStatus,
-  parseBotComputersStatus,
-  parseBotComputerViewerGrant,
-  type BotComputerPointer,
-  type BotComputersSettings,
-  type BotComputersStatus,
-  type BotComputerStatus,
-  type BotComputerViewerGrant,
-} from "../shared/bot-computers.js";
 import type { AgentsInstructionNotice } from "../shared/agents-instructions-notice";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";
-import type {
-  TtsJobSnapshot,
-  TtsSafeError,
-  TtsServiceEvent,
-  TtsSettingsV1,
-  TtsSourceRef,
-} from "../shared/tts";
-
-type TtsSettings = TtsSettingsV1;// Thin, typed wrappers over Aiden Agent's Electron IPC bridge plus the chat streaming helper.
-
 import type {
   ApprovalDecision,
   Attachment,
@@ -119,10 +51,7 @@ import type {
   ChatReadResponse,
   ChatTitleRenameResult,
   ChatStartParams,
-  ComputerUseStatus,
-  FormFillArtifactStatus,
-  FormFillSettingsView,
-  EngineStatus,
+  ChatTurnSettlement,
   ExternalEditor,
   GitBranches,
   GitCommitInput,
@@ -138,18 +67,7 @@ import type {
   GitPushResult,
   GitReview,
   GitWorktree,
-  LocalVoiceModel,
-  McpServer,
-  McpLiveStatus,
-  McpPresetState,
-  McpServerDependents,
-  McpStatus,
-  McpToolSummary,
-  McpPendingLaunchApproval,
-  McpMacAppStatus,
   ModelInfo,
-  FoundationModelsConnectionStatus,
-  Profile,
   Provider,
   ProviderCatalogRefreshResult,
   ProviderCatalogUpdateResult,
@@ -162,98 +80,27 @@ import type {
   ProviderAuthError,
   ProviderAuthEvent,
   ProviderAuthPrompt,
-  Skill,
-  ScheduledRun,
-  ScheduledTask,
-  ScheduledTaskInput,
-  ScheduledTaskSettings,
-  UsageDateRange,
-  UsageSummary,
   Workspace,
   WorkspaceFileDocument,
   WorkspaceFileIndex,
   WorkspaceFileWriteResult,
   WorkspacePermission,
-  BoundedNonSecretProviderConfig,
-  WebSearchProviderId,
-  WebSearchRendererSnapshot,
-  WebSearchRouteEntry,
-  WebSearchSelection,
-  WebSearchExistingAuthConsentRequest,
 } from "./types";
 import type { OnboardingOutcome, OnboardingSnapshot } from "../shared/onboarding";
 import type { SkillInvocationV1 } from "../shared/slash-commands";
-import type { WebFetchRendererSnapshot } from "../shared/web-fetch-settings";
-import type { TranscriptImage } from "../shared/transcript-images";
-import type {
-  WebKeyPoolId,
-  WebSearchKeyPoolRendererState,
-  WebSearchKeyPoolStrategy,
-} from "../shared/web-search-key-pool";
 import {
   type AskUserQuestionAnswerStatus,
   type AskUserQuestionPromptV1,
   type AskUserQuestionResponseV1,
 } from "../shared/ask-user-question";
-import type {
-  DiagnosticSupportStatusView,
-  RendererDiagnosticPolicy,
-  RendererDiagnosticReport,
-} from "../shared/diagnostics";
-import type {
-  StorageCleanupPreview,
-  StorageCleanupRequest,
-  StorageCleanupResult,
-  StorageReport,
-} from "../shared/storage";
-import type { BotSessionState } from "../../main/services/bot-runtime/bot-session-service";
-import type {
-  BotCreateInput,
-  BotDefinition,
-  BotRendererCanonicalPhoto,
-  BotUpdateInput,
-} from "../shared/bots";
-import type {
-  BotAccessUpdate,
-  BotAccessView,
-  BotCapabilityCatalog,
-  BotNoticeAcknowledgement,
-  BotNoticeStatus,
-} from "../shared/bot-capabilities";
-
-/** Bot access plus its current model selection, mirrored from the bot detail. */
-export interface BotAccessState {
-  access: BotAccessView;
-  modelSelection?: { providerId: string; modelId: string };
-  visionModelSelection?: { providerId: string; modelId: string };
-  /** Full Access Web Search grant; always false for Custom access. */
-  webSearchEnabled?: boolean;
-}
 import type { GenerationTimeline } from "../shared/generation-timeline";
-import type {
-  ChatRunInputAdmissionResult,
-  ChatRunInputMode,
-} from "../shared/chat-run-input";
+import type { CommandOutputSnapshot } from "../shared/command-output";
+import type { ChatRunInputAdmissionResult, ChatRunInputMode } from "../shared/chat-run-input";
 import type { ToolApprovalDetails } from "../shared/assistant";
 import type { ToolApprovalScope } from "../shared/tool-approval-scope";
 import type { ToolApprovalPreview } from "../shared/tool-approval-preview";
 import type { CommandReading } from "../shared/command-reading";
-import {
-  parseSubagentRunSnapshot,
-  parseSubagentWorktreeSummary,
-  type SubagentRunSnapshot,
-} from "../shared/subagent-runs";
-import {
-  parseSubagentPendingEscalationView,
-  type SubagentEscalationAnswerRequest,
-  type SubagentEscalationAnswerResult,
-  type SubagentPendingEscalationView,
-} from "../shared/subagent-escalations";
-import {
-  parseSubagentManagementResultV2,
-  type SubagentManagementRequestV2,
-  type SubagentManagementResultV2,
-} from "../shared/subagent-management-v2";
+import type { SubagentRunSnapshot } from "../shared/subagent-runs";
 import type { KeybindingMutation, KeybindingSnapshot } from "../shared/keybindings";
 import {
   parseAppUpdateSnapshot,
@@ -261,44 +108,18 @@ import {
   type AppUpdateRestartResult,
   type AppUpdateSnapshot,
 } from "../shared/app-update";
-import type {
-  AssistantLiveRendererEvent,
-  AssistantLiveSnapshot,
-  AssistantLiveStartIntent,
-  LiveDisplaySources,
-} from "../shared/assistant-live";
 import {
   fallbackDetachedLifecycleStream,
   parseChatReadResponse,
+  parseChatWindowReadResponse,
   rememberChatReadReconciliation,
   rememberDetachedLifecycleStream,
   rememberOwnGenerationStream,
 } from "./chat-terminal-sync";
 import type { AppCapabilities } from "./app-capabilities";
-import { parseSkillCatalog, type SkillCatalogEntry } from "../shared/slash-commands";
 import { rememberAppendReconciliationFailure } from "./append-reconciliation";
-import type {
-  AidenRemoteConnectionMode,
-  AidenRemoteBeginPairingResult,
-  AidenRemoteSettingsSnapshot,
-} from "../shared/aiden-remote";
-import {
-  parseAidenMcpApps,
-  parseAidenMcpChatProvenance,
-  parseAidenMcpIssuedApp,
-  parseAidenMcpServerStatus,
-  type AidenMcpAccess,
-} from "../shared/aiden-mcp";
 import type { ChatArtifactEventV1 } from "../shared/chat-artifacts";
 import type { ModelCallRetryView } from "../shared/model-call-retry";
-import type {
-  ImageGenerationActionResult,
-  ImageGenerationAddCustomModelRequest,
-  ImageGenerationProviderId,
-  ImageGenerationState,
-  ImageModelRef,
-  ImageGenerationSetModelEnabledRequest,
-} from "../shared/image-generation/types";
 import { createGenerationStreamBuffer, subscribeGenerationStream } from "./generation-stream";
 import { parseTodoSnapshotView, type TodoSnapshotViewV1 } from "../shared/todo";
 import type {
@@ -314,56 +135,20 @@ import type {
 } from "../shared/chat-pull-requests";
 import { parseBtwEvent, type BtwEventV1, type BtwStartReceiptV1 } from "../shared/btw";
 import { parseChatFollowThrough, type ChatFollowThroughV1 } from "../shared/follow-through";
-import { parseGoalProposal, parseGoalView, type GoalProposalView, type GoalView } from "../shared/goal";
-import type { BackgroundJobOutput } from "../shared/background-jobs";
 import {
-  parseDeviceHostCheck,
-  type DeviceHostCheck,
-  type SshDeviceHostConfig,
-} from "../shared/device-ssh-hosts";
+  parseGoalProposal,
+  parseGoalView,
+  type GoalProposalView,
+  type GoalView,
+} from "../shared/goal";
+import type { BackgroundJobOutput } from "../shared/background-jobs";
 import {
   parseChatContextPressure,
   parseChatContextPressureNotification,
   type ChatContextPressureV1,
 } from "../shared/context-pressure";
-import {
-  parseDeviceServiceState,
-  parseDeviceSettings,
-  parseDeviceStreamGrant,
-  parseDeviceToolchainState,
-  type DeviceActionInput,
-  type DeviceConsentKind,
-  type DeviceServiceState,
-  type DeviceSession,
-  type DeviceSettings,
-  type DeviceStreamGrant,
-  type DeviceToolchainState,
-} from "../shared/devices";
-import {
-  parseDeviceRecordingInfo,
-  parseDeviceRecordingList,
-  parseDeviceSaveResult,
-  type DeviceFeatureTarget,
-  type DeviceRecordingInfo,
-  type DeviceSaveResult,
-} from "../shared/device-features";
-import type {
-  PeerDiscoveryState,
-  PeerHostFeedMessage,
-  PeerHostFeedSnapshot,
-  PeerHostStatus,
-  PeerHostView,
-  PeerOperationOutcome,
-  PeerPairingProgress,
-  PeerPairingResult,
-  PeerRepositoryIdentity,
-  PeerRunFrameMessage,
-  PeerRunSubscription,
-  PeerRunTarget,
-} from "../shared/peer-host";
+import type { PeerRepositoryIdentity, PeerRunSubscription } from "../shared/peer-host";
 import type { ChatTriagePatch, ChatTriageResult } from "../shared/chat-triage";
-import type { PeerOperation } from "../shared/peer-operation";
-import type { PeerBotSessionMessage, PeerBotSessionSubscription } from "../shared/peer-bot-session";
 import type { LocalRunCursor, LocalRunFrameMessage } from "../shared/local-run-frames";
 import type {
   WorkspaceArtifactsChangedEvent,
@@ -374,18 +159,20 @@ import type {
   WorkspaceArtifactView,
 } from "../shared/workspace-artifacts";
 import { invoke, onNotification } from "./ipc-bridge";
-import {
-  APPROVAL_RULE_CHANNELS,
-  type ApprovalRule,
-  type ApprovalRuleAddInput,
-  type ApprovalRuleChangeInput,
-  type ApprovalRulePickerOption,
-  type ApprovalRuleRowRef,
-  type ApprovalRulesView,
-} from "../shared/approval-rules";
 
 export { invoke, onNotification } from "./ipc-bridge";
-export { dictationApi, dictationHistoryApi, settingsApi, voiceApi } from "./ipc-voice";
+export {
+  dictationApi,
+  dictationHistoryApi,
+  localVoiceApi,
+  settingsApi,
+  voiceApi,
+  type ModelDownloadProgress,
+} from "./ipc-voice";
+export type { BotAccessState } from "./ipc-bots";
+export type { BotSpendingLimitChoice } from "./ipc-settings";
+export type { SubagentWorktreeDiffResult } from "./ipc-subagents";
+export type { TtsAudioReadResult } from "./ipc-tts";
 export type {
   DesignAdoptPlan,
   DesignAdoptPlanResult,
@@ -408,7 +195,6 @@ export interface AppInfo {
   capabilities: AppCapabilities;
 }
 
-
 /**
  * Runs this Mac hosts but this window did not start (a paired phone's turn,
  * another window's). Frames arrive batched, only for this window's own
@@ -426,70 +212,9 @@ export const localRunsApi = {
   settled: (runIds: readonly string[]) => invoke<string[]>("runs:settledLocal", [...runIds]),
 };
 
-export const peerHostsApi = {
-  removeRoute: (hostId: string, routeId: string) => invoke<void>("remote:peerRouteRemove", hostId, routeId),
-  restoreRoutes: (hostId: string) => invoke<void>("remote:peerRoutesRestore", hostId),
-  pendingIntents: (hostId: string, chatId: string) => invoke<SavedChatIntent[]>("remote:peerIntentsList", hostId, chatId),
-  saveIntent: (intent: SavedChatIntent) => invoke<void>("remote:peerIntentsPut", intent),
-  removeIntent: (hostId: string, chatId: string, key: string) => invoke<void>("remote:peerIntentsRemove", hostId, chatId, key),
-  list: () => invoke<PeerHostView[]>("remote:peersList"),
-  pair: (payload: string) => invoke<PeerHostView>("remote:peersPair", payload),
-  setEnabled: (id: string, enabled: boolean) => invoke<void>("remote:peersSetEnabled", id, enabled),
-  remove: (id: string) => invoke<void>("remote:peersRemove", id),
-  /**
-   * Retries a host now: one backing off, or one blocked by a version
-   * mismatch. A connected host is left alone; an auth or identity block
-   * clears only by re-pairing.
-   */
-  reconnect: (id: string) => invoke<void>("remote:peerReconnect", id),
-  operation: (hostId: string, operation: PeerOperation) =>
-    invoke<unknown>("remote:peerOperation", hostId, operation),
-  onChanged: (handler: () => void) => onNotification("remote:peers-changed", handler),
-  /** Like `operation`, but failures come back as typed outcomes instead of throwing. */
-  call: (hostId: string, operation: PeerOperation, admission?: { savedIntent: boolean }) =>
-    invoke<PeerOperationOutcome>("remote:peerCall", hostId, operation, admission),
-  statuses: () => invoke<PeerHostStatus[]>("remote:peerHostStatuses"),
-  /** Last-known rows; null when the host is disabled or unknown. */
-  feed: (hostId: string) => invoke<PeerHostFeedSnapshot | null>("remote:peerHostFeed", hostId),
-  runSubscribe: (hostId: string, target: PeerRunTarget, afterSequence = 0) =>
-    invoke<PeerRunSubscription>("remote:peerRunSubscribe", hostId, target, afterSequence),
-  runUnsubscribe: (subscriptionId: string) =>
-    invoke<boolean>("remote:peerRunUnsubscribe", subscriptionId),
-  /** Follow a host Bot's durable conversation; frames arrive on `onBotSession`. */
-  botSessionSubscribe: (hostId: string, botId: string) =>
-    invoke<PeerBotSessionSubscription>("remote:peerBotSessionSubscribe", hostId, botId),
-  botSessionUnsubscribe: (subscriptionId: string) =>
-    invoke<boolean>("remote:peerBotSessionUnsubscribe", subscriptionId),
-  onBotSession: (handler: (message: PeerBotSessionMessage) => void) =>
-    onNotification<PeerBotSessionMessage>("remote:peer-bot-session", handler),
-  onHostFeed: (handler: (message: PeerHostFeedMessage) => void) =>
-    onNotification<PeerHostFeedMessage>("remote:host-feed", handler),
-  onRunFrame: (handler: (message: PeerRunFrameMessage) => void) =>
-    onNotification<PeerRunFrameMessage>("remote:peer-run-frame", handler),
-  onHostState: (handler: (status: PeerHostStatus) => void) =>
-    onNotification<PeerHostStatus>("remote:peer-host-state", handler),
-  rename: (id: string, name: string) => invoke<PeerHostView>("remote:peersRename", id, name),
-  /** Search for other desktops while the Add device sheet is open. */
-  discoveryStart: () => invoke<PeerDiscoveryState>("remote:peerDiscoveryStart"),
-  discoveryRefresh: () => invoke<PeerDiscoveryState>("remote:peerDiscoveryRefresh"),
-  discoveryStop: () => invoke<void>("remote:peerDiscoveryStop"),
-  onDiscovery: (handler: (state: PeerDiscoveryState) => void) =>
-    onNotification<PeerDiscoveryState>("remote:peer-discovery", handler),
-  pairRequest: (attemptId: string, deviceId: string, replaceHostId?: string) =>
-    invoke<PeerPairingResult>("remote:peerPairRequest", attemptId, deviceId, replaceHostId),
-  pairSetupCode: (
-    attemptId: string,
-    input: { deviceId: string; code: string } | { address: string; code: string },
-    replaceHostId?: string,
-  ) => invoke<PeerPairingResult>("remote:peerPairSetupCode", attemptId, input, replaceHostId),
-  pairLink: (attemptId: string, link: string, replaceHostId?: string) =>
-    invoke<PeerPairingResult>("remote:peerPairLink", attemptId, link, replaceHostId),
-  pairCancel: (attemptId: string) => invoke<boolean>("remote:peerPairCancel", attemptId),
-  onPairingProgress: (handler: (progress: PeerPairingProgress) => void) =>
-    onNotification<PeerPairingProgress>("remote:peer-pairing-progress", handler),
-};
-
 export const appApi = {
+  bootstrap: (request: AppBootstrapRequest) =>
+    invoke<AppBootstrapPayload>("app:bootstrap", request),
   getInfo: () => invoke<AppInfo>("app:getInfo"),
   resetOnboarding: () => invoke<boolean>("app:resetOnboarding"),
   getOnboardingState: (legacyComplete: boolean) =>
@@ -520,8 +245,6 @@ export const windowControlsApi = {
   toggleMaximize: async (): Promise<WindowControlsState | null> =>
     parseWindowControlsState(await invoke<unknown>("app:window:toggleMaximize")),
   close: () => invoke<boolean>("app:window:close"),
-  /** Opens the app menu (File, Edit, View…) at a point in the window, in CSS pixels. */
-  showMenu: (point: { x: number; y: number }) => invoke<boolean>("app:window:showMenu", point),
   onStateChanged: (handler: (state: WindowControlsState) => void) =>
     onNotification<unknown>("app:window-state", (payload) => {
       const state = parseWindowControlsState(payload);
@@ -583,7 +306,11 @@ export const providersApi = {
   logout: (providerId: string) => invoke<unknown>("providers:logout", providerId),
   /** Settings → Providers: let custom connectors use this provider's saved API key. */
   setConnectorKeySharing: (providerId: string, allowed: boolean) =>
-    invoke<{ connectorKeySharing: boolean }>("providers:setConnectorKeySharing", providerId, allowed),
+    invoke<{ connectorKeySharing: boolean }>(
+      "providers:setConnectorKeySharing",
+      providerId,
+      allowed,
+    ),
   onAuthPrompt: (handler: (prompt: ProviderAuthPrompt) => void) =>
     onNotification("providers:auth:prompt", handler),
   onAuthEvent: (handler: (event: ProviderAuthEvent) => void) =>
@@ -596,576 +323,6 @@ export const providersApi = {
     onNotification("providers:auth:status-changed", handler),
 };
 
-export const appControlsApi = {
-  acknowledgeNavigation: (requestId: string, status: "opened" | "blocked") => invoke<boolean>("settings:controls:navigation-ack", requestId, status),
-  get: (chatId: string, panelId: string) => invoke<AppControlSnapshot>("settings:controls:get", chatId, panelId),
-  apply: (chatId: string, panelId: string, operation: AppControlOperation) => invoke<AppControlReceipt>("settings:controls:apply", chatId, panelId, operation),
-  onChanged: (handler: () => void) => onNotification("settings:controls-changed", handler),
-};
-
-async function harnessStatus(channel: string, providerId: string): Promise<AcpHarnessStatus> {
-  const status = parseAcpHarnessStatus(await invoke<unknown>(channel, providerId));
-  if (!status) throw new Error("Aiden returned an invalid runtime status.");
-  return status;
-}
-
-/** Managed runtimes for agent-backed providers such as Google Antigravity. */
-export const harnessApi = {
-  status: (providerId: string) => harnessStatus("providers:harness:status", providerId),
-  install: (providerId: string) => harnessStatus("providers:harness:install", providerId),
-  cancelInstall: (providerId: string) => invoke<void>("providers:harness:cancel", providerId),
-  remove: (providerId: string) => harnessStatus("providers:harness:remove", providerId),
-  onChanged: (handler: (status: AcpHarnessStatus) => void) =>
-    onNotification<unknown>(ACP_HARNESS_STATUS_CHANNEL, (payload) => {
-      const status = parseAcpHarnessStatus(payload);
-      if (status) handler(status);
-    }),
-};
-
-
-export const assistantLiveApi = {
-  status: () => invoke<AssistantLiveSnapshot>("assistant-live:status"),
-  authorizeComputerUse: () => invoke<string | null>("assistant-live:authorize-computer-use", {}),
-  start: (intent: AssistantLiveStartIntent) =>
-    invoke<AssistantLiveSnapshot>("assistant-live:start", intent),
-  stop: () => invoke<AssistantLiveSnapshot>("assistant-live:stop", {}),
-  sendAudio: (sessionId: string, pcm: Uint8Array) =>
-    invoke<boolean>("assistant-live:audio", { sessionId, pcm }),
-  displaySources: () => invoke<LiveDisplaySources>("assistant-live:display-sources", {}),
-  bindDisplay: (sourceId?: string) =>
-    invoke<string | null>("assistant-live:display-bind", sourceId ? { sourceId } : {}),
-  releaseDisplay: (bindingId: string) =>
-    invoke<boolean>("assistant-live:display-release", { bindingId }),
-  sendFrame: (sessionId: string, frame: Uint8Array) =>
-    invoke<boolean>("assistant-live:frame", { sessionId, frame }),
-  toolResult: (sessionId: string, requestId: string, response: Record<string, unknown>) =>
-    invoke<boolean>("assistant-live:tool-result", { sessionId, requestId, response }),
-  note: (sessionId: string, text: string, options?: { awaitDelivery?: boolean }) =>
-    invoke<boolean>(
-      "assistant-live:note",
-      options?.awaitDelivery ? { sessionId, text, awaitDelivery: true } : { sessionId, text },
-    ),
-  onEvent: (handler: (event: AssistantLiveRendererEvent) => void) =>
-    onNotification<AssistantLiveRendererEvent>("assistant-live:event", handler),
-};
-
-/** Settings → Image Generation. Keys go in only; state is redacted. */
-export const imageGenerationApi = {
-  state: () => invoke<ImageGenerationState>("imageGeneration:state"),
-  setKey: (provider: ImageGenerationProviderId, key: string) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:setKey", { provider, key }),
-  removeKey: (provider: ImageGenerationProviderId) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:removeKey", { provider }),
-  setModelEnabled: (provider: ImageGenerationProviderId, id: string, enabled: boolean) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:setModelEnabled", { provider, id, enabled }),
-  /** One write for many enable choices (Settings' bulk actions). */
-  setModelsEnabled: (changes: ImageGenerationSetModelEnabledRequest[]) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:setModelsEnabled", { changes }),
-  setDefaultModel: (model: ImageModelRef | null) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:setDefaultModel", model),
-  addCustomModel: (request: ImageGenerationAddCustomModelRequest) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:addCustomModel", request),
-  removeCustomModel: (model: ImageModelRef) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:removeCustomModel", model),
-  /** User-initiated only: the one network path on this page. */
-  fetchModels: (provider: ImageGenerationProviderId) =>
-    invoke<ImageGenerationActionResult>("imageGeneration:fetchModels", { provider }),
-};
-
-/** Replies waiting for a provider usage limit to clear, on this Mac. */
-export const usageLimitsApi = {
-  list: async () => parseUsageLimitWaits(await invoke<unknown>("usageLimits:list")),
-  /** Send the waiting reply's test request now; false when it was tried in the last 30 seconds. */
-  retryNow: (ownerKind: UsageLimitWaitView["ownerKind"], ownerId: string) =>
-    invoke<boolean>("usageLimits:retryNow", ownerKind, ownerId),
-  onChanged: (handler: (waits: UsageLimitWaitView[]) => void) =>
-    onNotification<UsageLimitsChangedEvent>(USAGE_LIMITS_CHANGED_CHANNEL, (event) => handler(parseUsageLimitWaits(event?.waits))),
-};
-
-export type BotSpendingLimitChoice = { kind: "default" } | { kind: "none" } | { kind: "amount"; usd: number };
-
-function parseBotSpendingLimitChoice(value: unknown): BotSpendingLimitChoice {
-  const choice = value as { kind?: unknown; usd?: unknown } | null;
-  if (choice?.kind === "none") return { kind: "none" };
-  const usd = choice?.kind === "amount" ? parseSpendingLimitUsd(choice.usd) : undefined;
-  return usd === undefined ? { kind: "default" } : { kind: "amount", usd };
-}
-
-function parseAnalyticsStatus(value: unknown): AnalyticsStatusView {
-  const status = value as Partial<Record<keyof AnalyticsStatusView, unknown>> | null;
-  return {
-    enabled: status?.enabled === true,
-    envDisabled: status?.envDisabled === true,
-    hasKey: status?.hasKey === true,
-    noticePending: status?.noticePending === true,
-  };
-}
-
-/** Usage-data consent (Settings → About, onboarding and the one-time notice). */
-export const analyticsApi = {
-  status: async () => parseAnalyticsStatus(await invoke<unknown>("analytics:status")),
-  setEnabled: async (enabled: boolean) => parseAnalyticsStatus(await invoke<unknown>("analytics:setEnabled", enabled)),
-  markNoticeShown: async (choice: AnalyticsNoticeChoice) =>
-    parseAnalyticsStatus(await invoke<unknown>("analytics:markNoticeShown", choice)),
-  registry: () => invoke<AnalyticsRegistryView>("analytics:registry"),
-};
-
-export const spendingApi = {
-  status: async (ownerKind: SpendingStatusView["ownerKind"], ownerId: string) =>
-    parseSpendingStatusView(await invoke<unknown>("spending:status", ownerKind, ownerId)),
-  /** Raise the chat's limit, or the Bot's month, by the limit once more. */
-  allowMore: async (notice: SpendingStatusView) =>
-    parseSpendingStatusView(await invoke<unknown>("spending:allowMore", notice.ownerKind, notice.ownerId, notice)),
-  botLimit: async (botId: string) => parseBotSpendingLimitChoice(await invoke<unknown>("spending:botLimit", botId)),
-  /** "default" follows Settings, null is no limit, a number is the Bot's own. */
-  setBotLimit: async (botId: string, choice: "default" | null | number) =>
-    parseBotSpendingLimitChoice(await invoke<unknown>("spending:setBotLimit", botId, choice)),
-  /** `ownerId` "*" means every chat or every Bot (the limits in Settings changed). */
-  onChanged: (handler: (event: SpendingChangedEvent) => void) =>
-    onNotification<SpendingChangedEvent>(SPENDING_CHANGED_CHANNEL, (event) => {
-      if ((event?.ownerKind === "chat" || event?.ownerKind === "bot") && typeof event.ownerId === "string") handler(event);
-    }),
-};
-
-type HookIpcResult<T> = { ok: true; value: T } | { ok: false; reason: string };
-
-function unwrapHookResult<T>(result: HookIpcResult<T>): T {
-  if (!result.ok) throw new Error(result.reason);
-  return result.value;
-}
-
-export const hooksApi = {
-  list: async (): Promise<HooksOverview> => {
-    const overview = await invoke<unknown>("hooks:list");
-    if (!isHooksOverview(overview)) throw new Error("Aiden could not read your hooks.");
-    return overview;
-  },
-  approveProposal: async (proposalId: string) =>
-    unwrapHookResult(await invoke<HookIpcResult<HookListing | undefined>>("hooks:approveProposal", proposalId)),
-  rejectProposal: (proposalId: string) => invoke<boolean>("hooks:rejectProposal", proposalId),
-  save: async (request: HookSaveRequest) =>
-    unwrapHookResult(await invoke<HookIpcResult<HookListing | undefined>>("hooks:save", request)),
-  /** Approve exactly the digest the owner saw; a hook that changed since is refused. */
-  approveDigest: async (hookId: string, digest: string) =>
-    unwrapHookResult(await invoke<HookIpcResult<HookListing>>("hooks:approveDigest", hookId, digest)),
-  setEnabled: (hookId: string, enabled: boolean) => invoke<boolean>("hooks:setEnabled", hookId, enabled),
-  delete: async (hookId: string) => unwrapHookResult(await invoke<HookIpcResult<void>>("hooks:delete", hookId)),
-  setPaused: (paused: boolean) => invoke<boolean>("hooks:setPaused", paused),
-  /**
-   * Runs the hook's command against a sample payload. Only from an explicit Test press,
-   * and only the version with `digest` (the one on screen); a hook that changed since is refused.
-   */
-  test: async (hookId: string, digest: string) =>
-    unwrapHookResult(await invoke<HookIpcResult<HookTestResult>>("hooks:test", hookId, digest)),
-  runLog: (hookId: string) => invoke<HookRunRecord[]>("hooks:runLog", hookId),
-  onChanged: (handler: (event: HooksChangedEvent) => void) =>
-    onNotification<HooksChangedEvent>(HOOKS_CHANGED_CHANNEL, (event) => {
-      if (event && typeof event.reason === "string") handler(event);
-    }),
-};
-
-/** Settings → Approvals, the rules page. */
-export const approvalRulesApi = {
-  list: () => invoke<ApprovalRulesView>(APPROVAL_RULE_CHANNELS.list),
-  picker: () => invoke<ApprovalRulePickerOption[]>(APPROVAL_RULE_CHANNELS.picker),
-  add: (input: ApprovalRuleAddInput) => invoke<ApprovalRule>(APPROVAL_RULE_CHANNELS.add, input),
-  change: (input: ApprovalRuleChangeInput) => invoke<{ changed: boolean }>(APPROVAL_RULE_CHANNELS.change, input),
-  remove: (ref: ApprovalRuleRowRef) => invoke<{ removed: boolean }>(APPROVAL_RULE_CHANNELS.remove, { ref }),
-  refresh: () => invoke<ApprovalRulesView>(APPROVAL_RULE_CHANNELS.refresh),
-  setAside: () => invoke<ApprovalRulesView>(APPROVAL_RULE_CHANNELS.setAside),
-  onChanged: (handler: () => void) => onNotification(APPROVAL_RULE_CHANNELS.changed, () => handler()),
-};
-
-export const computerUseApi = {
-  status: (force = false) => invoke<ComputerUseStatus>("computerUse:status", force),
-  setEnabled: (enabled: boolean) => invoke<ComputerUseStatus>("computerUse:setEnabled", enabled),
-  requestPermissions: () => invoke<ComputerUseStatus>("computerUse:requestPermissions"),
-  /** Clear every chat's Computer Use grant and turn off Always allow. */
-  resetChatGrants: () => invoke<{ cleared: number }>("computerUse:resetChatGrants"),
-};
-
-export const formFillApi = {
-  status: () => invoke<FormFillSettingsView>("formFill:status"),
-  setEnabled: (enabled: boolean) => invoke<FormFillSettingsView>("formFill:setEnabled", enabled),
-  download: () => invoke<FormFillArtifactStatus>("formFill:download"),
-  cancel: () => invoke<FormFillArtifactStatus>("formFill:cancel"),
-  remove: () => invoke<FormFillArtifactStatus>("formFill:remove"),
-  onProgress: (handler: (status: FormFillArtifactStatus) => void) =>
-    onNotification<FormFillArtifactStatus>("formFill:progress", handler),
-};
-
-export const titleProvidersApi = {
-  status: () => invoke<FoundationModelsConnectionStatus | null>("titleProviders:status"),
-  refresh: () => invoke<FoundationModelsConnectionStatus | null>("titleProviders:refresh"),
-};
-
-export const usageApi = {
-  summary: (range: UsageDateRange = "1y") => invoke<UsageSummary>("usage:summary", range),
-};
-
-export const scheduleApi = {
-  list: () => invoke<ScheduledTask[]>("schedule:list"),
-  save: (task: ScheduledTaskInput, expectedUpdatedAt?: number) =>
-    invoke<ScheduledTask>("schedule:save", task, expectedUpdatedAt),
-  remove: (id: string, expectedUpdatedAt: number) =>
-    invoke<void>("schedule:remove", id, expectedUpdatedAt),
-  pause: (id: string, expectedUpdatedAt: number) =>
-    invoke<ScheduledTask>("schedule:pause", id, expectedUpdatedAt),
-  resume: (id: string, expectedUpdatedAt: number) =>
-    invoke<ScheduledTask>("schedule:resume", id, expectedUpdatedAt),
-  runNow: (id: string, expectedUpdatedAt: number) =>
-    invoke<ScheduledRun>("schedule:runNow", id, expectedUpdatedAt),
-  /** Later runs post into the task's own chat instead of the chat that made it. */
-  useOwnChat: (id: string, expectedUpdatedAt: number) =>
-    invoke<ScheduledTask>("schedule:use-own-chat", id, expectedUpdatedAt),
-  /** A new link for a link task (the old one stops working), shown once. */
-  rotateTriggerLink: (id: string) =>
-    invoke<{ url: string; secret?: string }>("schedule:trigger-link:rotate", id),
-  /** Whether the task has a link and its recent calls; never the link itself. */
-  triggerLinkState: (id: string) =>
-    invoke<{ hasLink: boolean; needsNewLink?: boolean; listenerOn: boolean; log: Array<{ at: number; outcome: string; preview: string; repeats?: number }> }>("schedule:trigger-link:state", id),
-  /** Find sources for a task that runs when a connected app has news: opaque choices, valid for 15 minutes. */
-  findTriggerConnectorSources: () =>
-    invoke<ConnectorWatch.BotConnectorWatchSourceList>("schedule:trigger-connector:find-sources"),
-  preview: (cron: string, timezone: string, count = 3) =>
-    invoke<number[]>("schedule:preview", cron, timezone, count),
-  scripts: (workspaceId?: string) => invoke<string[]>("schedule:scripts", workspaceId),
-  prepareScript: (script: string, workspaceId?: string) =>
-    invoke<{ selection: string; label: string }>("schedule:prepareScript", script, workspaceId),
-  settings: (patch?: Partial<ScheduledTaskSettings>) =>
-    invoke<ScheduledTaskSettings>("schedule:settings", patch),
-  /** What keeps this computer awake right now (Settings → Scheduled tasks → While you're away). */
-  keepAwakeStatus: async () => parseKeepAwakeStatus(await invoke<unknown>("schedule:keepAwakeStatus")),
-  onKeepAwakeChanged: (handler: (status: KeepAwakeStatus) => void) =>
-    onNotification<unknown>(KEEP_AWAKE_CHANGED_CHANNEL, (status) => handler(parseKeepAwakeStatus(status))),
-};
-
-export const profileApi = {
-  get: () => invoke<Profile>("profile:get"),
-  setName: (name: string) => invoke<Profile>("profile:setName", name),
-  shareImage: (dataUrl: string) => invoke<boolean>("profile:shareImage", dataUrl),
-};
-
-// ── Skills ────────────────────────────────────────────────────────────
-export const skillsApi = {
-  list: () => invoke<Skill[]>("skills:list"),
-  save: (skill: Skill) => invoke<Skill>("skills:save", skill),
-  remove: (id: string) => invoke<void>("skills:remove", id),
-  catalog: async (workspaceId: string): Promise<SkillCatalogEntry[]> =>
-    parseSkillCatalog(await invoke<unknown>("skills:catalog", workspaceId)),
-  /** @deprecated Compatibility alias for the renderer-safe catalog. */
-  /** Every skill a workspace could switch off, with whether it is off there. */
-  workspaceChoices: (workspaceId: string) =>
-    invoke<import("../../main/services/skill-registry").WorkspaceSkillChoice[]>(
-      "skills:workspaceChoices",
-      workspaceId,
-    ),
-  discovered: async (workspaceId: string): Promise<SkillCatalogEntry[]> =>
-    parseSkillCatalog(await invoke<unknown>("skills:discovered", workspaceId)),
-};
-
-// ── MCP servers ───────────────────────────────────────────────────────
-export const mcpApi = {
-  /** Explicit Settings metadata check; never changes a Bot's grants. */
-  inspectComposioWatch: () => invoke<import("../../main/services/bot-routine-events/connector-watch-composio-probe").ComposioWatchProbePublicResult>("mcp:composioWatch:inspect"),
-  /** Explicit foreground Calendar read acceptance, separate from metadata inspection. */
-  checkComposioCalendarReads: () => invoke<{ message: string }>("mcp:composioWatch:inspect", { calendarRead: true }),
-  list: () => invoke<McpServer[]>("mcp:list"),
-  /** Built-in provider catalog plus per-preset connection state. */
-  presets: () => invoke<McpPresetState[]>("mcp:presets"),
-  /** Save (or clear, with an empty string) a preset's API key. Keys never come back. */
-  setPresetKey: (serverId: string, key: string) =>
-    invoke<{ hasKey: boolean }>("mcp:setPresetKey", serverId, key),
-  /** Resolves to the stored record (env/header values replaced by markers). `approveLaunch`: the editor, which shows the command, approves a local server to run. `fromEditor`: an editor save (sign-in and provider consent included), so kept values may follow an address it changed. */
-  save: (server: McpServer, options?: { approveLaunch?: boolean; fromEditor?: boolean }) => invoke<McpServer>("mcp:save", server, options),
-  /** Local servers not approved to run on this device (added or changed outside Aiden). */
-  launchApprovals: () => invoke<McpPendingLaunchApproval[]>("mcp:launchApprovals"),
-  approveLaunch: (id: string, fingerprint: string) => invoke<{ approved: true }>("mcp:approveLaunch", id, fingerprint),
-  remove: (id: string) => invoke<void>("mcp:remove", id),
-  status: (server: McpServer) => invoke<McpStatus>("mcp:status", server),
-  /** Browser OAuth sign-in for a remote server. Resolves once tokens are stored. */
-  /** `connectionError`: signed in and stored, but the follow-up connection failed for another reason. */
-  authorize: (server: McpServer) => invoke<{ authorized: boolean; connectionError?: string }>("mcp:authorize", server),
-  /** Stop a sign-in waiting in the browser; frees the loopback port at once. */
-  cancelAuthorize: (id: string) => invoke<{ cancelled: boolean }>("mcp:cancelAuthorize", id),
-  /** Forget this server's OAuth session and disconnect it. */
-  signOut: (id: string) => invoke<{ authorized: false }>("mcp:signOut", id),
-  /** Connect to an unsaved draft without persisting it. `apiKey` is a pasted, unsaved preset key. */
-  testDraft: (server: McpServer, apiKey?: string) => invoke<McpStatus>("mcp:testDraft", server, apiKey),
-  /** Schedules and Bots that rely on this server. */
-  dependents: (id: string) => invoke<McpServerDependents>("mcp:dependents", id),
-  /** Current per-server live status; changes arrive on `mcp:statusChanged`. */
-  liveStatus: () => invoke<McpLiveStatus[]>("mcp:liveStatus"),
-  /** The server's tools from its last discovery (never connects); null when none yet. */
-  toolList: (id: string) => invoke<McpToolSummary[] | null>("mcp:toolList", id),
-  /** Whether a Mac app connector's app (iMCP) is installed and open. Read-only. */
-  macAppStatus: (presetId: string) => invoke<McpMacAppStatus>("mcp:macAppStatus", presetId),
-  /** Open a Mac app connector's installed app. Only when the person chooses Open. */
-  openMacApp: (presetId: string) => invoke<{ opened: true }>("mcp:openMacApp", presetId),
-  onStatusChanged: (handler: (status: McpLiveStatus) => void) =>
-    onNotification<McpLiveStatus>("mcp:statusChanged", handler),
-  oauthStatus: (id: string) =>
-    invoke<{ authorized: boolean; needsSignIn?: boolean; hasSession?: boolean; providerAuthorized?: boolean }>("mcp:oauthStatus", id),
-  providerAuth: (server: McpServer, allowed: boolean) => invoke<{ authorized: boolean }>("mcp:providerAuth", server, allowed),
-  /** Drop cached connections so the next message reconnects with current config. */
-  reconnect: () => invoke<void>("mcp:reconnect"),
-};
-
-// ── Local diagnostics (main-owned policy and support actions) ─────────
-export const diagnosticsApi = {
-  policy: () => invoke<RendererDiagnosticPolicy>("diagnostics:policy"),
-  reportRendererEvent: (report: RendererDiagnosticReport) =>
-    invoke<{ accepted: boolean; referenceId: string }>("diagnostics:renderer-event", report),
-  status: () => invoke<DiagnosticSupportStatusView>("diagnostics:status"),
-  reveal: () => invoke<boolean>("diagnostics:reveal"),
-  export: (includeCrashDumps: boolean) =>
-    invoke<{ exported: boolean; manifest?: unknown }>("diagnostics:export", includeCrashDumps),
-  delete: () => invoke<boolean>("diagnostics:delete"),
-  enableMode: () =>
-    invoke<{ enabled: boolean; expiresAt: null; disablesOnRestart: true }>(
-      "diagnostics:mode-enable",
-    ),
-};
-
-// ── Settings → Storage (disk usage and cleanup) ───────────────────────
-export const storageApi = {
-  /** The cached inventory; a stale one refreshes in the background. */
-  report: () => invoke<StorageReport>("storage:report"),
-  /** Wait for a fresh scan (the page's Refresh button). */
-  refresh: () => invoke<StorageReport>("storage:refresh"),
-  preview: (request: StorageCleanupRequest) =>
-    invoke<StorageCleanupPreview>("storage:preview", request),
-  cleanup: (request: StorageCleanupRequest) =>
-    invoke<StorageCleanupResult>("storage:cleanup", request),
-  onChange: (handler: (event: { kind: "scan-started" | "scan-finished" }) => void) =>
-    onNotification<{ kind: "scan-started" | "scan-finished" }>("storage:changed", handler),
-};
-
-// ── Web Search provider registry ─────────────────────────────────────
-export const webSearchApi = {
-  get: () => invoke<WebSearchRendererSnapshot>("webSearch:get"),
-  consentExistingAuth: (request: WebSearchExistingAuthConsentRequest) =>
-    invoke<WebSearchRendererSnapshot>("webSearch:existingAuth:consent", request),
-  revokeExistingAuth: () => invoke<WebSearchRendererSnapshot>("webSearch:existingAuth:revoke"),
-  setEnabled: (enabled: boolean) =>
-    invoke<WebSearchRendererSnapshot>("webSearch:setEnabled", enabled),
-  setSelection: (selection: WebSearchSelection) =>
-    invoke<WebSearchRendererSnapshot>("webSearch:setSelection", selection),
-  setAutomaticRoute: (route: WebSearchRouteEntry[]) =>
-    invoke<WebSearchRendererSnapshot>("webSearch:setAutomaticRoute", route),
-  setProviderConfig: (
-    providerId: WebSearchProviderId,
-    providerConfig: BoundedNonSecretProviderConfig | null,
-  ) => invoke<WebSearchRendererSnapshot>("webSearch:setProviderConfig", providerId, providerConfig),
-  setCredential: (providerId: WebSearchProviderId, key: string) =>
-    invoke<WebSearchRendererSnapshot>("webSearch:setCredential", providerId, key),
-  removeCredential: (providerId: WebSearchProviderId) =>
-    invoke<WebSearchRendererSnapshot>("webSearch:removeCredential", providerId),
-  keyPool: {
-    get: (providerId: WebKeyPoolId) =>
-      invoke<WebSearchKeyPoolRendererState>("webSearch:keyPool:get", providerId),
-    add: (providerId: WebKeyPoolId, key: string, label?: string) =>
-      invoke<WebSearchKeyPoolRendererState>("webSearch:keyPool:add", providerId, key, label),
-    remove: (providerId: WebKeyPoolId, entryId: string) =>
-      invoke<WebSearchKeyPoolRendererState>("webSearch:keyPool:remove", providerId, entryId),
-    reorder: (providerId: WebKeyPoolId, entryIds: string[]) =>
-      invoke<WebSearchKeyPoolRendererState>("webSearch:keyPool:reorder", providerId, entryIds),
-    setStrategy: (providerId: WebKeyPoolId, strategy: WebSearchKeyPoolStrategy) =>
-      invoke<WebSearchKeyPoolRendererState>("webSearch:keyPool:setStrategy", providerId, strategy),
-    resetCooldown: (providerId: WebKeyPoolId, entryId: string) =>
-      invoke<WebSearchKeyPoolRendererState>("webSearch:keyPool:resetCooldown", providerId, entryId),
-  },
-};
-
-// ── Web pages (web_fetch) and extract mode ───────────────────────────
-export const webFetchApi = {
-  get: () => invoke<WebFetchRendererSnapshot>("webSearch:pages:get"),
-  setEnabled: (enabled: boolean) =>
-    invoke<WebFetchRendererSnapshot>("webSearch:pages:setEnabled", enabled),
-  setExtractEnabled: (enabled: boolean) =>
-    invoke<WebFetchRendererSnapshot>("webSearch:pages:setExtractEnabled", enabled),
-  setExtractAccountId: (accountId: string | null) =>
-    invoke<WebFetchRendererSnapshot>("webSearch:pages:setExtractAccountId", accountId),
-};
-
-export const transcriptImagesApi = {
-  load: (url: string) => invoke<TranscriptImage>("chat:loadTranscriptImage", url),
-};
-
-// ── Telegram remote control ──────────────────────────────────────────
-export interface TelegramStatus {
-  enabled: boolean;
-  hasToken: boolean;
-  allowedUserId?: number;
-  providerId?: string;
-  model?: string;
-  workspaceId?: string;
-  polling: boolean;
-  botUsername?: string;
-  queuedCount: number;
-  thinkingLevel?: import("../shared/generation-thinking").GenerationThinkingLevel;
-  draftPreviews: boolean;
-  activity: "quiet" | "thinking" | "tools" | "verbose";
-  lastError?: string;
-  rendering: "rich" | "html";
-  voiceMode: "hidden" | "mirror" | "always";
-  threadedMode: boolean;
-  activeProfile: string;
-  profiles: Array<{
-    name: string;
-    hasToken: boolean;
-    settings: { enabled?: boolean; allowedUserId?: number };
-    status: { status: string; queuedCount: number; lastError?: string };
-  }>;
-  recentDiagnostics: Array<{
-    at: number;
-    level: "info" | "warning" | "error" | "recovery";
-    message: string;
-  }>;
-}
-export const telegramApi = {
-  get: () => invoke<TelegramStatus>("telegram:get"),
-  setKey: (key: string) => invoke<{ hasKey: boolean }>("telegram:setKey", key),
-  setEnabled: (enabled: boolean) => invoke<boolean>("telegram:setEnabled", enabled),
-  resetPairing: () => invoke<{ reset: boolean }>("telegram:resetPairing"),
-  setProvider: (providerId: string, model: string) =>
-    invoke<{ providerId: string; model: string }>("telegram:setProvider", providerId, model),
-  setWorkspace: (workspaceId?: string) =>
-    invoke<{ workspaceId?: string }>("telegram:setWorkspace", workspaceId),
-  setExperience: (input: {
-    thinkingLevel?: import("../shared/generation-thinking").GenerationThinkingLevel;
-    draftPreviews: boolean;
-    activity: "quiet" | "thinking" | "tools" | "verbose";
-    rendering: "rich" | "html";
-    voiceMode: "hidden" | "mirror" | "always";
-    threadedMode: boolean;
-  }) => invoke("telegram:setExperience", input),
-  selectProfile: (profile: string) =>
-    invoke<{ profile: string }>("telegram:selectProfile", profile),
-  createProfile: (profile: string) =>
-    invoke<{ profile: string }>("telegram:createProfile", profile),
-  deleteProfile: (profile: string) =>
-    invoke<{ deleted: boolean }>("telegram:deleteProfile", profile),
-  onModelSelectionChanged: (handler: (selection: { providerId: string; model: string }) => void) =>
-    onNotification("telegram:model-selection-changed", handler),
-};
-
-/**
- * Settings → Connections → Apps using Aiden. `issueApp` is the only call that
- * returns a credential; callers keep it in component state only.
- */
-export const aidenMcpApi = {
-  status: async () => parseAidenMcpServerStatus(await invoke<unknown>("remote:mcpStatus")),
-  setEnabled: async (enabled: boolean) =>
-    parseAidenMcpServerStatus(await invoke<unknown>("remote:mcpSetEnabled", enabled)),
-  issueApp: async (input: { name: string; access: AidenMcpAccess }) =>
-    parseAidenMcpIssuedApp(await invoke<unknown>("remote:mcpIssueApp", input)),
-  listApps: async () => parseAidenMcpApps(await invoke<unknown>("remote:mcpListApps")),
-  revokeApp: async (appId: string) => {
-    const result = await invoke<{ revoked?: unknown } | undefined>("remote:mcpRevokeApp", appId);
-    return result?.revoked === true;
-  },
-  chatProvenance: async (chatId: string) =>
-    parseAidenMcpChatProvenance(await invoke<unknown>("remote:mcpChatProvenance", chatId)),
-};
-
-export const aidenRemoteApi = {
-  setupPairing: (
-    transport: "lan" | "tailscale",
-    expected: {
-      instanceId: string;
-      enabled: boolean;
-      connectionMode: AidenRemoteConnectionMode;
-    },
-  ) => invoke<AidenRemoteBeginPairingResult>("remote:setupPairing", transport, expected),
-  get: () => invoke<AidenRemoteSettingsSnapshot>("remote:get"),
-  setEnabled: (enabled: boolean) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:setEnabled", enabled),
-  setConnectionMode: (mode: AidenRemoteConnectionMode) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:setConnectionMode", mode),
-  setDisplayName: (displayName: string) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:setDisplayName", displayName),
-  moveToAvailablePort: () => invoke<AidenRemoteSettingsSnapshot>("remote:moveToAvailablePort"),
-  connectTailscale: () => invoke<AidenRemoteSettingsSnapshot>("remote:tailscaleConnect"),
-  disconnectTailscale: () => invoke<AidenRemoteSettingsSnapshot>("remote:tailscaleDisconnect"),
-  reconcileTailscale: () => invoke<AidenRemoteSettingsSnapshot>("remote:tailscaleReconcile"),
-  reviewTailscaleTakeover: () =>
-    invoke<import("../shared/aiden-remote").AidenRemoteTailscaleTakeoverReviewView>(
-      "remote:tailscaleReviewTakeover",
-    ),
-  takeOverTailscale: (token: string) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:tailscaleTakeOver", token),
-  beginPairing: (transport: "lan" | "tailscale") =>
-    invoke<AidenRemoteBeginPairingResult>("remote:beginPairing", transport),
-  closePairing: (pairingSessionId: string) =>
-    invoke<{ closed: boolean }>("remote:closePairing", pairingSessionId),
-  revokeDevice: (deviceId: string) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:revokeDevice", deviceId),
-  addApprovedRoot: () => invoke<AidenRemoteSettingsSnapshot>("remote:addApprovedRoot"),
-  removeApprovedRoot: (rootId: string) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:removeApprovedRoot", rootId),
-  /**
-   * Whether the Remote Access runtime module is loaded in main. Always
-   * registered and cheap: surfaces that are always mounted check it before
-   * Remote reads so a cold launch never loads Remote Access just to learn
-   * there is nothing pending.
-   */
-  runtimeLoaded: () => invoke<boolean>("remote:runtimeLoaded"),
-  pendingApproval: (chatId: string) =>
-    invoke<RemoteApprovalPrompt | null>("remote:getPendingApproval", chatId),
-  pendingQuestion: (chatId: string) =>
-    invoke<(AskUserQuestionPromptV1 & { source: "remote" }) | null>("remote:getPendingQuestion", chatId),
-  respondQuestion: (chatId: string, promptId: string, response: AskUserQuestionResponseV1) =>
-    invoke<{ status: "answered" | "elsewhere" }>("remote:respondQuestionFromHost", chatId, promptId, response),
-  respondApproval: (
-    chatId: string,
-    approvalId: string,
-    decision: "allow" | "deny",
-    scope?: ToolApprovalScope,
-  ) =>
-    scope && scope !== "once"
-      ? invoke<{ resolved: true }>("remote:respondApprovalFromHost", chatId, approvalId, decision, scope)
-      : invoke<{ resolved: true }>("remote:respondApprovalFromHost", chatId, approvalId, decision),
-  onChanged: (handler: () => void) => onNotification("remote:changed", handler),
-  onApprovalChanged: (handler: (payload: { chatId: string }) => void) =>
-    onNotification("remote:approval-changed", handler),
-  setAcceptPairingRequests: (accept: boolean) =>
-    invoke<AidenRemoteSettingsSnapshot>("remote:setAcceptPairingRequests", accept),
-  listPairingRequests: () =>
-    invoke<import("../shared/aiden-remote").AidenRemotePairingRequestPrompt[]>(
-      "remote:listPairingRequests",
-    ),
-  respondPairingRequest: (requestId: string, decision: "allow" | "deny") =>
-    invoke<import("../shared/aiden-remote").AidenRemotePairingRequestDecisionView>(
-      "remote:respondPairingRequest",
-      requestId,
-      decision,
-    ),
-  onPairingRequestsChanged: (handler: () => void) =>
-    onNotification("remote:pairing-requests-changed", handler),
-};
-
-// ── Voice + shortcut ──────────────────────────────────────────────────
-
-/** On-device (sherpa-onnx / Parakeet) engine + model management. */
-export const localVoiceApi = {
-  status: () => invoke<EngineStatus>("localVoice:status"),
-  /** Preload the on-device model so the first transcription starts faster. */
-  warm: (modelId: string) => invoke<void>("localVoice:warm", modelId),
-  listModels: () => invoke<LocalVoiceModel[]>("localModels:list"),
-  downloadModel: (id: string) => invoke<void>("localModels:download", id),
-  cancelDownload: (id: string) => invoke<boolean>("localModels:cancel", id),
-  deleteModel: (id: string) => invoke<void>("localModels:delete", id),
-};
-
-export interface ModelDownloadProgress {
-  id: string;
-  downloaded: number;
-  total: number;
-  percentage: number;
-  phase: "download" | "verify" | "extract";
-}
-
 export const shortcutApi = {
   get: () => invoke<KeybindingSnapshot>("shortcut:get"),
   setRecording: (recording: boolean) =>
@@ -1174,7 +331,6 @@ export const shortcutApi = {
   onChanged: (handler: (snapshot: KeybindingSnapshot) => void) =>
     onNotification("shortcut:changed", handler),
 };
-
 
 // ── Attachments & model catalog ───────────────────────────────────────
 export const attachmentsApi = {
@@ -1212,8 +368,15 @@ export const modelsApi = {
 
 // ── Workspaces ────────────────────────────────────────────────────────
 export const workspacesApi = {
-  peerClonePreview: (workspaceId: string) => invoke<PeerProjectSource>("workspaces:peerClonePreview", workspaceId),
-  peerClone: (input: { cloneId: string; hostId: string; workspaceId: string; selection: string; files: string[] }) => invoke<PeerOperationOutcome>("workspaces:peerClone", input),
+  peerClonePreview: (workspaceId: string) =>
+    invoke<PeerProjectSource>("workspaces:peerClonePreview", workspaceId),
+  peerClone: (input: {
+    cloneId: string;
+    hostId: string;
+    workspaceId: string;
+    selection: string;
+    files: string[];
+  }) => invoke<PeerOperationOutcome>("workspaces:peerClone", input),
   cancelPeerClone: (cloneId: string) => invoke<boolean>("workspaces:peerCloneCancel", cloneId),
   list: () => invoke<Workspace[]>("workspaces:list"),
   memoryFacts: (workspaceId: string) =>
@@ -1319,12 +482,25 @@ export interface TerminalSnapshot {
 }
 
 export const browserApi = {
-  popupMenu: (id: string, point: { x: number; y: number }, items: import("../shared/browser").BrowserMenuItem[]) =>
-    invoke<import("../shared/browser").BrowserMenuChoice | null>("browser:popup-menu", id, point, items),
+  popupMenu: (
+    id: string,
+    point: { x: number; y: number },
+    items: import("../shared/browser").BrowserMenuItem[],
+  ) =>
+    invoke<import("../shared/browser").BrowserMenuChoice | null>(
+      "browser:popup-menu",
+      id,
+      point,
+      items,
+    ),
   dismissMenu: (id: string) => invoke<void>("browser:dismiss-menu", id),
   getState: (workspaceId: string) =>
     invoke<import("../shared/browser").BrowserState>("browser:get-state", workspaceId),
-  command: (workspaceId: string, command: import("../shared/browser").BrowserCommand, presentationChatId?: string | null) =>
+  command: (
+    workspaceId: string,
+    command: import("../shared/browser").BrowserCommand,
+    presentationChatId?: string | null,
+  ) =>
     invoke<import("../shared/browser").BrowserCommandResult>(
       "browser:command",
       workspaceId,
@@ -1338,193 +514,24 @@ export const browserApi = {
   setLinkPreference: (value: import("../shared/browser").BrowserLinkOpening) =>
     invoke<import("../shared/browser").BrowserLinkOpening>("browser:set-link-preference", value),
   openExternal: (url: string) => invoke<void>("browser:open-external", url),
-  openFileExternal: (workspaceId: string, path: string) => invoke<void>("browser:open-file-external", workspaceId, path),
+  openFileExternal: (workspaceId: string, path: string) =>
+    invoke<void>("browser:open-file-external", workspaceId, path),
   /** A video the agent recorded, by the id its chat step names; null once it is gone. */
   recording: (recordingId: string) =>
     invoke<{ mimeType: string; data: Uint8Array } | null>("browser:recording", recordingId),
   revealRecording: (recordingId: string) => invoke<void>("browser:reveal-recording", recordingId),
 };
 
-async function botComputersStatus(channel: string): Promise<BotComputersStatus> {
-  const status = parseBotComputersStatus(await invoke<unknown>(channel));
-  if (!status) throw new Error("Aiden returned an invalid Bot computer status.");
-  return status;
-}
-
-async function botComputer(channel: string, botId: string): Promise<BotComputerStatus> {
-  const computer = parseBotComputerStatus(await invoke<unknown>(channel, botId));
-  if (!computer) throw new Error("Aiden returned an invalid Bot computer.");
-  return computer;
-}
-
-/** Settings → Computers & VMs → Bot computers and the profile's Computer section (Apple silicon only). */
-export const botComputersApi = {
-  status: () => botComputersStatus(BOT_COMPUTER_CHANNELS.status),
-  setUp: () => botComputersStatus(BOT_COMPUTER_CHANNELS.setUp),
-  cancelSetUp: () => invoke<void>(BOT_COMPUTER_CHANNELS.cancelSetUp),
-  updateBase: () => botComputersStatus(BOT_COMPUTER_CHANNELS.updateBase),
-  removeEverything: () => botComputersStatus(BOT_COMPUTER_CHANNELS.removeEverything),
-  updateSettings: (patch: Partial<BotComputersSettings>) =>
-    invoke<BotComputersSettings>(BOT_COMPUTER_CHANNELS.updateSettings, patch),
-  give: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.give, botId),
-  reset: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.reset, botId),
-  remove: (botId: string) => invoke<void>(BOT_COMPUTER_CHANNELS.remove, botId),
-  stop: (botId: string) => invoke<void>(BOT_COMPUTER_CHANNELS.stop, botId),
-  /** The Computer tab's stream target. `start` boots a stopped computer; only a person's switch to the tab passes it. */
-  viewerGrant: async (botId: string, options: { start: boolean }): Promise<BotComputerViewerGrant> => {
-    const grant = parseBotComputerViewerGrant(await invoke<unknown>(BOT_COMPUTER_CHANNELS.viewerGrant, botId, options));
-    if (!grant) throw new Error("Aiden returned an invalid viewer grant.");
-    return grant;
-  },
-  takeOver: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.takeOver, botId),
-  giveBack: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.giveBack, botId),
-  pointer: async (botId: string): Promise<BotComputerPointer | null> =>
-    parseBotComputerPointer(await invoke<unknown>(BOT_COMPUTER_CHANNELS.pointer, botId)),
-  /** Element control (the guest driver lane) on a ready base without it; progress arrives as broadcasts. */
-  setUpElementControl: () => botComputersStatus(BOT_COMPUTER_CHANNELS.setUpElementControl),
-  checkPermissions: () => invoke<void>(BOT_COMPUTER_CHANNELS.checkPermissions),
-  skipPermissions: () => invoke<void>(BOT_COMPUTER_CHANNELS.skipPermissions),
-  /** The base computer's screen while setup waits for the person's grants. */
-  baseViewerGrant: async (): Promise<BotComputerViewerGrant> => {
-    const grant = parseBotComputerViewerGrant(await invoke<unknown>(BOT_COMPUTER_CHANNELS.baseViewerGrant));
-    if (!grant) throw new Error("Aiden returned an invalid viewer grant.");
-    return grant;
-  },
-  onChanged: (handler: (status: BotComputersStatus) => void) =>
-    onNotification<unknown>(BOT_COMPUTERS_CHANGED_CHANNEL, (payload) => {
-      const status = parseBotComputersStatus(payload);
-      if (status) handler(status);
-    }),
-};
-
-async function invokeDeviceToolchain(channel: string): Promise<DeviceToolchainState> {
-  const toolchain = parseDeviceToolchainState(await invoke<unknown>(channel));
-  if (!toolchain) throw new Error("The simulator tool versions were invalid.");
-  return toolchain;
-}
-
-async function invokeDeviceState(channel: string, ...args: unknown[]): Promise<DeviceServiceState> {
-  const state = parseDeviceServiceState(await invoke<unknown>(channel, ...args));
-  if (!state) throw new Error("The simulator state response was invalid.");
-  return state;
-}
-
-async function invokeDeviceSettings(channel: string, ...args: unknown[]): Promise<DeviceSettings> {
-  const settings = parseDeviceSettings(await invoke<unknown>(channel, ...args));
-  if (!settings) throw new Error("The simulator settings response was invalid.");
-  return settings;
-}
-
-export const devicesApi = {
-  getState: () => invokeDeviceState("devices:get-state"),
-  setConsent: (kind: DeviceConsentKind, granted: boolean) =>
-    invokeDeviceState("devices:consent", kind, granted),
-  /** Refreshes this Mac and paired Macs; `"local"` never contacts paired Macs. */
-  refresh: (scope?: "local") =>
-    scope ? invokeDeviceState("devices:refresh", scope) : invokeDeviceState("devices:refresh"),
-  /** Contacts paired Macs only when the user asks. */
-  refreshPeers: () => invokeDeviceState("devices:refresh-peers"),
-  open: (input: { chatId: string; deviceId: string; hostId?: string }) =>
-    invoke<DeviceSession>("devices:open", input),
-  close: (input: { chatId: string; hostId: string; deviceId: string; shutdown?: boolean }) =>
-    invoke<void>("devices:close", input),
-  action: (input: DeviceActionInput) => invokeDeviceSettings("devices:action", input),
-  settings: (input: { hostId: string; deviceId: string }) =>
-    invokeDeviceSettings("devices:settings", input),
-  screenshot: async (input: { hostId: string; deviceId: string }): Promise<Uint8Array> => {
-    const png = await invoke<unknown>("devices:screenshot", input);
-    if (!(png instanceof Uint8Array) || png.byteLength === 0) {
-      throw new Error("The simulator screenshot was invalid.");
-    }
-    return png;
-  },
-  streamGrant: async (): Promise<DeviceStreamGrant> => {
-    const grant = parseDeviceStreamGrant(await invoke<unknown>("devices:stream-grant"));
-    if (!grant) throw new Error("The simulator stream grant was invalid.");
-    return grant;
-  },
-  /** Installed helper versions, read from disk only. */
-  toolchain: () => invokeDeviceToolchain("devices:toolchain"),
-  pruneTools: () => invokeDeviceToolchain("devices:prune-tools"),
-  /** Turns every simulator permission off and deletes the installed helpers. */
-  removeTools: () => invokeDeviceState("devices:remove-tools"),
-  /** An explicit Start, Connect, or Retry for one host; approved outdated helpers update here. */
-  startHost: (hostId: string) => invokeDeviceState("devices:start-host", hostId),
-  /** Installs or updates one pinned helper on a host after the user confirmed it. */
-  updateTool: (input: { hostId: string; tool: "hub" | "agent" }) => invokeDeviceState("devices:update-tool", input),
-  /** Reads helper versions; contacts SSH hosts but never installs or starts anything. */
-  inspectTools: () => invokeDeviceState("devices:inspect-tools"),
-  saveSshHost: (config: SshDeviceHostConfig) => invokeDeviceState("devices:ssh-save", config),
-  removeSshHost: (hostId: string) => invokeDeviceState("devices:ssh-remove", hostId),
-  /** **Test connection**: contacts the host once; never installs or starts anything there. */
-  testSshHost: async (config: SshDeviceHostConfig): Promise<DeviceHostCheck> => {
-    const check = parseDeviceHostCheck(await invoke<unknown>("devices:ssh-test", config));
-    if (!check) throw new Error("The connection check response was invalid.");
-    return check;
-  },
-  onState: (handler: (state: DeviceServiceState) => void) =>
-    onNotification<unknown>("devices:state", (payload) => {
-      const state = parseDeviceServiceState(payload);
-      if (state) handler(state);
-    }),
-  /** The native trackpad gesture ended (Electron's `gestureScrollEnd`), so a 3D orbit can settle. */
-  onTrackpadScrollEnd: (handler: () => void) => onNotification<unknown>("devices:trackpad-scroll-end", () => handler()),
-  /** An agent opened a device for this chat; it floats over the chat or its tab comes forward. */
-  onReveal: (handler: (chatId: string, target?: { hostId: string; deviceId: string }) => void) =>
-    onNotification<unknown>("devices:reveal", (payload) => {
-      const value = (payload ?? {}) as { chatId?: unknown; hostId?: unknown; deviceId?: unknown };
-      if (typeof value.chatId !== "string" || !value.chatId) return;
-      const target =
-        typeof value.hostId === "string" && value.hostId && typeof value.deviceId === "string" && value.deviceId
-          ? { hostId: value.hostId, deviceId: value.deviceId }
-          : undefined;
-      handler(value.chatId, target);
-    }),
-  /** Shuts the device down if it is booted, then erases it. `deviceId` is its id now (an emulator goes back to its AVD name). */
-  erase: (target: DeviceFeatureTarget) => invoke<{ wasBooted: boolean; deviceId: string }>("devices:erase", target),
-  /** Host clipboard text to the device: the simulator pasteboard (send Cmd+V afterwards), or typed into the emulator. */
-  pasteClipboard: (target: DeviceFeatureTarget) => invoke<{ bytes: number }>("devices:clipboard-paste", target),
-  /** The simulator's pasteboard text onto the host clipboard. */
-  copyClipboard: (target: DeviceFeatureTarget) => invoke<{ bytes: number }>("devices:clipboard-copy", target),
-  recordings: async (): Promise<DeviceRecordingInfo[]> => {
-    const list = parseDeviceRecordingList(await invoke<unknown>("devices:recordings-list"));
-    if (!list) throw new Error("The simulator recordings response was invalid.");
-    return list;
-  },
-  startRecording: async (input: DeviceFeatureTarget & { chatId: string }): Promise<DeviceRecordingInfo> => {
-    const info = parseDeviceRecordingInfo(await invoke<unknown>("devices:recording-start", input));
-    if (!info) throw new Error("The simulator recording response was invalid.");
-    return info;
-  },
-  stopRecording: async (id: string): Promise<DeviceRecordingInfo> => {
-    const info = parseDeviceRecordingInfo(await invoke<unknown>("devices:recording-stop", { id }));
-    if (!info) throw new Error("The simulator recording response was invalid.");
-    return info;
-  },
-  /** Shows the save dialog; a cancelled dialog deletes the recording. */
-  saveRecording: (id: string) => invokeDeviceSave("devices:recording-save", { id }),
-  discardRecording: (id: string) => invoke<void>("devices:recording-discard", { id }),
-  saveScreenshot: (input: { hostId: string; deviceId: string }) => invokeDeviceSave("devices:screenshot-save", input),
-  /** Saves the 3D view's framed-device PNG through the same save dialog. */
-  saveFramedScreenshot: (input: { hostId: string; deviceId: string; png: Uint8Array }) =>
-    invokeDeviceSave("devices:framed-screenshot-save", input),
-  /** Reveals a file this launch saved from the Simulator tab. */
-  revealSaved: (path: string) => invoke<void>("devices:reveal-saved", { path }),
-  onRecordings: (handler: (recordings: DeviceRecordingInfo[]) => void) =>
-    onNotification<unknown>("devices:recordings", (payload) => {
-      const list = parseDeviceRecordingList(payload);
-      if (list) handler(list);
-    }),
-};
-
-async function invokeDeviceSave(channel: string, input: unknown): Promise<DeviceSaveResult> {
-  const result = parseDeviceSaveResult(await invoke<unknown>(channel, input));
-  if (!result) throw new Error("The save response was invalid.");
-  return result;
-}
-
 export const terminalApi = {
   create: (workspaceId: string) => invoke<TerminalSession>("terminal:create", workspaceId),
+  list: (workspaceId: string) => invoke<TerminalSession[]>("terminal:list", workspaceId),
+  attach: (workspaceId: string, sessionId: string) =>
+    invoke<{ session: TerminalSession; snapshot: TerminalSnapshot }>(
+      "terminal:attach",
+      workspaceId,
+      sessionId,
+    ),
+  detach: (sessionId: string) => invoke<void>("terminal:detach", sessionId),
   snapshot: (sessionId: string) => invoke<TerminalSnapshot>("terminal:snapshot", sessionId),
   write: (sessionId: string, data: string) => invoke<void>("terminal:write", sessionId, data),
   resize: (sessionId: string, cols: number, rows: number) =>
@@ -1573,10 +580,12 @@ export const gitApi = {
 export const pullRequestsApi = {
   list: (chatId: string) => invoke<ChatPullRequestListResult>("pullRequests:list", chatId),
   current: (chatId: string) =>
-    invoke<{ pullRequest: ChatPullRequestView | undefined; reason: string; message?: string; rateLimitedUntil?: number }>(
-      "pullRequests:current",
-      chatId,
-    ),
+    invoke<{
+      pullRequest: ChatPullRequestView | undefined;
+      reason: string;
+      message?: string;
+      rateLimitedUntil?: number;
+    }>("pullRequests:current", chatId),
   /** Cache-only: each listed chat's best linked PR and dismissed refs, for sidebar rows. */
   sidebar: (chatIds: readonly string[]) =>
     invoke<Record<string, ChatSidebarPullRequests>>("pullRequests:sidebar", chatIds),
@@ -1585,14 +594,22 @@ export const pullRequestsApi = {
   link: (chatId: string, input: { url: string }) =>
     invoke<ChatPullRequestLinkResult>("pullRequests:link", chatId, input),
   linkRef: (chatId: string, ref: ChatPullRequestRef, source?: "manual" | "branch-discovered") =>
-    invoke<ChatPullRequestLinkResult>("pullRequests:linkRef", chatId, { ...ref, source }),
+    invoke<ChatPullRequestLinkResult>("pullRequests:linkRef", chatId, {
+      ...ref,
+      source,
+    }),
   unlink: (chatId: string, ref: ChatPullRequestRef) =>
     invoke<{ ok: boolean }>("pullRequests:unlink", chatId, ref),
   refresh: (chatId: string, ref?: ChatPullRequestRef) =>
     invoke<ChatPullRequestListResult>("pullRequests:refresh", chatId, ref),
   detectAfterPush: (
     chatId: string,
-    input: { workspaceId: string; headBranch: string; expectedHeadSha?: string; repository?: string },
+    input: {
+      workspaceId: string;
+      headBranch: string;
+      expectedHeadSha?: string;
+      repository?: string;
+    },
   ) => invoke<ChatPullRequestDetectResult>("pullRequests:detectAfterPush", chatId, input),
   create: (
     chatId: string,
@@ -1619,31 +636,55 @@ export const pullRequestsApi = {
 // Pages a workspace keeps in the Tools panel's Artifacts tab. Main owns the
 // files and runs every source; the renderer only names ids.
 export const workspaceArtifactsApi = {
-  list: (workspaceId: string) => invoke<WorkspaceArtifactView[]>("workspaces:artifacts:list", workspaceId),
+  list: (workspaceId: string) =>
+    invoke<WorkspaceArtifactView[]>("workspaces:artifacts:list", workspaceId),
   rename: (workspaceId: string, artifactId: string, title: string) =>
     invoke<WorkspaceArtifactV1>("workspaces:artifacts:rename", workspaceId, artifactId, title),
   delete: (workspaceId: string, artifactId: string) =>
     invoke<{ removed: boolean }>("workspaces:artifacts:delete", workspaceId, artifactId),
   /** `revision` is the one the person was looking at; state from a page since replaced is dropped. */
-  saveState: (workspaceId: string, artifactId: string, revision: number, state: Record<string, unknown>) =>
-    invoke<void>("workspaces:artifacts:saveState", workspaceId, artifactId, revision, state),
+  saveState: (
+    workspaceId: string,
+    artifactId: string,
+    revision: number,
+    state: Record<string, unknown>,
+  ) => invoke<void>("workspaces:artifacts:saveState", workspaceId, artifactId, revision, state),
   approve: (workspaceId: string, artifactId: string, digest: string) =>
     invoke<WorkspaceArtifactV1>("workspaces:artifacts:approve", workspaceId, artifactId, digest),
   /** Re-reads the page's sources in the workspace folder; every window gets a "refreshed" change. */
   refresh: (workspaceId: string, artifactId: string) =>
-    invoke<Record<string, WorkspaceArtifactSourceResultV1>>("workspaces:artifacts:refresh", workspaceId, artifactId),
+    invoke<Record<string, WorkspaceArtifactSourceResultV1>>(
+      "workspaces:artifacts:refresh",
+      workspaceId,
+      artifactId,
+    ),
   /** Runs one of the page's buttons; main fills in the saved command. */
   run: (workspaceId: string, artifactId: string, action: string, args: unknown[], digest: string) =>
-    invoke<{ ok: boolean; output: string }>("workspaces:artifacts:run", workspaceId, artifactId, action, args, digest),
+    invoke<{ ok: boolean; output: string }>(
+      "workspaces:artifacts:run",
+      workspaceId,
+      artifactId,
+      action,
+      args,
+      digest,
+    ),
   /** The page's kept earlier versions, newest first. */
   history: (workspaceId: string, artifactId: string) =>
-    invoke<WorkspaceArtifactRevisionSummary[]>("workspaces:artifacts:history", workspaceId, artifactId),
+    invoke<WorkspaceArtifactRevisionSummary[]>(
+      "workspaces:artifacts:history",
+      workspaceId,
+      artifactId,
+    ),
   /** Brings back an earlier version; commands that differ from the approved ones need allowing again. */
   restore: (workspaceId: string, artifactId: string, revision: number) =>
     invoke<WorkspaceArtifactV1>("workspaces:artifacts:restore", workspaceId, artifactId, revision),
   /** Saves the page as a file the person picks; main reads the page and leaves out approval, ids and data. */
   exportPage: (workspaceId: string, artifactId: string) =>
-    invoke<{ status: "saved" | "cancelled" }>("workspaces:artifacts:export", workspaceId, artifactId),
+    invoke<{ status: "saved" | "cancelled" }>(
+      "workspaces:artifacts:export",
+      workspaceId,
+      artifactId,
+    ),
   /** Reads a page file the person picks and holds it in main until confirmed or discarded. */
   importPreview: (workspaceId: string) =>
     invoke<WorkspaceArtifactImportPreview>("workspaces:artifacts:importPreview", workspaceId),
@@ -1669,6 +710,42 @@ async function invokeChatMutation<T>(channel: string, ...args: unknown[]): Promi
   }
 }
 
+export function unwrapChatWindowReadResponse(raw: unknown, id: string): Chat | null {
+  const response = parseChatWindowReadResponse(raw, id);
+  if (!response) throw new Error("The chat window response was invalid.");
+  if (response.reconciliation) {
+    rememberChatReadReconciliation(response.reconciliation, id);
+  }
+  return response.chat
+    ? {
+        ...response.chat,
+        imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
+        imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
+        windowHasOlder: response.hasOlder,
+        windowHasNewer: response.hasNewer,
+        totalMessageCount: response.totalMessageCount,
+        windowStartIndex: response.windowStartIndex,
+        windowRevision: response.revision,
+        windowCursorFound: response.cursorFound ?? true,
+      }
+    : null;
+}
+
+export function unwrapChatReadResponse(raw: unknown, id: string) {
+  const response = parseChatReadResponse(raw as ChatReadResponse, id);
+  if (!response) throw new Error("The chat read response was invalid.");
+  if (response.reconciliation) {
+    rememberChatReadReconciliation(response.reconciliation, id);
+  }
+  return response.chat
+    ? {
+        ...response.chat,
+        imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
+        imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
+      }
+    : null;
+}
+
 export const chatsApi = {
   activitySnapshot: () => invoke<unknown>("chats:activitySnapshot"),
   readMarkers: () => invoke<unknown>("chats:readMarkers"),
@@ -1678,20 +755,15 @@ export const chatsApi = {
   setTriage: (id: string, patch: ChatTriagePatch, ifRevision?: number) =>
     invoke<ChatTriageResult>("chats:setTriage", id, patch, ifRevision),
   list: (workspaceId?: string) => invoke<ChatMeta[]>("chats:list", workspaceId),
-  get: async (id: string) => {
-    const response = parseChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id);
-    if (!response) throw new Error("The chat read response was invalid.");
-    if (response.reconciliation) {
-      rememberChatReadReconciliation(response.reconciliation, id);
-    }
-    return response.chat
-      ? {
-          ...response.chat,
-          imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
-          imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
-        }
-      : null;
-  },
+  get: async (id: string) =>
+    unwrapChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id),
+  getWindow: async (id: string, request?: import("./types").ChatWindowRequest) =>
+    unwrapChatWindowReadResponse(
+      await invoke<import("./types").ChatWindowReadResponse>("chats:getWindow", id, request),
+      id,
+    ),
+  search: (id: string, query: string, options?: { limit?: number }) =>
+    invoke<import("./types").ChatSearchResponse>("chats:search", id, query, options),
   waitUntilIdle: (id: string) => invoke<boolean>("chats:waitUntilIdle", id),
   compact: (id: string, engine?: CompactionEngine) =>
     invoke<
@@ -1740,7 +812,12 @@ export const chatsApi = {
         name: attachment.name,
         kind: attachment.kind,
         mimeType: attachment.mimeType,
-        textLength: attachment.kind === "text" ? attachment.text?.length : undefined,
+        textLength:
+          attachment.kind === "text"
+            ? attachment.text?.length
+            : attachment.kind === "document"
+              ? Math.min(attachment.size, 100_000)
+              : undefined,
       })),
     });
     if (value === null) return null;
@@ -1773,20 +850,28 @@ export const chatsApi = {
   // Follow-through: background jobs, followed pull requests and check-backs.
   followThrough: async (chatId: string): Promise<ChatFollowThroughV1> => {
     const value = parseChatFollowThrough(await invoke<unknown>("chats:followThrough", chatId));
-    if (!value || value.chatId !== chatId) throw new Error("The follow-through response was invalid.");
+    if (!value || value.chatId !== chatId)
+      throw new Error("The follow-through response was invalid.");
     return value;
   },
   backgroundJobOutput: (chatId: string, jobId: string) =>
-    invoke<BackgroundJobOutput>("chats:followThroughJobOutput", { chatId, jobId }),
+    invoke<BackgroundJobOutput>("chats:followThroughJobOutput", {
+      chatId,
+      jobId,
+    }),
   stopBackgroundJob: (chatId: string, jobId: string) =>
     invoke<void>("chats:followThroughStopJob", { chatId, jobId }),
-  followPullRequest: (chatId: string) => invoke<void>("chats:followThroughFollowPullRequest", { chatId }),
-  stopFollowingPullRequest: (chatId: string, ref: { host: string; repository: string; number: number }) =>
-    invoke<void>("chats:followThroughStopFollow", { chatId, ...ref }),
+  followPullRequest: (chatId: string) =>
+    invoke<void>("chats:followThroughFollowPullRequest", { chatId }),
+  stopFollowingPullRequest: (
+    chatId: string,
+    ref: { host: string; repository: string; number: number },
+  ) => invoke<void>("chats:followThroughStopFollow", { chatId, ...ref }),
   /** Read this chat's followed pull requests soon, or every chat's when `chatId` is omitted. */
   nudgeFollowedPullRequests: (chatId?: string) =>
     invoke<void>("chats:followThroughNudgePullRequests", chatId === undefined ? {} : { chatId }),
-  cancelCheckBack: (chatId: string, id: string) => invoke<void>("chats:followThroughCancelCheckBack", { chatId, id }),
+  cancelCheckBack: (chatId: string, id: string) =>
+    invoke<void>("chats:followThroughCancelCheckBack", { chatId, id }),
   // Keep-going goals: one per chat; `chats:goal-changed` carries every change.
   goal: async (chatId: string): Promise<GoalView | null> => {
     const value = await invoke<unknown>("chats:goal:get", chatId);
@@ -1796,24 +881,41 @@ export const chatsApi = {
     return goal;
   },
   /** Sets the chat's goal (replacing any earlier one); send the objective as the next message after it. */
-  setGoal: async (chatId: string, objective: string, source: "slash" | "menu" | "proposal"): Promise<GoalView> => {
-    const goal = parseGoalView(await invoke<unknown>("chats:goal:set", { chatId, objective, source }));
+  setGoal: async (
+    chatId: string,
+    objective: string,
+    source: "slash" | "menu" | "proposal",
+  ): Promise<GoalView> => {
+    const goal = parseGoalView(
+      await invoke<unknown>("chats:goal:set", { chatId, objective, source }),
+    );
     if (!goal) throw new Error("The goal response was invalid.");
     return goal;
   },
   /** `/until <command>`: a goal that is done when the command exits 0, checked after each answer, 5 checks at most. */
   setGoalCheck: async (chatId: string, command: string): Promise<GoalView> => {
-    const goal = parseGoalView(await invoke<unknown>("chats:goal:set", { chatId, source: "until", check: command }));
+    const goal = parseGoalView(
+      await invoke<unknown>("chats:goal:set", {
+        chatId,
+        source: "until",
+        check: command,
+      }),
+    );
     if (!goal) throw new Error("The goal response was invalid.");
     return goal;
   },
-  pauseGoal: async (chatId: string): Promise<GoalView | null> => parseGoalView(await invoke<unknown>("chats:goal:pause", { chatId })),
+  pauseGoal: async (chatId: string): Promise<GoalView | null> =>
+    parseGoalView(await invoke<unknown>("chats:goal:pause", { chatId })),
   /** Resume, or Keep going: round 1 again, and a round starts now if the chat is idle. */
-  resumeGoal: async (chatId: string): Promise<GoalView | null> => parseGoalView(await invoke<unknown>("chats:goal:resume", { chatId })),
+  resumeGoal: async (chatId: string): Promise<GoalView | null> =>
+    parseGoalView(await invoke<unknown>("chats:goal:resume", { chatId })),
   clearGoal: (chatId: string) => invoke<void>("chats:goal:clear", { chatId }),
   onGoalChanged: (handler: (chatId: string, goal: GoalView | null) => void) =>
     onNotification<unknown>("chats:goal-changed", (payload) => {
-      const update = payload && typeof payload === "object" ? (payload as { chatId?: unknown; goal?: unknown }) : {};
+      const update =
+        payload && typeof payload === "object"
+          ? (payload as { chatId?: unknown; goal?: unknown })
+          : {};
       if (typeof update.chatId !== "string" || !update.chatId) return;
       const goal = update.goal === null ? null : parseGoalView(update.goal);
       if (update.goal !== null && !goal) return;
@@ -1824,34 +926,51 @@ export const chatsApi = {
     const value = await invoke<unknown>("chats:goal:proposal", chatId);
     if (value === null) return null;
     const proposal = parseGoalProposal(value);
-    if (!proposal || proposal.chatId !== chatId) throw new Error("The goal suggestion response was invalid.");
+    if (!proposal || proposal.chatId !== chatId)
+      throw new Error("The goal suggestion response was invalid.");
     return proposal;
   },
   /** Not now: the suggestion goes. */
   dismissGoalProposal: (chatId: string) => invoke<void>("chats:goal:dismissProposal", { chatId }),
   onGoalProposalChanged: (handler: (chatId: string, proposal: GoalProposalView | null) => void) =>
     onNotification<unknown>("chats:goal-proposal-changed", (payload) => {
-      const update = payload && typeof payload === "object" ? (payload as { chatId?: unknown; proposal?: unknown }) : {};
+      const update =
+        payload && typeof payload === "object"
+          ? (payload as { chatId?: unknown; proposal?: unknown })
+          : {};
       if (typeof update.chatId !== "string" || !update.chatId) return;
       const proposal = update.proposal === null ? null : parseGoalProposal(update.proposal);
       if (update.proposal !== null && !proposal) return;
       handler(update.chatId, proposal);
     }),
   /** This window's pane shows `chatId` (or no chat), with or without focus: where a due goal round can start. */
-  reportGoalView: (chatId: string | null, focused: boolean) => invoke<void>("chats:goal:view", { chatId, focused }),
+  reportGoalView: (chatId: string | null, focused: boolean) =>
+    invoke<void>("chats:goal:view", { chatId, focused }),
   /** A goal round main offered this window is due: start it here, or decline it so it runs without the window. */
   onGoalWindowRound: (handler: (request: { chatId: string; token: string }) => void) =>
     onNotification<unknown>("chats:goal-window-round", (payload) => {
-      const request = payload && typeof payload === "object" ? (payload as { chatId?: unknown; token?: unknown }) : {};
-      if (typeof request.chatId !== "string" || !request.chatId || typeof request.token !== "string" || !request.token) return;
+      const request =
+        payload && typeof payload === "object"
+          ? (payload as { chatId?: unknown; token?: unknown })
+          : {};
+      if (
+        typeof request.chatId !== "string" ||
+        !request.chatId ||
+        typeof request.token !== "string" ||
+        !request.token
+      )
+        return;
       handler({ chatId: request.chatId, token: request.token });
     }),
-  declineGoalWindowRound: (token: string) => invoke<void>("chats:goal:declineWindowRound", { token }),
+  declineGoalWindowRound: (token: string) =>
+    invoke<void>("chats:goal:declineWindowRound", { token }),
   // Chats a lead chat started (Phase 5).
   startedChats: async (leadChatId: string): Promise<StartedChatView[]> =>
     parseStartedChatViews(await invoke<unknown>("chats:childChats", leadChatId)),
-  stopStartedChat: (leadChatId: string, chatId: string) => invoke<unknown>("chats:childChatsStop", { leadChatId, chatId }),
-  stopAllStartedChats: (leadChatId: string) => invoke<void>("chats:childChatsStopAll", { leadChatId }),
+  stopStartedChat: (leadChatId: string, chatId: string) =>
+    invoke<unknown>("chats:childChatsStop", { leadChatId, chatId }),
+  stopAllStartedChats: (leadChatId: string) =>
+    invoke<void>("chats:childChatsStopAll", { leadChatId }),
   onBtwEvent: (handler: (event: BtwEventV1) => void) =>
     onNotification<unknown>("chats:btw-event", (payload) => {
       const event = parseBtwEvent(payload);
@@ -1905,7 +1024,11 @@ export const chatsApi = {
     skillInvocation?: SkillInvocationV1;
     inputSource?: ChatInputSourceV1;
     worktree: FirstMessageWorktreeRequest;
-  }) => invokeChatMutation<FirstMessageWorktreeResult<Chat, Workspace>>("chats:createWithFirstMessage", input),
+  }) =>
+    invokeChatMutation<FirstMessageWorktreeResult<Chat, Workspace>>(
+      "chats:createWithFirstMessage",
+      input,
+    ),
   /** Progress of the caller's own first-send worktree (fetching → creating → ready). */
   onFirstMessageWorktreeProgress: (handler: (progress: FirstMessageWorktreeProgress) => void) =>
     onNotification<FirstMessageWorktreeProgress>("chats:first-message-worktree-progress", handler),
@@ -1927,8 +1050,11 @@ export const chatsApi = {
       ? invoke<Chat | null>("chats:setModel", id, providerId, model)
       : invoke<Chat | null>("chats:setModel", id, providerId, model, thinkingLevel),
   /** Turn design mode on or off for this chat; every window hears `chats:design-mode-changed`. */
-  setDesignMode: (id: string, enabled: boolean, source?: "toggle" | "shortcut" | "slash" | "card") =>
-    invoke<Chat | null>("chats:setDesignMode", id, enabled, source),
+  setDesignMode: (
+    id: string,
+    enabled: boolean,
+    source?: "toggle" | "shortcut" | "slash" | "card",
+  ) => invoke<Chat | null>("chats:setDesignMode", id, enabled, source),
   /**
    * Clone the whole visible chat, or fork it at `forkAt`. A fork with
    * `summary` also summarizes what the source did after the fork point.
@@ -1948,14 +1074,20 @@ export const chatsApi = {
    * another workspace (or No workspace). The original chat is left as it is.
    */
   continueInNewChat: (chatId: string, workspaceId: string) =>
-    invokeChatMutation<Chat>("chats:copyVisibleHistory", { chatId, continueInWorkspaceId: workspaceId }),
+    invokeChatMutation<Chat>("chats:copyVisibleHistory", {
+      chatId,
+      continueInWorkspaceId: workspaceId,
+    }),
   retryForkSummary: (chatId: string) => invoke<Chat>("chats:retryForkSummary", { chatId }),
   cancelForkSummary: (chatId: string) => invoke<boolean>("chats:cancelForkSummary", { chatId }),
   skipForkSummary: (chatId: string) => invoke<Chat>("chats:skipForkSummary", { chatId }),
   export: (chatId: string) => invoke<{ status: "saved" | "cancelled" }>("chats:export", { chatId }),
   /** Save a stored chat image to Downloads under a new name; returns the saved path. */
   saveImageToDownloads: (chatId: string, attachmentId: string) =>
-    invoke<{ path: string }>("chats:saveImageToDownloads", { chatId, attachmentId }),
+    invoke<{ path: string }>("chats:saveImageToDownloads", {
+      chatId,
+      attachmentId,
+    }),
   copyImage: (chatId: string, attachmentId: string) =>
     invoke<boolean>("chats:copyImage", { chatId, attachmentId }),
   /** A stored image's base64 bytes, to reuse it in a new message. */
@@ -1966,8 +1098,7 @@ export const chatsApi = {
   moveEmptyToWorkspace: (id: string, workspaceId: string) =>
     invoke<Chat>("chats:moveEmptyToWorkspace", id, workspaceId),
   /** Save a temporary floating chat so it appears in Chats (No workspace). */
-  promoteEphemeral: (id: string) =>
-    invoke<Chat>("chats:promoteEphemeral", id),
+  promoteEphemeral: (id: string) => invoke<Chat>("chats:promoteEphemeral", id),
   /** Inspect scratch files inside a No workspace or temporary chat's private folder. */
   inspectAttachFiles: (id: string) =>
     invoke<InspectAttachFilesResult>("chats:inspectAttachFiles", id),
@@ -1987,9 +1118,11 @@ export const chatsApi = {
   replyInterrupted: (id: string) => invoke<boolean>("chats:replyInterrupted", id),
   /** The questions and approvals the interrupted reply was waiting on, questions first. */
   interruptedWaits: (id: string) => invoke<InterruptedWaitV1[]>("chats:interruptedWaits", id),
-  dismissInterruptedWait: (id: string, waitId: string) => invoke<void>("chats:dismissInterruptedWait", id, waitId),
+  dismissInterruptedWait: (id: string, waitId: string) =>
+    invoke<void>("chats:dismissInterruptedWait", id, waitId),
   /** What each listed local chat is waiting on, for the Inbox; unknown chats and idle ones are left out. */
-  pendingAttention: (ids: readonly string[]) => invoke<ChatPendingAttention[]>("chats:pendingAttention", [...ids]),
+  pendingAttention: (ids: readonly string[]) =>
+    invoke<ChatPendingAttention[]>("chats:pendingAttention", [...ids]),
   /** Dismiss a chat's Unavailable prompts (those settled when its window left). */
   dismissDetachedAttention: (id: string) => invoke<void>("chats:dismissDetachedAttention", id),
   htmlArtifactSrcdoc: (
@@ -2005,14 +1138,34 @@ export const chatsApi = {
       vars?: Record<string, string>;
     },
   ) =>
-    invoke<{ title: string; src: string } | undefined>("chats:htmlArtifactSrcdoc", {
+    invoke<{ title: string; src: string; height?: number } | undefined>(
+      "chats:htmlArtifactSrcdoc",
+      {
+        chatId,
+        mediaId,
+        theme,
+      },
+    ),
+  /** Keep a chat visual's settled height, so it reopens at that size. */
+  rememberHtmlArtifactHeight: (chatId: string, mediaId: string, height: number) =>
+    invoke<boolean>("chats:rememberHtmlArtifactHeight", {
       chatId,
       mediaId,
-      theme,
+      height,
     }),
   /** Remember a native visual's local state (tabs, filters, sliders) on its message. */
-  updateUiVisualState: (chatId: string, messageId: string, visualId: string, state: Record<string, unknown>) =>
-    invoke<boolean>("chats:updateUiVisualState", { chatId, messageId, visualId, state }),
+  updateUiVisualState: (
+    chatId: string,
+    messageId: string,
+    visualId: string,
+    state: Record<string, unknown>,
+  ) =>
+    invoke<boolean>("chats:updateUiVisualState", {
+      chatId,
+      messageId,
+      visualId,
+      state,
+    }),
   exportHtmlArtifact: (chatId: string, mediaId: string) =>
     invoke<{ saved: boolean; canceled: boolean }>("chats:exportHtmlArtifact", {
       chatId,
@@ -2037,6 +1190,8 @@ export const chatsApi = {
       inputSource?: ChatInputSourceV1;
     },
   ) => invokeChatMutation<Chat>("chats:appendMessage", id, message, meta),
+  takeBackUserMessage: (id: string, messageId: string) =>
+    invokeChatMutation<Chat | null>("chats:takeBackUserMessage", id, messageId),
   approve: (
     approvalId: string,
     decision: ApprovalDecision,
@@ -2048,519 +1203,6 @@ export const chatsApi = {
       promptId,
       response,
     ),
-};
-
-export const botsApi = {
-  // Profile → Permissions → Start chats in workspaces (docs/bots-start-chats.md).
-  chatPlaces: async (botId: string): Promise<BotChatPlacesView> =>
-    parseBotChatPlacesView(await invoke<unknown>("bots:chatPlaces", botId)),
-  setChatPlaces: async (botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView> =>
-    parseBotChatPlacesView(await invoke<unknown>("bots:setChatPlaces", { botId, places })),
-  startedChats: async (botId: string): Promise<StartedChatView[]> =>
-    parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
-  stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
-  getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
-  acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
-    invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
-  /** Accepts Full access unless the person chose to review it first, in one step in main. */
-  acceptFirstBotAccess: (acknowledgement: BotNoticeAcknowledgement) =>
-    invoke<BotNoticeStatus>("bots:acceptFirstBotAccess", acknowledgement),
-  list: (includeArchived = false) => invoke<BotDefinition[]>("bots:list", includeArchived),
-  get: (id: string) => invoke<BotDefinition | null>("bots:get", id),
-  getCanonicalPhoto: (id: string) =>
-    invoke<BotRendererCanonicalPhoto | null>("bots:getCanonicalPhoto", id),
-  create: (input: { bot: BotCreateInput; access: BotAccessUpdate }) =>
-    invoke<BotDefinition>("bots:create", input),
-  update: (input: BotUpdateInput) => invoke<BotDefinition>("bots:update", input),
-  getCapabilityCatalog: (botId?: string) =>
-    invoke<BotCapabilityCatalog>("bots:getCapabilityCatalog", botId),
-  /** The thinking levels one catalog model supports; null when unknown. */
-  getModelThinkingLevels: (input: { botId?: string; providerId: string; modelId: string }) =>
-    invoke<BotRoutineThinkingLevel[] | null>("bots:getModelThinkingLevels", input),
-  getBotAccess: (id: string) => invoke<BotAccessState | null>("bots:getBotAccess", id),
-  updateBotAccess: (input: { botId: string; expectedRevision: string; access: BotAccessUpdate }) =>
-    invoke<BotAccessView>("bots:updateBotAccess", input),
-  /** Permanently erases the Bot: chat, memory, routines, files, photo, Telegram link. */
-  delete: (botId: string) => invoke<void>("bots:delete", botId),
-  sessionState: (botId: string) => invoke<BotSessionState>("bots:sessionState", botId),
-  /** Send to the Bot's one conversation. `requestId` is a fresh UUID per send, so a retry never doubles it. */
-  send: (input: {
-    botId: string;
-    text: string;
-    requestId: string;
-    whenBusy?: "steer" | "followUp";
-    attachments?: Array<{ type: "image"; mimeType: string; data: string }>;
-  }) => invoke<{ submissionId: string; deduped: boolean }>("bots:send", input),
-  resume: (botId: string, requestId: string, options?: { acknowledgeUnknownCost?: true; expectedSubmissionId?: string; expectedCostReceiptId?: string }) =>
-    invoke<BotSessionState>("bots:resume", { botId, requestId, ...(options?.acknowledgeUnknownCost ? { acknowledgeUnknownCost: true, expectedSubmissionId: options.expectedSubmissionId, expectedCostReceiptId: options.expectedCostReceiptId } : {}) }),
-  dismiss: (botId: string, requestId: string) =>
-    invoke<BotSessionState>("bots:dismiss", { botId, requestId }),
-  /** Stop the reply that is running now. */
-  stop: (botId: string) => invoke<BotSessionState>("bots:stop", botId),
-  /** Pause the Bot (its turn, routines and replies) until `unpause`; the button reads Resume. */
-  pause: (botId: string) => invoke<BotSessionState>("bots:pause", botId),
-  /** Clear the pause. An interrupted turn then shows its Resume card again. */
-  unpause: (botId: string) => invoke<BotSessionState>("bots:unpause", botId),
-  /** Remove a queued message before its turn starts. */
-  withdraw: (botId: string, submissionId: string) =>
-    invoke<import("../../main/services/bot-runtime/bot-session-service").BotWithdrawResult>("bots:withdraw", {
-      botId,
-      submissionId,
-    }),
-  /** Answer a Bot tool approval by its wait id; the first answer wins. */
-  approve: (waitId: string, decision: "allow" | "deny", scope?: "always") =>
-    invoke<{ decided: boolean }>("bots:approve", { waitId, decision, ...(scope === undefined ? {} : { scope }) }),
-  /**
-   * Answer the Bot's A–E question by its wait id; `answered` is false once the
-   * question is no longer waiting (answered elsewhere or withdrawn).
-   */
-  answerQuestion: (botId: string, waitId: string, answer: import("../shared/ask-user-question").AskUserQuestionResponseV1) =>
-    invoke<{ answered: boolean }>("bots:answerQuestion", { botId, waitId, answer }),
-  /** Answer only the offered choice for this live authorization attempt. */
-  answerAccessRequest: (botId: string, waitId: string, choice: import("../shared/bot-access-requests").BotAccessChoice) =>
-    invoke<{ answered: boolean; savedForFuture?: true }>("bots:answerAccessRequest", { botId, waitId, choice }),
-  /** Answer or stop the exact plan shown by the host. */
-  respondPlan: (input: { botId: string; planId: string; decision: BotPlanDecision }) =>
-    invoke<{ result: "done" | "not_waiting" }>(BOT_PLAN_CHANNELS.respond, input),
-  /**
-   * Answer the Bot's hand-off card by its wait id with Done or Skip, and an
-   * optional note; `answered` is false once the card is no longer waiting.
-   */
-  answerHandoff: (
-    botId: string,
-    waitId: string,
-    outcome: import("../shared/bot-handoffs").BotHandoffOutcome,
-    note?: string,
-  ) =>
-    invoke<{ answered: boolean }>("bots:answerHandoff", {
-      botId,
-      waitId,
-      outcome,
-      ...(note === undefined ? {} : { note }),
-    }),
-  /** Open on a hand-off card: its page in the Bot's browser or the system browser. */
-  openHandoff: (botId: string, waitId: string) =>
-    invoke<{ opened: import("../../main/services/bot-runtime/bot-handoff-open").BotHandoffOpened }>("bots:openHandoff", {
-      botId,
-      waitId,
-    }),
-  pendingApprovals: (botId: string) =>
-    invoke<import("../../main/services/bot-runtime/bot-approvals").BotApprovalPrompt[]>(
-      "bots:pendingApprovals",
-      botId,
-    ),
-  onApproval: (handler: (prompt: import("../../main/services/bot-runtime/bot-approvals").BotApprovalPrompt) => void) =>
-    onNotification("bots:approval", handler),
-  onApprovalSettled: (handler: (settled: { botId: string; waitId: string; outcome: string }) => void) =>
-    onNotification("bots:approval-settled", handler),
-  liveSubscribe: (botId: string) =>
-    invoke<import("../shared/bot-live").BotLiveSnapshot>("bots:live:subscribe", botId),
-  liveUnsubscribe: (botId: string) => invoke<void>("bots:live:unsubscribe", botId),
-  liveSummary: (botId: string) =>
-    invoke<import("../shared/bot-live").BotLiveSummary>("bots:live:summary", botId),
-  onLiveEvent: (handler: (event: import("../shared/bot-live").BotLiveEvent) => void) =>
-    onNotification<import("../shared/bot-live").BotLiveEvent>("bots:live:event", handler),
-  /** Start Chat on a starter Bot: the same Bot every time; only the first call reports `created`. */
-  /** A Template's Create bot; `version` is the template version on screen, and another version is refused. */
-  createFromPreset: (input: { presetId: string; version?: number; access?: BotAccessUpdate }) =>
-    invoke<{ bot: BotDefinition; created: boolean }>("bots:createFromPreset", input),
-  /** Onboarding's silent first Bot: made once; a repeat returns the same Bot. */
-  createFirst: () => invoke<{ bot: BotDefinition; created: boolean }>("bots:createFirst"),
-  /** Template id → the Bot it already made, so Templates offers Open. */
-  presetBots: () => invoke<Record<string, string>>("bots:presetBots"),
-  /** The one-time self-intro of a Bot made with the create flow. */
-  introduce: (botId: string) => invoke<boolean>("bots:introduce", botId),
-  /** Read-only Files: the Bot's own folder. */
-  files: {
-    list: (botId: string) => invoke<import("./types").WorkspaceFileIndex>("bots:files:list", botId),
-    read: (botId: string, path: string) =>
-      invoke<import("./types").WorkspaceFileDocument>("bots:files:read", botId, path),
-    readImage: (botId: string, path: string) =>
-      invoke<import("./types").WorkspaceImageDocument>("bots:files:readImage", botId, path),
-    reveal: (botId: string, path: string) => invoke<void>("bots:files:reveal", botId, path),
-  },
-  /** Connect on a connect card for an app already connected in Aiden: the app joins this Bot's Custom access. */
-  grantConnection: (botId: string, pluginId: string) =>
-    invoke<void>("bots:connections:grant", botId, pluginId),
-  /** Not now on a connect card: this Bot won't suggest that connection again. */
-  dismissConnection: (botId: string, pluginId: string) =>
-    invoke<void>("bots:connections:dismiss", botId, pluginId),
-  setPhoto: (botId: string, photo: { mimeType: "image/png" | "image/jpeg"; data: string }) =>
-    invoke<void>("bots:photo:set", botId, photo),
-  removePhoto: (botId: string) => invoke<void>("bots:photo:remove", botId),
-  routines: {
-    list: (botId: string) =>
-      invoke<import("../../main/services/scheduled-bot-routines").BotRoutine[]>("bots:routines:list", botId),
-    create: (input: import("../../main/services/scheduled-bot-routines").BotRoutineCreateInput) =>
-      invoke<import("../../main/services/scheduled-bot-routines").BotRoutine>("bots:routines:create", input),
-    update: (input: import("../../main/services/scheduled-bot-routines").BotRoutineUpdateInput) =>
-      invoke<import("../../main/services/scheduled-bot-routines").BotRoutine>("bots:routines:update", input),
-    delete: (input: import("../../main/services/scheduled-bot-routines").BotRoutineDeleteInput) =>
-      invoke<void>("bots:routines:delete", input),
-    /** Start one run now (Run now on the "skipped while paused" notice). */
-    runNow: (botId: string, routineId: string, expectedUpdatedAt?: number) =>
-      invoke<{ runId: string }>("bots:routines:runNow", {
-        botId,
-        routineId,
-        ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
-      }),
-  },
-  /** What a Bot remembers (USER.md and MEMORY.md), and the person's edits to it. */
-  memory: {
-    get: (botId: string) => invoke<import("../shared/bot-memory").BotMemoryView>("bots:memory:get", botId),
-    /** A replace, remove or clear; a stale entry id answers `entry_not_found` with the fresh view. */
-    edit: (input: import("../shared/bot-memory").BotMemoryEditInput) =>
-      invoke<import("../shared/bot-memory").BotMemoryEditResult>("bots:memory:edit", input),
-  },
-  /** A Bot's rules: what it must ask about first or hand to the person. */
-  rules: {
-    get: (botId: string) => invoke<import("../shared/bot-rules").BotRulesView>("bots:rules:get", botId),
-    /** One change against the view's revision; a refused change answers its reason with the fresh view. */
-    update: (input: import("../shared/bot-rules").BotRulesUpdateInput) =>
-      invoke<import("../shared/bot-rules").BotRulesUpdateResult>("bots:rules:update", input),
-  },
-  /** A Bot's own browser: its workspace for the `browser:*` channels, or null when the Bot is gone. */
-  browser: {
-    workspace: (botId: string) => invoke<{ workspaceId: string } | null>("bots:browser:workspace", botId),
-  },
-  /** Any write to a Bot's memory: the person's, the Bot's own, a review or a compaction flush. */
-  onMemoryChanged: (handler: (event: import("../shared/bot-memory").BotMemoryChangedEvent) => void) =>
-    onNotification<import("../shared/bot-memory").BotMemoryChangedEvent>("bots:memory:changed", handler),
-  routineProposals: {
-    /** Add routine or Not now on a Bot's proposal card; a repeated answer returns the settled status. */
-    respond: (input: import("../shared/bot-routine-proposals").BotRoutineProposalRespondInput) =>
-      invoke<import("../shared/bot-routine-proposals").BotRoutineProposalRespondResult>(
-        "bots:routineProposals:respond",
-        input,
-      ),
-  },
-  /** Routines that run when something happens: a file change or the routine's link. */
-  eventRoutines: {
-    list: (botId: string) => invoke<import("../shared/bot-event-routines").BotEventRoutineView[]>("bots:eventRoutines:list", { botId }),
-    create: (input: { botId: string; name: string; prompt: string; trigger: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
-      invoke<{ routine: import("../shared/bot-event-routines").BotEventRoutineView; link?: string | null; token?: string }>("bots:eventRoutines:create", input),
-    update: (input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger; approveOwnerUrl?: true; expectedTrigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger }) =>
-      invoke<import("../shared/bot-event-routines").BotEventRoutineView>("bots:eventRoutines:update", input),
-    remove: (input: { botId: string; id: string }) => invoke<{ removed: boolean }>("bots:eventRoutines:remove", input),
-    rotateLink: (input: { botId: string; id: string }) =>
-      invoke<{ link: string | null; token: string }>("bots:eventRoutines:rotateLink", input),
-    /** Calls `listener` with the Bot's id when its routines change or a watch saves a check. */
-    onChanged: (listener: (botId: string) => void) =>
-      onNotification<{ botId?: unknown }>("bots:eventRoutines:changed", (payload) => {
-        if (typeof payload?.botId === "string") listener(payload.botId);
-      }),
-  },
-  confirmedRetiredPendingBots: async (ids: string[]) => {
-    const result = await invoke<unknown>("bots:pendingChanges:retired", ids);
-    if (!Array.isArray(result) || result.some((id) => typeof id !== "string" || !ids.includes(id)) || new Set(result).size !== result.length) throw new Error("Invalid saved-change retirement proof.");
-    return result as string[];
-  },
-  peers: {
-    ...createBotPeerApi(invoke),
-    onChanged: (listener: (botId: string) => void) => onNotification<{ botId?: unknown }>("bots:peers:changed", (payload) => {
-      if (typeof payload?.botId === "string") listener(payload.botId);
-    }),
-  },
-  routineModels: {
-    directory: async (botId: string) => parseBotRoutineModelDirectory(await invoke<unknown>("bots:routineModels:directory", { botId })),
-    resumeStatus: async (botId: string) => parseBotExecutionResumeStatus(await invoke<unknown>("bots:routineModels:resumeStatus", { botId })),
-    read: async (botId: string, routineId: string) => parseBotRoutineModelSettings(await invoke<unknown>("bots:routineModels:read", { botId, routineId })),
-    catalog: async (botId: string, routineId: string) => parseBotRoutineModelCatalog(await invoke<unknown>("bots:routineModels:catalog", { botId, routineId })),
-    save: async (input: BotRoutineModelSave) => parseBotRoutineModelResult(await invoke<unknown>("bots:routineModels:save", input)),
-    readRuns: async (botId: string, routineId: string) => parseBotRoutineModelRuns(await invoke<unknown>("bots:routineModels:runs", { botId, routineId })),
-  },
-  openWork: {
-    snapshot: async (botId: string) => parseBotOpenWorkSnapshot(await invoke<unknown>(openWorkChannels.snapshot, { botId })),
-    mutate: async (botId: string, mutation: BotOpenWorkMutation) => parseBotOpenWorkResult(await invoke<unknown>(openWorkChannels.mutate, { botId, mutation })),
-    evidence: async (botId: string, id: string, kind: "source" | "result") => {
-      const result = await invoke<unknown>(openWorkChannels.evidence, { botId, id, kind });
-      return result === null ? null : parseBotOpenWorkEvidence(result);
-    },
-    onChanged: (listener: (botId: string) => void) =>
-      onNotification<{ botId?: unknown }>(openWorkChannels.changed, (payload) => {
-        if (typeof payload?.botId === "string") listener(payload.botId);
-      }),
-  },
-  connectorWatches: {
-    list: (botId: string) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchList>>(watchChannels.list, { botId }),
-    discoverSources: (botId: string) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchSourceList>>(watchChannels.discoverSources, { botId }),
-    create: (input: ConnectorWatch.BotConnectorWatchCreateInput) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchView>>(watchChannels.create, input),
-    update: (input: ConnectorWatch.BotConnectorWatchUpdateInput) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchView>>(watchChannels.update, input),
-    setEnabled: (input: ConnectorWatch.BotConnectorWatchEnableInput) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchView>>(watchChannels.setEnabled, input),
-    remove: (input: ConnectorWatch.BotConnectorWatchIdentityInput) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchRemoval>>(watchChannels.remove, input),
-    testCheck: (input: ConnectorWatch.BotConnectorWatchTestInput) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchTestResult>>(watchChannels.testCheck, input),
-    runNow: (input: ConnectorWatch.BotConnectorWatchIdentityInput) => invoke<ConnectorWatch.BotConnectorWatchReply<ConnectorWatch.BotConnectorWatchRunResult>>(watchChannels.runNow, input),
-    onChanged: (listener: (botId: string) => void) =>
-      onNotification<{ botId?: unknown }>(watchChannels.changed, (payload) => {
-        if (typeof payload?.botId === "string") listener(payload.botId);
-      }),
-  },
-  /** What a Bot learned: the page's overview, Undo, and lesson answers. */
-  learning: {
-    get: (botId: string) => invoke<import("../shared/bot-learning-overview").BotLearningOverview>("bots:learning:get", { botId }),
-    undo: (input: { botId: string; changeId: string }) => invoke<{ ok: true } | { ok: false; code: string }>("bots:learning:undo", input),
-    undoInChat: (input: { botId: string; target: { kind: "lesson"; lessonId: string } | { kind: "change"; changeId: string } }) =>
-      invoke<{ ok: true } | { ok: false; code: string }>("bots:learning:undoInChat", input),
-    respondLesson: (input: { botId: string; lessonId: string; decision: "keep" | "dismiss" }) =>
-      invoke<{ status: "active" | "dismissed" }>("bots:lessons:respond", input),
-    removeLesson: (input: { botId: string; lessonId: string }) => invoke<void>("bots:lessons:remove", input),
-  },
-  /** Skills a Bot proposed (or found in its folder) and the person's answer. */
-  skillProposals: {
-    respond: (input: { botId: string; proposalId: string; decision: "add" | "dismiss" }) =>
-      invoke<{ status: "added" | "dismissed" }>("bots:skillProposals:respond", input),
-  },
-  /** Changes a Bot made to its own settings from chat, and the person's answer. */
-  settingsChanges: {
-    respond: (input: { botId: string; changeId: string; decision: import("../shared/bot-settings-changes").BotSettingsChangeDecision }) =>
-      invoke<{ ok: true; status: import("../shared/bot-settings-changes").BotSettingsChangeStatus; message?: string } | { ok: false; message: string }>(
-        "bots:settingsChanges:respond",
-        input,
-      ),
-  },
-  /** A Bot's health checks: the newest report, and Check now. */
-  health: {
-    report: (botId: string) =>
-      invoke<import("../shared/bot-health").BotHealthReport | null>("bots:health:report", { botId }),
-    check: (botId: string) =>
-      invoke<import("../shared/bot-health").BotHealthReport>("bots:health:check", { botId }),
-  },
-  /** "Needs you" issues the host raised for a Bot, and the person's answers. */
-  issues: {
-    list: (input: { botId: string; open?: boolean }) =>
-      invoke<import("../shared/bot-issues").BotIssue[]>("bots:issues:list", input),
-    /** One of the card's actions; a settled issue answers `not_open`. */
-    act: (input: { botId: string; issueId: string; action: import("../shared/bot-issues").BotIssueAction }) =>
-      invoke<{ result: "done" | "not_open" }>("bots:issues:act", input),
-  },
-  getTelegramBinding: (id: string) =>
-    invoke<import("../shared/bots").TelegramBotBindingView | null>("bots:getTelegramBinding", id),
-  listTelegramTargets: () =>
-    invoke<import("../shared/bots").TelegramBotTargetOption[]>("bots:listTelegramTargets"),
-  bindTelegram: (input: { botId: string; profile: string; threadId?: number }) =>
-    invoke<import("../shared/bots").TelegramBotBindingView>("bots:bindTelegram", input),
-  unbindTelegram: (id: string) =>
-    invoke<import("../shared/bots").TelegramBotBindingView>("bots:unbindTelegram", id),
-};
-
-export interface SubagentWorktreeDiffResult {
-  summary: import("../shared/subagent-runs").SubagentWorktreeSummary;
-  diff: string;
-  truncated: boolean;
-}
-
-export const subagentAgentsApi = {
-  list: async (): Promise<import("../shared/subagent-agents").SubagentAgentsListResponse> => {
-    const raw = await invoke<unknown>("subagents:agents:list");
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not read custom subagents.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentAgentsListResponse;
-  },
-  approve: async (
-    request: import("../shared/subagent-agents").SubagentAgentApproveRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentAgentsListResponse> => {
-    const raw = await invoke<unknown>("subagents:agents:approve", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not approve the custom subagent.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentAgentsListResponse;
-  },
-  revoke: async (
-    request: import("../shared/subagent-agents").SubagentAgentRevokeRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentAgentsListResponse> => {
-    const raw = await invoke<unknown>("subagents:agents:revoke", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not revoke the custom subagent.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentAgentsListResponse;
-  },
-};
-
-export const subagentMemoryApi = {
-  get: async (
-    request: import("../shared/subagent-agents").SubagentMemoryGetRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentMemoryView> => {
-    const raw = await invoke<unknown>("subagents:memory:get", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not read subagent memory.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentMemoryView;
-  },
-  edit: async (
-    request: import("../shared/subagent-agents").SubagentMemoryEditRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentMemoryEditResponse> => {
-    const raw = await invoke<unknown>("subagents:memory:edit", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not update subagent memory.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentMemoryEditResponse;
-  },
-};
-
-export const subagentRefinementsApi = {
-  get: async (
-    request: import("../shared/subagent-agents").SubagentRefinementGetRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentRefinementView> => {
-    const raw = await invoke<unknown>("subagents:refinements:get", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not read subagent refinements.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentRefinementView;
-  },
-  suggest: async (
-    request: import("../shared/subagent-agents").SubagentRefinementSuggestRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentRefinementProposal> => {
-    const raw = await invoke<unknown>("subagents:refinements:suggest", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not generate a refinement suggestion.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentRefinementProposal;
-  },
-  apply: async (
-    request: import("../shared/subagent-agents").SubagentRefinementApplyRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentRefinementMutationResponse> => {
-    const raw = await invoke<unknown>("subagents:refinements:apply", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not apply the refinement overlay.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentRefinementMutationResponse;
-  },
-  rollback: async (
-    request: import("../shared/subagent-agents").SubagentRefinementRollbackRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentRefinementMutationResponse> => {
-    const raw = await invoke<unknown>("subagents:refinements:rollback", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not roll back the refinement overlay.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentRefinementMutationResponse;
-  },
-  clear: async (
-    request: import("../shared/subagent-agents").SubagentRefinementClearRequest,
-  ): Promise<import("../shared/subagent-agents").SubagentRefinementMutationResponse> => {
-    const raw = await invoke<unknown>("subagents:refinements:clear", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not clear the refinement overlay.");
-    }
-    return raw as import("../shared/subagent-agents").SubagentRefinementMutationResponse;
-  },
-};
-
-export const subagentWatchdogApi = {
-  list: async (): Promise<
-    import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse
-  > => {
-    const raw = await invoke<unknown>("subagents:watchdog:list");
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not read workspace WATCHDOG.md files.");
-    }
-    return raw as import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse;
-  },
-  approve: async (
-    request: import("../shared/subagent-watchdog").SubagentWatchdogApproveRequest,
-  ): Promise<import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse> => {
-    const raw = await invoke<unknown>("subagents:watchdog:approve", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not approve WATCHDOG.md.");
-    }
-    return raw as import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse;
-  },
-  revoke: async (
-    request: import("../shared/subagent-watchdog").SubagentWatchdogRevokeRequest,
-  ): Promise<import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse> => {
-    const raw = await invoke<unknown>("subagents:watchdog:revoke", request);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden could not revoke WATCHDOG.md.");
-    }
-    return raw as import("../shared/subagent-watchdog").SubagentWatchdogGuidanceListResponse;
-  },
-};
-
-export const subagentsApi = {
-  get: async (chatId: string, runId: string): Promise<SubagentHistoryDetailWithTranscriptV1 | null> =>
-    parseSubagentHistoryDetailWithTranscript(await invoke<unknown>("subagents:get", chatId, runId)) ?? null,
-  list: async (chatId: string): Promise<import("../shared/subagent-runs").SubagentRunSnapshotV2[]> => {
-    const raw = await invoke<unknown>("subagents:list", chatId);
-    if (!Array.isArray(raw)) return [];
-    const results: import("../shared/subagent-runs").SubagentRunSnapshotV2[] = [];
-    for (const item of raw) {
-      const parsed = parseSubagentRunSnapshot(item);
-      if (parsed && parsed.version === 2 && parsed.chatId === chatId) {
-        results.push(parsed);
-      }
-    }
-    return results;
-  },
-  manage: async (
-    chatId: string,
-    request: SubagentManagementRequestV2,
-  ): Promise<SubagentManagementResultV2> => {
-    const result = parseSubagentManagementResultV2(
-      await invoke<unknown>("subagents:manage", chatId, request),
-    );
-    if (!result || result.action !== request.action) {
-      throw new Error("Aiden returned an invalid subagent control response.");
-    }
-    return result;
-  },
-  stop: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "stop", runId }),
-  steer: (chatId: string, runId: string, instruction: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "steer", runId, instruction }),
-  retry: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "retry", runId }),
-  detach: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "detach", runId }),
-  discardWorktree: (chatId: string, runId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "discard_worktree", runId, confirmed: true }),
-  resumeWorkflow: (chatId: string, workflowId: string) =>
-    subagentsApi.manage(chatId, { version: 2, action: "resume_workflow", workflowId }),
-  worktreeDiff: async (chatId: string, runId: string): Promise<SubagentWorktreeDiffResult> => {
-    const raw = await invoke<unknown>("subagents:worktreeDiff", chatId, runId);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Aiden returned an invalid worktree diff.");
-    }
-    const candidate = raw as Record<string, unknown>;
-    const summary = parseSubagentWorktreeSummary(candidate.summary);
-    if (
-      !summary ||
-      typeof candidate.diff !== "string" ||
-      typeof candidate.truncated !== "boolean"
-    ) {
-      throw new Error("Aiden returned an invalid worktree diff.");
-    }
-    return {
-      summary,
-      diff: candidate.diff,
-      truncated: candidate.truncated,
-    };
-  },
-  escalations: async (chatId: string): Promise<SubagentPendingEscalationView[]> => {
-    const raw = await invoke<unknown>("subagents:escalations", chatId);
-    if (!Array.isArray(raw)) return [];
-    const results: SubagentPendingEscalationView[] = [];
-    for (const item of raw) {
-      const parsed = parseSubagentPendingEscalationView(item);
-      if (parsed && parsed.chatId === chatId) {
-        results.push(parsed);
-      }
-    }
-    return results;
-  },
-  answerEscalation: async (
-    input: SubagentEscalationAnswerRequest,
-  ): Promise<SubagentEscalationAnswerResult> => {
-    const raw = await invoke<unknown>("subagents:answerEscalation", input);
-    if (
-      !raw ||
-      typeof raw !== "object" ||
-      Array.isArray(raw) ||
-      typeof (raw as Record<string, unknown>).answered !== "boolean"
-    ) {
-      throw new Error("Aiden returned an invalid subagent answer response.");
-    }
-    return { answered: (raw as Record<string, unknown>).answered as boolean };
-  },
 };
 
 // ── Streaming generation ──────────────────────────────────────────────
@@ -2601,10 +1243,14 @@ export interface RemoteApprovalPrompt {
   reading?: CommandReading;
 }
 
+export interface GenerationCancelOptions {
+  takeBackOnEmpty?: boolean;
+}
+
 export interface GenerationHandle {
   streamId: string;
   started: Promise<GenerationStartResult>;
-  cancel: (origin: "lifecycle" | "user_stop") => void;
+  cancel: (origin: "lifecycle" | "user_stop", options?: GenerationCancelOptions) => void;
 }
 
 /** Stop a same-document generation after its visible pane has released ownership. */
@@ -2620,12 +1266,22 @@ export function stopDetachedGeneration(streamId: string): Promise<boolean> {
  */
 export function admitChatRunInput(
   streamId: string,
-  input: { mode: ChatRunInputMode; text: string; inputSource?: ChatInputSourceV1 },
+  input: {
+    mode: ChatRunInputMode;
+    text: string;
+    inputSource?: ChatInputSourceV1;
+  },
 ): Promise<ChatRunInputAdmissionResult> {
   return invoke<ChatRunInputAdmissionResult>("chat:admitRunInput", streamId, input);
 }
 
 export type GenerationStartResult = { ok: true } | { ok: false; error: Error };
+
+export interface StreamDoneMeta {
+  cancelled?: boolean;
+  cancellationOrigin?: import("../shared/generation-timeline").GenerationCancellationOrigin;
+  emptyOutput?: boolean;
+}
 
 export interface StreamCallbacks {
   onDelta: (delta: string) => void;
@@ -2636,6 +1292,8 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    settlement?: ChatTurnSettlement,
+    meta?: StreamDoneMeta,
   ) => void | Promise<void>;
   onError: (
     message: string,
@@ -2643,6 +1301,7 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    settlement?: ChatTurnSettlement,
   ) => void;
   onTimeline?: (timeline: GenerationTimeline) => void;
   onArtifactEvent?: (event: ChatArtifactEventV1) => void;
@@ -2685,7 +1344,11 @@ interface GenerationStartReply {
  * own run, instead of answering a message the person sent.
  */
 export function goalRoundStart(token: string): (streamId: string) => Promise<GenerationStartReply> {
-  return (streamId) => invoke<GenerationStartReply>("chats:goal:startWindowRound", { token, streamId });
+  return (streamId) =>
+    invoke<GenerationStartReply>("chats:goal:startWindowRound", {
+      token,
+      streamId,
+    });
 }
 
 export function startGeneration(
@@ -2705,7 +1368,9 @@ export function startGeneration(
   const dispose = stream.dispose;
 
   const started: Promise<GenerationStartResult> = (
-    start ? start(streamId) : invoke<GenerationStartReply>("chat:start", streamId, params, messageTurnId)
+    start
+      ? start(streamId)
+      : invoke<GenerationStartReply>("chat:start", streamId, params, messageTurnId)
   ).then(
     (result) => {
       if (result.accepted) {
@@ -2741,7 +1406,7 @@ export function startGeneration(
   return {
     streamId,
     started,
-    cancel: (origin) => {
+    cancel: (origin, options) => {
       if (origin === "lifecycle") {
         if (lifecycleDetached) return;
         lifecycleDetached = true;
@@ -2762,7 +1427,11 @@ export function startGeneration(
         if (userStopRequested) return;
         userStopRequested = true;
       }
-      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+      const cancelPromise =
+        origin === "user_stop" && options?.takeBackOnEmpty === true
+          ? invoke("chat:cancel", streamId, origin, { takeBackOnEmpty: true })
+          : invoke("chat:cancel", streamId, origin);
+      void cancelPromise.catch((error: unknown) => {
         if (origin === "user_stop") {
           callbacks.onError(error instanceof Error ? error.message : String(error));
           dispose();
@@ -2783,6 +1452,29 @@ export function claimChatHandoff(
   input: ClaimHandoffRequest,
 ): Promise<ClaimedDesktopHandoff | null> {
   return invoke<ClaimedDesktopHandoff | null>("chat:claimHandoff", input);
+}
+
+/** Subscribe one renderer panel to live command output for one `run_command` step. */
+export function subscribeCommandOutput(
+  streamId: string,
+  toolCallId: string,
+  subscriptionId: string,
+): Promise<CommandOutputSnapshot> {
+  return invoke<CommandOutputSnapshot>(
+    "chat:command-output:subscribe",
+    streamId,
+    toolCallId,
+    subscriptionId,
+  );
+}
+
+/** Unsubscribe one renderer panel from live command output for one `run_command` step. */
+export function unsubscribeCommandOutput(
+  streamId: string,
+  toolCallId: string,
+  subscriptionId: string,
+): Promise<boolean> {
+  return invoke<boolean>("chat:command-output:unsubscribe", streamId, toolCallId, subscriptionId);
 }
 
 export const quickChatApi = {
@@ -2811,12 +1503,7 @@ export function attachGenerationStream(
   onBeforeReplay?: (handle: GenerationHandle) => void,
 ): GenerationHandle {
   rememberOwnGenerationStream(streamId);
-  const stream = subscribeGenerationStream(
-    streamId,
-    scope,
-    callbacks,
-    initialProjection,
-  );
+  const stream = subscribeGenerationStream(streamId, scope, callbacks, initialProjection);
   const dispose = stream.dispose;
   let lifecycleDetached = false;
   let userStopRequested = false;
@@ -2824,7 +1511,7 @@ export function attachGenerationStream(
   const handle: GenerationHandle = {
     streamId,
     started: Promise.resolve({ ok: true as const }),
-    cancel: (origin) => {
+    cancel: (origin, options) => {
       if (origin === "lifecycle") {
         if (lifecycleDetached || stream.settled()) return;
         lifecycleDetached = true;
@@ -2841,7 +1528,11 @@ export function attachGenerationStream(
         if (userStopRequested) return;
         userStopRequested = true;
       }
-      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+      const cancelPromise =
+        origin === "user_stop" && options?.takeBackOnEmpty === true
+          ? invoke("chat:cancel", streamId, origin, { takeBackOnEmpty: true })
+          : invoke("chat:cancel", streamId, origin);
+      void cancelPromise.catch((error: unknown) => {
         if (origin === "user_stop") {
           callbacks.onError(error instanceof Error ? error.message : String(error));
           dispose();
@@ -2886,72 +1577,12 @@ export function detachHandoffStream(
   void invoke("chat:cancel", streamId, "lifecycle").catch(() => undefined);
 }
 
-// --- Text to Speech (Read aloud) ---
-
-export interface TtsAudioReadResult {
-  bytes: Uint8Array;
-  mimeType: "audio/wav" | "audio/l16";
-  sampleRate: number;
-  channels: number;
-  segmentBytes: number;
-  nextOffset: number;
-  complete: boolean;
-}
-
-export const ttsApi = {
-  status: (chatId?: string) =>
-    invoke<{
-      settings: TtsSettings;
-      settingsRevision: string;
-      credentialReady: boolean;
-      credentialSourceLabel: string;
-      synthesisReady: boolean;
-      latestSource: {
-        source: TtsSourceRef | null;
-        reason: string;
-      };
-      job: TtsJobSnapshot | null;
-    }>("tts:status", chatId ? { chatId } : {}),
-  updateSettings: (expectedRevision: string, patch: unknown) =>
-    invoke<{ settings: TtsSettings; settingsRevision: string }>(
-      "tts:settings:update",
-      { expectedRevision, patch },
-    ),
-  setDedicatedCredential: (apiKey: string) =>
-    invoke<{ ok: true }>("tts:credential:set", { apiKey }),
-  clearDedicatedCredential: () => invoke<{ ok: true }>("tts:credential:clear"),
-  starterVoices: () =>
-    invoke<Array<{ providerVoiceId: string; name: string; kind: "prebuilt" }>>(
-      "tts:voices:starter",
-    ),
-  preview: () =>
-    invoke<
-      | { ok: true; snapshot: TtsJobSnapshot }
-      | { ok: false; error: TtsSafeError }
-    >("tts:preview"),
-  start: (request: { requestId: string; source: TtsSourceRef; settingsRevision: string }) =>
-    invoke<
-      | { ok: true; snapshot: TtsJobSnapshot }
-      | { ok: false; error: TtsSafeError }
-    >("tts:start", request),
-  readAudio: (jobId: string, segment: number, offset: number, maxBytes: number) =>
-    invoke<TtsAudioReadResult | null>("tts:audio:read", {
-      jobId,
-      segment,
-      offset,
-      maxBytes,
-    }),
-  pause: () => invoke<TtsJobSnapshot | null>("tts:pause"),
-  resume: () => invoke<TtsJobSnapshot | null>("tts:resume"),
-  stop: () => invoke<{ ok: true }>("tts:stop"),
-  clearCache: () => invoke<{ ok: true }>("tts:cache:clear"),
-  onEvent: (handler: (event: TtsServiceEvent) => void) =>
-    onNotification<TtsServiceEvent>("tts:event", handler),
-};
-
-
 /** The workspace design canvas, through one of its chats. Available only while design mode's flag is on. */
-export function placeDesignArtifact(chatId: string, mediaId: string, viewSize?: { w: number; h: number }) {
+export function placeDesignArtifact(
+  chatId: string,
+  mediaId: string,
+  viewSize?: { w: number; h: number },
+) {
   return invoke<
     | { status: "placed"; frameId: string }
     | { status: "already"; frameId: string; page?: string }
@@ -2959,8 +1590,13 @@ export function placeDesignArtifact(chatId: string, mediaId: string, viewSize?: 
   >("designCanvas:placeArtifact", chatId, mediaId, ...(viewSize ? [{ viewSize }] : []));
 }
 
-export function onDesignModeConsent(handler: (request: { requestId: string; chatId: string; reason: string }) => void) {
-  return onNotification<{ requestId: string; chatId: string; reason: string }>("designCanvas:consent", handler);
+export function onDesignModeConsent(
+  handler: (request: { requestId: string; chatId: string; reason: string }) => void,
+) {
+  return onNotification<{ requestId: string; chatId: string; reason: string }>(
+    "designCanvas:consent",
+    handler,
+  );
 }
 
 export function onDesignModeConsentClosed(handler: (closed: { requestId: string }) => void) {

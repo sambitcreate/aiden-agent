@@ -80,3 +80,21 @@ test("theme conversion preserves the ANSI palette and fills all 256 entries", ()
   assert.deepEqual(theme.palette[16], { r: 0, g: 0, b: 0 });
   assert.deepEqual(theme.palette[255], { r: 238, g: 238, b: 238 });
 });
+
+test("GhosttyRuntime caches WASM memory views and re-syncs after memory.grow", async () => {
+  const runtime = await GhosttyRuntime.load();
+  const initialBytes = runtime.memoryBytes();
+  const initialView = runtime.memoryView();
+  assert.equal(runtime.memoryBytes(), initialBytes);
+  assert.equal(runtime.memoryView(), initialView);
+  assert.equal(initialBytes.buffer, runtime.memory.buffer);
+  assert.equal(initialView.buffer, runtime.memory.buffer);
+
+  runtime.memory.grow(1);
+  const grownBytes = runtime.memoryBytes();
+  const grownView = runtime.memoryView();
+  assert.notEqual(grownBytes, initialBytes);
+  assert.notEqual(grownView, initialView);
+  assert.equal(grownBytes.buffer, runtime.memory.buffer);
+  assert.equal(grownView.buffer, runtime.memory.buffer);
+});

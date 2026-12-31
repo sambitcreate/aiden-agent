@@ -37,7 +37,9 @@ test("legacy Gemini selections start Live capture at the recording boundary", ()
 });
 
 test("cloud transcription models have a readable name, and an unknown id reads as itself", () => {
-  const labels = [...CLOUD_VOICE_MODELS.openai, ...CLOUD_VOICE_MODELS.gemini].map(cloudVoiceModelLabel);
+  const labels = [...CLOUD_VOICE_MODELS.openai, ...CLOUD_VOICE_MODELS.gemini].map(
+    cloudVoiceModelLabel,
+  );
   assert.deepEqual(labels, [
     "Whisper",
     "GPT-4o Transcribe",

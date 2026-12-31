@@ -11,7 +11,8 @@ export async function loadHelperConversation(
   signal: AbortSignal,
 ) {
   const source = runs.find((item) => item.runId === runId && item.chatId === chatId);
-  if (!source || source.finishedAt === undefined) throw new Error("That helper is unavailable or still running.");
+  if (!source || source.finishedAt === undefined)
+    throw new Error("That helper is unavailable or still running.");
   async function get(id: string) {
     signal.throwIfAborted();
     const transcript = await read(id);
@@ -21,8 +22,15 @@ export async function loadHelperConversation(
   // A button on an older round addresses the same helper. Labels alone never
   // establish identity: only advance along a recorded parent link.
   let latest = source;
-  for (const candidate of runs.filter((run) => run.chatId === chatId && run.label === source.label &&
-    run.startedAt > source.startedAt && run.finishedAt !== undefined).sort((a, b) => a.startedAt - b.startedAt)) {
+  for (const candidate of runs
+    .filter(
+      (run) =>
+        run.chatId === chatId &&
+        run.label === source.label &&
+        run.startedAt > source.startedAt &&
+        run.finishedAt !== undefined,
+    )
+    .sort((a, b) => a.startedAt - b.startedAt)) {
     const first = (await get(candidate.runId))?.entries[0];
     if (first?.kind === "task" && first.previousRunId === latest.runId) latest = candidate;
   }
@@ -41,25 +49,51 @@ export async function loadHelperConversation(
     signal.throwIfAborted();
     const task = transcript?.entries[0];
     const previous = task?.kind === "task" ? task.previousRunId : undefined;
-    const entries = transcript?.entries.slice(1).flatMap((entry) =>
-      entry.kind === "message"
-        ? [entry.text, ...entry.steps.flatMap((step) => step.kind === "tool" ? [[step.status, step.label, step.target].filter(Boolean).join(" ")] : [])]
-        : [],
-    ) ?? [];
+    const entries =
+      transcript?.entries
+        .slice(1)
+        .flatMap((entry) =>
+          entry.kind === "message"
+            ? [
+                entry.text,
+                ...entry.steps.flatMap((step) =>
+                  step.kind === "tool"
+                    ? [[step.status, step.label, step.target].filter(Boolean).join(" ")]
+                    : [],
+                ),
+              ]
+            : [],
+        ) ?? [];
     // Give each round's task and last report priority over its older tool notes.
     const prompt = (task?.text || run.taskPreview || run.label).slice(0, 4000);
     const report = (run.terminalMarkdown || run.latestText || "").slice(-8000);
-    const notes = entries.filter(Boolean).join("\n").slice(-Math.max(1, Math.min(16000, remaining)));
+    const notes = entries
+      .filter(Boolean)
+      .join("\n")
+      .slice(-Math.max(1, Math.min(16000, remaining)));
     const content = [
-      `Prior helper task: ${prompt}`, notes, `Status: ${run.state}`, ...run.warnings,
+      `Prior helper task: ${prompt}`,
+      notes,
+      `Status: ${run.state}`,
+      ...run.warnings,
       report && `Result: ${report}`,
-    ].filter(Boolean).join("\n");
-    history.unshift({ role: "assistant", content: content.slice(-remaining), createdAt: run.startedAt });
+    ]
+      .filter(Boolean)
+      .join("\n");
+    history.unshift({
+      role: "assistant",
+      content: content.slice(-remaining),
+      createdAt: run.startedAt,
+    });
     remaining -= content.length;
     id = previous;
   }
   return {
-    capture: capturePersistedSubagentContext({ id: chatId, updatedAt: latest.startedAt, messages: history }),
+    capture: capturePersistedSubagentContext({
+      id: chatId,
+      updatedAt: latest.startedAt,
+      messages: history,
+    }),
     runId: latest.runId,
     label: latest.label,
     role: latest.role,

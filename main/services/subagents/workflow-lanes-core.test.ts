@@ -192,9 +192,7 @@ test("parseSubagentPipelineRequest enforces exact keys, hard bounds, unique IDs,
   // Enforces 64 KiB canonical UTF-8 JSON cap.
   const hugeLanes = Array.from({ length: 4 }, (_, l) => ({
     laneId: `lane-${l}`,
-    stages: Array.from({ length: 3 }, (_, s) =>
-      validStage(`s${s}`, { task: "x".repeat(6_000) }),
-    ),
+    stages: Array.from({ length: 3 }, (_, s) => validStage(`s${s}`, { task: "x".repeat(6_000) })),
   }));
   assert.throws(
     () => parseSubagentPipelineRequest({ lanes: hugeLanes }, { allowPipelines: true }),
@@ -312,7 +310,10 @@ test("buildStageHandoffPrompt redacts credentials/paths, neutralizes XML breakou
   });
   assert.equal(builtSummary.ok, true);
   assert.equal(builtSummary.truncated, true);
-  assert.match(builtSummary.promptText, /<aiden_stage_handoff lane="lane-sec" from_stage="s0" mode="previous_summary" untrusted="true">/u);
+  assert.match(
+    builtSummary.promptText,
+    /<aiden_stage_handoff lane="lane-sec" from_stage="s0" mode="previous_summary" untrusted="true">/u,
+  );
   assert.match(builtSummary.promptText, /\[handoff truncated\]/u);
   assert.doesNotMatch(builtSummary.promptText, /sk-proj-/u);
 
@@ -439,18 +440,9 @@ test("SubagentWorkflowMetaV1 enforces exact keys, monotonicity, and V1 rollback 
   );
 
   // Monotonicity: running -> completed allowed; completed -> running refused; workflow identity immutable.
-  assert.equal(
-    subagentWorkflowMetaProgresses(meta, { ...meta, laneStatus: "completed" }),
-    true,
-  );
-  assert.equal(
-    subagentWorkflowMetaProgresses({ ...meta, laneStatus: "completed" }, meta),
-    false,
-  );
-  assert.equal(
-    subagentWorkflowMetaProgresses(meta, { ...meta, laneId: "lane-other" }),
-    false,
-  );
+  assert.equal(subagentWorkflowMetaProgresses(meta, { ...meta, laneStatus: "completed" }), true);
+  assert.equal(subagentWorkflowMetaProgresses({ ...meta, laneStatus: "completed" }, meta), false);
+  assert.equal(subagentWorkflowMetaProgresses(meta, { ...meta, laneId: "lane-other" }), false);
 
   const v2Running = parseSubagentRunSnapshotV2({
     version: 2,
@@ -580,7 +572,13 @@ test("parseSubagentPipelineRequest enforces non-implementer read-only capabiliti
                   key: "sc",
                   role: "scout",
                   task: "Scout",
-                  capabilities: { workspaceRead: true, workspaceWrite: false, shell: true, web: false, mcp: [] },
+                  capabilities: {
+                    workspaceRead: true,
+                    workspaceWrite: false,
+                    shell: true,
+                    web: false,
+                    mcp: [],
+                  },
                 },
               ],
             },

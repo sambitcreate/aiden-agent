@@ -12,7 +12,9 @@ type ListedProvider = { id: string; models: readonly string[] };
  * provider lists Aiden already has and never contacts a provider. Never
  * rejects; a failure is retried next launch.
  */
-export async function revealFutureProviderModels(listed?: readonly ListedProvider[]): Promise<void> {
+export async function revealFutureProviderModels(
+  listed?: readonly ListedProvider[],
+): Promise<void> {
   try {
     if (!(await configStore.hidesFutureModels())) return;
     const providers = listed ?? (await listConfiguredProviders());

@@ -42,7 +42,9 @@ export type AppServiceWorkerOrigins = {
 
 export function createAppServiceWorkerOrigins(options: {
   file: string;
-  session: { clearStorageData(options: { origin: string; storages: Array<"serviceworkers"> }): Promise<void> };
+  session: {
+    clearStorageData(options: { origin: string; storages: Array<"serviceworkers"> }): Promise<void>;
+  };
   log?: (event: string, fields: Record<string, unknown>) => void;
 }): AppServiceWorkerOrigins {
   let queue: Promise<unknown> = Promise.resolve();
@@ -60,7 +62,9 @@ export function createAppServiceWorkerOrigins(options: {
       const origins = (parsed as { origins?: unknown })?.origins;
       if (!Array.isArray(origins)) throw new Error("corrupt");
       // Never cut here: an origin past the cap is one whose clear failed, kept for the next try.
-      return origins.filter((origin): origin is string => typeof origin === "string" && ORIGIN.test(origin));
+      return origins.filter(
+        (origin): origin is string => typeof origin === "string" && ORIGIN.test(origin),
+      );
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
       // A corrupt list clears nothing and is reset.
@@ -76,7 +80,11 @@ export function createAppServiceWorkerOrigins(options: {
   };
 
   /** Clears each origin's service workers; returns those that stay listed (failed, or kept). */
-  const clearEach = async (origins: readonly string[], keep?: (origin: string) => boolean, cleared?: Set<string>): Promise<Set<string>> => {
+  const clearEach = async (
+    origins: readonly string[],
+    keep?: (origin: string) => boolean,
+    cleared?: Set<string>,
+  ): Promise<Set<string>> => {
     const failed = new Set<string>();
     for (const origin of origins) {
       if (keep?.(origin)) {
@@ -89,7 +97,9 @@ export function createAppServiceWorkerOrigins(options: {
         if (keep?.(origin)) failed.add(origin);
       } catch (error) {
         failed.add(origin);
-        options.log?.("design-live-sw-clear-failed", { error: error instanceof Error ? error.name : "unknown" });
+        options.log?.("design-live-sw-clear-failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
       }
     }
     return failed;
@@ -103,9 +113,12 @@ export function createAppServiceWorkerOrigins(options: {
     };
     entry.done = serial(async () => {
       const origins = await read();
-      const targets = entry.only ? origins.filter((origin) => entry.only!.includes(origin)) : origins;
+      const targets = entry.only
+        ? origins.filter((origin) => entry.only!.includes(origin))
+        : origins;
       const failed = await clearEach(targets, keep, entry.cleared);
-      if (targets.length > 0 || origins.length > 0) await write(origins.filter((origin) => !targets.includes(origin) || failed.has(origin)));
+      if (targets.length > 0 || origins.length > 0)
+        await write(origins.filter((origin) => !targets.includes(origin) || failed.has(origin)));
     });
     pending.add(entry);
     const drop = () => void pending.delete(entry);
@@ -134,7 +147,9 @@ export function createAppServiceWorkerOrigins(options: {
     clear,
     list: () => serial(read),
     whenCleared: (origin) => {
-      const covering = [...pending].filter((entry) => entry.only === null || entry.only.includes(origin));
+      const covering = [...pending].filter(
+        (entry) => entry.only === null || entry.only.includes(origin),
+      );
       if (covering.length === 0) return null;
       return Promise.all(covering.map((entry) => entry.done.catch(() => undefined))).then(() =>
         covering.some((entry) => entry.cleared.has(origin)),

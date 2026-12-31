@@ -389,34 +389,6 @@ struct AidenDock: View, Equatable {
                         .ignoresSafeArea(edges: .bottom)
                 }
             }
-            .accessibilityRepresentation {
-                HStack(spacing: 0) {
-                    ForEach(AidenAppTab.barTabs, id: \.self) { tab in
-                        let isSelected = tab == selection.barTab
-                        Button {
-                            onSelect(tab)
-                        } label: {
-                            Text(accessibilityName(of: tab))
-                                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
-                        }
-                        .accessibilityLabel(Text(accessibilityName(of: tab)))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .accessibilityHint(Text(isSelected ? chosenTabHint ?? "" : ""))
-                        .accessibilityInputLabels([Text(tab.title)])
-                        .accessibilityShowsLargeContentViewer {
-                            if tab.usesCustomDockSymbol {
-                                Label(tab.title, image: tab.dockSymbol)
-                            } else {
-                                Label(tab.title, systemImage: tab.dockSymbol)
-                            }
-                        }
-                        .accessibilityIdentifier("aiden.dock.\(tab.rawValue)")
-                    }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityAddTraits(.isTabBar)
-                .accessibilityIdentifier("aiden.dock")
-            }
             .onChange(of: selection.barTab) { oldBarTab, newBarTab in
                 handleSelectionChange(from: oldBarTab, to: newBarTab)
             }
@@ -438,6 +410,14 @@ struct AidenDock: View, Equatable {
                 tabButton(tab)
             }
         }
+        // The tab buttons carry their own names, chosen state, and ids, so
+        // each tab's accessibility frame is the slot it's drawn in. (An
+        // `accessibilityRepresentation` laid out its own row: on iOS 26 its
+        // frames ran past the capped track, and a tap at a frame's centre,
+        // from XCUITest or Voice Control, landed beside the tab.)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
+        .accessibilityIdentifier("aiden.dock")
         .gesture(AidenDockHorizontalPanGesture(
             onChanged: handlePanChanged,
             onEnded: handlePanEnded,

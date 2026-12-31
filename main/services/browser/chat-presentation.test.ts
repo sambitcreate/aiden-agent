@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import {
   advanceBrowserPresentationIntent,
+  BROWSER_POPUP_WINDOW_TITLE,
   canAdmitRestoreSelection,
+  keepBrowserPopupWindowTitle,
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
@@ -127,7 +130,12 @@ test("reusing an ownerless page in the background preserves foreground guest and
   ];
 
   // Background chat-b matches the shared ownerless page without changing its owner.
-  const reused = findReusableBrowserTab(tabs, "http://localhost:3000/docs", "chat-b", sameBrowserPage);
+  const reused = findReusableBrowserTab(
+    tabs,
+    "http://localhost:3000/docs",
+    "chat-b",
+    sameBrowserPage,
+  );
   assert.equal(reused?.id, "shared-docs");
   assert.equal(reused?.presentationChatId, undefined);
 
@@ -253,7 +261,12 @@ test("newer foreground intent overrides A-owned visible tab until B restores", (
   assert.equal(selectedTabIdByChat["chat-a"], "tab-a2");
 
   // Background chat-a also reuses another A-owned tab via `open_link`.
-  const reused = findReusableBrowserTab(tabs, "http://localhost:3000/a3", "chat-a", sameBrowserPage);
+  const reused = findReusableBrowserTab(
+    tabs,
+    "http://localhost:3000/a3",
+    "chat-a",
+    sameBrowserPage,
+  );
   assert.equal(reused?.id, "tab-a3");
   const openLinkPlan = applyActivation(reused!.id, true, "chat-a");
   assert.equal(openLinkPlan.preserveForeground, true);
@@ -561,7 +574,10 @@ test("ownerless popup activates in foreground when its presenting chat is still 
     presentedByChatId: "chat-a",
   });
   const foregroundPopupPlan = planBrowserTabActivation({
-    target: { id: "shared-popup-a", presentationChatId: foregroundPopupPresentation.presentationChatId },
+    target: {
+      id: "shared-popup-a",
+      presentationChatId: foregroundPopupPresentation.presentationChatId,
+    },
     previous: {
       id: "shared-a",
       visible: true,
@@ -609,4 +625,25 @@ test("ownerless popup activates in foreground when its presenting chat is still 
   assert.equal(unattributedPopupPlan.preserveForeground, true);
   assert.equal(unattributedPopupPlan.hidePrevious, false);
   assert.equal(unattributedPopupPlan.rememberChatSelection, undefined);
+});
+
+test("a popup's document title never replaces its fixed native title", () => {
+  // Mirrors Electron: the window takes the page title unless the event is prevented.
+  class FakePopupWindow extends EventEmitter {
+    title = BROWSER_POPUP_WINDOW_TITLE;
+    pageTitleUpdated(pageTitle: string): void {
+      let prevented = false;
+      this.emit("page-title-updated", { preventDefault: () => (prevented = true) }, pageTitle);
+      if (!prevented) this.title = pageTitle;
+    }
+  }
+  const unpinned = new FakePopupWindow();
+  unpinned.pageTitleUpdated("Sign in - Provider");
+  assert.equal(unpinned.title, "Sign in - Provider");
+
+  const popup = new FakePopupWindow();
+  keepBrowserPopupWindowTitle(popup);
+  popup.pageTitleUpdated("Sign in - Provider");
+  popup.pageTitleUpdated("Consent");
+  assert.equal(popup.title, "Aiden Browser Popup");
 });

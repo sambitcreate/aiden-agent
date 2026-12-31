@@ -88,7 +88,10 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
   const offered: string[] = [];
   const budgetMs = deps.budgetMs ?? DESIGN_MD_SENTENCE_BUDGET_MS;
 
-  const compose = async (withOffer: boolean, signal: AbortSignal): Promise<{ text: string; key?: string }> => {
+  const compose = async (
+    withOffer: boolean,
+    signal: AbortSignal,
+  ): Promise<{ text: string; key?: string }> => {
     const current = await config();
     const { roots, more } = await deps.appRoots(deps.workspaceRoot, { signal, config: current });
     // Each root is read at once; the linter's own pool still runs at most two.
@@ -107,7 +110,10 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
         if (offer) break;
       }
     }
-    const text = designMdStatusSentence(entries, { more, ...(offer ? { offer: offer.sentence } : {}) });
+    const text = designMdStatusSentence(entries, {
+      more,
+      ...(offer ? { offer: offer.sentence } : {}),
+    });
     return offer ? { text, key: offer.key } : { text };
   };
 
@@ -134,13 +140,16 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
           (late) => (late.key ? deps.offers.settle(late.key, false) : undefined),
           () => undefined,
         );
-        deps.log?.("The app's DESIGN.md took too long for the canvas note; it's left out this time.");
+        deps.log?.(
+          "The app's DESIGN.md took too long for the canvas note; it's left out this time.",
+        );
         return "";
       }
       if (result.key) offered.push(result.key);
       return result.text;
     } catch (error) {
-      if (!signal?.aborted && !overBudget) deps.log?.("Could not read the app's DESIGN.md for the canvas note.", error);
+      if (!signal?.aborted && !overBudget)
+        deps.log?.("Could not read the app's DESIGN.md for the canvas note.", error);
       return "";
     } finally {
       clearTimeout(timer);
@@ -159,7 +168,10 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
         for (const [target, appRoot] of targets) {
           if (reported.has(target)) continue;
           const file = path.join(path.resolve(deps.workspaceRoot), ...target.split("/"));
-          const written = await lstat(file).then((info) => info.isFile(), () => false);
+          const written = await lstat(file).then(
+            (info) => info.isFile(),
+            () => false,
+          );
           if (!written) continue;
           reported.add(target);
           deps.report?.("design_md_drafted", { source: "app" });
@@ -188,14 +200,30 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
  * live/limited/+DESIGN.md). Otherwise returns the same array reference so the
  * prompt cache holds. Pure.
  */
-export function withDesignModeSection(messages: AgentMessage[], text: string, now: number): AgentMessage[] {
+export function withDesignModeSection(
+  messages: AgentMessage[],
+  text: string,
+  now: number,
+): AgentMessage[] {
   let latest: unknown;
   for (const message of messages) {
     const sections = (message as { role?: unknown; sections?: Record<string, unknown> }).sections;
-    if (message.role === ("system" as AgentMessage["role"]) && sections && typeof sections[DESIGN_MODE_SECTION] === "string") {
+    if (
+      message.role === ("system" as AgentMessage["role"]) &&
+      sections &&
+      typeof sections[DESIGN_MODE_SECTION] === "string"
+    ) {
       latest = sections[DESIGN_MODE_SECTION];
     }
   }
   if (latest === text) return messages;
-  return [...messages, { role: "system", content: "", sections: { [DESIGN_MODE_SECTION]: text }, timestamp: now } as unknown as AgentMessage];
+  return [
+    ...messages,
+    {
+      role: "system",
+      content: "",
+      sections: { [DESIGN_MODE_SECTION]: text },
+      timestamp: now,
+    } as unknown as AgentMessage,
+  ];
 }

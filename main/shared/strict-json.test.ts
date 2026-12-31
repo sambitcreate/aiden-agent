@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  isValidJsonString,
-  scanStrictJson,
-  type StrictJsonScanOptions,
-} from "./strict-json.js";
+import { isValidJsonString, scanStrictJson, type StrictJsonScanOptions } from "./strict-json.js";
 
 class StrictJsonTestError extends Error {
   readonly name = "StrictJsonTestError";
@@ -110,7 +106,12 @@ test("rejectLoneSurrogates controls lone-surrogate rejection in both keys and st
   );
 
   // Invalid escape syntax in non-decoded string values still fails when rejectLoneSurrogates is false.
-  for (const malformed of ['{"v":"\\x41"}', '{"v":"\\u123g"}', '{"v":"unterminated\\"}', '{"v":"raw\nnewline"}']) {
+  for (const malformed of [
+    '{"v":"\\x41"}',
+    '{"v":"\\u123g"}',
+    '{"v":"unterminated\\"}',
+    '{"v":"raw\nnewline"}',
+  ]) {
     assert.throws(
       () => scanStrictJson(malformed, options({ rejectLoneSurrogates: false })),
       StrictJsonTestError,
@@ -129,7 +130,19 @@ test("rejectNonFiniteNumbers toggles IEEE-754 overflow rejection while always re
     scanStrictJson(overflow, options({ rejectNonFiniteNumbers: false }));
   }
 
-  for (const nonJsonNumber of ["Infinity", "-Infinity", "NaN", "+1", "01", "-01", ".5", "1.", "1e", "1e+", "-"]) {
+  for (const nonJsonNumber of [
+    "Infinity",
+    "-Infinity",
+    "NaN",
+    "+1",
+    "01",
+    "-01",
+    ".5",
+    "1.",
+    "1e",
+    "1e+",
+    "-",
+  ]) {
     assert.throws(
       () => scanStrictJson(nonJsonNumber, options({ rejectNonFiniteNumbers: false })),
       StrictJsonTestError,

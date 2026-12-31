@@ -12,6 +12,8 @@ import type { ApprovalMode, WorkspaceMacGrants } from "./approval-mode.js";
 export type WorkspacePermission = "full" | "ask" | "none";
 
 export interface ManagedWorktree {
+  /** Root project workspace id this worktree was created from (for inheriting approval rules). */
+  sourceWorkspaceId?: string;
   /** Canonical repository root used to create the worktree. */
   repositoryPath: string;
   /** Canonical checkout root; the workspace may point at a nested path inside it. */
@@ -313,6 +315,19 @@ export interface GitFileDiff {
   truncated: boolean;
 }
 
+export type {
+  CheckpointRestoreAlternative,
+  CheckpointRestoreBlockReason,
+  CheckpointRestoreSafetyResult,
+  GitTurnCheckpointListItem,
+  GitTurnCheckpointsResult,
+  GitTurnDiffInput,
+  GitTurnDiffResult,
+  GitTurnRollbackInput,
+  GitTurnRollbackResult,
+  TurnCheckpointSummaryV1,
+} from "./turn-checkpoints.js";
+
 export type WorkspaceFileKind = "directory" | "file" | "symlink";
 
 /** Renderer-safe workspace directory entry; filesystem device/inode identities stay in main. */
@@ -342,7 +357,12 @@ export interface WorkspaceFileDocument {
   warning?: string;
 }
 
-export type WorkspaceImageMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp";
+export type WorkspaceImageMimeType =
+  | "image/png"
+  | "image/jpeg"
+  | "image/gif"
+  | "image/webp"
+  | "image/bmp";
 
 export interface WorkspaceImageDocument {
   path: string;

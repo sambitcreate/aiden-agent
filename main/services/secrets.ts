@@ -24,6 +24,7 @@ import { writeFileAtomic } from "./durable-fs.js";
 import { MAX_PROVIDER_KEY_LENGTH } from "./types.js";
 import { assertProviderCredentialLength } from "./provider-credential-rotation-core.js";
 import { invalidateBotRuntimeInventoryAuthority } from "./bot-runtime-inventory-lease.js";
+import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import { createSerialQueue } from "../shared/serial-queue.js";
 
 const FILE = "provider-keys.json";
@@ -95,6 +96,7 @@ async function writeMap(map: KeyMap, isCurrent: MutationGuard = () => true): Pro
     // Invalidate again once the rename may have happened, even if the
     // directory flush failed afterwards: the new keys can already be read.
     parsedMapCache = null;
+    resetLegacyPiCredentialMigration();
     invalidateBotRuntimeInventoryAuthority("provider_credential");
   }
 }

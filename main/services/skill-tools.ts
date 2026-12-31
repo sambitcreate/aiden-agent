@@ -3,8 +3,14 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { AgentHarnessResources } from "./pi-legacy-harness.js";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import * as path from "node:path";
-import { findSkillByName, modelInvocableSkills, type RegisteredSkill, type SkillRegistrySnapshot } from "./skill-registry.js";
+import {
+  findSkillByName,
+  modelInvocableSkills,
+  type RegisteredSkill,
+  type SkillRegistrySnapshot,
+} from "./skill-registry.js";
 import { SKILL_TOOL_NAME } from "./skill-registry-core.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { SKILL_TOOL_NAME };
 
@@ -42,14 +48,24 @@ export function makeSkillTool(
         "Load a skill's detailed instructions before doing a task it covers. Pass a name from <available_skills> in the system prompt.",
       parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 256 }) }),
       execute: async (_id, args): Promise<AgentToolResult<null>> => {
-        if (!(await isEnabled())) throw new Error("Skills are disabled in Settings → Skills.");
-        const requested = typeof (args as { name?: unknown })?.name === "string" ? (args as { name: string }).name : "";
+        if (!(await isEnabled()))
+          throw new Error(`Skills are disabled in ${settingsPathLabel("skills")}.`);
+        const requested =
+          typeof (args as { name?: unknown })?.name === "string"
+            ? (args as { name: string }).name
+            : "";
         const skill = findSkillByName(skills, requested);
         if (!skill) {
-          const names = skills.slice(0, 40).map(({ name }) => name).join(", ");
-          throw new Error(`No skill named "${requested.slice(0, 80)}" is available here. Available: ${names}.`);
+          const names = skills
+            .slice(0, 40)
+            .map(({ name }) => name)
+            .join(", ");
+          throw new Error(
+            `No skill named "${requested.slice(0, 80)}" is available here. Available: ${names}.`,
+          );
         }
-        if (skill.modelInvocable === false) throw new Error("This skill does not allow model invocation.");
+        if (skill.modelInvocable === false)
+          throw new Error("This skill does not allow model invocation.");
         return textResult(skillContent(skill));
       },
     },

@@ -26,7 +26,6 @@ test("downloaded updates appear immediately above Profile in the sidebar footer"
   assert.ok(profileIndex < settingsIndex, "Profile and Settings should keep their stable order");
 });
 
-
 test("update banner reports progress, failure recovery, and a guarded restart action", () => {
   const sidebar = source("./chat-sidebar.tsx");
   const banner = between(
@@ -120,14 +119,18 @@ test("workspace outline expands groups without creating or opening chats", () =>
 
 test("workspace actions and destructive confirmations disambiguate duplicate names", () => {
   const sidebar = source("./chat-sidebar.tsx");
+  const modals = source("./sidebar/sidebar-modals.tsx");
   assert.match(sidebar, /useWorkspacePathPreferences/u);
   assert.match(source("../lib/workspace-path-display.ts"), /function workspaceSecondaryLabel/u);
   assert.match(
     sidebar,
     /ariaLabel=\{`Actions for \$\{workspaceAccessibleName\(workspace, pathPreferences, workspaces\)\}`\}/u,
   );
-  assert.match(sidebar, /Target: \{deletingWorktree\.folderPath \?\? deletingWorktree\.name\}/u);
-  assert.match(sidebar, /removingWorkspace\.folderPath \?\? removingWorkspace\.name/u);
+  assert.match(
+    modals,
+    /Target:(?:\{" "\}|\s+)+\{deletingWorktree\.folderPath \?\? deletingWorktree\.name\}/u,
+  );
+  assert.match(modals, /removingWorkspace\.folderPath \?\? removingWorkspace\.name/u);
 });
 
 // Placement past the sidebar's edge is covered by sidebar/sidebar-overflow-menu.test.ts.
@@ -142,8 +145,8 @@ test("sidebar overflow menus name what they act on", () => {
 });
 
 test("successful chat deletion removes the exact transcript cache before list refresh", () => {
-  const sidebar = source("./chat-sidebar.tsx");
-  const deletion = between(sidebar, "const commitDelete = async () => {", "\n  };");
+  const modals = source("./sidebar/sidebar-modals.tsx");
+  const deletion = between(modals, "const commitDelete = async () => {", "\n  };");
   const remove = deletion.indexOf("await chatsApi.remove(deleting.id)");
   const purge = deletion.indexOf("await removeDeletedChatFromCache(qc, deleting.id)");
   const refresh = deletion.indexOf("await qc.invalidateQueries({ queryKey: queryKeys.chats })");
@@ -172,7 +175,7 @@ test("settings reuses the chat sidebar width so the chrome does not jump", () =>
 });
 
 test("sidebar collapse keeps shared chrome geometry on one synchronized motion curve", () => {
-  const ui = source("./ui.tsx");
+  const ui = `${source("./ui-split-view.tsx")}\n${source("./ui-scroll-area.tsx")}`;
   assert.match(
     ui,
     /bg-sidebar transition-\[width,opacity\] duration-300 ease-emphasized motion-reduce:transition-none/u,
@@ -186,7 +189,7 @@ test("sidebar collapse keeps shared chrome geometry on one synchronized motion c
 });
 
 test("sidebar breakpoint hands layout width through an animated spacer", () => {
-  const ui = source("./ui.tsx");
+  const ui = source("./ui-split-view.tsx");
   assert.match(ui, /const reservedSidebarWidth = !compact && !collapsed \? width : 0;/u);
   assert.match(ui, /absolute inset-y-0 left-0 z-10[\s\S]{0,120}transition-\[width,opacity\]/u);
   assert.match(
@@ -197,7 +200,7 @@ test("sidebar breakpoint hands layout width through an animated spacer", () => {
 });
 
 test("compact split view starts collapsed before first paint", () => {
-  const ui = source("./ui.tsx");
+  const ui = source("./ui-split-view.tsx");
   assert.match(
     ui,
     /useState\(\s*\(\) => window\.innerWidth < 700 \|\| localStorage\.getItem\(collapseKey\) === "1"/u,
@@ -212,7 +215,10 @@ test("allocated composer and settings widths drive their compact layouts", () =>
   assert.match(settings, /className="settings-responsive mx-auto w-full max-w-5xl/u);
   assert.match(styles, /\.composer-responsive\s*\{\s*container: composer \/ inline-size;/u);
   assert.match(styles, /@container composer \(max-width: 520px\)/u);
-  assert.match(styles, /\.settings-responsive\s*\{\s*container: settings-content \/ inline-size;/u);
+  assert.match(
+    source("../main/settings/settings.css"),
+    /\.settings-responsive\s*\{\s*container: settings-content \/ inline-size;/u,
+  );
 });
 
 // Workspace layout is covered by Electron geometry checks in workspace-panel.spec.ts
@@ -224,23 +230,32 @@ test("terminal drawer keeps its exit surface until the shared motion completes",
   assert.match(terminal, /const TERMINAL_DRAWER_EXIT_MS = 120;/u);
   assert.match(terminal, /data-state=\{open \? "open" : "closed"\}/u);
   assert.match(terminal, /reduceMotion \? 0 : TERMINAL_DRAWER_EXIT_MS/u);
-  assert.match(styles, /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u);
+  assert.match(
+    styles,
+    /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u,
+  );
   assert.match(styles, /:root\[data-reduce-motion="true"\] \.terminal-drawer/u);
 });
 
 test("sidebar list items use a fill focus state instead of a focus ring", () => {
-  const ui = source("./ui.tsx");
-  const item = between(ui, "export function SidebarListItem", "\n\nexport function ScrollArea");
+  const ui = source("./ui-split-view.tsx");
+  const item = ui.slice(ui.indexOf("export function SidebarListItem"));
   assert.match(item, /focus-visible:bg-list-selection/u);
   assert.doesNotMatch(item, /focus-visible:ring/u);
 });
 
 test("shared controls use theme fills for text entry and focus states", () => {
-  const ui = source("./ui.tsx");
+  const ui = [source("./ui-core.tsx"), source("./ui-form.tsx"), source("./ui-split-view.tsx")].join(
+    "\n",
+  );
   const button = between(ui, "export function Button", "\n\nexport function Input");
   const input = between(ui, "export function Input", "type TextareaProps");
   const textarea = between(ui, "export function Textarea", "type TextProps");
-  const selectTrigger = between(ui, "export function SelectTrigger", "export function SelectContent");
+  const selectTrigger = between(
+    ui,
+    "export function SelectTrigger",
+    "export function SelectContent",
+  );
   assert.match(button, /focus-visible:bg-list-selection/u);
   assert.match(button, /focus-visible:bg-control-active/u);
   assert.match(button, /focus-visible:bg-fill-accent-hover/u);
@@ -268,4 +283,13 @@ test("toasts use elevation without a colored border or outline", () => {
     /\[data-sonner-toast\] \{\s*border: 0 !important;[\s\S]*outline: 0 !important;/u,
   );
   assert.doesNotMatch(styles, /--elevation-toast: 0 0 0/u);
+});
+
+test("chat sidebar gates Apple Foundation Models probe until a chat menu opens", () => {
+  const sidebar = source("./chat-sidebar.tsx");
+  assert.match(
+    sidebar,
+    /useFoundationModelsConnection\(\s*capabilities\.appleFoundationModels && hasOpenedChatMenu,/u,
+  );
+  assert.match(sidebar, /onMenuOpen=\{handleChatMenuOpen\}/u);
 });

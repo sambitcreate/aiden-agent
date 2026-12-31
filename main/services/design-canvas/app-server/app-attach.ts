@@ -33,7 +33,9 @@ const ATTACH_URL = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})\/?$/
  * no credentials, query or fragment, and a path that is empty or `/`. `url`
  * is the text without its trailing slash, for display only.
  */
-export function parseAttachUrl(text: unknown): { ok: true; url: string; port: number } | { ok: false } {
+export function parseAttachUrl(
+  text: unknown,
+): { ok: true; url: string; port: number } | { ok: false } {
   if (typeof text !== "string" || text.length > ATTACH_URL_MAX) return { ok: false };
   const match = ATTACH_URL.exec(text);
   if (!match) return { ok: false };
@@ -48,13 +50,17 @@ const IPV4_LOOPBACK = new Set(["127.0.0.1", "::ffff:127.0.0.1"]);
 export function attachOrigins(sockets: ReadonlyArray<SocketAddress>, port: number): string[] {
   const onPort = sockets.filter((socket) => socket.port === port);
   const origins: string[] = [];
-  if (onPort.some((socket) => IPV4_LOOPBACK.has(socket.address))) origins.push(`http://127.0.0.1:${port}`);
+  if (onPort.some((socket) => IPV4_LOOPBACK.has(socket.address)))
+    origins.push(`http://127.0.0.1:${port}`);
   if (onPort.some((socket) => socket.address === "::1")) origins.push(`http://[::1]:${port}`);
   return origins;
 }
 
 /** The origin Aiden registers for an attached server (A-M2): 127.0.0.1 when held, else [::1], else none. */
-export function attachOrigin(sockets: ReadonlyArray<SocketAddress>, port: number): string | undefined {
+export function attachOrigin(
+  sockets: ReadonlyArray<SocketAddress>,
+  port: number,
+): string | undefined {
   return attachOrigins(sockets, port)[0];
 }
 
@@ -98,7 +104,8 @@ function aidenProcesses(rows: readonly ProcessRow[], deps: AttachScanDeps): Set<
 function relativeInside(root: string, folder: string): string | undefined {
   const relative = path.relative(root, folder);
   if (relative === "") return ".";
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    return undefined;
   return relative.split(path.sep).join("/");
 }
 
@@ -111,7 +118,10 @@ const JOB_MARKER_PREFIX = `${BACKGROUND_JOB_MARKER}=`;
  * left the job's tree with `setsid` is still the job's), `unreadable` when an
  * environment couldn't be read. Fails closed: a failed read is `unreadable`.
  */
-async function jobMarkVerdict(subtree: readonly number[], deps: AttachScanDeps): Promise<"clear" | "marked" | "unreadable"> {
+async function jobMarkVerdict(
+  subtree: readonly number[],
+  deps: AttachScanDeps,
+): Promise<"clear" | "marked" | "unreadable"> {
   const marks = await processEnvironmentMarks(subtree, JOB_MARKER_PREFIX, deps.reader);
   if (!marks.ok) return "unreadable";
   if (subtree.some((pid) => marks.marked.has(pid))) return "marked";
@@ -119,7 +129,11 @@ async function jobMarkVerdict(subtree: readonly number[], deps: AttachScanDeps):
 }
 
 const excluded = (port: number, deps: AttachScanDeps) =>
-  !Number.isInteger(port) || port < MIN_ATTACH_PORT || port > 65_535 || ATTACH_EXCLUDED_PORTS.includes(port) || deps.excludedPorts().has(port);
+  !Number.isInteger(port) ||
+  port < MIN_ATTACH_PORT ||
+  port > 65_535 ||
+  ATTACH_EXCLUDED_PORTS.includes(port) ||
+  deps.excludedPorts().has(port);
 
 /** The holders of a port that have no holder of the same port above them by parent pid. */
 function outermostHolders(rows: readonly ProcessRow[], holders: readonly number[]): number[] {
@@ -147,7 +161,9 @@ export function deepestRoot(roots: readonly string[], folder: string): string {
   return best ?? folder;
 }
 
-type SubtreeVerdict = { ok: true; origin: string; held: string[] } | { ok: false; why: "beyond-loopback" | "other-address" | "other-user" };
+type SubtreeVerdict =
+  | { ok: true; origin: string; held: string[] }
+  | { ok: false; why: "beyond-loopback" | "other-address" | "other-user" };
 
 /** D8 steps 4–6 over a holder's subtree: every process the person's, every socket loopback, then the exact origin. */
 function judgeSubtree(
@@ -161,14 +177,20 @@ function judgeSubtree(
   const subtree = processSubtree(rows, holder);
   if (subtree.some((pid) => uidOf.get(pid) !== uid)) return { ok: false, why: "other-user" };
   const sockets = subtree.flatMap((pid) => socketsOf(pid));
-  if (sockets.some((socket) => !isLoopbackAddress(socket.address))) return { ok: false, why: "beyond-loopback" };
+  if (sockets.some((socket) => !isLoopbackAddress(socket.address)))
+    return { ok: false, why: "beyond-loopback" };
   const origin = attachOrigin(sockets, port);
   if (!origin) return { ok: false, why: "other-address" };
-  const held = [...new Set(sockets.filter((socket) => socket.port === port).map((socket) => socket.address))];
+  const held = [
+    ...new Set(sockets.filter((socket) => socket.port === port).map((socket) => socket.address)),
+  ];
   return { ok: true, origin, held };
 }
 
-const shortFolder = (folder: string) => ([...folder].length > MAX_FOLDER_CHARS ? `${[...folder].slice(0, MAX_FOLDER_CHARS - 1).join("")}…` : folder);
+const shortFolder = (folder: string) =>
+  [...folder].length > MAX_FOLDER_CHARS
+    ? `${[...folder].slice(0, MAX_FOLDER_CHARS - 1).join("")}…`
+    : folder;
 
 /**
  * Connect running server… (D6): loopback servers the person's own processes
@@ -187,7 +209,11 @@ export async function scanRunningServers(
   // The uid filter runs before any folder is read (A-m1).
   const mine = rows.filter((row) => row.uid === deps.uid && row.pid > 1);
   const kept = mine.filter((row) => !aiden.has(row.pid)).map((row) => row.pid);
-  const folders = await processFolders(kept, deps.reader, { uid: deps.uid, maxPids: MAX_SCAN_PIDS, partial: true });
+  const folders = await processFolders(kept, deps.reader, {
+    uid: deps.uid,
+    maxPids: MAX_SCAN_PIDS,
+    partial: true,
+  });
   if (!folders.ok) return { ok: false };
   let workspaceReal: string;
   try {
@@ -203,13 +229,16 @@ export async function scanRunningServers(
   // Each inside process's subtree is read, so a child's wildcard shows; Aiden's own processes are read only to drop their ports.
   const myPids = new Set(mine.map((row) => row.pid));
   const subtreePids = new Set<number>();
-  for (const pid of inside.keys()) for (const member of processSubtree(rows, pid)) if (myPids.has(member)) subtreePids.add(member);
+  for (const pid of inside.keys())
+    for (const member of processSubtree(rows, pid)) if (myPids.has(member)) subtreePids.add(member);
   for (const pid of aiden) if (myPids.has(pid) && pid !== deps.self) subtreePids.add(pid);
   if (subtreePids.size > MAX_SCAN_PIDS) return { ok: false };
   const read = await listeningSocketsByProcess([...subtreePids], deps.reader, { partial: true });
   if (!read.ok) return { ok: false };
   const socketsOf = (pid: number) => read.byPid.get(pid) ?? [];
-  const aidenPorts = new Set([...aiden].flatMap((pid) => socketsOf(pid).map((socket) => socket.port)));
+  const aidenPorts = new Set(
+    [...aiden].flatMap((pid) => socketsOf(pid).map((socket) => socket.port)),
+  );
   const holdersByPort = new Map<number, number[]>();
   for (const pid of inside.keys()) {
     for (const socket of socketsOf(pid)) {
@@ -220,11 +249,25 @@ export async function scanRunningServers(
     }
   }
   const listed = [...holdersByPort.keys()].sort((left, right) => left - right).slice(0, MAX_ROWS);
-  const chosen = new Map(listed.map((port) => [port, outermostHolders(rows, holdersByPort.get(port)!).sort((a, b) => a - b)[0]!]));
+  const chosen = new Map(
+    listed.map((port) => [
+      port,
+      outermostHolders(rows, holdersByPort.get(port)!).sort((a, b) => a - b)[0]!,
+    ]),
+  );
   // A background job's processes are Aiden's wherever they run now (A-M2); an environment that can't be read hides the row.
   // Another user's process in a subtree is listed as other-user instead; its environment is never read.
-  const subtreeOf = new Map([...new Set(chosen.values())].map((pid) => [pid, processSubtree(rows, pid).filter((member) => myPids.has(member))]));
-  const marks = await processEnvironmentMarks([...new Set([...subtreeOf.values()].flat())], JOB_MARKER_PREFIX, deps.reader);
+  const subtreeOf = new Map(
+    [...new Set(chosen.values())].map((pid) => [
+      pid,
+      processSubtree(rows, pid).filter((member) => myPids.has(member)),
+    ]),
+  );
+  const marks = await processEnvironmentMarks(
+    [...new Set([...subtreeOf.values()].flat())],
+    JOB_MARKER_PREFIX,
+    deps.reader,
+  );
   if (!marks.ok) return { ok: false };
   let hidden = false;
   const visible = listed.filter((port) => {
@@ -236,19 +279,33 @@ export async function scanRunningServers(
     }
     return true;
   });
-  const names = await processNames([...new Set(visible.map((port) => chosen.get(port)!))], deps.reader);
+  const names = await processNames(
+    [...new Set(visible.map((port) => chosen.get(port)!))],
+    deps.reader,
+  );
   if (!names.ok) return { ok: false };
   const servers: DesignAppRunningServer[] = visible.map((port) => {
     const pid = chosen.get(port)!;
     const folder = inside.get(pid)!;
     const appRoot = deepestRoot(input.roots, folder);
     const verdict = judgeSubtree(rows, pid, port, deps.uid, socketsOf);
-    const base = { port, pid, appRoot: shortFolder(appRoot), folder: shortFolder(folder), processName: names.byPid.get(pid) ?? "" };
+    const base = {
+      port,
+      pid,
+      appRoot: shortFolder(appRoot),
+      folder: shortFolder(folder),
+      processName: names.byPid.get(pid) ?? "",
+    };
     if (!verdict.ok) return { ...base, connectable: false, why: verdict.why };
-    if (input.busyRoots.has(appRoot)) return { ...base, connectable: false, why: "already-running" as const };
+    if (input.busyRoots.has(appRoot))
+      return { ...base, connectable: false, why: "already-running" as const };
     return { ...base, origin: verdict.origin, connectable: true };
   });
-  return { ok: true, incomplete: folders.incomplete || read.incomplete === true || hidden, servers };
+  return {
+    ok: true,
+    incomplete: folders.incomplete || read.incomplete === true || hidden,
+    servers,
+  };
 }
 
 export type AttachCheck =
@@ -256,11 +313,25 @@ export type AttachCheck =
    * `ident`: the holder's identity (`ProcessRow.ident`) from the table these checks read. The watch compares it every
    * tick to notice a lost holder; the folder and job rules it can't vouch for are re-checked every tick too (`recheckAttached`).
    */
-  | { ok: true; pid: number; ppid: number; ident: string; origin: string; held: string[]; processName: string; folder: string }
+  | {
+      ok: true;
+      pid: number;
+      ppid: number;
+      ident: string;
+      origin: string;
+      held: string[];
+      processName: string;
+      folder: string;
+    }
   | { ok: false; problem: "attach-not-loopback" | "attach-unreachable" | "attach-not-in-app" };
 
 /** `appRoot`'s real folder (D7): an existing folder that isn't a link, inside the workspace's real folder. */
-async function realAppRoot(workspaceReal: string, workspacePath: string, appRoot: string, deps: AttachScanDeps): Promise<string | undefined> {
+async function realAppRoot(
+  workspaceReal: string,
+  workspacePath: string,
+  appRoot: string,
+  deps: AttachScanDeps,
+): Promise<string | undefined> {
   if (path.isAbsolute(appRoot) || appRoot.split("/").includes("..")) return undefined;
   const folder = appRoot === "." ? workspacePath : path.join(workspacePath, ...appRoot.split("/"));
   try {
@@ -294,9 +365,13 @@ export async function checkAttach(
   const table = await processTable(deps.reader, { identity: true });
   if (!table.ok) return unreachable;
   const rows = table.rows;
-  const outermost = outermostHolders(rows, holders.pids.filter((pid) => rows.some((row) => row.pid === pid))).sort((a, b) => a - b);
+  const outermost = outermostHolders(
+    rows,
+    holders.pids.filter((pid) => rows.some((row) => row.pid === pid)),
+  ).sort((a, b) => a - b);
   if (!outermost.length) return unreachable;
-  const holder = input.pid !== undefined ? outermost.find((pid) => pid === input.pid) : outermost[0];
+  const holder =
+    input.pid !== undefined ? outermost.find((pid) => pid === input.pid) : outermost[0];
   if (holder === undefined) return notInApp;
   if (aidenProcesses(rows, deps).has(holder)) return notInApp;
   const holderRow = rows.find((row) => row.pid === holder)!;
@@ -320,7 +395,13 @@ export async function checkAttach(
   if (marked === "unreadable") return unreachable;
   const read = await listeningSocketsByProcess(subtree, deps.reader);
   if (!read.ok) return unreachable;
-  const verdict = judgeSubtree(rows, holder, input.port, deps.uid, (pid) => read.byPid.get(pid) ?? []);
+  const verdict = judgeSubtree(
+    rows,
+    holder,
+    input.port,
+    deps.uid,
+    (pid) => read.byPid.get(pid) ?? [],
+  );
   if (!verdict.ok) return verdict.why === "other-address" ? unreachable : notLoopback;
   const names = await processNames([holder], deps.reader);
   const processName = names.ok ? names.byPid.get(holder) : undefined;
@@ -359,7 +440,9 @@ export function rebindHolder(
   if (!parent || parent.pid <= 1 || parent.uid !== input.uid) return undefined;
   const under = processSubtree(rows, parent.pid).filter((pid) => pid !== parent.pid);
   const holders = under.filter((pid) =>
-    socketsOf(pid).some((socket) => socket.port === input.port && input.held.includes(socket.address)),
+    socketsOf(pid).some(
+      (socket) => socket.port === input.port && input.held.includes(socket.address),
+    ),
   );
   const holder = outermostHolders(rows, holders).sort((a, b) => a - b)[0];
   if (holder === undefined) return undefined;
@@ -368,7 +451,13 @@ export function rebindHolder(
   return { pid: holder, ppid: rows.find((row) => row.pid === holder)!.ppid };
 }
 
-export type RebindInput = { ppid: number; port: number; held: readonly string[]; workspacePath: string; appRoot: string };
+export type RebindInput = {
+  ppid: number;
+  port: number;
+  held: readonly string[];
+  workspacePath: string;
+  appRoot: string;
+};
 
 /**
  * What a look for a re-bind found: nothing yet (`undefined`, the watch keeps
@@ -399,7 +488,10 @@ export async function findRebind(input: RebindInput, deps: AttachScanDeps): Prom
   const aiden = aidenProcesses(table.rows, deps);
   const read = await listeningSocketsByProcess(under, deps.reader);
   if (!read.ok) return undefined;
-  const found = rebindHolder(table.rows, (pid) => read.byPid.get(pid) ?? [], { ...input, uid: deps.uid });
+  const found = rebindHolder(table.rows, (pid) => read.byPid.get(pid) ?? [], {
+    ...input,
+    uid: deps.uid,
+  });
   if (!found) return undefined;
   const notInApp = { ok: false, problem: "attach-not-in-app" } as const;
   if (aiden.has(found.pid)) return notInApp;
@@ -424,7 +516,12 @@ export async function findRebind(input: RebindInput, deps: AttachScanDeps): Prom
 
 // ── The attached watch's every-tick re-check (D9; Pullfrog r4684345118) ──
 
-export type RecheckInput = { holder: number; subtree: readonly number[]; workspacePath: string; appRoot: string };
+export type RecheckInput = {
+  holder: number;
+  subtree: readonly number[];
+  workspacePath: string;
+  appRoot: string;
+};
 
 /**
  * What a tick's re-check found: the holder may stay attached; it may not, and
@@ -450,7 +547,10 @@ export type AttachRecheck =
  * environment reads (`changed`) is a failed look, not a verdict: the next
  * tick's look decides, over what runs after the exec. Never signals anything.
  */
-export async function recheckAttached(input: RecheckInput, deps: AttachScanDeps): Promise<AttachRecheck> {
+export async function recheckAttached(
+  input: RecheckInput,
+  deps: AttachScanDeps,
+): Promise<AttachRecheck> {
   const notInApp = { ok: false, problem: "attach-not-in-app" } as const;
   let workspaceReal: string;
   try {
@@ -465,13 +565,17 @@ export async function recheckAttached(input: RecheckInput, deps: AttachScanDeps)
   const folder = folders.byPid.get(input.holder);
   if (folder === undefined) return { ok: false, reason: "the holder's folder wasn't shown" };
   if (relativeInside(rootReal, folder) === undefined) return notInApp;
-  const subtree = input.subtree.includes(input.holder) ? input.subtree : [input.holder, ...input.subtree];
+  const subtree = input.subtree.includes(input.holder)
+    ? input.subtree
+    : [input.holder, ...input.subtree];
   const marks = await processEnvironmentMarks(subtree, JOB_MARKER_PREFIX, deps.reader);
   if (!marks.ok) return { ok: false, reason: marks.reason };
   if (subtree.some((pid) => marks.marked.has(pid))) return notInApp;
   if (marks.gone.has(input.holder)) return { ok: false, reason: "the holder has gone" };
-  if (subtree.some((pid) => marks.changed.has(pid))) return { ok: false, reason: "a process exec'd during the environment read" };
-  if (subtree.some((pid) => marks.unreadable.has(pid) && !marks.gone.has(pid))) return { ok: false, problem: "attach-unreachable" };
+  if (subtree.some((pid) => marks.changed.has(pid)))
+    return { ok: false, reason: "a process exec'd during the environment read" };
+  if (subtree.some((pid) => marks.unreadable.has(pid) && !marks.gone.has(pid)))
+    return { ok: false, problem: "attach-unreachable" };
   return { ok: true };
 }
 
@@ -479,8 +583,17 @@ export async function recheckAttached(input: RecheckInput, deps: AttachScanDeps)
 export interface DesignAppAttachDeps {
   /** The person's uid: every process in an attached subtree must be theirs. */
   uid: number;
-  scan(input: { workspacePath: string; roots: readonly string[]; busyRoots: ReadonlySet<string> }): ReturnType<typeof scanRunningServers>;
-  check(input: { workspacePath: string; appRoot: string; port: number; pid?: number }): Promise<AttachCheck>;
+  scan(input: {
+    workspacePath: string;
+    roots: readonly string[];
+    busyRoots: ReadonlySet<string>;
+  }): ReturnType<typeof scanRunningServers>;
+  check(input: {
+    workspacePath: string;
+    appRoot: string;
+    port: number;
+    pid?: number;
+  }): Promise<AttachCheck>;
   rebind(input: RebindInput): Promise<RebindResult>;
   recheck(input: RecheckInput): Promise<AttachRecheck>;
   realpath(target: string): Promise<string>;

@@ -30,15 +30,26 @@ export const LIVE_OFF = { AIDEN_DESIGN_LIVE: "0" } as const;
  * which counts as the person's install: design mode finds Vite in
  * devDependencies and starts `npm run dev` without installing.
  */
-export async function seedFixture(workspaceDir: string, fixtureDir: string, into = "."): Promise<void> {
+export async function seedFixture(
+  workspaceDir: string,
+  fixtureDir: string,
+  into = ".",
+): Promise<void> {
   const target = path.join(workspaceDir, into);
   await cp(fixtureDir, target, { recursive: true });
-  if (into === ".") await symlink(path.join(REPOSITORY_ROOT, "node_modules"), path.join(workspaceDir, "node_modules"), "dir");
+  if (into === ".")
+    await symlink(
+      path.join(REPOSITORY_ROOT, "node_modules"),
+      path.join(workspaceDir, "node_modules"),
+      "dir",
+    );
 }
 
 export async function chatIdFor(page: Page, title: string): Promise<string> {
   const id = await page.evaluate(async (wanted) => {
-    const chats = await (window as unknown as Ipc).aidenAPI.ipc.invoke<Array<{ id: string; title?: string }>>("chats:list");
+    const chats = await (window as unknown as Ipc).aidenAPI.ipc.invoke<
+      Array<{ id: string; title?: string }>
+    >("chats:list");
     return chats.find((chat) => chat.title === wanted)?.id ?? null;
   }, title);
   expect(id, `the chat titled ${title}`).not.toBeNull();
@@ -47,19 +58,29 @@ export async function chatIdFor(page: Page, title: string): Promise<string> {
 
 export async function rootApp(page: Page, chatId: string): Promise<DesignAppStatus | undefined> {
   const snapshot = await page.evaluate(
-    (id) => (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>("designApp:status:get", id),
+    (id) =>
+      (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>(
+        "designApp:status:get",
+        id,
+      ),
     chatId,
   );
   return snapshot.apps.find((app) => app.appRoot === ".");
 }
 
 export const runCard = (page: Page) => page.getByRole("group", { name: /^Run .* app\?$/u });
-export const frameGroup = (page: Page, title: string) => designCanvas(page).getByRole("group", { name: title, exact: true });
-export const appIframe = (page: Page, title: string): Locator => frameGroup(page, title).locator("iframe[data-app-frame-id]");
-export const inside = (page: Page, title: string): FrameLocator => frameGroup(page, title).frameLocator("iframe[data-app-frame-id]");
+export const frameGroup = (page: Page, title: string) =>
+  designCanvas(page).getByRole("group", { name: title, exact: true });
+export const appIframe = (page: Page, title: string): Locator =>
+  frameGroup(page, title).locator("iframe[data-app-frame-id]");
+export const inside = (page: Page, title: string): FrameLocator =>
+  frameGroup(page, title).frameLocator("iframe[data-app-frame-id]");
 
 /** Sizes the window, then opens a design chat in the fixture workspace and lets design mode start the app. */
-export async function openLiveChat(aiden: AidenE2e, title = DESIGN_CHAT): Promise<{ chatId: string; app: DesignAppStatus }> {
+export async function openLiveChat(
+  aiden: AidenE2e,
+  title = DESIGN_CHAT,
+): Promise<{ chatId: string; app: DesignAppStatus }> {
   const { app, page } = aiden;
   await finishLmStudioOnboarding(page);
   await waitForToastsToClear(page);
@@ -69,26 +90,46 @@ export async function openLiveChat(aiden: AidenE2e, title = DESIGN_CHAT): Promis
 }
 
 /** A new chat in the fixture workspace, in design mode, with its app allowed and running. */
-export async function startDesignChat(page: Page, title: string): Promise<{ chatId: string; app: DesignAppStatus }> {
+export async function startDesignChat(
+  page: Page,
+  title: string,
+): Promise<{ chatId: string; app: DesignAppStatus }> {
   await chooseWorkspace(page, new RegExp(`^${WORKSPACE_NAME}`, "u"));
   await sendFirstMessage(page, title);
   const chatId = await chatIdFor(page, title);
   await typeSlashCommand(page, "/design");
   await expect(designCanvas(page)).toBeVisible();
   // The app may already be running for the workspace (a second chat).
-  await expect.poll(async () => (await runCard(page).isVisible()) || (await rootApp(page, chatId))?.phase === "running", { timeout: 30_000 }).toBe(true);
-  if (await runCard(page).isVisible()) await runCard(page).getByRole("button", { name: "Allow" }).click();
-  await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 90_000 }).toBe("running");
+  await expect
+    .poll(
+      async () =>
+        (await runCard(page).isVisible()) || (await rootApp(page, chatId))?.phase === "running",
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  if (await runCard(page).isVisible())
+    await runCard(page).getByRole("button", { name: "Allow" }).click();
+  await expect
+    .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 90_000 })
+    .toBe("running");
   return { chatId, app: (await rootApp(page, chatId))! };
 }
 
 /** Aiden places app frames for these routes, in order. */
-export async function placeFrames(aiden: AidenE2e, frames: Array<{ title: string; route: string }>, prompt: string, scale = 0.25): Promise<void> {
+export async function placeFrames(
+  aiden: AidenE2e,
+  frames: Array<{ title: string; route: string }>,
+  prompt: string,
+  scale = 0.25,
+): Promise<void> {
   const composer = aiden.page.locator("textarea").first();
   const scenario = aiden.lmStudio.enqueueToolScenario!({
     prompt,
     // A quarter scale (the default) keeps four frames above the live zoom floor (25%) once fitted.
-    calls: frames.map((frame) => ({ name: "canvas_place_frame", arguments: { kind: "app", title: frame.title, route: frame.route, scale } })),
+    calls: frames.map((frame) => ({
+      name: "canvas_place_frame",
+      arguments: { kind: "app", title: frame.title, route: frame.route, scale },
+    })),
     finalText: "The app is on the canvas.",
   });
   await composer.fill(prompt);
@@ -140,7 +181,10 @@ export async function shoot(page: Page, testInfo: TestInfo, name: string): Promi
   for (const scheme of ["light", "dark"] as const) {
     await previewAppearance(page, scheme);
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", scheme);
-    await page.screenshot({ path: testInfo.outputPath(`1440-${name}-${scheme}.png`), animations: "disabled" });
+    await page.screenshot({
+      path: testInfo.outputPath(`1440-${name}-${scheme}.png`),
+      animations: "disabled",
+    });
   }
   await previewAppearance(page, null);
 }
@@ -190,13 +234,23 @@ export async function appRoutesOn(userDataDir: string, pageId: string): Promise<
 }
 
 /** The Styles frame E2E's DESIGN.md (5b), copied into a workspace copy; the fixture app never reads it. */
-export const STYLES_DESIGN_MD = fileURLToPath(new URL("../fixtures/design-live-app/design-md/DESIGN.styles.md", import.meta.url));
+export const STYLES_DESIGN_MD = fileURLToPath(
+  new URL("../fixtures/design-live-app/design-md/DESIGN.styles.md", import.meta.url),
+);
 
-const designMdIn = (workspaceDir: string, into: string) => path.join(workspaceDir, into, "DESIGN.md");
+const designMdIn = (workspaceDir: string, into: string) =>
+  path.join(workspaceDir, into, "DESIGN.md");
 
 /** Copies the Styles fixture's DESIGN.md (or `content`) to `<into>/DESIGN.md` in the workspace copy. */
-export async function seedDesignMd(workspaceDir: string, into = ".", content?: string): Promise<void> {
-  await writeFile(designMdIn(workspaceDir, into), content ?? (await readFile(STYLES_DESIGN_MD, "utf8")));
+export async function seedDesignMd(
+  workspaceDir: string,
+  into = ".",
+  content?: string,
+): Promise<void> {
+  await writeFile(
+    designMdIn(workspaceDir, into),
+    content ?? (await readFile(STYLES_DESIGN_MD, "utf8")),
+  );
 }
 
 /**
@@ -204,7 +258,11 @@ export async function seedDesignMd(workspaceDir: string, into = ".", content?: s
  * temporary file in the same folder, which is then renamed over the old one
  * (so a watcher sees a rename, not a write in place).
  */
-export async function editDesignMd(workspaceDir: string, edit: (text: string) => string, into = "."): Promise<void> {
+export async function editDesignMd(
+  workspaceDir: string,
+  edit: (text: string) => string,
+  into = ".",
+): Promise<void> {
   const file = designMdIn(workspaceDir, into);
   const next = edit(await readFile(file, "utf8"));
   const temporary = path.join(path.dirname(file), `.DESIGN.md.${process.pid}.tmp`);

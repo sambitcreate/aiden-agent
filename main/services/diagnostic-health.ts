@@ -20,6 +20,7 @@ import {
 
 export const DIAGNOSTIC_HEALTH_VERSION = 1 as const;
 export const MAX_DIAGNOSTIC_HEALTH_DAYS = 90;
+const DIAGNOSTIC_HEALTH_FLUSH_MS = 30_000;
 
 export interface DiagnosticHealthCount {
   area: DiagnosticArea;
@@ -45,6 +46,7 @@ export interface DiagnosticHealthDatabase {
   days: DiagnosticHealthDay[];
 }
 
+let configuredPath: string | null = null;
 let targetPath: string | null = null;
 let database: DiagnosticHealthDatabase = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
 let dirty = false;
@@ -55,10 +57,15 @@ let persistenceFailed = false;
 function ensurePrivateHealthDirectory(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const metadata = lstatSync(directory);
-  if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new Error("Invalid diagnostic health directory.");
-  const descriptor = openSync(directory, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  if (!metadata.isDirectory() || metadata.isSymbolicLink())
+    throw new Error("Invalid diagnostic health directory.");
+  const descriptor = openSync(
+    directory,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
   try {
-    if (!fstatSync(descriptor).isDirectory()) throw new Error("Diagnostic health directory changed.");
+    if (!fstatSync(descriptor).isDirectory())
+      throw new Error("Diagnostic health directory changed.");
     fchmodSync(descriptor, 0o700);
   } finally {
     closeSync(descriptor);
@@ -69,7 +76,8 @@ function readHealthFile(file: string): string {
   const descriptor = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
   try {
     const metadata = fstatSync(descriptor);
-    if (!metadata.isFile() || metadata.nlink !== 1) throw new Error("Invalid diagnostic health file.");
+    if (!metadata.isFile() || metadata.nlink !== 1)
+      throw new Error("Invalid diagnostic health file.");
     fchmodSync(descriptor, 0o600);
     return readFileSync(descriptor, "utf8");
   } finally {
@@ -98,7 +106,11 @@ function emptyCount(area: DiagnosticArea): DiagnosticHealthCount {
 }
 
 function validDate(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`));
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/u.test(value) &&
+    !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`))
+  );
 }
 
 export function normalizeDiagnosticHealth(value: unknown): DiagnosticHealthDatabase {
@@ -129,7 +141,12 @@ export function normalizeDiagnosticHealth(value: unknown): DiagnosticHealthDatab
         slow: safeCount(count.slow),
       });
     }
-    return [{ date: candidate.date, counts: [...byArea.values()].sort((a, b) => a.area.localeCompare(b.area)) }];
+    return [
+      {
+        date: candidate.date,
+        counts: [...byArea.values()].sort((a, b) => a.area.localeCompare(b.area)),
+      },
+    ];
   });
   return {
     version: DIAGNOSTIC_HEALTH_VERSION,
@@ -138,6 +155,7 @@ export function normalizeDiagnosticHealth(value: unknown): DiagnosticHealthDatab
 }
 
 export function initDiagnosticHealth(file: string, enabled = true): void {
+  configuredPath = null;
   targetPath = enabled ? file : null;
   persistenceFailed = false;
   if (!enabled) {
@@ -146,12 +164,29 @@ export function initDiagnosticHealth(file: string, enabled = true): void {
   }
   try {
     ensurePrivateHealthDirectory(path.dirname(file));
-    database = normalizeDiagnosticHealth(JSON.parse(readHealthFile(file)));
+  } catch {
+    persistenceFailed = true;
+    targetPath = null;
+    database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
+    return;
+  }
+  configuredPath = file;
+  let raw: string;
+  try {
+    raw = readHealthFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       persistenceFailed = true;
       targetPath = null;
     }
+    database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
+    return;
+  }
+  try {
+    database = normalizeDiagnosticHealth(JSON.parse(raw));
+  } catch {
+    // A corrupt or 0-byte regular file (e.g. after power loss) starts fresh
+    // instead of permanently locking out future health writes or deletion.
     database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
   }
 }
@@ -166,7 +201,7 @@ function persistSoon(): void {
   timer = setTimeout(() => {
     timer = null;
     void flushDiagnosticHealth();
-  }, 1_000);
+  }, DIAGNOSTIC_HEALTH_FLUSH_MS);
   timer.unref?.();
 }
 
@@ -188,16 +223,24 @@ export function recordDiagnosticHealth(event: DiagnosticEventV1): void {
     day.counts.sort((a, b) => a.area.localeCompare(b.area));
   }
   if (event.outcome === "started") count.started = increment(count.started);
-  else if (event.outcome === "completed" || event.outcome === "recovered") count.completed = increment(count.completed);
-  else if (event.outcome === "degraded" || event.outcome === "unavailable") count.degraded = increment(count.degraded);
-  else if (event.outcome === "cancelled" || event.outcome === "rejected") count.cancelled = increment(count.cancelled);
+  else if (event.outcome === "completed" || event.outcome === "recovered")
+    count.completed = increment(count.completed);
+  else if (event.outcome === "degraded" || event.outcome === "unavailable")
+    count.degraded = increment(count.degraded);
+  else if (event.outcome === "cancelled" || event.outcome === "rejected")
+    count.cancelled = increment(count.cancelled);
   else if (event.outcome === "timed-out") count.timedOut = increment(count.timedOut);
-  else if (event.outcome === "failed" || event.level === "error" || event.level === "fatal") count.failed = increment(count.failed);
+  else if (event.outcome === "failed" || event.level === "error" || event.level === "fatal")
+    count.failed = increment(count.failed);
   else return;
   persistSoon();
 }
 
-export function recordRemoteRequestHealth(status: number, latencyMs: number, at = new Date()): void {
+export function recordRemoteRequestHealth(
+  status: number,
+  latencyMs: number,
+  at = new Date(),
+): void {
   if (!targetPath || !Number.isFinite(status) || !Number.isFinite(latencyMs)) return;
   const event = {
     version: 1,
@@ -248,7 +291,8 @@ export async function flushDiagnosticHealth(timeoutMs?: number): Promise<boolean
         );
         try {
           const metadata = await handle.stat();
-          if (!metadata.isFile() || metadata.nlink !== 1) throw new Error("Invalid diagnostic health temporary file.");
+          if (!metadata.isFile() || metadata.nlink !== 1)
+            throw new Error("Invalid diagnostic health temporary file.");
           await handle.writeFile(snapshot, "utf8");
           await handle.chmod(0o600);
           await handle.sync();
@@ -300,12 +344,21 @@ export async function deleteDiagnosticHealth(): Promise<void> {
   // Establish the history boundary before yielding: later events and flushes
   // must never capture counts the user has asked to delete.
   database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
-  const target = targetPath;
+  const target = targetPath ?? configuredPath;
   const deletion = queue.then(async () => {
-    if (target) await fs.rm(target, { force: true });
+    if (target) {
+      ensurePrivateHealthDirectory(path.dirname(target));
+      await fs.rm(target, { force: true });
+      if (configuredPath === target) {
+        targetPath = target;
+        persistenceFailed = false;
+      }
+    }
   });
   // Reserve deletion's place in the same queue as snapshot publication. Keep
   // the queue usable on failure, but report the rejection to the delete caller.
-  queue = deletion.catch(() => { persistenceFailed = true; });
+  queue = deletion.catch(() => {
+    persistenceFailed = true;
+  });
   await deletion;
 }

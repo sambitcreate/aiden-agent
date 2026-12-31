@@ -100,7 +100,7 @@ export function ComposerHistoryPopover({
       ref={presenceRef}
       // Keeps focus (and the caret) in the textarea when dragging the scrollbar or clicking the reply footer.
       onPointerDown={(event) => event.preventDefault()}
-      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover/98 shadow-popover backdrop-blur-xl"
+      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover shadow-popover"
       data-composer-history-popover
       data-browser-occluder
       data-presence={presenceState}
@@ -149,19 +149,14 @@ export function ComposerHistoryPopover({
                 </span>
               ) : null}
               {timeLabel ? (
-                <span className="shrink-0 text-mini text-tertiary tabular-nums">
-                  {timeLabel}
-                </span>
+                <span className="shrink-0 text-mini text-tertiary tabular-nums">{timeLabel}</span>
               ) : null}
             </div>
           );
         })}
       </div>
       {activeEntry ? (
-        <div
-          data-composer-history-reply
-          className="border-t border-separator bg-input px-3 py-2"
-        >
+        <div data-composer-history-reply className="border-t border-separator bg-input px-3 py-2">
           <div className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1.5 text-mini text-tertiary">
               <CornerDownRight aria-hidden="true" className="size-3 shrink-0" />

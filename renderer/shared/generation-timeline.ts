@@ -4,7 +4,11 @@ import {
   parseAskUserQuestionRecap,
   type AskUserQuestionRecapV1,
 } from "./ask-user-question.js";
-import { WEB_FETCH_TOOL_NAME, parseWebExtractRecap, type WebExtractRecapV1 } from "./web-extract.js";
+import {
+  WEB_FETCH_TOOL_NAME,
+  parseWebExtractRecap,
+  type WebExtractRecapV1,
+} from "./web-extract.js";
 import {
   BROWSER_RECORDING_STOP_TOOL_NAME,
   parseBrowserRecordingRecap,
@@ -131,6 +135,20 @@ export interface GenerationTimeline {
 export interface ChatTimelineNotification {
   streamId: string;
   timeline: GenerationTimeline;
+  /** Monotonic revision emitted by GenerationTimelineProjector. */
+  revision?: number;
+}
+
+export interface GenerationTimelineStepDelta {
+  generationId: string;
+  revision: number;
+  step: AgentStep;
+}
+
+export interface ChatTimelineStepNotification {
+  streamId: string;
+  revision: number;
+  step: AgentStep;
 }
 
 const STEP_STATUSES = new Set<AgentStepStatus>([
@@ -148,9 +166,7 @@ const TIMELINE_STATUSES = new Set<GenerationTimelineStatus>([
   "failed",
   "cancelled",
 ]);
-const CANCELLATION_ORIGINS = new Set<GenerationCancellationOrigin>(
-  GENERATION_CANCELLATION_ORIGINS,
-);
+const CANCELLATION_ORIGINS = new Set<GenerationCancellationOrigin>(GENERATION_CANCELLATION_ORIGINS);
 const SAFE_ID = /^[a-z0-9._:-]+$/iu;
 const WINDOWS_ABSOLUTE_PATH = /^[a-z]:[\\/]/iu;
 const MAX_DETAIL_LENGTH = 120;
@@ -318,6 +334,72 @@ function parseThinkingStep(
   };
 }
 
+/** Validate one renderer-safe step for incremental `chat:timeline-step` deltas. */
+export function parseGenerationTimelineStep(value: unknown): AgentStep | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const step = value as Record<string, unknown>;
+  if (
+    !Number.isSafeInteger(step.order) ||
+    (step.order as number) < 0 ||
+    (step.order as number) >= MAX_GENERATION_TIMELINE_STEPS ||
+    !finiteTimestamp(step.startedAt) ||
+    !finiteTimestamp(step.updatedAt) ||
+    (step.finishedAt !== undefined && !finiteTimestamp(step.finishedAt))
+  ) {
+    return undefined;
+  }
+  const contentOffset =
+    step.contentOffset === undefined
+      ? undefined
+      : Number.isSafeInteger(step.contentOffset) && (step.contentOffset as number) >= 0
+        ? (step.contentOffset as number)
+        : null;
+  if (contentOffset === null) return undefined;
+  if (step.kind === "tool") {
+    return parseToolStep(step, step.order as number, contentOffset, true);
+  }
+  if (step.kind === "thinking") {
+    if (
+      (step.reasoningStartOffset !== undefined &&
+        (!Number.isSafeInteger(step.reasoningStartOffset) ||
+          (step.reasoningStartOffset as number) < 0)) ||
+      (step.reasoningEndOffset !== undefined &&
+        (!Number.isSafeInteger(step.reasoningEndOffset) || (step.reasoningEndOffset as number) < 0))
+    ) {
+      return undefined;
+    }
+    return parseThinkingStep(step, step.order as number, contentOffset);
+  }
+  return undefined;
+}
+
+/**
+ * Apply a single-step patch onto an existing timeline without cloning
+ * unchanged steps. Returns null if the step is not present in `timeline`.
+ */
+export function applyGenerationTimelineStep(
+  timeline: GenerationTimeline,
+  step: AgentStep,
+): GenerationTimeline | null {
+  let index = -1;
+  if (
+    step.order >= 0 &&
+    step.order < timeline.steps.length &&
+    timeline.steps[step.order]?.id === step.id
+  ) {
+    index = step.order;
+  } else {
+    index = timeline.steps.findIndex((candidate) => candidate.id === step.id);
+  }
+  if (index < 0) return null;
+  const nextSteps = timeline.steps.slice();
+  nextSteps[index] = step.order === index ? step : { ...step, order: index };
+  return {
+    ...timeline,
+    steps: nextSteps,
+  };
+}
+
 /** Validate the renderer-safe subset before replaying a timeline from local chat storage. */
 export function parseGenerationTimeline(
   value: unknown,
@@ -390,10 +472,13 @@ export function parseGenerationTimeline(
             (end as number) < (start as number) ||
             (reasoningLength !== undefined && (end as number) > reasoningLength))) ||
         (end === undefined && start !== undefined && step.finishedAt !== undefined)
-      ) return undefined;
+      )
+        return undefined;
       if (end !== undefined) previousReasoningEndOffset = end as number;
-    } else if (candidate.version !== GENERATION_TIMELINE_VERSION &&
-      (step.reasoningStartOffset !== undefined || step.reasoningEndOffset !== undefined)) {
+    } else if (
+      candidate.version !== GENERATION_TIMELINE_VERSION &&
+      (step.reasoningStartOffset !== undefined || step.reasoningEndOffset !== undefined)
+    ) {
       return undefined;
     }
     // Version 1 predates reasoning steps. Version 2 predates text offsets.
@@ -485,8 +570,12 @@ const ANCHOR_TOOLS = new Set([
 
 /** Reserve a media boundary before output arrives, including failed calls. */
 export function toolStepEndsActivityGroup(step: AgentToolStep): boolean {
-  return ANCHOR_TOOLS.has(step.toolName) || step.toolName === BROWSER_RECORDING_STOP_TOOL_NAME ||
-    step.recording !== undefined || step.extraction !== undefined;
+  return (
+    ANCHOR_TOOLS.has(step.toolName) ||
+    step.toolName === BROWSER_RECORDING_STOP_TOOL_NAME ||
+    step.recording !== undefined ||
+    step.extraction !== undefined
+  );
 }
 
 function carriesRecap(step: AgentToolStep): boolean {
@@ -512,8 +601,9 @@ function mergeThinking(steps: readonly AgentThinkingStep[]): AgentThinkingStep {
   const first = steps[0]!;
   const last = steps[steps.length - 1]!;
   const start = steps.find((step) => step.reasoningStartOffset !== undefined)?.reasoningStartOffset;
-  const end = [...steps].reverse().find((step) => step.reasoningEndOffset !== undefined)
-    ?.reasoningEndOffset;
+  const end = [...steps]
+    .reverse()
+    .find((step) => step.reasoningEndOffset !== undefined)?.reasoningEndOffset;
   const merged: AgentThinkingStep = {
     ...first,
     updatedAt: Math.max(...steps.map((step) => step.updatedAt)),
@@ -549,8 +639,14 @@ function isFinishedThinking(step: AgentStep | undefined): step is AgentThinkingS
 
 function sharesActivityRow(a: AgentStep | undefined, b: AgentStep | undefined): boolean {
   return Boolean(
-    a && b && isToolStep(a) && isToolStep(b) && !toolStepEndsActivityGroup(a) && !a.questionnaire && !b.questionnaire &&
-      a.contentOffset === b.contentOffset,
+    a &&
+    b &&
+    isToolStep(a) &&
+    isToolStep(b) &&
+    !toolStepEndsActivityGroup(a) &&
+    !a.questionnaire &&
+    !b.questionnaire &&
+    a.contentOffset === b.contentOffset,
   );
 }
 
@@ -570,8 +666,14 @@ function canDrop(list: readonly AgentStep[], index: number): boolean {
     // Removing a group's closing media call must not merge the next group's
     // image/player into this group's identity. The relaxed fallback may still
     // do so when keeping all boundaries would exceed the reader's limit.
-    return !(isToolStep(step) && toolStepEndsActivityGroup(step) && next &&
-      isToolStep(next) && !next.questionnaire && next.contentOffset === step.contentOffset);
+    return !(
+      isToolStep(step) &&
+      toolStepEndsActivityGroup(step) &&
+      next &&
+      isToolStep(next) &&
+      !next.questionnaire &&
+      next.contentOffset === step.contentOffset
+    );
   }
   for (let next = index + 1; sharesActivityRow(list[next - 1], list[next]); next += 1) {
     const later = list[next] as AgentToolStep;
@@ -646,7 +748,10 @@ export function boundGenerationTimelineSteps(
   for (const { careful, keepTail } of passes) {
     const lastRank = careful ? LAST_RESORT_RANK - 1 : LAST_RESORT_RANK;
     for (let rank = 0; rank <= lastRank && list.length > max; rank += 1) {
-      for (let index = 0; list.length > max && index < list.length - (keepTail ? BOUND_KEPT_TAIL : 0);) {
+      for (
+        let index = 0;
+        list.length > max && index < list.length - (keepTail ? BOUND_KEPT_TAIL : 0);
+      ) {
         if (mergeIntoPrevious(index, careful)) continue;
         const step = list[index]!;
         if (foldRank(step) !== rank || (careful && !canDrop(list, index))) {

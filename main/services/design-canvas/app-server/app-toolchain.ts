@@ -36,20 +36,31 @@ export interface AppToolchainDeps {
   manager: ExecutableResolutionDeps;
 }
 
-export async function resolveAppToolchain(app: Pick<DetectedApp, "packageManager">, deps: AppToolchainDeps): Promise<AppToolchain> {
+export async function resolveAppToolchain(
+  app: Pick<DetectedApp, "packageManager">,
+  deps: AppToolchainDeps,
+): Promise<AppToolchain> {
   const node = await resolveExecutable("node", deps.node);
   if (!node) return { ok: false, problem: "node-missing" };
 
   const info = app.packageManager;
   if (info.name === null) {
-    if (info.unsupported) return { ok: false, problem: "unsupported-manager", manager: info.unsupported };
-    return { ok: false, problem: "manager-conflict", conflict: info.conflict ?? [], ...(info.field ? { field: info.field } : {}) };
+    if (info.unsupported)
+      return { ok: false, problem: "unsupported-manager", manager: info.unsupported };
+    return {
+      ok: false,
+      problem: "manager-conflict",
+      conflict: info.conflict ?? [],
+      ...(info.field ? { field: info.field } : {}),
+    };
   }
 
   const name = info.name;
   const besideNode = path.join(path.dirname(node), "npm");
   const managerPath =
-    name === "npm" && (await deps.manager.isExecutable(besideNode)) ? besideNode : await resolveExecutable(name, deps.manager);
+    name === "npm" && (await deps.manager.isExecutable(besideNode))
+      ? besideNode
+      : await resolveExecutable(name, deps.manager);
   if (!managerPath) return { ok: false, problem: "manager-missing", manager: name };
   return { ok: true, node, manager: { name, path: managerPath } };
 }
@@ -64,7 +75,8 @@ export async function resolveDesignToolchain(
   runtime: { isPackaged: boolean; env: NodeJS.ProcessEnv },
   deps: AppToolchainDeps = defaultAppToolchainDeps(),
 ): Promise<AppToolchain> {
-  if (!runtime.isPackaged && runtime.env.AIDEN_E2E_DESIGN_NODE_MISSING === "1") return { ok: false, problem: "node-missing" };
+  if (!runtime.isPackaged && runtime.env.AIDEN_E2E_DESIGN_NODE_MISSING === "1")
+    return { ok: false, problem: "node-missing" };
   return resolveAppToolchain(app, deps);
 }
 
@@ -75,7 +87,10 @@ export type DesignNodeResolution =
   | { ok: false; problem: "node-missing" };
 
 /** Reads `node -v` (e.g. `"v22.23.4"` → `"22.23.4"`), bounded and non-interactive. */
-export async function readNodeVersion(nodePath: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export async function readNodeVersion(
+  nodePath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync(nodePath, ["-v"], {
       env,
@@ -101,7 +116,10 @@ const designNodeVersionCache = new Map<string, string>();
  */
 export async function resolveDesignNode(
   runtime: { isPackaged: boolean; env: NodeJS.ProcessEnv },
-  deps: { node?: ExecutableResolutionDeps; readVersion?: (nodePath: string) => Promise<string | null> } = {},
+  deps: {
+    node?: ExecutableResolutionDeps;
+    readVersion?: (nodePath: string) => Promise<string | null>;
+  } = {},
 ): Promise<DesignNodeResolution> {
   if (!runtime.isPackaged && runtime.env.AIDEN_E2E_DESIGN_NODE_MISSING === "1") {
     return { ok: false, problem: "node-missing" };
@@ -134,10 +152,16 @@ export function defaultAppToolchainDeps(env: NodeJS.ProcessEnv = process.env): A
   return {
     node: {
       env,
-      isExecutable: (candidate) => isStandaloneNodeExecutable(candidate, env, { minMajor: DESIGN_NODE_MIN_MAJOR }),
+      isExecutable: (candidate) =>
+        isStandaloneNodeExecutable(candidate, env, { minMajor: DESIGN_NODE_MIN_MAJOR }),
       loginShellLookup,
       cache: designExecutableCache,
     },
-    manager: { env, isExecutable: isExecutableFile, loginShellLookup, cache: designExecutableCache },
+    manager: {
+      env,
+      isExecutable: isExecutableFile,
+      loginShellLookup,
+      cache: designExecutableCache,
+    },
   };
 }

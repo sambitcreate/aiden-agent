@@ -32,7 +32,12 @@ export function ProviderSetupRow({
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <Text variant="strong" truncate title={typeof name === "string" ? name : undefined} className="min-w-0">
+          <Text
+            variant="strong"
+            truncate
+            title={typeof name === "string" ? name : undefined}
+            className="min-w-0"
+          >
             {name}
           </Text>
           {badge}
@@ -41,7 +46,13 @@ export function ProviderSetupRow({
           {subtitle}
         </Text>
       </div>
-      <Button ref={actionRef} variant="filled" size="small" aria-label={actionAriaLabel} onClick={onAction}>
+      <Button
+        ref={actionRef}
+        variant="filled"
+        size="small"
+        aria-label={actionAriaLabel}
+        onClick={onAction}
+      >
         {actionLabel}
       </Button>
     </div>

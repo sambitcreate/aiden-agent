@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AppWindow, ChevronDown, Folder } from "lucide-react";
+import { AppWindow, ChevronDown, Folder, Terminal } from "lucide-react";
 import {
   Button,
   DropdownMenu,
@@ -15,7 +15,7 @@ import {
 } from "../lib/editor-preference";
 import { workspacesApi } from "../lib/ipc";
 import type { ExternalEditor } from "../lib/types";
-import { useCommandHandler, useCommandSystem } from "../lib/command-system";
+import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
 import { ToolbarPresence } from "./toolbar-presence";
 
@@ -23,6 +23,15 @@ interface OpenInEditorPickerProps {
   workspaceId?: string;
   folderPath?: string;
 }
+
+const TERMINAL_EDITOR_IDS = new Set([
+  "terminal",
+  "foot",
+  "ghostty",
+  "alacritty",
+  "kitty",
+  "wezterm",
+]);
 
 function EditorIcon({ editor, className }: { editor: ExternalEditor; className: string }) {
   if (editor.iconDataUrl) {
@@ -36,7 +45,12 @@ function EditorIcon({ editor, className }: { editor: ExternalEditor; className: 
       />
     );
   }
-  const Icon = editor.id === "finder" || editor.id === "file-manager" ? Folder : AppWindow;
+  const Icon =
+    editor.id === "finder" || editor.id === "file-manager"
+      ? Folder
+      : TERMINAL_EDITOR_IDS.has(editor.id)
+        ? Terminal
+        : AppWindow;
   return <Icon aria-hidden="true" className={className} />;
 }
 
@@ -150,7 +164,7 @@ export function usePreferredEditor(
 }
 
 export function OpenInEditorPicker({ workspaceId, folderPath }: OpenInEditorPickerProps) {
-  const { binding } = useCommandSystem();
+  const { binding } = useCommandActions();
   const shortcutBinding = binding("workspace.openPreferredEditor");
   const shortcut = prettyAccelerator(shortcutBinding);
   const {

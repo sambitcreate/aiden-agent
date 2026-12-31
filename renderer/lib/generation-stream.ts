@@ -2,13 +2,27 @@
 // startGeneration subscribes here before invoking main, so no opening tokens
 // are dropped.
 import { parseAgentsInstructionNotices } from "../shared/agents-instructions-notice";
-import { parseAskUserQuestionPrompt, type AskUserQuestionPromptV1 } from "../shared/ask-user-question";
-import { chatArtifactIdentity, parseChatArtifactEventV1, type ChatArtifactV1 } from "../shared/chat-artifacts";
+import {
+  parseAskUserQuestionPrompt,
+  type AskUserQuestionPromptV1,
+} from "../shared/ask-user-question";
+import {
+  chatArtifactIdentity,
+  parseChatArtifactEventV1,
+  type ChatArtifactV1,
+} from "../shared/chat-artifacts";
 import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import { reduceUiVisuals } from "./ui-visual-transcript";
 import { parseChatContextPressureNotification } from "../shared/context-pressure";
 import { parseModelCallRetryView } from "../shared/model-call-retry";
-import type { ChatTimelineNotification, GenerationTimeline } from "../shared/generation-timeline";
+import {
+  applyGenerationTimelineStep,
+  parseGenerationTimelineStep,
+  type ChatTimelineNotification,
+  type ChatTimelineStepNotification,
+  type GenerationCancellationOrigin,
+  type GenerationTimeline,
+} from "../shared/generation-timeline";
 import { parseSubagentRunSnapshot, type SubagentRunSnapshot } from "../shared/subagent-runs";
 import {
   foldLiveSubagentTranscript,
@@ -19,11 +33,20 @@ import { parseToolApprovalScope } from "../shared/tool-approval-scope";
 import { parseToolApprovalPreview } from "../shared/tool-approval-preview";
 import { parseCommandReading } from "../shared/command-reading";
 import { parseTodoSnapshotView } from "../shared/todo";
-import { restoreUndeliveredGuidance, undeliveredGuidanceFromTerminal } from "./composer-draft-store";
-import type { ApprovalPrompt, ChatStatusPhase, StreamCallbacks, ToolPhase } from "./ipc";
-import { onNotification } from "./ipc-bridge";
+import {
+  restoreUndeliveredGuidance,
+  undeliveredGuidanceFromTerminal,
+} from "./composer-draft-store";
+import type {
+  ApprovalPrompt,
+  ChatStatusPhase,
+  StreamCallbacks,
+  StreamDoneMeta,
+  ToolPhase,
+} from "./ipc";
+import { invoke, onNotification } from "./ipc-bridge";
 import { mergeSubagentSnapshots } from "./subagent-view-state";
-import type { Chat } from "./types";
+import type { Chat, ChatTurnSettlement } from "./types";
 
 interface ChatDelta {
   streamId: string;
@@ -54,10 +77,14 @@ const MAX_HOOK_MESSAGE_CHARS = 500;
 function parseHookMessages(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
-    .filter((message): message is string => typeof message === "string" && message.trim().length > 0)
+    .filter(
+      (message): message is string => typeof message === "string" && message.trim().length > 0,
+    )
     .slice(0, MAX_HOOK_MESSAGES)
     .map((message) =>
-      message.length > MAX_HOOK_MESSAGE_CHARS ? `${message.slice(0, MAX_HOOK_MESSAGE_CHARS - 1)}…` : message,
+      message.length > MAX_HOOK_MESSAGE_CHARS
+        ? `${message.slice(0, MAX_HOOK_MESSAGE_CHARS - 1)}…`
+        : message,
     );
 }
 interface ChatDone {
@@ -66,7 +93,11 @@ interface ChatDone {
   reasoning?: string;
   timeline?: GenerationTimeline;
   chat?: Chat;
+  settlement?: ChatTurnSettlement;
   undeliveredGuidance?: string[];
+  cancelled?: boolean;
+  cancellationOrigin?: GenerationCancellationOrigin;
+  emptyOutput?: boolean;
 }
 interface ChatError {
   streamId: string;
@@ -75,6 +106,7 @@ interface ChatError {
   reasoning?: string;
   timeline?: GenerationTimeline;
   chat?: Chat;
+  settlement?: ChatTurnSettlement;
   undeliveredGuidance?: string[];
 }
 interface ChatTool {
@@ -130,6 +162,7 @@ export type GenerationStreamChannel =
   | "chat:done"
   | "chat:error"
   | "chat:timeline"
+  | "chat:timeline-step"
   | "chat:artifact"
   | "chat:subagents"
   | "chat:subagent-transcript"
@@ -174,6 +207,7 @@ export function createGenerationStreamBuffer(): GenerationStreamBuffer {
     onNotification<unknown>("chat:done", capture("chat:done")),
     onNotification<unknown>("chat:error", capture("chat:error")),
     onNotification<unknown>("chat:timeline", capture("chat:timeline")),
+    onNotification<unknown>("chat:timeline-step", capture("chat:timeline-step")),
     onNotification<unknown>("chat:artifact", capture("chat:artifact")),
     onNotification<unknown>("chat:subagents", capture("chat:subagents")),
     onNotification<unknown>("chat:subagent-transcript", capture("chat:subagent-transcript")),
@@ -211,11 +245,18 @@ export function subscribeGenerationStream(
   let projectedLastTextDeltaAt: number | null = initialProjection?.lastTextDeltaAt ?? null;
   let projectedReasoning = initialProjection?.reasoning ?? "";
   let projectedTimeline: GenerationTimeline | null = initialProjection?.timeline ?? null;
-  let projectedArtifacts: ChatArtifactV1[] = initialProjection?.artifacts ? [...initialProjection.artifacts] : [];
-  let projectedUiVisuals: ChatUiVisualV1[] = initialProjection?.uiVisuals ? [...initialProjection.uiVisuals] : [];
-  let projectedSubagents: SubagentRunSnapshot[] = initialProjection?.subagents ? [...initialProjection.subagents] : [];
+  let projectedArtifacts: ChatArtifactV1[] = initialProjection?.artifacts
+    ? [...initialProjection.artifacts]
+    : [];
+  let projectedUiVisuals: ChatUiVisualV1[] = initialProjection?.uiVisuals
+    ? [...initialProjection.uiVisuals]
+    : [];
+  let projectedSubagents: SubagentRunSnapshot[] = initialProjection?.subagents
+    ? [...initialProjection.subagents]
+    : [];
   // Folding never mutates a map, so the handed-over one can seed this as is.
-  let projectedSubagentTranscripts: LiveSubagentTranscripts | undefined = initialProjection?.subagentTranscripts;
+  let projectedSubagentTranscripts: LiveSubagentTranscripts | undefined =
+    initialProjection?.subagentTranscripts;
   const unsubs: Array<() => void> = [];
   const handlers = new Map<GenerationStreamChannel, (payload: unknown) => void>();
   let disposed = false;
@@ -224,7 +265,7 @@ export function subscribeGenerationStream(
     for (const u of unsubs) u();
     unsubs.length = 0;
   };
-  const register = <T,>(
+  const register = <T>(
     channel: GenerationStreamChannel,
     handler: (payload: T) => void,
     unsubscribe: () => void,
@@ -296,8 +337,18 @@ export function subscribeGenerationStream(
     if (p.streamId !== streamId || terminalSeen) return;
     terminalSeen = true;
     restoreUndeliveredGuidance(scope.chatId, undeliveredGuidanceFromTerminal(p));
+    const meta: StreamDoneMeta | undefined =
+      p.cancelled !== undefined || p.cancellationOrigin !== undefined || p.emptyOutput !== undefined
+        ? {
+            ...(p.cancelled !== undefined ? { cancelled: p.cancelled } : {}),
+            ...(p.cancellationOrigin !== undefined
+              ? { cancellationOrigin: p.cancellationOrigin }
+              : {}),
+            ...(p.emptyOutput !== undefined ? { emptyOutput: p.emptyOutput } : {}),
+          }
+        : undefined;
     void new Promise((resolve) => {
-      resolve(callbacks.onDone(p.content, p.timeline, p.chat, p.reasoning));
+      resolve(callbacks.onDone(p.content, p.timeline, p.chat, p.reasoning, p.settlement, meta));
     })
       .catch((error: unknown) =>
         callbacks.onError(error instanceof Error ? error.message : String(error)),
@@ -311,16 +362,41 @@ export function subscribeGenerationStream(
     terminalSeen = true;
     restoreUndeliveredGuidance(scope.chatId, undeliveredGuidanceFromTerminal(p));
     try {
-      callbacks.onError(p.message, p.content, p.timeline, p.chat, p.reasoning);
+      callbacks.onError(p.message, p.content, p.timeline, p.chat, p.reasoning, p.settlement);
     } finally {
       dispose();
     }
   };
   register("chat:error", onError, onNotification<ChatError>("chat:error", onError));
 
+  let lastTimelineRevision: number | null = null;
+  let timelineSnapshotInFlight = false;
+  const requestTimelineSnapshot = () => {
+    if (timelineSnapshotInFlight || disposed || terminalSeen) return;
+    timelineSnapshotInFlight = true;
+    void invoke<{ timeline: GenerationTimeline; revision: number } | null>(
+      "chat:timeline:snapshot",
+      streamId,
+    )
+      .then((result) => {
+        if (disposed || terminalSeen || !result?.timeline) return;
+        if (lastTimelineRevision !== null && result.revision < lastTimelineRevision) return;
+        projectedTimeline = result.timeline;
+        lastTimelineRevision = result.revision;
+        callbacks.onTimeline?.(result.timeline);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        timelineSnapshotInFlight = false;
+      });
+  };
+
   const onTimeline = (p: ChatTimelineNotification) => {
     if (p.streamId === streamId) {
       projectedTimeline = p.timeline;
+      if (typeof p.revision === "number" && Number.isSafeInteger(p.revision)) {
+        lastTimelineRevision = p.revision;
+      }
       callbacks.onTimeline?.(p.timeline);
     }
   };
@@ -328,6 +404,34 @@ export function subscribeGenerationStream(
     "chat:timeline",
     onTimeline,
     onNotification<ChatTimelineNotification>("chat:timeline", onTimeline),
+  );
+
+  const onTimelineStep = (p: ChatTimelineStepNotification) => {
+    if (p.streamId !== streamId) return;
+    if (typeof p.revision !== "number" || !Number.isSafeInteger(p.revision)) return;
+    const step = parseGenerationTimelineStep(p.step);
+    if (!step) return;
+    if (lastTimelineRevision !== null && p.revision <= lastTimelineRevision) return;
+    if (
+      projectedTimeline === null ||
+      (lastTimelineRevision !== null && p.revision !== lastTimelineRevision + 1)
+    ) {
+      requestTimelineSnapshot();
+      return;
+    }
+    const patched = applyGenerationTimelineStep(projectedTimeline, step);
+    if (!patched) {
+      requestTimelineSnapshot();
+      return;
+    }
+    projectedTimeline = patched;
+    lastTimelineRevision = p.revision;
+    callbacks.onTimeline?.(patched);
+  };
+  register(
+    "chat:timeline-step",
+    onTimelineStep,
+    onNotification<ChatTimelineStepNotification>("chat:timeline-step", onTimelineStep),
   );
 
   if (callbacks.onArtifactEvent) {
@@ -352,7 +456,11 @@ export function subscribeGenerationStream(
       }
       callbacks.onArtifactEvent?.(event);
     };
-    register("chat:artifact", onArtifact, onNotification<ChatArtifactNotification>("chat:artifact", onArtifact));
+    register(
+      "chat:artifact",
+      onArtifact,
+      onNotification<ChatArtifactNotification>("chat:artifact", onArtifact),
+    );
   }
   if (callbacks.onSubagents) {
     const onSubagents = (p: ChatSubagents) => {
@@ -366,7 +474,11 @@ export function subscribeGenerationStream(
         callbacks.onSubagents?.(snapshot);
       }
     };
-    register("chat:subagents", onSubagents, onNotification<ChatSubagents>("chat:subagents", onSubagents));
+    register(
+      "chat:subagents",
+      onSubagents,
+      onNotification<ChatSubagents>("chat:subagents", onSubagents),
+    );
   }
   // Folded whenever helpers are shown, so a detached run hands them over.
   if (callbacks.onSubagents || callbacks.onSubagentTranscript) {
@@ -407,7 +519,9 @@ export function subscribeGenerationStream(
           return reading ? { reading } : {};
         })(),
         // Offered allow scopes ("this chat", "always"); absent means once only.
-        ...(Array.isArray(p.scopes) ? { scopes: p.scopes.filter((entry) => parseToolApprovalScope(entry)) } : {}),
+        ...(Array.isArray(p.scopes)
+          ? { scopes: p.scopes.filter((entry) => parseToolApprovalScope(entry)) }
+          : {}),
         ...(typeof p.canAllow === "boolean" ? { canAllow: p.canAllow } : {}),
       });
   };
@@ -456,7 +570,9 @@ export function subscribeGenerationStream(
       artifacts: projectedArtifacts,
       uiVisuals: projectedUiVisuals,
       subagents: projectedSubagents,
-      ...(projectedSubagentTranscripts ? { subagentTranscripts: projectedSubagentTranscripts } : {}),
+      ...(projectedSubagentTranscripts
+        ? { subagentTranscripts: projectedSubagentTranscripts }
+        : {}),
     }),
   };
 }

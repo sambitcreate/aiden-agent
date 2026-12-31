@@ -29,7 +29,8 @@ export function checkProviderCatalog(
   live: LiveCatalog,
 ): ProviderCatalogCheck {
   if (live.kind === "none") return { providerId, missing: [], retired: [] };
-  if (live.kind === "needs-pi") return { providerId, missing: [], retired: [], needsPi: live.version };
+  if (live.kind === "needs-pi")
+    return { providerId, missing: [], retired: [], needsPi: live.version };
   if (live.kind === "error") return { providerId, missing: [], retired: [], error: live.message };
   const bundled = new Set(bundledIds);
   const liveIds = new Set(live.ids);
@@ -52,7 +53,10 @@ export interface CatalogCheckReport {
 const LIST_LIMIT = 12;
 
 function listIds(ids: readonly string[]): string {
-  const shown = ids.slice(0, LIST_LIMIT).map((id) => `\`${id}\``).join(", ");
+  const shown = ids
+    .slice(0, LIST_LIMIT)
+    .map((id) => `\`${id}\``)
+    .join(", ");
   return ids.length > LIST_LIMIT ? `${shown} and ${ids.length - LIST_LIMIT} more` : shown;
 }
 
@@ -70,7 +74,9 @@ export function formatCatalogReport(
   );
   const lines = ["## Model catalog check", ""];
   if (behind.length === 0) {
-    lines.push(`Aiden's built-in model lists (Pi ${piVersion}) include every model pi.dev lists for ${checks.length - failed.length} providers.`);
+    lines.push(
+      `Aiden's built-in model lists (Pi ${piVersion}) include every model pi.dev lists for ${checks.length - failed.length} providers.`,
+    );
   } else {
     lines.push(
       `Aiden's built-in model lists (Pi ${piVersion}) are behind for ${behind.length} provider${behind.length === 1 ? "" : "s"}. ` +
@@ -78,8 +84,9 @@ export function formatCatalogReport(
       "",
       "| Provider | Missing from Aiden |",
       "|---|---|",
-      ...behind.map((check) =>
-        `| ${check.providerId} | ${check.needsPi ? `Live list needs Pi ${check.needsPi}` : listIds(check.missing)} |`,
+      ...behind.map(
+        (check) =>
+          `| ${check.providerId} | ${check.needsPi ? `Live list needs Pi ${check.needsPi}` : listIds(check.missing)} |`,
       ),
     );
   }
@@ -96,7 +103,10 @@ export function formatCatalogReport(
     );
   }
   if (failed.length > 0) {
-    lines.push("", `Couldn't check: ${failed.map((check) => `${check.providerId} (${check.error})`).join(", ")}.`);
+    lines.push(
+      "",
+      `Couldn't check: ${failed.map((check) => `${check.providerId} (${check.error})`).join(", ")}.`,
+    );
   }
   return { outdated: behind.length > 0, markdown: `${lines.join("\n")}\n`, warnings };
 }

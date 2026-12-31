@@ -9,6 +9,7 @@ import {
   repairAdvisorToolProtocol,
   snapshotAdvisorRuntimeMessages,
 } from "./advisor-context.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 
 const usage = {
   input: 1,
@@ -121,6 +122,24 @@ test("inventory hash changes with schemas and excludes advisor itself", () => {
   const second = buildAdvisorInventory(make(20));
   assert.notEqual(first?.hash, second?.hash);
   assert.equal(first?.text.includes("### advisor"), false);
+});
+
+test("advisor projection redacts registered runtime secrets", (t) => {
+  const group = "test:advisor-registry-secret";
+  const opaque = "advisor-opaque-runtime-secret-6127";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+  const projection = projectAdvisorContext({
+    liveMessages: [{ role: "user", content: `echo ${opaque}`, timestamp: 1 }],
+    inflightToolCallId: "advisor-call",
+    executorTools: [],
+    reviewerContextWindow: 128_000,
+    reviewerSupportsImages: false,
+    reviewerSystemPrompt: "review",
+  });
+  const wire = JSON.stringify(projection.messages);
+  assert.equal(wire.includes(opaque), false);
+  assert.ok(wire.includes("credential redacted"));
 });
 
 test("tool inventory text and schemas redact credential-shaped content", () => {

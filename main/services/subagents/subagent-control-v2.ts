@@ -6,8 +6,8 @@ import {
   sameSubagentRunSnapshotIdentity,
   subagentRunSnapshotProgresses,
   type SubagentRunSnapshotV2,
-  type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
+import type { SubagentManagementResultV2 } from "../../../renderer/shared/subagent-management-v2.js";
 import {
   parseSubagentManagementRequestV2,
   type SubagentManagementRequestV2,
@@ -61,54 +61,7 @@ export interface SubagentControlRegistryOptionsV2 {
   maxRecords?: number;
 }
 
-export type SubagentManagementResultV2 =
-  | { version: 2; action: "status"; snapshot: SubagentRunSnapshotV2 }
-  | {
-      version: 2;
-      action: "wait";
-      snapshot: SubagentRunSnapshotV2;
-      timedOut: boolean;
-    }
-  | {
-      version: 2;
-      action: "stop";
-      snapshot: SubagentRunSnapshotV2;
-      changed: boolean;
-    }
-  | {
-      version: 2;
-      action: "retry";
-      sourceSnapshot: SubagentRunSnapshotV2;
-      snapshot: SubagentRunSnapshotV2;
-    }
-  | { version: 2; action: "steer"; snapshot: SubagentRunSnapshotV2 }
-  | {
-      version: 2;
-      action: "resume";
-      sourceSnapshot: SubagentRunSnapshotV2;
-      snapshot: SubagentRunSnapshotV2;
-    }
-  | {
-      version: 2;
-      action: "detach";
-      sourceSnapshot: SubagentRunSnapshotV2;
-      snapshot: SubagentRunSnapshotV2;
-    }
-  | {
-      version: 2;
-      action: "discard_worktree";
-      snapshot: SubagentRunSnapshotV2;
-      worktreeSummary: SubagentWorktreeSummary;
-    }
-  | {
-      version: 2;
-      action: "resume_workflow";
-      workflowId: string;
-      status: "resumed" | "needs_attention";
-      reusedStepsCount: number;
-      nextResumeChainDepth: number;
-      pendingApprovalReason?: string;
-    };
+export type { SubagentManagementResultV2 };
 
 interface Waiter {
   timer: ReturnType<typeof setTimeout>;
@@ -302,10 +255,7 @@ export class SubagentControlRegistryV2 {
     return cloneSnapshot(this.ownedRecord(owner, runId).snapshot);
   }
 
-  update(
-    owner: SubagentControlOwnerV2,
-    candidate: SubagentRunSnapshotV2,
-  ): SubagentRunSnapshotV2 {
+  update(owner: SubagentControlOwnerV2, candidate: SubagentRunSnapshotV2): SubagentRunSnapshotV2 {
     const record = this.ownedRecord(owner, candidate.runId);
     const next = parseSubagentRunSnapshotV2(candidate);
     if (!next || !sameSubagentRunSnapshotIdentity(record.snapshot, next)) {
@@ -414,8 +364,7 @@ export class SubagentControlRegistryV2 {
     const pendingCount = record.steering.length + (record.steeringActive ? 1 : 0);
     if (
       pendingCount >= MAX_SUBAGENT_CONTROL_STEERING_PER_RUN ||
-      record.steeringChars + parsed.instruction.length >
-        MAX_SUBAGENT_CONTROL_STEERING_CHARS_PER_RUN
+      record.steeringChars + parsed.instruction.length > MAX_SUBAGENT_CONTROL_STEERING_CHARS_PER_RUN
     ) {
       throw new Error("The subagent steering queue is full.");
     }
@@ -506,7 +455,9 @@ export class SubagentControlRegistryV2 {
       case "discard_worktree":
         throw new Error("Subagent worktree discard must be executed through the worktree manager.");
       case "resume_workflow":
-        throw new Error("Workflow resume must be executed through the workflow resume coordinator.");
+        throw new Error(
+          "Workflow resume must be executed through the workflow resume coordinator.",
+        );
     }
   }
 
@@ -556,8 +507,7 @@ export class SubagentControlRegistryV2 {
       .filter(([, record]) => isSubagentRunStateTerminal(record.snapshot.state))
       .sort(
         ([leftId, left], [rightId, right]) =>
-          left.snapshot.updatedAt - right.snapshot.updatedAt ||
-          leftId.localeCompare(rightId),
+          left.snapshot.updatedAt - right.snapshot.updatedAt || leftId.localeCompare(rightId),
       )[0];
     if (candidate) this.records.delete(candidate[0]);
   }

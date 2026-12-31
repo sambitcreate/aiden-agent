@@ -32,10 +32,12 @@ Create Images runs are user-initiated UI actions, separate from chat `beforeTool
 ## 3. Persistence
 
 ### Workflow documents (`<userData>/create-images/workflows/`)
+
 - `<id>.json` (`schemaVersion: 1`, max 2 MiB, no outputs/base64) + `index.json`, written with `writeJsonAtomic`.
 - Per-workflow promise-chain serialization with optimistic concurrency (`baseRevision` → `conflict`). Renderer autosaves with 800 ms debounce, flushing on route leave and before `prepare-run`.
 
 ### Run ledger (`<userData>/create-images/runs-v1.sqlite`)
+
 - Opened during startup reconciliation (`journal_mode=WAL`, `synchronous=NORMAL`, `user_version=1`, file-safety checks). Additive open ensures `attempts.prompt` and `exports (asset_id, path, exported_at)` exist without bumping `user_version`.
 - One row per node attempt (O(1) prepared `INSERT`/`UPDATE`, `submitted_at` committed before provider dispatch).
 - **Restart:** Sweeps `queued`/`running` attempts and runs to `interrupted`; never resubmits.
@@ -43,6 +45,7 @@ Create Images runs are user-initiated UI actions, separate from chat `beforeTool
 - **Prompts:** Stored in `attempts.prompt` for local history/search only; deleted with retention/workflow delete; never sent to usage, analytics, logs, or filenames.
 
 ### Auto-save & exports
+
 - Every succeeded output is auto-saved in the background to `<Pictures>/Aiden/Create Images/<YYYY-MM-DD>/<HHMMSS> <workflow title> <sha8>.<ext>` via a hidden `.aiden-<uuid>.tmp` staging file + hard-link (or exclusive create fallback), keeping names under Linux's 255-byte limit.
 - `exports` records `asset_id → path`. Failures log error code only (never path/title) and never fail the run.
 - Tests never touch real `~/Pictures`: `CreateImagesRuntime` only writes outside `userData` when given `saveRoot`, and E2E isolates Electron's `pictures` path inside the test fixture home.

@@ -20,7 +20,11 @@
 import * as React from "react";
 import { toast } from "../components/ui";
 import { textEditChipFrom, type DesignElementChip } from "../shared/design-canvas/element-chips";
-import { addDesignElementChip, designElementChipRoom, type DesignElementChipTicket } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  designElementChipRoom,
+  type DesignElementChipTicket,
+} from "./element-chip-store";
 import { onAnyFrameEvent, type FrameEvent } from "./frame-probe";
 
 /** A pending edit the frame doesn't take within this long is dropped (S171). */
@@ -29,7 +33,8 @@ export const APP_TEXT_EDIT_ENTER_MS = 1000;
 export const APP_TEXT_EDIT_FINISH_MS = 1000;
 
 export const TEXT_EDIT_ADDED = "Added a text change to your message";
-export const TEXT_EDIT_TOO_LONG = "That text change is too long to send. Tell Aiden in words instead.";
+export const TEXT_EDIT_TOO_LONG =
+  "That text change is too long to send. Tell Aiden in words instead.";
 const FULL_MESSAGE = "Your message already has 8 elements. Remove one to add another.";
 
 type Session = {
@@ -74,7 +79,10 @@ function arm(current: Session, ms: number): void {
   }, ms);
 }
 
-async function finish(current: Session, message: Extract<FrameEvent, { type: "edit-end" }>["message"]): Promise<void> {
+async function finish(
+  current: Session,
+  message: Extract<FrameEvent, { type: "edit-end" }>["message"],
+): Promise<void> {
   const left = current.state === "finishing";
   end();
   if (!left) current.leave();
@@ -84,7 +92,11 @@ async function finish(current: Session, message: Extract<FrameEvent, { type: "ed
   const chip = textEditChipFrom({
     id: crypto.randomUUID(),
     element,
-    edit: { plain: message.plain, changes: message.changes, ...(message.text !== undefined ? { text: message.text } : {}) },
+    edit: {
+      plain: message.plain,
+      changes: message.changes,
+      ...(message.text !== undefined ? { text: message.text } : {}),
+    },
   });
   if (chip === "unchanged") return;
   if (chip === "too-long") {
@@ -100,7 +112,13 @@ async function finish(current: Session, message: Extract<FrameEvent, { type: "ed
   }
   const picture = await current.crop();
   if (current.stale()) return;
-  const added = addDesignElementChip(current.chatId, current.workspaceId, chip, picture, current.ticket);
+  const added = addDesignElementChip(
+    current.chatId,
+    current.workspaceId,
+    chip,
+    picture,
+    current.ticket,
+  );
   if (added === "stale") return;
   if (added === "full" || added === "already") {
     current.announce(FULL_MESSAGE);
@@ -136,7 +154,12 @@ function hear(frameId: string, event: FrameEvent): void {
 /** Edit text: replaces any session with a pending one for this frame's page load. */
 export function startAppTextEdit(input: Omit<Session, "requestId" | "state" | "timer">): void {
   end();
-  const current: Session = { ...input, requestId: crypto.randomUUID(), state: "pending", timer: null };
+  const current: Session = {
+    ...input,
+    requestId: crypto.randomUUID(),
+    state: "pending",
+    timer: null,
+  };
   session = current;
   offEvents = onAnyFrameEvent(hear);
   arm(current, APP_TEXT_EDIT_ENTER_MS);

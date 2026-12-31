@@ -33,7 +33,11 @@ const FONT_SOURCE_ENTRY = /url\(([^)]*)\)(?:\s*format\(\s*(['"]?)([^)'"]*)\2\s*\
 
 function isWoff2Source(rawUrl, format) {
   if (format) return format === "woff2";
-  const cleaned = rawUrl.replace(/^['"]|['"]$/gu, "").split("?")[0]?.split("#")[0] ?? "";
+  const cleaned =
+    rawUrl
+      .replace(/^['"]|['"]$/gu, "")
+      .split("?")[0]
+      ?.split("#")[0] ?? "";
   return cleaned.endsWith(".woff2");
 }
 
@@ -104,7 +108,10 @@ export async function vendorGenerativeUiLibraries(root = repositoryRoot) {
     let contents = await readFile(source);
     if (filename === "katex.min.css") {
       const fontsDirectory = path.join(root, "node_modules", "katex", "dist", "fonts");
-      contents = Buffer.from(await vendorKatexCss(contents.toString("utf8"), fontsDirectory), "utf8");
+      contents = Buffer.from(
+        await vendorKatexCss(contents.toString("utf8"), fontsDirectory),
+        "utf8",
+      );
     }
     await writeFile(path.join(destination, filename), contents, { mode: 0o644 });
   }

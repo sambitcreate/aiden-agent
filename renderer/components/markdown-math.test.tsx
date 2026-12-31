@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Markdown, MarkdownContent } from "./markdown.js";
 import {
   loadMarkdownMath,
+  markdownMathPlugins,
   subscribeMarkdownMath,
   TYPESET_FORMULA_CACHE_LIMIT,
 } from "../lib/markdown-math.js";
@@ -101,7 +102,11 @@ test("a streaming formula that is still being written does not evict settled for
   assert.equal(partialRenders, TYPESET_FORMULA_CACHE_LIMIT + 1);
 
   renderToStaticMarkup(<Markdown content={settled} />);
-  assert.equal(typeset.mock.callCount(), partialRenders, "the settled formula is still a cache hit");
+  assert.equal(
+    typeset.mock.callCount(),
+    partialRenders,
+    "the settled formula is still a cache hit",
+  );
 });
 
 test("messages without math delimiters never use the math plugins", async () => {
@@ -114,8 +119,52 @@ test("messages without math delimiters never use the math plugins", async () => 
 });
 
 test("ordinary chat Markdown requires image consent while links retain their targets", () => {
-  const markup = renderToStaticMarkup(<Markdown content={"![chart](https://example.test/chart.png) [docs](https://example.test/docs)"} />);
+  const markup = renderToStaticMarkup(
+    <Markdown
+      content={"![chart](https://example.test/chart.png) [docs](https://example.test/docs)"}
+    />,
+  );
   assert.doesNotMatch(markup, /<img|rel="preload"/u);
   assert.match(markup, /Load image/u);
   assert.match(markup, /<a href="https:\/\/example\.test\/docs"/u);
+});
+
+test("mutating HAST nodes returned by cachedRehypeMath does not corrupt cached formulas", async () => {
+  assert.equal(await loadMarkdownMath(async () => {}), true);
+  const math = markdownMathPlugins();
+  assert.ok(math);
+  const plugin = math.rehype as () => (tree: unknown, file: unknown) => void;
+  const transform = plugin();
+  const makeTree = () => ({
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "code",
+        properties: { className: ["language-math", "math-inline"] },
+        children: [{ type: "text", value: "a_{iso} + b_{iso}" }],
+      },
+    ],
+  });
+
+  const firstTree = makeTree();
+  transform(firstTree, {});
+  const firstSpan = firstTree.children[0] as {
+    properties: { className?: string[] };
+    children: unknown[];
+  };
+  assert.ok(firstSpan.properties.className?.includes("katex"));
+  // Simulate a downstream rehype plugin mutating properties and children in-place.
+  firstSpan.properties.className?.push("mutated-class");
+  firstSpan.children.length = 0;
+
+  const secondTree = makeTree();
+  transform(secondTree, {});
+  const secondSpan = secondTree.children[0] as {
+    properties: { className?: string[] };
+    children: unknown[];
+  };
+  assert.ok(secondSpan.properties.className?.includes("katex"));
+  assert.equal(secondSpan.properties.className?.includes("mutated-class"), false);
+  assert.ok(secondSpan.children.length > 0, "cached HAST children stay intact");
 });

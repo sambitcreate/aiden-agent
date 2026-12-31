@@ -25,7 +25,15 @@ import { constants as fsConstants, watch as fsWatch } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
-import { codeOf, confinedFolder, linuxPinFolder, PIN_RACE_CODES, type ConfineRefusal, type PinnedFolder, type Root } from "../app-frames/app-save-watch.js";
+import {
+  codeOf,
+  confinedFolder,
+  linuxPinFolder,
+  PIN_RACE_CODES,
+  type ConfineRefusal,
+  type PinnedFolder,
+  type Root,
+} from "../app-frames/app-save-watch.js";
 import { O_NOFOLLOW_ANY, stillAt } from "../app-server/app-page-files.js";
 import { CANVAS_CONFIG_PATH, readCanvasConfig } from "../canvas-config.js";
 import { DESIGN_MD_NAME, foldersUp, locateDesignMd, type DesignMdSource } from "./locate.js";
@@ -49,11 +57,17 @@ export type FolderIdentity = { dev: number; ino: number };
  * has started, and the held folder's identity. Without `id`, it is read
  * through `watchPath` (on Linux, the held folder behind `/proc/self/fd/N`).
  */
-export type WatchedFolderPin = PinnedFolder & { verifyAfter?(): Promise<boolean>; id?: FolderIdentity };
+export type WatchedFolderPin = PinnedFolder & {
+  verifyAfter?(): Promise<boolean>;
+  id?: FolderIdentity;
+};
 /** `refused`: the folder isn't one to watch (a link, gone); `failed`: the pin couldn't run (EMFILE, …). */
 export type WatchedFolderPinAnswer = WatchedFolderPin | { refused: string } | { failed: string };
 
-type WatchHandle = { close(): void; on?(event: "error", fn: (error: NodeJS.ErrnoException) => void): unknown };
+type WatchHandle = {
+  close(): void;
+  on?(event: "error", fn: (error: NodeJS.ErrnoException) => void): unknown;
+};
 
 /**
  * Workspace-relative: `file` is the located path, `targetFile` its link
@@ -101,10 +115,15 @@ export type DesignMdWatcherDeps = {
 };
 
 const defaultWatch: NonNullable<DesignMdWatcherDeps["watch"]> = (folder, options, listener) =>
-  fsWatch(folder, options, (event, filename) => listener(event, typeof filename === "string" ? filename : null));
+  fsWatch(folder, options, (event, filename) =>
+    listener(event, typeof filename === "string" ? filename : null),
+  );
 
 /** Linux (S238): 4b's `linuxPinFolder`, whose race codes refuse the folder and whose other throws fail the watch. */
-export async function linuxPin(folder: string, inner: (folder: string) => Promise<PinnedFolder> = linuxPinFolder): Promise<WatchedFolderPinAnswer> {
+export async function linuxPin(
+  folder: string,
+  inner: (folder: string) => Promise<PinnedFolder> = linuxPinFolder,
+): Promise<WatchedFolderPinAnswer> {
   try {
     return await inner(folder);
   } catch (error) {
@@ -121,7 +140,8 @@ export async function linuxPin(folder: string, inner: (folder: string) => Promis
  */
 export async function macPinFolder(
   folder: string,
-  open: (target: string, flags: number) => Promise<FileHandle> = (target, flags) => fs.open(target, flags),
+  open: (target: string, flags: number) => Promise<FileHandle> = (target, flags) =>
+    fs.open(target, flags),
 ): Promise<WatchedFolderPinAnswer> {
   let handle: FileHandle;
   try {
@@ -142,7 +162,13 @@ export async function macPinFolder(
     await handle.close().catch(() => undefined);
     return { failed: codeOf(error) };
   }
-  return { watchPath: folder, real: folder, id, verifyAfter: () => stillAt(handle, folder), close: () => handle.close() };
+  return {
+    watchPath: folder,
+    real: folder,
+    id,
+    verifyAfter: () => stillAt(handle, folder),
+    close: () => handle.close(),
+  };
 }
 
 /** The folder's identity at `target` (through a link in its last segment only with `follow`, for Linux's `/proc/self/fd/N`); null when it can't be read or isn't a folder. */
@@ -155,23 +181,34 @@ async function identityAt(target: string, follow: boolean): Promise<FolderIdenti
   }
 }
 
-const parentOf = (relative: string) => (relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : ".");
+const parentOf = (relative: string) =>
+  relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : ".";
 const nameOf = (relative: string) => relative.slice(relative.lastIndexOf("/") + 1);
 
 /** What to watch for `appRoot`, from canvas.json and DM's locate (S238). */
-export async function designMdWatchLocation(workspaceRoot: string, appRoot: string): Promise<DesignMdWatchLocation> {
+export async function designMdWatchLocation(
+  workspaceRoot: string,
+  appRoot: string,
+): Promise<DesignMdWatchLocation> {
   const config = await readCanvasConfig(workspaceRoot);
   const override = config?.apps.find((entry) => entry.root === appRoot && entry.designMd)?.designMd;
   const located = await locateDesignMd(workspaceRoot, appRoot, config);
-  const cap = (folders: readonly string[]) => folders.slice(0, DESIGN_MD_WATCH_LIMITS.lookupFolders);
+  const cap = (folders: readonly string[]) =>
+    folders.slice(0, DESIGN_MD_WATCH_LIMITS.lookupFolders);
   const overridden = override !== undefined ? { override } : {};
   if ("invalid" in located) {
     // Nothing to follow but what could fix it: canvas.json, and the lookup path when it is the one in use.
-    if (override !== undefined || located.invalid === "unsafe-path") return { lookup: [], ...overridden };
+    if (override !== undefined || located.invalid === "unsafe-path")
+      return { lookup: [], ...overridden };
     return { lookup: cap(foldersUp(appRoot)) };
   }
   if ("missing" in located) {
-    if (override !== undefined) return { lookup: [], override, ...(located.overrideWait ? { overrideWait: located.overrideWait } : {}) };
+    if (override !== undefined)
+      return {
+        lookup: [],
+        override,
+        ...(located.overrideWait ? { overrideWait: located.overrideWait } : {}),
+      };
     return { lookup: cap(located.searched) };
   }
   return {
@@ -234,13 +271,24 @@ export class DesignMdWatcher {
 
   constructor(private readonly deps: DesignMdWatcherDeps) {
     this.watchFn = deps.watch ?? defaultWatch;
-    this.pinFolder = deps.pinFolder ?? (deps.platform === "linux" ? (folder) => linuxPin(folder) : deps.platform === "darwin" ? (folder) => macPinFolder(folder) : null);
+    this.pinFolder =
+      deps.pinFolder ??
+      (deps.platform === "linux"
+        ? (folder) => linuxPin(folder)
+        : deps.platform === "darwin"
+          ? (folder) => macPinFolder(folder)
+          : null);
     this.confine = deps.confine ?? confinedFolder;
     this.locate = deps.locate ?? designMdWatchLocation;
   }
 
   /** Replaces one chat's list; a seq that isn't newer is ignored. Answers the app roots that couldn't be watched. */
-  async set(chatId: string, workspaceId: string, seq: number, appRoots: readonly string[]): Promise<{ failed: string[] }> {
+  async set(
+    chatId: string,
+    workspaceId: string,
+    seq: number,
+    appRoots: readonly string[],
+  ): Promise<{ failed: string[] }> {
     if (!this.deps.enabled()) {
       this.clearChat(chatId);
       return { failed: [] };
@@ -338,7 +386,12 @@ export class DesignMdWatcher {
     app.failure = code;
     this.deps.log(code);
     this.drop(app);
-    if (app.opened) this.deps.onChanged({ workspaceId: app.workspaceId, appRoot: app.appRoot, watchFailed: true });
+    if (app.opened)
+      this.deps.onChanged({
+        workspaceId: app.workspaceId,
+        appRoot: app.appRoot,
+        watchFailed: true,
+      });
   }
 
   private async open(app: AppWatch): Promise<string | null> {
@@ -400,7 +453,8 @@ export class DesignMdWatcher {
     };
     if (where.file !== undefined) want(parentOf(where.file), nameOf(where.file));
     if (where.targetFile !== undefined) want(parentOf(where.targetFile), nameOf(where.targetFile));
-    for (const folder of where.lookup.slice(0, DESIGN_MD_WATCH_LIMITS.lookupFolders)) want(folder, DESIGN_MD_NAME);
+    for (const folder of where.lookup.slice(0, DESIGN_MD_WATCH_LIMITS.lookupFolders))
+      want(folder, DESIGN_MD_NAME);
     if (where.override !== undefined && where.file === undefined) {
       if (where.overrideWait) want(where.overrideWait.folder, where.overrideWait.name);
       else want(parentOf(where.override), nameOf(where.override));
@@ -425,7 +479,11 @@ export class DesignMdWatcher {
     for (const [relative, folder] of [...app.folders]) {
       if (folder.isRef && !confined.has(relative)) continue;
       const next = confined.get(relative);
-      const same = next !== undefined && next.absolute === folder.absolute && !folder.stale && (await this.stillPinned(folder));
+      const same =
+        next !== undefined &&
+        next.absolute === folder.absolute &&
+        !folder.stale &&
+        (await this.stillPinned(folder));
       if (app.closed) return null;
       if (app.folders.get(relative) !== folder) continue;
       if (same) {
@@ -461,7 +519,10 @@ export class DesignMdWatcher {
           }
           continue;
         }
-        if (!refWanted.has(target.folder) && refWanted.size >= DESIGN_MD_WATCH_LIMITS.refFoldersPerRoot) {
+        if (
+          !refWanted.has(target.folder) &&
+          refWanted.size >= DESIGN_MD_WATCH_LIMITS.refFoldersPerRoot
+        ) {
           continue;
         }
         const names = refWanted.get(target.folder) ?? new Set<string>();
@@ -481,7 +542,11 @@ export class DesignMdWatcher {
     for (const [relative, folder] of [...app.folders]) {
       if (!folder.isRef) continue;
       const next = refConfined.get(relative);
-      const same = next !== undefined && next.absolute === folder.absolute && !folder.stale && (await this.stillPinned(folder));
+      const same =
+        next !== undefined &&
+        next.absolute === folder.absolute &&
+        !folder.stale &&
+        (await this.stillPinned(folder));
       if (app.closed) return null;
       if (app.folders.get(relative) !== folder) continue;
       if (same) {
@@ -552,7 +617,11 @@ export class DesignMdWatcher {
         isRef,
       };
       try {
-        entry.handle = this.watchFn(pin.watchPath, { recursive: false, persistent: false }, (_event, name) => this.event(app, entry, name));
+        entry.handle = this.watchFn(
+          pin.watchPath,
+          { recursive: false, persistent: false },
+          (_event, name) => this.event(app, entry, name),
+        );
       } catch (error) {
         return codeOf(error);
       }

@@ -149,6 +149,7 @@ object AidenQuestionnaireRecapSerializer : KSerializer<AidenQuestionnaireRecap?>
         return AidenQuestionnaireRecap.fromJson(json.decodeJsonElement())
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: AidenQuestionnaireRecap?) {
         val json = encoder as? JsonEncoder ?: throw SerializationException("questionnaire recaps encode to JSON only")
         if (value == null) json.encodeNull() else json.encodeJsonElement(value.toJson())

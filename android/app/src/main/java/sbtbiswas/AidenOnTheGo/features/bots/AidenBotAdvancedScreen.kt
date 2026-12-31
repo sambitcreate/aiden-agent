@@ -220,7 +220,7 @@ suspend fun aidenBotSaveAdvanced(
     return current
 }
 
-enum class AidenBotAccessChoice(@StringRes val label: Int) {
+enum class AidenBotAccessChoice(@param:StringRes val label: Int) {
     FULL(R.string.bot_access_choice_full),
     CUSTOM(R.string.bot_access_choice_custom)
 }
@@ -435,7 +435,7 @@ fun AidenBotAdvancedSheet(
                             index = 0,
                             count = 1,
                             onClick = {
-                                chatActivityController = chatActivityHost?.controller(latestBot) { saved ->
+                                chatActivityController = chatActivityHost.controller(latestBot) { saved ->
                                     latestBot = saved
                                     reporter.saved(saved)
                                 }
@@ -455,7 +455,7 @@ fun AidenBotAdvancedSheet(
     }
 
     val controller = chatActivityController
-    if (showsChatActivityRow && showingChatActivity && controller != null && chatActivityHost != null) {
+    if (showsChatActivityRow && showingChatActivity && controller != null) {
         // The host lets go of this page's listener when it closes (once a running save has reported).
         DisposableEffect(controller) { onDispose { chatActivityHost.release(latestBot.id, controller) } }
         AidenBotChatActivityDialog(
@@ -549,6 +549,29 @@ private fun AidenBotCustomAccessSections(
                 items = apps.map { it.id to it.label },
                 checked = draft.connectionIDs,
                 onToggle = { id, on -> onChange(draft.copy(connectionIDs = if (on) draft.connectionIDs + id else draft.connectionIDs - id)) }
+            )
+        }
+        val other = catalog.otherCapabilities.filter {
+            it.available || draft.otherCapabilityIDs.contains(it.id) || it.label == "Schedules"
+        }
+        if (other.isNotEmpty()) {
+            AidenBotToggleGroup(
+                title = "Other",
+                items = other.map { option ->
+                    val label = when {
+                        option.available -> option.label
+                        option.label == "Schedules" -> "${option.label} — Turn on Scheduled tasks"
+                        else -> "${option.label} — Unavailable"
+                    }
+                    option.id to label
+                },
+                checked = draft.otherCapabilityIDs,
+                onToggle = { id, on ->
+                    val option = other.firstOrNull { it.id == id }
+                    if (option != null && (option.available || !on)) {
+                        onChange(draft.copy(otherCapabilityIDs = if (on) draft.otherCapabilityIDs + id else draft.otherCapabilityIDs - id))
+                    }
+                }
             )
         }
     }

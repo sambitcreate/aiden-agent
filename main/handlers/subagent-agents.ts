@@ -15,7 +15,7 @@ import type { SubagentAgentsService } from "../services/subagents/subagent-agent
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const MAX_REL_PATH_CHARS = 512;
 const MAX_WORKSPACE_ID_CHARS = 128;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- reject control characters in subagent agent identifiers
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/u;
 
 function invalidRequest(): never {
@@ -86,11 +86,7 @@ export function registerSubagentAgentHandlers<Event>(
     async (_event, rawRequest: unknown): Promise<SubagentAgentsListResponse> => {
       if (
         !isRecord(rawRequest) ||
-        !hasExactKeys(
-          rawRequest,
-          ["source", "relativePath", "expectedDigest"],
-          ["workspaceId"],
-        )
+        !hasExactKeys(rawRequest, ["source", "relativePath", "expectedDigest"], ["workspaceId"])
       ) {
         invalidRequest();
       }
@@ -113,11 +109,7 @@ export function registerSubagentAgentHandlers<Event>(
     async (_event, rawRequest: unknown): Promise<SubagentAgentsListResponse> => {
       if (
         !isRecord(rawRequest) ||
-        !hasExactKeys(
-          rawRequest,
-          ["source", "relativePath"],
-          ["digest", "workspaceId"],
-        )
+        !hasExactKeys(rawRequest, ["source", "relativePath"], ["digest", "workspaceId"])
       ) {
         invalidRequest();
       }
@@ -125,8 +117,7 @@ export function registerSubagentAgentHandlers<Event>(
       const workspaceId = parseOptionalWorkspaceId(rawRequest.workspaceId);
       if (source === "project" && !workspaceId) invalidRequest();
       if (source === "user" && workspaceId !== undefined) invalidRequest();
-      const digest =
-        rawRequest.digest === undefined ? undefined : parseDigest(rawRequest.digest);
+      const digest = rawRequest.digest === undefined ? undefined : parseDigest(rawRequest.digest);
       const request: SubagentAgentRevokeRequest = {
         source,
         relativePath: parseRelativePath(rawRequest.relativePath),

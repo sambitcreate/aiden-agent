@@ -5,16 +5,19 @@ import { AREA_NAMES } from "./ci-changes.mjs";
 import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs";
 
 // A conditional job may be skipped only when every area that selects it is
-// explicitly false. Linux packaging is deliberately not required. The Rust
-// jobs follow `rust/**`; the cheap parity check also follows the `rust-parity`
-// decision, set for TS test files the ledger reads (tests.md 3.8).
+// explicitly false, or when its event filter excludes the active GitHub event.
+// Linux packaging is deliberately not required. The Rust jobs follow `rust/**`;
+// the cheap parity check also follows the `rust-parity` decision, set for TS
+// test files the ledger reads (tests.md 3.8).
 export const REQUIRED_JOB_RULES = Object.freeze({
   changes: Object.freeze({ always: true }),
   policy: Object.freeze({ always: true }),
-  static: Object.freeze({ areas: Object.freeze(["desktop", "cli"]) }),
+  "dependency-review": Object.freeze({ events: Object.freeze(["pull_request"]) }),
+  static: Object.freeze({ areas: Object.freeze(["desktop", "cli", "linux"]) }),
   build: Object.freeze({ areas: Object.freeze(["mac-e2e"]) }),
   "linux-build": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   verify: Object.freeze({ areas: Object.freeze(["desktop"]) }),
+  "wire-budget": Object.freeze({ areas: Object.freeze(["desktop"]) }),
   catalog: Object.freeze({ areas: Object.freeze(["catalog"]) }),
   unit: Object.freeze({ areas: Object.freeze(["desktop", "catalog"]) }),
   // macOS E2E follows its own plan: every desktop run outside pull requests,
@@ -24,7 +27,8 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   "linux-e2e": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   apple: Object.freeze({ areas: Object.freeze(["apple"]) }),
   ios: Object.freeze({ areas: Object.freeze(["ios"]) }),
-  android: Object.freeze({ areas: Object.freeze(["android"]) }),
+  "android-verify": Object.freeze({ areas: Object.freeze(["android"]) }),
+  "android-ui": Object.freeze({ areas: Object.freeze(["android"]) }),
   "cli-linux": Object.freeze({ areas: Object.freeze(["cli"]) }),
   "rust-parity": Object.freeze({ areas: Object.freeze(["rust", "rust-parity"]) }),
   "rust-static": Object.freeze({ areas: Object.freeze(["rust"]) }),
@@ -70,7 +74,11 @@ function normalizeDecision(value) {
 
 export function parseChangedAreaDecisions(value) {
   const source = typeof value === "string" ? parseJson(value, "changes") : value;
-  const outputs = isRecord(source?.outputs) ? source.outputs : isRecord(source?.areas) ? source.areas : source;
+  const outputs = isRecord(source?.outputs)
+    ? source.outputs
+    : isRecord(source?.areas)
+      ? source.areas
+      : source;
   if (!isRecord(outputs)) {
     throw new Error("changes-malformed");
   }
@@ -102,7 +110,11 @@ function failure(job, reason) {
   return { job, reason };
 }
 
-export function evaluateRequiredGate(needs, changes) {
+export function evaluateRequiredGate(needs, changes, options = {}) {
+  const eventName =
+    typeof options?.eventName === "string" && options.eventName.length > 0
+      ? options.eventName
+      : null;
   const failures = [];
   let decisions;
   try {
@@ -130,7 +142,20 @@ export function evaluateRequiredGate(needs, changes) {
       if (result === "success") {
         continue;
       }
-      if (result === "skipped" && rule.areas && decisions && rule.areas.every((area) => decisions[area] === false)) {
+      if (
+        result === "skipped" &&
+        rule.areas &&
+        decisions &&
+        rule.areas.every((area) => decisions[area] === false)
+      ) {
+        continue;
+      }
+      if (
+        result === "skipped" &&
+        rule.events &&
+        eventName !== null &&
+        !rule.events.includes(eventName)
+      ) {
         continue;
       }
       if (!ACCEPTED_RESULTS.has(result)) {
@@ -148,12 +173,15 @@ export function evaluateRequiredGate(needs, changes) {
   };
 }
 
-export const aggregateRequiredGate = evaluateRequiredGate;
-
 function outputLines(result) {
   const status = result.ok ? "success" : "failure";
   const summary = `CI required gate ${status} (${result.failures.length} failing checks; ${result.checkedCount} required jobs checked).`;
-  return [`ok=${result.ok ? "true" : "false"}`, `status=${status}`, `failed_count=${result.failures.length}`, `summary=${summary}`];
+  return [
+    `ok=${result.ok ? "true" : "false"}`,
+    `status=${status}`,
+    `failed_count=${result.failures.length}`,
+    `summary=${summary}`,
+  ];
 }
 
 export function writeRequiredOutputs(result, outputPath) {
@@ -171,15 +199,20 @@ export function evaluateRequiredEnvironment(environment = process.env) {
   try {
     needs = parseJson(environment.CI_NEEDS_JSON, "needs");
   } catch (error) {
-    parsingFailures.push(failure("needs", error instanceof Error ? error.message : "needs-malformed"));
+    parsingFailures.push(
+      failure("needs", error instanceof Error ? error.message : "needs-malformed"),
+    );
   }
   try {
     changes = parseJson(environment.CI_CHANGES_JSON, "changes");
   } catch (error) {
-    parsingFailures.push(failure("changes", error instanceof Error ? error.message : "changes-malformed"));
+    parsingFailures.push(
+      failure("changes", error instanceof Error ? error.message : "changes-malformed"),
+    );
   }
 
-  const result = evaluateRequiredGate(needs, changes);
+  const eventName = environment.CI_EVENT_NAME ?? environment.GITHUB_EVENT_NAME ?? "";
+  const result = evaluateRequiredGate(needs, changes, { eventName });
   if (parsingFailures.length > 0) {
     return {
       ...result,
@@ -194,7 +227,9 @@ function main() {
   const result = evaluateRequiredEnvironment();
   writeRequiredOutputs(result, process.env.GITHUB_OUTPUT);
   writeRequiredSummary(result, process.env.GITHUB_STEP_SUMMARY);
-  process.stdout.write(`CI required gate ${result.ok ? "passed" : "failed"} after ${result.checkedCount} required jobs.\n`);
+  process.stdout.write(
+    `CI required gate ${result.ok ? "passed" : "failed"} after ${result.checkedCount} required jobs.\n`,
+  );
   if (!result.ok) {
     process.exitCode = 1;
   }

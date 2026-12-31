@@ -190,7 +190,12 @@ function stripControlAndBidiChars(value: string): string {
 }
 
 function exactDenseArray(value: unknown, min: number, max: number, field: string): unknown[] {
-  if (!Array.isArray(value) || utilTypes.isProxy(value) || value.length < min || value.length > max) {
+  if (
+    !Array.isArray(value) ||
+    utilTypes.isProxy(value) ||
+    value.length < min ||
+    value.length > max
+  ) {
     throw new Error(`Invalid pipeline ${field}: expected ${min}..${max} entries.`);
   }
   const descriptors = Object.getOwnPropertyDescriptors(value) as unknown as Record<
@@ -253,7 +258,9 @@ function safeStageTask(value: unknown): string {
     value.trim().length === 0 ||
     value.includes("\0")
   ) {
-    throw new Error(`Pipeline stage task must contain between 1 and ${MAX_SUBAGENT_TASK_CHARS} characters.`);
+    throw new Error(
+      `Pipeline stage task must contain between 1 and ${MAX_SUBAGENT_TASK_CHARS} characters.`,
+    );
   }
   const normalized = normalizeSubagentModelText(value);
   if (normalized.trim().length === 0) {
@@ -423,8 +430,7 @@ export function parseSubagentPipelineRequest(
   }
 
   const allowExecution = options.allowExecution === true;
-  const allowStructuredOutput =
-    options.allowStructuredOutput ?? subagentStructuredOutputEnabled();
+  const allowStructuredOutput = options.allowStructuredOutput ?? subagentStructuredOutputEnabled();
   const allowAcceptanceGates = options.allowAcceptanceGates ?? subagentAcceptanceGatesEnabled();
   const allowCustomAgents = options.allowCustomAgents ?? subagentCustomAgentsEnabled();
   const allowForkMode = options.allowForkMode ?? subagentForkModeV2Enabled();
@@ -438,8 +444,7 @@ export function parseSubagentPipelineRequest(
     reuseFrom = safeWorkflowId(root.reuseFrom, "reuseFrom");
   }
 
-  const label =
-    root.label === undefined ? undefined : safeSingleLineLabel(root.label, "label");
+  const label = root.label === undefined ? undefined : safeSingleLineLabel(root.label, "label");
 
   const context: SubagentContextMode =
     root.context === undefined
@@ -538,11 +543,7 @@ export function parseSubagentPipelineRequest(
   const lanes: SubagentPipelineLaneRequest[] = [];
 
   for (const rawLane of rawLanes) {
-    const laneRec = snapshotExactPlainRecord(
-      rawLane,
-      ["laneId", "stages"],
-      ["label", "isolation"],
-    );
+    const laneRec = snapshotExactPlainRecord(rawLane, ["laneId", "stages"], ["label", "isolation"]);
     if (!laneRec) {
       throw new Error("Invalid pipeline lane: expected a plain object with exact allowed fields.");
     }
@@ -625,9 +626,7 @@ export function parseSubagentPipelineRequest(
           throw new Error("Custom agents are unavailable in this context.");
         }
         if (typeof stageRec.agent !== "string" || !isValidCustomAgentName(stageRec.agent)) {
-          throw new Error(
-            `Invalid custom agent name in lane "${laneId}", stage "${key}".`,
-          );
+          throw new Error(`Invalid custom agent name in lane "${laneId}", stage "${key}".`);
         }
         agent = stageRec.agent;
       }
@@ -889,7 +888,9 @@ export function buildStageHandoffPrompt(input: {
       previousResult.structuredOutput !== undefined
     ) {
       try {
-        parts.push(`Structured output:\n${JSON.stringify(previousResult.structuredOutput, null, 2)}`);
+        parts.push(
+          `Structured output:\n${JSON.stringify(previousResult.structuredOutput, null, 2)}`,
+        );
       } catch {
         // Ignore unserializable structured output in summary mode; prose summary still carries context.
       }
@@ -925,9 +926,14 @@ export function buildStageHandoffPrompt(input: {
 
 export function sanitizeWorkflowReason(reason: string): string {
   const cleaned = sanitizeSubagentSnapshotText(
-    collapseSubagentTextToSingleLine(redactCredentialTokens(stripControlAndBidiChars(reason), CREDENTIAL_PLACEHOLDER)),
+    collapseSubagentTextToSingleLine(
+      redactCredentialTokens(stripControlAndBidiChars(reason), CREDENTIAL_PLACEHOLDER),
+    ),
   ).trim();
-  return boundedUnicodePrefix(cleaned || "Stage did not complete.", MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS);
+  return boundedUnicodePrefix(
+    cleaned || "Stage did not complete.",
+    MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS,
+  );
 }
 
 /**

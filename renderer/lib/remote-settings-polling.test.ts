@@ -6,7 +6,7 @@ import type { QueryObserverOptions } from "@tanstack/react-query";
 // refetch intervals, so the stub must exist before query-core is evaluated.
 (globalThis as { window?: unknown }).window ??= {};
 const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
-const { aidenRemoteSettingsQueryOptions } = await import("./queries.js");
+const { aidenRemoteSettingsQueryOptions } = await import("./queries-remote.js");
 
 const flush = async () => {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -18,7 +18,9 @@ function setup(t: test.TestContext) {
   const globals = globalThis as { document?: unknown };
   const previous = globals.document;
   globals.document = {
-    get visibilityState() { return window.visibility; },
+    get visibilityState() {
+      return window.visibility;
+    },
     hasFocus: () => window.focused,
   };
   const client = new QueryClient();

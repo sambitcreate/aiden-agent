@@ -2,6 +2,7 @@
 // the compact workspace tool buttons on the trailing side.
 
 import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
+import { observeResize } from "../lib/observe-resize";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -28,11 +29,16 @@ import type { GitInfo, Workspace } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { githubRepositoryUrl } from "../lib/workspace-chip";
 import type { EnvironmentPanelTab } from "../lib/environment-panel-state";
-import { useEnvironmentPanel } from "./environment-panel";
+import {
+  useEnvironmentActions,
+  useEnvironmentArtifactsOffered,
+  useEnvironmentGuards,
+  useEnvironmentSurface,
+} from "./environment-panel";
 import { ToolbarPresence, ToolbarPresenceScopeContext } from "./toolbar-presence";
 import { useLinkOpener } from "../lib/link-opener";
+import { Button, Input } from "./ui-core";
 import {
-  Button,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -40,10 +46,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Input,
-  toast,
-} from "./ui";
-import { WORKSPACE_TOOLS } from "./workspace-tool-launcher";
+} from "./ui-overlays";
+import { toast } from "./ui-toast";
+import { WORKSPACE_TOOLS } from "../lib/workspace-tools";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useDesignModeControls } from "../lib/design-mode";
 import { useDesignPane, type DesignPane } from "../design/design-shell";
@@ -89,7 +94,12 @@ export function ChatTitleMenu({
   const [saving, setSaving] = React.useState(false);
 
   // A narrow column truncates the title, so hovering shows it in full.
-  if (!persisted) return <span className="block truncate" title={title}>{title}</span>;
+  if (!persisted)
+    return (
+      <span className="block truncate" title={title}>
+        {title}
+      </span>
+    );
 
   const commitRename = async () => {
     const next = renameValue.trim();
@@ -117,7 +127,9 @@ export function ChatTitleMenu({
             style={INSET_FOCUS_RING}
             className="no-drag max-w-full min-w-0 shrink gap-1 px-1.5 text-strong text-primary"
           >
-            <span className="min-w-0 truncate" title={title}>{title}</span>
+            <span className="min-w-0 truncate" title={title}>
+              {title}
+            </span>
             <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
           </Button>
         </DropdownMenuTrigger>
@@ -136,7 +148,9 @@ export function ChatTitleMenu({
             title={duplicateDisabledReason ?? undefined}
             onSelect={() => {
               void onDuplicate().catch((error: unknown) => {
-                toast.error(error instanceof Error ? error.message : "Couldn't duplicate this chat.");
+                toast.error(
+                  error instanceof Error ? error.message : "Couldn't duplicate this chat.",
+                );
               });
             }}
           >
@@ -247,7 +261,8 @@ export function WorkspaceChip({
         setMenuOpen(open);
         // Opening the menu re-reads Git state, so a folder that just became a
         // repository (or switched branch) shows it without waiting for the poll.
-        if (open && accessible) void qc.invalidateQueries({ queryKey: queryKeys.git(workspace.id) });
+        if (open && accessible)
+          void qc.invalidateQueries({ queryKey: queryKeys.git(workspace.id) });
       }}
     >
       <DropdownMenuTrigger asChild>
@@ -270,7 +285,10 @@ export function WorkspaceChip({
             {folderPath}
           </span>
           {statusLine ? (
-            <span className="flex min-w-0 items-center gap-1 font-normal" data-workspace-chip-status>
+            <span
+              className="flex min-w-0 items-center gap-1 font-normal"
+              data-workspace-chip-status
+            >
               {branch ? <GitBranch aria-hidden="true" className="size-3 shrink-0" /> : null}
               <span className="truncate">{statusLine}</span>
             </span>
@@ -304,7 +322,9 @@ export function WorkspaceChip({
             <DropdownMenuItem
               onSelect={() => {
                 void workspacesApi.openFolder(workspace.id).catch((error: unknown) => {
-                  toast.error(error instanceof Error ? error.message : "Couldn't open this folder.");
+                  toast.error(
+                    error instanceof Error ? error.message : "Couldn't open this folder.",
+                  );
                 });
               }}
             >
@@ -394,11 +414,10 @@ function useToolbarDensity(anchor: React.RefObject<HTMLElement | null>): Toolbar
     };
     update();
     // The collapsed-sidebar inset animates padding, which changes the content box.
-    const observer = new ResizeObserver(update);
-    observer.observe(toolbar);
+    const stopObserving = observeResize(toolbar, update);
     toolbar.addEventListener("transitionend", update);
     return () => {
-      observer.disconnect();
+      stopObserving();
       toolbar.removeEventListener("transitionend", update);
     };
   }, [anchor]);
@@ -513,7 +532,10 @@ export function WorkspaceToolButtons({
   trailing?: React.ReactNode;
   end?: React.ReactNode;
 }) {
-  const panel = useEnvironmentPanel();
+  const actions = useEnvironmentActions();
+  const surface = useEnvironmentSurface();
+  const guards = useEnvironmentGuards();
+  const artifactsOffered = useEnvironmentArtifactsOffered();
   const anchorRef = React.useRef<HTMLDivElement>(null);
   const density = useToolbarDensity(anchorRef);
   const compact = density !== "regular";
@@ -525,37 +547,45 @@ export function WorkspaceToolButtons({
     if (!hasWorkspace) return false;
     if (id === "review") return hasFolder && hasFolderAccess && isRepo;
     if (id === "files") return hasFolder && hasFolderAccess;
-    if (id === "devices") return panel.devicesEnabled;
-    if (id === "subagents") return panel.subagentsEnabled;
+    if (id === "devices") return surface.devicesEnabled;
+    if (id === "subagents") return surface.subagentsEnabled;
     return true;
   };
-  const showing = (id: EnvironmentPanelTab) => panel.toolsPresented && panel.tab === id;
+  const showing = (id: EnvironmentPanelTab) => surface.toolsPresented && surface.tab === id;
   // The buttons dim only after GIT_BUSY_DIM_DELAY_MS, but a running Git operation
   // refuses them from its first moment, as the ⌘K commands below do.
   const activate = (id: EnvironmentPanelTab) => {
-    if (panel.gitOperationBusy) return;
-    if (showing(id)) panel.closeTools();
-    else panel.showTools(id);
+    if (guards.gitOperationBusy) return;
+    if (showing(id)) actions.closeTools();
+    else actions.showTools(id);
   };
   const openFromMenu = (id: EnvironmentPanelTab) => {
-    if (!panel.gitOperationBusy) panel.showTools(id);
+    if (!guards.gitOperationBusy) actions.showTools(id);
   };
   const buttons = TOOL_BUTTON_ORDER.filter(available);
   // ⌘K "Open Files" and friends open the same tabs the buttons do, while those tools exist here.
-  const commandReady = (id: EnvironmentPanelTab) => available(id) && !panel.gitOperationBusy;
-  useCommandHandler("tools.review", () => panel.showTools("review"), commandReady("review"));
-  useCommandHandler("tools.files", () => panel.showTools("files"), commandReady("files"));
-  useCommandHandler("tools.browser", () => panel.showTools("browser"), commandReady("browser"));
-  useCommandHandler("tools.devices", () => panel.showTools("devices"), commandReady("devices"));
-  useCommandHandler("tools.context", () => panel.showTools("context"), commandReady("context"));
-  useCommandHandler("tools.subagents", () => panel.showTools("subagents"), commandReady("subagents"));
+  const commandReady = (id: EnvironmentPanelTab) => available(id) && !guards.gitOperationBusy;
+  useCommandHandler("tools.review", () => actions.showTools("review"), commandReady("review"));
+  useCommandHandler("tools.files", () => actions.showTools("files"), commandReady("files"));
+  useCommandHandler("tools.browser", () => actions.showTools("browser"), commandReady("browser"));
+  useCommandHandler("tools.devices", () => actions.showTools("devices"), commandReady("devices"));
+  useCommandHandler("tools.context", () => actions.showTools("context"), commandReady("context"));
+  useCommandHandler(
+    "tools.subagents",
+    () => actions.showTools("subagents"),
+    commandReady("subagents"),
+  );
   useCommandHandler(
     "tools.artifacts",
-    () => panel.showTools("artifacts"),
-    commandReady("artifacts") && panel.artifactsOffered,
+    () => actions.showTools("artifacts"),
+    commandReady("artifacts") && artifactsOffered,
   );
   const menuTools: EnvironmentPanelTab[] = hasWorkspace
-    ? [...(compact ? buttons : []), "context", ...(available("subagents") ? (["subagents"] as const) : [])]
+    ? [
+        ...(compact ? buttons : []),
+        "context",
+        ...(available("subagents") ? (["subagents"] as const) : []),
+      ]
     : [];
   const menuActions = tight ? foldable.filter((action) => action.available !== false) : [];
   const shownActions = (placement: "leading" | "tools") =>
@@ -584,7 +614,10 @@ export function WorkspaceToolButtons({
               {leading}
               {shownActions("leading")}
             </span>
-            <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-separator peer-empty/leading:hidden" />
+            <span
+              aria-hidden="true"
+              className="mx-1 h-4 w-px shrink-0 bg-separator peer-empty/leading:hidden"
+            />
           </>
         ) : null}
         {shownActions("tools")}
@@ -605,9 +638,9 @@ export function WorkspaceToolButtons({
                     data-workspace-tool={id}
                     aria-label={pressed ? `Hide ${tool.label}` : `Show ${tool.label}`}
                     aria-pressed={pressed}
-                    aria-controls="environment-panel"
+                    aria-controls={surface.toolsOpen ? "environment-panel" : undefined}
                     title={tool.label}
-                    disabled={panel.gitOperationDimmed}
+                    disabled={guards.gitOperationDimmed}
                     onClick={() => activate(id)}
                   >
                     <ToolIcon />
@@ -626,7 +659,7 @@ export function WorkspaceToolButtons({
                 aria-label="More workspace tools"
                 title="More workspace tools"
                 data-workspace-tools-menu
-                disabled={panel.gitOperationDimmed}
+                disabled={guards.gitOperationDimmed}
               >
                 <Ellipsis />
               </Button>

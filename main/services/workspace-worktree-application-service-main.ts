@@ -26,7 +26,11 @@ import {
   gitResolveWorktreeBase,
   gitRollbackOwnedWorktree,
 } from "./git.js";
-import { checkCreateCapacity, checkSnapshotCapacity, checkWorktreeAllocation } from "./managed-worktree-capacity.js";
+import {
+  checkCreateCapacity,
+  checkSnapshotCapacity,
+  checkWorktreeAllocation,
+} from "./managed-worktree-capacity.js";
 import { provisionWorktreeIncludedFiles } from "./managed-worktree-provisioner.js";
 import { closeWorkspaceFollowThrough } from "./follow-through/follow-through-main.js";
 import { lazyLlmLifecycleClient } from "./llm-turn-gates-main.js";
@@ -38,12 +42,17 @@ import { workspaceEnvironmentApplicationService } from "./workspace-environment-
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceOperationRegistry } from "./workspace-operation-registry.js";
 import { createWorkspaceWorktreeApplicationService } from "./workspace-worktree-application-service.js";
+import { resolveWorktreeSourceWorkspace } from "./approval-rules/source-workspace.js";
 import { removeWorkspaceArtifacts } from "./workspace-artifacts/main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
 import { designCanvasLoader } from "./design-canvas/lazy-main.js";
 
 export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplicationService({
   environment: workspaceEnvironmentApplicationService,
+  resolveRootSourceWorkspaceId: async (workspaceId) => {
+    const resolved = await resolveWorktreeSourceWorkspace(workspaceId, configStore);
+    return resolved.status === "resolved" ? resolved.workspaceId : undefined;
+  },
   ensureWorktreeRoot: () => ensureUserDataDir("worktrees"),
   ensureSnapshotRoot: () => ensureUserDataDir("worktree-snapshots"),
   createWorktree: gitCreateWorktree,
@@ -52,44 +61,49 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   localBranchNames: gitLocalBranchNames,
   rollbackOwnedWorktree: gitRollbackOwnedWorktree,
   rollbackWorktree: gitRollbackWorktree,
-  deleteManagedWorktree: (managed, signal, lifecycle) => gitDeleteManagedWorktree(
-    managed.repositoryPath,
-    managed.worktreePath,
-    managed.branch,
-    managed.createdFromHead,
-    signal,
-    managed.worktreeGitDir,
-    managed.ownershipToken,
-    managed.worktreeDevice,
-    managed.worktreeInode,
-    lifecycle,
-  ),
-  managedWorktreeDeletionPending: (managed) => gitManagedWorktreeDeletionPending(
-    managed.worktreePath,
-    managed.worktreeGitDir!,
-    managed.ownershipToken!,
-  ),
-  managedWorktreeRegistered: (managed) => gitManagedWorktreeRegistered(
-    managed.repositoryPath,
-    managed.worktreePath,
-    managed.branch,
-    managed.worktreeGitDir,
-    managed.ownershipToken,
-  ),
-  managedWorktreeUsable: (managed) => gitManagedWorktreeUsable(
-    managed.repositoryPath,
-    managed.worktreePath,
-    managed.branch,
-    managed.worktreeGitDir,
-    managed.ownershipToken,
-    managed.worktreeDevice,
-    managed.worktreeInode,
-  ),
-  finalizeManagedWorktreeDeletion: (managed) => gitFinalizeManagedWorktreeDeletion(
-    managed.worktreePath,
-    managed.worktreeGitDir!,
-    managed.ownershipToken!,
-  ),
+  deleteManagedWorktree: (managed, signal, lifecycle) =>
+    gitDeleteManagedWorktree(
+      managed.repositoryPath,
+      managed.worktreePath,
+      managed.branch,
+      managed.createdFromHead,
+      signal,
+      managed.worktreeGitDir,
+      managed.ownershipToken,
+      managed.worktreeDevice,
+      managed.worktreeInode,
+      lifecycle,
+    ),
+  managedWorktreeDeletionPending: (managed) =>
+    gitManagedWorktreeDeletionPending(
+      managed.worktreePath,
+      managed.worktreeGitDir!,
+      managed.ownershipToken!,
+    ),
+  managedWorktreeRegistered: (managed) =>
+    gitManagedWorktreeRegistered(
+      managed.repositoryPath,
+      managed.worktreePath,
+      managed.branch,
+      managed.worktreeGitDir,
+      managed.ownershipToken,
+    ),
+  managedWorktreeUsable: (managed) =>
+    gitManagedWorktreeUsable(
+      managed.repositoryPath,
+      managed.worktreePath,
+      managed.branch,
+      managed.worktreeGitDir,
+      managed.ownershipToken,
+      managed.worktreeDevice,
+      managed.worktreeInode,
+    ),
+  finalizeManagedWorktreeDeletion: (managed) =>
+    gitFinalizeManagedWorktreeDeletion(
+      managed.worktreePath,
+      managed.worktreeGitDir!,
+      managed.ownershipToken!,
+    ),
   checkoutBytes: gitManagedWorktreeCheckoutBytes,
   checkWorktreeAllocation,
   checkCreateCapacity: async (root, estimatedBytes) => {
@@ -110,17 +124,18 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   captureWorktreeSnapshot: gitCaptureManagedWorktreeSnapshot,
   deleteSnapshotRef: (repositoryPath, snapshotId, expectedCommit) =>
     gitDeleteManagedWorktreeSnapshotRef(repositoryPath, snapshotId, expectedCommit),
-  restoreDeletedCheckout: (managed, root, workspaceSubpath, commit, signal) => gitRestoreDeletedManagedWorktreeCheckout(
-    managed.repositoryPath,
-    root,
-    managed.worktreePath,
-    managed.branch,
-    managed.worktreeGitDir!,
-    managed.ownershipToken!,
-    workspaceSubpath,
-    commit,
-    signal,
-  ),
+  restoreDeletedCheckout: (managed, root, workspaceSubpath, commit, signal) =>
+    gitRestoreDeletedManagedWorktreeCheckout(
+      managed.repositoryPath,
+      root,
+      managed.worktreePath,
+      managed.branch,
+      managed.worktreeGitDir!,
+      managed.ownershipToken!,
+      workspaceSubpath,
+      commit,
+      signal,
+    ),
   workspacePathExists: async (worktreePath) => {
     try {
       await fs.stat(worktreePath);
@@ -134,6 +149,18 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   removeWorkspace: async (workspaceId) => {
     await configStore.removeWorkspace(workspaceId);
     await removeWorkspaceArtifacts(workspaceId);
+    const { approvalRules } = await import("./approval-rules/store-main.js");
+    await approvalRules.forgetOwner({ kind: "workspace", workspaceId }).catch((error: unknown) => {
+      logger.error("workspace", "Could not remove the worktree's approval rules.", error);
+    });
+    const { toolApprovalRules } = await import("./tool-approval-rules-main.js");
+    await toolApprovalRules.forgetWorkspace(workspaceId).catch((error: unknown) => {
+      logger.error(
+        "workspace",
+        "Could not remove the worktree's remembered tool approval rules.",
+        error,
+      );
+    });
     await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
       removeDesignCanvasWorkspace(workspaceId),
     );
@@ -150,7 +177,8 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
     if (loaded) await loaded.closeForWorkspaceAndWait(workspaceId);
   },
   closeWorkspaceGitWatcher: (workspaceId) => workspaceGitWatcher.close(workspaceId),
-  cancelWorkspaceGeneration: (workspaceId) => lazyLlmLifecycleClient.cancelWorkspaceAndSettle(workspaceId),
+  cancelWorkspaceGeneration: (workspaceId) =>
+    lazyLlmLifecycleClient.cancelWorkspaceAndSettle(workspaceId),
   cancelWorkspaceSchedules: (workspaceId) => scheduleService.cancelWorkspace(workspaceId),
   resumeWorkspaceSchedules: (workspaceId) => scheduleService.resumeWorkspace(workspaceId),
   createWorkspaceId: defaultWorkspaceId,

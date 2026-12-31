@@ -24,7 +24,11 @@ async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
 }
 
 /** A shell script that records its argv, one argument per line, then runs `body`. */
-async function recordingShell(dir: string, body: string, name = "shell"): Promise<{ shell: string; argv: () => Promise<string[]> }> {
+async function recordingShell(
+  dir: string,
+  body: string,
+  name = "shell",
+): Promise<{ shell: string; argv: () => Promise<string[]> }> {
   const shell = path.join(dir, name);
   const out = path.join(dir, `${name}.argv`);
   await writeFile(shell, `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}'\n${body}\n`);
@@ -44,7 +48,11 @@ test("resolveExecutable finds pnpm on PATH, then through the login shell, then i
 
   // A relative entry never counts, even when a file there would pass the check.
   assert.equal(
-    await resolveExecutable("pnpm", { env, isExecutable: executable(["relative/pnpm", "/opt/tools/bin/pnpm"]), loginShellLookup }),
+    await resolveExecutable("pnpm", {
+      env,
+      isExecutable: executable(["relative/pnpm", "/opt/tools/bin/pnpm"]),
+      loginShellLookup,
+    }),
     "/opt/tools/bin/pnpm",
   );
   assert.deepEqual(lookups, []);
@@ -60,14 +68,25 @@ test("resolveExecutable finds pnpm on PATH, then through the login shell, then i
   assert.deepEqual(lookups, [["/bin/zsh", "pnpm"]]);
 
   assert.equal(
-    await resolveExecutable("pnpm", { env, isExecutable: executable(["/opt/homebrew/bin/pnpm"]), loginShellLookup }),
+    await resolveExecutable("pnpm", {
+      env,
+      isExecutable: executable(["/opt/homebrew/bin/pnpm"]),
+      loginShellLookup,
+    }),
     "/opt/homebrew/bin/pnpm",
   );
   assert.equal(
-    await resolveExecutable("pnpm", { env, isExecutable: executable(["/usr/local/bin/pnpm"]), loginShellLookup }),
+    await resolveExecutable("pnpm", {
+      env,
+      isExecutable: executable(["/usr/local/bin/pnpm"]),
+      loginShellLookup,
+    }),
     "/usr/local/bin/pnpm",
   );
-  assert.equal(await resolveExecutable("pnpm", { env, isExecutable: executable([]), loginShellLookup }), null);
+  assert.equal(
+    await resolveExecutable("pnpm", { env, isExecutable: executable([]), loginShellLookup }),
+    null,
+  );
 });
 
 test("the login-shell lookup runs the shell with -ilc and command -v for the asked command", async () => {
@@ -100,7 +119,11 @@ test("the login-shell lookup gives null when the shell fails, times out, or prin
     assert.equal(await loginShellCommandLookup({ env, timeoutMs: 200 })(slow.shell, "node"), null);
     assert.ok(Date.now() - started < 1_500, "the timeout ends the lookup early");
 
-    const loud = await recordingShell(dir, `head -c ${1536 * 1024} /dev/zero | tr '\\0' 'a'`, "loud");
+    const loud = await recordingShell(
+      dir,
+      `head -c ${1536 * 1024} /dev/zero | tr '\\0' 'a'`,
+      "loud",
+    );
     assert.equal(await loginShellCommandLookup({ env })(loud.shell, "node"), null);
   });
 });
@@ -113,7 +136,10 @@ test("the lookup's timeout defaults to five seconds, and maxBuffer reaches execF
   };
   const env = { PATH: "/usr/bin:/bin" };
   assert.equal(await loginShellCommandLookup({ env, execFile })("/bin/zsh", "yarn"), "/x/yarn\n");
-  await loginShellCommandLookup({ env, execFile, timeoutMs: 200, maxBuffer: 16_384 })("/bin/zsh", "yarn");
+  await loginShellCommandLookup({ env, execFile, timeoutMs: 200, maxBuffer: 16_384 })(
+    "/bin/zsh",
+    "yarn",
+  );
   assert.equal(seen[0].timeout, 5_000);
   assert.equal("maxBuffer" in seen[0], false);
   assert.equal(seen[0].env, env);
@@ -121,7 +147,10 @@ test("the lookup's timeout defaults to five seconds, and maxBuffer reaches execF
   assert.equal(seen[1].maxBuffer, 16_384);
 });
 
-function countingDeps(answer: () => string | null, valid: () => string[]): ExecutableResolutionDeps & { calls: ToolCommand[] } {
+function countingDeps(
+  answer: () => string | null,
+  valid: () => string[],
+): ExecutableResolutionDeps & { calls: ToolCommand[] } {
   const calls: ToolCommand[] = [];
   return {
     calls,
@@ -136,7 +165,10 @@ function countingDeps(answer: () => string | null, valid: () => string[]): Execu
 
 test("with a cache, a validated login-shell path is kept and the shell isn't asked again", async () => {
   const cache = createExecutableCache();
-  const deps = countingDeps(() => "/Users/me/.bun/bin/tool\n", () => ["/Users/me/.bun/bin/tool"]);
+  const deps = countingDeps(
+    () => "/Users/me/.bun/bin/tool\n",
+    () => ["/Users/me/.bun/bin/tool"],
+  );
   assert.equal(await resolveExecutable("pnpm", { ...deps, cache }), "/Users/me/.bun/bin/tool");
   assert.equal(await resolveExecutable("pnpm", { ...deps, cache }), "/Users/me/.bun/bin/tool");
   assert.deepEqual(deps.calls, ["pnpm"]);
@@ -151,7 +183,10 @@ test("with a cache, a validated login-shell path is kept and the shell isn't ask
 
 test("junk login-shell output is never cached", async () => {
   const cache = createExecutableCache();
-  const deps = countingDeps(() => "pnpm: aliased to pnpx\n/broken/pnpm\n", () => []);
+  const deps = countingDeps(
+    () => "pnpm: aliased to pnpx\n/broken/pnpm\n",
+    () => [],
+  );
   assert.equal(await resolveExecutable("pnpm", { ...deps, cache }), null);
   assert.equal(await resolveExecutable("pnpm", { ...deps, cache }), null);
   assert.deepEqual(deps.calls, ["pnpm", "pnpm"]);
@@ -161,7 +196,10 @@ test("a cached path that stops passing the check is dropped and looked up again"
   const cache = createExecutableCache();
   let answer = "/old/pnpm";
   let valid = ["/old/pnpm"];
-  const deps = countingDeps(() => `${answer}\n`, () => valid);
+  const deps = countingDeps(
+    () => `${answer}\n`,
+    () => valid,
+  );
   assert.equal(await resolveExecutable("pnpm", { ...deps, cache }), "/old/pnpm");
   answer = "/new/pnpm";
   valid = ["/new/pnpm"];
@@ -171,7 +209,10 @@ test("a cached path that stops passing the check is dropped and looked up again"
 });
 
 test("without a cache, resolveExecutable asks the login shell every time", async () => {
-  const deps = countingDeps(() => "/Users/me/.nvm/bin/node\n", () => ["/Users/me/.nvm/bin/node"]);
+  const deps = countingDeps(
+    () => "/Users/me/.nvm/bin/node\n",
+    () => ["/Users/me/.nvm/bin/node"],
+  );
   await resolveExecutable("node", deps);
   await resolveExecutable("node", deps);
   assert.deepEqual(deps.calls, ["node", "node"]);
@@ -187,8 +228,14 @@ test("isStandaloneNodeExecutable takes the minimum major version", async () => {
     );
     await chmod(candidate, 0o755);
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-    assert.equal(await isStandaloneNodeExecutable(candidate, env, { minMajor: 20, isElectron: false }), true);
-    assert.equal(await isStandaloneNodeExecutable(candidate, env, { minMajor: 22, isElectron: false }), false);
+    assert.equal(
+      await isStandaloneNodeExecutable(candidate, env, { minMajor: 20, isElectron: false }),
+      true,
+    );
+    assert.equal(
+      await isStandaloneNodeExecutable(candidate, env, { minMajor: 22, isElectron: false }),
+      false,
+    );
   });
 });
 
@@ -204,13 +251,21 @@ test("isStandaloneNodeExecutable rejects the app binary and its links without ru
     await link(app, hard);
     for (const candidate of [app, symbolic, hard]) {
       assert.equal(
-        await isStandaloneNodeExecutable(candidate, process.env, { minMajor: 22, appExecutable: app, isElectron: true }),
+        await isStandaloneNodeExecutable(candidate, process.env, {
+          minMajor: 22,
+          appExecutable: app,
+          isElectron: true,
+        }),
         false,
       );
     }
     await assert.rejects(readFile(marker), { code: "ENOENT" });
     assert.equal(
-      await isStandaloneNodeExecutable(process.execPath, process.env, { minMajor: 22, appExecutable: app, isElectron: true }),
+      await isStandaloneNodeExecutable(process.execPath, process.env, {
+        minMajor: 22,
+        appExecutable: app,
+        isElectron: true,
+      }),
       true,
     );
   });

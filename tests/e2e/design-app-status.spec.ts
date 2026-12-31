@@ -23,13 +23,23 @@ import {
   typeSlashCommand,
   WORKSPACE_NAME,
 } from "./design-mode-helpers";
-import { E2E_WORKSPACE_ID, expect, finishLmStudioOnboarding, test, waitForToastsToClear } from "./fixtures";
+import {
+  E2E_WORKSPACE_ID,
+  expect,
+  finishLmStudioOnboarding,
+  test,
+  waitForToastsToClear,
+} from "./fixtures";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/design-app-server/", import.meta.url));
 const DESIGN_CHAT = "Design the landing page";
 
 type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } } };
-type Aiden = { app: import("@playwright/test").ElectronApplication; page: Page; workspaceDir: string };
+type Aiden = {
+  app: import("@playwright/test").ElectronApplication;
+  page: Page;
+  workspaceDir: string;
+};
 
 async function seedApp(workspaceDir: string, dev = "node server.mjs"): Promise<void> {
   await mkdir(path.join(workspaceDir, "node_modules"), { recursive: true });
@@ -42,23 +52,34 @@ async function seedApp(workspaceDir: string, dev = "node server.mjs"): Promise<v
 
 async function chatIdFor(page: Page, title: string): Promise<string> {
   const id = await page.evaluate(async (wanted) => {
-    const chats = await (window as unknown as Ipc).aidenAPI.ipc.invoke<Array<{ id: string; title?: string }>>("chats:list");
+    const chats = await (window as unknown as Ipc).aidenAPI.ipc.invoke<
+      Array<{ id: string; title?: string }>
+    >("chats:list");
     return chats.find((chat) => chat.title === wanted)?.id ?? null;
   }, title);
   expect(id, `the chat titled ${title}`).not.toBeNull();
   return id!;
 }
 
-async function rootApp(page: Page, chatId: string, appRoot = "."): Promise<DesignAppStatus | undefined> {
+async function rootApp(
+  page: Page,
+  chatId: string,
+  appRoot = ".",
+): Promise<DesignAppStatus | undefined> {
   const snapshot = await page.evaluate(
-    (id) => (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>("designApp:status:get", id),
+    (id) =>
+      (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>(
+        "designApp:status:get",
+        id,
+      ),
     chatId,
   );
   return snapshot.apps.find((app) => app.appRoot === appRoot);
 }
 
 const runCard = (page: Page) => page.getByRole("group", { name: /^Run .* app\?$/u });
-const attachCard = (page: Page) => page.getByRole("group", { name: /^Connect to .* at 127\.0\.0\.1:\d+\?$/u });
+const attachCard = (page: Page) =>
+  page.getByRole("group", { name: /^Connect to .* at 127\.0\.0\.1:\d+\?$/u });
 const chip = (page: Page) => page.getByRole("button", { name: /^Live app:/u });
 const connectSheet = (page: Page) => page.getByRole("dialog", { name: "Connect running server" });
 
@@ -102,7 +123,10 @@ async function freePort(): Promise<number> {
 
 /** A dev server the person runs: started by this test from the workspace folder, never by Aiden. */
 function startOwnServer(workspaceDir: string, args: readonly string[]): ChildProcess {
-  return spawn(process.execPath, [path.join(workspaceDir, "server.mjs"), ...args], { cwd: workspaceDir, stdio: "ignore" });
+  return spawn(process.execPath, [path.join(workspaceDir, "server.mjs"), ...args], {
+    cwd: workspaceDir,
+    stdio: "ignore",
+  });
 }
 
 async function answers(origin: string): Promise<boolean> {
@@ -124,7 +148,10 @@ async function shoot(page: Page, testInfo: TestInfo, name: string): Promise<void
   for (const scheme of ["light", "dark"] as const) {
     await previewAppearance(page, scheme);
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", scheme);
-    await page.screenshot({ path: testInfo.outputPath(`1440-${name}-${scheme}.png`), animations: "disabled" });
+    await page.screenshot({
+      path: testInfo.outputPath(`1440-${name}-${scheme}.png`),
+      animations: "disabled",
+    });
   }
   await previewAppearance(page, null);
 }
@@ -136,7 +163,10 @@ async function shootChip(page: Page, testInfo: TestInfo, name: string): Promise<
   for (const scheme of ["light", "dark"] as const) {
     await previewAppearance(page, scheme);
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", scheme);
-    await group.screenshot({ path: testInfo.outputPath(`${name}-${scheme}.png`), animations: "disabled" });
+    await group.screenshot({
+      path: testInfo.outputPath(`${name}-${scheme}.png`),
+      animations: "disabled",
+    });
   }
   await previewAppearance(page, null);
 }
@@ -164,7 +194,9 @@ async function declineFirstCard(page: Page, chatId: string): Promise<void> {
   await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
   await runCard(page).getByRole("button", { name: "Not now" }).click();
   await expect(runCard(page)).toHaveCount(0);
-  await expect.poll(async () => (await rootApp(page, chatId))?.problem?.problem).toBe("consent-declined");
+  await expect
+    .poll(async () => (await rootApp(page, chatId))?.problem?.problem)
+    .toBe("consent-declined");
 }
 
 test.describe("with a 15 s presence grace", () => {
@@ -173,7 +205,9 @@ test.describe("with a 15 s presence grace", () => {
     appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "15000" },
   });
 
-  test("the chip starts the app after the card, shows its port, its logs show the server's URL line, and Stop returns to Start", async ({ aiden }, testInfo) => {
+  test("the chip starts the app after the card, shows its port, its logs show the server's URL line, and Stop returns to Start", async ({
+    aiden,
+  }, testInfo) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir);
     const chatId = await openDesignChat(aiden);
@@ -184,10 +218,15 @@ test.describe("with a 15 s presence grace", () => {
     await choose(page, "Start");
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
     await runCard(page).getByRole("button", { name: "Allow" }).click();
-    await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 }).toBe("running");
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 })
+      .toBe("running");
     const app = (await rootApp(page, chatId))!;
     await expect(chip(page)).toHaveText(`Vite · :${app.port}`);
-    await expect(chip(page)).toHaveAttribute("aria-label", `Live app: Vite, running at port ${app.port}`);
+    await expect(chip(page)).toHaveAttribute(
+      "aria-label",
+      `Live app: Vite, running at port ${app.port}`,
+    );
 
     // The keyboard ring is the shared one.
     await chip(page).focus();
@@ -209,13 +248,18 @@ test.describe("with a 15 s presence grace", () => {
     await menu.getByRole("menuitem", { name: "Show logs" }).click();
 
     const output = page.getByRole("log", { name: /^Output of Vite/u });
-    await expect(output).toContainText(`Local:   http://127.0.0.1:${app.port}/`, { timeout: 15_000 });
+    await expect(output).toContainText(`Local:   http://127.0.0.1:${app.port}/`, {
+      timeout: 15_000,
+    });
     await expect(output).toBeFocused();
     // The drawer leaves room for the zoom controls at the bottom right (B5): they stay visible and take clicks.
     const zoom = page.getByRole("toolbar", { name: "Zoom" });
     await expect(zoom).toBeVisible();
     await zoom.getByRole("button", { name: "Zoom in" }).click({ trial: true, timeout: 5_000 });
-    const [zoomBox, drawerBox] = await Promise.all([zoom.boundingBox(), page.locator(".design-app-logs").boundingBox()]);
+    const [zoomBox, drawerBox] = await Promise.all([
+      zoom.boundingBox(),
+      page.locator(".design-app-logs").boundingBox(),
+    ]);
     expect(zoomBox && drawerBox && zoomBox.y >= drawerBox.y + drawerBox.height).toBe(true);
     await shoot(page, testInfo, "design-app-logs");
     await page.keyboard.press("Escape");
@@ -227,13 +271,17 @@ test.describe("with a 15 s presence grace", () => {
     await expect.poll(async () => (await rootApp(page, chatId))?.phase).toBe("stopped");
   });
 
-  test("a crashing app shows Crashed, and its menu offers Retry with the fixed message, never the output", async ({ aiden }, testInfo) => {
+  test("a crashing app shows Crashed, and its menu offers Retry with the fixed message, never the output", async ({
+    aiden,
+  }, testInfo) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir, "node server.mjs --fake-crash-after=4000");
     const chatId = await openDesignChat(aiden);
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
     await runCard(page).getByRole("button", { name: "Allow" }).click();
-    await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 }).toBe("running");
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 })
+      .toBe("running");
     await expect(chip(page)).toHaveText("Crashed", { timeout: 30_000 });
     await shootChip(page, testInfo, "design-app-chip-crashed");
     const menu = await openMenu(page);
@@ -245,7 +293,9 @@ test.describe("with a 15 s presence grace", () => {
     await expect(chip(page)).not.toHaveText("Crashed");
   });
 
-  test("Connect running server lists the person's own server, Connect shows it running, and Disconnect leaves it answering", async ({ aiden }, testInfo) => {
+  test("Connect running server lists the person's own server, Connect shows it running, and Disconnect leaves it answering", async ({
+    aiden,
+  }, testInfo) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir);
     const chatId = await openDesignChat(aiden);
@@ -281,13 +331,17 @@ test.describe("with a 15 s presence grace", () => {
     }
   });
 
-  test("the Connect list leaves out Aiden's own processes and its running app, and shows a 0.0.0.0 server it can't connect", async ({ aiden }) => {
+  test("the Connect list leaves out Aiden's own processes and its running app, and shows a 0.0.0.0 server it can't connect", async ({
+    aiden,
+  }) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir);
     const chatId = await openDesignChat(aiden);
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
     await runCard(page).getByRole("button", { name: "Allow" }).click();
-    await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 }).toBe("running");
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 })
+      .toBe("running");
     const started = (await rootApp(page, chatId))!.port!;
     const wildcard = startOwnServer(workspaceDir, ["--fake-wildcard"]);
     try {
@@ -317,17 +371,24 @@ test.describe("with a 15 s presence grace", () => {
     }
   });
 
-  test("a workspace with no web app shows a Connect chip whose menu offers Add design app… and Connect running server…", async ({ aiden }, testInfo) => {
+  test("a workspace with no web app shows a Connect chip whose menu offers Add design app… and Connect running server…", async ({
+    aiden,
+  }, testInfo) => {
     const { page } = aiden;
     await openDesignChat(aiden);
     await expect(chip(page)).toHaveText("Connect", { timeout: 20_000 });
     await shootChip(page, testInfo, "design-app-chip-connect-only");
     const menu = await openMenu(page);
     // 3d: an empty workspace may get a design app.
-    await expect(menu.getByRole("menuitem")).toHaveText(["Add design app…", "Connect running server…"]);
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Add design app…",
+      "Connect running server…",
+    ]);
   });
 
-  test("a server that hasn't listened yet shows Starting…, and Stop from the menu stops it", async ({ aiden }, testInfo) => {
+  test("a server that hasn't listened yet shows Starting…, and Stop from the menu stops it", async ({
+    aiden,
+  }, testInfo) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir, "node server.mjs --fake-never-listen");
     const chatId = await openDesignChat(aiden);
@@ -341,7 +402,9 @@ test.describe("with a 15 s presence grace", () => {
     await expect.poll(async () => (await rootApp(page, chatId))?.phase).toBe("stopped");
   });
 
-  test("in a monorepo, Choose apps… runs each app after its card, and the chip says 2 apps", async ({ aiden }, testInfo) => {
+  test("in a monorepo, Choose apps… runs each app after its card, and the chip says 2 apps", async ({
+    aiden,
+  }, testInfo) => {
     const { page, workspaceDir } = aiden;
     await seedMonorepo(workspaceDir);
     const chatId = await openDesignChat(aiden);
@@ -355,7 +418,9 @@ test.describe("with a 15 s presence grace", () => {
       await expect(sheet).toHaveCount(0);
       await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
       await runCard(page).getByRole("button", { name: "Allow" }).click();
-      await expect.poll(async () => (await rootApp(page, chatId, root))?.phase, { timeout: 60_000 }).toBe("running");
+      await expect
+        .poll(async () => (await rootApp(page, chatId, root))?.phase, { timeout: 60_000 })
+        .toBe("running");
     }
     await expect(chip(page)).toHaveText("2 apps");
     await shootChip(page, testInfo, "design-app-chip-two-apps");
@@ -364,20 +429,34 @@ test.describe("with a 15 s presence grace", () => {
     await expect(menu).toContainText("apps/web");
   });
 
-  test("the browser panel's Local servers lists the running design app, and opening it loads the page", async ({ aiden }) => {
+  test("the browser panel's Local servers lists the running design app, and opening it loads the page", async ({
+    aiden,
+  }) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir);
     const chatId = await openDesignChat(aiden);
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
     await runCard(page).getByRole("button", { name: "Allow" }).click();
-    await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 }).toBe("running");
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 60_000 })
+      .toBe("running");
     const origin = (await rootApp(page, chatId))!.origin!;
     const browserServers = () =>
       page.evaluate(
-        async (workspaceId) => (await (window as unknown as Ipc).aidenAPI.ipc.invoke<BrowserState>("browser:get-state", workspaceId)).servers,
+        async (workspaceId) =>
+          (
+            await (window as unknown as Ipc).aidenAPI.ipc.invoke<BrowserState>(
+              "browser:get-state",
+              workspaceId,
+            )
+          ).servers,
         E2E_WORKSPACE_ID,
       );
-    await expect.poll(async () => (await browserServers()).find((server) => server.url === `${origin}/`)?.label).toBe("Vite · . · design mode");
+    await expect
+      .poll(
+        async () => (await browserServers()).find((server) => server.url === `${origin}/`)?.label,
+      )
+      .toBe("Vite · . · design mode");
 
     await page.getByRole("button", { name: "Show Environment" }).click();
     const surface = page.getByRole("complementary", { name: "Environment work surface" });
@@ -388,7 +467,11 @@ test.describe("with a 15 s presence grace", () => {
     await expect
       .poll(async () => {
         const state = await page.evaluate(
-          async (workspaceId) => (window as unknown as Ipc).aidenAPI.ipc.invoke<BrowserState>("browser:get-state", workspaceId),
+          async (workspaceId) =>
+            (window as unknown as Ipc).aidenAPI.ipc.invoke<BrowserState>(
+              "browser:get-state",
+              workspaceId,
+            ),
           E2E_WORKSPACE_ID,
         );
         return state.tabs.some((tab) => tab.url.startsWith(origin));
@@ -403,13 +486,18 @@ test.describe("with a 2 s presence grace", () => {
     appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "2000" },
   });
 
-  test("a canvas.json url root asks with the attach card; Allow connects, and design mode off and on connects again without a card", async ({ aiden }, testInfo) => {
+  test("a canvas.json url root asks with the attach card; Allow connects, and design mode off and on connects again without a card", async ({
+    aiden,
+  }, testInfo) => {
     const { page, workspaceDir } = aiden;
     await seedApp(workspaceDir);
     const port = await freePort();
     const origin = `http://127.0.0.1:${port}`;
     await mkdir(path.join(workspaceDir, ".aiden"), { recursive: true });
-    await writeFile(path.join(workspaceDir, ".aiden", "canvas.json"), `${JSON.stringify({ version: 1, apps: [{ root: ".", url: origin }] }, null, 2)}\n`);
+    await writeFile(
+      path.join(workspaceDir, ".aiden", "canvas.json"),
+      `${JSON.stringify({ version: 1, apps: [{ root: ".", url: origin }] }, null, 2)}\n`,
+    );
     const own = startOwnServer(workspaceDir, ["--host", "127.0.0.1", "--port", String(port)]);
     try {
       await listening(origin);
@@ -427,7 +515,9 @@ test.describe("with a 2 s presence grace", () => {
       await typeSlashCommand(page, "/design off");
       await expect(designCanvas(page)).toHaveCount(0);
       // Past the grace, the attachment ends; the person's server keeps running.
-      await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 20_000 }).toBe("stopped");
+      await expect
+        .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 20_000 })
+        .toBe("stopped");
       expect(await answers(origin)).toBe(true);
 
       await typeSlashCommand(page, "/design");

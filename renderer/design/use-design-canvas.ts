@@ -35,7 +35,12 @@ import * as React from "react";
 import { designCanvasApi } from "../lib/ipc-design";
 import { registerLifecycleFlush, setRendererLifecycleGuard } from "../lib/lifecycle-guard";
 import { applyStoredClaims } from "../shared/design-canvas/chat-pages";
-import { isAppRouteKey, shownAppRoutes, shownComponentCards, type DesignCanvas } from "../shared/design-canvas/schema";
+import {
+  isAppRouteKey,
+  shownAppRoutes,
+  shownComponentCards,
+  type DesignCanvas,
+} from "../shared/design-canvas/schema";
 import {
   carryUnrecorded,
   changesBetween,
@@ -202,7 +207,11 @@ export type DesignCanvasSyncEvent =
       readonly history: CanvasHistory;
       readonly announced: number;
     }
-  | { readonly type: "change"; readonly mutate: DesignCanvasMutation; readonly recordHistory: boolean }
+  | {
+      readonly type: "change";
+      readonly mutate: DesignCanvasMutation;
+      readonly recordHistory: boolean;
+    }
   | { readonly type: "undo" }
   | { readonly type: "redo" }
   | { readonly type: "discard_local" }
@@ -220,7 +229,12 @@ export type DesignCanvasSyncEvent =
   /** The chat left this workspace: its edits belong to a canvas it no longer shows. */
   | { readonly type: "save_moved"; readonly workspaceId: string }
   | { readonly type: "save_failed" }
-  | { readonly type: "announcement"; readonly revision: number; readonly aidenTurn?: string; readonly step?: string }
+  | {
+      readonly type: "announcement";
+      readonly revision: number;
+      readonly aidenTurn?: string;
+      readonly step?: string;
+    }
   | { readonly type: "refetch_succeeded"; readonly doc: DesignCanvas }
   | { readonly type: "dispose" };
 
@@ -316,7 +330,8 @@ function historyTopOf(history: CanvasHistory): DesignCanvas | null {
 }
 
 export function selectDesignCanvasGuard(state: DesignCanvasSyncState): DesignCanvasGuardState {
-  if (state.lifecycle === "disposed" || state.lifecycle === "moved") return { dirty: false, saving: false };
+  if (state.lifecycle === "disposed" || state.lifecycle === "moved")
+    return { dirty: false, saving: false };
   return {
     dirty: state.unsent.length > 0 || (state.local !== null && state.failed),
     saving: state.savePhase.kind === "saving",
@@ -326,7 +341,12 @@ export function selectDesignCanvasGuard(state: DesignCanvasSyncState): DesignCan
 export function isDesignCanvasFlushComplete(state: DesignCanvasSyncState): boolean {
   // A refused canvas is not kept as unsent edits, so `failed` says it too, and
   // edits a move dropped never reached the store either.
-  return state.lifecycle !== "moved" && state.local !== null && state.unsent.length === 0 && !state.failed;
+  return (
+    state.lifecycle !== "moved" &&
+    state.local !== null &&
+    state.unsent.length === 0 &&
+    !state.failed
+  );
 }
 
 /** The one Aiden reply that made every revision after `from` up to `to`, if one did. */
@@ -371,7 +391,10 @@ const PERSON_STEP = "person:";
 type HistoryWithSteps = { history: CanvasHistory; personSteps: ReadonlyMap<string, DesignCanvas> };
 
 /** The person steps whose entry the history still holds (S353); the rest are forgotten. */
-function keepHeldSteps(steps: ReadonlyMap<string, DesignCanvas>, history: CanvasHistory): ReadonlyMap<string, DesignCanvas> {
+function keepHeldSteps(
+  steps: ReadonlyMap<string, DesignCanvas>,
+  history: CanvasHistory,
+): ReadonlyMap<string, DesignCanvas> {
   if (steps.size === 0) return steps;
   const held = new Set(history.past);
   let all = true;
@@ -399,7 +422,13 @@ function takeInNotingSteps(
   let personSteps = built.personSteps;
   const turn = change.aidenTurn;
   const top = historyTopOf(history);
-  if (turn !== undefined && turn.startsWith(PERSON_STEP) && history.aidenTurn === turn && top && personSteps.get(turn) !== top) {
+  if (
+    turn !== undefined &&
+    turn.startsWith(PERSON_STEP) &&
+    history.aidenTurn === turn &&
+    top &&
+    personSteps.get(turn) !== top
+  ) {
     personSteps = new Map(personSteps).set(turn, top);
   }
   return { history, personSteps: keepHeldSteps(personSteps, history) };
@@ -410,9 +439,13 @@ function takeInNotingSteps(
  * no step, so each remembered entry follows to its new object at the same
  * place (S357). Every other carry, another writer's change, forgets them.
  */
-function carryUnrecordedNotingSteps(built: HistoryWithSteps, edit: DesignCanvasMutation): HistoryWithSteps {
+function carryUnrecordedNotingSteps(
+  built: HistoryWithSteps,
+  edit: DesignCanvasMutation,
+): HistoryWithSteps {
   const history = carryUnrecorded(built.history, edit);
-  if (history.past === built.history.past || built.personSteps.size === 0) return { history, personSteps: built.personSteps };
+  if (history.past === built.history.past || built.personSteps.size === 0)
+    return { history, personSteps: built.personSteps };
   const personSteps = new Map<string, DesignCanvas>();
   for (const [turn, entry] of built.personSteps) {
     const at = built.history.past.indexOf(entry);
@@ -456,7 +489,9 @@ function settleUnsettledIfKnown(
 ): DesignCanvasUnsettledHistory | null {
   if (!unsettled) return null;
   const open = unsettled.changes.some(
-    (change) => "takenIn" in change && mayBeOneReply(aidenRevisions, change.takenIn.from.revision, change.takenIn.to.revision),
+    (change) =>
+      "takenIn" in change &&
+      mayBeOneReply(aidenRevisions, change.takenIn.from.revision, change.takenIn.to.revision),
   );
   return open ? unsettled : null;
 }
@@ -468,7 +503,8 @@ function forgetOldRevisions(
   server: DesignCanvas | null,
 ): ReadonlyMap<number, string | null> {
   const first = unsettled?.changes.find((change) => "takenIn" in change);
-  const floor = first && "takenIn" in first ? first.takenIn.from.revision : (server?.revision ?? -1);
+  const floor =
+    first && "takenIn" in first ? first.takenIn.from.revision : (server?.revision ?? -1);
   let hasOld = false;
   for (const revision of aidenRevisions.keys()) {
     if (revision <= floor) {
@@ -585,7 +621,12 @@ function startSaveTransition(
   options: { replayed: boolean; source: "open" | "close" | "flush"; clearFlushQueue: boolean },
   effects: DesignCanvasSyncEffect[],
 ): DesignCanvasSyncState {
-  if (!state.server || !state.local || state.unsent.length === 0 || state.savePhase.kind === "saving") {
+  if (
+    !state.server ||
+    !state.local ||
+    state.unsent.length === 0 ||
+    state.savePhase.kind === "saving"
+  ) {
     return state;
   }
   const batch = state.unsent;
@@ -680,13 +721,34 @@ function applyLocalEdit(
     // The person's own step is built on what they saw; a late announcement no longer changes it.
     unsettled = null;
   } else {
-    ({ history, personSteps } = carryUnrecordedNotingSteps({ history: state.history, personSteps }, mutate));
+    ({ history, personSteps } = carryUnrecordedNotingSteps(
+      { history: state.history, personSteps },
+      mutate,
+    ));
     if (unsettled) unsettled = appendUnsettledChange(unsettled, { unrecorded: mutate });
   }
 
-  const undoneRoutes = updateStepKeysForEdit(state.undoneRoutes, before, next, made === "undo", shownAppRoutes);
-  const redonePages = updateStepKeysForEdit(state.redonePages, before, next, made === "redo", shownAppRoutes);
-  const undoneCards = updateStepKeysForEdit(state.undoneCards, before, next, made === "undo", shownComponentCards);
+  const undoneRoutes = updateStepKeysForEdit(
+    state.undoneRoutes,
+    before,
+    next,
+    made === "undo",
+    shownAppRoutes,
+  );
+  const redonePages = updateStepKeysForEdit(
+    state.redonePages,
+    before,
+    next,
+    made === "redo",
+    shownAppRoutes,
+  );
+  const undoneCards = updateStepKeysForEdit(
+    state.undoneCards,
+    before,
+    next,
+    made === "undo",
+    shownComponentCards,
+  );
   const timer: DesignCanvasTimer = { kind: "debounce", delayMs: DESIGN_CANVAS_SAVE_DELAY_MS };
   return {
     state: {
@@ -767,14 +829,24 @@ export function reduceDesignCanvasSync(
       if (state.lifecycle !== "open" || !state.local) return { state, effects: [] };
       const step = undo(state.history, state.local);
       if (!step) return { state, effects: [] };
-      return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, "undo");
+      return applyLocalEdit(
+        state,
+        changesBetween(state.local, step.doc),
+        () => step.history,
+        "undo",
+      );
     }
 
     case "redo": {
       if (state.lifecycle !== "open" || !state.local) return { state, effects: [] };
       const step = redo(state.history, state.local);
       if (!step) return { state, effects: [] };
-      return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, "redo");
+      return applyLocalEdit(
+        state,
+        changesBetween(state.local, step.doc),
+        () => step.history,
+        "redo",
+      );
     }
 
     case "discard_local": {
@@ -806,7 +878,8 @@ export function reduceDesignCanvasSync(
     }
 
     case "debounce_fired": {
-      if (state.lifecycle !== "open" || state.timer?.kind !== "debounce") return { state, effects: [] };
+      if (state.lifecycle !== "open" || state.timer?.kind !== "debounce")
+        return { state, effects: [] };
       const cleared: DesignCanvasSyncState = { ...state, timer: null };
       if (cleared.savePhase.kind === "saving") {
         if (cleared.unsent.length > 0 && cleared.server && cleared.local) {
@@ -818,23 +891,38 @@ export function reduceDesignCanvasSync(
         return { state: cleared, effects: [] };
       }
       const effects: DesignCanvasSyncEffect[] = [];
-      const next = startSaveTransition(cleared, { replayed: false, source: "open", clearFlushQueue: false }, effects);
+      const next = startSaveTransition(
+        cleared,
+        { replayed: false, source: "open", clearFlushQueue: false },
+        effects,
+      );
       return { state: next, effects };
     }
 
     case "closed_retry_fired": {
-      if (state.lifecycle !== "closing" || state.timer?.kind !== "closed_retry") return { state, effects: [] };
+      if (state.lifecycle !== "closing" || state.timer?.kind !== "closed_retry")
+        return { state, effects: [] };
       const cleared: DesignCanvasSyncState = { ...state, timer: null };
-      if (cleared.savePhase.kind === "saving" || cleared.unsent.length === 0 || !cleared.server || !cleared.local) {
+      if (
+        cleared.savePhase.kind === "saving" ||
+        cleared.unsent.length === 0 ||
+        !cleared.server ||
+        !cleared.local
+      ) {
         return { state: cleared, effects: [] };
       }
       const effects: DesignCanvasSyncEffect[] = [];
-      const next = startSaveTransition(cleared, { replayed: false, source: "close", clearFlushQueue: false }, effects);
+      const next = startSaveTransition(
+        cleared,
+        { replayed: false, source: "close", clearFlushQueue: false },
+        effects,
+      );
       return { state: next, effects };
     }
 
     case "flush_requested": {
-      if (state.lifecycle === "disposed" || state.lifecycle === "moved") return { state, effects: [] };
+      if (state.lifecycle === "disposed" || state.lifecycle === "moved")
+        return { state, effects: [] };
       const effects: DesignCanvasSyncEffect[] = [];
       let next = state;
       if (next.timer !== null) {
@@ -842,11 +930,18 @@ export function reduceDesignCanvasSync(
         effects.push({ type: "cancel_timer" });
       }
       if (next.savePhase.kind === "saving") {
-        return { state: { ...next, flushQueuedWhileSaving: true, debounceElapsedWhileSaving: false }, effects };
+        return {
+          state: { ...next, flushQueuedWhileSaving: true, debounceElapsedWhileSaving: false },
+          effects,
+        };
       }
       // `debounceElapsedWhileSaving` is only set while saving and every settlement clears it.
       if (next.unsent.length > 0 && next.server && next.local) {
-        next = startSaveTransition(next, { replayed: false, source: "flush", clearFlushQueue: true }, effects);
+        next = startSaveTransition(
+          next,
+          { replayed: false, source: "flush", clearFlushQueue: true },
+          effects,
+        );
       }
       return { state: next, effects };
     }
@@ -872,7 +967,11 @@ export function reduceDesignCanvasSync(
         // This is this window's own save, never a reply's revision, so a rebuild
         // after a late announcement carries it too and never asks whose it was.
         const before = state.local ?? save.doc;
-        nextServer = applyStoredClaims(nextServer, event.storedClaims.chatPages, event.storedClaims.namedFor);
+        nextServer = applyStoredClaims(
+          nextServer,
+          event.storedClaims.chatPages,
+          event.storedClaims.namedFor,
+        );
         nextLocal = changesBetween(save.doc, nextServer)(before);
         const change: DesignCanvasTakenIn = { before, from: save.doc, to: nextServer };
         if (unsettled) unsettled = appendUnsettledChange(unsettled, { carried: change });
@@ -886,7 +985,10 @@ export function reduceDesignCanvasSync(
         history,
         personSteps,
         unsettled,
-        ...pruneStepKeys({ undoneRoutes: nextUndone, redonePages: nextRedone, undoneCards: nextUndoneCards }, nextLocal),
+        ...pruneStepKeys(
+          { undoneRoutes: nextUndone, redonePages: nextRedone, undoneCards: nextUndoneCards },
+          nextLocal,
+        ),
         failed: false,
         failedReason: null,
         savePhase: { kind: "idle" },
@@ -899,11 +1001,19 @@ export function reduceDesignCanvasSync(
       if (next.unsent.length > 0) {
         if (next.flushQueuedWhileSaving || next.lifecycle === "closing") {
           const source = next.lifecycle === "closing" ? "close" : "flush";
-          next = startSaveTransition(next, { replayed: false, source, clearFlushQueue: true }, effects);
+          next = startSaveTransition(
+            next,
+            { replayed: false, source, clearFlushQueue: true },
+            effects,
+          );
           return { state: next, effects };
         }
         if (next.lifecycle === "open" && next.debounceElapsedWhileSaving) {
-          next = startSaveTransition(next, { replayed: false, source: "open", clearFlushQueue: false }, effects);
+          next = startSaveTransition(
+            next,
+            { replayed: false, source: "open", clearFlushQueue: false },
+            effects,
+          );
           return { state: next, effects };
         }
         // Otherwise the newer edits' own debounce is still running: every edit
@@ -913,7 +1023,11 @@ export function reduceDesignCanvasSync(
 
       next = { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false };
       // Another writer saved while this save was on its way.
-      if (next.lifecycle === "open" && next.timer === null && next.announced > nextServer.revision) {
+      if (
+        next.lifecycle === "open" &&
+        next.timer === null &&
+        next.announced > nextServer.revision
+      ) {
         effects.push({ type: "refetch" });
       }
       return { state: next, effects };
@@ -940,7 +1054,11 @@ export function reduceDesignCanvasSync(
       };
 
       if (!save.replayed) {
-        next = startSaveTransition(next, { replayed: true, source: save.source, clearFlushQueue: false }, effects);
+        next = startSaveTransition(
+          next,
+          { replayed: true, source: save.source, clearFlushQueue: false },
+          effects,
+        );
         return { state: next, effects };
       }
 
@@ -949,11 +1067,19 @@ export function reduceDesignCanvasSync(
       next = { ...next, failed: true };
       if (next.flushQueuedWhileSaving) {
         const source = next.lifecycle === "closing" ? "close" : "flush";
-        next = startSaveTransition(next, { replayed: false, source, clearFlushQueue: true }, effects);
+        next = startSaveTransition(
+          next,
+          { replayed: false, source, clearFlushQueue: true },
+          effects,
+        );
         return { state: next, effects };
       }
       if (next.lifecycle === "open" && next.debounceElapsedWhileSaving) {
-        next = startSaveTransition(next, { replayed: false, source: "open", clearFlushQueue: false }, effects);
+        next = startSaveTransition(
+          next,
+          { replayed: false, source: "open", clearFlushQueue: false },
+          effects,
+        );
         return { state: next, effects };
       }
       next = { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false };
@@ -977,14 +1103,25 @@ export function reduceDesignCanvasSync(
       if (next.unsent.length > 0) {
         if (next.flushQueuedWhileSaving || next.lifecycle === "closing") {
           const source = next.lifecycle === "closing" ? "close" : "flush";
-          next = startSaveTransition(next, { replayed: false, source, clearFlushQueue: true }, effects);
+          next = startSaveTransition(
+            next,
+            { replayed: false, source, clearFlushQueue: true },
+            effects,
+          );
           return { state: next, effects };
         }
         if (next.lifecycle === "open" && next.debounceElapsedWhileSaving) {
-          next = startSaveTransition(next, { replayed: false, source: "open", clearFlushQueue: false }, effects);
+          next = startSaveTransition(
+            next,
+            { replayed: false, source: "open", clearFlushQueue: false },
+            effects,
+          );
           return { state: next, effects };
         }
-        return { state: { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false }, effects };
+        return {
+          state: { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false },
+          effects,
+        };
       }
       next = { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false };
       // On `closing`, keep the session alive (do not dispose) so `selectDesignCanvasGuard`
@@ -1013,7 +1150,12 @@ export function reduceDesignCanvasSync(
       // is gone from the screen, so it only finishes.
       if (state.timer !== null) effects.push({ type: "cancel_timer" });
       if (state.lifecycle === "closing") effects.push({ type: "finish" });
-      else effects.push({ type: "unsubscribe" }, { type: "finish" }, { type: "moved", workspaceId: event.workspaceId });
+      else
+        effects.push(
+          { type: "unsubscribe" },
+          { type: "finish" },
+          { type: "moved", workspaceId: event.workspaceId },
+        );
       return {
         state: {
           ...dropped,
@@ -1043,11 +1185,19 @@ export function reduceDesignCanvasSync(
       };
       if (next.flushQueuedWhileSaving) {
         const source = next.lifecycle === "closing" ? "close" : "flush";
-        next = startSaveTransition(next, { replayed: false, source, clearFlushQueue: true }, effects);
+        next = startSaveTransition(
+          next,
+          { replayed: false, source, clearFlushQueue: true },
+          effects,
+        );
         return { state: next, effects };
       }
       if (next.lifecycle === "open" && next.debounceElapsedWhileSaving) {
-        next = startSaveTransition(next, { replayed: false, source: "open", clearFlushQueue: false }, effects);
+        next = startSaveTransition(
+          next,
+          { replayed: false, source: "open", clearFlushQueue: false },
+          effects,
+        );
         return { state: next, effects };
       }
       if (next.lifecycle === "closing") {
@@ -1056,7 +1206,10 @@ export function reduceDesignCanvasSync(
         return { state: next, effects };
       }
       // After a failure while open, the edits wait for the next edit or explicit flush.
-      return { state: { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false }, effects };
+      return {
+        state: { ...next, flushQueuedWhileSaving: false, debounceElapsedWhileSaving: false },
+        effects,
+      };
     }
 
     case "announcement": {
@@ -1077,7 +1230,12 @@ export function reduceDesignCanvasSync(
         let personSteps = state.personSteps;
         let unsettled = state.unsettled;
         if (unsettled) {
-          ({ history, personSteps } = historyAfter(unsettled.base, unsettled.changes, nextRevisions, state.personSteps));
+          ({ history, personSteps } = historyAfter(
+            unsettled.base,
+            unsettled.changes,
+            nextRevisions,
+            state.personSteps,
+          ));
           unsettled = settleUnsettledIfKnown(unsettled, nextRevisions);
         }
         return {
@@ -1102,7 +1260,12 @@ export function reduceDesignCanvasSync(
       // A pending or refused local edit stays protected: pending edits save first
       // (their conflict brings the newer canvas with it), and a refused edit must
       // not be silently clobbered by a background refetch until the user recovers.
-      if (next.unsent.length > 0 || next.savePhase.kind === "saving" || next.timer !== null || next.failed) {
+      if (
+        next.unsent.length > 0 ||
+        next.savePhase.kind === "saving" ||
+        next.timer !== null ||
+        next.failed
+      ) {
         return { state: next, effects: [] };
       }
       return { state: next, effects: [{ type: "refetch" }] };
@@ -1146,7 +1309,10 @@ export function reduceDesignCanvasSync(
         effects.push({ type: "cancel_timer" });
       }
       if (next.savePhase.kind === "saving") {
-        return { state: { ...next, flushQueuedWhileSaving: true, debounceElapsedWhileSaving: false }, effects };
+        return {
+          state: { ...next, flushQueuedWhileSaving: true, debounceElapsedWhileSaving: false },
+          effects,
+        };
       }
       if (next.unsent.length === 0 || !next.server || !next.local) {
         if (next.local !== null && next.failed) {
@@ -1156,7 +1322,11 @@ export function reduceDesignCanvasSync(
         return { state: finishClosedSession(next, effects), effects };
       }
       // Leaving the canvas saves what is pending now, not after the debounce.
-      next = startSaveTransition(next, { replayed: false, source: "close", clearFlushQueue: true }, effects);
+      next = startSaveTransition(
+        next,
+        { replayed: false, source: "close", clearFlushQueue: true },
+        effects,
+      );
       return { state: next, effects };
     }
   }
@@ -1174,7 +1344,11 @@ function storedClaimsOf(
     chatPages: result.chatPages ?? sent.chatPages,
     namedFor:
       result.namedFor ??
-      Object.fromEntries(sent.pages.flatMap((page) => (page.namedFor === undefined ? [] : [[page.id, page.namedFor]]))),
+      Object.fromEntries(
+        sent.pages.flatMap((page) =>
+          page.namedFor === undefined ? [] : [[page.id, page.namedFor]],
+        ),
+      ),
   };
 }
 
@@ -1197,7 +1371,9 @@ interface ClosedRefusedCanvas {
   release(): void;
 }
 function currentRendererApi(): unknown {
-  return typeof window !== "undefined" ? (window as { aidenAPI?: { ipc?: unknown } }).aidenAPI?.ipc : undefined;
+  return typeof window !== "undefined"
+    ? (window as { aidenAPI?: { ipc?: unknown } }).aidenAPI?.ipc
+    : undefined;
 }
 /**
  * Closed sessions that still hold unpersisted refused edits, keyed by workspace.
@@ -1260,7 +1436,9 @@ function createCanvasSync(
     clearScheduledTimer();
     timerHandle = setTimeout(() => {
       timerHandle = null;
-      dispatch(timer.kind === "debounce" ? { type: "debounce_fired" } : { type: "closed_retry_fired" });
+      dispatch(
+        timer.kind === "debounce" ? { type: "debounce_fired" } : { type: "closed_retry_fired" },
+      );
     }, timer.delayMs);
   };
 
@@ -1292,10 +1470,14 @@ function createCanvasSync(
           event = {
             type: "save_succeeded",
             revision: result.revision,
-            ...(result.chatPages || result.namedFor ? { storedClaims: storedClaimsOf(result, doc) } : {}),
+            ...(result.chatPages || result.namedFor
+              ? { storedClaims: storedClaimsOf(result, doc) }
+              : {}),
           };
-        } else if (result.reason === "conflict") event = { type: "save_conflicted", doc: result.doc };
-        else if (result.reason === "moved") event = { type: "save_moved", workspaceId: result.workspaceId };
+        } else if (result.reason === "conflict")
+          event = { type: "save_conflicted", doc: result.doc };
+        else if (result.reason === "moved")
+          event = { type: "save_moved", workspaceId: result.workspaceId };
         else event = { type: "save_refused" };
       } catch {
         event = { type: "save_failed" };
@@ -1341,7 +1523,13 @@ function createCanvasSync(
         clearScheduledTimer();
         break;
       case "start_save":
-        startSave(effect.doc, effect.baseRevision, effect.undone, effect.redone, effect.undoneCards);
+        startSave(
+          effect.doc,
+          effect.baseRevision,
+          effect.undone,
+          effect.redone,
+          effect.undoneCards,
+        );
         break;
       case "refetch":
         startRefetch();
@@ -1390,7 +1578,11 @@ function createCanvasSync(
       state.failedReason === "refused";
     if (isRefused) {
       if (!unregisterRefused) {
-        unregisterRefused = registerRefusedDesignCanvas(workspaceId, guardKey, releaseClosedRefusal);
+        unregisterRefused = registerRefusedDesignCanvas(
+          workspaceId,
+          guardKey,
+          releaseClosedRefusal,
+        );
       }
     } else if (unregisterRefused) {
       clearRefusalEntry();
@@ -1453,7 +1645,8 @@ function createCanvasSync(
     closedRefusedSessions.delete(refusalKey);
     stashedRefusal.release();
   }
-  const activeRefusal = stashedRefusal && stashedRefusal.api === sessionApi ? stashedRefusal : undefined;
+  const activeRefusal =
+    stashedRefusal && stashedRefusal.api === sessionApi ? stashedRefusal : undefined;
   if (activeRefusal) {
     closedRefusedSessions.delete(refusalKey);
     // Adopt first so the workspace's refused status and close guard never flicker to false across handoff.
@@ -1558,7 +1751,14 @@ export function useDesignCanvas(
 
   React.useEffect(() => {
     let mounted = true;
-    setState({ doc: undefined, status: "loading", saveError: null, canUndo: false, canRedo: false, historyTop: null });
+    setState({
+      doc: undefined,
+      status: "loading",
+      saveError: null,
+      canUndo: false,
+      canRedo: false,
+      historyTop: null,
+    });
     const current = createCanvasSync(
       workspaceId,
       chatId,
@@ -1587,7 +1787,10 @@ export function useDesignCanvas(
   const flush = React.useCallback(async () => (sync.current ? sync.current.flush() : false), []);
   // Through the session that is current now, so another chat's or an ended session's history is never asked.
   const stepEntry = React.useCallback((step: string) => sync.current?.stepEntry(step) ?? null, []);
-  const undoIfTop = React.useCallback((entry: object) => sync.current?.undoIfTop(entry) ?? false, []);
+  const undoIfTop = React.useCallback(
+    (entry: object) => sync.current?.undoIfTop(entry) ?? false,
+    [],
+  );
 
   return { ...state, change, undo: undoEdit, redo: redoEdit, discard, flush, stepEntry, undoIfTop };
 }

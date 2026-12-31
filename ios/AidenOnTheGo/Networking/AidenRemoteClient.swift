@@ -203,14 +203,14 @@ struct AidenServer: Codable, Equatable, Sendable {
     static let chatAgentInterruptFeature = "chat-agent-interrupt-v1"
     static let chatReadStateFeature = "chat-read-state-v1"
     /// `POST /chats/{chatId}/triage` (Pin, Done, Snooze). Announced to phones
-    /// since the host's `AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`.
+    /// since contract revision 52.
     static let chatTriageFeature = "chat-triage-v1"
     static let chatMessagesWindowFeature = "chat-messages-window-v1"
     static let chatMessagesWindowMetadataFeature = "chat-messages-window-metadata-v1"
     static let chatForkFeature = "chat-fork-v1"
     static let chatForkSummaryFeature = "chat-fork-summary-v1"
     /// Contract revision 24: phones may observe and control runs started on
-    /// the Mac, in Telegram or by the scheduler.
+    /// the Mac or by the scheduler.
     static let phoneRunControlFeature = "phone-run-control-v1"
     /// Contract revision 25: phones may view and control the Mac's shared
     /// iOS Simulators after negotiating `simulators:mobile`.
@@ -1487,6 +1487,7 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
     private let serverFeatureLock = NSLock()
     private var speechRequestGzipSupported = false
+    private var workspaceFileByPathUnsupported = false
 
     /// Shares a host connection's LRU conditional response cache across its
     /// interactive and probe clients under the same credential lease.
@@ -1504,6 +1505,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         let clientVersion: String
         let acceptsDisplayName: Bool?
         let acceptsBotCapabilities: Bool?
+        let acceptsProgressCapabilities: Bool?
     }
 
     private struct DeviceCapabilitiesUpdateRequest: Encodable {
@@ -1719,6 +1721,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         deviceType: AidenDeviceType,
         clientVersion: String,
         acceptsBotCapabilities: Bool = AppConfig.botFirstMobileEnabled,
+        acceptsProgressCapabilities: Bool = true,
         session injectedSession: URLSession? = nil,
         now: Date = Date()
     ) async throws -> AidenRemotePairing.PairingExchange {
@@ -1744,7 +1747,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             deviceType: deviceType,
             clientVersion: clientVersion,
             acceptsDisplayName: true,
-            acceptsBotCapabilities: acceptsBotCapabilities
+            acceptsBotCapabilities: acceptsBotCapabilities,
+            acceptsProgressCapabilities: acceptsProgressCapabilities
         )
         let exchange: AidenRemotePairing.PairingExchange
         do {
@@ -1768,7 +1772,8 @@ final class AidenRemoteClient: @unchecked Sendable {
                     deviceType: deviceType,
                     clientVersion: clientVersion,
                     acceptsDisplayName: nil,
-                    acceptsBotCapabilities: nil
+                    acceptsBotCapabilities: nil,
+                    acceptsProgressCapabilities: nil
                 ),
                 authenticated: false,
                 acceptedStatus: [200]
@@ -1784,6 +1789,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         deviceType: AidenDeviceType,
         clientVersion: String,
         acceptsBotCapabilities: Bool = AppConfig.botFirstMobileEnabled,
+        acceptsProgressCapabilities: Bool = true,
         bootstrapSession injectedBootstrapSession: URLSession? = nil,
         pairingSession injectedPairingSession: URLSession? = nil,
         now: Date = Date()
@@ -1800,6 +1806,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             deviceType: deviceType,
             clientVersion: clientVersion,
             acceptsBotCapabilities: acceptsBotCapabilities,
+            acceptsProgressCapabilities: acceptsProgressCapabilities,
             session: injectedPairingSession,
             now: now
         )
@@ -1926,19 +1933,7 @@ final class AidenRemoteClient: @unchecked Sendable {
     func updateDeviceCapabilities(
         accepts: [AidenRemoteCapability]
     ) async throws -> [AidenRemoteCapability] {
-        let allowed = Set([
-            AidenRemoteCapability.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke,
-            .runsObserve, .runsControl, .simulatorsMobile, .botCards, .botActivity, .botHandoffs,
-            .botHandoffNotes, .botHandoffOnMac, .botImages, .botIssues,
-            .botWatches, .botOpenWork, .botRoutineModels, .botPeers,
-            .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
-            .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
-            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
-            .botLastActive, .botMemoryText,
-            .liveVoice,
-            .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1,
-            .inboxEvents, .runsPromptSnapshot,
-        ]).union(AidenRemoteCapability.botUX)
+        let allowed = AidenRemoteCapability.negotiable
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
               Set(accepts).isSubset(of: allowed) else {
@@ -4073,6 +4068,25 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     func workspaceLinkedFile(workspaceId: String, reference: String) async throws -> AidenWorkspaceFileDocument {
         guard let path = AidenWorkspaceFileLink.path(reference) else { throw AidenRemoteClientError.invalidResponse }
+        if !serverFeatureLock.withLock({ workspaceFileByPathUnsupported }) {
+            do {
+                let value: AidenWorkspaceFileDocument = try await send(
+                    method: "GET",
+                    path: ["workspaces", workspaceId, "files", "by-path"],
+                    query: [URLQueryItem(name: "path", value: path)],
+                    maximumResponseBytes: AidenRemoteProtocol.maxFileJSONBodyBytes
+                )
+                return try AidenWorkspaceEnvironmentValidation.validatedSave(value, expectedDisplayPath: path)
+            } catch let AidenRemoteClientError.server(statusCode: 404, body: body) where body.code.rawValue == "not_found" {
+                serverFeatureLock.withLock {
+                    workspaceFileByPathUnsupported = true
+                }
+            }
+        }
+        return try await workspaceLinkedFileLegacyWalk(workspaceId: workspaceId, path: path)
+    }
+
+    private func workspaceLinkedFileLegacyWalk(workspaceId: String, path: String) async throws -> AidenWorkspaceFileDocument {
         let parts = path.split(separator: "/")
         var directory: String?
         var requests = 0
@@ -4498,7 +4512,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         return result
     }
 
-    // MARK: Revision 76 (push:alerts)
+    // MARK: Revision 75 (push:alerts)
 
     func registerPush(
         _ registration: AidenRemotePushRegistration,

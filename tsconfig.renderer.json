@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": "./build/tsbuildinfo/tsconfig.renderer.tsbuildinfo"
+  },
+  "include": [
+    "renderer",
+    "rust/tools/reference-shots/lib",
+    "vite.config.ts",
+    "vite.visual-viewer.config.ts"
+  ]
+}

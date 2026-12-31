@@ -15,7 +15,8 @@ async function writeTree(base: string, tree: Record<string, TreeValue>): Promise
     const target = path.join(base, rel);
     await mkdir(path.dirname(target), { recursive: true });
     if (typeof value === "string") await writeFile(target, value);
-    else if ("symlink" in value && typeof value.symlink === "string") await symlink(value.symlink, target);
+    else if ("symlink" in value && typeof value.symlink === "string")
+      await symlink(value.symlink, target);
     else if ("dir" in value && value.dir === true) await mkdir(target, { recursive: true });
     else await writeFile(target, JSON.stringify(value));
   }
@@ -35,29 +36,55 @@ async function withBase(run: (base: string, ws: string) => Promise<void>): Promi
 const config = (...apps: CanvasConfig["apps"]): CanvasConfig => ({ version: 1, apps });
 const DOC = "---\nname: x\n---\n\n## Overview\n";
 
-const viteReact = { name: "web", dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" }, devDependencies: { vite: "^6.0.0" }, scripts: { dev: "vite" } };
-const nextApp = (name: string) => ({ name, dependencies: { next: "15.0.0", react: "^19.0.0" }, scripts: { dev: "next dev" } });
+const viteReact = {
+  name: "web",
+  dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" },
+  devDependencies: { vite: "^6.0.0" },
+  scripts: { dev: "vite" },
+};
+const nextApp = (name: string) => ({
+  name,
+  dependencies: { next: "15.0.0", react: "^19.0.0" },
+  scripts: { dev: "next dev" },
+});
 const monorepo = {
   "ws/package.json": { name: "mono", private: true, workspaces: ["apps/*"] },
   "ws/apps/web/package.json": nextApp("web"),
   "ws/apps/admin/package.json": nextApp("admin"),
 };
 
-const detectIn = (base: string) => (root: string) => detectWebApp(root, { stopAt: base, homeDir: base });
+const detectIn = (base: string) => (root: string) =>
+  detectWebApp(root, { stopAt: base, homeDir: base });
 
 test("the app root's DESIGN.md wins over the workspace root's", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/web/DESIGN.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "apps/web/DESIGN.md", source: "app", searched: [] });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), {
+      path: "apps/web/DESIGN.md",
+      source: "app",
+      searched: [],
+    });
   });
 });
 
 test("with none in the app root, the nearest folder above it wins", async () => {
   await withBase(async (base, ws) => {
-    await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/DESIGN.md": DOC, "ws/apps/web/src.ts": "" });
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "apps/DESIGN.md", source: "ancestor", searched: ["apps/web"] });
+    await writeTree(base, {
+      "ws/DESIGN.md": DOC,
+      "ws/apps/DESIGN.md": DOC,
+      "ws/apps/web/src.ts": "",
+    });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), {
+      path: "apps/DESIGN.md",
+      source: "ancestor",
+      searched: ["apps/web"],
+    });
     await rm(path.join(ws, "apps/DESIGN.md"));
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "DESIGN.md", source: "workspace", searched: ["apps/web", "apps"] });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), {
+      path: "DESIGN.md",
+      source: "workspace",
+      searched: ["apps/web", "apps"],
+    });
   });
 });
 
@@ -74,7 +101,11 @@ test("nothing above the workspace root is read", async () => {
 test('root "." finds DESIGN.md, not ./DESIGN.md', async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, ".", null), { path: "DESIGN.md", source: "workspace", searched: [] });
+    assert.deepEqual(await locateDesignMd(ws, ".", null), {
+      path: "DESIGN.md",
+      source: "workspace",
+      searched: [],
+    });
   });
 });
 
@@ -82,37 +113,66 @@ test("a designMd override is used, and a missing override is missing rather than
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC, "ws/web/design/SYSTEM.md": DOC });
     // An entry with no script still counts for designMd.
-    assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "web", designMd: "web/design/SYSTEM.md" })), {
-      path: "web/design/SYSTEM.md",
-      source: "config",
-      searched: [],
-    });
-    assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "web", script: "dev", designMd: "web/gone.md" })), {
-      missing: true,
-      searched: ["web/gone.md"],
-    });
+    assert.deepEqual(
+      await locateDesignMd(ws, "web", config({ root: "web", designMd: "web/design/SYSTEM.md" })),
+      {
+        path: "web/design/SYSTEM.md",
+        source: "config",
+        searched: [],
+      },
+    );
+    assert.deepEqual(
+      await locateDesignMd(
+        ws,
+        "web",
+        config({ root: "web", script: "dev", designMd: "web/gone.md" }),
+      ),
+      {
+        missing: true,
+        searched: ["web/gone.md"],
+      },
+    );
     // An entry for another root doesn't apply.
-    assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "site", designMd: "web/design/SYSTEM.md" })), {
-      path: "DESIGN.md",
-      source: "workspace",
-      searched: ["web"],
-    });
+    assert.deepEqual(
+      await locateDesignMd(ws, "web", config({ root: "site", designMd: "web/design/SYSTEM.md" })),
+      {
+        path: "DESIGN.md",
+        source: "workspace",
+        searched: ["web"],
+      },
+    );
   });
 });
 
 test("a found DESIGN.md at the workspace root answers source workspace with apps/web and apps as searched", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/web/index.html": "" });
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "DESIGN.md", source: "workspace", searched: ["apps/web", "apps"] });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), {
+      path: "DESIGN.md",
+      source: "workspace",
+      searched: ["apps/web", "apps"],
+    });
   });
 });
 
 test("an override answers no lookup: nothing on the lookup path is searched, found or missing", async () => {
   await withBase(async (base, ws) => {
-    await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/web/DESIGN.md": DOC, "ws/design/system.md": DOC });
-    const found = await locateDesignMd(ws, "apps/web", config({ root: "apps/web", designMd: "design/system.md" }));
+    await writeTree(base, {
+      "ws/DESIGN.md": DOC,
+      "ws/apps/web/DESIGN.md": DOC,
+      "ws/design/system.md": DOC,
+    });
+    const found = await locateDesignMd(
+      ws,
+      "apps/web",
+      config({ root: "apps/web", designMd: "design/system.md" }),
+    );
     assert.deepEqual(found, { path: "design/system.md", source: "config", searched: [] });
-    const missing = await locateDesignMd(ws, "apps/web", config({ root: "apps/web", designMd: "design/gone.md" }));
+    const missing = await locateDesignMd(
+      ws,
+      "apps/web",
+      config({ root: "apps/web", designMd: "design/gone.md" }),
+    );
     assert.deepEqual(missing, { missing: true, searched: ["design/gone.md"] });
   });
 });
@@ -130,12 +190,19 @@ test("a linked DESIGN.md gives targetFile inside the workspace, through the same
       searched: [],
       targetFile: "docs/design.md",
     });
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", config({ root: "apps/web", designMd: "design/system.md" })), {
-      path: "design/system.md",
-      source: "config",
-      searched: [],
-      targetFile: "docs/design.md",
-    });
+    assert.deepEqual(
+      await locateDesignMd(
+        ws,
+        "apps/web",
+        config({ root: "apps/web", designMd: "design/system.md" }),
+      ),
+      {
+        path: "design/system.md",
+        source: "config",
+        searched: [],
+        targetFile: "docs/design.md",
+      },
+    );
   });
 });
 
@@ -156,21 +223,31 @@ test("an override whose folder is missing gives overrideWait at the nearest exis
     });
     // The folder is there now: only the file is missing, and its folder is the one to wait in.
     await mkdir(path.join(ws, "design/tokens"));
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", choice), { missing: true, searched: ["design/tokens/system.md"] });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", choice), {
+      missing: true,
+      searched: ["design/tokens/system.md"],
+    });
   });
 });
 
 test("only the exact name counts", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/design.md": DOC, "ws/web/Design.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { missing: true, searched: ["web", "."] });
+    assert.deepEqual(await locateDesignMd(ws, "web", null), {
+      missing: true,
+      searched: ["web", "."],
+    });
   });
 });
 
 test("a folder named DESIGN.md is skipped", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/web/DESIGN.md": { dir: true }, "ws/DESIGN.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "DESIGN.md", source: "workspace", searched: ["web"] });
+    assert.deepEqual(await locateDesignMd(ws, "web", null), {
+      path: "DESIGN.md",
+      source: "workspace",
+      searched: ["web"],
+    });
   });
 });
 
@@ -183,9 +260,17 @@ test("a symlink inside the workspace is followed; one leading out is invalid; a 
       "ws/site/DESIGN.md": { symlink: path.join(base, "outside.md") },
       "ws/blog/DESIGN.md": { symlink: "./nowhere.md" },
     });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "web/DESIGN.md", source: "app", searched: [], targetFile: "docs/system.md" });
+    assert.deepEqual(await locateDesignMd(ws, "web", null), {
+      path: "web/DESIGN.md",
+      source: "app",
+      searched: [],
+      targetFile: "docs/system.md",
+    });
     assert.deepEqual(await locateDesignMd(ws, "site", null), { invalid: "outside-workspace" });
-    assert.deepEqual(await locateDesignMd(ws, "blog", null), { missing: true, searched: ["blog", "."] });
+    assert.deepEqual(await locateDesignMd(ws, "blog", null), {
+      missing: true,
+      searched: ["blog", "."],
+    });
   });
 });
 
@@ -198,12 +283,23 @@ test("a DESIGN.md linked to a credential file is skipped, never located", async 
       "ws/admin/DESIGN.md": { symlink: ".npmrc" },
       "ws/DESIGN.md": DOC,
     });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "DESIGN.md", source: "workspace", searched: ["web"] });
-    assert.deepEqual(await locateDesignMd(ws, "admin", null), { path: "DESIGN.md", source: "workspace", searched: ["admin"] });
-    assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "web", designMd: "web/DESIGN.md" })), {
-      missing: true,
-      searched: ["web/DESIGN.md"],
+    assert.deepEqual(await locateDesignMd(ws, "web", null), {
+      path: "DESIGN.md",
+      source: "workspace",
+      searched: ["web"],
     });
+    assert.deepEqual(await locateDesignMd(ws, "admin", null), {
+      path: "DESIGN.md",
+      source: "workspace",
+      searched: ["admin"],
+    });
+    assert.deepEqual(
+      await locateDesignMd(ws, "web", config({ root: "web", designMd: "web/DESIGN.md" })),
+      {
+        missing: true,
+        searched: ["web/DESIGN.md"],
+      },
+    );
   });
 });
 
@@ -220,10 +316,13 @@ test("designAppRoots uses describedRoots on real detection", async () => {
     await writeTree(base, monorepo);
     const appRoots = createDesignAppRoots({ detect: detectIn(base) });
     const signal = new AbortController().signal;
-    assert.deepEqual(await appRoots(ws, { signal, config: config({ root: "apps/web", script: "dev" }) }), {
-      roots: ["apps/web"],
-      more: 0,
-    });
+    assert.deepEqual(
+      await appRoots(ws, { signal, config: config({ root: "apps/web", script: "dev" }) }),
+      {
+        roots: ["apps/web"],
+        more: 0,
+      },
+    );
     // An entry without a script doesn't count, so detection decides.
     assert.deepEqual(await appRoots(ws, { signal, config: config({ root: "apps/web" }) }), {
       roots: ["apps/admin", "apps/web"],
@@ -236,17 +335,23 @@ test("without scripted entries, detection decides", async () => {
   const signal = new AbortController().signal;
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/package.json": viteReact });
-    assert.deepEqual(await createDesignAppRoots({ detect: detectIn(base) })(ws, { signal, config: null }), {
-      roots: ["."],
-      more: 0,
-    });
+    assert.deepEqual(
+      await createDesignAppRoots({ detect: detectIn(base) })(ws, { signal, config: null }),
+      {
+        roots: ["."],
+        more: 0,
+      },
+    );
   });
   await withBase(async (base, ws) => {
     await writeTree(base, monorepo);
-    assert.deepEqual(await createDesignAppRoots({ detect: detectIn(base) })(ws, { signal, config: null }), {
-      roots: ["apps/admin", "apps/web"],
-      more: 0,
-    });
+    assert.deepEqual(
+      await createDesignAppRoots({ detect: detectIn(base) })(ws, { signal, config: null }),
+      {
+        roots: ["apps/admin", "apps/web"],
+        more: 0,
+      },
+    );
   });
   await withBase(async (base, ws) => {
     await writeTree(base, {
@@ -257,10 +362,13 @@ test("without scripted entries, detection decides", async () => {
         scripts: { dev: "vite" },
       },
     });
-    assert.deepEqual(await createDesignAppRoots({ detect: detectIn(base) })(ws, { signal, config: null }), {
-      roots: ["."],
-      more: 0,
-    });
+    assert.deepEqual(
+      await createDesignAppRoots({ detect: detectIn(base) })(ws, { signal, config: null }),
+      {
+        roots: ["."],
+        more: 0,
+      },
+    );
   });
 });
 
@@ -285,8 +393,11 @@ test("hostile folder names are never described or named", async () => {
 
 test("more than 8 roots give more", async () => {
   await withBase(async (base, ws) => {
-    const tree: Record<string, TreeValue> = { "ws/package.json": { name: "mono", private: true, workspaces: ["apps/*"] } };
-    for (let index = 0; index < 11; index++) tree[`ws/apps/a${String(index).padStart(2, "0")}/package.json`] = nextApp(`a${index}`);
+    const tree: Record<string, TreeValue> = {
+      "ws/package.json": { name: "mono", private: true, workspaces: ["apps/*"] },
+    };
+    for (let index = 0; index < 11; index++)
+      tree[`ws/apps/a${String(index).padStart(2, "0")}/package.json`] = nextApp(`a${index}`);
     await writeTree(base, tree);
     const result = await createDesignAppRoots({ detect: detectIn(base) })(ws, {
       signal: new AbortController().signal,
@@ -312,7 +423,10 @@ test("detection runs once per workspace until package.json or pnpm-workspace.yam
     await appRoots(ws, { signal, config: null });
     await appRoots(ws, { signal, config: null });
     assert.equal(runs, 1);
-    await writeFile(path.join(ws, "package.json"), JSON.stringify({ ...monorepo["ws/package.json"], version: "2.0.0" }));
+    await writeFile(
+      path.join(ws, "package.json"),
+      JSON.stringify({ ...monorepo["ws/package.json"], version: "2.0.0" }),
+    );
     await appRoots(ws, { signal, config: null });
     assert.equal(runs, 2);
     await writeFile(path.join(ws, "pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n");
@@ -334,9 +448,13 @@ test("an aborted signal stops before detection and before each lookup", async ()
     });
     const controller = new AbortController();
     controller.abort();
-    await assert.rejects(appRoots(ws, { signal: controller.signal, config: null }), { name: "AbortError" });
+    await assert.rejects(appRoots(ws, { signal: controller.signal, config: null }), {
+      name: "AbortError",
+    });
     assert.equal(runs, 0);
-    await assert.rejects(locateDesignMd(ws, "apps/web", null, { signal: controller.signal }), { name: "AbortError" });
+    await assert.rejects(locateDesignMd(ws, "apps/web", null, { signal: controller.signal }), {
+      name: "AbortError",
+    });
   });
 });
 
@@ -344,20 +462,35 @@ test("3d: invalidate makes the next roots call see a new design-app/DESIGN.md", 
   const signal = new AbortController().signal;
   await withBase(async (base, ws) => {
     await writeTree(base, {
-      "ws/package.json": { name: "desk", dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" }, devDependencies: { electron: "43.0.0" } },
+      "ws/package.json": {
+        name: "desk",
+        dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" },
+        devDependencies: { electron: "43.0.0" },
+      },
     });
     const appRoots = createDesignAppRoots({ detect: detectIn(base) });
     const before = await appRoots(ws, { signal, config: null });
     assert.equal(before.roots.includes("design-app"), false);
     // A scaffold writes design-app/ and touches neither root manifest, so the cache still holds.
     await writeTree(base, {
-      "ws/design-app/package.json": { name: "design-app", private: true, aiden: { designApp: 1 }, scripts: { dev: "vite" }, dependencies: { react: "19.2.7", "react-dom": "19.2.7" }, devDependencies: { vite: "8.3.5" } },
+      "ws/design-app/package.json": {
+        name: "design-app",
+        private: true,
+        aiden: { designApp: 1 },
+        scripts: { dev: "vite" },
+        dependencies: { react: "19.2.7", "react-dom": "19.2.7" },
+        devDependencies: { vite: "8.3.5" },
+      },
       "ws/design-app/DESIGN.md": DOC,
     });
     assert.deepEqual(await appRoots(ws, { signal, config: null }), before, "cached");
     appRoots.invalidate(ws);
     const after = await appRoots(ws, { signal, config: null });
     assert.ok(after.roots.includes("design-app"), JSON.stringify(after));
-    assert.deepEqual(await locateDesignMd(ws, "design-app", null), { path: "design-app/DESIGN.md", source: "app", searched: [] });
+    assert.deepEqual(await locateDesignMd(ws, "design-app", null), {
+      path: "design-app/DESIGN.md",
+      source: "app",
+      searched: [],
+    });
   });
 });

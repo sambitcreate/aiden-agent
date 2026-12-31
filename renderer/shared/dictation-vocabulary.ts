@@ -12,7 +12,10 @@ export const DICTATION_VOCABULARY_PROMPT_MAX_CHARS = 600;
 
 function cleanTerm(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const collapsed = value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
+  const collapsed = value
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
   if (!collapsed || collapsed.length > DICTATION_VOCABULARY_MAX_TERM_LENGTH) return null;
   return collapsed;
 }
@@ -56,7 +59,10 @@ export function dictationVocabularyFromSettings(settings: {
   dictationVocabulary?: unknown;
   dictationDictionary?: unknown;
 }): string[] {
-  return effectiveDictationVocabulary(settings.dictationVocabulary, parseDictationDictionary(settings.dictationDictionary));
+  return effectiveDictationVocabulary(
+    settings.dictationVocabulary,
+    parseDictationDictionary(settings.dictationDictionary),
+  );
 }
 
 /** Context text for a cloud recognizer, or null when there is nothing to bias toward. */
@@ -75,18 +81,27 @@ export function dictationVocabularyPrompt(terms: readonly string[]): string | nu
 export type DictationVocabularyEdit = { ok: true; terms: string[] } | { ok: false; error: string };
 
 /** Add one term, rejecting blanks, over-long terms, duplicates and a full list. */
-export function addDictationVocabularyTerm(terms: readonly string[], input: string): DictationVocabularyEdit {
+export function addDictationVocabularyTerm(
+  terms: readonly string[],
+  input: string,
+): DictationVocabularyEdit {
   const term = cleanTerm(input);
   if (!term) {
     return input.trim().length > DICTATION_VOCABULARY_MAX_TERM_LENGTH
-      ? { ok: false, error: `Keep each word under ${DICTATION_VOCABULARY_MAX_TERM_LENGTH + 1} characters.` }
+      ? {
+          ok: false,
+          error: `Keep each word under ${DICTATION_VOCABULARY_MAX_TERM_LENGTH + 1} characters.`,
+        }
       : { ok: false, error: "Type a word or phrase first." };
   }
   if (terms.some((existing) => existing.toLowerCase() === term.toLowerCase())) {
     return { ok: false, error: `“${term}” is already in the list.` };
   }
   if (terms.length >= DICTATION_VOCABULARY_MAX_TERMS) {
-    return { ok: false, error: `The list holds ${DICTATION_VOCABULARY_MAX_TERMS} words. Remove one first.` };
+    return {
+      ok: false,
+      error: `The list holds ${DICTATION_VOCABULARY_MAX_TERMS} words. Remove one first.`,
+    };
   }
   return { ok: true, terms: [...terms, term] };
 }

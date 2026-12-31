@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { isProtectedAgentConfigPath } from "../protected-agent-config-paths.js";
@@ -34,38 +42,38 @@ test("built-in named resources (parallel, review-loop, verify-and-fix) are signe
     [...BUILTIN_WORKFLOW_RESOURCE_NAMES],
     ["parallel", "review-loop", "verify-and-fix"],
   );
-    const parallel = getBuiltinWorkflowResource("parallel");
-    assert.ok(parallel);
-    assert.equal(parallel.hostPolicy.allowed, false);
-    assert.match(parallel.digest, /^[a-f0-9]{64}$/u);
+  const parallel = getBuiltinWorkflowResource("parallel");
+  assert.ok(parallel);
+  assert.equal(parallel.hostPolicy.allowed, false);
+  assert.match(parallel.digest, /^[a-f0-9]{64}$/u);
 
-    const reviewLoop = getBuiltinWorkflowResource("review-loop");
-    assert.ok(reviewLoop);
-    assert.equal(reviewLoop.hostPolicy.allowed, false);
+  const reviewLoop = getBuiltinWorkflowResource("review-loop");
+  assert.ok(reviewLoop);
+  assert.equal(reviewLoop.hostPolicy.allowed, false);
 
-    const verifyAndFix = getBuiltinWorkflowResource("verify-and-fix");
-    assert.ok(verifyAndFix);
-    assert.equal(verifyAndFix.hostPolicy.allowed, true);
-    assert.equal(verifyAndFix.hostPolicy.maxHostCalls, 6);
+  const verifyAndFix = getBuiltinWorkflowResource("verify-and-fix");
+  assert.ok(verifyAndFix);
+  assert.equal(verifyAndFix.hostPolicy.allowed, true);
+  assert.equal(verifyAndFix.hostPolicy.maxHostCalls, 6);
 
-    // Built-ins always take precedence over any workspace file sharing their name.
-    await withTempWorkspace(async (workspace) => {
-      const wfDir = path.join(workspace, ".aiden", "workflows");
-      mkdirSync(wfDir, { recursive: true });
-      writeFileSync(path.join(wfDir, "parallel.mjs"), 'return "hijacked";\n', "utf8");
-      const resolved = await resolveWorkflowResource({
-        name: "parallel",
-        workspaceRoot: workspace,
-      });
-      assert.equal(resolved.source, "builtin");
-      assert.equal(resolved.digest, parallel.digest);
-      assert.equal(resolved.astSummary.usesHostCall, false);
-      const resolvedVerify = await resolveWorkflowResource({
-        name: "verify-and-fix",
-        workspaceRoot: workspace,
-      });
-      assert.equal(resolvedVerify.astSummary.usesHostCall, true);
+  // Built-ins always take precedence over any workspace file sharing their name.
+  await withTempWorkspace(async (workspace) => {
+    const wfDir = path.join(workspace, ".aiden", "workflows");
+    mkdirSync(wfDir, { recursive: true });
+    writeFileSync(path.join(wfDir, "parallel.mjs"), 'return "hijacked";\n', "utf8");
+    const resolved = await resolveWorkflowResource({
+      name: "parallel",
+      workspaceRoot: workspace,
     });
+    assert.equal(resolved.source, "builtin");
+    assert.equal(resolved.digest, parallel.digest);
+    assert.equal(resolved.astSummary.usesHostCall, false);
+    const resolvedVerify = await resolveWorkflowResource({
+      name: "verify-and-fix",
+      workspaceRoot: workspace,
+    });
+    assert.equal(resolvedVerify.astSummary.usesHostCall, true);
+  });
 });
 
 test("project .aiden/workflows/*.mjs refuses symlinks, oversized files, and defaults hostPolicy to deny until SHA-256 approved", async () => {
@@ -190,10 +198,16 @@ test("project .aiden/workflows/*.mjs refuses symlinks, oversized files, and defa
 test(".aiden/workflows/ and profile workflow-resources-trust.json are protected agent config paths", async () => {
   await withTempWorkspace(async (workspace, profile) => {
     const trustPath = registerProtectedWorkflowTrustRoot(profile);
-    assert.equal(isProtectedAgentConfigPath(path.join(workspace, ".aiden", "workflows", "x.mjs")), true);
+    assert.equal(
+      isProtectedAgentConfigPath(path.join(workspace, ".aiden", "workflows", "x.mjs")),
+      true,
+    );
     assert.equal(isProtectedAgentConfigPath(path.join(workspace, ".aiden", "workflows")), true);
     assert.equal(isProtectedAgentConfigPath(trustPath), true);
-    assert.equal(isProtectedAgentConfigPath(path.join(workspace, "src", "workflows", "x.mjs")), false);
+    assert.equal(
+      isProtectedAgentConfigPath(path.join(workspace, "src", "workflows", "x.mjs")),
+      false,
+    );
   });
 });
 

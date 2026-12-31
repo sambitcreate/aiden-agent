@@ -13,13 +13,17 @@ import {
   Text,
   toast,
 } from "../ui";
-import { workspacesApi } from "../../lib/ipc";
+import { onNotification, workspacesApi } from "../../lib/ipc";
 import { noWorkspaceHome, workspaceChoices } from "../../lib/no-workspace";
 import { queryKeys } from "../../lib/queries";
 import type { Workspace } from "../../lib/types";
 import type { WorkspaceMemoryFactView } from "../../../main/services/workspace-memory-facts";
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
 
 function factDetails(fact: WorkspaceMemoryFactView): string {
   return [
@@ -37,7 +41,10 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
   // No workspace chats share one memory, listed once under their home record.
   const workspaces = React.useMemo(() => {
     const home = noWorkspaceHome(registry);
-    return [...(home ? [{ ...home, name: "No workspace chats" }] : []), ...workspaceChoices(registry)];
+    return [
+      ...(home ? [{ ...home, name: "No workspace chats" }] : []),
+      ...workspaceChoices(registry),
+    ];
   }, [registry]);
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = React.useState<string>();
@@ -54,6 +61,16 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
+  React.useEffect(() => {
+    if (!workspaceId) return;
+    return onNotification<{ workspaceId?: string }>("memory:changed", (event) => {
+      if (!event?.workspaceId || event.workspaceId === workspaceId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.workspaceMemoryFacts(workspaceId),
+        });
+      }
+    });
+  }, [queryClient, workspaceId]);
   const [pendingDelete, setPendingDelete] = React.useState<WorkspaceMemoryFactView>();
   const [deleting, setDeleting] = React.useState(false);
   const workspaceName = workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? "";
@@ -84,7 +101,11 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
       <FieldSet title="What Aiden remembers">
         <Field label="Workspace" description="Facts Aiden can recall in this workspace's chats.">
           <Select value={workspaceId} onValueChange={setSelectedId}>
-            <SelectTrigger size="small" aria-label="Workspace to show memories for" className="max-w-56">
+            <SelectTrigger
+              size="small"
+              aria-label="Workspace to show memories for"
+              className="max-w-56"
+            >
               <span className="min-w-0 truncate text-left">
                 <SelectValue />
               </span>
@@ -113,7 +134,9 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
               // again on every item but the last.
               <li key={fact.id} className="contents [&:not(:last-child)>*]:after:block">
                 <Field
-                  label={<span className="whitespace-pre-wrap break-words font-normal">{fact.text}</span>}
+                  label={
+                    <span className="whitespace-pre-wrap break-words font-normal">{fact.text}</span>
+                  }
                   description={factDetails(fact)}
                 >
                   <Button
@@ -144,7 +167,9 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
           if (!open && !deleting) setPendingDelete(undefined);
         }}
         title="Delete this memory?"
-        description={pendingDelete ? `“${pendingDelete.text}” will be removed for good.` : undefined}
+        description={
+          pendingDelete ? `“${pendingDelete.text}” will be removed for good.` : undefined
+        }
         confirmLabel={deleting ? "Deleting…" : "Delete"}
         confirmVariant="destructive"
         busy={deleting}

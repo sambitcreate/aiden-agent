@@ -40,7 +40,9 @@ export function appFrameRef(frame: FrameLike, mainFrameId: number | null): Named
 }
 
 /** The main frame's id of a web contents, or null when it can't be read. */
-export function mainFrameIdOf(contents: { mainFrame?: { frameTreeNodeId: number } } | null | undefined): number | null {
+export function mainFrameIdOf(
+  contents: { mainFrame?: { frameTreeNodeId: number } } | null | undefined,
+): number | null {
   try {
     const id = contents?.mainFrame?.frameTreeNodeId;
     return typeof id === "number" ? id : null;

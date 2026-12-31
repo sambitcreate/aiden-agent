@@ -10,13 +10,13 @@ import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
 test("a post-install store rejection reconciles as one committed renderer send", async (t) => {
   const directory = await temporaryDirectory(t, "aiden-append-reconcile-");
-  let rejectDirectorySyncAt: number | undefined;
+  const rejectDirectorySyncAtRef: { current?: number } = {};
   let directorySyncs = 0;
   const store = createChatStore(async () => directory, undefined, {
     syncFile: async () => undefined,
     syncDirectory: async () => {
       directorySyncs += 1;
-      if (directorySyncs === rejectDirectorySyncAt) {
+      if (directorySyncs === rejectDirectorySyncAtRef.current) {
         throw new Error("injected post-rename directory sync failure");
       }
     },
@@ -24,7 +24,7 @@ test("a post-install store rejection reconciles as one committed renderer send",
   const chat = await store.create({ title: "Reconcile append" });
   const messageId = "main-minted-message";
 
-  rejectDirectorySyncAt = directorySyncs + 2;
+  rejectDirectorySyncAtRef.current = directorySyncs + 2;
   const recovered = await appendChatMessageWithReconciliation({
     messageId,
     append: () =>

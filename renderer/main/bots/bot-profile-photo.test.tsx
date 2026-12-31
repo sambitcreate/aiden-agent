@@ -1,11 +1,21 @@
 import { installBotTestIpc, type BotTestIpcCall } from "./test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { BotRendererCanonicalPhoto } from "../../shared/bots";
-import { BotsView } from "../bots-view";
 import { mountWithBotRouter } from "./test-providers";
 import { botFixture } from "./test-fixtures";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("../bots-view");
 
 afterEach(cleanup);
 
@@ -49,18 +59,25 @@ function photoIpc(initial: BotRendererCanonicalPhoto | null) {
       return undefined;
     },
   });
-  return { calls, avatarSrc: () => document.querySelector<HTMLImageElement>("img")?.getAttribute("src") ?? null };
+  return {
+    calls,
+    avatarSrc: () => document.querySelector<HTMLImageElement>("img")?.getAttribute("src") ?? null,
+  };
 }
 
 /** Opens the look popover at the top of the Bot's settings and returns its photo buttons. */
 async function openPhotoMenu() {
   fireEvent.click(await screen.findByRole("button", { name: "Change Planner’s look" }));
   const popover = await screen.findByRole("dialog", { name: "Planner’s look" });
-  return within(popover).getAllByRole("button").filter((button) => /photo/u.test(button.textContent ?? ""));
+  return within(popover)
+    .getAllByRole("button")
+    .filter((button) => /photo/u.test(button.textContent ?? ""));
 }
 
 function pickFile(file: File) {
-  const input = document.querySelector<HTMLInputElement>('[data-bot-panel-hero] input[type="file"], [data-bot-settings-header] input[type="file"]');
+  const input = document.querySelector<HTMLInputElement>(
+    '[data-bot-panel-hero] input[type="file"], [data-bot-settings-header] input[type="file"]',
+  );
   assert.ok(input, "the photo picker is mounted");
   fireEvent.change(input, { target: { files: [file] } });
 }
@@ -71,7 +88,10 @@ test("Choose photo sends the picked PNG to the Bot and the avatar shows it", asy
   await waitFor(() => assert.equal(ipc.avatarSrc(), null));
 
   const items = await openPhotoMenu();
-  assert.deepEqual(items.map((item) => item.textContent), ["Choose photo", "Remove photo"]);
+  assert.deepEqual(
+    items.map((item) => item.textContent),
+    ["Choose photo", "Remove photo"],
+  );
   fireEvent.click(screen.getByRole("button", { name: "Choose photo" }));
   pickFile(new File([PNG_BYTES], "planner.png", { type: "image/png" }));
 
@@ -91,7 +111,10 @@ test("Remove photo removes the Bot's photo and the avatar falls back to its face
 
   await waitFor(() => assert.equal(ipc.avatarSrc(), null));
   const removals = ipc.calls.filter((call) => call.channel === "bots:photo:remove");
-  assert.deepEqual(removals.map((call) => call.args), [["bot-1"]]);
+  assert.deepEqual(
+    removals.map((call) => call.args),
+    [["bot-1"]],
+  );
   assert.equal(ipc.calls.filter((call) => call.channel === "bots:photo:set").length, 0);
 });
 

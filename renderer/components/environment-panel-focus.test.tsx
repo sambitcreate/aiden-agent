@@ -9,7 +9,14 @@ import {
   EnvironmentPanelLazyViewsContext,
   EnvironmentPanelProvider,
   EnvironmentWorkbench,
+  useEnvironmentActions,
+  useEnvironmentContextDetails,
+  useEnvironmentDockInset,
+  useEnvironmentGuards,
   useEnvironmentPanel,
+  useEnvironmentSubagents,
+  useEnvironmentSurface,
+  type EnvironmentActionsContextValue,
   type EnvironmentPanelContextValue,
 } from "./environment-panel";
 import { WorkspaceTerminalProvider } from "./terminal-drawer";
@@ -87,9 +94,14 @@ test("a background browser reveal restores its own chat without changing the for
   const current = await renderPanel();
   await act(async () => current().setActiveChat("first", "workspace"));
   await act(async () => current().showTools("files"));
-  await act(async () => emitBotTestNotification("browser:event", {
-    type: "show", workspaceId: "workspace", presentationChatId: "second", tabId: "page",
-  }));
+  await act(async () =>
+    emitBotTestNotification("browser:event", {
+      type: "show",
+      workspaceId: "workspace",
+      presentationChatId: "second",
+      tabId: "page",
+    }),
+  );
   assert.equal(current().tab, "files");
   await act(async () => current().setActiveChat("second", "workspace"));
   assert.equal(current().tab, "browser");
@@ -104,7 +116,10 @@ test("restoring a disabled Device tab falls back to the launcher without inventi
   window.localStorage.setItem("aiden-agent.environment.surface-state-version", "2");
   window.localStorage.setItem("aiden-agent.environment.open", "1");
   window.localStorage.setItem(`aiden-agent.environment.tab.${owner}`, "devices");
-  window.localStorage.setItem(`aiden-agent.environment.open-tabs-v1.${owner}`, JSON.stringify({ version: 1, tabs: ["devices"] }));
+  window.localStorage.setItem(
+    `aiden-agent.environment.open-tabs-v1.${owner}`,
+    JSON.stringify({ version: 1, tabs: ["devices"] }),
+  );
   const current = await renderPanel();
   await act(async () => current().setActiveChat("saved-chat", "workspace"));
   assert.equal(current().tab, "new-tab");
@@ -133,7 +148,9 @@ test("an upgraded installation migrates legacy unsuffixed Environment tabs once 
   const firstOwner = JSON.stringify(["workspace", "first"]);
   assert.equal(window.localStorage.getItem(`aiden-agent.environment.tab.${firstOwner}`), "files");
   assert.deepEqual(
-    JSON.parse(window.localStorage.getItem(`aiden-agent.environment.open-tabs-v1.${firstOwner}`) ?? "{}"),
+    JSON.parse(
+      window.localStorage.getItem(`aiden-agent.environment.open-tabs-v1.${firstOwner}`) ?? "{}",
+    ),
     { version: 1, tabs: ["files", "context"] },
   );
   assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
@@ -210,7 +227,11 @@ function renderWorkbenchWithLazySpies({
     onBrowserLoad();
     return {
       default: ({ workspaceId, active }: { workspaceId: string; active: boolean }) => (
-        <div data-testid="spy-browser-panel" data-workspace={workspaceId} data-active={String(active)} />
+        <div
+          data-testid="spy-browser-panel"
+          data-workspace={workspaceId}
+          data-active={String(active)}
+        />
       ),
     };
   });
@@ -218,7 +239,11 @@ function renderWorkbenchWithLazySpies({
     onDevicesLoad();
     return {
       default: ({ workspaceId, active }: { workspaceId: string; active: boolean }) => (
-        <div data-testid="spy-devices-panel" data-workspace={workspaceId} data-active={String(active)} />
+        <div
+          data-testid="spy-devices-panel"
+          data-workspace={workspaceId}
+          data-active={String(active)}
+        />
       ),
     };
   });
@@ -231,7 +256,9 @@ function renderWorkbenchWithLazySpies({
 
   return render(
     <QueryClientProvider client={createBotTestQueryClient()}>
-      <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, subagents: true, devices: true }}>
+      <AppCapabilitiesProvider
+        capabilities={{ ...DISABLED_APP_CAPABILITIES, subagents: true, devices: true }}
+      >
         <CommandSystemProvider>
           <WorkspaceProvider>
             <WorkspaceTerminalProvider>
@@ -255,7 +282,10 @@ function renderWorkbenchWithLazySpies({
 
 test("Browser and Devices lazy loaders stay dormant for a returning workspace until explicitly activated", async () => {
   window.localStorage.setItem("aiden-agent.workspaceId", RETURNING_WORKSPACE.id);
-  window.localStorage.setItem("aiden.environmentPanel.tabs", JSON.stringify(["browser", "devices"]));
+  window.localStorage.setItem(
+    "aiden.environmentPanel.tabs",
+    JSON.stringify(["browser", "devices"]),
+  );
   installBotTestIpc({
     "workspaces:list": () => [RETURNING_WORKSPACE],
     "settings:set": () => undefined,
@@ -470,4 +500,193 @@ test("cross-chat openSubagentForChat survives releaseSubagents, changedOwner, an
     await nextFrame();
   });
   assert.equal(panel.selectedSubagentRunId, null);
+});
+
+test("split environment panel slices isolate contextDetails, dockInset, and guard updates", async () => {
+  installBotTestIpc({
+    "workspaces:list": () => [RETURNING_WORKSPACE],
+    "workspace-artifacts:list": () => [],
+  });
+
+  const renders = {
+    actions: 0,
+    guards: 0,
+    dockInset: 0,
+    surface: 0,
+    contextDetails: 0,
+  };
+  let actionsRef!: EnvironmentActionsContextValue;
+
+  function ActionsConsumer() {
+    actionsRef = useEnvironmentActions();
+    renders.actions += 1;
+    return null;
+  }
+  function GuardsConsumer() {
+    useEnvironmentGuards();
+    renders.guards += 1;
+    return null;
+  }
+  function DockInsetConsumer() {
+    const inset = useEnvironmentDockInset();
+    renders.dockInset += 1;
+    return <span data-testid="dock-inset">{inset}</span>;
+  }
+  function SurfaceConsumer() {
+    const surface = useEnvironmentSurface();
+    renders.surface += 1;
+    return <span data-testid="tools-open">{surface.toolsOpen ? "open" : "closed"}</span>;
+  }
+  function ContextDetailsConsumer() {
+    const details = useEnvironmentContextDetails();
+    renders.contextDetails += 1;
+    return <span data-testid="context-chat">{details?.chat.id ?? "none"}</span>;
+  }
+
+  await act(async () => {
+    render(
+      <AppCapabilitiesProvider capabilities={CAPABILITIES}>
+        <QueryClientProvider client={createBotTestQueryClient()}>
+          <WorkspaceProvider>
+            <CommandSystemProvider>
+              <WorkspaceTerminalProvider>
+                <EnvironmentPanelProvider>
+                  <ActionsConsumer />
+                  <GuardsConsumer />
+                  <DockInsetConsumer />
+                  <SurfaceConsumer />
+                  <ContextDetailsConsumer />
+                </EnvironmentPanelProvider>
+              </WorkspaceTerminalProvider>
+            </CommandSystemProvider>
+          </WorkspaceProvider>
+        </QueryClientProvider>
+      </AppCapabilitiesProvider>,
+    );
+    await nextFrame();
+  });
+
+  await act(async () => {
+    actionsRef.setActiveChat("chat-d2", RETURNING_WORKSPACE.id);
+    await nextFrame();
+  });
+
+  const baseline = { ...renders };
+
+  await act(async () => {
+    actionsRef.setContextDetails({
+      chat: {
+        id: "chat-d2",
+        title: "Test",
+        workspaceId: RETURNING_WORKSPACE.id,
+        model: "gpt-test",
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [],
+      },
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      modelId: "gpt-test",
+      modelLabel: "GPT Test",
+      pressure: null,
+      compacting: false,
+    });
+  });
+
+  assert.equal(renders.contextDetails, baseline.contextDetails + 1);
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.guards, baseline.guards);
+  assert.equal(renders.dockInset, baseline.dockInset);
+  assert.equal(renders.surface, baseline.surface);
+
+  await act(async () => {
+    actionsRef.reportDesignDockInset(312);
+  });
+
+  assert.equal(screen.getByTestId("dock-inset").textContent, "312");
+  assert.equal(renders.dockInset, baseline.dockInset + 1);
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.guards, baseline.guards);
+  assert.equal(renders.surface, baseline.surface);
+  assert.equal(renders.contextDetails, baseline.contextDetails + 1);
+
+  await act(async () => {
+    actionsRef.setGitOperationBusy(true);
+  });
+
+  assert.equal(renders.guards, baseline.guards + 1);
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.dockInset, baseline.dockInset + 1);
+  assert.equal(renders.surface, baseline.surface);
+
+  await act(async () => {
+    actionsRef.showTools("files");
+  });
+
+  assert.equal(screen.getByTestId("tools-open").textContent, "open");
+  assert.equal(renders.surface, baseline.surface + 1);
+  assert.equal(renders.actions, baseline.actions);
+  assert.equal(renders.guards, baseline.guards + 1);
+  assert.equal(renders.dockInset, baseline.dockInset + 1);
+
+  await act(async () => {
+    actionsRef.setGitOperationBusy(false);
+  });
+});
+
+test("syncSubagents is idempotent when called repeatedly with unchanged owner and snapshots", async () => {
+  installBotTestIpc({
+    "workspaces:list": () => [RETURNING_WORKSPACE],
+    "workspace-artifacts:list": () => [],
+    "subagents:list": () => [],
+    "subagents:escalations": () => [],
+  });
+
+  let actionsRef!: EnvironmentActionsContextValue;
+  let subagentRenders = 0;
+  let lastSubagentViews: unknown;
+
+  function Consumer() {
+    actionsRef = useEnvironmentActions();
+    const subagents = useEnvironmentSubagents();
+    subagentRenders += 1;
+    lastSubagentViews = subagents.subagentViews;
+    return null;
+  }
+
+  await act(async () => {
+    render(
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppCapabilitiesProvider capabilities={CAPABILITIES} refresh={async () => CAPABILITIES}>
+          <WorkspaceProvider>
+            <WorkspaceTerminalProvider>
+              <CommandSystemProvider>
+                <EnvironmentPanelProvider>
+                  <Consumer />
+                </EnvironmentPanelProvider>
+              </CommandSystemProvider>
+            </WorkspaceTerminalProvider>
+          </WorkspaceProvider>
+        </AppCapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await nextFrame();
+  });
+
+  await act(async () => {
+    actionsRef.syncSubagents("chat-stable", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+
+  const rendersAfterFirstSync = subagentRenders;
+  const viewsAfterFirstSync = lastSubagentViews;
+
+  await act(async () => {
+    actionsRef.syncSubagents("chat-stable", RETURNING_WORKSPACE.id, [], []);
+    actionsRef.syncSubagents("chat-stable", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+
+  assert.equal(subagentRenders, rendersAfterFirstSync);
+  assert.equal(lastSubagentViews, viewsAfterFirstSync);
 });

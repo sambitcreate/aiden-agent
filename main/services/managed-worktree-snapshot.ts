@@ -7,7 +7,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { transferManagedWorktreeFile, type ManagedWorktreeRootIdentity } from "./managed-worktree-file-io.js";
+import {
+  transferManagedWorktreeFile,
+  type ManagedWorktreeRootIdentity,
+} from "./managed-worktree-file-io.js";
 import { syncDirectory } from "./durable-fs.js";
 
 const SNAPSHOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -234,7 +237,9 @@ export async function persistManagedWorktreeSnapshot(
   const dir = snapshotDir(root, snapshot.id);
   const record = { ...snapshot, state: snapshot.state ?? "ready" };
   validatedManifest(record, snapshot.id);
-  await fs.mkdir(path.join(dir, "files"), { recursive: true, mode: 0o700 });
+  const filesDir = path.join(dir, "files");
+  await fs.mkdir(filesDir, { recursive: true, mode: 0o700 });
+  await syncDirectory(filesDir);
   await persistJsonFile(manifestPath(dir), record);
 }
 
@@ -248,6 +253,7 @@ export async function captureProvisionedFile(
   worktreePath: string,
   relativePath: string,
   worktreeIdentity?: ManagedWorktreeRootIdentity,
+  options?: { syncDir?: boolean },
 ): Promise<ProvisionedFileSnapshot> {
   const normalized = normalizedRelativePath(relativePath);
   if (normalized === undefined) {
@@ -281,7 +287,9 @@ export async function captureProvisionedFile(
   const blobTarget = path.join(snapshotDirPath, blobPath);
   try {
     if (await pathExists(blobTarget)) {
-      const existing = createHash("sha256").update(await fs.readFile(blobTarget)).digest("hex");
+      const existing = createHash("sha256")
+        .update(await fs.readFile(blobTarget))
+        .digest("hex");
       if (existing !== copied.digest) {
         throw new ManagedWorktreeSnapshotError(
           "blob_corrupt",
@@ -290,7 +298,9 @@ export async function captureProvisionedFile(
       }
     } else {
       await fs.rename(temp, blobTarget);
-      await syncDirectory(path.dirname(blobTarget));
+      if (options?.syncDir !== false) {
+        await syncDirectory(path.dirname(blobTarget));
+      }
     }
   } finally {
     await fs.unlink(temp).catch(() => undefined);

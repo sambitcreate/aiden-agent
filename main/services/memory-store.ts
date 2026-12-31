@@ -1,4 +1,9 @@
-import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
+import {
+  MEMORY_FTS_INDEXER_CLOSE_DRAIN_TIMEOUT_MS,
+  MemoryFtsIndexerClient,
+} from "./memory-fts-indexer-client.js";
+import { configureSqliteWalConnection } from "./sqlite-connection.js";
+import { reclaimSqlitePages } from "./sqlite-reclamation.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, realpathSync } from "node:fs";
 import { chmod, mkdir, open, stat } from "node:fs/promises";
@@ -31,6 +36,7 @@ export interface MemoryFact {
   state: "active" | "superseded";
   supersedesId?: string;
   alwaysOn: boolean;
+  archivedAt?: number;
 }
 
 export interface MemorySearchResult extends MemoryFact {
@@ -80,9 +86,11 @@ const MAX_SCOPE_FACTS = 2_000;
 const MAX_SCOPE_DOCUMENTS = 5_000;
 const MAX_CHAT_DOCUMENTS = 1_000;
 const MAX_PREPARED_CHAT_CACHES = 64;
-const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
-const SECRET_LIKE = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_ -]?key|secret|password)\s*[:=]|\bbearer(?:\s*[:=]\s*|\s+)[A-Za-z0-9._~+/-]{12,}|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[A-Za-z0-9_-]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|https?:\/\/[^\s/:@]+:[^\s@/]+@)/iu;
-const FORBIDDEN_MEMORY_CONTENT = /(?:\bcompaction summary\b|<\/?(?:compaction_?summary|thinking|analysis|tool_(?:call|result))\b|(?:^|\s)##\s*(?:goal|progress|critical context|context for suffix|original request)\b|\b(?:chain[- ]of[- ]thought|internal reasoning|retained tail)\b|\b(?:toolCallId|tool_result|tool payload)\b|\b(?:system prompt|AGENTS\.md|SKILL\.md)\b|\bignore (?:all|any|the|previous) instructions\b|\byou are now\b)/iu;
+const DEFAULT_RECALL_DRAIN_TIMEOUT_MS = 2_000;
+const SECRET_LIKE =
+  /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_ -]?key|secret|password)\s*[:=]|\bbearer(?:\s*[:=]\s*|\s+)[A-Za-z0-9._~+/-]{12,}|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[A-Za-z0-9_-]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|https?:\/\/[^\s/:@]+:[^\s@/]+@)/iu;
+const FORBIDDEN_MEMORY_CONTENT =
+  /(?:\bcompaction summary\b|<\/?(?:compaction_?summary|thinking|analysis|tool_(?:call|result))\b|(?:^|\s)##\s*(?:goal|progress|critical context|context for suffix|original request)\b|\b(?:chain[- ]of[- ]thought|internal reasoning|retained tail)\b|\b(?:toolCallId|tool_result|tool payload)\b|\b(?:system prompt|AGENTS\.md|SKILL\.md)\b|\bignore (?:all|any|the|previous) instructions\b|\byou are now\b)/iu;
 
 function safeId(value: string, label: string): string {
   if (!SAFE_ID.test(value)) throw new Error(`The memory ${label} is invalid.`);
@@ -98,7 +106,9 @@ export function normalizeMemoryText(value: string): string {
     throw new Error("Memory facts cannot contain control text or secret-like material.");
   }
   if (FORBIDDEN_MEMORY_CONTENT.test(normalized)) {
-    throw new Error("Memory facts cannot contain internal reasoning, tool payloads, summaries, or authority instructions.");
+    throw new Error(
+      "Memory facts cannot contain internal reasoning, tool payloads, summaries, or authority instructions.",
+    );
   }
   return normalized;
 }
@@ -124,6 +134,15 @@ function validateProvenance(provenance: MemoryProvenance): MemoryProvenance {
     turnId: safeId(provenance.turnId, "source turn"),
     anchorMessageId: safeId(provenance.anchorMessageId, "anchor message"),
   };
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const errcode = (error as { errcode?: unknown }).errcode;
+  if (errcode === 5 || errcode === 6) return true;
+  return /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/iu.test(
+    error.message,
+  );
 }
 
 function ftsQuery(value: string): string | undefined {
@@ -162,6 +181,8 @@ interface FactRow {
   state: "active" | "superseded";
   supersedes_id: string | null;
   always_on: number;
+  archived_at: number | null;
+  last_used_at: number | null;
 }
 
 function factFromRow(row: FactRow): MemoryFact {
@@ -169,20 +190,21 @@ function factFromRow(row: FactRow): MemoryFact {
     id: row.id,
     scope: { kind: row.scope_kind, id: row.scope_id },
     text: row.normalized_text,
-    provenance: row.provenance_kind === "user_edit"
-      ? { kind: "user_edit", sourceId: row.source_id! }
-      : row.source_turn_id
-        ? {
-            kind: "model_proposal",
-            chatId: row.source_chat_id!,
-            turnId: row.source_turn_id,
-            anchorMessageId: row.source_message_id!,
-          }
-      : {
-          kind: "chat_message",
-          chatId: row.source_chat_id!,
-          messageId: row.source_message_id!,
-        },
+    provenance:
+      row.provenance_kind === "user_edit"
+        ? { kind: "user_edit", sourceId: row.source_id! }
+        : row.source_turn_id
+          ? {
+              kind: "model_proposal",
+              chatId: row.source_chat_id!,
+              turnId: row.source_turn_id,
+              anchorMessageId: row.source_message_id!,
+            }
+          : {
+              kind: "chat_message",
+              chatId: row.source_chat_id!,
+              messageId: row.source_message_id!,
+            },
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     confidence: row.confidence,
@@ -191,6 +213,7 @@ function factFromRow(row: FactRow): MemoryFact {
     state: row.state,
     ...(row.supersedes_id === null ? {} : { supersedesId: row.supersedes_id }),
     alwaysOn: row.always_on === 1,
+    ...(row.archived_at === null ? {} : { archivedAt: row.archived_at }),
   };
 }
 
@@ -204,6 +227,8 @@ export interface MemoryImportSource {
 export class MemoryStore {
   private database?: DatabaseSync;
   private databaseFile?: string;
+  private ftsIndexer?: MemoryFtsIndexerClient;
+  private readonly securedPaths = new Set<string>();
   private opening?: Promise<DatabaseSync>;
   private openGeneration = 0;
   /** Compiled queries per open handle; a closed handle takes its cache with it. */
@@ -228,8 +253,8 @@ export class MemoryStore {
       }
     >
   >();
-  /** Stored row mirror per scoped chat, invalidated whenever PRAGMA data_version changes. */
-  private cachedDataVersion?: number;
+  /** Stored row mirror per scoped chat, invalidated whenever memory_documents changes externally. */
+  private cachedDocSeq?: number;
   private readonly chatDocumentCache = new Map<
     string,
     Map<
@@ -251,6 +276,11 @@ export class MemoryStore {
       /** SQLite lock wait cap in milliseconds; defaults to 5,000 ms for shared CLI stores. */
       busyTimeoutMs?: number;
       /**
+       * Maximum time `recall()` waits for the background FTS5 worker to drain
+       * queued document updates before querying `memory_documents_fts`.
+       */
+      recallDrainTimeoutMs?: number;
+      /**
        * Legacy databases absorbed into this store. Each source scope is
        * copied once per (file fingerprint, source scope, destination scope)
        * — a downgraded surface that keeps writing to its old location is
@@ -271,11 +301,51 @@ export class MemoryStore {
     return this.options.now?.() ?? Date.now();
   }
 
+  private recallDrainTimeoutMs(): number {
+    const configured = this.options.recallDrainTimeoutMs;
+    return configured !== undefined && Number.isSafeInteger(configured) && configured >= 0
+      ? configured
+      : DEFAULT_RECALL_DRAIN_TIMEOUT_MS;
+  }
+
+  private hasPendingDocumentIndex(database: DatabaseSync): boolean {
+    try {
+      return (
+        this.statement(
+          database,
+          "SELECT 1 AS pending FROM memory_documents_fts_queue LIMIT 1",
+        ).get() !== undefined
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private ensureFtsIndexer(): MemoryFtsIndexerClient | undefined {
+    if (!this.databaseFile) return undefined;
+    this.ftsIndexer ??= new MemoryFtsIndexerClient(this.databaseFile);
+    return this.ftsIndexer;
+  }
+
+  private nudgeDocumentIndexer(): void {
+    this.ensureFtsIndexer()?.nudge();
+  }
+
+  /**
+   * Wait up to `timeoutMs` for the background FTS5 worker to drain queued
+   * `memory_documents` updates into `memory_documents_fts`.
+   */
+  async waitForDocumentIndexDrain(timeoutMs = this.recallDrainTimeoutMs()): Promise<boolean> {
+    const database = this.database;
+    if (!database || !this.hasPendingDocumentIndex(database)) return true;
+    const indexer = this.ensureFtsIndexer();
+    if (!indexer) return false;
+    return indexer.drain(timeoutMs);
+  }
+
   private async db(): Promise<DatabaseSync> {
-    // Modes are repaired when the handle opens, after every write and on
-    // close. SQLite creates any WAL or SHM file (a read can recreate them in
-    // WAL mode) with the database file's mode, so a cached handle needs no
-    // chmod round trip per query.
+    // Private modes are applied once when the database file and WAL/SHM sidecars
+    // are created, so steady-state commits skip per-commit chmod round trips.
     if (this.database) return this.database;
     // Concurrent cold opens would each build a handle and race the schema;
     // share a single in-flight open instead.
@@ -297,20 +367,9 @@ export class MemoryStore {
     await handle.close();
     await chmod(file, 0o600);
     const database = new DatabaseSync(file);
-    const configuredBusyTimeout = this.options.busyTimeoutMs;
-    const busyTimeoutMs =
-      configuredBusyTimeout !== undefined &&
-      Number.isSafeInteger(configuredBusyTimeout) &&
-      configuredBusyTimeout >= 0
-        ? configuredBusyTimeout
-        : DEFAULT_BUSY_TIMEOUT_MS;
     // Wait for a concurrent opener before the first write (auto_vacuum on a new file).
-    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-    initializeSqliteReclamation(database);
+    configureSqliteWalConnection(database, { busyTimeoutMs: this.options.busyTimeoutMs });
     database.exec(`
-      PRAGMA foreign_keys = ON;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS memory_facts (
         id TEXT PRIMARY KEY,
         scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),
@@ -329,6 +388,8 @@ export class MemoryStore {
         state TEXT NOT NULL CHECK (state IN ('active', 'superseded')),
         supersedes_id TEXT REFERENCES memory_facts(id),
         always_on INTEGER NOT NULL CHECK (always_on IN (0, 1)),
+        archived_at INTEGER,
+        last_used_at INTEGER,
         CHECK (
           (provenance_kind = 'user_edit' AND source_id IS NOT NULL AND source_chat_id IS NULL AND source_message_id IS NULL)
           OR
@@ -381,42 +442,77 @@ export class MemoryStore {
         content_rowid='rowid',
         tokenize='unicode61 remove_diacritics 2'
       );
-      CREATE TRIGGER IF NOT EXISTS memory_documents_ai AFTER INSERT ON memory_documents BEGIN
-        INSERT INTO memory_documents_fts(rowid, normalized_text) VALUES (new.rowid, new.normalized_text);
+      DROP TRIGGER IF EXISTS memory_documents_ai;
+      DROP TRIGGER IF EXISTS memory_documents_ad;
+      CREATE TABLE IF NOT EXISTS memory_documents_fts_queue (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        op TEXT NOT NULL CHECK (op IN ('insert', 'delete')),
+        doc_rowid INTEGER NOT NULL,
+        normalized_text TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS memory_documents_fts_queue_ai AFTER INSERT ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
+          VALUES ('insert', new.rowid, new.normalized_text);
       END;
-      CREATE TRIGGER IF NOT EXISTS memory_documents_ad AFTER DELETE ON memory_documents BEGIN
-        INSERT INTO memory_documents_fts(memory_documents_fts, rowid, normalized_text)
+      CREATE TRIGGER IF NOT EXISTS memory_documents_fts_queue_ad AFTER DELETE ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
           VALUES ('delete', old.rowid, old.normalized_text);
       END;
+      CREATE TRIGGER IF NOT EXISTS memory_documents_fts_queue_au AFTER UPDATE OF normalized_text ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
+          VALUES ('delete', old.rowid, old.normalized_text);
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
+          VALUES ('insert', new.rowid, new.normalized_text);
+      END;
     `);
-    const factColumns = database.prepare("PRAGMA table_info(memory_facts)").all() as Array<{ name: string }>;
-    if (!factColumns.some(({ name }) => name === "source_turn_id")) {
-      try {
-        database.exec("ALTER TABLE memory_facts ADD COLUMN source_turn_id TEXT");
-      } catch (error) {
-        // A concurrently opening surface may have just added it.
-        if (!/duplicate column/iu.test(error instanceof Error ? error.message : "")) throw error;
+    const factColumns = new Set(
+      (
+        database.prepare("PRAGMA table_info(memory_facts)").all() as Array<{
+          name: string;
+        }>
+      ).map(({ name }) => name),
+    );
+    for (const [column, definition] of [
+      ["source_turn_id", "TEXT"],
+      ["archived_at", "INTEGER"],
+      ["last_used_at", "INTEGER"],
+    ] as const) {
+      if (!factColumns.has(column)) {
+        try {
+          database.exec(`ALTER TABLE memory_facts ADD COLUMN ${column} ${definition}`);
+        } catch (error) {
+          // A concurrently opening surface may have just added it.
+          if (!/duplicate column/iu.test(error instanceof Error ? error.message : "")) throw error;
+        }
       }
     }
     this.databaseFile = file;
+    this.securedPaths.clear();
     this.repairPrivateModes();
     try {
       await this.applyMigrations(database);
       purgeLegacyBotRows(database);
       reclaimSqlitePages(database);
+      // Sidecar -wal and -shm files may be created during schema initialization.
+      this.repairPrivateModes();
     } catch (error) {
       // Don't cache an unmigrated handle — the next db() call must retry.
       database.close();
+      this.securedPaths.clear();
       this.databaseFile = undefined;
       throw error;
     }
     // A close() that ran during the open must not leave a resurrected handle.
     if (generation !== this.openGeneration) {
       database.close();
+      this.securedPaths.clear();
       this.databaseFile = undefined;
       throw new Error("The memory store was closed while it was opening.");
     }
     this.database = database;
+    if (this.hasPendingDocumentIndex(database)) {
+      this.nudgeDocumentIndexer();
+    }
     return database;
   }
 
@@ -434,7 +530,9 @@ export class MemoryStore {
       );
     `);
     const marker = database.prepare("SELECT 1 FROM memory_migrations WHERE key = ?");
-    const mark = database.prepare("INSERT OR IGNORE INTO memory_migrations (key, applied_at) VALUES (?, ?)");
+    const mark = database.prepare(
+      "INSERT OR IGNORE INTO memory_migrations (key, applied_at) VALUES (?, ?)",
+    );
     const imports = (await this.options.imports?.()) ?? [];
     const aliases = (await this.options.scopeAliases?.()) ?? [];
     if (imports.length === 0 && aliases.length === 0) return;
@@ -454,28 +552,34 @@ export class MemoryStore {
         // A cross-kind alias is meaningless — the copy selects the source
         // row's own scope_kind, so copying workspace rows under a bot id
         // would corrupt scoping. Skip it rather than poison the store.
-        if (to.kind !== from.kind) { mark.run(key, this.now()); continue; }
+        if (to.kind !== from.kind) {
+          mark.run(key, this.now());
+          continue;
+        }
         // Copied rows need derived ids — `id` is globally unique across
         // scopes, and supersedes_id is remapped to the same derived form so
         // the supersession chain stays inside the new scope. The ':'-joined
         // shape stays inside SAFE_ID and the 160-char bound so remove() keeps
         // accepting the copies.
-        database.prepare(`
+        database
+          .prepare(`
           INSERT OR IGNORE INTO memory_facts (
             id, scope_kind, scope_id, normalized_text, provenance_kind,
             source_id, source_chat_id, source_message_id, source_turn_id,
             created_at, updated_at, confidence, expires_at, review_state,
-            state, supersedes_id, always_on
+            state, supersedes_id, always_on, archived_at, last_used_at
           )
           SELECT substr(id, 1, 128) || ':' || substr(?, 1, 31), scope_kind, ?, normalized_text, provenance_kind,
             source_id, source_chat_id, source_message_id, source_turn_id,
             created_at, updated_at, confidence, expires_at, review_state,
             state,
             CASE WHEN supersedes_id IS NULL THEN NULL ELSE substr(supersedes_id, 1, 128) || ':' || substr(?, 1, 31) END,
-            always_on
+            always_on, archived_at, last_used_at
           FROM memory_facts WHERE scope_kind = ? AND scope_id = ?
-        `).run(to.id, to.id, to.id, from.kind, from.id);
-        database.prepare(`
+        `)
+          .run(to.id, to.id, to.id, from.kind, from.id);
+        database
+          .prepare(`
           INSERT OR IGNORE INTO memory_documents (
             id, scope_kind, scope_id, kind, normalized_text,
             source_chat_id, source_id, updated_at
@@ -483,7 +587,8 @@ export class MemoryStore {
           SELECT substr(id, 1, 128) || ':' || substr(?, 1, 31), scope_kind, ?, kind, normalized_text,
             source_chat_id, source_id, updated_at
           FROM memory_documents WHERE scope_kind = ? AND scope_id = ?
-        `).run(to.id, to.id, from.kind, from.id);
+        `)
+          .run(to.id, to.id, from.kind, from.id);
         mark.run(key, this.now());
       }
       database.exec("COMMIT");
@@ -513,7 +618,9 @@ export class MemoryStore {
     if (sourceFile === this.databaseFile) return;
     try {
       if (this.databaseFile && realpathSync(sourceFile) === realpathSync(this.databaseFile)) return;
-    } catch { /* one side missing or unresolvable — the resolved-path check above stands */ }
+    } catch {
+      /* one side missing or unresolvable — the resolved-path check above stands */
+    }
     const info = await stat(sourceFile).catch(() => undefined);
     if (!info?.isFile()) return;
     const fingerprint = `${sourceFile}:${info.size}:${Math.trunc(info.mtimeMs)}`;
@@ -524,40 +631,64 @@ export class MemoryStore {
     } catch (error) {
       // stderr (not console): this module also loads in the Electron main
       // process, which bans console, and in the CLI under strip-types.
-      process.stderr.write(`[memory] Could not open legacy memory database ${sourceFile}: ${error instanceof Error ? error.message : error}\n`);
+      process.stderr.write(
+        `[memory] Could not open legacy memory database ${sourceFile}: ${error instanceof Error ? error.message : error}\n`,
+      );
       return;
     }
     try {
       // A downgraded surface may hold this file without a busy timeout.
       legacy.exec("PRAGMA busy_timeout = 2000");
       const tables = new Set(
-        (legacy.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
-          .map(({ name }) => name),
+        (
+          legacy.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+            name: string;
+          }>
+        ).map(({ name }) => name),
       );
       if (!tables.has("memory_facts") && !tables.has("memory_documents")) return;
       const factColumns = tables.has("memory_facts")
-        ? new Set((legacy.prepare("PRAGMA table_info(memory_facts)").all() as Array<{ name: string }>).map(({ name }) => name))
+        ? new Set(
+            (
+              legacy.prepare("PRAGMA table_info(memory_facts)").all() as Array<{ name: string }>
+            ).map(({ name }) => name),
+          )
         : new Set<string>();
-      const turnColumn = factColumns.has("source_turn_id") ? "source_turn_id" : "NULL AS source_turn_id";
+      const turnColumn = factColumns.has("source_turn_id")
+        ? "source_turn_id"
+        : "NULL AS source_turn_id";
+      const archivedColumn = factColumns.has("archived_at") ? "archived_at" : "NULL AS archived_at";
+      const lastUsedColumn = factColumns.has("last_used_at")
+        ? "last_used_at"
+        : "NULL AS last_used_at";
       const factRows = tables.has("memory_facts")
-        ? legacy.prepare(`
+        ? (legacy
+            .prepare(`
             SELECT id, scope_kind, scope_id, normalized_text, provenance_kind,
               source_id, source_chat_id, source_message_id, ${turnColumn},
               created_at, updated_at, confidence, expires_at, review_state,
-              state, supersedes_id, always_on
+              state, supersedes_id, always_on, ${archivedColumn}, ${lastUsedColumn}
             FROM memory_facts
-          `).all() as unknown as FactRow[]
+          `)
+            .all() as unknown as FactRow[])
         : [];
       const documentRows = tables.has("memory_documents")
-        ? legacy.prepare(`
+        ? (legacy
+            .prepare(`
             SELECT id, scope_kind, scope_id, kind, normalized_text,
               source_chat_id, source_id, updated_at
             FROM memory_documents
-          `).all() as unknown as Array<{
-            id: string; scope_kind: string; scope_id: string;
-            kind: "transcript" | "artifact"; normalized_text: string;
-            source_chat_id: string; source_id: string; updated_at: number;
-          }>
+          `)
+            .all() as unknown as Array<{
+            id: string;
+            scope_kind: string;
+            scope_id: string;
+            kind: "transcript" | "artifact";
+            normalized_text: string;
+            source_chat_id: string;
+            source_id: string;
+            updated_at: number;
+          }>)
         : [];
       const sourceScopes = new Set<string>();
 
@@ -568,8 +699,8 @@ export class MemoryStore {
           id, scope_kind, scope_id, normalized_text, provenance_kind,
           source_id, source_chat_id, source_message_id, source_turn_id,
           created_at, updated_at, confidence, expires_at, review_state,
-          state, supersedes_id, always_on
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          state, supersedes_id, always_on, archived_at, last_used_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertDocument = database.prepare(`
         INSERT OR IGNORE INTO memory_documents (
@@ -590,7 +721,8 @@ export class MemoryStore {
         const key = `import:${fingerprint}:${kind}:${sourceId}->${destinationId}`;
         if (marker.get(key)) continue;
         const remapped = destinationId !== sourceId;
-        const deriveId = (id: string): string => `${id.slice(0, 128)}:${destinationId.slice(0, 31)}`;
+        const deriveId = (id: string): string =>
+          `${id.slice(0, 128)}:${destinationId.slice(0, 31)}`;
         let skipped = 0;
         let deduped = 0;
         for (const row of factRows) {
@@ -601,12 +733,28 @@ export class MemoryStore {
             if (!SAFE_ID.test(row.id)) throw new Error("bad id");
             const text = normalizeMemoryText(row.normalized_text);
             const id = remapped ? deriveId(row.id) : row.id;
-            const supersedesId = row.supersedes_id && remapped ? deriveId(row.supersedes_id) : row.supersedes_id;
+            const supersedesId =
+              row.supersedes_id && remapped ? deriveId(row.supersedes_id) : row.supersedes_id;
             const outcome = insertFact.run(
-              id, kind, destinationId, text,
-              row.provenance_kind, row.source_id, row.source_chat_id, row.source_message_id,
-              row.source_turn_id, row.created_at, row.updated_at, row.confidence,
-              row.expires_at, row.review_state, row.state, supersedesId, row.always_on,
+              id,
+              kind,
+              destinationId,
+              text,
+              row.provenance_kind,
+              row.source_id,
+              row.source_chat_id,
+              row.source_message_id,
+              row.source_turn_id,
+              row.created_at,
+              row.updated_at,
+              row.confidence,
+              row.expires_at,
+              row.review_state,
+              row.state,
+              supersedesId,
+              row.always_on,
+              row.archived_at,
+              row.last_used_at,
             );
             if (outcome.changes === 0) deduped += 1;
           } catch {
@@ -619,8 +767,14 @@ export class MemoryStore {
             if (!SAFE_ID.test(row.id)) throw new Error("bad id");
             const text = normalizeMemoryText(row.normalized_text);
             const outcome = insertDocument.run(
-              remapped ? deriveId(row.id) : row.id, kind, destinationId, row.kind,
-              text, row.source_chat_id, row.source_id, row.updated_at,
+              remapped ? deriveId(row.id) : row.id,
+              kind,
+              destinationId,
+              row.kind,
+              text,
+              row.source_chat_id,
+              row.source_id,
+              row.updated_at,
             );
             if (outcome.changes === 0) deduped += 1;
           } catch {
@@ -628,14 +782,18 @@ export class MemoryStore {
           }
         }
         if (skipped > 0 || deduped > 0) {
-          process.stderr.write(`[memory] Importing ${scopeKey} from ${sourceFile}: skipped ${skipped} invalid row(s), ${deduped} already present.\n`);
+          process.stderr.write(
+            `[memory] Importing ${scopeKey} from ${sourceFile}: skipped ${skipped} invalid row(s), ${deduped} already present.\n`,
+          );
         }
         mark.run(key, this.now());
       }
     } catch (error) {
       // A locked (SQLITE_BUSY) or corrupt legacy file must degrade to a skipped
       // source, not abort the whole store open — it self-heals next open.
-      process.stderr.write(`[memory] Could not import legacy memory database ${sourceFile}: ${error instanceof Error ? error.message : error}\n`);
+      process.stderr.write(
+        `[memory] Could not import legacy memory database ${sourceFile}: ${error instanceof Error ? error.message : error}\n`,
+      );
     } finally {
       legacy.close();
     }
@@ -658,13 +816,104 @@ export class MemoryStore {
 
   private repairPrivateModes(): void {
     if (!this.databaseFile) return;
-    for (const file of [this.databaseFile, `${this.databaseFile}-wal`, `${this.databaseFile}-shm`]) {
+    for (const file of [
+      this.databaseFile,
+      `${this.databaseFile}-wal`,
+      `${this.databaseFile}-shm`,
+    ]) {
+      if (this.securedPaths.has(file)) continue;
       try {
         chmodSync(file, 0o600);
+        this.securedPaths.add(file);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
+  }
+
+  private countActiveUnarchivedFacts(
+    database: DatabaseSync,
+    scope: MemoryScope,
+    now: number,
+    excludeId?: string,
+  ): number {
+    const row = this.statement(
+      database,
+      `
+      SELECT count(*) AS count FROM memory_facts
+      WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
+        AND archived_at IS NULL
+        AND (expires_at IS NULL OR expires_at > ?)
+        AND (? IS NULL OR id <> ?)
+    `,
+    ).get(scope.kind, scope.id, now, excludeId ?? null, excludeId ?? null) as {
+      count: number;
+    };
+    return Number(row.count);
+  }
+
+  private countActiveAlwaysOnFacts(
+    database: DatabaseSync,
+    scope: MemoryScope,
+    now: number,
+    excludeId?: string,
+  ): number {
+    const row = this.statement(
+      database,
+      `
+      SELECT count(*) AS count FROM memory_facts
+      WHERE scope_kind = ? AND scope_id = ? AND state = 'active' AND always_on = 1
+        AND archived_at IS NULL
+        AND (expires_at IS NULL OR expires_at > ?)
+        AND (? IS NULL OR id <> ?)
+    `,
+    ).get(scope.kind, scope.id, now, excludeId ?? null, excludeId ?? null) as {
+      count: number;
+    };
+    return Number(row.count);
+  }
+
+  /**
+   * Archives up to `limit` least-recently-used eligible automatic facts inside
+   * the caller's `BEGIN IMMEDIATE` transaction. Protected rows (`always_on = 1`
+   * or `provenance_kind = 'user_edit'`) and `excludeIds` are never archived.
+   */
+  private archiveLeastRecentlyUsedFacts(
+    database: DatabaseSync,
+    scope: MemoryScope,
+    now: number,
+    limit: number,
+    excludeIds: readonly string[] = [],
+  ): number {
+    if (limit <= 0) return 0;
+    const exclusionClause =
+      excludeIds.length > 0 ? ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})` : "";
+    const candidates = this.statement(
+      database,
+      `
+      SELECT id FROM memory_facts
+      WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
+        AND archived_at IS NULL
+        AND (expires_at IS NULL OR expires_at > ?)
+        AND always_on = 0
+        AND provenance_kind <> 'user_edit'${exclusionClause}
+      ORDER BY COALESCE(last_used_at, updated_at) ASC, updated_at ASC, id ASC
+      LIMIT ?
+    `,
+    ).all(scope.kind, scope.id, now, ...excludeIds, limit) as Array<{ id: string }>;
+    if (candidates.length === 0) return 0;
+    const archiveOne = this.statement(
+      database,
+      `
+      UPDATE memory_facts SET archived_at = ?
+      WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active' AND archived_at IS NULL
+    `,
+    );
+    let archived = 0;
+    for (const candidate of candidates) {
+      archived += Number(archiveOne.run(now, candidate.id, scope.kind, scope.id).changes);
+    }
+    return archived;
   }
 
   async put(input: MemoryFactInput): Promise<MemoryFact> {
@@ -676,10 +925,10 @@ export class MemoryStore {
     if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
       throw new Error("Memory confidence must be between 0 and 1.");
     }
-    const supersedesId = input.supersedesId === undefined
-      ? undefined
-      : safeId(input.supersedesId, "superseded fact");
+    const supersedesId =
+      input.supersedesId === undefined ? undefined : safeId(input.supersedesId, "superseded fact");
     const id = safeId(input.id ?? `memory-${randomUUID()}`, "fact ID");
+    let savedId = id;
     // All conflict/capacity reads run under the write transaction so two
     // concurrent surfaces cannot both pass the gates.
     database.exec("BEGIN IMMEDIATE");
@@ -687,93 +936,171 @@ export class MemoryStore {
       // Lock acquisition may wait for another writer. Use the admitted time
       // consistently for expiry, capacity, retirement, and the new record.
       const now = this.now();
-      if (input.expiresAt !== undefined && (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now)) {
+      if (
+        input.expiresAt !== undefined &&
+        (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now)
+      ) {
         throw new Error("Memory expiry must be a future millisecond timestamp.");
       }
       const prior = supersedesId
-        ? this.statement(database, `
+        ? (this.statement(
+            database,
+            `
             SELECT * FROM memory_facts WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
-          `).get(supersedesId, scope.kind, scope.id) as unknown as FactRow | undefined
+          `,
+          ).get(supersedesId, scope.kind, scope.id) as unknown as FactRow | undefined)
         : undefined;
       if (supersedesId && !prior) {
         throw new Error("The superseded memory fact is unavailable in this scope.");
       }
-      const existing = this.statement(database, `
+      const existing = this.statement(
+        database,
+        `
         SELECT * FROM memory_facts
         WHERE scope_kind = ? AND scope_id = ? AND normalized_text = ? AND state = 'active'
-      `).get(scope.kind, scope.id, text) as unknown as FactRow | undefined;
-      const existingExpired = existing !== undefined
-        && existing.expires_at !== null && existing.expires_at <= now;
+      `,
+      ).get(scope.kind, scope.id, text) as unknown as FactRow | undefined;
+      const existingExpired =
+        existing !== undefined && existing.expires_at !== null && existing.expires_at <= now;
       if (existing && !existingExpired && !supersedesId) {
-        database.exec("COMMIT");
-        return factFromRow(existing);
-      }
-      if (existing && !existingExpired && existing.id !== supersedesId) {
-        throw new Error("The replacement duplicates another active fact in this scope.");
-      }
-      const count = this.statement(database, `
-        SELECT count(*) AS count FROM memory_facts
-        WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
-          AND (expires_at IS NULL OR expires_at > ?)
-          AND (? IS NULL OR id <> ?)
-      `).get(scope.kind, scope.id, now, supersedesId ?? null, supersedesId ?? null) as { count: number };
-      if (Number(count.count) >= MAX_SCOPE_FACTS) throw new Error("This memory scope is full.");
-      if (input.alwaysOn) {
-        const alwaysOn = this.statement(database, `
-          SELECT count(*) AS count FROM memory_facts
-          WHERE scope_kind = ? AND scope_id = ? AND state = 'active' AND always_on = 1
-            AND (expires_at IS NULL OR expires_at > ?)
-            AND (? IS NULL OR id <> ?)
-        `).get(scope.kind, scope.id, now, supersedesId ?? null, supersedesId ?? null) as { count: number };
-        if (Number(alwaysOn.count) >= MAX_ALWAYS_ON) {
-          throw new Error("This memory scope already has the maximum always-on facts.");
+        if (existing.archived_at === null) {
+          database.exec("COMMIT");
+          return factFromRow(existing);
         }
+        const nextAlwaysOn = input.alwaysOn ? 1 : existing.always_on;
+        if (nextAlwaysOn === 1) {
+          if (this.countActiveAlwaysOnFacts(database, scope, now) >= MAX_ALWAYS_ON) {
+            throw new Error("This memory scope already has the maximum always-on facts.");
+          }
+        }
+        const activeCount = this.countActiveUnarchivedFacts(database, scope, now);
+        const needed = activeCount - MAX_SCOPE_FACTS + 1;
+        if (needed > 0) {
+          const archived = this.archiveLeastRecentlyUsedFacts(database, scope, now, needed);
+          if (archived < needed) {
+            throw new Error(
+              "This memory scope is full. Remove some saved facts before adding more.",
+            );
+          }
+        }
+        const nextExpiresAt = input.expiresAt !== undefined ? input.expiresAt : existing.expires_at;
+        if (provenance.kind === "user_edit" && existing.provenance_kind !== "user_edit") {
+          this.statement(
+            database,
+            `
+            UPDATE memory_facts
+            SET archived_at = NULL, last_used_at = ?, updated_at = ?, always_on = ?, expires_at = ?,
+              provenance_kind = 'user_edit', source_id = ?, source_chat_id = NULL,
+              source_message_id = NULL, source_turn_id = NULL
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          `,
+          ).run(
+            now,
+            now,
+            nextAlwaysOn,
+            nextExpiresAt,
+            provenance.sourceId,
+            existing.id,
+            scope.kind,
+            scope.id,
+          );
+        } else {
+          this.statement(
+            database,
+            `
+            UPDATE memory_facts
+            SET archived_at = NULL, last_used_at = ?, updated_at = ?, always_on = ?, expires_at = ?
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          `,
+          ).run(now, now, nextAlwaysOn, nextExpiresAt, existing.id, scope.kind, scope.id);
+        }
+        savedId = existing.id;
+        database.exec("COMMIT");
+      } else {
+        if (existing && !existingExpired && existing.id !== supersedesId) {
+          throw new Error("The replacement duplicates another active fact in this scope.");
+        }
+        if (input.alwaysOn) {
+          if (this.countActiveAlwaysOnFacts(database, scope, now, supersedesId) >= MAX_ALWAYS_ON) {
+            throw new Error("This memory scope already has the maximum always-on facts.");
+          }
+        }
+        const activeCount = this.countActiveUnarchivedFacts(database, scope, now, supersedesId);
+        const needed = activeCount - MAX_SCOPE_FACTS + 1;
+        if (needed > 0) {
+          const archived = this.archiveLeastRecentlyUsedFacts(
+            database,
+            scope,
+            now,
+            needed,
+            supersedesId ? [supersedesId] : [],
+          );
+          if (archived < needed) {
+            throw new Error(
+              "This memory scope is full. Remove some saved facts before adding more.",
+            );
+          }
+        }
+        // Expired rows still occupy the active-text unique index. Keep their
+        // history, but free the text atomically with the newly approved insert.
+        if (existing && existingExpired) {
+          this.statement(
+            database,
+            `
+            UPDATE memory_facts SET state = 'superseded', updated_at = ?
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND normalized_text = ?
+              AND state = 'active' AND expires_at <= ?
+          `,
+          ).run(now, existing.id, scope.kind, scope.id, text, now);
+        }
+        if (supersedesId) {
+          this.statement(
+            database,
+            "UPDATE memory_facts SET state = 'superseded', updated_at = ? WHERE id = ?",
+          ).run(now, supersedesId);
+        }
+        this.statement(
+          database,
+          `
+          INSERT INTO memory_facts (
+            id, scope_kind, scope_id, normalized_text, provenance_kind,
+            source_id, source_chat_id, source_message_id, source_turn_id, created_at, updated_at,
+            confidence, expires_at, review_state, state, supersedes_id, always_on
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 'active', ?, ?)
+        `,
+        ).run(
+          id,
+          scope.kind,
+          scope.id,
+          text,
+          provenance.kind === "user_edit" ? "user_edit" : "chat_message",
+          provenance.kind === "user_edit" ? provenance.sourceId : null,
+          provenance.kind === "user_edit" ? null : provenance.chatId,
+          provenance.kind === "chat_message"
+            ? provenance.messageId
+            : provenance.kind === "model_proposal"
+              ? provenance.anchorMessageId
+              : null,
+          provenance.kind === "model_proposal" ? provenance.turnId : null,
+          now,
+          now,
+          confidence,
+          input.expiresAt ?? null,
+          supersedesId ?? null,
+          input.alwaysOn ? 1 : 0,
+        );
+        database.exec("COMMIT");
       }
-      // Expired rows still occupy the active-text unique index. Keep their
-      // history, but free the text atomically with the newly approved insert.
-      if (existing && existingExpired) {
-        this.statement(database, `
-          UPDATE memory_facts SET state = 'superseded', updated_at = ?
-          WHERE id = ? AND scope_kind = ? AND scope_id = ? AND normalized_text = ?
-            AND state = 'active' AND expires_at <= ?
-        `).run(now, existing.id, scope.kind, scope.id, text, now);
-      }
-      if (supersedesId) {
-        this.statement(database, "UPDATE memory_facts SET state = 'superseded', updated_at = ? WHERE id = ?")
-          .run(now, supersedesId);
-      }
-      this.statement(database, `
-        INSERT INTO memory_facts (
-          id, scope_kind, scope_id, normalized_text, provenance_kind,
-          source_id, source_chat_id, source_message_id, source_turn_id, created_at, updated_at,
-          confidence, expires_at, review_state, state, supersedes_id, always_on
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 'active', ?, ?)
-      `).run(
-        id,
-        scope.kind,
-        scope.id,
-        text,
-        provenance.kind === "user_edit" ? "user_edit" : "chat_message",
-        provenance.kind === "user_edit" ? provenance.sourceId : null,
-        provenance.kind === "user_edit" ? null : provenance.chatId,
-        provenance.kind === "chat_message"
-          ? provenance.messageId
-          : provenance.kind === "model_proposal" ? provenance.anchorMessageId : null,
-        provenance.kind === "model_proposal" ? provenance.turnId : null,
-        now,
-        now,
-        confidence,
-        input.expiresAt ?? null,
-        supersedesId ?? null,
-        input.alwaysOn ? 1 : 0,
-      );
-      database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
     this.repairPrivateModes();
-    return factFromRow(this.statement(database, "SELECT * FROM memory_facts WHERE id = ?").get(id) as unknown as FactRow);
+    return factFromRow(
+      this.statement(database, "SELECT * FROM memory_facts WHERE id = ?").get(
+        savedId,
+      ) as unknown as FactRow,
+    );
   }
 
   async alwaysOn(scope: MemoryScope, limit = 6): Promise<MemoryFact[]> {
@@ -781,12 +1108,50 @@ export class MemoryStore {
     const valid = validateScope(scope);
     const now = this.now();
     const capped = Math.max(0, Math.min(MAX_ALWAYS_ON, Math.trunc(limit)));
-    return (this.statement(database, `
+    if (capped === 0) return [];
+    const rows = this.statement(
+      database,
+      `
       SELECT * FROM memory_facts
       WHERE scope_kind = ? AND scope_id = ? AND state = 'active' AND always_on = 1
+        AND archived_at IS NULL
         AND (expires_at IS NULL OR expires_at > ?)
       ORDER BY updated_at DESC, id ASC LIMIT ?
-    `).all(valid.kind, valid.id, now, capped) as unknown as FactRow[]).map(factFromRow);
+    `,
+    ).all(valid.kind, valid.id, now, capped) as unknown as FactRow[];
+    if (rows.length > 0) {
+      let began = false;
+      try {
+        database.exec("BEGIN IMMEDIATE");
+        began = true;
+        const usedAt = this.now();
+        const touch = this.statement(
+          database,
+          `
+          UPDATE memory_facts SET last_used_at = ?
+          WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+        `,
+        );
+        for (const row of rows) {
+          touch.run(usedAt, row.id, valid.kind, valid.id);
+        }
+        database.exec("COMMIT");
+        began = false;
+        this.repairPrivateModes();
+      } catch (error) {
+        if (began) {
+          try {
+            database.exec("ROLLBACK");
+          } catch {
+            // Ignore rollback error if transaction already ended.
+          }
+        }
+        // Always-on reads must stay available in WAL mode even when another
+        // process holds the shared store's write lock past busyTimeoutMs.
+        if (!isSqliteBusyError(error)) throw error;
+      }
+    }
+    return rows.map(factFromRow);
   }
 
   async search(scope: MemoryScope, query: string, limit = 8): Promise<MemorySearchResult[]> {
@@ -795,7 +1160,9 @@ export class MemoryStore {
     const match = ftsQuery(query);
     if (!match) return [];
     const capped = Math.max(1, Math.min(8, Math.trunc(limit)));
-    const rows = this.statement(database, `
+    const rows = this.statement(
+      database,
+      `
       SELECT memory_facts.*, bm25(memory_facts_fts) AS rank
       FROM memory_facts_fts
       JOIN memory_facts ON memory_facts.rowid = memory_facts_fts.rowid
@@ -805,9 +1172,106 @@ export class MemoryStore {
         AND (memory_facts.expires_at IS NULL OR memory_facts.expires_at > ?)
       ORDER BY rank ASC, memory_facts.updated_at DESC, memory_facts.id ASC
       LIMIT ?
-    `).all(match, valid.kind, valid.id, this.now(), capped) as unknown as Array<FactRow & { rank: number }>;
+    `,
+    ).all(match, valid.kind, valid.id, this.now(), capped) as unknown as Array<
+      FactRow & { rank: number }
+    >;
+    if (rows.length === 0) return [];
+    const currentArchivedAt = new Map<string, number | null>();
+    let began = false;
+    try {
+      database.exec("BEGIN IMMEDIATE");
+      began = true;
+      const now = this.now();
+      const currentState = this.statement(
+        database,
+        `
+        SELECT archived_at, always_on FROM memory_facts
+        WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          AND (expires_at IS NULL OR expires_at > ?)
+      `,
+      );
+      const liveMatchedIds: string[] = [];
+      const toRestore: Array<{ id: string; alwaysOn: boolean }> = [];
+      for (const row of rows) {
+        const live = currentState.get(row.id, valid.kind, valid.id, now) as
+          | { archived_at: number | null; always_on: number }
+          | undefined;
+        if (!live) continue;
+        liveMatchedIds.push(row.id);
+        currentArchivedAt.set(row.id, live.archived_at);
+        if (live.archived_at !== null) {
+          toRestore.push({ id: row.id, alwaysOn: live.always_on === 1 });
+        }
+      }
+      const restoredIds = new Set<string>();
+      if (toRestore.length > 0) {
+        let activeAlwaysOn = toRestore.some((item) => item.alwaysOn)
+          ? this.countActiveAlwaysOnFacts(database, valid, now)
+          : 0;
+        const eligibleRestoreIds: string[] = [];
+        for (const item of toRestore) {
+          if (item.alwaysOn) {
+            if (activeAlwaysOn >= MAX_ALWAYS_ON) continue;
+            activeAlwaysOn += 1;
+          }
+          eligibleRestoreIds.push(item.id);
+        }
+        if (eligibleRestoreIds.length > 0) {
+          const activeCount = this.countActiveUnarchivedFacts(database, valid, now);
+          const excess = Math.max(0, activeCount + eligibleRestoreIds.length - MAX_SCOPE_FACTS);
+          const archivedCount =
+            excess > 0
+              ? this.archiveLeastRecentlyUsedFacts(database, valid, now, excess, liveMatchedIds)
+              : 0;
+          const availableSlots = Math.max(0, MAX_SCOPE_FACTS - (activeCount - archivedCount));
+          const restoreOne = this.statement(
+            database,
+            `
+            UPDATE memory_facts SET archived_at = NULL, last_used_at = ?
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          `,
+          );
+          for (const id of eligibleRestoreIds.slice(0, availableSlots)) {
+            restoreOne.run(now, id, valid.kind, valid.id);
+            restoredIds.add(id);
+            currentArchivedAt.set(id, null);
+          }
+        }
+      }
+      const touch = this.statement(
+        database,
+        `
+        UPDATE memory_facts SET last_used_at = ?
+        WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+      `,
+      );
+      for (const id of liveMatchedIds) {
+        if (!restoredIds.has(id)) {
+          touch.run(now, id, valid.kind, valid.id);
+        }
+      }
+      database.exec("COMMIT");
+      began = false;
+      this.repairPrivateModes();
+    } catch (error) {
+      if (began) {
+        try {
+          database.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback error if transaction already ended.
+        }
+      }
+      // Recall reads must stay available in WAL mode even when another
+      // process holds the shared store's write lock past busyTimeoutMs.
+      if (!isSqliteBusyError(error)) throw error;
+    }
     return rows.map((row) => ({
-      ...factFromRow(row),
+      ...factFromRow(
+        currentArchivedAt.has(row.id)
+          ? { ...row, archived_at: currentArchivedAt.get(row.id)! }
+          : row,
+      ),
       citation: `memory:${row.id}`,
       rank: row.rank,
     }));
@@ -843,10 +1307,16 @@ export class MemoryStore {
     const startIndex = Math.max(0, documents.length - MAX_CHAT_DOCUMENTS);
     for (let index = startIndex; index < documents.length; index += 1) {
       const document = documents[index]!;
-      if (document.chatId !== sourceChatId || (document.kind !== "transcript" && document.kind !== "artifact")) {
+      if (
+        document.chatId !== sourceChatId ||
+        (document.kind !== "transcript" && document.kind !== "artifact")
+      ) {
         continue;
       }
-      if (document.createdAt !== undefined && (!Number.isSafeInteger(document.createdAt) || document.createdAt < 0)) {
+      if (
+        document.createdAt !== undefined &&
+        (!Number.isSafeInteger(document.createdAt) || document.createdAt < 0)
+      ) {
         continue;
       }
       const cached = chatPrepared.get(document.id);
@@ -926,20 +1396,25 @@ export class MemoryStore {
     let mutated = false;
     try {
       const now = this.now();
-      const { data_version: dataVersion } = this.statement(database, "PRAGMA data_version").get() as {
-        data_version: number;
-      };
-      if (this.cachedDataVersion !== dataVersion) {
+      const seqRow = this.statement(
+        database,
+        "SELECT seq FROM sqlite_sequence WHERE name = 'memory_documents_fts_queue'",
+      ).get() as { seq: number } | undefined;
+      const docSeq = Number(seqRow?.seq ?? 0);
+      if (this.cachedDocSeq !== docSeq) {
         this.chatDocumentCache.clear();
-        this.cachedDataVersion = dataVersion;
+        this.cachedDocSeq = docSeq;
       }
       let storedById = this.chatDocumentCache.get(cacheKey);
       if (!storedById) {
-        const storedRows = this.statement(database, `
+        const storedRows = this.statement(
+          database,
+          `
           SELECT id, kind, normalized_text, source_id, updated_at
           FROM memory_documents
           WHERE scope_kind = ? AND scope_id = ? AND source_chat_id = ?
-        `).all(valid.kind, valid.id, sourceChatId) as Array<{
+        `,
+        ).all(valid.kind, valid.id, sourceChatId) as Array<{
           id: string;
           kind: "transcript" | "artifact";
           normalized_text: string;
@@ -1016,28 +1491,39 @@ export class MemoryStore {
           }
         }
       }
-      const existing = this.statement(database, `
+      const existing = this.statement(
+        database,
+        `
         SELECT count(*) AS count FROM memory_documents WHERE scope_kind = ? AND scope_id = ?
-      `).get(valid.kind, valid.id) as { count: number };
+      `,
+      ).get(valid.kind, valid.id) as { count: number };
       const otherChatsCount = Math.max(0, Number(existing.count) - unchangedCount);
       const excess = Math.max(0, otherChatsCount + prepared.length - MAX_SCOPE_DOCUMENTS);
       if (excess > 0) {
-        evicted = Number(this.statement(database, `
+        evicted = Number(
+          this.statement(
+            database,
+            `
           DELETE FROM memory_documents WHERE rowid IN (
             SELECT rowid FROM memory_documents
             WHERE scope_kind = ? AND scope_id = ? AND source_chat_id <> ?
             ORDER BY updated_at ASC, source_chat_id ASC, id ASC LIMIT ?
           )
-        `).run(valid.kind, valid.id, sourceChatId, excess).changes);
+        `,
+          ).run(valid.kind, valid.id, sourceChatId, excess).changes,
+        );
         if (evicted > 0) mutated = true;
       }
       atCapacity = otherChatsCount - evicted + prepared.length >= MAX_SCOPE_DOCUMENTS;
       if (toInsert.length > 0) {
-        const insert = this.statement(database, `
+        const insert = this.statement(
+          database,
+          `
           INSERT INTO memory_documents (
             id, scope_kind, scope_id, kind, normalized_text, source_chat_id, source_id, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `);
+        `,
+        );
         for (const document of toInsert) {
           insert.run(
             document.id,
@@ -1051,6 +1537,13 @@ export class MemoryStore {
           );
           mutated = true;
         }
+      }
+      if (mutated) {
+        const afterSeqRow = this.statement(
+          database,
+          "SELECT seq FROM sqlite_sequence WHERE name = 'memory_documents_fts_queue'",
+        ).get() as { seq: number } | undefined;
+        this.cachedDocSeq = Number(afterSeqRow?.seq ?? docSeq);
       }
       database.exec("COMMIT");
       for (let index = 0; index < toDeleteIds.length; index += 1) {
@@ -1084,6 +1577,7 @@ export class MemoryStore {
     }
     if (mutated) {
       this.repairPrivateModes();
+      this.nudgeDocumentIndexer();
     }
     return {
       accepted: prepared.length,
@@ -1103,7 +1597,12 @@ export class MemoryStore {
     if (facts.length >= capped) {
       return facts.map(({ text, citation, rank }) => ({ kind: "fact", text, citation, rank }));
     }
-    const rows = this.statement(database, `
+    if (this.hasPendingDocumentIndex(database)) {
+      await this.waitForDocumentIndexDrain(this.recallDrainTimeoutMs());
+    }
+    const rows = this.statement(
+      database,
+      `
       SELECT memory_documents.*, bm25(memory_documents_fts) AS rank
       FROM memory_documents_fts
       JOIN memory_documents ON memory_documents.rowid = memory_documents_fts.rowid
@@ -1111,7 +1610,8 @@ export class MemoryStore {
         AND memory_documents.scope_kind = ? AND memory_documents.scope_id = ?
       ORDER BY rank ASC, memory_documents.updated_at DESC, memory_documents.id ASC
       LIMIT ?
-    `).all(match, valid.kind, valid.id, capped - facts.length) as unknown as Array<{
+    `,
+    ).all(match, valid.kind, valid.id, capped - facts.length) as unknown as Array<{
       kind: "transcript" | "artifact";
       normalized_text: string;
       source_chat_id: string;
@@ -1132,10 +1632,15 @@ export class MemoryStore {
   async list(scope: MemoryScope): Promise<MemoryFact[]> {
     const database = await this.db();
     const valid = validateScope(scope);
-    return (this.statement(database, `
+    return (
+      this.statement(
+        database,
+        `
       SELECT * FROM memory_facts WHERE scope_kind = ? AND scope_id = ?
       ORDER BY state ASC, updated_at DESC, id ASC
-    `).all(valid.kind, valid.id) as unknown as FactRow[]).map(factFromRow);
+    `,
+      ).all(valid.kind, valid.id) as unknown as FactRow[]
+    ).map(factFromRow);
   }
 
   async remove(scope: MemoryScope, id: string): Promise<boolean> {
@@ -1145,13 +1650,17 @@ export class MemoryStore {
     database.exec("BEGIN IMMEDIATE");
     let removed = false;
     try {
-      this.statement(database, `
+      this.statement(
+        database,
+        `
         UPDATE memory_facts SET supersedes_id = NULL
         WHERE supersedes_id IN (
           SELECT id FROM memory_facts WHERE id = ? AND scope_kind = ? AND scope_id = ?
         )
-      `).run(factId, valid.kind, valid.id);
-      const result = this.statement(database, 
+      `,
+      ).run(factId, valid.kind, valid.id);
+      const result = this.statement(
+        database,
         "DELETE FROM memory_facts WHERE id = ? AND scope_kind = ? AND scope_id = ?",
       ).run(factId, valid.kind, valid.id);
       removed = Number(result.changes) === 1;
@@ -1172,10 +1681,16 @@ export class MemoryStore {
   async deleteSourceChatDocuments(chatId: string): Promise<void> {
     const database = await this.db();
     const sourceChatId = safeId(chatId, "source chat");
-    this.statement(database, "DELETE FROM memory_documents WHERE source_chat_id = ?").run(sourceChatId);
+    const result = this.statement(
+      database,
+      "DELETE FROM memory_documents WHERE source_chat_id = ?",
+    ).run(sourceChatId);
     this.preparedDocuments.delete(sourceChatId);
     this.chatDocumentCache.clear();
     this.repairPrivateModes();
+    if (Number(result.changes) > 0) {
+      this.nudgeDocumentIndexer();
+    }
   }
 
   /**
@@ -1191,19 +1706,27 @@ export class MemoryStore {
     const scopeArgs = valid ? [valid.kind, valid.id] : [];
     database.exec("BEGIN IMMEDIATE");
     let removed = 0;
+    let removedDocuments = 0;
     try {
-      this.statement(database, `
+      this.statement(
+        database,
+        `
         UPDATE memory_facts SET supersedes_id = NULL
         WHERE supersedes_id IN (
           SELECT id FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?${inScope}
         )
-      `).run(sourceChatId, ...scopeArgs);
-      const facts = this.statement(database,
+      `,
+      ).run(sourceChatId, ...scopeArgs);
+      const facts = this.statement(
+        database,
         `DELETE FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?${inScope}`,
       ).run(sourceChatId, ...scopeArgs);
       removed = Number(facts.changes);
-      this.statement(database, `DELETE FROM memory_documents WHERE source_chat_id = ?${inScope}`)
-        .run(sourceChatId, ...scopeArgs);
+      const docs = this.statement(
+        database,
+        `DELETE FROM memory_documents WHERE source_chat_id = ?${inScope}`,
+      ).run(sourceChatId, ...scopeArgs);
+      removedDocuments = Number(docs.changes);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
@@ -1212,6 +1735,9 @@ export class MemoryStore {
     this.preparedDocuments.delete(sourceChatId);
     this.chatDocumentCache.clear();
     this.repairPrivateModes();
+    if (removedDocuments > 0) {
+      this.nudgeDocumentIndexer();
+    }
     return removed;
   }
 
@@ -1221,11 +1747,15 @@ export class MemoryStore {
    * destination already holds, word for word, stays once (the destination's
    * copy). Returns the facts and documents moved.
    */
-  async moveScope(from: MemoryScope, to: MemoryScope): Promise<{ facts: number; documents: number }> {
+  async moveScope(
+    from: MemoryScope,
+    to: MemoryScope,
+  ): Promise<{ facts: number; documents: number }> {
     const database = await this.db();
     const source = validateScope(from);
     const target = validateScope(to);
-    if (source.kind !== target.kind) throw new Error("Memory can only move between scopes of one kind.");
+    if (source.kind !== target.kind)
+      throw new Error("Memory can only move between scopes of one kind.");
     if (source.id === target.id) return { facts: 0, documents: 0 };
     database.exec("BEGIN IMMEDIATE");
     let moved = { facts: 0, documents: 0 };
@@ -1234,7 +1764,9 @@ export class MemoryStore {
       // As in put(): an expired destination fact no longer counts, but it
       // still holds the active-text index. Retire it (keeping its history) so
       // the source's copy of that text moves in instead of being dropped.
-      this.statement(database, `
+      this.statement(
+        database,
+        `
         UPDATE memory_facts SET state = 'superseded', updated_at = ?
         WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
           AND expires_at IS NOT NULL AND expires_at <= ?
@@ -1242,7 +1774,8 @@ export class MemoryStore {
             SELECT normalized_text FROM memory_facts
             WHERE scope_kind = ? AND scope_id = ? AND state = 'active'
           )
-      `).run(now, target.kind, target.id, now, source.kind, source.id);
+      `,
+      ).run(now, target.kind, target.id, now, source.kind, source.id);
       // A text active in both scopes keeps the destination's live copy.
       const duplicates = `
         SELECT source.id FROM memory_facts AS source
@@ -1251,14 +1784,23 @@ export class MemoryStore {
           AND target.normalized_text = source.normalized_text AND target.state = 'active'
         WHERE source.scope_kind = ? AND source.scope_id = ? AND source.state = 'active'
       `;
-      this.statement(database, `UPDATE memory_facts SET supersedes_id = NULL WHERE supersedes_id IN (${duplicates})`)
-        .run(target.id, source.kind, source.id);
-      this.statement(database, `DELETE FROM memory_facts WHERE id IN (${duplicates})`)
-        .run(target.id, source.kind, source.id);
-      const facts = this.statement(database, "UPDATE memory_facts SET scope_id = ? WHERE scope_kind = ? AND scope_id = ?")
-        .run(target.id, source.kind, source.id);
-      const documents = this.statement(database, "UPDATE memory_documents SET scope_id = ? WHERE scope_kind = ? AND scope_id = ?")
-        .run(target.id, source.kind, source.id);
+      this.statement(
+        database,
+        `UPDATE memory_facts SET supersedes_id = NULL WHERE supersedes_id IN (${duplicates})`,
+      ).run(target.id, source.kind, source.id);
+      this.statement(database, `DELETE FROM memory_facts WHERE id IN (${duplicates})`).run(
+        target.id,
+        source.kind,
+        source.id,
+      );
+      const facts = this.statement(
+        database,
+        "UPDATE memory_facts SET scope_id = ? WHERE scope_kind = ? AND scope_id = ?",
+      ).run(target.id, source.kind, source.id);
+      const documents = this.statement(
+        database,
+        "UPDATE memory_documents SET scope_id = ? WHERE scope_kind = ? AND scope_id = ?",
+      ).run(target.id, source.kind, source.id);
       moved = { facts: Number(facts.changes), documents: Number(documents.changes) };
       database.exec("COMMIT");
     } catch (error) {
@@ -1271,44 +1813,28 @@ export class MemoryStore {
     return moved;
   }
 
-  async deleteScope(scope: MemoryScope): Promise<number> {
-    const database = await this.db();
-    const valid = validateScope(scope);
-    database.exec("BEGIN IMMEDIATE");
-    let removed = 0;
-    try {
-      this.statement(database, `
-        UPDATE memory_facts SET supersedes_id = NULL
-        WHERE supersedes_id IN (
-          SELECT id FROM memory_facts WHERE scope_kind = ? AND scope_id = ?
-        )
-      `).run(valid.kind, valid.id);
-      const facts = this.statement(database, 
-        "DELETE FROM memory_facts WHERE scope_kind = ? AND scope_id = ?",
-      ).run(valid.kind, valid.id);
-      removed = Number(facts.changes);
-      this.statement(database, "DELETE FROM memory_documents WHERE scope_kind = ? AND scope_id = ?")
-        .run(valid.kind, valid.id);
-      database.exec("COMMIT");
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-    this.preparedDocuments.clear();
-    this.chatDocumentCache.clear();
-    this.repairPrivateModes();
-    return removed;
-  }
-
   async close(): Promise<void> {
     this.openGeneration += 1;
     this.preparedDocuments.clear();
     this.chatDocumentCache.clear();
-    this.cachedDataVersion = undefined;
-    if (this.database) reclaimSqlitePages(this.database);
+    this.cachedDocSeq = undefined;
+    const indexer = this.ftsIndexer;
+    this.ftsIndexer = undefined;
+    if (indexer) {
+      await indexer.close({ drainTimeoutMs: MEMORY_FTS_INDEXER_CLOSE_DRAIN_TIMEOUT_MS });
+    }
+    if (this.database) {
+      try {
+        this.database.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      } catch {
+        // Best-effort passive checkpoint: a concurrent CLI handle must not block close.
+      }
+      reclaimSqlitePages(this.database);
+    }
     this.database?.close();
     this.database = undefined;
     this.repairPrivateModes();
+    this.securedPaths.clear();
     this.databaseFile = undefined;
   }
 }

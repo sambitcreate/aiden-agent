@@ -2,8 +2,19 @@
 
 import { configStore } from "../config-store.js";
 import { chatStore } from "../chat-store.js";
+import { chatActivityRegistry } from "../chat-activity.js";
 import { approvalCeilingOf, currentWorkspaceApproval } from "../approval-gate/run-approval.js";
 import { ipcMain, logger } from "../../platform.js";
+import { peekLoadedSubsystem } from "../../loaded-subsystems.js";
+import { hostRunRegistry } from "../host-runs-main.js";
+import { backgroundJobs, onBackgroundJobsChange } from "../follow-through/follow-through-main.js";
+import { noticeDelivery } from "../follow-through/notice-delivery-main.js";
+import {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+} from "../subagents/background-subagent-main.js";
+import { subagentRuntimeRegistry } from "../subagents/child-agent-runtime.js";
+import { createChildChatWorkLedger } from "./child-chat-work-ledger.js";
 import { ChildChatRefusal, ChildChats } from "./child-chats.js";
 import { botLeadCeiling, botStartPlace } from "./bot-lead.js";
 import { botStore } from "../bot-store.js";
@@ -17,7 +28,8 @@ async function remote() {
 
 export const childChatCompletions = new ChildChatCompletions({
   links: chatLinks,
-  post: async (post) => (await import("../follow-through/notice-delivery-main.js")).noticeDelivery.post(post),
+  post: async (post) =>
+    (await import("../follow-through/notice-delivery-main.js")).noticeDelivery.post(post),
   lastReply: async (chatId) => {
     const { chats } = await (await remote()).aidenChatOrchestrationServices();
     const window = await chats.messagesWindow(chatId, { limit: 5 });
@@ -28,7 +40,9 @@ export const childChatCompletions = new ChildChatCompletions({
     if (!(await botStore.get(botId))) return { kind: "dropped", reason: "bot-gone", gone: true };
     const { botSessionRuntime } = await import("../bot-runtime/bot-session-main.js");
     try {
-      const { submissionId } = await (await botSessionRuntime()).send(botId, { text, requestId, label, ifNotInterrupted: true });
+      const { submissionId } = await (
+        await botSessionRuntime()
+      ).send(botId, { text, requestId, label, ifNotInterrupted: true });
       return { kind: "queued", messageId: submissionId };
     } catch (error) {
       // Paused, interrupted, out of budget or without a model: it stays owed and goes with the next ending or start.
@@ -42,12 +56,44 @@ export const childChatCompletions = new ChildChatCompletions({
   },
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   now: () => Date.now(),
-  onError: (error) => logger.warn("chat-orchestration", "Could not tell a lead chat that a started chat ended.", error),
+  onError: (error) =>
+    logger.warn(
+      "chat-orchestration",
+      "Could not tell a lead chat that a started chat ended.",
+      error,
+    ),
+});
+
+export const childChatWorkLedger = createChildChatWorkLedger({
+  listSubagentRunsForChat: (chatId) => backgroundSubagentMain.listRunsForChat(chatId),
+  hasPendingSubagentNotice: (chatId) => backgroundSubagentNoticesMain.hasPending(chatId),
+  hasPendingNoticeDelivery: (chatId) => noticeDelivery.hasPending(chatId),
+  listBackgroundJobs: (chatId) => backgroundJobs.list(chatId),
+  currentHostRunForChat: (chatId) => hostRunRegistry.currentRunForChat(chatId),
+  hostRunSummary: (runId) => hostRunRegistry.summary(runId),
+  onHostRunChange: (listener) => hostRunRegistry.onChange(listener),
+  onSubagentSnapshot: (listener) => backgroundSubagentMain.onSnapshot(listener),
+  onSubagentNoticeChange: (listener) => backgroundSubagentNoticesMain.onChange(listener),
+  onNoticeDeliveryChange: (listener) => noticeDelivery.onChange(listener),
+  onBackgroundJobsChange: (listener) => onBackgroundJobsChange(listener),
+  cancelHostRun: (runId) => peekLoadedSubsystem("llmClient")?.cancel(runId, "user_stop") ?? false,
+  stopSubagentRun: async (scope, runId) => {
+    const result = await backgroundSubagentMain.stopForChat(scope, runId);
+    return result?.changed === true;
+  },
+  markSubagentStoppedByCaller: (scope, runId) =>
+    backgroundSubagentNoticesMain.markStoppedByCaller(scope, runId),
+  abortChatSubagents: (chatId) => {
+    chatActivityRegistry.settleBackgroundSubagentsForChat(chatId);
+    subagentRuntimeRegistry.abortChat(chatId);
+  },
+  stopBackgroundJobsForChat: (chatId) => backgroundJobs.stopChat(chatId, "agent"),
 });
 
 export const childChats = new ChildChats({
   services: async () => (await remote()).aidenChatOrchestrationServices(),
   links: chatLinks,
+  workLedger: childChatWorkLedger,
   lead: async (leadChatId) => {
     const meta = await chatStore.getMeta(leadChatId);
     if (meta?.botId) {
@@ -72,16 +118,25 @@ export const childChats = new ChildChats({
         workspacePolicy: (id) => currentWorkspaceApproval(configStore, id),
         // The person's list for this Bot, in its Profile (docs/bots-start-chats.md).
         allowed: async (botId, workspace) =>
-          (await import("../bot-workspace-chats/tool-main.js")).botMayStartChatsIn(botId, workspace),
+          (await import("../bot-workspace-chats/tool-main.js")).botMayStartChatsIn(
+            botId,
+            workspace,
+          ),
       },
       lead,
       workspaceId,
     ),
   answerIn: async () => `Aiden on ${await (await remote()).aidenHostDisplayName()}`,
   discardWorktree: async (workspaceId) => {
-    const { workspaceWorktreeApplicationService } = await import("../workspace-worktree-application-service-main.js");
+    const { workspaceWorktreeApplicationService } =
+      await import("../workspace-worktree-application-service-main.js");
     // Main itself removes it: no window or device owns this operation, so nothing invalidates it.
-    await workspaceWorktreeApplicationService.remove({ isDestroyed: () => false, onInvalidated: () => () => undefined }, workspaceId, undefined, { force: false });
+    await workspaceWorktreeApplicationService.remove(
+      { isDestroyed: () => false, onInvalidated: () => () => undefined },
+      workspaceId,
+      undefined,
+      { force: false },
+    );
   },
   onRunEnded: (event) => void childChatCompletions.runEnded(event),
   onChanged: (leadChatId) => childChatsChanged(leadChatId),
@@ -95,6 +150,7 @@ export function childChatsChanged(leadChatId: string): void {
 /** The person wrote in a started chat: it is theirs now. */
 export async function personTookOverStartedChat(chatId: string): Promise<void> {
   await markPersonTookOver(chatId);
+  childChats.personTookOver(chatId);
   const lead = chatLinks.get(chatId)?.leadChatId;
   if (lead) childChatsChanged(lead);
 }
@@ -119,7 +175,14 @@ export function leadChatResumed(chatId: string): void {
 /** The Bot's own conversations that lead chats it started. */
 async function botLeadChats(botId: string): Promise<string[]> {
   await chatLinks.restore();
-  return [...new Set(chatLinks.all().filter((link) => link.leadBotId === botId).map((link) => link.leadChatId))];
+  return [
+    ...new Set(
+      chatLinks
+        .all()
+        .filter((link) => link.leadBotId === botId)
+        .map((link) => link.leadChatId),
+    ),
+  ];
 }
 
 /**
@@ -132,7 +195,9 @@ export async function botStopped(botId: string): Promise<void> {
 
 /** Every chat this Bot started, newest first, for its Profile. */
 export async function botStartedChats(botId: string) {
-  const views = (await Promise.all((await botLeadChats(botId)).map((leadChatId) => childChats.list(leadChatId)))).flat();
+  const views = (
+    await Promise.all((await botLeadChats(botId)).map((leadChatId) => childChats.list(leadChatId)))
+  ).flat();
   const created = new Map(chatLinks.all().map((link) => [link.childChatId, link.createdAt]));
   return views.sort((a, b) => (created.get(b.chatId) ?? 0) - (created.get(a.chatId) ?? 0));
 }

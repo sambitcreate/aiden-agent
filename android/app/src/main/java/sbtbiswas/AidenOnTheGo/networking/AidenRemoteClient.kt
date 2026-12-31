@@ -108,6 +108,7 @@ class AidenRemoteClient(
     private data class ConditionalResponse(val etag: String, val bytes: ByteArray)
     private val conditionalResponses = linkedMapOf<String, ConditionalResponse>()
     @Volatile private var speechRequestGzipSupported = false
+    @Volatile private var workspaceFileByPathUnsupported = false
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -169,7 +170,6 @@ class AidenRemoteClient(
             trust: AidenPairingTrust?,
             endpoint: String
         ): OkHttpClient {
-            val expectedHost = endpoint.toHttpUrlOrNull()?.host
             val builder = OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
@@ -177,15 +177,39 @@ class AidenRemoteClient(
                 .followRedirects(false)
                 .followSslRedirects(false)
 
+            val trustManager = pairedServerTrustManager(serverSpkiSha256, trust, endpoint)
+            val sslContext = SSLContext.getInstance("TLS")
+            sslContext.init(null, arrayOf(trustManager), SecureRandom())
+            builder.sslSocketFactory(sslContext.socketFactory, trustManager)
+            return builder.build()
+        }
+
+        /**
+         * The paired-client trust manager: pinned SPKI, pinned CA or system roots, and host check.
+         * Client certificates are refused because the app never authenticates with one. Internal so
+         * the fail-closed client-certificate branch is covered directly by JVM tests.
+         *
+         * Android Lint flags custom X509TrustManager objects unless it can see the verification
+         * itself; this one delegates to [AidenServerTrust.evaluate] for pinned SPKI and CA/system
+         * roots, so the suppression is scoped to this factory.
+         */
+        @android.annotation.SuppressLint("CustomX509TrustManager")
+        internal fun pairedServerTrustManager(
+            serverSpkiSha256: String,
+            trust: AidenPairingTrust?,
+            endpoint: String
+        ): X509TrustManager {
+            val expectedHost = endpoint.toHttpUrlOrNull()?.host
             val trustPolicy = if (trust?.mode == "private-ca" && !trust.caCertificateDerBase64.isNullOrEmpty()) {
                 val caBytes = Base64.getDecoder().decode(trust.caCertificateDerBase64)
                 AidenServerTrustPolicy.PrivateCA(caBytes)
             } else {
                 AidenServerTrustPolicy.System
             }
-
-            val trustManager = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            return object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    throw CertificateException("Client certificates are not used")
+                }
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     if (chain.isNullOrEmpty()) throw CertificateException("Empty certificate chain")
                     if (expectedHost.isNullOrEmpty()) throw CertificateException("The paired address has no host")
@@ -207,11 +231,6 @@ class AidenRemoteClient(
                 }
                 override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
             }
-
-            val sslContext = SSLContext.getInstance("TLS")
-            sslContext.init(null, arrayOf(trustManager), SecureRandom())
-            builder.sslSocketFactory(sslContext.socketFactory, trustManager)
-            return builder.build()
         }
 
         /**
@@ -318,10 +337,8 @@ class AidenRemoteClient(
             if (!response.isSuccessful) {
                 val error = parseError(response.code, responseBytes)
                 if (response.code == 400 && error.isDecodedEnvelope && error.body.code == AidenRemoteErrorCode.INVALID_REQUEST) {
-                    if (deviceType == AidenDeviceType.ANDROID_PHONE || deviceType == AidenDeviceType.ANDROID_TABLET) {
-                        throw AidenPairingBootstrapException.AndroidPairingUnsupported
-                    }
-                    // Retry with legacy four-field shape
+                    // Retry with the frozen four-field shape (never dropping the Android
+                    // identity). A host that predates Android pairing still refuses it.
                     val legacyRequestObj = PairingExchangeRequest(
                         secret = bootstrap.secret,
                         deviceName = deviceName,
@@ -341,7 +358,15 @@ class AidenRemoteClient(
                     val retryResponse = client.newCall(retryRequest).await()
                     val retryBytes = retryResponse.body?.bytes() ?: throw AidenRemoteClientException.InvalidResponse()
                     if (!retryResponse.isSuccessful) {
-                        throw parseError(retryResponse.code, retryBytes)
+                        val retryError = parseError(retryResponse.code, retryBytes)
+                        if ((deviceType == AidenDeviceType.ANDROID_PHONE || deviceType == AidenDeviceType.ANDROID_TABLET) &&
+                            retryResponse.code == 400 &&
+                            retryError.isDecodedEnvelope &&
+                            retryError.body.code == AidenRemoteErrorCode.INVALID_REQUEST
+                        ) {
+                            throw AidenPairingBootstrapException.AndroidPairingUnsupported
+                        }
+                        throw retryError
                     }
                     AidenRawJsonDuplicateKeyScanner.validate(retryBytes)
                     return@withContext jsonParser.decodeFromString<AidenPairingExchange>(String(retryBytes, Charsets.UTF_8))
@@ -1184,18 +1209,6 @@ class AidenRemoteClient(
         botScope = AidenBotPrivateResponseScope.ChatProjection
     ) { bytes -> decode(bytes) }
 
-    suspend fun updateChat(
-        id: String,
-        revision: String,
-        title: String
-    ): AidenChat = executeRequest(
-        "/chats/$id",
-        method = "PATCH",
-        ifMatchRevision = revision,
-        bodyJson = json.encodeToString(ChatUpdateRequest(title = title)),
-        botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes -> decode(bytes) }
-
     suspend fun removeChat(id: String, revision: String) =
         executeRequest<Unit>(
             "/chats/$id",
@@ -1273,20 +1286,6 @@ class AidenRemoteClient(
             snoozedUntil = result.snoozedUntil
         )
     }
-
-    suspend fun moveChat(
-        id: String,
-        revision: String,
-        workspaceId: String,
-        idempotencyKey: UUID = UUID.randomUUID()
-    ): AidenChat = executeRequest(
-        "/chats/$id/move",
-        method = "POST",
-        ifMatchRevision = revision,
-        idempotencyKey = idempotencyKey,
-        bodyJson = json.encodeToString(ChatMoveRequest(workspaceId = workspaceId)),
-        botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes -> decode(bytes) }
 
     /**
      * Revision 53 (`chat:new-worktree`, with `git:write`): the Mac makes a worktree named from
@@ -1808,7 +1807,7 @@ class AidenRemoteClient(
         onOpen = onOpen
     )
 
-    // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
+    // --- Contract revision 24: runs started on the Mac or by the scheduler ---
 
     /** Revision 73 (`runs:prompt-snapshot`): direct pending approval/question snapshot for a chat's active run. */
     suspend fun currentRunPendingPrompt(chatId: String): AidenCurrentRunPrompt {
@@ -3088,11 +3087,23 @@ class AidenRemoteClient(
         AidenScheduledTaskValidation.tasks(resp.tasks)
     }
 
-    suspend fun scheduledTask(id: String): AidenScheduledTask = executeRequest("/scheduled-tasks/$id") { bytes ->
-        decodeScheduledTask(bytes)
+    suspend fun scheduledSettings(): AidenScheduledSettings = executeRequest("/scheduled-tasks/settings") { bytes ->
+        json.decodeFromString<AidenScheduledSettings>(String(bytes, Charsets.UTF_8))
     }
 
-    // --- Revision 76: Mobile Push Registration ---
+    suspend fun updateScheduledSettings(
+        revision: String,
+        mutation: AidenScheduledSettingsMutation
+    ): AidenScheduledSettings = executeRequest(
+        "/scheduled-tasks/settings",
+        method = "PATCH",
+        bodyJson = json.encodeToString(AidenScheduledSettingsMutation.serializer(), mutation),
+        ifMatchRevision = revision
+    ) { bytes ->
+        json.decodeFromString<AidenScheduledSettings>(String(bytes, Charsets.UTF_8))
+    }
+
+    // --- Revision 75: Mobile Push Registration ---
     @kotlinx.serialization.Serializable
     data class PushPreferencesRequest(
         val needsAnswer: Boolean,
@@ -3291,6 +3302,28 @@ class AidenRemoteClient(
 
     suspend fun workspaceLinkedFile(workspaceId: String, reference: String): AidenWorkspaceFileDocument {
         val path = AidenWorkspaceFileLink.path(reference) ?: throw AidenRemoteClientException.InvalidResponse()
+        if (!workspaceFileByPathUnsupported) {
+            try {
+                val encodedPath = URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
+                return executeRequest(
+                    "/workspaces/$workspaceId/files/by-path?path=$encodedPath",
+                    maximumResponseBytes = AidenRemoteProtocol.MAX_FILE_JSON_BODY_BYTES
+                ) { bytes ->
+                    val doc = json.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
+                    AidenWorkspaceEnvironmentValidation.validatedSave(doc, path)
+                }
+            } catch (error: AidenRemoteClientException.Server) {
+                if (error.statusCode == 404 && error.body.code == AidenRemoteErrorCode.NOT_FOUND) {
+                    workspaceFileByPathUnsupported = true
+                } else {
+                    throw error
+                }
+            }
+        }
+        return workspaceLinkedFileLegacyWalk(workspaceId, path)
+    }
+
+    private suspend fun workspaceLinkedFileLegacyWalk(workspaceId: String, path: String): AidenWorkspaceFileDocument {
         val parts = path.split("/")
         var directory: String? = null
         var requests = 0
@@ -3324,8 +3357,6 @@ class AidenRemoteClient(
             AidenWorkspaceEnvironmentValidation.validatedPage(index)
         }
     }
-
-    suspend fun fileIndex(workspaceId: String): AidenWorkspaceFileIndex = workspaceFiles(workspaceId)
 
     suspend fun workspaceFile(workspaceId: String, fileId: String): AidenWorkspaceFileDocument = executeRequest(
         "/workspaces/$workspaceId/files/$fileId"
@@ -3426,26 +3457,6 @@ class AidenRemoteClient(
         val result = json.decodeFromString(AidenGitResultWire, String(bytes, Charsets.UTF_8))
         AidenWorkspaceEnvironmentValidation.validated(result)
     }
-
-    suspend fun gitCommit(
-        workspaceId: String,
-        snapshotId: String,
-        message: String,
-        scope: String
-    ): AidenGitResult = commitGit(
-        workspaceId = workspaceId,
-        snapshotId = snapshotId,
-        message = message,
-        stagedOnly = scope == "staged-reviewed"
-    )
-
-    suspend fun gitCommit(
-        workspaceId: String,
-        snapshotId: String,
-        message: String,
-        stagedOnly: Boolean,
-        idempotencyKey: UUID = UUID.randomUUID()
-    ): AidenGitResult = commitGit(workspaceId, snapshotId, message, stagedOnly, idempotencyKey)
 
     suspend fun gitPushCapability(workspaceId: String): AidenGitResult = executeRequest(
         "/workspaces/$workspaceId/git/push-capability"
@@ -3671,9 +3682,6 @@ class AidenRemoteClient(
     )
 
     @Serializable
-    private data class ChatUpdateRequest(val title: String)
-
-    @Serializable
     private data class ChatTriageResponse(
         val chatId: String,
         val revision: Int,
@@ -3707,12 +3715,6 @@ class AidenRemoteClient(
 
     @Serializable
     private data class ChatNewWorktreeRequest(val text: String)
-
-    @Serializable
-    private data class ChatMoveRequest(
-        val workspaceId: String,
-        val confirmedForeground: Boolean = true
-    )
 
     @Serializable
     private data class ScheduledTaskListResponse(val tasks: List<AidenScheduledTask>)

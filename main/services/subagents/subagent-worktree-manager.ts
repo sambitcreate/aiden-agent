@@ -34,10 +34,7 @@ import {
   type ManagedWorktreeDeletionPendingVerifier,
   type ManagedWorktreeVerifier,
 } from "../managed-worktree-admission.js";
-import {
-  checkCreateCapacity,
-  checkWorktreeAllocation,
-} from "../managed-worktree-capacity.js";
+import { checkCreateCapacity, checkWorktreeAllocation } from "../managed-worktree-capacity.js";
 import { provisionWorktreeIncludedFiles } from "../managed-worktree-provisioner.js";
 import type { ManagedWorktree, Workspace } from "../types.js";
 import type { SubagentRole } from "./capability-profile.js";
@@ -360,15 +357,7 @@ async function defaultInspectWorktree(
   try {
     const { stdout: diffStdout } = await execFileAsync(
       "git",
-      [
-        "-C",
-        worktreePath,
-        ...SAFE_GIT_INSPECT_CONFIG,
-        "diff",
-        "--shortstat",
-        baseCommitSha,
-        "--",
-      ],
+      ["-C", worktreePath, ...SAFE_GIT_INSPECT_CONFIG, "diff", "--shortstat", baseCommitSha, "--"],
       { timeout: GIT_SUMMARY_TIMEOUT_MS, maxBuffer: 65_536, env },
     );
     statLine = sanitizeStatLine(diffStdout);
@@ -416,7 +405,10 @@ function buildWorktreeSummary(
   return parsed;
 }
 
-async function atomicWriteRegistry(filePath: string, records: readonly SubagentWorktreeRecord[]): Promise<void> {
+async function atomicWriteRegistry(
+  filePath: string,
+  records: readonly SubagentWorktreeRecord[],
+): Promise<void> {
   const directory = path.dirname(filePath);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
@@ -530,9 +522,7 @@ async function readRegistry(filePath: string): Promise<SubagentWorktreeRecord[]>
  * auto-removal (`force: false`), dirty retention across quit, explicit
  * confirmed Discard, and chat-deletion tombstones for startup recovery.
  */
-export function createSubagentWorktreeManager(
-  dependencies: SubagentWorktreeManagerDependencies,
-) {
+export function createSubagentWorktreeManager(dependencies: SubagentWorktreeManagerDependencies) {
   const now = dependencies.now ?? Date.now;
   const allocateUuid = dependencies.randomUUID ?? randomUUID;
   const repositoryPaths = dependencies.repositoryPaths ?? gitRepositoryPaths;
@@ -608,7 +598,9 @@ export function createSubagentWorktreeManager(
     return new Map(list.map((record) => [record.runId, record]));
   };
 
-  const saveRecords = async (records: ReadonlyMap<string, SubagentWorktreeRecord>): Promise<void> => {
+  const saveRecords = async (
+    records: ReadonlyMap<string, SubagentWorktreeRecord>,
+  ): Promise<void> => {
     await atomicWriteRegistry(await registryPath(), [...records.values()]);
   };
 
@@ -696,11 +688,7 @@ export function createSubagentWorktreeManager(
           managedWorktree,
           canonicalWorktreeRoot,
         );
-        await assertManagedWorktreeAdmission(
-          effectiveWorkspace,
-          verifyAdmission,
-          deletionPending,
-        );
+        await assertManagedWorktreeAdmission(effectiveWorkspace, verifyAdmission, deletionPending);
         if (dependencies.runWorktreeSetupHooks) {
           await dependencies.runWorktreeSetupHooks({
             workspace: effectiveWorkspace,
@@ -821,9 +809,9 @@ export function createSubagentWorktreeManager(
         if (isClean) {
           try {
             await deleteManagedWorktree(record.managedWorktree, {
-          force: false,
-          provisionedIgnored: record.provisionedIgnored,
-        });
+              force: false,
+              provisionedIgnored: record.provisionedIgnored,
+            });
             await finalizeDeletion(record.managedWorktree).catch(() => undefined);
             const cleanedSummary = buildWorktreeSummary(
               record.managedWorktree.branch,
@@ -887,11 +875,7 @@ export function createSubagentWorktreeManager(
       return serialize(async () => {
         const records = await loadRecords();
         const record = records.get(input.runId);
-        if (
-          !record ||
-          record.chatId !== input.chatId ||
-          record.workspaceId !== input.workspaceId
-        ) {
+        if (!record || record.chatId !== input.chatId || record.workspaceId !== input.workspaceId) {
           throw new Error("Subagent worktree ownership does not match.");
         }
         // Durably tombstone before destructive removal so crash recovery completes it.
@@ -1033,11 +1017,7 @@ export function createSubagentWorktreeManager(
         updatedAt: record.createdAt,
         managedWorktree: { ...record.managedWorktree },
       };
-      await assertManagedWorktreeAdmission(
-        admissionWorkspace,
-        verifyAdmission,
-        deletionPending,
-      );
+      await assertManagedWorktreeAdmission(admissionWorkspace, verifyAdmission, deletionPending);
       const inspected = await inspectWorktree(
         record.managedWorktree.worktreePath,
         record.baseCommitSha,

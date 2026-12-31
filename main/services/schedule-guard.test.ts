@@ -129,26 +129,38 @@ test("Assistant schedule profile selects the bounded runtime for global and proj
 });
 
 test("ordinary schedules require an exact Web Search grant", () => {
-  assert.equal(scheduledTaskAllowsWebSearch({
-    mode: "llm",
-    executionProfile: undefined,
-    webSearchEnabled: undefined,
-  }), false);
-  assert.equal(scheduledTaskAllowsWebSearch({
-    mode: "llm",
-    executionProfile: undefined,
-    webSearchEnabled: false,
-  }), false);
-  assert.equal(scheduledTaskAllowsWebSearch({
-    mode: "llm",
-    executionProfile: undefined,
-    webSearchEnabled: true,
-  }), true);
-  assert.equal(scheduledTaskAllowsWebSearch({
-    mode: "script",
-    executionProfile: undefined,
-    webSearchEnabled: true,
-  }), false);
+  assert.equal(
+    scheduledTaskAllowsWebSearch({
+      mode: "llm",
+      executionProfile: undefined,
+      webSearchEnabled: undefined,
+    }),
+    false,
+  );
+  assert.equal(
+    scheduledTaskAllowsWebSearch({
+      mode: "llm",
+      executionProfile: undefined,
+      webSearchEnabled: false,
+    }),
+    false,
+  );
+  assert.equal(
+    scheduledTaskAllowsWebSearch({
+      mode: "llm",
+      executionProfile: undefined,
+      webSearchEnabled: true,
+    }),
+    true,
+  );
+  assert.equal(
+    scheduledTaskAllowsWebSearch({
+      mode: "script",
+      executionProfile: undefined,
+      webSearchEnabled: true,
+    }),
+    false,
+  );
 });
 
 test("scheduled MCP identities are bounded, normalized, and deduplicated", () => {
@@ -221,5 +233,85 @@ test("only an Assistant-profile exact [SILENT] response suppresses scheduled out
   assert.equal(
     isSilentAssistantScheduleResponse({ executionProfile: undefined }, "[SILENT]"),
     false,
+  );
+});
+
+test("Assistant-profile schedules suppress marker-shaped silent lookalikes but keep genuine short replies", () => {
+  for (const text of ["[silent]", "[[SILENT]]", "[NO_UPDATE]", "(no update)", "[[]]"]) {
+    assert.equal(
+      isSilentAssistantScheduleResponse({ executionProfile: "assistant" }, text),
+      true,
+      `expected ${JSON.stringify(text)} to suppress assistant schedule`,
+    );
+    assert.equal(
+      isSilentAssistantScheduleResponse({ executionProfile: undefined }, text),
+      false,
+      `expected non-assistant profile not to suppress ${JSON.stringify(text)}`,
+    );
+  }
+  for (const text of ["No reply.", "No updates today.", "Silent mode is on."]) {
+    assert.equal(
+      isSilentAssistantScheduleResponse({ executionProfile: "assistant" }, text),
+      false,
+      `expected ${JSON.stringify(text)} to remain visible`,
+    );
+  }
+});
+
+test("mcp_event triggers enforce MCP scope, full permission, and explicit server membership", () => {
+  const trigger = {
+    kind: "mcp_event" as const,
+    serverId: "linear",
+    event: "issue.updated",
+  };
+  assert.doesNotThrow(() =>
+    assertAssistantScheduleExecutionBoundary({
+      executionProfile: undefined,
+      mode: "llm",
+      permission: "full",
+      script: undefined,
+      workspaceId: undefined,
+      mcpServerIds: ["linear"],
+      trigger,
+    }),
+  );
+  assert.throws(
+    () =>
+      assertAssistantScheduleExecutionBoundary({
+        executionProfile: undefined,
+        mode: "llm",
+        permission: "full",
+        script: undefined,
+        workspaceId: "workspace-1",
+        mcpServerIds: undefined,
+        trigger,
+      }),
+    /either one project or MCP servers, not both/iu,
+  );
+  assert.throws(
+    () =>
+      assertAssistantScheduleExecutionBoundary({
+        executionProfile: undefined,
+        mode: "llm",
+        permission: "read-only",
+        script: undefined,
+        workspaceId: undefined,
+        mcpServerIds: ["linear"],
+        trigger,
+      }),
+    /Full permission/iu,
+  );
+  assert.throws(
+    () =>
+      assertAssistantScheduleExecutionBoundary({
+        executionProfile: undefined,
+        mode: "llm",
+        permission: "full",
+        script: undefined,
+        workspaceId: undefined,
+        mcpServerIds: ["github"],
+        trigger,
+      }),
+    /Include the MCP push event's server/iu,
   );
 });

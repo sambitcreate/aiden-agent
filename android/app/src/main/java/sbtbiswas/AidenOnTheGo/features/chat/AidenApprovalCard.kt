@@ -53,8 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -147,7 +148,7 @@ internal fun AidenApprovalCardContent(
                 approvalId = approval.id,
                 schedule = schedule,
                 maxHeight = if (scheduleBodyMaxHeight == Dp.Unspecified) {
-                    (LocalConfiguration.current.screenHeightDp * SCHEDULE_BODY_SCREEN_SHARE).dp
+                    with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * SCHEDULE_BODY_SCREEN_SHARE
                 } else {
                     scheduleBodyMaxHeight
                 },

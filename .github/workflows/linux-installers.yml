@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -36,16 +38,24 @@ jobs:
       - name: Install Linux package dependencies
         run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev
 
-      - name: Restore Electron and electron-builder caches
+      - name: Restore Electron binary cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-packaging-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Resolve electron-builder toolset key
+        id: electron-builder-toolset
+        run: >-
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package-lock.json","utf8")).packages||{}; const v=(n)=>p[`node_modules/${n}`]?.version||"unknown"; fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${v("electron-builder")}-${v("app-builder-lib")}-${v("builder-util")}\n`);'
+
+      - name: Restore electron-builder toolset cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron-builder
+          key: electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-builder-toolset.outputs.key }}
           restore-keys: |
-            electron-packaging-${{ runner.os }}-${{ runner.arch }}-
-            electron-${{ runner.os }}-${{ runner.arch }}-
+            electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Cargo cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -63,7 +73,7 @@ jobs:
         run: npm ci
 
       - name: Verify Linux contracts and installer selection
-        run: npm run type-check && npm run lint && npm run test:linux-contracts && node --test scripts/install.test.mjs
+        run: npm run type-check && npm run format:check && npm run lint && npm run test:linux-contracts && node --test scripts/install.test.mjs
 
       - name: Build and verify Linux installers
         env:
@@ -71,7 +81,6 @@ jobs:
           AIDEN_ANALYTICS: "0"
         run: |
           set -euo pipefail
-          npm run models:refresh
           npm run dist:linux
           node scripts/verify-linux-package.mjs release/linux-distribution
           node scripts/prepare-linux-update-feed.mjs release/linux-distribution "${{ matrix.arch }}" "$(node -p 'require("./package.json").version')"
@@ -82,11 +91,11 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1

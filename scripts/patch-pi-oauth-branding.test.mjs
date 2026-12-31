@@ -1,5 +1,3 @@
-/* global fetch */
-
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -53,12 +51,16 @@ test("brands Pi OAuth callbacks as Aiden and remains idempotent", async (t) => {
   assert.match(failure, /<title>Aiden Agent sign-in failed<\/title>/u);
   assert.match(failure, /Retry sign-in/u);
 
-  const { startOAuthCallbackServer } = await import(pathToFileURL(
-    path.join(packageRoot, "dist", "auth", "oauth", "callback-server.js"),
-  ).href);
+  const { startOAuthCallbackServer } = await import(
+    pathToFileURL(path.join(packageRoot, "dist", "auth", "oauth", "callback-server.js")).href
+  );
   const server = await startOAuthCallbackServer({
-    providerName: "OpenAI", host: "127.0.0.1", port: 0, path: "/auth/callback",
-    state: "test-state", complete: async (code) => code,
+    providerName: "OpenAI",
+    host: "127.0.0.1",
+    port: 0,
+    path: "/auth/callback",
+    state: "test-state",
+    complete: async (code) => code,
   });
   try {
     const response = await fetch(`${server.redirectUri}?state=test-state&code=accepted`);
@@ -83,7 +85,7 @@ test("fails closed when the pinned Pi package changes", async (t) => {
   const packageJsonPath = path.join(packageRoot, "package.json");
   const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
   await writeFile(packageJsonPath, `${JSON.stringify({ ...packageJson, version: "0.84.1" })}\n`);
-  await assert.rejects(patchPiOAuthBranding(root), /Expected @earendil-works\/pi-ai 1\.6\.0/u);
+  await assert.rejects(patchPiOAuthBranding(root), /Expected @earendil-works\/pi-ai 1\.10\.0/u);
 });
 
 test("fails closed when an upstream callback template drifts", async (t) => {

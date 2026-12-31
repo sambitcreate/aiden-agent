@@ -83,18 +83,25 @@ test("migration receipt parser accepts metadata and rejects transcript-shaped fi
 
 for (const source of ["checkpoint", "custom projection"] as const) {
   test(`large ${source} tails preserve summary, order and subsequent messages`, async () => {
-    const port = createPiSessionPort(await new InMemorySessionRepo().create({ id: `large-${source}` }));
+    const port = createPiSessionPort(
+      await new InMemorySessionRepo().create({ id: `large-${source}` }),
+    );
     await port.appendMessage({ role: "user", content: "old history", timestamp: 1 });
     const tail = Array.from({ length: 120_000 }, (_, index) => ({
-      role: "user" as const, content: `tail ${index}`, timestamp: index + 2,
+      role: "user" as const,
+      content: `tail ${index}`,
+      timestamp: index + 2,
     }));
     await port.appendCompaction({
-      id: "checkpoint", summary: "durable checkpoint", tokensBefore: 500_000,
+      id: "checkpoint",
+      summary: "durable checkpoint",
+      tokensBefore: 500_000,
       retainedTail: source === "checkpoint" ? tail : [],
     });
     if (source === "custom projection") await port.appendCustomEntry("large.projection", null);
     await port.appendMessage({ role: "user", content: "current request", timestamp: 200_000 });
-    const view = source === "checkpoint" ? port : port.withEntryProjectors({ "large.projection": () => tail });
+    const view =
+      source === "checkpoint" ? port : port.withEntryProjectors({ "large.projection": () => tail });
     const context = await view.buildContext();
     assert.equal(context.messages.length, tail.length + 2);
     const summary = context.messages[0];
@@ -108,3 +115,37 @@ for (const source of ["checkpoint", "custom projection"] as const) {
     assert.equal(tail.length, 120_000);
   });
 }
+
+test("appendCustomEntry normalizes JSON values cleanly and rejects non-JSON inputs", async () => {
+  const port = createPiSessionPort(
+    await new InMemorySessionRepo().create({ id: "json-value-normalization" }),
+  );
+  await port.appendCustomEntry("custom.normalized", {
+    keep: 1,
+    drop: undefined,
+    fn: () => "ignored",
+    nested: { a: "ok", skip: undefined, nonFinite: Number.NaN },
+    arr: [1, undefined, () => "x", Symbol("s"), "end"],
+    withToJson: {
+      toJSON() {
+        return { serialized: true, omitted: undefined };
+      },
+    },
+  });
+
+  const entries = await port.getEntries();
+  const custom = entries.find((entry) => entry.type === "custom") as { data?: unknown } | undefined;
+  assert.deepEqual(custom?.data, {
+    keep: 1,
+    nested: { a: "ok", nonFinite: null },
+    arr: [1, null, null, null, "end"],
+    withToJson: { serialized: true },
+  });
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  await assert.rejects(() => port.appendCustomEntry("custom.circular", circular));
+  await assert.rejects(() => port.appendCustomEntry("custom.bigint", { big: 1n }));
+  await assert.rejects(() => port.appendCustomEntry("custom.symbol", Symbol("s")));
+  await assert.rejects(() => port.appendCustomEntry("custom.fn", () => {}));
+});

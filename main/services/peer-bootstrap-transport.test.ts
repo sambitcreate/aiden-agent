@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
+import https from "node:https";
 import { createServer, type AddressInfo, type Socket } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { generatePairingRequestKeyPair } from "./aiden-remote-sealed-envelope.js";
+import { loadOrCreateAidenRemoteTlsIdentity } from "./aiden-remote-tls-identity.js";
 import { PeerBootstrapTransport } from "./peer-bootstrap-transport.js";
 import { startPeerTestHost } from "./peer-pairing-test-host.js";
 import { PeerTransportError } from "./peer-transport.js";
@@ -34,7 +40,11 @@ test("an unverified session pins the first key it sees and sends nothing to a di
     session.json({
       method: "POST",
       path: "/pairing/requests",
-      body: { deviceName: "Laptop", deviceType: "mac", publicKey: generatePairingRequestKeyPair().publicKey },
+      body: {
+        deviceName: "Laptop",
+        deviceType: "mac",
+        publicKey: generatePairingRequestKeyPair().publicKey,
+      },
     }),
   );
   assert.equal(error.code, "identity_changed");
@@ -70,7 +80,11 @@ test("pairing routes receive the poll secret, and refusals keep their code and r
     session.json({
       method: "POST",
       path: "/pairing/requests",
-      body: { deviceName: "Laptop", deviceType: "mac", publicKey: generatePairingRequestKeyPair().publicKey },
+      body: {
+        deviceName: "Laptop",
+        deviceType: "mac",
+        publicKey: generatePairingRequestKeyPair().publicKey,
+      },
     }) as Promise<{ requestId: string; pollSecret: string }>;
   const created = await create();
 
@@ -109,7 +123,8 @@ test("pairing routes receive the poll secret, and refusals keep their code and r
     assert.doesNotMatch(line, new RegExp(created.pollSecret, "u"));
   }
   assert.equal(
-    requestRoutes.filter(({ headers }) => headers["aiden-pairing-secret"] === created.pollSecret).length,
+    requestRoutes.filter(({ headers }) => headers["aiden-pairing-secret"] === created.pollSecret)
+      .length,
     1,
   );
 });
@@ -121,7 +136,11 @@ test("an aborted request settles at once", async (t) => {
   const created = (await session.json({
     method: "POST",
     path: "/pairing/requests",
-    body: { deviceName: "Laptop", deviceType: "mac", publicKey: generatePairingRequestKeyPair().publicKey },
+    body: {
+      deviceName: "Laptop",
+      deviceType: "mac",
+      publicKey: generatePairingRequestKeyPair().publicKey,
+    },
   })) as { requestId: string; pollSecret: string };
   const controller = new AbortController();
   const started = Date.now();
@@ -161,7 +180,8 @@ async function startStalledHandshake(): Promise<{
   return {
     endpoint: `https://127.0.0.1:${port}/api/aiden/v1`,
     open: () => sockets.size,
-    closed: () => (sockets.size === 0 ? Promise.resolve() : new Promise((resolve) => waiters.push(resolve))),
+    closed: () =>
+      sockets.size === 0 ? Promise.resolve() : new Promise((resolve) => waiters.push(resolve)),
     close: async () => {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -188,7 +208,10 @@ test("a timed-out or cancelled request closes a connection stuck in the TLS hand
   t.after(() => peer.close());
   const session = new PeerBootstrapTransport({ endpoint: peer.endpoint, mode: "unverified" });
 
-  assert.equal((await rejection(session.json({ path: "/health", timeoutMs: 100 }))).code, "unavailable");
+  assert.equal(
+    (await rejection(session.json({ path: "/health", timeoutMs: 100 }))).code,
+    "unavailable",
+  );
   await settlesWithin(peer.closed(), 1_000, "closing the timed-out connection");
 
   const controller = new AbortController();
@@ -198,4 +221,54 @@ test("a timed-out or cancelled request closes a connection stuck in the TLS hand
   assert.equal((await rejection(request)).code, "unavailable");
   await settlesWithin(peer.closed(), 1_000, "closing the cancelled connection");
   assert.equal(session.observedSpki, undefined);
+});
+
+test("a truncated response settles immediately as unavailable", async (t) => {
+  // Node 22 still emits deprecated 'aborted' and ECONNRESET events on client responses.
+  // Hide them so only the migrated 'close' handler can settle the truncated response early.
+  const originalEmit = IncomingMessage.prototype.emit;
+  t.mock.method(
+    IncomingMessage.prototype,
+    "emit",
+    function (this: IncomingMessage, event: string | symbol, ...args: unknown[]) {
+      if ((this as IncomingMessage & { statusCode?: number }).statusCode !== undefined) {
+        if (event === "aborted" || event === "error") return false;
+      }
+      return originalEmit.call(this, event, ...args);
+    },
+  );
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-bootstrap-truncated-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+  const server = https.createServer(
+    { key: identity.privateKey, cert: identity.certificateChain },
+    (_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": "100",
+      });
+      response.write('{"ok":true', () => {
+        response.socket?.destroy();
+      });
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  );
+  const { port } = server.address() as AddressInfo;
+  const session = new PeerBootstrapTransport({
+    endpoint: `https://127.0.0.1:${port}/api/aiden/v1`,
+    mode: "unverified",
+  });
+  const error = await settlesWithin(
+    rejection(session.json({ path: "/health", timeoutMs: 5_000 })),
+    1_000,
+    "settling a truncated response",
+  );
+  assert.equal(error.code, "unavailable");
 });

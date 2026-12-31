@@ -65,11 +65,11 @@ export function closeRendererBeforeShutdown(
   const webContents = window.webContents;
   return new Promise<boolean>((resolve) => {
     let settled = false;
-    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const deadlineRef: { current?: ReturnType<typeof setTimeout> } = {};
     const finish = (closed: boolean) => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadline);
+      clearTimeout(deadlineRef.current);
       try {
         window.removeListener("closed", didClose);
       } catch {
@@ -93,15 +93,18 @@ export function closeRendererBeforeShutdown(
       return;
     }
     if (settled) return;
-    deadline = setTimeout(() => {
-      if (settled) return;
-      try {
-        if (!window.isDestroyed()) window.destroy();
-      } catch {
-        // Destruction is the last resort; the window is unusable either way.
-      }
-      finish(true);
-    }, Math.max(0, deadlineMs));
+    deadlineRef.current = setTimeout(
+      () => {
+        if (settled) return;
+        try {
+          if (!window.isDestroyed()) window.destroy();
+        } catch {
+          // Destruction is the last resort; the window is unusable either way.
+        }
+        finish(true);
+      },
+      Math.max(0, deadlineMs),
+    );
   });
 }
 

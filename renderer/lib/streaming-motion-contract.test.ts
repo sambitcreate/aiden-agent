@@ -47,15 +47,25 @@ test("local deployments receive a presentation-only reasoning switch", () => {
 
 test("a persistence error retains the only rendered partial response", () => {
   const pane = source("../main/chat-pane.tsx");
-  assert.match(pane, /const isGenerating = streamingText !== null && !hasUnpersistedResponse/u);
-  const errorCleanup = between(pane, "const partial = resolvedPartialContent.trim();", "setError(");
-  assert.match(errorCleanup, /if \(!partial \|\| updatedChat\) \{\s*setStreamingText\(null\)/u);
+  assert.match(pane, /const isGenerating = hasStreamingText && !hasUnpersistedResponse/u);
+  const errorCleanup = between(
+    pane,
+    "const partial = resolvedPartialContent.trim();",
+    "setApprovals(",
+  );
+  assert.match(errorCleanup, /const settledInCache = Boolean\(settledChat\);/u);
   assert.match(
     errorCleanup,
-    /if \(!partial \|\| updatedChat\) \{\s*setGenerationTimeline\(null\)/u,
+    /const hasPersistedChat = Boolean\(settledInCache \|\| settlement\?\.message\);/u,
   );
   assert.match(
     errorCleanup,
-    /Boolean\(\(partial \|\| hasUnpersistedArtifact\) && !updatedChat\)/u,
+    /const clearStreaming = \(!partial && !resyncPending\) \|\| settledInCache;/u,
+  );
+  assert.match(errorCleanup, /streamingText:\s*null/u);
+  assert.match(errorCleanup, /generationTimeline:\s*null/u);
+  assert.match(
+    errorCleanup,
+    /hasUnpersistedResponse:\s*Boolean\(\s*\(partial \|\| hasUnpersistedArtifact\) && !hasPersistedChat,?\s*\)/u,
   );
 });

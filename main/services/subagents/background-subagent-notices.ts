@@ -16,10 +16,7 @@ import {
   type SubagentRunStateV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import { sanitizeSubagentSnapshotText } from "../../../renderer/shared/subagent-safe-text.js";
-import type {
-  AgentNoticeOutcome,
-  AgentNoticePost,
-} from "../follow-through/notice-delivery.js";
+import type { AgentNoticeOutcome, AgentNoticePost } from "../follow-through/notice-delivery.js";
 import type { BackgroundSubagentRunV2 } from "./background-lifecycle-v2.js";
 
 /** Terminal background runs in the same `(chatId, groupId)` within 10 s coalesce into one notice. */
@@ -219,7 +216,9 @@ export function buildSubagentNoticeText(
 
   if (stillRunning.length > 0) {
     const names = stillRunning
-      .map((run) => `“${safeLabel(run)}” (runId: ${run.snapshot.runId}, state: ${run.snapshot.state})`)
+      .map(
+        (run) => `“${safeLabel(run)}” (runId: ${run.snapshot.runId}, state: ${run.snapshot.state})`,
+      )
       .join(", ");
     parts.push(
       `Still running in group ${groupId}: ${names}. Their reports will arrive in later notices; do not poll in a loop.`,
@@ -239,9 +238,44 @@ export class BackgroundSubagentNotices {
   private readonly suppressedRuns = new Set<string>();
   private readonly flushing = new Set<string>();
   private readonly reflushNeeded = new Set<string>();
+  private readonly changeListeners = new Set<(chatId: string) => void>();
   private disposed = false;
 
   constructor(private readonly deps: BackgroundSubagentNoticesDeps) {}
+
+  /** Whether any background subagent completion notice is coalescing or flushing for `chatId`. */
+  hasPending(chatId: string): boolean {
+    const prefix = `${chatId}\0`;
+    for (const group of this.pending.values()) {
+      if (group.chatId === chatId) return true;
+    }
+    for (const key of this.flushing) {
+      if (key.startsWith(prefix)) return true;
+    }
+    for (const key of this.reflushNeeded) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  /** Subscribe to pending/flushing state transitions for any chat. */
+  onChange(listener: (chatId: string) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChange(chatId: string): void {
+    if (this.changeListeners.size === 0) return;
+    for (const listener of [...this.changeListeners]) {
+      try {
+        listener(chatId);
+      } catch {
+        // An observer fault must never break notice delivery.
+      }
+    }
+  }
 
   /**
    * Called when a background subagent reaches a terminal state.
@@ -299,14 +333,21 @@ export class BackgroundSubagentNotices {
   }
 
   private async suppressRun(scope: SubagentNoticeScope, runId: string): Promise<void> {
-    rememberBounded(this.suppressedRuns, suppressedKey(scope.chatId, runId), MAX_SUPPRESSED_RUN_IDS);
+    rememberBounded(
+      this.suppressedRuns,
+      suppressedKey(scope.chatId, runId),
+      MAX_SUPPRESSED_RUN_IDS,
+    );
+    let clearedPending = false;
     for (const [key, group] of this.pending.entries()) {
       if (group.chatId !== scope.chatId) continue;
       if (group.runIds.delete(runId) && group.runIds.size === 0) {
         this.deps.clearTimer(group.timer);
         this.pending.delete(key);
+        clearedPending = true;
       }
     }
+    if (clearedPending) this.notifyChange(scope.chatId);
     try {
       const current = await this.deps.getRun(runId);
       if (
@@ -349,17 +390,21 @@ export class BackgroundSubagentNotices {
   }
 
   private cancelTimersForChat(chatId: string): void {
+    let changed = false;
     for (const [key, group] of this.pending.entries()) {
       if (group.chatId === chatId) {
         this.deps.clearTimer(group.timer);
         this.pending.delete(key);
+        changed = true;
       }
     }
     for (const key of this.reflushNeeded) {
       if (key.startsWith(`${chatId}\0`)) {
         this.reflushNeeded.delete(key);
+        changed = true;
       }
     }
+    if (changed) this.notifyChange(chatId);
   }
 
   /**
@@ -426,12 +471,10 @@ export class BackgroundSubagentNotices {
       return undefined;
     } finally {
       this.flushing.delete(key);
-      if (
-        !this.disposed &&
-        !this.deletedChats.has(chatId) &&
-        this.reflushNeeded.delete(key)
-      ) {
+      if (!this.disposed && !this.deletedChats.has(chatId) && this.reflushNeeded.delete(key)) {
         void this.flushGroup(chatId, groupId);
+      } else {
+        this.notifyChange(chatId);
       }
     }
   }

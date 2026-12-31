@@ -10,24 +10,51 @@ itself does not change repository protection settings.
 PRs compare the merge base and PR head using complete, NUL-delimited Git output.
 Rename detection is disabled so both the removed and added paths select work.
 `scripts/ci-changes.mjs` maps each path to eight areas: `desktop`, `apple`, `ios`,
-`android`, `cli`, `linux`, `catalog` and `rust`. Only explicit prose documentation paths
+`android`, `cli`, `linux`, `catalog` and `rust`, reading its policy-verified tables from
+`scripts/ci-routing-manifest.json` using only built-in Node.js modules before
+`npm ci`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
-policy job—and pull request templates) select nothing; contributor-instruction files
-such as `AGENTS.md` and the design guide are not treated as prose. Android-only and iOS-only PRs select their own
-platform checks, renderer-only PRs select desktop checks, and CLI-only PRs select
-the CLI jobs plus static checks. Desktop changes always imply `catalog`.
-`renderer/shared/` selects `desktop`, `cli` and `linux`; the files native clients
-mirror (listed in `scripts/ci-changes.mjs`) select every area. Infrastructure,
-unknown paths, empty diffs and detection failures select every area, with
-narrower cases on PRs: `native/apple-foundation-models/` and
+policy job—and pull request templates), `marketing/`, `website/`, and
+`.github/workflows/website*.yml` select no app areas; unit-tested documents
+listed in `desktopConsumedDocuments` (such as `AGENTS.md`, `docs/design-guide.md`,
+and `docs/analytics.md`) are not treated as prose and select `desktop`. The
+marketing site under `website/` runs its own tests, static build, Cloudflare
+Worker previews (PRs), and Cloudflare production deploys (`main`) in
+`.github/workflows/website.yml` (with closed-PR preview cleanup in
+`.github/workflows/website-preview-cleanup.yml`), and `ci.yml` ignores
+`website/**` and `.github/workflows/website*.yml` on `push` to `main` so website
+merges do not trigger or cancel desktop `main` runs. Android-only and iOS-only
+PRs select their own platform checks, `assets/mobile-nav-icons/` selects only
+`ios` and `android`, renderer-only PRs select desktop checks (with
+`renderer/assets/provider-logos/*.svg` also selecting `ios` and `android`, and
+CLI-compiled `renderer/` helpers in `cliRendererModules` also selecting `cli`),
+and CLI-only PRs select the CLI jobs plus static checks (with
+`packages/cli/src/remote*.ts` also selecting `ios` and `android`). Desktop
+changes always imply `catalog`. `renderer/shared/` selects `desktop`, `cli` and
+`linux`; the Remote and native-cited shared contracts in `mobileSharedContracts`
+select every area. Remote `main/` modules (`main/{services,handlers}/**/aiden-remote*`
+plus `remoteServerModules`) select `ios` and `android` alongside host areas,
+while `remoteStopNodes` explicitly stops traversal at desktop wiring hubs
+(`main/loaded-subsystems.ts`, `main/services/chat-store.ts`, and other
+desktop-only services) so desktop-only edits keep skipping scarce mobile
+runners. Delimited `linux` path tokens promote the `linux` area only inside host
+trees (never under `ios/`, `android/`, `protocol/`, `packages/cli/`, Apple
+`native/` packages, `assets/mobile-nav-icons/`, or
+`renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
+`linux`. Infrastructure, unknown paths, empty diffs and detection failures
+select every area, with narrower cases on PRs: `native/apple-foundation-models/`
+and
 `native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
 selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
 `linux`. That case compares the merge base and head manifests, and stays full if
 either cannot be read or the change touches what the Apple and iOS jobs execute:
 `test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
-script they reach through `npm run` or `npm run-script`. Policy checks always run.
+script they reach through `npm run` or `npm run-script`. Policy checks always run
+and fail closed in `npm run test:ci-policy` whenever a Remote import, native
+`renderer/shared/` citation, CLI `renderer/` import, or unit-tested `docs/*.md`
+file lacks coverage in `scripts/ci-routing-manifest.json`.
 
 `rust/**` selects the `rust` area alone; `rust/tools/**` also selects `desktop`
 because the reference-shot tooling runs Node against `renderer/`, and a
@@ -37,12 +64,13 @@ the parity checker reads (`main/`, `renderer/`, `scripts/`, `tests/`,
 `cargo xtask parity check --strict` job runs for them, so a renamed or new test
 file is reported without building the Rust workspace.
 
-Every main push and merge-group run is full (reason `forced-full`), including a
+Every main push that triggers CI and every merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
-(`resources/model-capabilities.json`). CI cancels an older main run when a newer
-one starts, so a narrower catalog-only run on the newest commit would leave main
-without a full baseline. Only a pull request that changes nothing but the catalog
-selects just the `catalog` area (reason `catalog-only`). Linux packaging jobs run
+(`resources/model-capabilities.json`), so every main commit and merge-queue
+batch runs the full baseline. On pull requests, a change confined to
+`resources/model-capabilities.json` selects `desktop`, `cli`, `linux`, and
+`catalog` (reason `catalog-only`) so CLI bundling, desktop packaging, and catalog
+contracts run while mobile and Apple jobs skip. Linux packaging jobs run
 only when the `linux` area is selected, which includes every full main run.
 
 `scripts/ci-required.mjs` lists, per job, either `always` or the areas that select
@@ -53,29 +81,68 @@ below), while `linux-build` and `linux-e2e` follow `desktop` or `linux`. Branch
 protection should require only **CI required** plus the per-arch `Linux x64` and
 `Linux arm64` checks.
 
-PR pushes cancel superseded PR CI, and main pushes cancel superseded main CI:
-when several merges land close together, the run that joined the concurrency
-group last finishes the full suite, which is normally the newest main commit and
-so covers every earlier one. GitHub orders the group by when each run starts
-waiting and does not guarantee that order, so with merges seconds apart the
-surviving run can be for an earlier commit. If the tip's CI shows cancelled, run
-`gh workflow run CI --ref main` (or re-run its CI) to validate it. A superseded
-main run shows its jobs as cancelled, and its `CI required`, `Linux x64` and
-`Linux arm64` gates as failed, because those gates fail closed on cancelled jobs. Manual `workflow_dispatch` runs keep their own group
-and are never superseded. Each main run of `Release consumer contract` still has
-its own concurrency group. The release workflows (`release.yml`, the TestFlight
-workflows) have their own non-cancelling groups and do not depend on CI, so
-cancelling CI never cancels a release. Runner capacity can still cause queueing.
+PR pushes and merge-queue batches (`merge_group`) share `ci-${{ github.ref }}`
+with `cancel-in-progress: true`, so a newer push or replacement batch cancels
+the superseded in-progress run. Main pushes and manual `workflow_dispatch` runs
+each use a run-scoped concurrency group (`ci-${{ github.run_id }}`) with
+`cancel-in-progress: false`, so rapid merges on `main` finish independently
+without out-of-order cancellation or manual restarts. When a workflow run is
+cancelled by concurrency or manually, `CI required` (`required`), `Linux x64` /
+`Linux arm64` (`linux-required`), and `CI timing report` (`timings`) are skipped
+via `if: ${{ always() && !cancelled() }}` instead of booting tail runners or
+marking superseded commits as failed; on a manually cancelled PR run, skipping
+`linux-required` leaves both per-arch checks unexpanded and blocks merging. In
+any non-cancelled run where an upstream job fails, times out, or skips
+unexpectedly, `required` and `linux-required` still run and fail closed. Each
+main run of `Release consumer contract` still has its own concurrency group. The
+release workflows (`release.yml`, the TestFlight workflows) have their own
+non-cancelling groups and do not depend on CI, so cancelling CI never cancels a
+release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 
-- TypeScript (`npm run type-check`, which chains the root project and
+- Formatting (`npm run format:check`, configured by `.oxfmtrc.json`;
+  `npm run format` writes fixes and `.git-blame-ignore-revs` records bulk
+  normalization commits) runs unconditionally on Ubuntu in `policy` so every PR,
+  including documentation-only changes, is gated. `npm run format:check` also
+  gates the macOS and Linux release, Linux installer, and keyed server bundle
+  workflows, and `.oxfmtrc.json` changes select the full CI matrix. TypeScript
+  (`npm run type-check`, which chains the root project and
   `scripts/tsconfig.json` for `scripts/` and `docs/`; `npm run type-check:e2e`,
   covering `tests/e2e` and `tests/generative-ui`; and
   `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
-  when `cli` is selected) and lint (covering `.ts`, `.tsx`, `.mts`, and `.cts`)
-  run on Ubuntu in `static`. The always-run `policy` job verifies that every
-  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json`. One Ubuntu
+  when `cli` is selected), Rust static checks (`npm run check:rust`, running
+  `cargo fmt -- --check` across `native/*` crates and `cargo clippy --locked --all-targets -- -D warnings`
+  for `linux-managed-payload` on Linux plus `computer-use-broker` on macOS from
+  each crate's directory so `rust-toolchain.toml` and `.cargo/config.toml`
+  apply), lint (enforcing `@typescript-eslint` `flat/recommended`
+  across `.ts`, `.tsx`, `.mts`, and `.cts`, `eslint-plugin-react-hooks` on
+  `renderer/**/*.{ts,tsx}` with `react-hooks/rules-of-hooks` at `"error"` and
+  `react-hooks/exhaustive-deps` at `"warn"`—advisory in `npm run lint` while
+  pre-existing renderer warnings are retired—React 19 ref checks, and the MCP client
+  and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
+  but not browser worklets or design-board Next shims; standalone
+  `npm --prefix packages/cli run lint` lints `packages/cli` from the repository
+  root with the root ESLint install and `eslint.config.js`, so the package import
+  ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
+  `packages/cli/Dockerfile`), and
+  Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
+  gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
+  `no-hookless-use-function` with upper-bound per-file `max` budgets), and frozen
+  SQLite migrations (`npm run check:frozen-migrations`), and unused-code checks
+  (`npm run check:knip`) run concurrently on Ubuntu in `static` (selected
+  whenever `desktop`, `cli`, or `linux` changes) via GitHub Actions
+  `background: true` steps and a `wait-all:` barrier, with `npm run lint`
+  passing `--cache --cache-location .eslintcache --cache-strategy content` so
+  fresh CI checkouts hit `.eslintcache` by content hash rather than mtime.
+  Because `static` gates `linux` changes, `linux` and `linux-rpm` do not repeat
+  `type-check` or `lint`.
+  Local incremental split typechecks (`npm run type-check:main` and
+  `npm run type-check:renderer`, backed by `tsconfig.main.json` and
+  `tsconfig.renderer.json`) are developer shortcuts; CI runs the root
+  `npm run type-check`, and the always-run `policy` job verifies both that every
+  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json` and that
+  the split configs stay in sync with root `tsconfig.json`. One Ubuntu
   `linux-build` job (selected when `desktop` or `linux` is `true`) runs
   `npm run build`, checks `npm run check:bundle-budget`, and uploads `build/` as
   a tarred, one-day `linux-desktop-build.tar` artifact. All three `linux-e2e`
@@ -91,47 +158,91 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `build/native/`) to feed the macOS `e2e` shards, saving a `macos-26` slot on
   desktop pull requests without macOS-only E2E specs. `verify` runs diagnostics,
   branding, the foreground file-tools Electron smoke,
-  `test:subagent-worker-smoke:run`, and production-profile diagnostics against
-  the restored bundle; the model-catalog suite runs in its own Ubuntu `catalog`
-  job.
+  `test:subagent-worker-smoke:run`, `test:workflow-script-worker-smoke:run`
+  (locally `npm run test:workflow-script-worker-smoke` builds
+  `build/main/workflow-script-host.cjs` and runs the Node 22 `--permission`
+  sandbox smoke; `packages/cli/Dockerfile` and `server-bundle.yml` also run it
+  against `packages/cli/dist/app/workflow-script-host.cjs`), and
+  production-profile diagnostics against the restored bundle; the model-catalog
+  suite runs in its own Ubuntu `catalog` job, in `npm test`, and in `release.yml`.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
-  every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
-  container keys from host Ubuntu runners because container `HOME` differs, and
-  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
-  `electron-builder` caches on all packaging jobs,
+  every root `npm ci` that runs `electron/install.js` (isolating digest-pinned
+  `fedora:44` and `archlinux:base-*` container keys from host Ubuntu runners because
+  container `HOME` differs, and
+  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs),
+  `electron-builder` caches on all packaging jobs keyed on the resolved
+  `electron-builder`, `app-builder-lib`, and `builder-util` versions from
+  `package-lock.json` (so unrelated npm bumps do not bust AppImage/fpm/7zip toolsets),
+  incremental static-analysis caches (`build/tsbuildinfo`, `.eslintcache`, and
+  `build/rust-static-check` alongside Cargo registry/git directories) in `static`,
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
-  still running `npx playwright install-deps chromium` on Linux cache hits),
-  Cargo registries, git checkouts, and crate target directories across all 9 native
-  Rust job instances (isolating `fedora:44` keys from Ubuntu) plus the Rust
+  checking `ldd` on Linux cache hits and running `npx playwright install-deps chromium`
+  only when a required shared library is missing),
+  Cargo registries, git checkouts, and crate target directories across all 9 Rust
+  job instances (isolating `fedora:44` keys from Ubuntu) plus the Rust
   workspace jobs' registry and git caches keyed on `rust/Cargo.lock` and
   `rust/rust-toolchain.toml`, `packages/cli/package-lock.json`
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
-  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
-  workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`.
+  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27` (`.github/workflows/ios-xcode27-nightly.yml`),
+  and both TestFlight workflows (`DerivedData` stays uncached), Android 36 SDK platform and
+  build-tools in `android-verify`, and Android 36 SDK platform, build-tools,
+  emulator, and x86_64 system-image directories in `android-ui`. Sharded
+  E2E jobs in `ci.yml` (`e2e` and `linux-e2e`) use restore-only
+  `actions/cache/restore` steps for the Electron binary because upstream `build`
+  and `linux-build` already populate that exact key in the same workflow run,
+  while `unit` and `linux` keep read-write `actions/cache` so pull requests stay warm.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
   form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
-  non-blocking `ios-27` preview) resolves Swift packages into a cached directory
+  the standalone `ios-27` workflow in `.github/workflows/ios-xcode27-nightly.yml`,
+  which runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
+  `ios/**` or `protocol/**`—failing red without `continue-on-error: true` so
+  Xcode 27 regressions alert maintainers while keeping pull requests off scarce
+  hosted macOS slots)
+  resolves Swift packages into a cached directory
   keyed on `Package.resolved`, builds for testing once for the generic device
-  and once for the simulator, runs unit `test-without-building` against the
-  shared DerivedData on one simulator with parallel clones off, and then runs the
+  and once for the simulator, lets `xcodebuild` boot the selected iPhone
+  simulator (a separate `simctl bootstatus -b` step made the shell UI smoke
+  miss its New chat button), runs unit `test-without-building` against
+  the shared DerivedData on one simulator with parallel clones off, and then runs the
   selected simulator UI suites (`AidenShellUITests` launch/search smokes plus the
   offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
   `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
   `AidenShellUITests` scenario method stay in `manualIosUiTests` so `jobs.ios`
-  stays within its 50-minute budget. iOS-only changes also run shipping and
+  stays within its 50-minute budget. Both `ios` and `ios-27` emit named
+  `[phase]` timings (`build (device)`, `build (simulator)`, `test (unit)`,
+  `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
   TestFlight policies in that job; full desktop runs execute them through the
   preserved regression lane.
-- Four desktop lanes use `scripts/ci-test-registry.json`. GitHub allows five
-  concurrent macOS jobs on this plan, and macOS is where jobs queue, so on PRs
-  `core-git`, `runtime-subagents` and `renderer-other` run on Ubuntu and only the
-  `macos` lane runs on macOS. That lane holds every file that fails, skips or
-  asserts less off macOS, plus the native helper suites, terminal coverage and
-  Rust checks. Main runs all four lanes on macOS, so a macOS-only regression in a
-  file that stayed in an Ubuntu lane is caught at merge rather than on its PR.
-  When you add a test that only does its work on macOS, put its file in `macos`.
+- Eight desktop lanes use `scripts/ci-test-registry.json`: `core-git`,
+  `runtime-subagents`, `runtime-bots`, `renderer-components`, `renderer-ui`,
+  `renderer-other`, `cli-unit` (running only the preserved `cli-package` suite),
+  and `macos`. GitHub allows five concurrent macOS jobs on this plan, and macOS
+  is where jobs queue, so both pull requests and `main` (matching `release.yml`)
+  run the seven Linux-clean lanes on Ubuntu and keep only the `macos` lane on
+  `macos-26`. To keep catching unexpected Mac-only regressions in the seven
+  Ubuntu lanes without saturating `macos-26` on every push to `main`,
+  `.github/workflows/unit-macos-nightly.yml` runs all eight lanes on `macos-26`
+  daily (`09:00 UTC`, plus `workflow_dispatch`) and fails red on any failure.
+  The `macos` lane holds every file that fails, skips or asserts less off
+  macOS, plus the native helper suites, terminal coverage and Rust checks.
+  When you add a test that only does its work on macOS, put its file in `macos`:
+  `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in
+  a non-`macos` lane skips off `darwin`,
+  skips on case-sensitive filesystems (`caseInsensitive`), or puts Darwin-only
+  assertions inside an `if (process.platform === "darwin")` branch; a bare
+  runtime comparison that renders the same assertion on both platforms (for
+  example `process.platform === "darwin" ? "Mac" : "computer"`) is reported by
+  `unitTestHasDarwinPlatformBranch()` but is not Darwin-divergent by itself.
+  The rule is file-granular, so a file that also has Linux-only assertions must
+  either keep those cases in a Linux lane (split the Darwin cases into a
+  separate `*-darwin.test.ts` file) or also run on Linux through a
+  linux-platform `workflowScripts` entry; `validateRegistry()` fails closed if
+  a `macos`-lane file with a Linux-only branch has no Linux run. Deliberate
+  exceptions belong in `darwinDivergentUnitAllowlist` with a `file` and
+  `reason`; entries are validated and fail closed when missing, duplicated,
+  outside a non-macos lane, or no longer Darwin-divergent.
 - Every ordinary file in
   the `pretest:serial`/`test:serial` graph belongs to exactly one lane. New files
   require explicit assignment; unknown shell commands, environment changes, test
@@ -141,11 +252,19 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   dependency-free before `npm ci`, while `validateRegistry()` runs static
   multi-ecosystem manifest discovery on Ubuntu in `jobs.policy` without requiring
   macOS runners or Xcode:
-  - **JS/TS test files and root scripts**: every `*.test.*` file under `main/`,
-    `renderer/` and `scripts/` must be reachable from the serial graph, from a
-    `workflowScripts` entry (npm scripts executed unconditionally in a blocking
-    workflow job and step whose `continue-on-error` is absent or statically
-    `false`), or from the `manual` allowlist with a reason; every root
+  - **JS/TS test files, smoke scripts, and root scripts**: every `*.test.*` file
+    and standalone `*-smoke.(cjs|mjs|js|ts|tsx)` script under `main/`,
+    `renderer/` and `scripts/` (outside `fixtures/` and `node_modules/`) must be
+    reachable from the serial graph, from a `workflowScripts` entry (npm scripts
+    executed unconditionally in a blocking workflow job and step whose
+    `continue-on-error` is absent or statically `false`, annotated with
+    `platforms` and `areas` verified against parsed workflow `runs-on` and `if`
+    gates and limited to known change areas plus `mac-e2e` and `release`), or
+    from the `manual` allowlist with a reason; every Darwin-divergent unit test
+    file must belong to `lanes.macos` unless listed in
+    `darwinDivergentUnitAllowlist` with a reason; every file covered only by
+    Linux-gated `workflowScripts` must avoid `darwin` platform branches and
+    appear in `linuxOnlyTestFiles` with a reason; every root
     `package.json` `test:*` script and `build:native` must be covered by the
     serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
   - **Swift packages (`native/*/Package.swift`)**: every `.target`,
@@ -158,9 +277,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
     subclass (direct, or through another parsed test class in any file;
     including cross-file `extension` methods) and zero-argument
-    `func test*()` method must be selected identically in `jobs.ios` and
-    `jobs.ios-27` via `-only-testing:AidenOnTheGoUITests/...` flags in `ci.yml`
-    (with `jobs.ios` and both UI test steps remaining blocking) or listed in
+    `func test*()` method must be selected identically in `jobs.ios` (in `ci.yml`)
+    and `jobs.ios-27` (in `ios-xcode27-nightly.yml`) via
+    `-only-testing:AidenOnTheGoUITests/...` flags (with `jobs.ios` and both UI test
+    steps remaining blocking) or listed in
     `manualIosUiTests` with a reason. The scanner skips string interpolation
     (`\(…)`, nested strings included), and a `func test*()` in a class that
     inherits something it cannot tie to `XCTestCase`, or in an extension of an
@@ -173,13 +293,17 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     keyless bundle (`npm run cli:build`) and running
     `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
     `npm run cli:dist` and `npm pack ./packages/cli`.
-  Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
-  `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
-  a previously manual target. Prerequisite and preserved ids must be unique, so
-  the runner schedules each build once.
+    Every allowlist (`manual`, `manualScripts`, `linuxOnlyTestFiles`,
+    `darwinDivergentUnitAllowlist`, `manualSwiftTargets`, `manualIosUiTests`)
+    fails closed on stale entries whenever CI begins executing a previously
+    manual, Linux-only, or Darwin-divergent target. Prerequisite and preserved
+    ids must be unique, so the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
-  concurrently, then the four lanes concurrently with prefixed output (sharing
-  one machine-sized pool of Node test workers), then the preserved commands.
+  concurrently, then the unit lanes concurrently with prefixed output (sharing
+  one machine-sized pool of Node test workers), then independent preserved
+  commands with bounded concurrency (2). Single-lane CI runs pass
+  `--lane <name> --parallel --summary` so prerequisites and independent
+  preserved commands overlap without splitting the lane's own Node test workers.
   Each registered file runs once. `npm run test:serial` keeps the original chain,
   which runs some files more than once, for comparison.
 - When a lane fails, the runner lists its failed tests again after all of its
@@ -198,7 +322,7 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     It also runs for a TS test-file change through the `rust-parity`
     decision, so a renamed or new TS test fails the PR before the port goes stale.
   - `rust-static` runs `cargo fmt --all --check`, `cargo clippy --workspace
-    --all-targets --locked -- -D warnings`, `cargo xtask arch-check`,
+--all-targets --locked -- -D warnings`, `cargo xtask arch-check`,
     `cargo xtask aiden-rules` and `cargo xtask catalog check`.
   - `rust-test` runs `cargo xtask test --profile ci` and `--profile e2e` (covering all
     workspace crates and in-process desktop e2e suites, including v0.5 Bots, Devices,
@@ -213,13 +337,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   - `rust-macos` runs the macOS pixel and rect goldens (`--profile golden`) on
     every Rust PR; on `main` it runs the whole `cargo xtask ci`, which includes
     the golden profile.
-  Both golden jobs are report-only for now: the golden profile has known failures
-  (after the v1.0 reference recapture most stories still differ in pixels on both
-  platforms; `tests.md` 3.6.2 lists the counts, the tree/rect gaps and the promotion steps),
-  so they show their exact diffs without gating **CI required**.
-  Cargo registry and git caches are keyed on `rust/Cargo.lock` and
-  `rust/rust-toolchain.toml`; `~/.cargo/git` is cached because Rune is a git
-  dependency.
+    Both golden jobs are report-only for now: the golden profile has known failures
+    (after the v1.0 reference recapture most stories still differ in pixels on both
+    platforms; `tests.md` 3.6.2 lists the counts, the tree/rect gaps and the promotion steps),
+    so they show their exact diffs without gating **CI required**.
+    Cargo registry and git caches are keyed on `rust/Cargo.lock` and
+    `rust/rust-toolchain.toml`; `~/.cargo/git` is cached because Rune is a git
+    dependency.
 - On `main`, merge-group runs and `workflow_dispatch`, Electron files run across
   five isolated macOS runners with one worker each and
   `--fail-on-flaky-tests`, retaining the 20-minute job limit. File-duration weights
@@ -252,9 +376,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   (the 11 hosted specs that skip tests or subsystem checks off `darwin`: the
   isolated keychain, the iOS Simulator device tabs and SSH hosts, guided
   setup's Computer Use and Apple models, Picture in Picture screencast and
-  crash recovery in `browser-throttling.spec.ts`, `Computers & VMs` /
-  `Computer Use` in `settings-model-picker.spec.ts`, and `Screen and
-  Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
+  crash recovery in `browser-throttling.spec.ts`, `Computer Use` in
+  `settings-model-picker.spec.ts`, and `Screen and
+Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   selected. The `changes` job restores the recorded E2E timings cache and
   passes its Darwin weights (falling back to `FILE_SECONDS`) into `planMacE2E`,
   which computes the macOS PR shard count from
@@ -278,31 +402,93 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
   `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
   `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
-- Linux runs the same Electron shards on four Ubuntu runners in `linux-e2e`,
-  beside the packaging job rather than after it. Any `desktop` or `linux` change
+- Linux runs the selected Electron specs across dynamically sized Ubuntu shards
+  in `linux-e2e` (`1..8` runners from `needs.changes.outputs.linux-e2e-shards`,
+  targeting `550s` net per shard using recorded Linux timings so scoped PRs run
+  on 1–3 runners while full PRs and `main` fan out up to 8 shards), beside the
+  packaging job rather than after it. Both full and scoped `linux-e2e` runs
+  execute the exact hosted runnable spec list and snapshotted Linux weights
+  recorded in `ci-test-selection.json` (`selection.linuxE2E`), failing closed if
+  a runner's resolved spec list or weights ever diverge from the `changes` plan.
+  `jobs.changes` uses a blobless full-history
+  checkout (`fetch-depth: 0` with `filter: blob:none`) to speed up diff routing
+  and shard planning, and each `linux-e2e` shard installs only its runtime X11 /
+  keyring dependencies (`xvfb`, `gnome-keyring`, `dbus-x11`) with slim APT index
+  flags and downloads `linux-desktop-build.tar` in `background: true` steps
+  overlapped with `actions/cache` and `npm ci` before an unconditional `wait:`
+  barrier. Any `desktop` or `linux` change
   selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
-  `ubuntu-24.04` and runs its E2E specs across the four shards without waiting
+  `ubuntu-24.04` and runs its E2E specs across its planned shards without waiting
   on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
-  unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
-  job as `linux-rpm-x64-<run_id>` with `overwrite: true`, the one upload that is
-  run-scoped rather than attempt-scoped, so re-running only `linux-rpm` still
-  finds it and a `linux` re-run replaces it.
-- Android retains unit tests, lint, test compilation and emulator coverage, with
-  Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. Hosted iOS compilation is not
-  physical-device XCTest acceptance.
+  unexpectedly skips. Linux packaging exports `XZ_DEFAULTS="-T0"` so `fpm`
+  compresses `.deb` and `.rpm` archives across all runner cores, and the `x64`
+  leg hands its verified RPM to the Fedora `linux-rpm`
+  job as `linux-rpm-x64-<run_id>` and its verified DEB to the Arch Linux
+  `linux-arch` (dated, digest-pinned `archlinux:base-*`) job as `linux-deb-x64-<run_id>`, each with
+  `compression-level: 0` (avoiding redundant recompression of already-compressed
+  installers) and `overwrite: true`, the run-scoped handoffs that let re-running only
+  `linux-rpm` or `linux-arch` still find the producer's artifact while a `linux`
+  re-run replaces it. `linux-arch` verifies the AUR `aiden-agent-bin` `PKGBUILD`,
+  native helpers (`test:linux-native`), Arch Linux contracts (`test:linux-contracts`),
+  installed package and shared-library resolution, `transcribe-cpp` CPU fallback
+  without `vulkan-icd-loader`, and `.tar.bz2` extraction (`tar` + `bzip2`).
+  Unlike `Linux x64 · Fedora RPM`, the `Linux x64 · Arch Linux` check is
+  advisory: it is not in the `main` ruleset or any required aggregate, because
+  its rolling `pacman -Syu` upgrade (retained to avoid Arch partial-upgrade ABI
+  breaks) can fail on upstream churn, and its pinned `archlinux:base-*` digest
+  needs periodic refreshes when Arch keyrings expire. Treat a red Arch
+  check as a real regression unless the log shows a mirror or keyring failure.
+  `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
+  keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
+- Android splits validation into two parallel required jobs gated by
+  `needs.changes.outputs.android == 'true'` so Gradle builds/lint and KVM
+  emulator tests overlap instead of running serially:
+  - **`android-verify`** (`ubuntu-24.04`) caches only Android 36 SDK platform
+    and build-tools plus Gradle's build cache, runs **Verify Android**
+    (`:app:testDebugUnitTest`, `:app:lintDebug`, and
+    `:app:compileDebugAndroidTestKotlin`) and **Verify Android release**
+    (`:app:lintRelease` and `:app:assembleRelease`) on every Android change, and
+    assembles, checksums, attests, and uploads the installable debug APK only on
+    `main`.
+  - **`android-ui`** (`ubuntu-24.04`, 3 parallel KVM emulator shards
+    `shard: [0, 1, 2]`) caches the Android 36 SDK, emulator, and x86_64 system
+    image, overlaps `/dev/kvm` setup with cache restoration, and runs
+    `:app:connectedDebugAndroidTest` with
+    `-Pandroid.testInstrumentationRunnerArguments.numShards=3` and
+    `-Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }}`
+    under `contents: read` permissions.
+    `android/app/build.gradle.kts` enforces Kotlin `allWarningsAsErrors` through
+    the `aidenAllWarningsAsErrors` Gradle property, which defaults to `true` in CI
+    and release (`-PaidenAllWarningsAsErrors=false` is an explicit temporary
+    bypass), and sets lint `abortOnError = true`, `warningsAsErrors = true`, and
+    `checkDependencies = true`. Only environment-dependent SDK and remote
+    dependency version checks (`AndroidGradlePluginVersion`, `GradleDependency`,
+    `NewerVersionAvailable`, and `OldTargetApi`) remain informational for offline
+    and runner-image determinism; `npm run test:ci-policy` pins that exact
+    informational set, the property default, both CI lint variants, sharded UI
+    runner arguments, and rejects lint baselines, `disable`, and `lintConfig`
+    overrides. Hosted iOS compilation is not physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
-import.meta.url)`, `"main/services/x.ts"`) counts as an import, so a test that
-reads a file's source as text is still selected when that file changes.
-`path.join("renderer", "preload.ts")` segments and `readdir` of a `main/` or
-`renderer/` tree count as well, so a registered inventory test such as
-`main/handlers/ipc-contract.test.ts` still runs when a handler it walks
-changes. Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
+import.meta.url)`, `"main/services/x.ts"`, worklet `?no-inline` URLs, or
+compiled `.js` worker references resolved back to `.ts`/`.js`) counts as an
+import, so a test or worker host that reads or spawns a file is still selected
+when that source changes. `path.join("renderer", "preload.ts")` segments and
+targeted subdirectory `readdir` walks count as well, while top-level `main/`,
+`renderer/`, `scripts/`, and `packages/cli/` root walks are ignored so
+whole-tree contract scanners cannot mask missing unit coverage. Built-in unit
+ownership rules cover out-of-band Browser Grab sources, workers whose built
+filename differs from source, dynamically loaded search/VM/device-model
+fixtures, secondary preloads, and secondary window entrypoints. Handler and IPC
+edits directly own `main/handlers/ipc-contract.test.ts`; on other desktop
+edits, cross-cutting contract (`main/handlers/ipc-contract.test.ts`), policy,
+and packaging suites (`scripts/*.test.*`) run as non-masking supplemental
+checks so any `main/` or `renderer/` file with zero behavioral unit matches
+falls back to `mode: "all"` (`reason: "unmapped-path"`). Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
 production files through `buildReverseImportGraph` before matching prefixes in
 `scripts/ci-e2e-spec-map.json`, stopping reverse-import walks at `requiresFullE2E`
 paths (`map.full`, configs, shared harness), wiring hubs (`main/handlers/index.ts`,
@@ -317,7 +503,7 @@ fixtures, `package.json`, lockfiles, CI files, or test infra (`map.full`) are
 edited directly. `scripts/ci-select-tests.mjs` also records `packages/cli`
 reachability (`cli.run`) in `ci-test-selection.json`: on pull requests whose
 changed paths neither lie under `packages/cli/` nor reach `packages/cli/`
-through the reverse import graph, `renderer-other` skips the preserved
+through the reverse import graph, `cli-unit` skips the preserved
 `cli-package` install/bundle/test command, whereas `push`, `merge_group`,
 `workflow_dispatch`, infrastructure PRs, and changes reaching `packages/cli`
 run `cli-package` unconditionally. Empty unit lanes skip their `tsx --test`
@@ -346,19 +532,66 @@ Use `node scripts/run-ci-tests.mjs --list` or `--dry-run` to inspect assignments
 Set `AIDEN_CI_TEST_SELECTION` to the downloaded selection file to reproduce
 the PR's filtered lane locally. The runner reads this variable at its CLI
 entry point so tests can build independent plans in the same environment.
-Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
-`--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
-lane needs a Mac. Existing focused npm commands remain available. Browser-dependent
+Use `--lane core-git`, `--lane runtime-subagents`, `--lane runtime-bots`,
+`--lane renderer-components`, `--lane renderer-ui`, `--lane renderer-other`,
+`--lane cli-unit`, or `--lane macos` to reproduce a lane, and `--summary` to
+report timings. The `macos`
+lane needs a Mac. For fast local related-test runs outside CI, use
+`npm run test:changed` (inspects working-tree edits, falls back to committed
+changes ahead of `origin/main` when the working tree is clean, or accepts
+`--base <ref>`) or `npm run test:related -- <paths>`; both validate the test
+registry so unregistered test files fail closed, skip the `macos` lane on
+non-macOS hosts with a notice, schedule affected preserved suites (or report
+them when `--unit-only` is passed), and guard `mode: "all"` fallbacks behind
+`--full` (with `--dry-run` / `--list` / `--json` for inspection). Existing focused npm commands remain available. Browser-dependent
 lanes cache Playwright Chromium binaries and still run `npx playwright install-deps chromium`
 on Linux cache hits because a warm browser binary cache does not install host
 system libraries.
 
 ## Measurement and rollout
 
-An advisory report fetches every job page for the current workflow attempt and
-summarizes execution, start offsets, per-platform runner-minutes and slow steps.
-Start offsets include both dependency waits and runner queueing. API/reporting
-failure cannot fail `CI required`. Test lanes also write elapsed summaries.
+An advisory report (`scripts/ci-timings.mjs`, running in `timings` after
+`required` and `linux-required` settle) fetches every job page for the current
+workflow attempt and summarizes execution, **Queue** (runner wait from
+`job.created_at` to `job.started_at`), **Waiting on jobs** (dependency wait from
+attempt start to `job.created_at`), per-platform runner-minutes and slow steps.
+Timing rows, elapsed time and runner-minute totals stay isolated to the current
+attempt.
+
+When any attempt in the workflow run failed, the summary opens with a **First
+failure** block (or **Non-blocking failure** when required gates passed and only
+an advisory job failed) naming the earliest failing blocking
+job (preferring validation jobs over aggregate gates such as `CI required` and
+over non-blocking jobs), its failed step, the first failed test extracted from
+its job log (including `##[error]` runner lines and workflow `::error`
+annotations as fallbacks), and a direct link to the failing job and step. If the
+current attempt itself has a blocking failure, that current failure is reported
+so a rerun-passed job from an earlier attempt never hides why the latest attempt
+is red; when the current attempt passes after a rerun (`GITHUB_RUN_ATTEMPT > 1`),
+the report scans earlier attempts (bounded by a shared API budget and at most 5
+prior attempts) so the original failure stays visible at the top of the summary.
+
+Named `[phase]` timings identify where a slow or stalled run stopped:
+
+- Headless server chart rendering (`packages/cli/tests/server-visuals.test.mjs`,
+  via `renderServerVisualImage`'s `onPhase` hook): `browser launch`, `page ready`,
+  `screenshot`, and `close`.
+- iOS build and simulator jobs (`ios` in `.github/workflows/ci.yml` and `ios-27`
+  in `.github/workflows/ios-xcode27-nightly.yml`):
+  `build (device)`, `build (simulator)`, `test (unit)`, and `test (shell UI)`;
+  `xcodebuild` boots the simulator inside `test (unit)`.
+
+Each phase logs `[phase] <scope> / <phase>: started` before work begins and
+`[phase] <scope> / <phase>: <duration> (ok|failed)` on completion. If a job
+stalls or times out mid-phase, `scripts/ci-timings.mjs` reads those lines from
+the failing job's log and surfaces the phase sequence—marking any unfinished
+phase as **stalled**—in the **First failure** block. Job logs always contain
+ANSI colour codes, so the log fetch passes `gh api --allow-escape-sequences`
+(gh 2.97 and later otherwise refuse the response, even into a pipe). Because
+those logs are PR-controlled, the script strips every terminal control (CSI,
+OSC, DCS and other string controls, 8-bit C1 forms, and stray C0/C1 bytes)
+before parsing, so none reaches the step summary or stdout. API/reporting failure
+cannot fail `CI required`. Test lanes also write elapsed summaries.
 
 The September 21 sample of ten successful PR runs had a 25m43s median completion,
 25m24s median Electron job and 14m09s median verify job. The older draft ran in
@@ -471,8 +704,7 @@ One wall-clock ceiling was raised; the iOS item says which.
   `recording` and the live transcript reset straight after `onTranscript`. Those
   updates render from an async `onstop` callback outside `act`, so the checks now
   wait for that render too.
-- The subagent shell runner's stalled `setsid` cases (`runtime-subagents`, job
-  128208665607) raced the fixture's own one-second bound against the runner's
+- The subagent shell runner's stalled `setsid` cases (`runtime-subagents`, job 128208665607) raced the fixture's own one-second bound against the runner's
   two-second deadline. That deadline also covers helper and shell startup, so on
   a slow host it fired first. The fixture runs now take a deadline that only a
   real hang reaches, and the fixture's own bound decides the result.
@@ -502,6 +734,7 @@ One wall-clock ceiling was raised; the iOS item says which.
   while every other page, and a page whose neighbours changed, is still
   reported. The editor reloads the page itself when no frame shows the change in
   place.
+
 - Terminal docking (Electron, job 130153055685) lost the order of typed input.
   Each keystroke's access check waits on disk, and `ipcMain.handle` lets those
   handlers finish out of order. Input for one session is now written in the
@@ -560,6 +793,7 @@ and `testAnnouncedRunNotYetRegisteredIsAttachedByOneRetry`, the longer ceiling
 is the whole fix: nothing deterministic was found to wait on instead.
 
 The exception is justified on three counts:
+
 - The wait polls a condition against the wall clock instead of counting
   main-actor turns, so it ends as soon as the output appears and costs nothing
   on a healthy host.
@@ -633,8 +867,7 @@ showed `settingsPrepared:false`.
   startup milestones the bootstrap recorded, so a later hang shows how far
   launch got.
 
-On 2026-11-24 the blocking iOS job was failing or hanging on `main` (job
-138014789163) and on PRs that touch no iOS code (#890, #900, #901, #904, #915).
+On 2026-11-24 the blocking iOS job was failing or hanging on `main` (job 138014789163) and on PRs that touch no iOS code (#890, #900, #901, #904, #915).
 Different tests failed each time, and every failing test had stalled for
 minutes on a test that takes a fraction of a second locally:
 
@@ -678,12 +911,129 @@ On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was
 - A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
 - `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
 
+On 2026-12-04 and 2026-12-05 these CI failures did not come from the PRs'
+changes. No check, timeout, retry or the flaky-test gate was changed for them.
+
+- Pullfrog failed on #1068 and #1065 after 46 to 47 minute runs, with no
+  failed step and a missing log blob. Each was rerun once.
+- iOS build and simulator tests (required) on #1070: `xcodebuild
+test-without-building` printed nothing for about 35 minutes, until the
+  50-minute job limit cancelled it, with no test failure. The failed jobs were
+  rerun once.
+- iOS (Xcode 27, non-blocking) on #1061 exited 65 with "Early unexpected exit,
+  operation never finished bootstrapping" and "Lost pending connection to the
+  test runner before launch". Sandboxed-page timeouts in that job were also
+  seen on `main`. The job does not block, so it was left alone.
+- Android build and APK on #1061 failed after about 3 minutes while Gradle
+  downloaded a Maven artifact (`DefaultExternalResourceArtifactResolver.downloadByCoords`).
+  A fresh run after merging `main` cleared it.
+- Linux E2E (1/4) on #1047, which touches no design-mode code, failed
+  `design-live-directions.spec.ts` "C: Adopt v2 writes v2's code into the page,
+  sends both copies to the Trash and takes their frames off" on its first
+  attempt. The dependent Linux arm64 and Linux x64 jobs then failed only at
+  "Require selected Linux builds". The test was identified by matching the safe
+  test reporter's sha256 `testId` against `playwright test --list`.
+- Earlier in the same window: the `portable-config-core` concurrency test, the
+  Android emulator zip download, `design-live-components.spec.ts` Scenario B,
+  `crash-reporting.spec.ts` and `inline-visuals.spec.ts`, an `ENOTEMPTY` in
+  `forked-context-pruned`, and an `ENOTCONN` in
+  `scripts/bot-inbox-writer.test.mjs:103`, thrown synchronously by
+  `child.stdin.end`.
+- Android build and APK on #1078 hit Maven Central `429 Too Many Requests`
+  twice. A fresh run after merging `main` cleared it.
+- Core git on #938: `main/services/board-server-main.test.ts:261` read
+  `'running'` where it expected `'stopped'`. The rerun passed.
+- CLI package on #938: `packages/cli/tests/parity.test.mjs` failed in teardown
+  with `ENOENT` on a rename. The rerun passed.
+- Pullfrog on #938 stopped when its runner received a shutdown signal during
+  `npm install`. It was rerun once.
+- iOS (Xcode 27, non-blocking) on #1081 timed out after 30 seconds on
+  "EventSource: sandboxed page finishes loading", as on `main`.
+- iOS shell UI on #1084 (which touches no iOS code, after #1082):
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn` failed with
+  `No New chat button after opening Workspaces twice: app in the foreground; Workspaces tab selected; at the Workspaces root; navigation bars ["Workspaces"]; drawer closed; no system alert`
+  while unit tests passed.
+- Runtime-subagents on #1084 hit the known `ENOTEMPTY` teardown flake in
+  `main/services/subagents/forked-context-pruned.test.ts` (`run-retry-fail-1`);
+  the subsequent run passed.
+- Runtime-subagents on #1087 (`d35ab82`, run 47692597826 / job 146218842856)
+  hit the same `ENOTEMPTY` teardown flake in `forked-context-pruned.test.ts`
+  (`run-retry-fail-1`); the next run passed.
+- iOS shell UI on #1087 (`f4c1070`, run 47696430440, which touches no `ios/`
+  code; unit tests passed on both attempts and the full job passed on `449cb01`):
+  attempt 1 (job 146231755343) failed `AidenShellUITests.testUnpairedChatsOffersPairingAndExplainsInvalidManualInput`
+  with keyboard focus staying on `Computer address` instead of `Setup code or pairing payload`;
+  attempt 2 (job 146258759248) passed that test and hit the known
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn`
+  (`No New chat button after opening Workspaces twice`) plus
+  `AidenSandboxedHTMLUITests.testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes`
+  (`a real tap must offer the link`).
+- iOS shell UI on #1124 (`fd37cff`, run 48493982672 / job 148989446388, whose
+  `ios/` changes are comments only): the known
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn`
+  (`No New chat button after opening Workspaces twice`, Workspaces tab selected
+  at its root). Unit tests passed, as did the Xcode 27 job. It failed again on
+  `3d394f0` and is explained below.
+- Linux E2E shard 3 on #1129 (run 48830500415) read the title request when it arrived after the chat request. The browser-grab spec now finds the user message carrying the browser element before checking its context, redaction and thumbnail.
+
+The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
+were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported
+tab frames wider than the 258 pt track it draws, so a tap at the Workspaces
+frame's centre landed beside the tab. #1082 removed the representation, and
+`AidenStateMatrix.newChatButton` now names the screen state when the button
+never shows.
+
+The failures of that test on #1084, #1087 and #1124 had another cause,
+reproduced under CPU load on the iOS 26.5 simulator. Installing the app makes
+`liveactivitiesd` start it in the background for Live Activities that earlier
+tests left behind. When that start beat XCUITest's, the test joined a process
+without its `-AidenDemoScenario` arguments, which had no paired computer and so
+no New chat button. The first UI test after the unit tests is the one exposed.
+`AidenStateMatrix.launch` now detects that screen and launches once more.
+
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.
 
 Shared public Remote DTO, parser and limit modules select both native clients even when edited without a server file, including Bot watches, Open work, routine models and their separately served directory, starter Bot presets, peers and resume contracts. Connection cards, message outcome categories, triage patches, approval controls and custom-model inputs also select native validation. Native source comments naming TypeScript files are not a complete contract inventory. Add newly mirrored public contracts to the inventory and cover their single-file classification. Generic host helpers remain on the desktop/CLI/Linux route.
 
+On 2026-12-14 two `main` E2E failures were fixed at their causes without
+changing any timeout, retry, assertion or the flaky-test gate:
+
+- `Electron E2E (2/6)` failed on `tests/e2e/workspace-settings.spec.ts` because
+  its `requestWith` helper matched the last request quoting the prompt, which
+  could be the tool-free chat-title side request instead of the agent completion
+  carrying `<name>Release notes</name>`. The helper now considers only
+  `/v1/chat/completions` requests with the agent's tool schema, matching the
+  fixture's own title/agent request distinction.
+- `Linux E2E (4/4)` flaked on `design-live-components.spec.ts` Scenario C:
+  after Focus cards only one node was selected for 10 seconds (`Expected: 8`,
+  `Received: 1`). A local Focus cards request selects `placed ∪ already` frames,
+  while main's companion `designCanvas:focus` broadcast carries no `select` and
+  can name only `placed`. `receiveFocus` only preserved local `select: true` for
+  an exact frame-set match, so that broadcast replaced the pending request and
+  left the previous Styles frame selected. `receiveFocus` now keeps the local
+  request when the broadcast names a subset of its frames, and
+  `activateComponentCards` selects the target frames directly when the reply
+  arrives. A unit regression test covers the subset broadcast.
+
+On 2026-12-20 (UTC) iOS (Xcode 27, non-blocking) failed on #1231 (`f33b1b1`,
+run 50550803629 / job 155985506251), which touches no `ios/` code.
+`AidenVisualViewerTests.testAnInlinePageCannotPromptWithoutATouchAndItsHeightsArriveCoalesced`
+hit its own 10-second wait for a real web view (`Timed out`) and is listed four
+times. The same job failed on `main` on 2026-12-17 (`27a7a9f`, the known
+sandboxed-page timeout) and 2026-12-18 (`7b26c47`,
+`AidenInboxTests.testLoadMoreAsksEachMachineWithAPageLeftOnce`). The job does
+not block, so it was left alone, and no check, timeout or retry was changed.
+
 ## Cua Space disk reclaim
 
 `cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.
+
+## Dependency vulnerability auditing
+
+- **Pull request delta gate (`dependency-review` in `.github/workflows/ci.yml`)**: Runs on `ubuntu-24.04` on `pull_request` events using `scripts/audit-deps.mjs --prepare-pr-diff` and SHA-pinned `google/osv-scanner-action/osv-scanner-action` with `--config=osv-scanner.toml` across all six production lockfiles and manifests (including `devDependencies` and `android/gradle/libs.versions.toml`). PRs that do not touch any production manifest or `osv-scanner.toml` exit quickly without scanning; manifest changes diff base vs head findings (`--base-json`) so newly introduced high or critical advisories fail **CI required** without blocking unrelated pull requests on pre-existing advisories or depending on GitHub's Dependency Graph API. `osv-scanner.toml` edits validate all six manifests against the updated config. `scripts/ci-required.mjs` allows `dependency-review` to skip only outside `pull_request` events (`push`, `workflow_dispatch`, `merge_group`) and fails closed otherwise.
+- **Scheduled and `main` OSV-Scanner workflow (`.github/workflows/dependency-audit.yml`)**: Runs daily, on `workflow_dispatch`, and on `main` lockfile pushes on `ubuntu-24.04` with top-level `contents: read` and job-scoped `security-events: write`. It runs SHA-pinned OSV-Scanner with `--config=osv-scanner.toml` across all six production lockfiles and manifests (`package-lock.json`, `packages/cli/package-lock.json` including `devDependencies` bundled by `packages/cli/scripts/build.mjs`, `native/computer-use-broker/Cargo.lock`, `native/linux-managed-payload/Cargo.lock`, `android/gradle/libs.versions.toml` exported via `scripts/audit-deps.mjs --export-android-lockfile`, and `ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`), uploads SARIF results to GitHub Security, and fails on any unwaived high or critical advisory.
+- **Release preflight gates**: `.github/workflows/release.yml` runs a blocking `ubuntu-24.04` `dependency-audit` job scanning root npm and both Rust `Cargo.lock` files before `macos-build` and `linux-release`. `.github/workflows/server-bundle.yml` scans the full `packages/cli/package-lock.json` graph before `npm run cli:dist`, packaging, and attestation.
+- **Waivers and template exclusions (`osv-scanner.toml`)**: Temporary waivers for pre-existing advisories live in root `osv-scanner.toml` with explicit `effectiveUntil` dates and reasons. Template fixtures (`resources/design-app-template/package-lock.json` and `resources/design-board-runner/package-lock.json`) are excluded from release blocking and automated lockfile mutation.
+- **Local reproduction (`npm run audit:deps`)**: Contributors can run `npm run audit:deps` locally (using `osv-scanner` on `PATH` or `OSV_SCANNER_BIN`) to run the same six-manifest OSV-Scanner check against `osv-scanner.toml`. It stays separate from offline `npm run verify:static`.

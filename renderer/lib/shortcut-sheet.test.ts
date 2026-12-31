@@ -75,25 +75,38 @@ test("a key given to a Studio command shows only while that Studio is on", () =>
 
 test("⌘⇧L lists Toggle design mode only while design mode is available", () => {
   assert.equal(row(shortcutSheet(defaults(), { platform: "darwin" }), "Toggle design mode"), null);
-  const on = row(shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } }), "Toggle design mode");
+  const on = row(
+    shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } }),
+    "Toggle design mode",
+  );
   assert.deepEqual(on?.keys, ["Command+Shift+L"]);
   assert.equal(on?.section, "Workspace");
 });
 
 test("the design canvas keys get their own section only while design mode is available", () => {
   const off = shortcutSheet(defaults(), { platform: "darwin" });
-  assert.equal(off.some((section) => section.title === "Design canvas"), false);
+  assert.equal(
+    off.some((section) => section.title === "Design canvas"),
+    false,
+  );
   assert.equal(row(off, "Rename the selected frame"), null);
   const on = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
   assert.equal(on[on.length - 1]?.title, "Design canvas");
   assert.deepEqual(row(on, "Rename the selected frame")?.keys, ["F2"]);
   assert.deepEqual(row(on, "Add a note")?.keys, ["N"]);
-  const found = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true }, query: "rename" });
+  const found = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true },
+    query: "rename",
+  });
   assert.ok(row(found, "Rename the selected frame"));
 });
 
 test("⌘⇧D is not bound to anything", () => {
-  const sections = shortcutSheet(defaults(), { platform: "darwin", capabilities: { createImages: true } });
+  const sections = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { createImages: true },
+  });
   const keys = sections.flatMap((section) =>
     section.rows.flatMap((entry) => [...entry.keys, ...(entry.alsoKeys ?? [])]),
   );
@@ -119,43 +132,73 @@ test("searching matches titles, conditions and the keys as shown on this compute
 });
 
 test("3c: the live-page duplicate row shows only with designLive", () => {
-  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  const plain = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true },
+  });
   assert.equal(row(plain, "Duplicate a live page as a variant"), null);
-  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const live = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true, designLive: true },
+  });
   const found = row(live, "Duplicate a live page as a variant");
   assert.deepEqual(found?.keys, ["Command+D"]);
   assert.equal(found?.section, "Design canvas");
 });
 
 test("4a: canvas-inspect is listed only with designLive", () => {
-  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  const plain = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true },
+  });
   assert.equal(row(plain, "Inspect tool"), null);
-  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const live = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true, designLive: true },
+  });
   const found = row(live, "Inspect tool");
   assert.deepEqual(found?.keys, ["X"]);
   assert.equal(found?.section, "Design canvas");
 });
 
 test("4c: Find a frame is listed under Design canvas only with designLive", () => {
-  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  const plain = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true },
+  });
   assert.equal(row(plain, "Find a frame"), null);
-  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const live = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true, designLive: true },
+  });
   const found = row(live, "Find a frame");
   assert.deepEqual(found?.keys, ["Command+F"]);
   assert.equal(found?.section, "Design canvas");
 });
 
 test("4c: Tidy up, Copy as image and Keep a measurement are listed only with designLive", () => {
-  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
-  for (const title of ["Tidy up", "Copy as image", "Keep a measurement"]) assert.equal(row(plain, title), null, title);
-  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const plain = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true },
+  });
+  for (const title of ["Tidy up", "Copy as image", "Keep a measurement"])
+    assert.equal(row(plain, title), null, title);
+  const live = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true, designLive: true },
+  });
   assert.deepEqual(row(live, "Tidy up")?.keys, ["Shift+T"]);
   const copy = row(live, "Copy as image");
   assert.deepEqual([copy?.keys, copy?.alsoKeys], [["Command+Shift+C"], ["Command+Alt+Shift+C"]]);
   assert.deepEqual(row(live, "Keep a measurement")?.keys, ["Alt+S"]);
-  for (const title of ["Tidy up", "Copy as image", "Keep a measurement"]) assert.equal(row(live, title)?.section, "Design canvas");
+  for (const title of ["Tidy up", "Copy as image", "Keep a measurement"])
+    assert.equal(row(live, title)?.section, "Design canvas");
   assert.match(row(live, "Inspect tool")?.description ?? "", /⌥S keeps it/);
   // Searching by the key as shown finds it.
-  const found = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true }, query: "⌘⇧C" });
+  const found = shortcutSheet(defaults(), {
+    platform: "darwin",
+    capabilities: { designMode: true, designLive: true },
+    query: "⌘⇧C",
+  });
   assert.ok(row(found, "Copy as image"));
 });

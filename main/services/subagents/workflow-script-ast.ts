@@ -103,13 +103,10 @@ export interface ValidatedWorkflowAstSummary {
 
 function formatAdjustedSyntaxError(error: unknown): string {
   const rawMessage =
-    error instanceof Error && typeof error.message === "string"
-      ? error.message
-      : String(error);
+    error instanceof Error && typeof error.message === "string" ? error.message : String(error);
   const adjusted = rawMessage.replace(
     /\((\d+):(\d+)\)$/u,
-    (_match, line: string, column: string) =>
-      `(${Math.max(1, Number(line) - 1)}:${column})`,
+    (_match, line: string, column: string) => `(${Math.max(1, Number(line) - 1)}:${column})`,
   );
   return `workflowScript syntax error: ${adjusted}`;
 }
@@ -219,9 +216,7 @@ export function validateWorkflowScriptAst(source: unknown): ValidatedWorkflowAst
   const runsAliases = new Set<string>(["runs"]);
 
   const isRunsRef = (node: Record<string, unknown> | undefined): boolean =>
-    node?.type === "Identifier" &&
-    typeof node.name === "string" &&
-    runsAliases.has(node.name);
+    node?.type === "Identifier" && typeof node.name === "string" && runsAliases.has(node.name);
 
   const inspectObjectPatternOnRuns = (pattern: Record<string, unknown>): void => {
     const props = Array.isArray(pattern.properties)
@@ -277,7 +272,9 @@ export function validateWorkflowScriptAst(source: unknown): ValidatedWorkflowAst
         rejectAst("dynamic import() is not allowed in workflow scripts.");
         break;
       case "MetaProperty":
-        rejectAst("import.meta and new.target meta-properties are not allowed in workflow scripts.");
+        rejectAst(
+          "import.meta and new.target meta-properties are not allowed in workflow scripts.",
+        );
         break;
       case "WithStatement":
         rejectAst("with statements are not allowed in workflow scripts.");
@@ -356,7 +353,9 @@ export function validateWorkflowScriptAst(source: unknown): ValidatedWorkflowAst
         const propName =
           rec.computed !== true && propNode?.type === "Identifier"
             ? propNode.name
-            : rec.computed === true && propNode?.type === "Literal" && typeof propNode.value === "string"
+            : rec.computed === true &&
+                propNode?.type === "Literal" &&
+                typeof propNode.value === "string"
               ? propNode.value
               : undefined;
         if (typeof propName === "string") {
@@ -516,9 +515,7 @@ function assertSafePlainJsonArgs(
  * - <= 16 KiB UTF-8 canonical JSON, <= 16 fields per object, <= 64 total array items, depth <= 8.
  * - Rejects getters, symbols, non-plain prototypes, NaN/Infinity, and reserved prototype keys.
  */
-export function validateAndFreezeWorkflowArgs(
-  raw: unknown,
-): Readonly<Record<string, unknown>> {
+export function validateAndFreezeWorkflowArgs(raw: unknown): Readonly<Record<string, unknown>> {
   if (raw === undefined) {
     return Object.freeze({});
   }

@@ -3,17 +3,17 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, app, clipboard, createTrustedIpc, dialog } from "../platform.js";
+import { bindTrustedIpcGroup, collectHandlersForGroup } from "./define-ipc-group.js";
+import { DEVICE_IPC_GROUP } from "./feature-lazy-groups.js";
+import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 import { createDeviceFeatures, type DeviceFeatures } from "../services/devices/device-features.js";
 import { registerDeviceFeatureHandlersWith } from "../services/devices/device-feature-ipc.js";
 import { createDeviceRecorder } from "../services/devices/device-recording.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { rendererProxyOrigins, startDeviceHubProxy } from "../services/devices/device-hub-proxy.js";
 import { registerDeviceHandlersWith } from "../services/devices/device-ipc.js";
-import {
-  createDeviceService,
-  type DeviceService,
-} from "../services/devices/device-service.js";
+import { createDeviceService, type DeviceService } from "../services/devices/device-service.js";
 import {
   createNpmRunner,
   defaultNpmResolutionDeps,
@@ -35,7 +35,10 @@ import {
   runSshCommand,
   sshDeviceHostOwner,
 } from "../services/devices/ssh-device-host.js";
-import { defaultLocalSshTargetDeps, isLocalSshTarget } from "../services/devices/local-ssh-target.js";
+import {
+  defaultLocalSshTargetDeps,
+  isLocalSshTarget,
+} from "../services/devices/local-ssh-target.js";
 
 /** The system ssh; Aiden never bundles one or stores keys. */
 const SSH_PATH = "/usr/bin/ssh";
@@ -69,7 +72,11 @@ function defaultDeviceService(): DeviceService {
       create: (config) =>
         createSshDeviceHost(
           config,
-          defaultSshDeviceHostDeps({ owner: sshDeviceHostOwner(baseDir, config.id), sshPath: SSH_PATH, reservePort }),
+          defaultSshDeviceHostDeps({
+            owner: sshDeviceHostOwner(baseDir, config.id),
+            sshPath: SSH_PATH,
+            reservePort,
+          }),
         ),
       isLocalTarget: (config) =>
         isLocalSshTarget(
@@ -102,7 +109,11 @@ function defaultDeviceFeatures(): DeviceFeatures {
     service: defaultDeviceService(),
     recorder: createDeviceRecorder({
       spawn: (command, args, env) =>
-        nodeSpawn(command, [...args], { stdio: "ignore", detached: false, ...(env ? { env } : {}) }),
+        nodeSpawn(command, [...args], {
+          stdio: "ignore",
+          detached: false,
+          ...(env ? { env } : {}),
+        }),
       tempDir: async () => {
         const directory = path.join(baseDir, "recordings");
         await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -179,44 +190,56 @@ export function terminateDeviceHelperCommands(): void {
 
 export function registerDeviceHandlers(): void {
   // Paired Macs reach this Mac's simulators only while the flag and the owner's sharing consent are on.
-  registerSimulatorShareHost((audience) => (devicesEnabled() ? defaultDeviceService().shareHost(audience) : null));
-  registerDeviceHandlersWith({
-    handle: (channel, listener) =>
-      ipcMain.handle(channel, (event, ...args) => listener(event, ...args)),
-    enabled: () => devicesEnabled(),
-    owner: (event) =>
-      rendererDocumentOwner(
-        event as Electron.IpcMainInvokeEvent,
-        () => new Error("Simulator access requires the active application document."),
-      ),
-    service: defaultDeviceService,
-  });
-  registerDeviceFeatureHandlersWith({
-    handle: (channel, listener) =>
-      ipcMain.handle(channel, (event, ...args) => listener(event, ...args)),
-    enabled: () => devicesEnabled(),
-    owner: (event) =>
-      rendererDocumentOwner(
-        event as Electron.IpcMainInvokeEvent,
-        () => new Error("Simulator access requires the active application document."),
-      ),
-    features: defaultDeviceFeatures,
-    chooseSavePath: async (event, { defaultName, kind }) => {
-      const parent = BrowserWindow.fromWebContents((event as Electron.IpcMainInvokeEvent).sender);
-      if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
-      const result = await dialog.showSaveDialog(parent, {
-        title: kind === "mp4" ? "Save screen recording" : "Save screenshot",
-        defaultPath: path.join(app.getPath("downloads"), defaultName),
-        filters:
-          kind === "mp4"
-            ? [{ name: "MPEG-4 video", extensions: ["mp4"] }]
-            : [{ name: "PNG image", extensions: ["png"] }],
-        properties: ["createDirectory", "showOverwriteConfirmation"],
+  registerSimulatorShareHost((audience) =>
+    devicesEnabled() ? defaultDeviceService().shareHost(audience) : null,
+  );
+  bindTrustedIpcGroup(
+    DEVICE_IPC_GROUP,
+    createTrustedIpc(),
+    collectHandlersForGroup(DEVICE_IPC_GROUP, (handle) => {
+      registerDeviceHandlersWith({
+        handle: (channel, listener) =>
+          handle(channel, (event, ...args) => listener(event, ...args)),
+        enabled: () => devicesEnabled(),
+        owner: (event) =>
+          rendererDocumentOwner(
+            event as Electron.IpcMainInvokeEvent,
+            () => new Error("Simulator access requires the active application document."),
+          ),
+        service: defaultDeviceService,
       });
-      return result.canceled || !result.filePath ? null : result.filePath;
-    },
-    revealInFinder: (file) => shell.showItemInFolder(file),
-  });
+      registerDeviceFeatureHandlersWith({
+        handle: (channel, listener) =>
+          handle(channel, (event, ...args) => listener(event, ...args)),
+        enabled: () => devicesEnabled(),
+        owner: (event) =>
+          rendererDocumentOwner(
+            event as Electron.IpcMainInvokeEvent,
+            () => new Error("Simulator access requires the active application document."),
+          ),
+        features: defaultDeviceFeatures,
+        chooseSavePath: async (event, { defaultName, kind }) => {
+          const parent = BrowserWindow.fromWebContents(
+            (event as Electron.IpcMainInvokeEvent).sender,
+          );
+          if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
+          const result = await dialog.showSaveDialog(parent, {
+            title: kind === "mp4" ? "Save screen recording" : "Save screenshot",
+            defaultPath: path.join(app.getPath("downloads"), defaultName),
+            filters:
+              kind === "mp4"
+                ? [{ name: "MPEG-4 video", extensions: ["mp4"] }]
+                : [{ name: "PNG image", extensions: ["png"] }],
+            properties: ["createDirectory", "showOverwriteConfirmation"],
+          });
+          return result.canceled || !result.filePath ? null : result.filePath;
+        },
+        revealInFinder: (file) => {
+          void showItemInFolderWithFallback(file).catch(() => undefined);
+        },
+      });
+    }),
+  );
 }
 
 import * as loadedSubsystems from "../loaded-subsystems.js";

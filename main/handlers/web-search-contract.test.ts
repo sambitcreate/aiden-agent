@@ -31,7 +31,7 @@ test("Web Search IPC has one fenced, registry-backed channel surface", async () 
     "webSearch:setCredential",
     "webSearch:removeCredential",
   ]) {
-    assert.match(webSearch, new RegExp(`ipcMain\\.handle\\(\\s*"${channel}"`, "u"));
+    assert.match(webSearch, new RegExp(`"${channel}":\\s*\\{`, "u"));
   }
   assert.match(phase2, /function webSearchMutationOwner\(/u);
   assert.match(webSearch, /webSearchMutationOwner\(event\)/gu);
@@ -45,7 +45,7 @@ test("Web Search IPC has one fenced, registry-backed channel surface", async () 
 test("preload and renderer IPC expose only the generic Web Search contract", async () => {
   const [preloadChannels, rendererIpc, rendererTypes] = await Promise.all([
     source("renderer/preload-channels.ts"),
-    source("renderer/lib/ipc.ts"),
+    source("renderer/lib/ipc-settings.ts"),
     source("renderer/lib/types.ts"),
   ]);
   assert.equal(INVOKE_PREFIXES.includes("webSearch:"), true);

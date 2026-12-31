@@ -15,8 +15,8 @@ import { runCuaDriverCommand } from "./process.js";
 
 // Security pins are compiled into Aiden. The packaged artifact JSON is release
 // provenance for humans/build tooling, never runtime security authority.
-const CUA_DRIVER_BINARY_SHA256 = "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
-const CUA_DRIVER_BINARY_BYTES = 80_571_376;
+const CUA_DRIVER_BINARY_SHA256 = "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf";
+const CUA_DRIVER_BINARY_BYTES = 57_123_936;
 const CUA_DRIVER_UPSTREAM_SIGNING_IDENTIFIER = "cua-driver";
 const CUA_DRIVER_UPSTREAM_SIGNING_TEAM_ID = "YCK386LBJ7";
 
@@ -34,18 +34,18 @@ export const CUA_DRIVER_UPSTREAM_PIN = Object.freeze({
 
 /**
  * The pinned upstream Linux arm64 driver's identity, from the same
- * `cua-driver-rs-v0.38.0` release tag, for Linux Bot computers running in Lume
+ * `cua-driver-rs-v0.84.1` release tag, for Linux Bot computers running in Lume
  * on Apple silicon Macs. Verified by exact archive/binary byte length and
  * SHA-256 (no macOS codesign).
  */
 export const CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN = Object.freeze({
   version: CUA_DRIVER_VERSION,
-  tag: "cua-driver-rs-v0.38.0",
-  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-linux-arm64-binary.tar.gz",
-  archiveBytes: 36_674_648,
-  archiveSha256: "80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d",
-  binaryBytes: 56_512_184,
-  binarySha256: "26e9eee8165e9ce7b614b5e3d68e5d963231385a82b65236406718b5ce1ff936",
+  tag: "cua-driver-rs-v0.84.1",
+  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua-driver-rs-0.84.1-linux-arm64-binary.tar.gz",
+  archiveBytes: 29_594_397,
+  archiveSha256: "a78b0641a23af47b96608c13b7b1fe01635a0e5f6a9a1b6a5bb9340519a33769",
+  binaryBytes: 34_385_040,
+  binarySha256: "e4efa6c995d5d040758e21df2e2e11d6c2cd3cf8fea2c30aa96d3e83503df243",
 });
 
 export interface CuaDriverPathOptions {
@@ -237,7 +237,12 @@ function vendoredHelperAppPath(options: CuaDriverPathOptions): string {
  * computer's guest, carries this notice beside it.
  */
 export function vendoredCuaDriverNoticePath(options: CuaDriverPathOptions): string {
-  return path.join(vendoredHelperAppPath(options), "Contents", "Resources", "LICENSE.cua-driver.md");
+  return path.join(
+    vendoredHelperAppPath(options),
+    "Contents",
+    "Resources",
+    "LICENSE.cua-driver.md",
+  );
 }
 
 /**
@@ -272,7 +277,10 @@ export async function resolveVendoredCuaDriverExecutable(
   const resolvedApp = await realpath(brokerAppPath);
   const resolvedDriver = await realpath(driverPath);
   if (!resolvedDriver.startsWith(`${resolvedApp}${path.sep}Contents${path.sep}MacOS${path.sep}`)) {
-    throw new CuaDriverError("invalid_driver_path", "The cua-driver executable escaped its helper bundle.");
+    throw new CuaDriverError(
+      "invalid_driver_path",
+      "The cua-driver executable escaped its helper bundle.",
+    );
   }
   if (
     driverInfo.size !== CUA_DRIVER_BINARY_BYTES ||
@@ -283,13 +291,15 @@ export async function resolveVendoredCuaDriverExecutable(
       `The cua-driver executable does not match Aiden's pinned ${CUA_DRIVER_VERSION} release.`,
     );
   }
-  await verifyCode(resolvedDriver, CUA_DRIVER_UPSTREAM_PIN.signingRequirement, signal).catch((error: unknown) => {
-    if (error instanceof CuaDriverError && error.code === "cancelled") throw error;
-    throw new CuaDriverError(
-      "driver_integrity_failed",
-      "The cua-driver executable failed its pinned signing requirement.",
-    );
-  });
+  await verifyCode(resolvedDriver, CUA_DRIVER_UPSTREAM_PIN.signingRequirement, signal).catch(
+    (error: unknown) => {
+      if (error instanceof CuaDriverError && error.code === "cancelled") throw error;
+      throw new CuaDriverError(
+        "driver_integrity_failed",
+        "The cua-driver executable failed its pinned signing requirement.",
+      );
+    },
+  );
   return resolvedDriver;
 }
 
@@ -353,7 +363,10 @@ export async function resolveVendoredLinuxCuaDriverExecutable(
   const resolvedDir = await realpath(driverDir);
   const resolvedDriver = await realpath(driverPath);
   if (!resolvedDriver.startsWith(`${resolvedDir}${path.sep}`)) {
-    throw new CuaDriverError("invalid_driver_path", "The Linux arm64 cua-driver escaped its directory.");
+    throw new CuaDriverError(
+      "invalid_driver_path",
+      "The Linux arm64 cua-driver escaped its directory.",
+    );
   }
   const handle = await open(resolvedDriver, "r");
   try {
@@ -368,7 +381,9 @@ export async function resolveVendoredLinuxCuaDriverExecutable(
   } finally {
     await handle.close();
   }
-  if ((await hashFile(resolvedDriver, signal)) !== CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN.binarySha256) {
+  if (
+    (await hashFile(resolvedDriver, signal)) !== CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN.binarySha256
+  ) {
     throw new CuaDriverError(
       "driver_integrity_failed",
       `The Linux arm64 cua-driver does not match Aiden's pinned ${CUA_DRIVER_VERSION} release.`,

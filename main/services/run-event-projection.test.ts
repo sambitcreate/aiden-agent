@@ -45,10 +45,9 @@ test("a text delta projects a running text_delta event", () => {
 
 test("empty or non-text deltas are handled without producing an event", () => {
   const state = createRunProjectionState();
-  assert.deepEqual(
-    projectRunContentNotification(state, "chat:delta", { delta: "" }, context()),
-    { kind: "ignored" },
-  );
+  assert.deepEqual(projectRunContentNotification(state, "chat:delta", { delta: "" }, context()), {
+    kind: "ignored",
+  });
   assert.deepEqual(
     projectRunContentNotification(state, "chat:reasoning-delta", { delta: 42 }, context()),
     { kind: "ignored" },
@@ -59,11 +58,23 @@ test("a reasoning delta projects reasoning_delta and status projects running", (
   const state = createRunProjectionState();
   assert.deepEqual(
     projectRunContentNotification(state, "chat:reasoning-delta", { delta: "Think" }, context()),
-    { kind: "event", type: "reasoning_delta", payload: { text: "Think" }, terminal: false, state: "running" },
+    {
+      kind: "event",
+      type: "reasoning_delta",
+      payload: { text: "Think" },
+      terminal: false,
+      state: "running",
+    },
   );
   assert.deepEqual(
     projectRunContentNotification(state, "chat:status", { status: "anything" }, context()),
-    { kind: "event", type: "status", payload: { state: "running" }, terminal: false, state: "running" },
+    {
+      kind: "event",
+      type: "status",
+      payload: { state: "running" },
+      terminal: false,
+      state: "running",
+    },
   );
 });
 
@@ -137,7 +148,10 @@ test("tool projection state is per run", () => {
     context(),
   );
   assert.equal(result.kind, "event");
-  assert.deepEqual(result.kind === "event" ? result.payload : null, { toolId: "tool_1", name: "a" });
+  assert.deepEqual(result.kind === "event" ? result.payload : null, {
+    toolId: "tool_1",
+    name: "a",
+  });
 });
 
 test("a tool without a name is labelled Tool", () => {
@@ -147,7 +161,10 @@ test("a tool without a name is labelled Tool", () => {
     { phase: "call" },
     context(),
   );
-  assert.deepEqual(result.kind === "event" ? result.payload : null, { toolId: "tool_1", name: "Tool" });
+  assert.deepEqual(result.kind === "event" ? result.payload : null, {
+    toolId: "tool_1",
+    name: "Tool",
+  });
 });
 
 test("chat:done with cancelled true is a terminal server cancellation by default", () => {
@@ -250,7 +267,10 @@ test("chat:error is a terminal internal error unless the run was cancelled", () 
     {
       kind: "event",
       type: "error",
-      payload: { code: "internal_error", message: "The model provider could not complete this response." },
+      payload: {
+        code: "internal_error",
+        message: "The model provider could not complete this response.",
+      },
       terminal: true,
       state: "error",
     },
@@ -262,7 +282,13 @@ test("chat:error is a terminal internal error unless the run was cancelled", () 
       { cancelled: true },
       context(),
     ),
-    { kind: "event", type: "cancelled", payload: { source: "server" }, terminal: true, state: "cancelled" },
+    {
+      kind: "event",
+      type: "cancelled",
+      payload: { source: "server" },
+      terminal: true,
+      state: "cancelled",
+    },
   );
 });
 
@@ -275,7 +301,12 @@ test("a valid timeline projects a running timeline event and an invalid one is i
     steps: [],
   };
   assert.deepEqual(
-    projectRunContentNotification(createRunProjectionState(), "chat:timeline", { timeline }, context()),
+    projectRunContentNotification(
+      createRunProjectionState(),
+      "chat:timeline",
+      { timeline },
+      context(),
+    ),
     { kind: "event", type: "timeline", payload: { timeline }, terminal: false, state: "running" },
   );
   assert.deepEqual(
@@ -283,6 +314,120 @@ test("a valid timeline projects a running timeline event and an invalid one is i
       createRunProjectionState(),
       "chat:timeline",
       { timeline: { version: 3 } },
+      context(),
+    ),
+    { kind: "ignored" },
+  );
+});
+
+test("chat:command-output is ignored and never enters durable run journals", () => {
+  const state = createRunProjectionState();
+  assert.deepEqual(
+    projectRunContentNotification(
+      state,
+      "chat:command-output",
+      {
+        streamId: "stream-1",
+        toolCallId: "call-1",
+        kind: "append",
+        text: "secret stdout output",
+        truncated: false,
+        finished: false,
+      },
+      context(),
+    ),
+    { kind: "ignored" },
+  );
+});
+
+test("chat:timeline strips desktop-only revision and chat:timeline-step folds onto the wire timeline", () => {
+  const state = createRunProjectionState();
+  const baseStep = {
+    id: "tool-1",
+    order: 0,
+    kind: "tool",
+    toolCallId: "call-1",
+    toolName: "run_command",
+    label: "Run command",
+    status: "pending",
+    startedAt: 1_000,
+    updatedAt: 1_000,
+    contentOffset: 0,
+  };
+  const baseTimeline = {
+    version: 3,
+    generationId: "stream-1",
+    status: "running",
+    startedAt: 1_000,
+    steps: [baseStep],
+  };
+
+  // A step delta before any base timeline is ignored safely.
+  assert.deepEqual(
+    projectRunContentNotification(
+      state,
+      "chat:timeline-step",
+      { revision: 2, step: { ...baseStep, status: "running", updatedAt: 1_010 } },
+      context(),
+    ),
+    { kind: "ignored" },
+  );
+
+  // Full timeline omits desktop revision so Remote wire payloads keep exact `["timeline"]` keys.
+  const first = projectRunContentNotification(
+    state,
+    "chat:timeline",
+    { revision: 1, timeline: baseTimeline },
+    context(),
+  );
+  assert.deepEqual(first, {
+    kind: "event",
+    type: "timeline",
+    payload: { timeline: baseTimeline },
+    terminal: false,
+    state: "running",
+  });
+  assert.deepEqual(Object.keys(first.payload), ["timeline"]);
+
+  // Step delta folds onto the projected timeline and strips unsafe extra fields.
+  const projected = projectRunContentNotification(
+    state,
+    "chat:timeline-step",
+    {
+      revision: 2,
+      step: {
+        ...baseStep,
+        status: "running",
+        updatedAt: 1_010,
+        rawOutput: "must be stripped",
+      },
+    },
+    context(),
+  );
+  assert.equal(projected.kind, "event");
+  if (projected.kind === "event") {
+    assert.equal(projected.type, "timeline");
+    assert.deepEqual(Object.keys(projected.payload), ["timeline"]);
+    const timeline = projected.payload.timeline as { steps: Array<Record<string, unknown>> };
+    assert.equal(timeline.steps[0]?.status, "running");
+    assert.equal(timeline.steps[0]?.updatedAt, 1_010);
+    assert.equal(timeline.steps[0]?.rawOutput, undefined);
+  }
+
+  // Invalid step deltas (missing required v3 contentOffset or unknown step id) are ignored.
+  assert.deepEqual(
+    projectRunContentNotification(
+      state,
+      "chat:timeline-step",
+      {
+        revision: 3,
+        step: {
+          ...baseStep,
+          id: "tool-99",
+          status: "completed",
+          updatedAt: 1_020,
+        },
+      },
       context(),
     ),
     { kind: "ignored" },
@@ -297,4 +442,52 @@ test("approval, questionnaire and unknown channels are left to the caller", () =
       { kind: "unhandled" },
     );
   }
+});
+
+test("chat:done reads assistant messageId from settlement.message.id without needing full chat", () => {
+  const result = projectRunContentNotification(
+    createRunProjectionState(),
+    "chat:done",
+    {
+      settlement: {
+        chatId: "chat-1",
+        message: { id: "assistant-delta-9", role: "assistant", content: "Done", createdAt: 100 },
+        meta: { id: "chat-1", title: "T", createdAt: 1, updatedAt: 100 },
+        messageCount: 2,
+      },
+    },
+    context({ turnId: "turn-99" }),
+  );
+  assert.deepEqual(result, {
+    kind: "event",
+    type: "done",
+    payload: { messageId: "assistant-delta-9" },
+    terminal: true,
+    state: "done",
+  });
+});
+
+test("chat:done falls back to legacy chat.messages when settlement has no assistant message", () => {
+  const result = projectRunContentNotification(
+    createRunProjectionState(),
+    "chat:done",
+    {
+      settlement: {
+        chatId: "chat-1",
+        meta: { id: "chat-1", title: "T", createdAt: 1, updatedAt: 100 },
+        messageCount: 2,
+      },
+      chat: {
+        messages: [{ id: "assistant-legacy-7", role: "assistant" }],
+      },
+    },
+    context({ turnId: "turn-7" }),
+  );
+  assert.deepEqual(result, {
+    kind: "event",
+    type: "done",
+    payload: { messageId: "assistant-legacy-7" },
+    terminal: true,
+    state: "done",
+  });
 });

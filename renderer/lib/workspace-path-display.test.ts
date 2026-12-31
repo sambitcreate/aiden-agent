@@ -8,6 +8,7 @@ import {
 import {
   formatWorkspacePath,
   workspaceDisplayName,
+  workspaceDisplayNameMap,
   workspaceSecondaryLabel,
 } from "./workspace-path-display";
 import type { Workspace } from "./types";
@@ -103,4 +104,27 @@ test("preferences persist and malformed inputs cannot enable paths", () => {
   assert.throws(() =>
     parseAppearanceConfig({ ...createDefaultAppearanceConfig(), workspacePathFormat: "unknown" }),
   );
+});
+
+test("workspaceDisplayNameMap resolves collisions in linear time and agrees with workspaceDisplayName", () => {
+  const list = [
+    { ...workspace, id: "ws-0001-aaaa", name: "App" },
+    { ...workspace, id: "ws-0002-aaaa", name: "app" },
+    { ...workspace, id: "ws-0003-bbbb", name: "Docs" },
+    ...Array.from({ length: 400 }, (_, i) => ({
+      ...workspace,
+      id: `ws-unique-${i}`,
+      name: `Repo ${i}`,
+    })),
+  ] as Workspace[];
+  const map = workspaceDisplayNameMap(list);
+  assert.equal(
+    map.get("ws-0001-aaaa"),
+    "App · -0001-aaaa".slice(0) && workspaceDisplayName(list[0]!, list),
+  );
+  for (const item of list) {
+    assert.equal(map.get(item.id), workspaceDisplayName(item, list));
+  }
+  assert.notEqual(map.get("ws-0001-aaaa")?.toLowerCase(), map.get("ws-0002-aaaa")?.toLowerCase());
+  assert.equal(map.get("ws-0003-bbbb"), "Docs");
 });

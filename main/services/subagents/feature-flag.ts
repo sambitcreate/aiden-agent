@@ -2,46 +2,27 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 
 export const SUBAGENTS_FEATURE_FLAG = "AIDEN_SUBAGENTS_ENABLED";
 export const SUBAGENT_V2_FEATURE_FLAG = "AIDEN_SUBAGENTS_V2_ENABLED";
-export const SUBAGENT_CHILD_WEB_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_CHILD_WEB_ENABLED";
-export const SUBAGENT_CHILD_MCP_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_CHILD_MCP_ENABLED";
+export const SUBAGENT_CHILD_WEB_FEATURE_FLAG = "AIDEN_SUBAGENT_CHILD_WEB_ENABLED";
+export const SUBAGENT_CHILD_MCP_FEATURE_FLAG = "AIDEN_SUBAGENT_CHILD_MCP_ENABLED";
 export const SUBAGENT_CHILD_MCP_MUTATIONS_FEATURE_FLAG =
   "AIDEN_SUBAGENT_CHILD_MCP_MUTATIONS_ENABLED";
-export const SUBAGENT_CHILD_WRITE_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_CHILD_WRITE_ENABLED";
-export const SUBAGENT_CHILD_SHELL_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_CHILD_SHELL_ENABLED";
-export const SUBAGENT_CHILD_DELEGATION_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_CHILD_DELEGATION_ENABLED";
-export const SUBAGENT_BACKGROUND_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_BACKGROUND_ENABLED";
-export const SUBAGENT_WORKTREE_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_WORKTREE_ENABLED";
-export const SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED";
-export const SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED";
-export const SUBAGENT_LSP_PREPASS_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_LSP_PREPASS_ENABLED";
-export const SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED";
-export const SUBAGENT_RESPONSE_MODEL_VERIFY_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY";
-export const SUBAGENT_WATCHDOG_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_WATCHDOG_ENABLED";
-export const SUBAGENT_AGENT_MEMORY_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED";
-export const SUBAGENT_REFINEMENTS_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_REFINEMENTS_ENABLED";
-export const SUBAGENT_FORK_MODE_V2_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED";
-export const SUBAGENT_PIPELINES_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_PIPELINES_ENABLED";
-export const SUBAGENT_WORKFLOW_SCRIPTS_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED";
-export const SUBAGENT_WORKFLOW_RESUME_FEATURE_FLAG =
-  "AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED";
+export const SUBAGENT_CHILD_WRITE_FEATURE_FLAG = "AIDEN_SUBAGENT_CHILD_WRITE_ENABLED";
+export const SUBAGENT_CHILD_SHELL_FEATURE_FLAG = "AIDEN_SUBAGENT_CHILD_SHELL_ENABLED";
+export const SUBAGENT_CHILD_DELEGATION_FEATURE_FLAG = "AIDEN_SUBAGENT_CHILD_DELEGATION_ENABLED";
+export const SUBAGENT_BACKGROUND_FEATURE_FLAG = "AIDEN_SUBAGENT_BACKGROUND_ENABLED";
+export const SUBAGENT_WORKTREE_FEATURE_FLAG = "AIDEN_SUBAGENT_WORKTREE_ENABLED";
+export const SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG = "AIDEN_SUBAGENT_STRUCTURED_OUTPUT_ENABLED";
+export const SUBAGENT_ACCEPTANCE_GATES_FEATURE_FLAG = "AIDEN_SUBAGENT_ACCEPTANCE_GATES_ENABLED";
+export const SUBAGENT_LSP_PREPASS_FEATURE_FLAG = "AIDEN_SUBAGENT_LSP_PREPASS_ENABLED";
+export const SUBAGENT_CUSTOM_AGENTS_FEATURE_FLAG = "AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED";
+export const SUBAGENT_RESPONSE_MODEL_VERIFY_FEATURE_FLAG = "AIDEN_SUBAGENT_RESPONSE_MODEL_VERIFY";
+export const SUBAGENT_WATCHDOG_FEATURE_FLAG = "AIDEN_SUBAGENT_WATCHDOG_ENABLED";
+export const SUBAGENT_AGENT_MEMORY_FEATURE_FLAG = "AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED";
+export const SUBAGENT_REFINEMENTS_FEATURE_FLAG = "AIDEN_SUBAGENT_REFINEMENTS_ENABLED";
+export const SUBAGENT_FORK_MODE_V2_FEATURE_FLAG = "AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED";
+export const SUBAGENT_PIPELINES_FEATURE_FLAG = "AIDEN_SUBAGENT_PIPELINES_ENABLED";
+export const SUBAGENT_WORKFLOW_SCRIPTS_FEATURE_FLAG = "AIDEN_SUBAGENT_WORKFLOW_SCRIPTS_ENABLED";
+export const SUBAGENT_WORKFLOW_RESUME_FEATURE_FLAG = "AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -63,10 +44,7 @@ export function subagentsEnabled(
 export function subagentV2Enabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  return (
-    subagentsEnabled(environment) &&
-    environment[SUBAGENT_V2_FEATURE_FLAG]?.trim() !== "0"
-  );
+  return subagentsEnabled(environment) && environment[SUBAGENT_V2_FEATURE_FLAG]?.trim() !== "0";
 }
 
 /** Independent default-on rollback for host-proxied child web access. */
@@ -74,8 +52,7 @@ export function subagentChildWebEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_CHILD_WEB_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_CHILD_WEB_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -84,8 +61,7 @@ export function subagentChildMcpEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_CHILD_MCP_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_CHILD_MCP_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -107,8 +83,7 @@ export function subagentChildWriteEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_CHILD_WRITE_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_CHILD_WRITE_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -117,8 +92,7 @@ export function subagentChildShellEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_CHILD_SHELL_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_CHILD_SHELL_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -137,8 +111,7 @@ export function subagentBackgroundEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_BACKGROUND_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_BACKGROUND_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -147,8 +120,7 @@ export function subagentWorktreeEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_WORKTREE_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_WORKTREE_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -177,8 +149,7 @@ export function subagentLspPrepassEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_LSP_PREPASS_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_LSP_PREPASS_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -210,8 +181,7 @@ export function subagentWatchdogEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_WATCHDOG_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_WATCHDOG_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -230,8 +200,7 @@ export function subagentRefinementsEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_REFINEMENTS_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_REFINEMENTS_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -250,8 +219,7 @@ export function subagentPipelinesEnabled(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
   return (
-    subagentV2Enabled(environment) &&
-    environment[SUBAGENT_PIPELINES_FEATURE_FLAG]?.trim() !== "0"
+    subagentV2Enabled(environment) && environment[SUBAGENT_PIPELINES_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 
@@ -302,9 +270,7 @@ export function registerSubagentTool(
 ): void {
   if (!subagentsEnabled(environment)) return;
   if (!createTool) {
-    throw new Error(
-      "Subagent tool construction is unavailable in this build phase.",
-    );
+    throw new Error("Subagent tool construction is unavailable in this build phase.");
   }
   tools.push(createTool());
 }

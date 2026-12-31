@@ -57,7 +57,10 @@ export function designStylesPlaceable(chat: {
  * status sentence or draft offer, and the prompt section is the limited one,
  * so Aiden is never told to call a tool it doesn't have.
  */
-export function designMdLive(live: boolean, excludeToolNames: ReadonlySet<string> | undefined): boolean {
+export function designMdLive(
+  live: boolean,
+  excludeToolNames: ReadonlySet<string> | undefined,
+): boolean {
   return live && !excludeToolNames?.has("design_system");
 }
 
@@ -69,7 +72,10 @@ export function designMdTurnDeps(input: {
   askOffered: boolean;
   stillAvailable: () => Promise<boolean>;
   /** `liveTokens` (S240) and `placeStyles` (S241) are optional and forwarded only when given. */
-  services: Pick<DesignMdTurnDeps, "reader" | "offers" | "appRoots" | "report" | "log" | "liveTokens" | "placeStyles">;
+  services: Pick<
+    DesignMdTurnDeps,
+    "reader" | "offers" | "appRoots" | "report" | "log" | "liveTokens" | "placeStyles"
+  >;
 }): DesignMdTurnDeps | undefined {
   if (!input.live) return undefined;
   const { liveTokens, placeStyles, ...services } = input.services;
@@ -102,7 +108,9 @@ export function createDesignNoteOffers(input: {
       return sentence ? `${line} ${sentence}` : line;
     },
     settle: (delivered) => {
-      input.mdTurn?.settle(delivered).catch((error: unknown) => input.log("Could not settle the DESIGN.md offer.", error));
+      input.mdTurn
+        ?.settle(delivered)
+        .catch((error: unknown) => input.log("Could not settle the DESIGN.md offer.", error));
     },
   };
 }

@@ -35,9 +35,7 @@ import { generationModelMeta } from "./chat-model-selection-meta.js";
 import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
 async function testStore(t: test.TestContext) {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-store-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-store-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   return createChatStore(async () => directory);
 }
@@ -94,7 +92,11 @@ test("a rename, a replaced title, an auto-title and the first-message seed each 
     seen.push(store.getMeta(chatId).then((meta) => meta?.title));
   });
 
-  const seeded = await store.appendMessage(chat.id, { role: "user", content: "Sketch the pricing table" }, { autoTitle: true });
+  const seeded = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Sketch the pricing table" },
+    { autoTitle: true },
+  );
   assert.equal(seen.length, 1);
   assert.equal(await seen[0], "Sketch the pricing table");
 
@@ -111,7 +113,11 @@ test("a rename, a replaced title, an auto-title and the first-message seed each 
   assert.equal(await seen[3], "Plans page");
 
   // A later message seeds nothing, so nobody is told.
-  await store.appendMessage(chat.id, { role: "user", content: "And a footer" }, { autoTitle: true });
+  await store.appendMessage(
+    chat.id,
+    { role: "user", content: "And a footer" },
+    { autoTitle: true },
+  );
   assert.equal(seen.length, 4);
 });
 
@@ -129,11 +135,19 @@ test("title listeners hear only committed titles, and can write the chat from in
   // The renderer document goes away while the seeded title is being written: the write fails.
   let checks = 0;
   await assert.rejects(
-    store.appendMessage(chat.id, { role: "user", content: "Sketch the pricing table" }, { autoTitle: true, isCurrent: () => ++checks === 1 }),
+    store.appendMessage(
+      chat.id,
+      { role: "user", content: "Sketch the pricing table" },
+      { autoTitle: true, isCurrent: () => ++checks === 1 },
+    ),
   );
   assert.equal(told, 0, "a failed write tells no one");
 
-  await store.appendMessage(chat.id, { role: "user", content: "Sketch the pricing table" }, { autoTitle: true });
+  await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Sketch the pricing table" },
+    { autoTitle: true },
+  );
   assert.equal(told, 1);
   await Promise.all(nested);
   assert.equal((await store.getMeta(chat.id))?.title, "Renamed from the listener");
@@ -230,9 +244,7 @@ test("Bot model authority changes durably without changing history or activity t
 });
 
 test("persists canonical Pi assistant provenance across restart without crossing the visible-copy boundary", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-pi-provenance-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-pi-provenance-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const first = createChatStore(async () => directory);
   const chat = await first.create({ providerId: "google", model: "new-model" });
@@ -284,9 +296,7 @@ test("persists canonical Pi assistant provenance across restart without crossing
 });
 
 test("canonicalizes privacy-safe provider failure metadata across restart and IPC projection", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-provider-failure-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-provider-failure-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const first = createChatStore(async () => directory);
   const chat = await first.create({});
@@ -365,8 +375,11 @@ test("migrates legacy provider errors to closed metadata and scrubs the chat pay
   const privateCanary = "PRIVATE_LEGACY_PROVIDER_ERROR_a41d";
   const payloadPath = path.join(directory, `${chat.id}.json`);
   const legacy = JSON.parse(await fs.readFile(payloadPath, "utf8")) as {
+    summaryRevision?: string;
     messages: Array<Record<string, unknown>>;
   };
+  const beforeMigrationRevision = legacy.summaryRevision;
+  assert.match(beforeMigrationRevision ?? "", /^rev_[A-Za-z0-9_-]{43}$/u);
   const legacyPi = legacy.messages[0]?.pi as Record<string, unknown>;
   legacyPi.errorMessage = `socket connection was closed ${privateCanary}`;
   legacyPi.diagnostics = { privateCanary };
@@ -382,12 +395,20 @@ test("migrates legacy provider errors to closed metadata and scrubs the chat pay
     retryExhausted: false,
   });
   assert.doesNotMatch(JSON.stringify(restored), new RegExp(privateCanary, "u"));
+  // The read-time projected-field migration rotates the revision like any write.
+  assert.notEqual(restored?.summaryRevision, beforeMigrationRevision);
+  assert.equal(
+    (await restarted.listSummaryMetadata()).find((meta) => meta.id === chat.id)?.summaryRevision,
+    restored?.summaryRevision,
+  );
 
   const migratedBytes = await fs.readFile(payloadPath, "utf8");
   assert.doesNotMatch(migratedBytes, new RegExp(privateCanary, "u"));
   const migrated = JSON.parse(migratedBytes) as {
+    summaryRevision?: string;
     messages: Array<Record<string, unknown>>;
   };
+  assert.equal(migrated.summaryRevision, restored?.summaryRevision);
   assert.deepEqual(migrated.messages[0]?.providerFailure, {
     version: 1,
     category: "network",
@@ -405,9 +426,7 @@ test("migrates legacy provider errors to closed metadata and scrubs the chat pay
 });
 
 test("chat payload writes are atomic when staged-file sync fails", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-sync-failure-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-sync-failure-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let rejectPayloadSync = false;
   const store = createChatStore(async () => directory, undefined, {
@@ -435,17 +454,13 @@ test("chat payload writes are atomic when staged-file sync fails", async (t) => 
   assert.equal(await fs.readFile(payload, "utf-8"), before);
   assert.equal((await store.get(chat.id))?.messages.length, 0);
   assert.equal(
-    (await fs.readdir(directory)).some((entry) =>
-      entry.endsWith(".chat-write.tmp"),
-    ),
+    (await fs.readdir(directory)).some((entry) => entry.endsWith(".chat-write.tmp")),
     false,
   );
 });
 
 test("post-rename directory sync failure never publishes a partial chat or advances the index", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-dir-sync-failure-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-dir-sync-failure-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let rejectDirectorySyncAt: number | undefined;
   let directorySyncs = 0;
@@ -459,10 +474,7 @@ test("post-rename directory sync failure never publishes a partial chat or advan
     },
   });
   const chat = await store.create({ title: "Durable assistant reference" });
-  const indexBefore = await fs.readFile(
-    path.join(directory, "index.json"),
-    "utf-8",
-  );
+  const indexBefore = await fs.readFile(path.join(directory, "index.json"), "utf-8");
 
   // The intent creation has its own durability barrier. Fail the following
   // payload-rename barrier so the installed payload must be reconciled.
@@ -494,28 +506,18 @@ test("post-rename directory sync failure never publishes a partial chat or advan
   assert.equal(installed.messages.length, 1);
   assert.equal(installed.messages[0]?.content, "whole message");
   assert.deepEqual(installed.messages[0]?.subagents?.runIds, ["run-durable"]);
+  assert.equal(await fs.readFile(path.join(directory, "index.json"), "utf-8"), indexBefore);
   assert.equal(
-    await fs.readFile(path.join(directory, "index.json"), "utf-8"),
-    indexBefore,
-  );
-  assert.equal(
-    (await fs.readdir(directory)).some((entry) =>
-      entry.endsWith(".chat-write.tmp"),
-    ),
+    (await fs.readdir(directory)).some((entry) => entry.endsWith(".chat-write.tmp")),
     false,
   );
   const syncsBeforeRetry = directorySyncs;
-  assert.equal(
-    (await store.get(chat.id))?.messages[0]?.content,
-    "whole message",
-  );
+  assert.equal((await store.get(chat.id))?.messages[0]?.content, "whole message");
   assert.ok(directorySyncs > syncsBeforeRetry);
 });
 
 test("a directory-sync failure while creating the transaction marker does not wedge later writes to that chat", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-marker-sync-failure-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-marker-sync-failure-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let failNextDirectorySync = false;
   const store = createChatStore(async () => directory, undefined, {
@@ -556,9 +558,7 @@ test("a directory-sync failure while creating the transaction marker does not we
 });
 
 test("a stale transaction marker found by an initialized store is reconciled on the next write", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-stale-marker-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-stale-marker-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory, undefined, {
     syncFile: async () => undefined,
@@ -583,9 +583,7 @@ test("a stale transaction marker found by an initialized store is reconciled on 
 });
 
 test("chat payloads use owner-only mode and leave no staging files", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-payload-mode-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-payload-mode-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const chat = await store.create({ title: "Private payload" });
@@ -594,22 +592,15 @@ test("chat payloads use owner-only mode and leave no staging files", async (t) =
     content: "persisted",
   });
 
+  assert.equal((await fs.stat(path.join(directory, `${chat.id}.json`))).mode & 0o777, 0o600);
   assert.equal(
-    (await fs.stat(path.join(directory, `${chat.id}.json`))).mode & 0o777,
-    0o600,
-  );
-  assert.equal(
-    (await fs.readdir(directory)).some((entry) =>
-      entry.endsWith(".chat-write.tmp"),
-    ),
+    (await fs.readdir(directory)).some((entry) => entry.endsWith(".chat-write.tmp")),
     false,
   );
 });
 
 test("create reconciles a newly installed payload after a transient index installation failure", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-create-recovery-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-create-recovery-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let remainingIndexFailures = 1;
   const interrupted = createChatStore(async () => directory, undefined, {
@@ -633,9 +624,7 @@ test("create reconciles a newly installed payload after a transient index instal
 });
 
 test("create reconciles a payload installed before a transient directory-sync failure", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-create-payload-recovery-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-create-payload-recovery-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let directorySyncs = 0;
   let rejectAt = 2;
@@ -660,9 +649,7 @@ test("create reconciles a payload installed before a transient directory-sync fa
 });
 
 test("create reports a private reconciliation error when installed metadata cannot be repaired", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-create-indeterminate-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-create-indeterminate-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory, undefined, {
     syncDirectory: async () => undefined,
@@ -684,9 +671,7 @@ test("create reports a private reconciliation error when installed metadata cann
 });
 
 test("transaction intent reconciles title metadata after payload commit", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-title-recovery-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-title-recovery-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let failIndexSync = false;
   const interrupted = createChatStore(async () => directory, undefined, {
@@ -706,17 +691,12 @@ test("transaction intent reconciles title metadata after payload commit", async 
 
   const restarted = createChatStore(async () => directory);
   const listed = await restarted.list();
-  assert.equal(
-    listed.find((entry) => entry.id === chat.id)?.title,
-    "After rename",
-  );
+  assert.equal(listed.find((entry) => entry.id === chat.id)?.title, "After rename");
   assert.equal((await restarted.get(chat.id))?.title, "After rename");
 });
 
 test("transaction intent preserves assistant subagent references and index time", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-reference-recovery-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-reference-recovery-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let failIndexSync = false;
   const interrupted = createChatStore(async () => directory, undefined, {
@@ -752,10 +732,7 @@ test("transaction intent preserves assistant subagent references and index time"
   const persisted = await restarted.get(chat.id);
   const listed = await restarted.list();
   assert.deepEqual(persisted?.messages[0]?.subagents, subagents);
-  assert.equal(
-    listed.find((entry) => entry.id === chat.id)?.updatedAt,
-    persisted?.updatedAt,
-  );
+  assert.equal(listed.find((entry) => entry.id === chat.id)?.updatedAt, persisted?.updatedAt);
   assert.equal(
     (await fs.readdir(directory)).some((entry) => entry.endsWith(".pending")),
     false,
@@ -763,16 +740,11 @@ test("transaction intent preserves assistant subagent references and index time"
 });
 
 test("transaction intent removes same-id metadata for a mismatched payload before clearing", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-transaction-mismatch-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-transaction-mismatch-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const chat = await store.create({ title: "Mismatched pending payload" });
-  const transaction = path.join(
-    directory,
-    `.chat-transaction.${chat.id}.pending`,
-  );
+  const transaction = path.join(directory, `.chat-transaction.${chat.id}.pending`);
   await fs.writeFile(
     path.join(directory, `${chat.id}.json`),
     JSON.stringify({ ...chat, id: "different-chat-id" }),
@@ -782,30 +754,19 @@ test("transaction intent removes same-id metadata for a mismatched payload befor
 
   const restarted = createChatStore(async () => directory);
   assert.deepEqual(await restarted.list(), []);
-  assert.deepEqual(
-    JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")),
-    [],
-  );
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")), []);
   await assert.rejects(fs.access(transaction));
 });
 
 test("transaction reconciliation preserves its marker and index on operational payload reads", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-transaction-io-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-transaction-io-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const initial = createChatStore(async () => directory);
   const chat = await initial.create({ title: "Retry pending payload read" });
   const payload = path.join(directory, `${chat.id}.json`);
-  const transaction = path.join(
-    directory,
-    `.chat-transaction.${chat.id}.pending`,
-  );
+  const transaction = path.join(directory, `.chat-transaction.${chat.id}.pending`);
   await fs.writeFile(transaction, "1\n", { encoding: "utf-8", mode: 0o600 });
-  const indexBefore = await fs.readFile(
-    path.join(directory, "index.json"),
-    "utf-8",
-  );
+  const indexBefore = await fs.readFile(path.join(directory, "index.json"), "utf-8");
   let failPayloadRead = true;
   const restarted = createChatStore(async () => directory, undefined, {
     readFile: async (target) => {
@@ -823,10 +784,7 @@ test("transaction reconciliation preserves its marker and index on operational p
   await assert.rejects(restarted.list(), (error: unknown) => {
     return (error as NodeJS.ErrnoException).code === "EIO";
   });
-  assert.equal(
-    await fs.readFile(path.join(directory, "index.json"), "utf-8"),
-    indexBefore,
-  );
+  assert.equal(await fs.readFile(path.join(directory, "index.json"), "utf-8"), indexBefore);
   await fs.access(transaction);
 
   failPayloadRead = false;
@@ -852,10 +810,7 @@ test("persists reasoning only on assistant messages", async (t) => {
   });
 
   const updated = await store.get(chat.id);
-  assert.equal(
-    updated?.messages[0]?.reasoning,
-    "Compare the available options.",
-  );
+  assert.equal(updated?.messages[0]?.reasoning, "Compare the available options.");
   assert.equal(updated?.messages[1]?.reasoning, undefined);
 });
 
@@ -867,7 +822,14 @@ test("assistant turn stats survive restart and reach the renderer; malformed or 
     version: 1 as const,
     startedAt: 10_000,
     finishedAt: 22_400,
-    usage: { input: 1_200, output: 830, cacheRead: 11_200, cacheWrite: 0, total: 13_230, requests: 2 },
+    usage: {
+      input: 1_200,
+      output: 830,
+      cacheRead: 11_200,
+      cacheWrite: 0,
+      total: 13_230,
+      requests: 2,
+    },
   };
   await store.appendMessage(chat.id, { role: "assistant", content: "Answer.", turnStats });
   await store.appendMessage(chat.id, {
@@ -918,8 +880,18 @@ test("follow-up notices survive a restart on user messages only, in their exact 
   const directory = await temporaryDirectory(t, "aiden-chat-notice-");
   const store = createChatStore(async () => directory);
   const chat = await store.create({});
-  const notice = { version: 1, source: "background_job", tone: "failure", title: "Background job ended", summary: "npm run dev · exit code 1" } as const;
-  await store.appendMessage(chat.id, { role: "user", content: "[Aiden follow-up: background job]\n…", notice });
+  const notice = {
+    version: 1,
+    source: "background_job",
+    tone: "failure",
+    title: "Background job ended",
+    summary: "npm run dev · exit code 1",
+  } as const;
+  await store.appendMessage(chat.id, {
+    role: "user",
+    content: "[Aiden follow-up: background job]\n…",
+    notice,
+  });
   await store.appendMessage(chat.id, { role: "assistant", content: "Looking.", notice } as never);
   await store.appendMessage(chat.id, {
     role: "user",
@@ -938,9 +910,21 @@ test("the By voice marker survives a restart on user messages only", async (t) =
   const directory = await temporaryDirectory(t, "aiden-chat-voice-");
   const store = createChatStore(async () => directory);
   const chat = await store.create({});
-  await store.appendMessage(chat.id, { role: "user", content: "Check the reset page too.", inputSource: "voice" });
-  await store.appendMessage(chat.id, { role: "assistant", content: "On it.", inputSource: "voice" } as never);
-  await store.appendMessage(chat.id, { role: "user", content: "Thanks.", inputSource: "dictation" } as never);
+  await store.appendMessage(chat.id, {
+    role: "user",
+    content: "Check the reset page too.",
+    inputSource: "voice",
+  });
+  await store.appendMessage(chat.id, {
+    role: "assistant",
+    content: "On it.",
+    inputSource: "voice",
+  } as never);
+  await store.appendMessage(chat.id, {
+    role: "user",
+    content: "Thanks.",
+    inputSource: "dictation",
+  } as never);
 
   const loaded = await createChatStore(async () => directory).get(chat.id);
   assert.deepEqual(
@@ -955,9 +939,21 @@ test("the From-the-lead-chat marker survives a restart on plain user messages on
   const directory = await temporaryDirectory(t, "aiden-chat-lead-");
   const store = createChatStore(async () => directory);
   const chat = await store.create({});
-  await store.appendMessage(chat.id, { role: "user", content: "Run the tests.", fromLeadChat: true });
-  await store.appendMessage(chat.id, { role: "assistant", content: "On it.", fromLeadChat: true } as never);
-  await store.appendMessage(chat.id, { role: "user", content: "Also lint.", fromLeadChat: "yes" } as never);
+  await store.appendMessage(chat.id, {
+    role: "user",
+    content: "Run the tests.",
+    fromLeadChat: true,
+  });
+  await store.appendMessage(chat.id, {
+    role: "assistant",
+    content: "On it.",
+    fromLeadChat: true,
+  } as never);
+  await store.appendMessage(chat.id, {
+    role: "user",
+    content: "Also lint.",
+    fromLeadChat: "yes",
+  } as never);
   await store.appendMessage(chat.id, { role: "user", content: "Typed by the person." });
 
   const loaded = await createChatStore(async () => directory).get(chat.id);
@@ -970,9 +966,7 @@ test("the From-the-lead-chat marker survives a restart on plain user messages on
 });
 
 test("renderer ownership is checked again at the atomic append commit", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-owner-guard-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-owner-guard-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let current = true;
   const store = createChatStore(async () => directory, undefined, {
@@ -996,9 +990,7 @@ test("renderer ownership is checked again at the atomic append commit", async (t
 });
 
 test("chat creation rechecks renderer authority at its atomic commit", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-create-owner-guard-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-create-owner-guard-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let current = true;
   const store = createChatStore(async () => directory, undefined, {
@@ -1011,8 +1003,7 @@ test("chat creation rechecks renderer authority at its atomic commit", async (t)
     store.create({
       title: "Must not commit",
       assertCurrent: () => {
-        if (!current)
-          throw new Error("The renderer document is no longer active.");
+        if (!current) throw new Error("The renderer document is no longer active.");
       },
     }),
     /no longer active/iu,
@@ -1139,9 +1130,7 @@ test("persists safe assistant milestones and drops invalid timeline data", async
 });
 
 test("drops a timeline injected into a stored non-assistant message", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-store-tampered-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-store-tampered-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const chat = await store.create({});
@@ -1193,10 +1182,7 @@ test("drops a timeline injected into a stored non-assistant message", async (t) 
   const loaded = (await store.get(chat.id))?.messages[0];
   assert.equal(loaded?.timeline, undefined);
   assert.equal(loaded?.skill, undefined);
-  assert.equal(
-    "instructions" in (loaded as unknown as Record<string, unknown>),
-    false,
-  );
+  assert.equal("instructions" in (loaded as unknown as Record<string, unknown>), false);
   assert.equal("path" in (loaded as unknown as Record<string, unknown>), false);
   assert.deepEqual(loaded?.attachments, [
     {
@@ -1228,9 +1214,7 @@ test("an explicit generated rename preserves a newer manual title", async (t) =>
 test("preserves every index entry during concurrent chat creation", async (t) => {
   const store = await testStore(t);
   await Promise.all(
-    Array.from({ length: 12 }, (_, index) =>
-      store.create({ title: `Chat ${index}` }),
-    ),
+    Array.from({ length: 12 }, (_, index) => store.create({ title: `Chat ${index}` })),
   );
   const chats = await store.list();
   assert.equal(chats.length, 12);
@@ -1238,9 +1222,7 @@ test("preserves every index entry during concurrent chat creation", async (t) =>
 });
 
 test("removes an indexed chat even when its payload is corrupt", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-corrupt-remove-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-corrupt-remove-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const chat = await store.create({ title: "Corrupt payload" });
@@ -1258,9 +1240,7 @@ test("removes an indexed chat even when its payload is corrupt", async (t) => {
 });
 
 test("a torn chat payload is set aside with its bytes intact and counted", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-quarantine-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-quarantine-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let notices = 0;
   const store = createChatStore(async () => directory, undefined, {
@@ -1276,10 +1256,13 @@ test("a torn chat payload is set aside with its bytes intact and counted", async
   assert.equal(await store.get(damaged.id), null);
 
   // The damaged chat leaves the list, but its original bytes survive aside.
-  assert.deepEqual((await store.list()).map((chat) => chat.id), [survivor.id]);
+  assert.deepEqual(
+    (await store.list()).map((chat) => chat.id),
+    [survivor.id],
+  );
   await assert.rejects(fs.access(path.join(directory, `${damaged.id}.json`)));
-  const aside = (await fs.readdir(directory)).filter((name) =>
-    name.startsWith(`.${damaged.id}.json.`) && name.endsWith(".corrupt"),
+  const aside = (await fs.readdir(directory)).filter(
+    (name) => name.startsWith(`.${damaged.id}.json.`) && name.endsWith(".corrupt"),
   );
   assert.equal(aside.length, 1);
   assert.equal(await fs.readFile(path.join(directory, aside[0]!), "utf-8"), torn);
@@ -1289,13 +1272,14 @@ test("a torn chat payload is set aside with its bytes intact and counted", async
   // A later chat with the same identity cannot overwrite the rescued bytes.
   const restarted = createChatStore(async () => directory);
   assert.equal(await restarted.quarantinedPayloadCount(), 1);
-  assert.deepEqual((await restarted.list()).map((chat) => chat.id), [survivor.id]);
+  assert.deepEqual(
+    (await restarted.list()).map((chat) => chat.id),
+    [survivor.id],
+  );
 });
 
 test("legacy indented chat payloads still load and are rewritten compactly", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-indented-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-indented-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const chat = {
     id: "indented-chat",
@@ -1322,9 +1306,7 @@ test("legacy indented chat payloads still load and are rewritten compactly", asy
 });
 
 test("appending to one chat reads only that chat's payload once the index is verified", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-read-amplification-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-read-amplification-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const reads: string[] = [];
   const store = createChatStore(async () => directory, undefined, {
@@ -1350,18 +1332,19 @@ test("appending to one chat reads only that chat's payload once the index is ver
 });
 
 test("a slow write to one chat does not block writes to another chat", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-per-chat-queue-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-per-chat-queue-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  let blockedId: string | undefined;
+  const blockedIdRef: { current?: string } = {};
   let releaseBlocked!: () => void;
   const blocked = new Promise<void>((resolve) => {
     releaseBlocked = resolve;
   });
   const store = createChatStore(async () => directory, undefined, {
     syncFile: async (target) => {
-      if (blockedId && path.basename(target).startsWith(`.${blockedId}.json.`)) {
+      if (
+        blockedIdRef.current &&
+        path.basename(target).startsWith(`.${blockedIdRef.current}.json.`)
+      ) {
         await blocked;
       }
     },
@@ -1369,7 +1352,7 @@ test("a slow write to one chat does not block writes to another chat", async (t)
   });
   const slow = await store.create({ title: "Slow" });
   const fast = await store.create({ title: "Fast" });
-  blockedId = slow.id;
+  blockedIdRef.current = slow.id;
 
   const slowAppend = store.appendMessage(slow.id, { role: "user", content: "large" });
   const sameChatFollowUp = store.rename(slow.id, "Renamed after append");
@@ -1389,18 +1372,19 @@ test("a slow write to one chat does not block writes to another chat", async (t)
   await slowAppend;
   const renamed = await sameChatFollowUp;
   // Same-chat operations stay ordered: the rename saw the appended message.
-  assert.deepEqual(renamed.messages.map((message) => message.content), ["large"]);
-  const listed = await store.list();
   assert.deepEqual(
-    listed.map((chat) => [chat.title, chat.preview]).sort(),
-    [["Fast", "quick"], ["Renamed after append", "large"]],
+    renamed.messages.map((message) => message.content),
+    ["large"],
   );
+  const listed = await store.list();
+  assert.deepEqual(listed.map((chat) => [chat.title, chat.preview]).sort(), [
+    ["Fast", "quick"],
+    ["Renamed after append", "large"],
+  ]);
 });
 
 test("same-chat calls commit in call order even when index checks finish out of order", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-admission-order-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-admission-order-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let delayNextLookup = false;
   const store = createChatStore(async () => {
@@ -1426,9 +1410,7 @@ test("same-chat calls commit in call order even when index checks finish out of 
 });
 
 test("rejects a valid chat payload whose identity differs from its storage key", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-mismatched-id-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-mismatched-id-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const chat = await store.create({ title: "Storage-bound chat" });
@@ -1442,18 +1424,12 @@ test("rejects a valid chat payload whose identity differs from its storage key",
 });
 
 test("quarantines a corrupt index and reconstructs surviving chats during deletion", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-corrupt-index-remove-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-corrupt-index-remove-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const removed = await store.create({ title: "Remove me" });
   const survivor = await store.create({ title: "Keep me" });
-  await fs.writeFile(
-    path.join(directory, "index.json"),
-    '[{"id":"truncated"',
-    "utf-8",
-  );
+  await fs.writeFile(path.join(directory, "index.json"), '[{"id":"truncated"', "utf-8");
 
   await store.remove(removed.id);
 
@@ -1480,17 +1456,13 @@ test("quarantines a corrupt index and reconstructs surviving chats during deleti
 });
 
 test("corrupt-index recovery aborts on operational payload reads without publishing an empty index", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-recovery-io-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-recovery-io-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let rejectedPayload: string | undefined;
   const store = createChatStore(async () => directory, undefined, {
     readFile: async (target) => {
       if (target === rejectedPayload) {
-        const error = new Error(
-          "injected payload I/O failure",
-        ) as NodeJS.ErrnoException;
+        const error = new Error("injected payload I/O failure") as NodeJS.ErrnoException;
         error.code = "EIO";
         throw error;
       }
@@ -1506,14 +1478,9 @@ test("corrupt-index recovery aborts on operational payload reads without publish
   await assert.rejects(store.list(), (error: unknown) => {
     return (error as NodeJS.ErrnoException).code === "EIO";
   });
+  assert.equal(await fs.readFile(path.join(directory, "index.json"), "utf-8"), corruptIndex);
   assert.equal(
-    await fs.readFile(path.join(directory, "index.json"), "utf-8"),
-    corruptIndex,
-  );
-  assert.equal(
-    (await fs.readdir(directory)).some((entry) =>
-      /^\.index\.json\..+\.corrupt$/u.test(entry),
-    ),
+    (await fs.readdir(directory)).some((entry) => /^\.index\.json\..+\.corrupt$/u.test(entry)),
     false,
   );
 
@@ -1525,9 +1492,7 @@ test("corrupt-index recovery aborts on operational payload reads without publish
 });
 
 test("a fully valid index is rebound to same-id payloads and canonical payload metadata", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-valid-index-binding-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-valid-index-binding-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const initial = createChatStore(async () => directory);
   const missing = await initial.create({ title: "Missing payload ghost" });
@@ -1566,25 +1531,18 @@ test("a fully valid index is rebound to same-id payloads and canonical payload m
 
   const restarted = createChatStore(async () => directory);
   assert.deepEqual(await restarted.list("stale-index-workspace"), []);
-  assert.deepEqual(await restarted.list("payload-workspace"), [
+  assert.deepEqual(await restarted.list("payload-workspace"), [metadata(survivor)]);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")), [
     metadata(survivor),
   ]);
-  assert.deepEqual(
-    JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")),
-    [metadata(survivor)],
-  );
   assert.equal(
-    (await fs.readdir(directory)).some((entry) =>
-      /^\.index\.json\..+\.corrupt$/u.test(entry),
-    ),
+    (await fs.readdir(directory)).some((entry) => /^\.index\.json\..+\.corrupt$/u.test(entry)),
     false,
   );
 });
 
 test("a valid index remains intact when canonical payload validation hits transient I/O", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-valid-index-io-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-valid-index-io-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const initial = createChatStore(async () => directory);
   const chat = await initial.create({ title: "Retry valid index payload" });
@@ -1610,9 +1568,7 @@ test("a valid index remains intact when canonical payload validation hits transi
   });
   assert.equal(await fs.readFile(indexPath, "utf-8"), indexBefore);
   assert.equal(
-    (await fs.readdir(directory)).some((entry) =>
-      /^\.index\.json\..+\.corrupt$/u.test(entry),
-    ),
+    (await fs.readdir(directory)).some((entry) => /^\.index\.json\..+\.corrupt$/u.test(entry)),
     false,
   );
 
@@ -1632,9 +1588,7 @@ test("a valid index remains intact when canonical payload validation hits transi
 });
 
 test("summary metadata fails closed when chat state exists without an index", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-summary-missing-index-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-summary-missing-index-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const payload = path.join(directory, "crash-left-chat.json");
   await fs.writeFile(payload, JSON.stringify({ messages: ["must not be read"] }), "utf-8");
@@ -1653,9 +1607,7 @@ test("summary metadata fails closed when chat state exists without an index", as
 });
 
 test("mixed-index recovery reconstructs only successfully validated same-id payloads", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-mixed-index-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-mixed-index-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const missing = await store.create({ title: "Missing payload ghost" });
@@ -1688,9 +1640,7 @@ test("mixed-index recovery reconstructs only successfully validated same-id payl
   );
   assert.deepEqual(
     (
-      JSON.parse(
-        await fs.readFile(path.join(directory, "index.json"), "utf-8"),
-      ) as Array<{
+      JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")) as Array<{
         id: string;
       }>
     ).map((entry) => entry.id),
@@ -1699,9 +1649,7 @@ test("mixed-index recovery reconstructs only successfully validated same-id payl
 });
 
 test("keeps the chat index when payload removal fails operationally", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-remove-failure-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-remove-failure-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createChatStore(async () => directory);
   const chat = await store.create({ title: "Keep indexed" });
@@ -1717,9 +1665,7 @@ test("keeps the chat index when payload removal fails operationally", async (t) 
   });
   assert.equal(
     (
-      JSON.parse(
-        await fs.readFile(path.join(directory, "index.json"), "utf-8"),
-      ) as Array<{
+      JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")) as Array<{
         id: string;
       }>
     ).some((entry) => entry.id === chat.id),
@@ -1733,9 +1679,7 @@ test("rejects a traversal-shaped chat id before removing any payload", async (t)
 });
 
 test("loads legacy Gemini chat identities through the native Google provider", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-google-migration-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-google-migration-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const chat = {
     id: "legacy-chat",
@@ -1747,16 +1691,8 @@ test("loads legacy Gemini chat identities through the native Google provider", a
     updatedAt: 20,
     messages: [],
   };
-  await fs.writeFile(
-    path.join(directory, "index.json"),
-    JSON.stringify([chat]),
-    "utf-8",
-  );
-  await fs.writeFile(
-    path.join(directory, "legacy-chat.json"),
-    JSON.stringify(chat),
-    "utf-8",
-  );
+  await fs.writeFile(path.join(directory, "index.json"), JSON.stringify([chat]), "utf-8");
+  await fs.writeFile(path.join(directory, "legacy-chat.json"), JSON.stringify(chat), "utf-8");
   const store = createChatStore(async () => directory);
 
   assert.equal((await store.list())[0]?.providerId, "google");
@@ -1764,9 +1700,7 @@ test("loads legacy Gemini chat identities through the native Google provider", a
 });
 
 test("persists a protected custom alias for historical chats", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-provider-alias-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-provider-alias-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const chat = {
     id: "legacy-openai-chat",
@@ -1778,11 +1712,7 @@ test("persists a protected custom alias for historical chats", async (t) => {
     updatedAt: 20,
     messages: [],
   };
-  await fs.writeFile(
-    path.join(directory, "index.json"),
-    JSON.stringify([chat]),
-    "utf-8",
-  );
+  await fs.writeFile(path.join(directory, "index.json"), JSON.stringify([chat]), "utf-8");
   await fs.writeFile(
     path.join(directory, "legacy-openai-chat.json"),
     JSON.stringify(chat),
@@ -1790,8 +1720,7 @@ test("persists a protected custom alias for historical chats", async (t) => {
   );
   const store = createChatStore(
     async () => directory,
-    async (providerId) =>
-      providerId === "openai" ? "custom:openai-legacy" : providerId,
+    async (providerId) => (providerId === "openai" ? "custom:openai-legacy" : providerId),
   );
 
   assert.equal((await store.list())[0]?.providerId, "custom:openai-legacy");
@@ -1890,7 +1819,10 @@ test("a Computer Use continue marker survives reopening the store until cleared"
 
   const cleared = await reopened.setComputerUsePendingContinue(chat.id, false);
   assert.equal(cleared.computerUsePendingContinue, undefined);
-  assert.equal((await createChatStore(async () => directory).get(chat.id))?.computerUsePendingContinue, undefined);
+  assert.equal(
+    (await createChatStore(async () => directory).get(chat.id))?.computerUsePendingContinue,
+    undefined,
+  );
 });
 
 test("Computer Use access setters reject a missing chat", async (t) => {
@@ -1941,7 +1873,10 @@ test("a failed turn counts as new assistant output and is marked failed until a 
 
   // The flag survives a cold index read.
   const reopened = createChatStore(async () => directory);
-  assert.equal((await reopened.list()).find((meta) => meta.id === chat.id)?.lastAssistantFailed, true);
+  assert.equal(
+    (await reopened.list()).find((meta) => meta.id === chat.id)?.lastAssistantFailed,
+    true,
+  );
 
   await store.appendMessage(chat.id, { role: "user", content: "Try again" });
   await store.appendMessage(chat.id, { role: "assistant", content: "Done this time" });
@@ -1954,25 +1889,39 @@ test("a failed turn counts as new assistant output and is marked failed until a 
   await store.appendMessage(chat.id, {
     role: "assistant",
     content: "Partial",
-    timeline: { version: 3, generationId: "gen-stop", status: "cancelled", startedAt: 1, finishedAt: 2, steps: [] },
+    timeline: {
+      version: 3,
+      generationId: "gen-stop",
+      status: "cancelled",
+      startedAt: 1,
+      finishedAt: 2,
+      steps: [],
+    },
   });
-  assert.equal((await store.list()).find((meta) => meta.id === chat.id)?.lastAssistantFailed, undefined);
+  assert.equal(
+    (await store.list()).find((meta) => meta.id === chat.id)?.lastAssistantFailed,
+    undefined,
+  );
 
   // A runtime failure after partial text has no provider failure, only a failed timeline.
   await store.appendMessage(chat.id, { role: "user", content: "Once more" });
   await store.appendMessage(chat.id, {
     role: "assistant",
     content: "Partial before the runtime failed",
-    timeline: { version: 3, generationId: "gen-host", status: "failed", startedAt: 1, finishedAt: 2, steps: [] },
+    timeline: {
+      version: 3,
+      generationId: "gen-host",
+      status: "failed",
+      startedAt: 1,
+      finishedAt: 2,
+      steps: [],
+    },
   });
   assert.equal((await store.list()).find((meta) => meta.id === chat.id)?.lastAssistantFailed, true);
 });
 
-
 test("loads legacy Azure chat identities through the renamed native provider", async (t) => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "aiden-chat-google-migration-"),
-  );
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-google-migration-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const chat = {
     id: "legacy-chat",
@@ -1984,16 +1933,8 @@ test("loads legacy Azure chat identities through the renamed native provider", a
     updatedAt: 20,
     messages: [],
   };
-  await fs.writeFile(
-    path.join(directory, "index.json"),
-    JSON.stringify([chat]),
-    "utf-8",
-  );
-  await fs.writeFile(
-    path.join(directory, "legacy-chat.json"),
-    JSON.stringify(chat),
-    "utf-8",
-  );
+  await fs.writeFile(path.join(directory, "index.json"), JSON.stringify([chat]), "utf-8");
+  await fs.writeFile(path.join(directory, "legacy-chat.json"), JSON.stringify(chat), "utf-8");
   const store = createChatStore(async () => directory);
 
   assert.equal((await store.list())[0]?.providerId, "azure");
@@ -2013,7 +1954,10 @@ test("feature-owned chats leave regular listings but stay in the full index acro
     new Set((await store.listRegular()).map(({ id }) => id)),
     new Set([regular.id, assistant.id]),
   );
-  assert.deepEqual((await store.listRegular("default")).map(({ id }) => id), [regular.id]);
+  assert.deepEqual(
+    (await store.listRegular("default")).map(({ id }) => id),
+    [regular.id],
+  );
 
   const restarted = createChatStore(async () => directory);
   assert.deepEqual(
@@ -2025,7 +1969,10 @@ test("feature-owned chats leave regular listings but stay in the full index acro
     owner,
   );
   assert.deepEqual((await restarted.get(owned.id))?.owner, owner);
-  assert.deepEqual((await restarted.listRegular("default")).map(({ id }) => id), [regular.id]);
+  assert.deepEqual(
+    (await restarted.listRegular("default")).map(({ id }) => id),
+    [regular.id],
+  );
 });
 
 test("an owner is main-only, exclusive with Bots, and never copied", async (t) => {
@@ -2050,14 +1997,22 @@ test("renderer-authored appends cannot write into a feature-owned conversation",
   const owned = await store.create({ owner: { kind: "design-project", projectId: "project-1" } });
   const regular = await store.create({ workspaceId: "default" });
   await assert.rejects(
-    store.appendMessage(owned.id, { role: "user", content: "steer the design" }, { rejectFeatureOwned: true }),
+    store.appendMessage(
+      owned.id,
+      { role: "user", content: "steer the design" },
+      { rejectFeatureOwned: true },
+    ),
     /belongs to another Aiden feature/u,
   );
   assert.equal((await store.get(owned.id))?.messages.length, 0);
   // The main-owned design run still writes its own turns.
   await store.appendMessage(owned.id, { role: "user", content: "Explore a pricing page" });
   assert.equal((await store.get(owned.id))?.messages.length, 1);
-  await store.appendMessage(regular.id, { role: "user", content: "hello" }, { rejectFeatureOwned: true });
+  await store.appendMessage(
+    regular.id,
+    { role: "user", content: "hello" },
+    { rejectFeatureOwned: true },
+  );
   assert.equal((await store.get(regular.id))?.messages.length, 1);
 });
 
@@ -2085,6 +2040,62 @@ test("design mode persists per chat across a restart without reordering it", asy
   assert.equal("designMode" in (await again.list()).find((meta) => meta.id === chat.id)!, false);
 });
 
+test("every committed chat write rotates summaryRevision and keeps the index token in sync", async (t) => {
+  const store = await testStore(t);
+  const chat = await store.create({ id: "rotation-store", title: "Rotation" });
+  const payloadToken = async () => (await store.get(chat.id))?.summaryRevision;
+  const indexToken = async () =>
+    (await store.listSummaryMetadata()).find((meta) => meta.id === chat.id)?.summaryRevision;
+  const assertRotated = async (before: string | undefined) => {
+    const after = await payloadToken();
+    assert.match(after ?? "", /^rev_[A-Za-z0-9_-]{43}$/u);
+    assert.notEqual(after, before);
+    assert.equal(await indexToken(), after);
+    return after;
+  };
+
+  let current = chat.summaryRevision;
+  const appended = await store.appendMessage(chat.id, { role: "user", content: "Hello" });
+  current = await assertRotated(current);
+  assert.equal(appended.summaryRevision, current);
+
+  const renamed = await store.rename(chat.id, "Renamed");
+  current = await assertRotated(current);
+  assert.equal(renamed.summaryRevision, current);
+
+  const allowed = await store.setComputerUseAllowed(chat.id, true);
+  current = await assertRotated(current);
+  assert.equal(allowed.summaryRevision, current);
+  const allowedAgain = await store.setComputerUseAllowed(chat.id, true);
+  assert.equal(allowedAgain.summaryRevision, current);
+
+  const designOn = await store.setDesignMode(chat.id, true);
+  current = await assertRotated(current);
+  assert.equal(designOn.summaryRevision, current);
+  const designAgain = await store.setDesignMode(chat.id, true);
+  assert.equal(designAgain.summaryRevision, current);
+  assert.equal(await indexToken(), current);
+
+  assert.equal(await store.clearMessages(chat.id), true);
+  current = await assertRotated(current);
+  assert.equal(await store.clearMessages(chat.id), false);
+  assert.equal(await payloadToken(), current);
+  assert.equal(await indexToken(), current);
+});
+
+test("chat removal observers fire for deletes and stop after unsubscribing", async (t) => {
+  const store = await testStore(t);
+  const removed: string[] = [];
+  const unsubscribe = store.onChatRemoved((chatId) => removed.push(chatId));
+  const first = await store.create({ title: "First" });
+  const second = await store.create({ title: "Second" });
+  await store.remove(first.id);
+  assert.deepEqual(removed, [first.id]);
+  unsubscribe();
+  await store.remove(second.id);
+  assert.deepEqual(removed, [first.id]);
+});
+
 test("repeating a design mode change leaves the chat untouched", async (t) => {
   const store = await testStore(t);
   const chat = await store.create({ workspaceId: "workspace-1" });
@@ -2102,7 +2113,10 @@ test("a fork or copy of a design-mode chat starts in the normal layout", async (
   const store = await testStore(t);
   const chat = await store.create({ workspaceId: "workspace-1" });
   await store.appendMessage(chat.id, { role: "user", content: "Make a pricing page" });
-  const saved = await store.appendMessage(chat.id, { role: "assistant", content: "Here are three." });
+  const saved = await store.appendMessage(chat.id, {
+    role: "assistant",
+    content: "Here are three.",
+  });
   await store.setDesignMode(chat.id, true);
   const forked = await store.copyVisibleHistory({
     sourceChatId: chat.id,
@@ -2121,7 +2135,8 @@ test("design mode is refused for Bot, Assistant and feature-owned chats", async 
   for (const chat of [bot, assistant, owned]) {
     await assert.rejects(
       store.setDesignMode(chat.id, true),
-      (error: unknown) => error instanceof ChatStoreError && error.code === "design-mode-unavailable",
+      (error: unknown) =>
+        error instanceof ChatStoreError && error.code === "design-mode-unavailable",
     );
     assert.equal("designMode" in (await store.get(chat.id))!, false);
   }
@@ -2184,7 +2199,9 @@ const GRAB_TINY_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
 const GRAB_TINY_PNG_BYTES = Buffer.byteLength(GRAB_TINY_PNG, "base64");
 
-function sampleGrabbedElement(overrides: Partial<GrabbedElementContextV1> = {}): GrabbedElementContextV1 {
+function sampleGrabbedElement(
+  overrides: Partial<GrabbedElementContextV1> = {},
+): GrabbedElementContextV1 {
   const id = overrides.id ?? "el_card_1";
   const base: GrabbedElementContextV1 = {
     version: GRABBED_ELEMENT_SCHEMA_VERSION,
@@ -2258,7 +2275,10 @@ test("grabbedElements round-trip across createWithFirstMessage, append, restart,
   const withRefs = await reopened.getWithImageReferences(created.id);
   const forRenderer = chatForRenderer(withRefs);
   assert.deepEqual(forRenderer?.messages[2]?.grabbedElements, [secondElement]);
-  assert.match(forRenderer?.messages[2]?.attachments?.[0]?.url ?? "", /^aiden-attachment:\/\/image\//u);
+  assert.match(
+    forRenderer?.messages[2]?.attachments?.[0]?.url ?? "",
+    /^aiden-attachment:\/\/image\//u,
+  );
 
   // Copy/fork preserves grabbedElements on user messages.
   const copied = await reopened.copyVisibleHistory({ sourceChatId: created.id });
@@ -2279,11 +2299,18 @@ test("grabbedElements round-trip across createWithFirstMessage, append, restart,
       },
     ],
   });
-  assert.equal(exportedMissingThumb.chat.messages[0]?.grabbedElements?.[0]?.thumbnailAttachmentId, undefined);
+  assert.equal(
+    exportedMissingThumb.chat.messages[0]?.grabbedElements?.[0]?.thumbnailAttachmentId,
+    undefined,
+  );
 
   // Title policy seeds from grabbed element and avoids grab-thumb_* filename noise.
   assert.equal(
-    deriveChatTitleSeed({ content: "", attachments: [thumbAttachment], grabbedElements: [secondElement] }),
+    deriveChatTitleSeed({
+      content: "",
+      attachments: [thumbAttachment],
+      grabbedElements: [secondElement],
+    }),
     "Element: <HeroCta />",
   );
   const titlePrompt = buildChatTitlePrompt({
@@ -2300,7 +2327,9 @@ test("grabbedElements round-trip across createWithFirstMessage, append, restart,
 
   // Corrupt entry on disk is dropped leniently on readChat without losing valid siblings.
   const file = path.join(directory, `${created.id}.json`);
-  const raw = JSON.parse(await fs.readFile(file, "utf8")) as { messages: Array<Record<string, unknown>> };
+  const raw = JSON.parse(await fs.readFile(file, "utf8")) as {
+    messages: Array<Record<string, unknown>>;
+  };
   raw.messages[0]!.grabbedElements = [{ broken: true }, firstElement];
   await fs.writeFile(file, JSON.stringify(raw));
   const recovered = await createChatStore(async () => directory).get(created.id);
@@ -2326,7 +2355,8 @@ test("first-message committer reports browser_grab_sent once on commit and not o
     requiresReconciliation: (ownerId) => turns.requiresAppendReconciliation(ownerId),
     markReconciliation: (ownerId) => turns.markAppendReconciliationRequired(ownerId),
     clearReconciliation: (ownerId) => turns.clearAppendReconciliationRequired(ownerId),
-    admitWorkspace: (workspaceId, document) => admitOwnedWorkspaceOperation(workspaces, document, workspaceId),
+    admitWorkspace: (workspaceId, document) =>
+      admitOwnedWorkspaceOperation(workspaces, document, workspaceId),
     getWorkspace: async () => ({}),
     resolveSkill: async () => {
       throw new Error("Skill unavailable");
@@ -2373,16 +2403,30 @@ test("first-message committer reports browser_grab_sent once on commit and not o
 test("an in-chat task run on another model leaves the chat's own model unchanged", async (t) => {
   const store = await testStore(t);
   const taskModel = { providerId: "task-provider", model: "task-model" };
-  const chosen = await store.create({ workspaceId: "workspace", providerId: "person-provider", model: "person-model" });
+  const chosen = await store.create({
+    workspaceId: "workspace",
+    providerId: "person-provider",
+    model: "person-model",
+  });
   const unset = await store.create({ workspaceId: "workspace" });
   for (const chat of [chosen, unset]) {
     // What a scheduled run saves in the chat it was made in: its notice prompt,
     // guidance the person queued while it ran, and the answer.
-    await store.appendMessage(chat.id, { role: "user", content: "Scheduled task prompt" }, { expectedWorkspaceId: "workspace" });
-    await store.appendMessage(chat.id, { role: "user", content: "Queued guidance", model: taskModel.model },
-      { ...generationModelMeta(taskModel, true), expectedWorkspaceId: "workspace" });
-    await store.appendMessage(chat.id, { role: "assistant", content: "Task answer", model: taskModel.model },
-      { ...generationModelMeta(taskModel, true), expectedWorkspaceId: "workspace" });
+    await store.appendMessage(
+      chat.id,
+      { role: "user", content: "Scheduled task prompt" },
+      { expectedWorkspaceId: "workspace" },
+    );
+    await store.appendMessage(
+      chat.id,
+      { role: "user", content: "Queued guidance", model: taskModel.model },
+      { ...generationModelMeta(taskModel, true), expectedWorkspaceId: "workspace" },
+    );
+    await store.appendMessage(
+      chat.id,
+      { role: "assistant", content: "Task answer", model: taskModel.model },
+      { ...generationModelMeta(taskModel, true), expectedWorkspaceId: "workspace" },
+    );
   }
   const afterChosen = await store.get(chosen.id);
   assert.equal(afterChosen?.providerId, "person-provider");
@@ -2394,8 +2438,14 @@ test("an in-chat task run on another model leaves the chat's own model unchanged
   assert.equal(afterChosen?.messages[afterChosen.messages.length - 1]?.model, "task-model");
 
   // An ordinary turn keeps the chat on the model it answered with.
-  await store.appendMessage(chosen.id, { role: "assistant", content: "Chat answer" },
-    { ...generationModelMeta({ providerId: "other-provider", model: "other-model" }, false), expectedWorkspaceId: "workspace" });
+  await store.appendMessage(
+    chosen.id,
+    { role: "assistant", content: "Chat answer" },
+    {
+      ...generationModelMeta({ providerId: "other-provider", model: "other-model" }, false),
+      expectedWorkspaceId: "workspace",
+    },
+  );
   assert.equal((await store.get(chosen.id))?.model, "other-model");
 });
 
@@ -2403,14 +2453,37 @@ test("a started chat keeps who started it across a restart, and a damaged record
   const directory = await temporaryDirectory(t, "aiden-started-by-store-");
   const store = createChatStore(async () => directory);
   const startedBy = { version: 1 as const, kind: "chat" as const, chatId: "lead-1", at: 1_000 };
-  const child = await store.create({ workspaceId: "workspace-1", title: "Run the tests", startedBy });
+  const child = await store.create({
+    workspaceId: "workspace-1",
+    title: "Run the tests",
+    startedBy,
+  });
   const plain = await store.create({ workspaceId: "workspace-1" });
-  const byBot = { version: 1 as const, kind: "bot" as const, botId: "bot-cos", chatId: "bot-chat-1", at: 2_000 };
-  const botStarted = await store.create({ workspaceId: "workspace-1", title: "Fix the review job", startedBy: byBot });
-  await assert.rejects(store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, kind: "app" } as never }));
+  const byBot = {
+    version: 1 as const,
+    kind: "bot" as const,
+    botId: "bot-cos",
+    chatId: "bot-chat-1",
+    at: 2_000,
+  };
+  const botStarted = await store.create({
+    workspaceId: "workspace-1",
+    title: "Fix the review job",
+    startedBy: byBot,
+  });
+  await assert.rejects(
+    store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, kind: "app" } as never }),
+  );
   // A Bot record must name its Bot; a chat record must not.
-  await assert.rejects(store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, kind: "bot" } as never }));
-  await assert.rejects(store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, botId: "bot-cos" } as never }));
+  await assert.rejects(
+    store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, kind: "bot" } as never }),
+  );
+  await assert.rejects(
+    store.create({
+      workspaceId: "workspace-1",
+      startedBy: { ...startedBy, botId: "bot-cos" } as never,
+    }),
+  );
 
   const restarted = createChatStore(async () => directory);
   assert.deepEqual((await restarted.get(child.id))?.startedBy, startedBy);
@@ -2439,11 +2512,21 @@ test("a started chat keeps who started it across a restart, and a damaged record
 test("a turn's thinking level is saved in the same write as its message, survives restart, and only on a regular chat with a model", async (t) => {
   const directory = await temporaryDirectory(t, "aiden-chat-thinking-level-");
   const first = createChatStore(async () => directory);
-  const chat = await first.create({ workspaceId: "workspace", providerId: "openai", model: "model-a" });
-
-  const saved = await first.appendMessage(chat.id, { role: "user", content: "Think harder" }, {
-    providerId: "openai", model: "model-b", thinkingLevel: "high",
+  const chat = await first.create({
+    workspaceId: "workspace",
+    providerId: "openai",
+    model: "model-a",
   });
+
+  const saved = await first.appendMessage(
+    chat.id,
+    { role: "user", content: "Think harder" },
+    {
+      providerId: "openai",
+      model: "model-b",
+      thinkingLevel: "high",
+    },
+  );
   assert.equal(saved.model, "model-b");
   assert.equal(saved.thinkingLevel, "high");
   const restored = await createChatStore(async () => directory).get(chat.id);
@@ -2452,9 +2535,15 @@ test("a turn's thinking level is saved in the same write as its message, survive
 
   // An invalid level writes nothing at all, not even the message.
   await assert.rejects(
-    first.appendMessage(chat.id, { role: "user", content: "Never stored" }, {
-      providerId: "openai", model: "model-b", thinkingLevel: "extreme" as never,
-    }),
+    first.appendMessage(
+      chat.id,
+      { role: "user", content: "Never stored" },
+      {
+        providerId: "openai",
+        model: "model-b",
+        thinkingLevel: "extreme" as never,
+      },
+    ),
     /Invalid thinking level/u,
   );
   const afterRefusal = await createChatStore(async () => directory).get(chat.id);
@@ -2462,15 +2551,612 @@ test("a turn's thinking level is saved in the same write as its message, survive
   assert.equal(afterRefusal?.thinkingLevel, "high");
 
   // Omitted leaves the level; null clears it.
-  assert.equal((await first.appendMessage(chat.id, { role: "user", content: "Same" })).thinkingLevel, "high");
-  const cleared = await first.appendMessage(chat.id, { role: "user", content: "Default" }, {
-    providerId: "openai", model: "model-b", thinkingLevel: null,
-  });
+  assert.equal(
+    (await first.appendMessage(chat.id, { role: "user", content: "Same" })).thinkingLevel,
+    "high",
+  );
+  const cleared = await first.appendMessage(
+    chat.id,
+    { role: "user", content: "Default" },
+    {
+      providerId: "openai",
+      model: "model-b",
+      thinkingLevel: null,
+    },
+  );
   assert.equal("thinkingLevel" in cleared, false);
 
-  const bot = await first.create({ botId: "bot:level-owner", providerId: "openai", model: "model-a" });
-  const botSaved = await first.appendMessage(bot.id, { role: "user", content: "Hi" }, {
-    providerId: "openai", model: "model-a", thinkingLevel: "high",
+  const bot = await first.create({
+    botId: "bot:level-owner",
+    providerId: "openai",
+    model: "model-a",
   });
+  const botSaved = await first.appendMessage(
+    bot.id,
+    { role: "user", content: "Hi" },
+    {
+      providerId: "openai",
+      model: "model-a",
+      thinkingLevel: "high",
+    },
+  );
   assert.equal("thinkingLevel" in botSaved, false, "a Bot chat never takes a chat level");
+});
+
+test("chat cache returns defensive copies, invalidates on external change, and bounds to 32 chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-lru-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const createdIds: string[] = [];
+  for (let i = 0; i < 35; i++) {
+    const created = await store.create({ title: `Chat ${i}` });
+    await store.appendMessage(created.id, { role: "user", content: `Prompt ${i}` });
+    createdIds.push(created.id);
+  }
+
+  // Caller mutations must never poison the warm LRU entry.
+  const firstRead = await store.getWithImageReferences(createdIds[34]!);
+  assert.ok(firstRead);
+  firstRead.title = "Caller tampered";
+  firstRead.messages.push({
+    id: "tampered",
+    role: "user",
+    content: "Tampered",
+    createdAt: Date.now(),
+  });
+  const secondRead = await store.getWithImageReferences(createdIds[34]!);
+  assert.equal(secondRead?.title, "Chat 34");
+  assert.equal(secondRead?.messages.length, 1);
+
+  // An external write changing file size/mtime invalidates the cached chat.
+  const targetPath = path.join(directory, `${createdIds[34]!}.json`);
+  const parsed = JSON.parse(await fs.readFile(targetPath, "utf8")) as Record<string, unknown>;
+  await fs.writeFile(
+    targetPath,
+    JSON.stringify({ ...parsed, title: "Externally edited title 34" }),
+  );
+  const afterExternalEdit = await store.getWithImageReferences(createdIds[34]!);
+  assert.equal(afterExternalEdit?.title, "Externally edited title 34");
+
+  // Re-reading every created chat across 35 chats evicts old entries cleanly.
+  for (const id of createdIds) {
+    assert.ok(await store.getWithImageReferences(id));
+  }
+});
+
+test("listSummaryMetadata returns defensive copies across cached reads and refreshes on index write", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-summary-memo-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const chat = await store.create({ title: "Original summary" });
+  const first = await store.listSummaryMetadata();
+  assert.equal(first.length, 1);
+  assert.equal(first[0]?.title, "Original summary");
+  first[0]!.title = "Caller mutated";
+
+  const second = await store.listSummaryMetadata();
+  assert.equal(second[0]?.title, "Original summary");
+
+  await store.rename(chat.id, "Updated summary");
+  const third = await store.listSummaryMetadata();
+  assert.equal(third[0]?.title, "Updated summary");
+});
+
+test("removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({
+    title: "New chat",
+    workspaceId: "ws-keep",
+    providerId: "openai",
+    model: "gpt-5",
+  });
+  const afterAppend = await store.appendMessage(
+    created.id,
+    { role: "user", content: "First prompt to take back" },
+    { providerId: "openai", model: "gpt-5" },
+  );
+  const userMessageId = afterAppend.messages[0]!.id;
+
+  // Mismatched message ID leaves the chat unchanged.
+  assert.equal(await store.removeTrailingUserMessage(created.id, "wrong-id"), null);
+  assert.equal((await store.get(created.id))?.messages.length, 1);
+
+  // Matching trailing user message is popped and written durably.
+  const rolledBack = await store.removeTrailingUserMessage(created.id, userMessageId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.workspaceId, "ws-keep");
+  assert.equal(rolledBack.providerId, "openai");
+  assert.equal(rolledBack.model, "gpt-5");
+  assert.ok(rolledBack.updatedAt >= afterAppend.updatedAt);
+
+  // Fresh store instance sees the durable rollback.
+  const reloaded = await createChatStore(async () => directory).get(created.id);
+  assert.equal(reloaded?.messages.length, 0);
+  assert.equal(reloaded?.workspaceId, "ws-keep");
+  assert.equal(reloaded?.model, "gpt-5");
+});
+
+test("removeTrailingUserMessage retains partial assistant replies and refuses feature-owned chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-guard-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const regular = await store.create({ title: "Partial reply" });
+  const afterUser = await store.appendMessage(regular.id, { role: "user", content: "Prompt" });
+  const userMessageId = afterUser.messages[0]!.id;
+  await store.appendMessage(regular.id, { role: "assistant", content: "Partial answer" });
+
+  // Once an assistant reply exists, rollback returns null and retains both messages.
+  assert.equal(await store.removeTrailingUserMessage(regular.id, userMessageId), null);
+  const retained = await store.get(regular.id);
+  assert.equal(retained?.messages.length, 2);
+  assert.equal(retained?.messages[1]?.content, "Partial answer");
+
+  // Feature-owned chats reject renderer take-back.
+  const owned = await store.create({
+    title: "Design chat",
+    owner: { kind: "design-project", projectId: "proj-1" },
+  });
+  const ownedWithUser = await store.appendMessage(owned.id, {
+    role: "user",
+    content: "Design prompt",
+  });
+  await assert.rejects(
+    store.removeTrailingUserMessage(owned.id, ownedWithUser.messages[0]!.id, {
+      rejectFeatureOwned: true,
+    }),
+    /belongs to another Aiden feature/u,
+  );
+  assert.equal((await store.get(owned.id))?.messages.length, 1);
+});
+
+test("removeTrailingUserMessage rolls back auto-seeded and auto-generated titles while preserving manual renames", async (t) => {
+  const store = await testStore(t);
+
+  // 1. Auto-seeded first message via appendMessage resets title and restores first-turn eligibility.
+  const chat = await store.create({ workspaceId: "ws-title" });
+  const titleChanges: string[] = [];
+  store.onTitleChanged((chatId) => titleChanges.push(chatId));
+
+  const seeded = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Draft first prompt to abort" },
+    { autoTitle: true },
+  );
+  assert.equal(seeded.title, "Draft first prompt to abort");
+  const firstId = seeded.messages[0]!.id;
+
+  const rolledBack = await store.removeTrailingUserMessage(chat.id, firstId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.title, "New agent");
+  assert.equal(titleChanges.filter((id) => id === chat.id).length, 2);
+
+  // Late in-flight background auto-title for the taken-back message is rejected.
+  assert.equal(
+    await store.replaceAutoTitle(chat.id, seeded.title, "Stale Generated Title", firstId),
+    null,
+  );
+  assert.equal((await store.get(chat.id))?.title, "New agent");
+
+  // Next real first prompt still satisfies default title and seeds cleanly.
+  const secondFirst = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Real first prompt" },
+    { autoTitle: true },
+  );
+  assert.equal(secondFirst.title, "Real first prompt");
+
+  // 2. Background replaceAutoTitle completed before take-back also rolls back to default title.
+  const autoReplaced = await store.replaceAutoTitle(
+    chat.id,
+    secondFirst.title,
+    "Generated First Title",
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(autoReplaced?.title, "Generated First Title");
+  const rolledBackAfterAuto = await store.removeTrailingUserMessage(
+    chat.id,
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(rolledBackAfterAuto?.title, "New agent");
+
+  // 3. First message created via createWithFirstMessage also rolls back its seeded title.
+  const createdWithFirst = await store.createWithFirstMessage({
+    id: "chat-first-takeback",
+    workspaceId: "ws-title",
+    turnId: "turn-first",
+    fingerprint: "fp-first",
+    message: { id: "msg-first", content: "Created draft prompt" },
+    assertCurrent: () => {},
+  });
+  assert.equal(createdWithFirst.title, "Created draft prompt");
+  const rolledBackCreated = await store.removeTrailingUserMessage(createdWithFirst.id, "msg-first");
+  assert.equal(rolledBackCreated?.title, "New agent");
+  assert.equal(rolledBackCreated?.messages.length, 0);
+
+  // 4. Manual rename before take-back is preserved.
+  const manualChat = await store.create({ workspaceId: "ws-title" });
+  const manualPrompt = await store.appendMessage(
+    manualChat.id,
+    { role: "user", content: "Prompt before manual rename" },
+    { autoTitle: true },
+  );
+  await store.rename(manualChat.id, "Custom Kept Title");
+  const manualRolledBack = await store.removeTrailingUserMessage(
+    manualChat.id,
+    manualPrompt.messages[0]!.id,
+  );
+  assert.equal(manualRolledBack?.title, "Custom Kept Title");
+  assert.equal(manualRolledBack?.messages.length, 0);
+
+  // 5. Removing a later user message leaves the chat's title intact.
+  const multiChat = await store.create({ workspaceId: "ws-title" });
+  await store.appendMessage(
+    multiChat.id,
+    { role: "user", content: "Original question" },
+    { autoTitle: true },
+  );
+  await store.appendMessage(multiChat.id, { role: "assistant", content: "Original answer" });
+  const followUp = await store.appendMessage(multiChat.id, {
+    role: "user",
+    content: "Follow-up to take back",
+  });
+  const multiRolledBack = await store.removeTrailingUserMessage(
+    multiChat.id,
+    followUp.messages[2]!.id,
+  );
+  assert.equal(multiRolledBack?.title, "Original question");
+  assert.equal(multiRolledBack?.messages.length, 2);
+});
+
+test("chatCache enforces configured byte budget across 10 long chats and readWithImageReferencesReadOnly avoids cloning cached chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-bytes-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const maxBytes = 60_000;
+  const store = createChatStore(async () => directory, undefined, {
+    chatReadCacheMaxBytes: maxBytes,
+  });
+
+  const payloadText = "x".repeat(6_000);
+  const ids: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const created = await store.create({ title: `Long chat ${i}` });
+    await store.appendMessage(created.id, {
+      id: `m-${i}`,
+      role: "user",
+      content: payloadText,
+      createdAt: 1000 + i,
+    });
+    ids.push(created.id);
+  }
+
+  for (const id of ids) {
+    assert.ok(await store.getWithImageReferences(id));
+    const stats = store.getCacheStats();
+    assert.ok(
+      stats.bytes <= maxBytes,
+      `chatCache retained ${stats.bytes} bytes which exceeds maxBytes=${maxBytes}`,
+    );
+  }
+  assert.ok(
+    store.getCacheStats().entries < 10,
+    "byte budget evicted earlier chats well below the 32-entry count limit",
+  );
+
+  // Verify readWithImageReferencesReadOnly reuses the exact cached object without structuredClone.
+  const hotId = ids[ids.length - 1]!;
+  let ref1: unknown = null;
+  let ref2: unknown = null;
+  await store.readWithImageReferencesReadOnly(hotId, (chat) => {
+    ref1 = chat;
+  });
+  await store.readWithImageReferencesReadOnly(hotId, (chat) => {
+    ref2 = chat;
+  });
+  assert.ok(ref1 !== null);
+  assert.equal(ref1, ref2, "readWithImageReferencesReadOnly avoids structuredClone on cache hits");
+});
+
+test("readChatWindowForRenderer and searchChatForRenderer slice and search a 1,000-message chat without mapping the full transcript", async (t) => {
+  const { readChatWindowForRenderer, searchChatForRenderer } = await import("./chat-read.js");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-window-1000-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({ title: "1000-turn chat" });
+  const chatPath = path.join(directory, `${created.id}.json`);
+  const raw = JSON.parse(await fs.readFile(chatPath, "utf8")) as Record<string, unknown>;
+  const messages = Array.from({ length: 1_000 }, (_, i) => ({
+    id: `msg-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: i === 12 ? "Early turn contains NEEDLE_ALPHA token" : `Turn ${i} body`,
+    createdAt: 10_000 + i,
+  }));
+  await fs.writeFile(chatPath, JSON.stringify({ ...raw, updatedAt: 20_000, messages }));
+
+  const deps = {
+    chatStore: store,
+    llmClient: {
+      isChatOwnedByInactiveRenderer: () => false,
+      isChatBusy: () => false,
+      waitForChatIdle: async () => true,
+      drainPostTurnSettlement: async () => undefined,
+    },
+    displayImageArtifactStore: {
+      availability: () => ({ available: true as const }),
+      hasPending: async () => false,
+    },
+    generativeUiArtifactStore: {
+      availability: () => ({ available: true as const }),
+      hasPending: async () => false,
+    },
+  };
+
+  // Initial newest window returns at most 50 messages (950..999).
+  const newest = await readChatWindowForRenderer(deps, created.id);
+  assert.equal(newest.chat?.messages.length, 50);
+  assert.equal(newest.chat?.messages[0]?.id, "msg-950");
+  assert.equal(newest.chat?.messages[49]?.id, "msg-999");
+  assert.equal(newest.hasOlder, true);
+  assert.equal(newest.hasNewer, false);
+  assert.equal(newest.totalMessageCount, 1_000);
+
+  // Page older with before cursor -> 900..949.
+  const older = await readChatWindowForRenderer(deps, created.id, {
+    before: "msg-950",
+    limit: 50,
+  });
+  assert.equal(older.chat?.messages.length, 50);
+  assert.equal(older.chat?.messages[0]?.id, "msg-900");
+  assert.equal(older.chat?.messages[49]?.id, "msg-949");
+  assert.equal(older.hasOlder, true);
+  assert.equal(older.hasNewer, true);
+
+  // Page newer with after cursor -> 950..999.
+  const newer = await readChatWindowForRenderer(deps, created.id, {
+    after: "msg-949",
+    limit: 50,
+  });
+  assert.equal(newer.chat?.messages.length, 50);
+  assert.equal(newer.chat?.messages[0]?.id, "msg-950");
+  assert.equal(newer.hasNewer, false);
+
+  // Edge oldest (Home jump) -> 0..49.
+  const oldest = await readChatWindowForRenderer(deps, created.id, { edge: "oldest", limit: 50 });
+  assert.equal(oldest.chat?.messages.length, 50);
+  assert.equal(oldest.chat?.messages[0]?.id, "msg-0");
+  assert.equal(oldest.hasOlder, false);
+  assert.equal(oldest.hasNewer, true);
+
+  // Search finds unloaded match in msg-12, then around cursor loads window containing msg-12.
+  const search = await searchChatForRenderer({ chatStore: store }, created.id, "needle_alpha");
+  assert.equal(search.totalMatches, 1);
+  assert.equal(search.truncated, false);
+  assert.deepEqual(search.matches, [
+    { messageId: "msg-12", messageIndex: 12, matchIndexInMessage: 0 },
+  ]);
+
+  const jumped = await readChatWindowForRenderer(deps, created.id, {
+    around: "msg-12",
+    limit: 50,
+  });
+  assert.equal(jumped.chat?.messages.length, 50);
+  assert.ok(jumped.chat?.messages.some((m) => m.id === "msg-12"));
+  assert.equal(jumped.cursorFound, true);
+
+  // Unknown cursors must report cursorFound=false without falsely claiming end-of-history.
+  const unknownBefore = await readChatWindowForRenderer(deps, created.id, {
+    before: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownBefore.cursorFound, false);
+  assert.equal(unknownBefore.hasOlder, true);
+  assert.equal(unknownBefore.chat?.messages.length, 0);
+
+  const unknownAfter = await readChatWindowForRenderer(deps, created.id, {
+    after: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownAfter.cursorFound, false);
+  assert.equal(unknownAfter.hasNewer, true);
+  assert.equal(unknownAfter.chat?.messages.length, 0);
+
+  const unknownAround = await readChatWindowForRenderer(deps, created.id, {
+    around: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownAround.cursorFound, false);
+  assert.equal(unknownAround.chat?.messages.length, 50);
+
+  // Actual boundary cursors report cursorFound=true and honest edge flags.
+  const atOldest = await readChatWindowForRenderer(deps, created.id, {
+    before: "msg-0",
+    limit: 50,
+  });
+  assert.equal(atOldest.cursorFound, true);
+  assert.equal(atOldest.hasOlder, false);
+
+  const atNewest = await readChatWindowForRenderer(deps, created.id, {
+    after: "msg-999",
+    limit: 50,
+  });
+  assert.equal(atNewest.cursorFound, true);
+  assert.equal(atNewest.hasNewer, false);
+});
+
+test("estimateChatBytes accounts for pi payloads and chatCache retains a single hot oversized chat until evicted", async (t) => {
+  const { estimateChatBytes } = await import("./chat-store-core.js");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-oversized-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const maxBytes = 40_000;
+  const store = createChatStore(async () => directory, undefined, {
+    chatReadCacheMaxBytes: maxBytes,
+  });
+
+  // Large `pi` payload must be counted accurately rather than as a flat 512 bytes.
+  const heavyChat = await store.create({ title: "Oversized pi chat" });
+  await store.appendMessage(heavyChat.id, {
+    id: "m-pi",
+    role: "assistant",
+    content: "Short reply",
+    createdAt: 1000,
+    pi: {
+      role: "assistant",
+      content: [{ type: "text", text: "z".repeat(30_000) }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-test",
+      usage: {
+        input: 8,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 12,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 1000,
+    },
+  });
+
+  const loadedHeavy = await store.getWithImageReferences(heavyChat.id);
+  assert.ok(loadedHeavy);
+  const estimated = estimateChatBytes(loadedHeavy);
+  assert.ok(
+    estimated > 60_000,
+    `estimateChatBytes should include 30k-char pi payload (got ${estimated})`,
+  );
+
+  // Single hot oversized chat (> maxBytes, <= 4x maxBytes) stays cached across read-only reads.
+  let ref1: unknown = null;
+  let ref2: unknown = null;
+  await store.readWithImageReferencesReadOnly(heavyChat.id, (chat) => {
+    ref1 = chat;
+  });
+  await store.readWithImageReferencesReadOnly(heavyChat.id, (chat) => {
+    ref2 = chat;
+  });
+  assert.ok(ref1 !== null);
+  assert.equal(ref1, ref2, "oversized hot chat is cached across repeated read-only slices");
+  assert.equal(store.getCacheStats().entries, 1);
+
+  // Loading another normal chat immediately evicts the oversized chat and restores <= maxBytes.
+  const smallChat = await store.create({ title: "Small chat" });
+  await store.appendMessage(smallChat.id, {
+    id: "m-small",
+    role: "user",
+    content: "hello",
+    createdAt: 2000,
+  });
+  assert.ok(await store.getWithImageReferences(smallChat.id));
+  const stats = store.getCacheStats();
+  assert.ok(
+    stats.bytes <= maxBytes,
+    `normal chat load should evict oversized entry (bytes=${stats.bytes}, maxBytes=${maxBytes})`,
+  );
+  assert.equal(stats.entries, 1);
+});
+
+test("searchChatMessages aligns with visible rendered text and enforces query/scan bounds", async () => {
+  const { MAX_CHAT_SEARCH_QUERY_CHARS, searchChatMessages } =
+    await import("./visible-chat-projection.js");
+  const chat = {
+    id: "search-vis",
+    title: "Search",
+    createdAt: 1,
+    updatedAt: 2,
+    messages: [
+      {
+        id: "m-1",
+        role: "assistant" as const,
+        content:
+          "Read [docs](https://example.com/secret-needle) and **visible needle** and `code needle`.",
+        reasoning: "Hidden collapsed reasoning mentions secret-needle and visible needle.",
+        createdAt: 1,
+      },
+      {
+        id: "m-2",
+        role: "user" as const,
+        content: "User text with https://example.com/secret-needle verbatim",
+        createdAt: 2,
+      },
+    ],
+  };
+
+  // Hidden reasoning and assistant Markdown link URLs are not counted.
+  const secretResult = searchChatMessages(chat, "secret-needle");
+  assert.equal(secretResult.totalMatches, 1);
+  assert.equal(secretResult.matches[0]?.messageId, "m-2");
+
+  // Visible assistant prose + inline code both match without counting collapsed reasoning.
+  const visibleResult = searchChatMessages(chat, "needle");
+  assert.equal(visibleResult.totalMatches, 3, "2 visible in assistant + 1 in user");
+
+  // Query exceeding MAX_CHAT_SEARCH_QUERY_CHARS returns empty without scanning.
+  const oversizedQuery = "a".repeat(MAX_CHAT_SEARCH_QUERY_CHARS + 1);
+  assert.equal(searchChatMessages(chat, oversizedQuery).totalMatches, 0);
+
+  // Small scan budget stops early and sets truncated=true.
+  const bounded = searchChatMessages(chat, "needle", 100, 10);
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.totalMatches, 0);
+});
+
+test("coalesced index.json writes batch rapid appendMessage calls, retain pending markers until flush, and recover on crash", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-coalesced-index-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+  const store = createChatStore(async () => directory, undefined, { indexFlushDelayMs: 500 });
+  const chat = await store.create({ title: "Coalesced chat" });
+
+  // Rapid appends coalesce index.json writes while keeping per-chat files durable.
+  await store.appendMessage(chat.id, { role: "user", content: "First prompt" });
+  await store.appendMessage(chat.id, { role: "assistant", content: "First reply" });
+  await store.appendMessage(chat.id, { role: "user", content: "Second prompt" });
+
+  // Pending transaction marker must still be on disk until the coalesced index flush commits.
+  const entriesBeforeFlush = await fs.readdir(directory);
+  assert.ok(
+    entriesBeforeFlush.includes(`.chat-transaction.${chat.id}.pending`),
+    "pending marker must stay on disk before index.json is flushed",
+  );
+
+  // In-memory metadata queries must still reflect the latest appended messages immediately.
+  const metasBeforeFlush = await store.list();
+  assert.equal(metasBeforeFlush.length, 1);
+  assert.equal(metasBeforeFlush[0]?.id, chat.id);
+  assert.equal(metasBeforeFlush[0]?.lastAssistantSequence, 1);
+
+  // Simulate crash recovery before the coalesced flush runs: a fresh store reconciles the
+  // pending marker and rebuilds index.json from the durable per-chat JSON file.
+  const crashedCopy = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-coalesced-crash-"));
+  t.after(() => fs.rm(crashedCopy, { recursive: true, force: true }));
+  await fs.cp(directory, crashedCopy, { recursive: true });
+  const recoveredStore = createChatStore(async () => crashedCopy);
+  const recoveredMetas = await recoveredStore.list();
+  assert.equal(recoveredMetas.length, 1);
+  assert.equal(recoveredMetas[0]?.lastAssistantSequence, 1);
+  const recoveredEntries = await fs.readdir(crashedCopy);
+  assert.equal(recoveredEntries.includes(`.chat-transaction.${chat.id}.pending`), false);
+  const recoveredIndex = JSON.parse(
+    await fs.readFile(path.join(crashedCopy, "index.json"), "utf8"),
+  ) as Array<{ id: string; lastAssistantSequence?: number }>;
+  assert.equal(recoveredIndex.length, 1);
+  assert.equal(recoveredIndex[0]?.lastAssistantSequence, 1);
+
+  // Explicit flushIndex() writes index.json and clears the pending marker immediately.
+  await store.flushIndex();
+  const entriesAfterFlush = await fs.readdir(directory);
+  assert.equal(entriesAfterFlush.includes(`.chat-transaction.${chat.id}.pending`), false);
+  const flushedIndex = JSON.parse(
+    await fs.readFile(path.join(directory, "index.json"), "utf8"),
+  ) as Array<{ id: string; lastAssistantSequence?: number }>;
+  assert.equal(flushedIndex[0]?.lastAssistantSequence, 1);
 });

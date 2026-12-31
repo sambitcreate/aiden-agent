@@ -172,7 +172,9 @@ export function subagentStoppableSnapshot(run: SubagentRunView): SubagentRunSnap
 export function subagentSteerableSnapshot(
   snapshot: SubagentRunSnapshot | undefined,
 ): snapshot is Extract<SubagentRunSnapshot, { version: 2 }> {
-  return Boolean(snapshot && snapshot.version === 2 && isSubagentRunViewStateActive(snapshot.state));
+  return Boolean(
+    snapshot && snapshot.version === 2 && isSubagentRunViewStateActive(snapshot.state),
+  );
 }
 
 /** Active depth-1 fresh foreground V2 runs can be detached into the background. */
@@ -181,12 +183,12 @@ export function subagentDetachableSnapshot(
 ): snapshot is Extract<SubagentRunSnapshot, { version: 2 }> {
   return Boolean(
     snapshot &&
-      snapshot.version === 2 &&
-      snapshot.execution === "foreground" &&
-      snapshot.depth === 1 &&
-      snapshot.parentRunId === undefined &&
-      snapshot.context === "fresh" &&
-      isSubagentRunViewStateActive(snapshot.state),
+    snapshot.version === 2 &&
+    snapshot.execution === "foreground" &&
+    snapshot.depth === 1 &&
+    snapshot.parentRunId === undefined &&
+    snapshot.context === "fresh" &&
+    isSubagentRunViewStateActive(snapshot.state),
   );
 }
 
@@ -647,7 +649,14 @@ const STATUS_LABELS: Record<SubagentRunViewState, string> = {
 };
 
 /** The six words in the order a summary lists them, most urgent first. */
-const STATUS_SUMMARY_ORDER = ["Waiting on you", "Running", "Queued", "Failed", "Stopped", "Done"] as const;
+const STATUS_SUMMARY_ORDER = [
+  "Waiting on you",
+  "Running",
+  "Queued",
+  "Failed",
+  "Stopped",
+  "Done",
+] as const;
 export type SubagentStatusWord = (typeof STATUS_SUMMARY_ORDER)[number];
 
 /**

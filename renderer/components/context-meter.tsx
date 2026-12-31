@@ -3,10 +3,18 @@
 // trips exactly when Aiden would compact; estimated figures carry a ~ prefix.
 
 import * as React from "react";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "./ui";
-import { CONTEXT_WINDOW_TOO_SMALL_NOTE, ContextStatus, contextWindowTooSmall } from "./context-breakdown";
+import { Button } from "./ui-core";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
+import {
+  COMPACTED_NEW_CHAT_HINT,
+  CONTEXT_WINDOW_TOO_SMALL_NOTE,
+  ContextStatus,
+  NEW_CHAT_HINT,
+  contextWindowTooSmall,
+} from "./context-breakdown";
 import { ContextPips, ContextTiles, contextPercentLabel } from "./context-tiles";
 import { cn } from "../lib/ui-utils";
+import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import {
   contextPressurePercent,
   formatContextTokenCount,
@@ -14,7 +22,11 @@ import {
 } from "../shared/context-pressure";
 
 export type ContextMeterPhase =
-  "normal" | "approaching" | "compaction-pending" | "compacting" | "compacted";
+  | "normal"
+  | "approaching"
+  | "compaction-pending"
+  | "compacting"
+  | "compacted";
 
 export function contextMeterPhase(
   pressure: ContextMeterPressure,
@@ -27,6 +39,7 @@ export function contextMeterPhase(
   // "Approaching" is a presentation threshold only — the runtime rule
   // (shouldCompact) stays the single source of truth for compaction.
   if (pressure.percentOfUsableInput >= 80) return "approaching";
+  if (pressure.compacted) return "compacted";
   return "normal";
 }
 
@@ -38,11 +51,14 @@ export function ContextMeter({
   pressure,
   compacting = false,
   recentlyCompacted = false,
+  quietWhenHealthy = false,
   onViewDetails,
 }: {
   pressure: ContextMeterPressure | null | undefined;
   compacting?: boolean;
   recentlyCompacted?: boolean;
+  /** Progressive disclosure: stay hidden while pressure is healthy (<80%) and closed. */
+  quietWhenHealthy?: boolean;
   onViewDetails?: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -50,27 +66,31 @@ export function ContextMeter({
   if (!pressure) return null;
   const percent = contextPressurePercent(pressure);
   const phase = contextMeterPhase(pressure, compacting, recentlyCompacted);
+  if (quietWhenHealthy && phase === "normal" && !open) return null;
   const emphasized = phase === "compaction-pending" || phase === "compacting";
   const stateText =
     phase !== "compacting" && contextWindowTooSmall(pressure)
       ? CONTEXT_WINDOW_TOO_SMALL_NOTE
       : phase === "compaction-pending"
-      ? "Aiden will compact context before the next request."
-      : phase === "compacting"
-        ? "Compacting context…"
-        : phase === "compacted"
-          ? "Context compacted."
-          : pressure.shouldCompact
-            ? "Aiden will compact context before the next request."
-            : phase === "approaching"
-              ? "Approaching the limit. Aiden compacts before a request would cross it."
-              : "Context healthy. No compaction needed before the next request.";
+        ? "Aiden will compact context before the next request."
+        : phase === "compacting"
+          ? "Compacting context…"
+          : phase === "compacted"
+            ? COMPACTED_NEW_CHAT_HINT
+            : pressure.shouldCompact
+              ? "Aiden will compact context before the next request."
+              : phase === "approaching"
+                ? pressure.compacted
+                  ? `Approaching the limit. Aiden compacts before a request would cross it. ${NEW_CHAT_HINT}`
+                  : "Approaching the limit. Aiden compacts before a request would cross it."
+                : "Context healthy. No compaction needed before the next request.";
   const warning = emphasized || phase === "approaching";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          ref={phase === "compacting" ? pauseWhenUnseen : undefined}
           variant="transparent"
           size="small"
           className={cn(
@@ -82,7 +102,9 @@ export function ContextMeter({
           title="Projected context for the next request"
         >
           <ContextPips percent={percent} warning={warning} used={pressure.contextTokens > 0} />
-          <span className="context-meter-percent text-mini tabular-nums">{contextPercentLabel(percent, pressure.contextTokens)}</span>
+          <span className="context-meter-percent text-mini tabular-nums">
+            {contextPercentLabel(percent, pressure.contextTokens)}
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -90,7 +112,12 @@ export function ContextMeter({
         align="end"
         side="top"
         aria-label="Context usage"
-        onCloseAutoFocus={(event) => { if (detailsRequested.current) { event.preventDefault(); detailsRequested.current = false; } }}
+        onCloseAutoFocus={(event) => {
+          if (detailsRequested.current) {
+            event.preventDefault();
+            detailsRequested.current = false;
+          }
+        }}
       >
         <ContextMeterDetails
           pressure={pressure}
@@ -98,7 +125,20 @@ export function ContextMeter({
           emphasized={warning}
           stateText={stateText}
         />
-        {onViewDetails ? <Button variant="muted" size="small" className="mt-3 w-full" onClick={() => { detailsRequested.current = true; setOpen(false); onViewDetails(); }}>View context details</Button> : null}
+        {onViewDetails ? (
+          <Button
+            variant="muted"
+            size="small"
+            className="mt-3 w-full"
+            onClick={() => {
+              detailsRequested.current = true;
+              setOpen(false);
+              onViewDetails();
+            }}
+          >
+            View context details
+          </Button>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

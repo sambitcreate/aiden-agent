@@ -3,19 +3,26 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { composerFloatingRowOffsets, TodoPanel, todoPanelHasVisibleChrome } from "./todo-panel.js";
-import { ScrollArea } from "./ui.js";
+import { ScrollArea } from "./ui-scroll-area.js";
 
 const source = readFileSync(new URL("./todo-panel.tsx", import.meta.url), "utf8");
 
 test("storage-disabled tracking stays hidden because it requires no user action", () => {
-  const html = renderToStaticMarkup(<TodoPanel snapshot={{
-    version: 1, chatId: "chat", availability: "unavailable",
-    unavailableReason: "storage_not_enabled", tasks: [],
-  }} />);
+  const html = renderToStaticMarkup(
+    <TodoPanel
+      snapshot={{
+        version: 1,
+        chatId: "chat",
+        availability: "unavailable",
+        unavailableReason: "storage_not_enabled",
+        tasks: [],
+      }}
+    />,
+  );
   assert.equal(html, "");
   assert.doesNotMatch(source, /Task tracking not enabled|cannot save or update a task list here/u);
 });
-const uiSource = readFileSync(new URL("./ui.tsx", import.meta.url), "utf8");
+const uiSource = readFileSync(new URL("./ui-scroll-area.tsx", import.meta.url), "utf8");
 
 test("visible chrome and scroll clearance share the complete snapshot state matrix", () => {
   const unavailable = (unavailableReason?: "storage_not_enabled" | "invalid_snapshot") => ({
@@ -160,4 +167,17 @@ test("fail-closed state uses a floating warning chip instead of reserving chat h
   assert.match(source, /absolute inset-x-0 bottom-full/u);
   assert.match(unavailable, /role="status"/u);
   assert.match(unavailable, /aria-live="polite"/u);
+});
+
+test("freezes in-progress activity mark when the chat is idle", () => {
+  const snapshot = {
+    version: 1 as const,
+    chatId: "chat-1",
+    availability: "ready" as const,
+    tasks: [{ id: 1, subject: "Audit GPU", status: "in_progress" as const }],
+  };
+  const idleHtml = renderToStaticMarkup(<TodoPanel snapshot={snapshot} active={false} />);
+  const activeHtml = renderToStaticMarkup(<TodoPanel snapshot={snapshot} active={true} />);
+  assert.match(idleHtml, /data-aiden-mark="quad-shuffle"[^>]*data-paused=""/u);
+  assert.doesNotMatch(activeHtml, /data-paused/u);
 });

@@ -8,6 +8,7 @@ import {
   ASSISTANT_AUTOMATION_MCP_SERVER_ID_LIMIT,
   ASSISTANT_AUTOMATION_MCP_SERVER_NAME_LIMIT,
 } from "../../../renderer/shared/assistant.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const ASSISTANT_MCP_SERVERS_TOOL_NAME = "list_mcp_servers";
 
@@ -25,12 +26,10 @@ export interface AssistantMcpServerInventory {
 
 const MCP_SERVER_FIELD_INSTRUCTION =
   "Use exact server ids only in schedule_task.mcpServerIds or edit_automation.mcpServerIds. Never put an MCP server id in workspaceId.";
-const NO_MCP_SERVER_INSTRUCTION =
-  "No MCP server is enabled. Do not create or add external-service access. Tell the user to connect a server in Settings → Connectors.";
+const NO_MCP_SERVER_INSTRUCTION = `No MCP server is enabled. Do not create or add external-service access. Tell the user to connect a server in ${settingsPathLabel("mcp")}.`;
 const TRUNCATED_MCP_SERVER_INSTRUCTION =
   "Only part of the enabled MCP server inventory is shown. Use only an exact shown server id. Do not infer or select an omitted server; ask the user to narrow the enabled server set.";
-const INVALID_MCP_IDENTITY_INSTRUCTION =
-  "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Connectors.";
+const INVALID_MCP_IDENTITY_INSTRUCTION = `One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in ${settingsPathLabel("mcp")}.`;
 
 function hasUnsafeIdentityCharacter(value: string): boolean {
   for (const character of value) {
@@ -57,8 +56,11 @@ function safeIdentity(value: string, limit: number): string | undefined {
 export function assistantMcpServerInventory(
   configured: readonly McpServer[],
 ): AssistantMcpServerInventory {
-  // Servers switched off for the model are not offered to automations either.
-  const enabledServers = configured.filter((server) => server.enabled && mcpServerOffersTools(server));
+  // Servers switched off for the model or restricted to a specific workspace are not offered to global automations.
+  const enabledServers = configured.filter(
+    (server) =>
+      server.enabled && mcpServerOffersTools(server) && !server.allowedWorkspaceIds?.length,
+  );
   const safeEnabledServers = enabledServers.flatMap((server) => {
     const id = safeIdentity(server.id, ASSISTANT_AUTOMATION_MCP_SERVER_ID_LIMIT);
     const name = safeIdentity(server.name, ASSISTANT_AUTOMATION_MCP_SERVER_NAME_LIMIT);
@@ -78,6 +80,7 @@ export function createAssistantMcpServerTool(
     (await import("../config-store.js")).configStore.listMcpServers(),
   /** Connectors the chat's workspace switched off; never listed there. */
   disabledMcpServerIds?: readonly string[],
+  workspaceId?: string,
 ): AgentTool {
   return {
     name: ASSISTANT_MCP_SERVERS_TOOL_NAME,
@@ -87,7 +90,7 @@ export function createAssistantMcpServerTool(
     parameters: Type.Object({}),
     execute: async (): Promise<AgentToolResult<null>> => {
       const inventory = assistantMcpServerInventory(
-        withoutWorkspaceDisabledMcpServers(await list(), disabledMcpServerIds),
+        withoutWorkspaceDisabledMcpServers(await list(), disabledMcpServerIds, workspaceId),
       );
       return {
         content: [

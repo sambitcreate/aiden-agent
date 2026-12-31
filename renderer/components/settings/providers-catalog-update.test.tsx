@@ -1,12 +1,22 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
-import { ProvidersSettings } from "./providers-settings";
 import type { ProviderCatalogUpdateResult } from "../../lib/types";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { ProvidersSettings } = await import("./providers-settings");
 
 afterEach(cleanup);
 
@@ -58,7 +68,10 @@ test("a partial update says which half kept its cached data", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Update model catalogs" }));
   const row = await screen.findByRole("group", { name: "Model catalog" });
   await waitFor(() =>
-    assert.match(row.textContent ?? "", /Provider inventory kept cached data; model details updated\./u),
+    assert.match(
+      row.textContent ?? "",
+      /Provider inventory kept cached data; model details updated\./u,
+    ),
   );
 });
 
@@ -80,7 +93,10 @@ test("the row says what the update contacts and sends, and the hint what the dat
   assert.match(row.textContent ?? "", /contacts built-in catalog services and models\.dev/u);
   assert.match(row.textContent ?? "", /sends no prompts, chats or device identifier/u);
   // A provider's own catalog service can use that provider's sign-in, so keys are not ruled out.
-  assert.match(row.textContent ?? "", /may use your sign-in for that provider; models\.dev gets no credentials/u);
+  assert.match(
+    row.textContent ?? "",
+    /may use your sign-in for that provider; models\.dev gets no credentials/u,
+  );
   fireEvent.click(await screen.findByRole("button", { name: "About model catalogs" }));
   const hint = (await screen.findByRole("tooltip")).textContent ?? "";
   assert.match(hint, /display details only, never which models can run/u);

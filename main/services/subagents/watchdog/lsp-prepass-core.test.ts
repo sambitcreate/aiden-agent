@@ -179,7 +179,8 @@ test("sanitizeLspDiagnosticText redacts credentials, absolute host paths, contro
     severity: 1,
     code: "TS2322",
     source: "ts",
-    message: "Mismatch at file:///Users/alice/repo/src/auth.ts with token=ghp_123456789012345678901234567890123456",
+    message:
+      "Mismatch at file:///Users/alice/repo/src/auth.ts with token=ghp_123456789012345678901234567890123456",
   });
   assert.ok(finding);
   assert.equal(finding.relativePath, "src/auth.ts");

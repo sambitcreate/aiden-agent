@@ -204,7 +204,7 @@ final class AidenRemoteClientTests: XCTestCase {
             XCTAssertEqual(object["clientVersion"] as? String, "1.0")
             XCTAssertEqual(object["acceptsDisplayName"] as? Bool, true)
             XCTAssertEqual(object["acceptsBotCapabilities"] as? Bool, true)
-            XCTAssertNil(object["acceptsProgressCapabilities"], "Progress access is negotiated after /server feature discovery.")
+            XCTAssertEqual(object["acceptsProgressCapabilities"] as? Bool, true)
             return Self.response(
                 for: request,
                 status: 200,
@@ -9209,7 +9209,6 @@ extension AidenRemoteClientTests {
         let client = makeClient()
         XCTAssertTrue(AidenHostConnection.capabilitiesAskedForAlone.contains([.inboxEvents]))
         XCTAssertTrue(AidenHostConnection.capabilitiesAskedForAlone.contains([.runsPromptSnapshot]))
-        XCTAssertTrue(AidenHostConnection.capabilitiesAskedForAlone.contains([.appProposalsRead]))
 
         let waitingJSON = #"{"protocolVersion":1,"chatId":"chat-1","runId":"run-1","state":"needs_approval","approvals":[{"approvalId":"app-1","toolCallId":"tc-1","toolName":"bash","summary":"Run npm test","canAllow":true,"scopes":["once"]}],"questions":[]}"#
         let idleJSON = #"{"protocolVersion":1,"chatId":"chat-1","runId":null,"state":null,"approvals":[],"questions":[]}"#
@@ -9306,5 +9305,333 @@ extension AidenRemoteClientTests {
         XCTAssertEqual(resumedEvents.count, 1)
         XCTAssertEqual(seenBotHeaders, [nil, "ep1:4"])
         XCTAssertEqual(seenBotQueries, [nil, nil], "Bot session resume must NEVER append ?after= query parameters.")
+    }
+
+    @MainActor
+    func testDerivedNegotiableAllowSetPersistsAll68CapabilitiesAndChunksAbove960Bytes() throws {
+        XCTAssertEqual(AidenRemoteCapability.pairingBound.count, 15)
+        XCTAssertEqual(AidenRemoteCapability.negotiable.count, 54)
+        let allPhone = Set(AidenRemoteCapability.phoneNegotiable)
+        XCTAssertEqual(allPhone.count, 69)
+        XCTAssertEqual(allPhone, AidenRemoteCapability.pairingBound.union(AidenRemoteCapability.negotiable))
+        XCTAssertTrue(AidenRemoteCapability.pairingBound.isDisjoint(with: AidenRemoteCapability.negotiable))
+        let progress: [AidenRemoteCapability] = [
+            .tasksRead, .agentsRead, .questionsRespond, .skillsInvoke, .appControlsRead, .appControlsRespond,
+        ]
+        XCTAssertEqual(AidenRemoteCapability.pairingBound, Set(AidenRemoteCapability.v1Known).subtracting(progress))
+
+        // Membership parity with the shared canonical fixture (not just sizes).
+        let fixtureURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
+        let fixtureRoot = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any]
+        )
+        let canonicalNames = try XCTUnwrap(fixtureRoot["phoneNegotiableCapabilities"] as? [String])
+        XCTAssertEqual(Set(canonicalNames).count, canonicalNames.count, "canonical fixture must not repeat names")
+        XCTAssertEqual(
+            AidenRemoteCapability.negotiable,
+            Set(canonicalNames.map { AidenRemoteCapability(rawValue: $0) }),
+            "iOS negotiable allow-set must match the canonical fixture membership"
+        )
+
+        let negotiableList = AidenRemoteCapability.phoneNegotiable.filter { AidenRemoteCapability.negotiable.contains($0) }
+        let singleBatch = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(negotiableList)
+        // The vocabulary may grow past one batch; chunking keeps every body <= 960 bytes.
+        XCTAssertEqual(singleBatch.flatMap { $0 }, negotiableList)
+        for chunk in singleBatch {
+            let encoded = try JSONEncoder().encode(["accepts": chunk.map(\.rawValue)])
+            XCTAssertLessThanOrEqual(encoded.count, AidenRemoteCapability.maxNegotiationBatchBytes)
+        }
+
+        let oversized = negotiableList + (1...12).map { AidenRemoteCapability(rawValue: "synthetic:extra-capability-\($0)") }
+        let splitChunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(oversized)
+        XCTAssertGreaterThanOrEqual(splitChunks.count, 2)
+        XCTAssertEqual(splitChunks.flatMap { $0 }, oversized)
+        for chunk in splitChunks {
+            let encoded = try JSONEncoder().encode(["accepts": chunk.map(\.rawValue)])
+            XCTAssertLessThanOrEqual(encoded.count, AidenRemoteCapability.maxNegotiationBatchBytes)
+        }
+
+        let keychain = AidenRemoteMemoryKeychain()
+        let store = AidenInstallationStore(keychain: keychain)
+        let pairingExchange = AidenRemotePairing.PairingExchange(
+            protocolVersion: 1,
+            instanceId: "instance-all-67",
+            deviceId: "device-all-67",
+            credential: "credential-all-67",
+            capabilities: Array(AidenRemoteCapability.pairingBound),
+            endpoint: URL(string: "https://aiden.test/api/aiden/v1")!,
+            serverSpkiSha256: "sha256/all67",
+            displayName: "Full Desktop"
+        )
+        _ = try store.savePairing(pairingExchange, trust: makeSystemTrust(), name: "Full Desktop")
+
+        let all67 = AidenRemoteCapability.phoneNegotiable
+        let confirmedServer = AidenServer(
+            protocolVersion: 1,
+            instanceId: "instance-all-67",
+            name: "Full Desktop",
+            appVersion: "0.73.0",
+            capabilities: all67,
+            serverCapabilities: all67,
+            connectionMode: .lan,
+            minimumClientVersion: nil,
+            serverTime: Date()
+        )
+        try store.updateNegotiatedDeviceCapabilities(all67, confirmedBy: confirmedServer)
+
+        let reloaded = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)
+        XCTAssertEqual(Set(reloaded.deviceCapabilities).count, Set(all67).count)
+        XCTAssertEqual(Set(reloaded.deviceCapabilities).count, 69)
+        for expected in [
+            AidenRemoteCapability.inboxEvents,
+            .runsPromptSnapshot,
+            .appProposalsRead,
+            .pushAlerts,
+            .liveVoice,
+            .botLastActive,
+            .botMemoryText,
+            .agentsWorktrees,
+            .agentsBackgroundV1,
+            .agentsControlV1,
+            .agentsQuestionsV1,
+            .agentsAcceptanceV1,
+            .agentsCustomV1,
+            .agentsUsageV1,
+            .agentsWatchdogV1,
+            .agentsWorkflowsV1,
+        ] {
+            XCTAssertTrue(reloaded.hasNegotiatedAccess(to: expected), "Expected \(expected.rawValue) to be persisted")
+        }
+    }
+
+    func testPairingSendsAcceptsProgressCapabilitiesTrueAndRetriesFourFieldShapeOn400() async throws {
+        var capturedBodies: [[String: Any]] = []
+        let now = Date(timeIntervalSince1970: 1_787_100_000)
+        let bootstrap = makeBootstrap(now: now)
+        let payload = AidenRemotePairing.PairingPayload(
+            bootstrap: bootstrap,
+            trust: makeSystemTrust()
+        )
+        let session = makeSession()
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            let bodyData = try Self.bodyData(request)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+            capturedBodies.append(body)
+            if capturedBodies.count == 1 {
+                return Self.response(
+                    for: request,
+                    status: 400,
+                    json: #"{"error":{"code":"invalid_request","message":"Unknown field","requestId":"req-1","retryable":false}}"#
+                )
+            }
+            return Self.response(
+                for: request,
+                status: 200,
+                json: """
+                {
+                  "protocolVersion": 1,
+                  "instanceId": "\(bootstrap.instanceId)",
+                  "deviceId": "dev-pair-progress",
+                  "endpoint": "\(bootstrap.endpoint.absoluteString)",
+                  "serverSpkiSha256": "\(bootstrap.serverSpkiSha256)",
+                  "credential": "\(String(repeating: "C", count: 43))",
+                  "capabilities": ["server:read", "chat:read"]
+                }
+                """
+            )
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        _ = try await AidenRemoteClient.pair(
+            payload: payload,
+            deviceName: "Test iPhone",
+            deviceType: .iphone,
+            clientVersion: "0.73.0",
+            session: session,
+            now: now
+        )
+
+        XCTAssertEqual(capturedBodies.count, 2)
+        XCTAssertEqual(capturedBodies[0]["acceptsProgressCapabilities"] as? Bool, true)
+        XCTAssertNil(capturedBodies[1]["acceptsProgressCapabilities"])
+        XCTAssertNil(capturedBodies[1]["acceptsDisplayName"])
+        XCTAssertNil(capturedBodies[1]["acceptsBotCapabilities"])
+    }
+
+    // MARK: Contract revision 77 (workspace files by-path)
+
+    func testWorkspaceLinkedFileUsesSingleByPathRequestOnRevision75Host() async throws {
+        let client = makeClient()
+        let fileId = "file_" + String(repeating: "a", count: 43)
+        let version = String(repeating: "b", count: 64)
+        var requests: [URLRequest] = []
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            requests.append(request)
+            return Self.response(
+                for: request,
+                status: 200,
+                json: """
+                {
+                  "id": "\(fileId)",
+                  "displayPath": "src/deep/nested/File.swift",
+                  "content": "let answer = 42\\n",
+                  "version": "\(version)",
+                  "truncated": false
+                }
+                """
+            )
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        let doc = try await client.workspaceLinkedFile(
+            workspaceId: "ws-1",
+            reference: "./src/deep/nested/File.swift"
+        )
+
+        XCTAssertEqual(requests.count, 1, "workspaceLinkedFile must issue exactly 1 request against a by-path host")
+        XCTAssertEqual(requests[0].httpMethod, "GET")
+        let components = try XCTUnwrap(URLComponents(url: XCTUnwrap(requests[0].url), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.path, "/api/aiden/v1/workspaces/ws-1/files/by-path")
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "path", value: "src/deep/nested/File.swift")])
+        XCTAssertEqual(doc.id, fileId)
+        XCTAssertEqual(doc.displayPath, "src/deep/nested/File.swift")
+        XCTAssertEqual(doc.content, "let answer = 42\n")
+        XCTAssertEqual(doc.version, version)
+        XCTAssertFalse(doc.truncated)
+    }
+
+    func testWorkspaceLinkedFileFallsBackToLegacyWalkOn404NotFoundAndCachesUnsupportedHost() async throws {
+        let client = makeClient()
+        let dirId = "file_" + String(repeating: "d", count: 43)
+        let fileId = "file_" + String(repeating: "f", count: 43)
+        let version = String(repeating: "c", count: 64)
+        var requestedPaths: [String] = []
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let pathWithQuery = url.path + (url.query.map { "?\($0)" } ?? "")
+            requestedPaths.append(pathWithQuery)
+            if url.path.hasSuffix("/files/by-path") {
+                return Self.response(
+                    for: request,
+                    status: 404,
+                    json: #"{"error":{"code":"not_found","message":"Not found","requestId":"req-404","retryable":false}}"#
+                )
+            }
+            if url.path.hasSuffix("/files"), url.query == "tree=1" {
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: """
+                    {
+                      "snapshotId": "files_snap_root",
+                      "entries": [{"id":"\(dirId)","displayPath":"src","name":"src","kind":"directory"}],
+                      "truncated": false,
+                      "maxEntries": 4000,
+                      "maxDepth": 20,
+                      "directoryPath": ""
+                    }
+                    """
+                )
+            }
+            if url.path.hasSuffix("/files"), url.query == "tree=1&directory=\(dirId)" {
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: """
+                    {
+                      "snapshotId": "files_snap_src",
+                      "entries": [{"id":"\(fileId)","displayPath":"src/App.swift","name":"App.swift","kind":"file"}],
+                      "truncated": false,
+                      "maxEntries": 4000,
+                      "maxDepth": 20,
+                      "directoryPath": "src"
+                    }
+                    """
+                )
+            }
+            if url.path.hasSuffix("/files/\(fileId)") {
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: """
+                    {
+                      "id": "\(fileId)",
+                      "displayPath": "src/App.swift",
+                      "content": "struct App {}",
+                      "version": "\(version)",
+                      "truncated": false
+                    }
+                    """
+                )
+            }
+            XCTFail("Unexpected request: \(pathWithQuery)")
+            return Self.response(for: request, status: 500, json: "{}")
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        let first = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/App.swift")
+        XCTAssertEqual(first.id, fileId)
+        XCTAssertEqual(first.displayPath, "src/App.swift")
+        XCTAssertEqual(requestedPaths.filter { $0.contains("/files/by-path") }.count, 1)
+
+        // Second call in the same session skips /files/by-path and goes directly to the legacy walk.
+        let second = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/App.swift")
+        XCTAssertEqual(second.id, fileId)
+        XCTAssertEqual(requestedPaths.filter { $0.contains("/files/by-path") }.count, 1)
+    }
+
+    func testWorkspaceLinkedFileDoesNotFallbackOn409WorkspaceUnavailableOrInvalidDocument() async throws {
+        let client = makeClient()
+        var requestCount = 0
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            requestCount += 1
+            return Self.response(
+                for: request,
+                status: 409,
+                json: #"{"error":{"code":"workspace_unavailable","message":"File missing","requestId":"req-409","retryable":false}}"#
+            )
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        do {
+            _ = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/Missing.swift")
+            XCTFail("Expected HTTP 409 workspace_unavailable error")
+        } catch let AidenRemoteClientError.server(statusCode: status, body: body) {
+            XCTAssertEqual(status, 409)
+            XCTAssertEqual(body.code.rawValue, "workspace_unavailable")
+        }
+        XCTAssertEqual(requestCount, 1, "HTTP 409 workspace_unavailable must not trigger legacy directory walk")
+
+        // Mismatched displayPath in 200 response fails validation without fallback.
+        requestCount = 0
+        let fileId = "file_" + String(repeating: "a", count: 43)
+        let version = String(repeating: "b", count: 64)
+        AidenRemoteMockURLProtocol.handler = { request in
+            requestCount += 1
+            return Self.response(
+                for: request,
+                status: 200,
+                json: """
+                {
+                  "id": "\(fileId)",
+                  "displayPath": "src/Other.swift",
+                  "content": "wrong",
+                  "version": "\(version)",
+                  "truncated": false
+                }
+                """
+            )
+        }
+        do {
+            _ = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/Expected.swift")
+            XCTFail("Expected invalidResponse for mismatched displayPath")
+        } catch AidenRemoteClientError.invalidResponse {
+            // Expected
+        }
+        XCTAssertEqual(requestCount, 1)
     }
 }

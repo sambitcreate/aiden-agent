@@ -56,10 +56,26 @@ Inline ref (@src/components/Badge.canvas.tsx).
   assert.deepEqual(
     refs.map((r) => ({ file: r.file, exportName: r.exportName, componentName: r.componentName })),
     [
-      { file: "src/components/Button.canvas.tsx", exportName: "Primary", componentName: "button-primary" },
-      { file: "src/components/Card.canvas.jsx", exportName: undefined, componentName: "card-shell" },
-      { file: "src/components/Button.canvas.tsx", exportName: "Secondary", componentName: "button-secondary" },
-      { file: "src/components/Badge.canvas.tsx", exportName: undefined, componentName: "badge-item" },
+      {
+        file: "src/components/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "button-primary",
+      },
+      {
+        file: "src/components/Card.canvas.jsx",
+        exportName: undefined,
+        componentName: "card-shell",
+      },
+      {
+        file: "src/components/Button.canvas.tsx",
+        exportName: "Secondary",
+        componentName: "button-secondary",
+      },
+      {
+        file: "src/components/Badge.canvas.tsx",
+        exportName: undefined,
+        componentName: "badge-item",
+      },
     ],
   );
 });
@@ -72,14 +88,20 @@ test("extractDesignMdComponentRefs & resolveDesignMdComponentRefStatus handle do
 
   await mkdir(path.join(ws, "docs"), { recursive: true });
   await mkdir(path.join(ws, "src", "components"), { recursive: true });
-  await writeFile(path.join(ws, "src", "components", "Button.canvas.tsx"), "export function Primary() { return null; }\n");
+  await writeFile(
+    path.join(ws, "src", "components", "Button.canvas.tsx"),
+    "export function Primary() { return null; }\n",
+  );
 
   // 1) docs/DESIGN.md with BOTH @../src/components/Button.canvas.tsx AND @src/components/Button.canvas.tsx (m-r2-4)
   const docsMd = `## Components\n\n- @../src/components/Button.canvas.tsx#Primary\n- @src/components/Button.canvas.tsx#Secondary\n- @../../outside.canvas.tsx\n`;
   const docsParsed = extractDesignMdComponentRefs(docsMd, "docs/DESIGN.md", ".");
   assert.equal(docsParsed.length, 2, "escape @../../outside.canvas.tsx rejected");
   assert.deepEqual(docsParsed[0]!.candidates, ["src/components/Button.canvas.tsx"]);
-  assert.deepEqual(docsParsed[1]!.candidates, ["docs/src/components/Button.canvas.tsx", "src/components/Button.canvas.tsx"]);
+  assert.deepEqual(docsParsed[1]!.candidates, [
+    "docs/src/components/Button.canvas.tsx",
+    "src/components/Button.canvas.tsx",
+  ]);
 
   const docsResolved = await resolveDesignMdComponentRefStatus(ws, ".", docsParsed);
   assert.deepEqual(docsResolved, [
@@ -89,12 +111,19 @@ test("extractDesignMdComponentRefs & resolveDesignMdComponentRefStatus handle do
 
   // Dedupe after resolution when both @../src/components/Button.canvas.tsx and @src/components/Button.canvas.tsx resolve to the same file & export!
   const dupMd = `## Components\n\n- @../src/components/Button.canvas.tsx\n- @src/components/Button.canvas.tsx\n`;
-  const dupResolved = await resolveDesignMdComponentRefStatus(ws, ".", extractDesignMdComponentRefs(dupMd, "docs/DESIGN.md", "."));
+  const dupResolved = await resolveDesignMdComponentRefStatus(
+    ws,
+    ".",
+    extractDesignMdComponentRefs(dupMd, "docs/DESIGN.md", "."),
+  );
   assert.deepEqual(dupResolved, [{ file: "src/components/Button.canvas.tsx", status: "ok" }]);
 
   // 2) Monorepo: workspace-root DESIGN.md with appRoot = "apps/web"
   await mkdir(path.join(ws, "apps", "web", "src"), { recursive: true });
-  await writeFile(path.join(ws, "apps", "web", "src", "Hero.canvas.tsx"), "export function Hero() { return null; }\n");
+  await writeFile(
+    path.join(ws, "apps", "web", "src", "Hero.canvas.tsx"),
+    "export function Hero() { return null; }\n",
+  );
   const monoMd = `## Components\n\n- @apps/web/src/Hero.canvas.tsx#Hero\n- @src/Hero.canvas.tsx#Alt\n- @apps/other/src/Other.canvas.tsx\n`;
   const monoParsed = extractDesignMdComponentRefs(monoMd, "DESIGN.md", "apps/web");
   assert.equal(monoParsed.length, 2, "@apps/other/... must be rejected for appRoot apps/web");
@@ -115,9 +144,18 @@ test("resolveDesignMdComponentRefStatus reports 3-state ok/missing/unreadable, e
 
   await mkdir(path.join(ws, "src"), { recursive: true });
   await writeFile(path.join(ws, "src", "Ok.canvas.tsx"), "export function Ok() { return null; }\n");
-  await writeFile(path.join(ws, "src", "Huge.canvas.tsx"), "x".repeat(DESIGN_MD_COMPONENT_REF_MAX_BYTES + 16));
-  await writeFile(path.join(outside, "LinkTarget.canvas.tsx"), "export function L() { return null; }\n");
-  await symlink(path.join(outside, "LinkTarget.canvas.tsx"), path.join(ws, "src", "Linked.canvas.tsx"));
+  await writeFile(
+    path.join(ws, "src", "Huge.canvas.tsx"),
+    "x".repeat(DESIGN_MD_COMPONENT_REF_MAX_BYTES + 16),
+  );
+  await writeFile(
+    path.join(outside, "LinkTarget.canvas.tsx"),
+    "export function L() { return null; }\n",
+  );
+  await symlink(
+    path.join(outside, "LinkTarget.canvas.tsx"),
+    path.join(ws, "src", "Linked.canvas.tsx"),
+  );
 
   const md = [
     "## Components",
@@ -132,9 +170,21 @@ test("resolveDesignMdComponentRefStatus reports 3-state ok/missing/unreadable, e
   ].join("\n");
 
   const parsed = extractDesignMdComponentRefs(md, "DESIGN.md", ".");
-  assert.equal(parsed.some((r) => r.rawPath.includes(".env")), false, "hidden dotfile rejected");
-  assert.equal(parsed.some((r) => r.rawPath.includes(".aws")), false, "protected credential dir rejected");
-  assert.equal(parsed.some((r) => r.rawPath.includes("api_secret")), false, "non-canvas credential file rejected");
+  assert.equal(
+    parsed.some((r) => r.rawPath.includes(".env")),
+    false,
+    "hidden dotfile rejected",
+  );
+  assert.equal(
+    parsed.some((r) => r.rawPath.includes(".aws")),
+    false,
+    "protected credential dir rejected",
+  );
+  assert.equal(
+    parsed.some((r) => r.rawPath.includes("api_secret")),
+    false,
+    "non-canvas credential file rejected",
+  );
 
   const resolved = await resolveDesignMdComponentRefStatus(ws, ".", parsed);
   assert.deepEqual(resolved, [
@@ -189,9 +239,20 @@ test("extractDesignMdComponentRefs scales linearly on 64 KiB adversarial lines (
   const LINEAR = 1_000;
   const shapes: Array<{ name: string; make: (size: number) => string }> = [
     { name: "repeated @ signs", make: (size) => `## Components\n\n${"@".repeat(size)}\n` },
-    { name: "long heading spaces", make: (size) => `##${" ".repeat(size)}Components\n\n@src/A.canvas.tsx\n` },
-    { name: "long yaml line", make: (size) => `---\ncomponents:\n  btn: "${"a@b".repeat(Math.ceil(size / 3)).slice(0, size)}"\n---\n` },
-    { name: "unclosed fence", make: (size) => `## Components\n\n\`\`\`\n${"@src/A.canvas.tsx ".repeat(Math.ceil(size / 18)).slice(0, size)}\n` },
+    {
+      name: "long heading spaces",
+      make: (size) => `##${" ".repeat(size)}Components\n\n@src/A.canvas.tsx\n`,
+    },
+    {
+      name: "long yaml line",
+      make: (size) =>
+        `---\ncomponents:\n  btn: "${"a@b".repeat(Math.ceil(size / 3)).slice(0, size)}"\n---\n`,
+    },
+    {
+      name: "unclosed fence",
+      make: (size) =>
+        `## Components\n\n\`\`\`\n${"@src/A.canvas.tsx ".repeat(Math.ceil(size / 18)).slice(0, size)}\n`,
+    },
   ];
   for (const shape of shapes) {
     const ratio = growthExtract(shape.make);

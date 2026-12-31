@@ -38,7 +38,9 @@ test("remember keeps loopback origins only, canonical and without paths, newest 
   await s.origins.remember("not a url");
   await s.origins.remember("http://127.0.0.1:5173");
   assert.deepEqual(await s.origins.list(), ["http://[::1]:3000", "http://127.0.0.1:5173"]);
-  assert.deepEqual(JSON.parse(await readFile(s.file, "utf8")), { origins: ["http://[::1]:3000", "http://127.0.0.1:5173"] });
+  assert.deepEqual(JSON.parse(await readFile(s.file, "utf8")), {
+    origins: ["http://[::1]:3000", "http://127.0.0.1:5173"],
+  });
 });
 
 test("a loopback page on the default port is remembered and cleared, written with or without :80", async (t) => {
@@ -46,9 +48,17 @@ test("a loopback page on the default port is remembered and cleared, written wit
   await s.origins.remember("http://localhost/");
   await s.origins.remember("http://127.0.0.1:80/index.html");
   await s.origins.remember("http://[::1]/");
-  assert.deepEqual(await s.origins.list(), ["http://localhost", "http://127.0.0.1", "http://[::1]"]);
+  assert.deepEqual(await s.origins.list(), [
+    "http://localhost",
+    "http://127.0.0.1",
+    "http://[::1]",
+  ]);
   await s.origins.remember("http://localhost:80");
-  assert.deepEqual(await s.origins.list(), ["http://127.0.0.1", "http://[::1]", "http://localhost"], "the same origin, so it isn't listed twice");
+  assert.deepEqual(
+    await s.origins.list(),
+    ["http://127.0.0.1", "http://[::1]", "http://localhost"],
+    "the same origin, so it isn't listed twice",
+  );
   await s.origins.clear();
   assert.deepEqual(s.cleared, ["http://127.0.0.1", "http://[::1]", "http://localhost"]);
   assert.deepEqual(await s.origins.list(), []);
@@ -56,14 +66,23 @@ test("a loopback page on the default port is remembered and cleared, written wit
 
 test(`past ${APP_SW_ORIGINS_MAX} origins, the oldest are cleared before they are dropped; one that fails to clear stays for the next try`, async (t) => {
   const s = await setup(t, { failFor: "http://127.0.0.1:5001" });
-  for (let port = 5000; port < 5000 + APP_SW_ORIGINS_MAX + 3; port++) await s.origins.remember(`http://127.0.0.1:${port}`);
-  assert.deepEqual(s.cleared, ["http://127.0.0.1:5000", "http://127.0.0.1:5002"], "evicted origins are cleared first");
+  for (let port = 5000; port < 5000 + APP_SW_ORIGINS_MAX + 3; port++)
+    await s.origins.remember(`http://127.0.0.1:${port}`);
+  assert.deepEqual(
+    s.cleared,
+    ["http://127.0.0.1:5000", "http://127.0.0.1:5002"],
+    "evicted origins are cleared first",
+  );
   const list = await s.origins.list();
   assert.equal(list[0], "http://127.0.0.1:5001", "the one that failed is still listed");
   assert.equal(list.includes("http://127.0.0.1:5000"), false);
   assert.equal(list.length, APP_SW_ORIGINS_MAX + 1);
   await s.origins.clear();
-  assert.equal(s.cleared.length, 2 + APP_SW_ORIGINS_MAX, "the next clear covers every origin except the one that fails again");
+  assert.equal(
+    s.cleared.length,
+    2 + APP_SW_ORIGINS_MAX,
+    "the next clear covers every origin except the one that fails again",
+  );
   assert.deepEqual(await s.origins.list(), ["http://127.0.0.1:5001"]);
 });
 
@@ -72,9 +91,14 @@ test(`past ${APP_SW_ORIGINS_MAX} origins, one still owned is never evicted: the 
   const at = (port: number) => `http://127.0.0.1:${port}`;
   const owned = new Set([at(5000)]);
   const keep = (origin: string) => owned.has(origin);
-  for (let port = 5000; port < 5000 + APP_SW_ORIGINS_MAX; port++) await s.origins.remember(at(port), keep);
+  for (let port = 5000; port < 5000 + APP_SW_ORIGINS_MAX; port++)
+    await s.origins.remember(at(port), keep);
   await s.origins.remember(at(5000 + APP_SW_ORIGINS_MAX), keep);
-  assert.deepEqual(s.cleared, [at(5001)], "the oldest origin is still owned, so the next oldest is evicted");
+  assert.deepEqual(
+    s.cleared,
+    [at(5001)],
+    "the oldest origin is still owned, so the next oldest is evicted",
+  );
   const list = await s.origins.list();
   assert.equal(list.includes(at(5000)), true);
   assert.equal(list.length, APP_SW_ORIGINS_MAX);
@@ -124,7 +148,11 @@ test("clear clears each origin's service workers and empties the list; a subset 
   assert.deepEqual(s.cleared, ["http://127.0.0.1:5174"]);
   assert.deepEqual(await s.origins.list(), ["http://127.0.0.1:5173", "http://127.0.0.1:5175"]);
   await s.origins.clear();
-  assert.deepEqual(s.cleared, ["http://127.0.0.1:5174", "http://127.0.0.1:5173", "http://127.0.0.1:5175"]);
+  assert.deepEqual(s.cleared, [
+    "http://127.0.0.1:5174",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5175",
+  ]);
   assert.deepEqual(await s.origins.list(), []);
 });
 
@@ -137,7 +165,11 @@ test("one origin failing to clear doesn't stop the rest, and it stays listed so 
   assert.deepEqual(s.logs, ["design-live-sw-clear-failed"]);
   assert.deepEqual(await s.origins.list(), ["http://127.0.0.1:5173"]);
   await s.origins.clear(["http://127.0.0.1:5173"]);
-  assert.deepEqual(s.logs, ["design-live-sw-clear-failed", "design-live-sw-clear-failed"], "tried again");
+  assert.deepEqual(
+    s.logs,
+    ["design-live-sw-clear-failed", "design-live-sw-clear-failed"],
+    "tried again",
+  );
 });
 
 test("clear asks whether to keep each origin when it gets to it: one kept, or claimed while its own clear ran, stays listed", async (t) => {
@@ -151,8 +183,16 @@ test("clear asks whether to keep each origin when it gets to it: one kept, or cl
     return owned.has(origin);
   };
   await s.origins.clear(undefined, keep);
-  assert.deepEqual(s.cleared, ["http://127.0.0.1:5001", "http://127.0.0.1:5003"], "5002 was claimed before its turn, so it isn't cleared");
-  assert.deepEqual(await s.origins.list(), ["http://127.0.0.1:5002", "http://127.0.0.1:5003"], "both claimed origins stay for their owner's end");
+  assert.deepEqual(
+    s.cleared,
+    ["http://127.0.0.1:5001", "http://127.0.0.1:5003"],
+    "5002 was claimed before its turn, so it isn't cleared",
+  );
+  assert.deepEqual(
+    await s.origins.list(),
+    ["http://127.0.0.1:5002", "http://127.0.0.1:5003"],
+    "both claimed origins stay for their owner's end",
+  );
 });
 
 test("a corrupt file clears nothing and is reset", async (t) => {

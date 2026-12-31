@@ -22,17 +22,13 @@ export function formatSubagentCostUsd(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-export function subagentCacheReadPercent(
-  usage: SubagentRunUsageSummaryV2,
-): number | undefined {
+export function subagentCacheReadPercent(usage: SubagentRunUsageSummaryV2): number | undefined {
   const denom = usage.inputTokens + usage.cacheReadTokens;
   if (denom <= 0 || usage.cacheReadTokens <= 0) return undefined;
   return Math.min(100, Math.max(0, Math.round((usage.cacheReadTokens / denom) * 100)));
 }
 
-export function formatSubagentUsageSummaryLine(
-  usage: SubagentRunUsageSummaryV2,
-): string {
+export function formatSubagentUsageSummaryLine(usage: SubagentRunUsageSummaryV2): string {
   const parts: string[] = [
     `${formatSubagentTokensCompact(subagentRunUsageTotalTokens(usage))} tokens`,
   ];
@@ -46,9 +42,7 @@ export function formatSubagentUsageSummaryLine(
   return parts.join(" · ");
 }
 
-export function formatSubagentUsageDetailBreakdown(
-  usage: SubagentRunUsageSummaryV2,
-): string {
+export function formatSubagentUsageDetailBreakdown(usage: SubagentRunUsageSummaryV2): string {
   const parts: string[] = [
     `${formatSubagentTokensCompact(usage.inputTokens)} in`,
     `${formatSubagentTokensCompact(usage.outputTokens)} out`,

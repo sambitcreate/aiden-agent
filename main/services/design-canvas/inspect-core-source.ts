@@ -188,4 +188,5 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) 
  * The pick core's helpers as the inspect core takes them. A bridge embeds this
  * after `DESIGN_BRIDGE_CORE_SOURCE`, so `selectorOf` and the rest are in scope.
  */
-export const INSPECT_CORE_PAGE_HELPERS = "{ selectorOf: selectorOf, textOf: textOf, tagOf: tagOf, rectOf: rectOf, ours: ours }";
+export const INSPECT_CORE_PAGE_HELPERS =
+  "{ selectorOf: selectorOf, textOf: textOf, tagOf: tagOf, rectOf: rectOf, ours: ours }";

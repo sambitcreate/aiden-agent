@@ -53,9 +53,15 @@ export function ImageScanPlaceholder({ slot, onRevealed }: ImageScanPlaceholderP
 
   const revealedRef = React.useRef(onRevealed);
   revealedRef.current = onRevealed;
+  const reduceMotionRef = React.useRef(reduceMotion);
+  React.useInsertionEffect(() => {
+    reduceMotionRef.current = reduceMotion;
+  }, [reduceMotion]);
   React.useEffect(() => {
     if (!arriving) return;
-    const duration = reduceMotion ? IMAGE_SCAN_SPEC.arrivalFadeMs : IMAGE_SCAN_SPEC.arrivalSlideMs;
+    const duration = reduceMotionRef.current
+      ? IMAGE_SCAN_SPEC.arrivalFadeMs
+      : IMAGE_SCAN_SPEC.arrivalSlideMs;
     const timer = window.setTimeout(() => revealedRef.current?.(slot.stepId), duration + 40);
     return () => window.clearTimeout(timer);
     // The reveal runs once per arrival; a Reduce Motion change mid-reveal keeps its timer.
@@ -113,6 +119,8 @@ export function ImageScanPlaceholder({ slot, onRevealed }: ImageScanPlaceholderP
  * attachments they are currently revealing (which the attachment grid hides
  * until the reveal ends).
  */
+const EMPTY_IMAGE_SLOTS: ImageGenerationSlot[] = [];
+
 export function useImageGenerationSlots(
   timeline: GenerationTimeline | null | undefined,
   attachments: readonly Attachment[] | undefined,
@@ -125,15 +133,20 @@ export function useImageGenerationSlots(
 } {
   const entriesRef = React.useRef<ReadonlyMap<string, ImageGenerationSlotEntry>>(new Map());
   const [revealed, setRevealed] = React.useState<ReadonlySet<string>>(() => new Set());
-  const result = reconcileImageGenerationSlots(entriesRef.current, {
-    timeline,
-    attachments,
-    placements,
-    active,
-    revealed,
-    now: Date.now(),
-  });
-  entriesRef.current = result.entries;
+  const result = React.useMemo(() => {
+    const reconciled = reconcileImageGenerationSlots(entriesRef.current, {
+      timeline,
+      attachments,
+      placements,
+      active,
+      revealed,
+      now: Date.now(),
+    });
+    entriesRef.current = reconciled.entries;
+    return reconciled.slots.length === 0
+      ? { slots: EMPTY_IMAGE_SLOTS, hiddenAttachmentIds: reconciled.hiddenAttachmentIds }
+      : { slots: reconciled.slots, hiddenAttachmentIds: reconciled.hiddenAttachmentIds };
+  }, [active, attachments, placements, revealed, timeline]);
   const onRevealed = React.useCallback((stepId: string) => {
     setRevealed((current) => (current.has(stepId) ? current : new Set(current).add(stepId)));
   }, []);

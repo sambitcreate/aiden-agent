@@ -4,10 +4,12 @@ import { appControlsService } from "./app-controls-main.js";
 import {
   parseAppControlPanels,
   parseAppControlOperation,
+  resolveAppControlPolicy,
   type AppControlId,
 } from "../../renderer/shared/app-controls.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { AidenRemoteCapability } from "./aiden-remote-protocol.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 export interface RemoteAppControlAuthority {
   deviceId: string;
   current(): boolean;
@@ -19,7 +21,7 @@ async function target(authority: RemoteAppControlAuthority, chatId: string, pane
   if (!authority.current() || (await configStore.getSettings()).remoteAppControlsEnabled !== true)
     throw new AidenRemoteServiceError(
       "capability_denied",
-      "Allow paired-device chat controls in Aiden Agent on your computer first, in Settings → Approvals → Controls in chat.",
+      `Allow paired-device chat controls in Aiden Agent on your computer first, in ${settingsPathLabel("appControls")}.`,
       403,
     );
   const chat = await chatStore.get(chatId);
@@ -57,7 +59,10 @@ async function target(authority: RemoteAppControlAuthority, chatId: string, pane
 }
 export const remoteAppControls = {
   async enabled() {
-    return (await configStore.getSettings()).remoteAppControlsEnabled === true;
+    const settings = await configStore.getSettings();
+    return (
+      settings.remoteAppControlsEnabled === true && resolveAppControlPolicy(settings) !== "disabled"
+    );
   },
   async get(authority: RemoteAppControlAuthority, chatId: string, panelId: string) {
     const { panel, context } = await target(authority, chatId, panelId);

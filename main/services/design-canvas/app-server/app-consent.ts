@@ -19,17 +19,32 @@ const MAX_PENDING = 16;
 /** App keys whose "Not now" is remembered; the oldest is forgotten past this. */
 const DECLINED_KEPT = 500;
 
-export type DesignAppConsentOwner = Pick<ChatGenerationOwner, "kind" | "id" | "documentId" | "isDestroyed" | "send" | "onInvalidated">;
+export type DesignAppConsentOwner = Pick<
+  ChatGenerationOwner,
+  "kind" | "id" | "documentId" | "isDestroyed" | "send" | "onInvalidated"
+>;
 export type DesignAppConsentResult = "allow" | "decline" | "unanswered" | "unavailable";
-export type LaunchConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "launch" }>, "requestId">;
+export type LaunchConsentCard = Omit<
+  Extract<DesignAppConsentRequest, { kind: "launch" }>,
+  "requestId"
+>;
 /** 2c (D10): an `apps[].url` root asks before Aiden connects to the person's server. */
-export type AttachConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "attach" }>, "requestId">;
+export type AttachConsentCard = Omit<
+  Extract<DesignAppConsentRequest, { kind: "attach" }>,
+  "requestId"
+>;
 
 /** 3d (S102): the design app scaffold card, which is also the new app's launch consent. */
-export type ScaffoldConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "scaffold" }>, "requestId">;
+export type ScaffoldConsentCard = Omit<
+  Extract<DesignAppConsentRequest, { kind: "scaffold" }>,
+  "requestId"
+>;
 
 /** 6a (S394): component card board server launch consent. */
-export type BoardConsentCard = Omit<Extract<DesignAppConsentRequest, { kind: "board" }>, "requestId">;
+export type BoardConsentCard = Omit<
+  Extract<DesignAppConsentRequest, { kind: "board" }>,
+  "requestId"
+>;
 
 /**
  * The scaffold card's key: one per workspace. An app root is never empty, so
@@ -57,7 +72,9 @@ type Pending = {
   finish(result: DesignAppConsentResult): void;
 };
 
-export function isDesktopOwner(owner: DesignAppConsentOwner | undefined): owner is DesignAppConsentOwner {
+export function isDesktopOwner(
+  owner: DesignAppConsentOwner | undefined,
+): owner is DesignAppConsentOwner {
   return !!owner && owner.kind !== "remote" && owner.id !== 0 && !owner.isDestroyed();
 }
 
@@ -95,7 +112,9 @@ export class DesignAppConsent {
         signal?.removeEventListener("abort", abort);
         if (!owner.isDestroyed()) {
           try {
-            owner.send(DESIGN_APP_CHANNELS.consentClosed, { requestId } satisfies DesignAppConsentClosed);
+            owner.send(DESIGN_APP_CHANNELS.consentClosed, {
+              requestId,
+            } satisfies DesignAppConsentClosed);
           } catch {
             // The window went away; nothing shows the card.
           }
@@ -106,7 +125,12 @@ export class DesignAppConsent {
       const timeout = setTimeout(() => finish("unanswered"), this.timeoutMs);
       // A waiting card never keeps the process alive on its own.
       (timeout as { unref?: () => void }).unref?.();
-      this.pending.set(requestId, { key: input.key, owner, result: undefined as never, finish: (value) => finish(value) });
+      this.pending.set(requestId, {
+        key: input.key,
+        owner,
+        result: undefined as never,
+        finish: (value) => finish(value),
+      });
       unsubscribe = owner.onInvalidated(abort);
       signal?.addEventListener("abort", abort, { once: true });
     });
@@ -114,7 +138,10 @@ export class DesignAppConsent {
     if (!entry) return result;
     entry.result = result;
     try {
-      owner.send(DESIGN_APP_CHANNELS.consent, { ...input.request, requestId } satisfies DesignAppConsentRequest);
+      owner.send(DESIGN_APP_CHANNELS.consent, {
+        ...input.request,
+        requestId,
+      } satisfies DesignAppConsentRequest);
     } catch {
       finish("unavailable");
     }
@@ -122,7 +149,11 @@ export class DesignAppConsent {
   }
 
   /** The person's answer from the card; false when the card isn't this window's or no longer waiting. */
-  answer(requestId: unknown, answer: unknown, owner: Pick<DesignAppConsentOwner, "id" | "documentId" | "isDestroyed">): boolean {
+  answer(
+    requestId: unknown,
+    answer: unknown,
+    owner: Pick<DesignAppConsentOwner, "id" | "documentId" | "isDestroyed">,
+  ): boolean {
     if (typeof requestId !== "string" || (answer !== "allow" && answer !== "decline")) return false;
     const request = this.pending.get(requestId);
     if (
@@ -137,7 +168,8 @@ export class DesignAppConsent {
     this.declined.delete(request.key);
     if (answer === "decline") {
       this.declined.add(request.key);
-      if (this.declined.size > DECLINED_KEPT) this.declined.delete(this.declined.values().next().value!);
+      if (this.declined.size > DECLINED_KEPT)
+        this.declined.delete(this.declined.values().next().value!);
     }
     request.finish(answer);
     return true;
@@ -154,7 +186,8 @@ export class DesignAppConsent {
 
   /** Closes every card for keys that start with `prefix` (a workspace being forgotten). */
   closeAll(prefix: string): void {
-    for (const entry of [...this.pending.values()]) if (entry.key.startsWith(prefix)) entry.finish("unavailable");
+    for (const entry of [...this.pending.values()])
+      if (entry.key.startsWith(prefix)) entry.finish("unavailable");
     for (const key of [...this.declined]) if (key.startsWith(prefix)) this.declined.delete(key);
   }
 }

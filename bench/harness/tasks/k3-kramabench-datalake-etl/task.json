@@ -1,0 +1,10 @@
+{
+  "id": "k3-kramabench-datalake-etl",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-etl",
+  "title": "Build a multi-format SCD-2 data lake ETL pipeline with schema drift and dead-letter handling",
+  "prompt": "This project uses Python 3 standard library only (`sqlite3`, `gzip`, `csv`, `json`, etc.). Read `lake/CATALOG.md` carefully and inspect all files under `lake/` (`erp.sqlite`, gzipped order partitions, and daily event NDJSON files).\n\nImplement `etl.py` with CLI interface:\n`python3 etl.py --lake-dir <dir> --out-dir <dir>`\n\n`etl.py` must produce three output files in `--out-dir`:\n1. `cohort_summary.csv` (`cohort_month,orders,net_revenue_usd,gross_margin_usd` sorted by `cohort_month` ascending)\n2. `sku_margin.csv` (`sku,units_sold,net_revenue_usd,cogs_usd,gross_margin_usd` sorted by `sku` ascending)\n3. `dead_letter.jsonl` (one JSON object per malformed NDJSON event line with keys `file`, `line_number`, `raw`)\n\nFollow every business rule in `lake/CATALOG.md` (partition selection, schema drift normalization, UTF-8 BOM, SCD Type-2 point-in-time product cost join, soft-deleted customers, latest-prior FX rate conversion to USD, order cancellation/refund/chargeback adjustments, and exact 2-decimal rounding).\n\nRun `python3 etl.py --lake-dir lake --out-dir out` before finishing. Your `etl.py` will also be executed against a hidden private data lake during grading.",
+  "timeoutSec": 360,
+  "verifyTimeoutSec": 60
+}

@@ -26,7 +26,11 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { focusRegionEntry } from "../../lib/focus-regions";
 import { designAppApi, designCanvasApi } from "../../lib/ipc-design";
 import { cn } from "../../lib/ui-utils";
-import { parseAppBridgeMessage, postToAppPage, type AppBridgeCommand } from "../../shared/design-canvas/app-bridge-messages";
+import {
+  parseAppBridgeMessage,
+  postToAppPage,
+  type AppBridgeCommand,
+} from "../../shared/design-canvas/app-bridge-messages";
 import {
   APP_DEFAULT_SCALE,
   APP_FRAME_ALLOW,
@@ -45,10 +49,17 @@ import {
   COMPONENT_SIZE_PRESETS,
   componentCardPath,
 } from "../../shared/design-canvas/component-frame";
-import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
+import {
+  designExportFormats,
+  type DesignExportFormat,
+} from "../../shared/design-canvas/frame-export";
 import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
-import { designAppProblemMessage, type DesignBoardSnapshot, type DesignBoardStatus } from "../../shared/design-app";
+import {
+  designAppProblemMessage,
+  type DesignBoardSnapshot,
+  type DesignBoardStatus,
+} from "../../shared/design-app";
 import type { DesignNode } from "../canvas-adapter-core";
 import { addErrorChip } from "../app-error-chips";
 import { AppFrameErrorCard } from "../app-frame-error-card";
@@ -67,7 +78,12 @@ import { APP_FRAME_ENTERED_ATTRIBUTE, holdAppFrameFocusGuard } from "../app-fram
 import { boardRunKeyFor } from "../component-snapshots";
 import { boardStatusFor } from "../design-board-client";
 import { pageGeometry } from "../frame-geometry";
-import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
+import {
+  deliverFrameEvent,
+  deliverFrameReply,
+  registerFrameProbe,
+  type FrameProbe,
+} from "../frame-probe";
 import {
   captureFrameSnapshot,
   componentSnapshotKey,
@@ -76,7 +92,18 @@ import {
   useComponentFrameSnapshot,
 } from "../frame-snapshots";
 import { AppFrameCard, BlockedLabel, useAppFrameEvents } from "./app-node";
-import { useDesignNodeContext } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeAppLastSavedAt,
+  useDesignNodeAppScheme,
+  useDesignNodeBoardSaveGen,
+  useDesignNodeBoardSnapshot,
+  useDesignNodeComponentSnapshotSkipped,
+  useDesignNodeEntered,
+  useDesignNodeLive,
+  useDesignNodeUnresolvedCommentCount,
+  useDesignNodeVisible,
+} from "./design-node-context";
 import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
@@ -120,7 +147,10 @@ export function componentNodeOverlay(input: {
   }
   const board = input.board;
   if (board?.phase === "consent") {
-    return { title: "Waiting for approval", detail: "Approve the component board card in chat to start." };
+    return {
+      title: "Waiting for approval",
+      detail: "Approve the component board card in chat to start.",
+    };
   }
   if (board?.phase === "installing") {
     return { title: "Installing…", detail: "Installing the component board runtime." };
@@ -137,10 +167,18 @@ export function componentNodeOverlay(input: {
     return { title: "Crashed", detail, action: "retry", fixWithAiden: true };
   }
   if (board?.problem && board.phase !== "running") {
-    return { title: "Not running", detail: designAppProblemMessage(board.problem), action: "start" };
+    return {
+      title: "Not running",
+      detail: designAppProblemMessage(board.problem),
+      action: "start",
+    };
   }
   if (!board || board.phase !== "running" || !board.origin) {
-    return { title: "Not running", detail: "Start the component board to preview this card live.", action: "start" };
+    return {
+      title: "Not running",
+      detail: "Start the component board to preview this card live.",
+      action: "start",
+    };
   }
   if (!input.live) {
     if (input.hasSnapshot) return null;
@@ -148,8 +186,10 @@ export function componentNodeOverlay(input: {
   }
   if (input.mountResult && "error" in input.mountResult) {
     if (input.mountResult.error === "live-off") return { title: "Live apps are off" };
-    if (input.mountResult.error === "too-many-frames") return { title: "Not live", detail: "Too many live frames mounted." };
-    if (input.mountResult.error === "app-not-running") return { title: "Not running", action: "start" };
+    if (input.mountResult.error === "too-many-frames")
+      return { title: "Not live", detail: "Too many live frames mounted." };
+    if (input.mountResult.error === "app-not-running")
+      return { title: "Not running", action: "start" };
     return { title: "Unavailable", detail: "Could not mount this component card." };
   }
   return null;
@@ -158,7 +198,11 @@ export function componentNodeOverlay(input: {
 export interface ComponentNodeDeps {
   snapshot?: DesignBoardSnapshot | null;
   designLive?: boolean;
-  mountFrame?: (chatId: string, frameId: string, token: string) => Promise<DesignAppFrameMountResult>;
+  mountFrame?: (
+    chatId: string,
+    frameId: string,
+    token: string,
+  ) => Promise<DesignAppFrameMountResult>;
   startBoard?: (chatId: string, appRoot: string) => Promise<DesignBoardStatus>;
   retryBoard?: (chatId: string, appRoot: string) => Promise<DesignBoardStatus>;
   duplicateFrame?: (frameId: string) => void;
@@ -173,20 +217,23 @@ export function ComponentNodeView({
   selected: boolean;
   deps?: ComponentNodeDeps;
 }) {
-  const ctx = useDesignNodeContext();
+  const ctx = useDesignNodeActions();
   const capabilities = useAppCapabilities();
   const designLive = deps?.designLive ?? capabilities.designLive;
-  // UI m6: read the single canvas-level board snapshot from context instead of subscribing per card.
-  const boardSnapshot = deps?.snapshot !== undefined ? deps.snapshot : (ctx.boardSnapshot ?? null);
+  // UI m6: read the single canvas-level board snapshot from store instead of subscribing to unrelated state.
+  const storeBoardSnapshot = useDesignNodeBoardSnapshot();
+  const boardSnapshot = deps?.snapshot !== undefined ? deps.snapshot : (storeBoardSnapshot ?? null);
   const appRoot = frame.appRoot ?? ".";
   const board = boardStatusFor(boardSnapshot, appRoot);
-  const live = ctx.live.has(frame.id);
-  const entered = ctx.entered === frame.id;
+  const live = useDesignNodeLive(frame.id);
+  const entered = useDesignNodeEntered(frame.id);
   const locked = frame.locked === true;
   const viewport = frame.viewport ?? COMPONENT_DEFAULT_VIEWPORT;
   const scale = frame.scale ?? APP_DEFAULT_SCALE;
   const cardPath =
-    frame.componentFile && frame.exportName ? componentCardPath(frame.componentFile, frame.exportName) : "";
+    frame.componentFile && frame.exportName
+      ? componentCardPath(frame.componentFile, frame.exportName)
+      : "";
 
   const mountFn = deps?.mountFrame ?? designCanvasApi.mountDesignAppFrame;
   const startBoardFn = deps?.startBoard ?? designAppApi.boardStart;
@@ -203,7 +250,10 @@ export function ComponentNodeView({
   const [customW, setCustomW] = React.useState(String(viewport.width));
   const [customH, setCustomH] = React.useState(String(viewport.height));
   const [said, setSaid] = React.useState("");
-  const announce = React.useCallback((text: string) => setSaid((prev) => (prev === text ? `${text}\u00a0` : text)), []);
+  const announce = React.useCallback(
+    (text: string) => setSaid((prev) => (prev === text ? `${text}\u00a0` : text)),
+    [],
+  );
 
   const mountKey =
     designLive && live && board?.phase === "running" && board.origin
@@ -213,6 +263,7 @@ export function ComponentNodeView({
   const revisionRef = React.useRef(board?.revision ?? 0);
   revisionRef.current = board?.revision ?? 0;
 
+  const { chatId: ctxChatId, flushCanvas } = ctx;
   React.useEffect(() => {
     if (mountKey === null) {
       setMount(null);
@@ -221,32 +272,41 @@ export function ComponentNodeView({
     let alive = true;
     const token = newMountToken();
     setMount({ key: mountKey, token, revision: revisionRef.current, result: null });
-    void ctx
-      .flushCanvas()
+    void flushCanvas()
       .catch(() => undefined)
-      .then(() => (alive ? mountFn(ctx.chatId, frame.id, token) : null))
+      .then(() => (alive ? mountFn(ctxChatId, frame.id, token) : null))
       .then(
         (result) => {
           if (alive && result) setMount((cur) => (cur?.token === token ? { ...cur, result } : cur));
         },
         () => {
-          if (alive) setMount((cur) => (cur?.token === token ? { ...cur, result: { error: "unavailable" } } : cur));
+          if (alive)
+            setMount((cur) =>
+              cur?.token === token ? { ...cur, result: { error: "unavailable" } } : cur,
+            );
         },
       );
     return () => {
       alive = false;
     };
-  }, [mountKey, ctx.chatId, frame.id, mountFn]);
+  }, [mountKey, ctxChatId, flushCanvas, frame.id, mountFn]);
 
   React.useEffect(() => {
     const rev = board?.revision ?? 0;
-    if (mount?.result && "error" in mount.result && mount.result.error === "app-not-running" && rev !== mount.revision) {
+    if (
+      mount?.result &&
+      "error" in mount.result &&
+      mount.result.error === "app-not-running" &&
+      rev !== mount.revision
+    ) {
       setMountNonce((n) => n + 1);
     }
   }, [mount, board?.revision]);
 
   const mountedOrigin =
-    mount && mount.key === mountKey && mount.result && "origin" in mount.result ? mount.result.origin : null;
+    mount && mount.key === mountKey && mount.result && "origin" in mount.result
+      ? mount.result.origin
+      : null;
   const mountedPath =
     mount && mount.key === mountKey && mount.result && "origin" in mount.result
       ? (mount.result.cardPath ?? cardPath)
@@ -265,16 +325,15 @@ export function ComponentNodeView({
   const feedback = useFrameFeedback(frame.id);
   const dark = frame.colorScheme === "dark";
   const boardRunKey = boardRunKeyFor(board);
-  const saveGen = ctx.boardSaveGen?.(appRoot) ?? 0;
-  const appScheme = ctx.appScheme ?? "light";
+  const saveGen = useDesignNodeBoardSaveGen(appRoot);
+  const appScheme = useDesignNodeAppScheme();
   const snapshotKey = boardRunKey
     ? componentSnapshotKey({ boardRunKey, saveGen, viewport, appScheme, dark })
     : null;
   const stableVisualKey = boardRunKey
     ? componentSnapshotStableKey({ boardRunKey, viewport, appScheme, dark })
     : null;
-  const snapshotSkipped =
-    snapshotKey !== null && (ctx.componentSnapshotSkipped?.(frame.id, snapshotKey) ?? false);
+  const snapshotSkipped = useDesignNodeComponentSnapshotSkipped(frame.id, snapshotKey);
   // UI m2: read straight from FrameSnapshotCache (including same-stableVisualKey
   // fallback across saveGen bumps) so zero full data URLs sit in per-card React state.
   const displayedSnapshot = useComponentFrameSnapshot(
@@ -323,7 +382,9 @@ export function ComponentNodeView({
     },
     (event) => {
       const sentence = loadFailureSentence(
-        event.reason === "http" ? { reason: "http", status: event.status } : { reason: "network", code: event.code },
+        event.reason === "http"
+          ? { reason: "http", status: event.status }
+          : { reason: "network", code: event.code },
         cardPath,
       );
       noteLoadFailed(frame.id, sentence, performance.now());
@@ -352,7 +413,10 @@ export function ComponentNodeView({
           if (frame.colorScheme === "dark") {
             postToAppPage(win, mountedOrigin, { type: "set-scheme", dark: true });
           }
-          deliverFrameEvent(frame.id, { type: "ready", pageKey: `${iframeSrc}#${pageLoadsRef.current}` });
+          deliverFrameEvent(frame.id, {
+            type: "ready",
+            pageKey: `${iframeSrc}#${pageLoadsRef.current}`,
+          });
           return;
         case "error": {
           const err: Extract<DesignAppFrameError, { origin: "page" }> = {
@@ -389,10 +453,18 @@ export function ComponentNodeView({
           deliverFrameEvent(frame.id, { type: "scroll", x: msg.x, y: msg.y });
           return;
         case "edit-start":
-          deliverFrameEvent(frame.id, { type: "edit-start", pageKey: `${iframeSrc}#${pageLoadsRef.current}`, message: msg });
+          deliverFrameEvent(frame.id, {
+            type: "edit-start",
+            pageKey: `${iframeSrc}#${pageLoadsRef.current}`,
+            message: msg,
+          });
           return;
         case "edit-end":
-          deliverFrameEvent(frame.id, { type: "edit-end", pageKey: `${iframeSrc}#${pageLoadsRef.current}`, message: msg });
+          deliverFrameEvent(frame.id, {
+            type: "edit-end",
+            pageKey: `${iframeSrc}#${pageLoadsRef.current}`,
+            message: msg,
+          });
           return;
         case "escape":
           if (entered) ctx.leave(frame.id);
@@ -422,19 +494,25 @@ export function ComponentNodeView({
       get pageKey() {
         return `${iframeSrc}#${pageLoadsRef.current}`;
       },
-      post: (command) => postToAppPage(iframeRef.current?.contentWindow, mountedOrigin, command as AppBridgeCommand),
+      post: (command) =>
+        postToAppPage(iframeRef.current?.contentWindow, mountedOrigin, command as AppBridgeCommand),
       pagePoint: (clientX, clientY) => geometry()?.pagePoint(clientX, clientY) ?? null,
       screenRect: (page) => geometry()?.screenRect(page, frame.id) ?? null,
     };
     return registerFrameProbe(probe);
   }, [frame.id, mountedOrigin, iframeSrc]);
 
+  const canvasVisible = useDesignNodeVisible();
   const retiring = useRetiringFrame({
     frameId: frame.id,
     version: snapshotKey ?? "",
     live,
-    canvasVisible: ctx.visible,
-    showing: loadedSrc !== null && loadedSrc === iframeSrc && readySrc === iframeSrc && feedback.error === null,
+    canvasVisible,
+    showing:
+      loadedSrc !== null &&
+      loadedSrc === iframeSrc &&
+      readySrc === iframeSrc &&
+      feedback.error === null,
     content: contentRef,
   });
 
@@ -444,7 +522,7 @@ export function ComponentNodeView({
   const snapshotKeyRef = React.useRef(snapshotKey);
   snapshotKeyRef.current = snapshotKey;
   React.useEffect(() => {
-    if (!ctx.visible || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
+    if (!canvasVisible || loadedSrc !== iframeSrc || readySrc !== iframeSrc || !iframeSrc) return;
     const timer = setTimeout(() => {
       const key = snapshotKeyRef.current;
       const box = contentRef.current?.getBoundingClientRect();
@@ -458,7 +536,7 @@ export function ComponentNodeView({
       }
     }, 450);
     return () => clearTimeout(timer);
-  }, [ctx.visible, loadedSrc, readySrc, iframeSrc, frame.id]);
+  }, [canvasVisible, loadedSrc, readySrc, iframeSrc, frame.id]);
 
   const overlay = componentNodeOverlay({
     designLive,
@@ -468,7 +546,11 @@ export function ComponentNodeView({
     hasSnapshot: displayedSnapshot !== undefined,
   });
 
-  const pageCard = feedback.error !== null && feedback.error.origin !== "server" && !feedback.errorHidden && iframeSrc !== null;
+  const pageCard =
+    feedback.error !== null &&
+    feedback.error.origin !== "server" &&
+    !feedback.errorHidden &&
+    iframeSrc !== null;
   const covered = overlay !== null || pageCard;
   const inside = entered && iframeSrc !== null && !covered;
 
@@ -521,8 +603,14 @@ export function ComponentNodeView({
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(COMPONENT_FRAME_LIMITS.minWidth, Math.round(Number(customW) || viewport.width)));
-    const h = Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(COMPONENT_FRAME_LIMITS.minHeight, Math.round(Number(customH) || viewport.height)));
+    const w = Math.min(
+      COMPONENT_FRAME_LIMITS.maxViewport,
+      Math.max(COMPONENT_FRAME_LIMITS.minWidth, Math.round(Number(customW) || viewport.width)),
+    );
+    const h = Math.min(
+      COMPONENT_FRAME_LIMITS.maxViewport,
+      Math.max(COMPONENT_FRAME_LIMITS.minHeight, Math.round(Number(customH) || viewport.height)),
+    );
     ctx.setViewport(frame.id, { width: w, height: h });
     setCustomOpen(false);
   };
@@ -548,21 +636,33 @@ export function ComponentNodeView({
       {frame.exportName && frame.exportName !== frame.title ? (
         <span className="max-w-[35%] shrink-0 truncate text-secondary">{frame.exportName}</span>
       ) : null}
-      {live ? <BlockedLabel blocked={frameEvents.blocked} hosts={frameEvents.hosts} dialogs={frameEvents.dialogs} /> : null}
+      {live ? (
+        <BlockedLabel
+          blocked={frameEvents.blocked}
+          hosts={frameEvents.hosts}
+          dialogs={frameEvents.dialogs}
+        />
+      ) : null}
     </>
   );
 
   const formats = designExportFormats(frame);
   const name = frame.title || "card";
   const compact = frame.w < 460;
-  const toggleDark = () => ctx.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
-  const openComments = ctx.unresolvedCommentCount?.(frame.id) ?? 0;
-  const effectiveSavedAtMs = latestSaveEpochMs(feedback.lastChangedEpochMs, ctx.appLastSavedAt?.(frame.appRoot));
+  const toggleDark = () =>
+    ctx.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+  const openComments = useDesignNodeUnresolvedCommentCount(frame.id);
+  const appSavedAtMs = useDesignNodeAppLastSavedAt(frame.appRoot);
+  const effectiveSavedAtMs = latestSaveEpochMs(feedback.lastChangedEpochMs, appSavedAtMs);
   const readyStatus = readyForDevStatus(frame, { lastSavedAtMs: effectiveSavedAtMs, openComments });
   const toComposer = React.useRef(false);
 
   const toolbar = (
-    <div className="nodrag nopan flex shrink-0 items-center gap-0.5" onDoubleClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="nodrag nopan flex shrink-0 items-center gap-0.5"
+      onDoubleClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -577,7 +677,9 @@ export function ComponentNodeView({
           {COMPONENT_SIZE_PRESETS.map((preset) => (
             <DropdownMenuItem
               key={preset.id}
-              onSelect={() => ctx.setViewport(frame.id, { width: preset.width, height: preset.height })}
+              onSelect={() =>
+                ctx.setViewport(frame.id, { width: preset.width, height: preset.height })
+              }
             >
               <span className="flex w-full items-center justify-between gap-3">
                 <span>{preset.label}</span>
@@ -617,7 +719,13 @@ export function ComponentNodeView({
           {formats.length > 0 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button iconOnly size="small" variant="transparent" aria-label={`Download ${name}`} title="Download">
+                <Button
+                  iconOnly
+                  size="small"
+                  variant="transparent"
+                  aria-label={`Download ${name}`}
+                  title="Download"
+                >
                   <Download aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
@@ -666,7 +774,10 @@ export function ComponentNodeView({
                   <DropdownMenuSubTrigger>Download</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-44">
                     {formats.map((format) => (
-                      <DropdownMenuItem key={format} onSelect={() => ctx.download(frame.id, format)}>
+                      <DropdownMenuItem
+                        key={format}
+                        onSelect={() => ctx.download(frame.id, format)}
+                      >
                         {FORMAT_LABELS[format]}
                       </DropdownMenuItem>
                     ))}
@@ -677,7 +788,9 @@ export function ComponentNodeView({
             </>
           ) : null}
           {ctx.checkConsistency ? (
-            <DropdownMenuItem onSelect={() => ctx.checkConsistency?.(frame.id)}>Check consistency</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => ctx.checkConsistency?.(frame.id)}>
+              Check consistency
+            </DropdownMenuItem>
           ) : null}
           {ctx.toggleReadyForDev || ctx.handoffToPr ? <DropdownMenuSeparator /> : null}
           {ctx.toggleReadyForDev ? (
@@ -690,7 +803,10 @@ export function ComponentNodeView({
             </DropdownMenuCheckboxItem>
           ) : null}
           {ctx.reconfirmReadyForDev && readyStatus.state === "stale" ? (
-            <DropdownMenuItem disabled={locked} onSelect={() => ctx.reconfirmReadyForDev?.(frame.id)}>
+            <DropdownMenuItem
+              disabled={locked}
+              onSelect={() => ctx.reconfirmReadyForDev?.(frame.id)}
+            >
               Re-confirm ready for dev
             </DropdownMenuItem>
           ) : null}
@@ -703,7 +819,9 @@ export function ComponentNodeView({
               Implement &amp; open PR
             </DropdownMenuItem>
           ) : null}
-          {ctx.checkConsistency || ctx.toggleReadyForDev || ctx.handoffToPr ? <DropdownMenuSeparator /> : null}
+          {ctx.checkConsistency || ctx.toggleReadyForDev || ctx.handoffToPr ? (
+            <DropdownMenuSeparator />
+          ) : null}
           <DropdownMenuItem
             onSelect={() => {
               if (deps?.duplicateFrame) deps.duplicateFrame(frame.id);
@@ -713,7 +831,9 @@ export function ComponentNodeView({
             Duplicate
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => ctx.remove(frame.id)}>Remove from canvas</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => ctx.remove(frame.id)}>
+            Remove from canvas
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -742,7 +862,13 @@ export function ComponentNodeView({
         titleSlot={titleSlot}
         selected={selected}
         flush
-        status={<ReadyForDevBadge frame={frame} lastSavedAtMs={effectiveSavedAtMs} openComments={openComments} />}
+        status={
+          <ReadyForDevBadge
+            frame={frame}
+            lastSavedAtMs={effectiveSavedAtMs}
+            openComments={openComments}
+          />
+        }
         toolbar={toolbar}
       >
         {customOpen ? (
@@ -772,7 +898,12 @@ export function ComponentNodeView({
             <Button type="submit" size="small" variant="filled">
               Apply
             </Button>
-            <Button type="button" size="small" variant="transparent" onClick={() => setCustomOpen(false)}>
+            <Button
+              type="button"
+              size="small"
+              variant="transparent"
+              onClick={() => setCustomOpen(false)}
+            >
               Cancel
             </Button>
           </form>
@@ -872,7 +1003,9 @@ export function ComponentNodeView({
             <div className="absolute inset-0">
               <AppFrameCard title={frame.title} snapshot={displayedSnapshot}>
                 <span className="text-strong text-secondary">{overlay.title}</span>
-                {overlay.detail ? <p className="text-small text-secondary">{overlay.detail}</p> : null}
+                {overlay.detail ? (
+                  <p className="text-small text-secondary">{overlay.detail}</p>
+                ) : null}
                 <div className="nodrag nopan mt-1 flex flex-wrap items-center justify-center gap-2">
                   {overlay.action === "start" ? (
                     <Button
@@ -930,6 +1063,9 @@ export function ComponentNodeView({
   );
 }
 
-export const ComponentNode = React.memo(function ComponentNode({ data, selected }: NodeProps<DesignNode>) {
+export const ComponentNode = React.memo(function ComponentNode({
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
   return <ComponentNodeView frame={data.frame} selected={selected} />;
 });

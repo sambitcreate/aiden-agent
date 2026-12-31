@@ -35,18 +35,18 @@ curl -fsSL https://raw.githubusercontent.com/sambitcreate/aiden-agent/main/insta
 
 The installer selects the native package for your machine, checks its published SHA-256 checksum, verifies SLSA build provenance with `gh` (on Linux, and on macOS releases after `v0.70.0`), and verifies Apple signing/Gatekeeper on macOS.
 
-| Surface | Install | Notes |
-| --- | --- | --- |
-| **macOS** (Apple silicon) | `brew install --cask sambitcreate/tap/aiden-agent` | Download `Aiden-Agent-Beta-arm64.dmg` from [Releases](https://github.com/sambitcreate/aiden-agent/releases) (signed Intel x64 DMGs are not published yet) |
-| **Linux** (x64 & arm64) | `.deb`, `.rpm`, or `AppImage` | Download via `install.sh` or [Releases](https://github.com/sambitcreate/aiden-agent/releases); see the [Linux guide](docs/linux.md) |
-| **Headless server** | Build `aiden serve` from clone | Runs chats, Bots, and schedules over SSH; see [Server guide](packages/cli/README.md) |
-| **iOS / iPadOS & Android** | TestFlight / CI debug APK | Dev & test guides in [ios/README.md](ios/README.md) and [android/README.md](android/README.md); see [distribution notes](docs/development.md#companion-clients-and-headless-server) |
+| Surface                    | Install                                            | Notes                                                                                                                                                                               |
+| -------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS** (Apple silicon)  | `brew install --cask sambitcreate/tap/aiden-agent` | Download `Aiden-Agent-Beta-arm64.dmg` from [Releases](https://github.com/sambitcreate/aiden-agent/releases) (signed Intel x64 DMGs are not published yet)                           |
+| **Linux** (x64 & arm64)    | `.deb`, `.rpm`, or `AppImage`                      | Download via `install.sh` or [Releases](https://github.com/sambitcreate/aiden-agent/releases); see the [Linux guide](docs/linux.md)                                                 |
+| **Headless server**        | Build `aiden serve` from clone                     | Runs chats, Bots, and schedules over SSH; see [Server guide](packages/cli/README.md)                                                                                                |
+| **iOS / iPadOS & Android** | TestFlight / CI debug APK                          | Dev & test guides in [ios/README.md](ios/README.md) and [android/README.md](android/README.md); see [distribution notes](docs/development.md#companion-clients-and-headless-server) |
 
 ### First run
 
-1. **Identity & Theme** — enter your name, pick your appearance mode (`System`, `Light`, `Dark`) and theme preset live, and choose your anonymous usage-data setting.
-2. **Connect AI** — sign in with **ChatGPT / Codex** or **Google Antigravity**, paste an **Anthropic**, **OpenAI**, **Google**, or **OpenRouter** API key inline, connect a local **LM Studio**, **Ollama**, or **Tailscale** server inline, or expand **More providers & custom endpoints**. You can also choose **Skip provider** and configure models later in **Settings → Providers**.
-3. **Project & Safety** — optionally pick a starter project folder, choose starter workspace approvals (`Auto`, `Ask`, `Never ask`, or `Chat only`), and click **Start using Aiden**. A dismissible **Get started** strip lets you open a folder, try a Bot, or explore capabilities anytime.
+1. **Identity & Theme** — Enter your name, pick your appearance mode (`System`, `Light`, `Dark`) and theme preset with live preview, and review anonymous usage data.
+2. **Connect AI** — Sign in with **ChatGPT** or **Google Antigravity**, paste an API key (**Anthropic**, **OpenAI**, **Google**, **OpenRouter**, or **More providers & custom endpoints**), or connect a local server (**LM Studio** or **Ollama**). You can also choose **Skip provider** and configure models later in **Settings → Providers**.
+3. **Project & Safety** — Optionally pick a starter project folder and choose starter workspace approvals (`Auto`, `Ask`, `Never ask`, or `Chat only`), then start right in the composer with a dismissible **Get started** strip (**Open folder**, **Try a Bot**, and **Explore capabilities**).
 
 In **Never ask**, Aiden runs commands, changes workspace files, uses Computer Use and goes ahead with purchases without a prompt. Passwords and codes still come to you, and your Block rules, hand-off rules and hooks that require approval still apply.
 

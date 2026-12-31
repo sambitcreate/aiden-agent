@@ -2,13 +2,17 @@
 // the line, and resizing scales it.
 
 import type { NodeProps } from "@xyflow/react";
+import * as React from "react";
 import { strokePath } from "../../shared/design-canvas/drawing";
 import { designMinSize } from "../../shared/design-canvas/schema";
 import type { DesignNode } from "../canvas-adapter-core";
 import { designColorVar, DESIGN_DRAW_DEFAULTS } from "./draw-style";
 import { DesignNodeResizer } from "./frame-parts";
 
-export function StrokeNode({ data, selected }: NodeProps<DesignNode>) {
+export const StrokeNode = React.memo(function StrokeNode({
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
   const { frame } = data;
   const d = strokePath(frame);
   const width = frame.strokeWidth ?? DESIGN_DRAW_DEFAULTS.stroke.strokeWidth;
@@ -38,4 +42,4 @@ export function StrokeNode({ data, selected }: NodeProps<DesignNode>) {
       </svg>
     </>
   );
-}
+});

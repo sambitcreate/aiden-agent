@@ -36,7 +36,9 @@ function makeSource(): ComponentCardSource {
         status: "ok",
         appRoot: ".",
         framework: "vite",
-        files: [{ file: "src/Button.canvas.tsx", title: "Button", cards: [{ exportName: "Primary" }] }],
+        files: [
+          { file: "src/Button.canvas.tsx", title: "Button", cards: [{ exportName: "Primary" }] },
+        ],
         truncated: false,
       },
     }),
@@ -44,13 +46,19 @@ function makeSource(): ComponentCardSource {
   };
 }
 
-function renderToolbar(opts: { designLive: boolean; snapshot: DesignAppsSnapshot; componentCards?: ComponentCardSource }) {
+function renderToolbar(opts: {
+  designLive: boolean;
+  snapshot: DesignAppsSnapshot;
+  componentCards?: ComponentCardSource;
+}) {
   installBotTestIpc({
     "designApp:status:get": () => opts.snapshot,
   });
   const doc = emptyDesignCanvas();
   render(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: opts.designLive }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: opts.designLive }}
+    >
       <DesignToolbar
         doc={doc}
         chatId="chat-toolbar-test"
@@ -110,7 +118,11 @@ test("6a/6b (n6): when workspace has no Vite or Next.js React app, Component car
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
   await openAddMenu();
   const item = await until(() => screen.getByRole("menuitem", { name: /Component cards…/u }));
-  assert.equal(item.getAttribute("aria-disabled"), "true", "disabled state uses aria-disabled so item stays keyboard-focusable");
+  assert.equal(
+    item.getAttribute("aria-disabled"),
+    "true",
+    "disabled state uses aria-disabled so item stays keyboard-focusable",
+  );
   assert.equal(item.hasAttribute("data-disabled"), false, "not skipped by Radix disabled attr");
   assert.match(item.textContent ?? "", /No Vite or Next\.js React app in this workspace/);
 
@@ -175,7 +187,9 @@ test("UI m1-R2: cancelling ComponentCardPicker returns focus to Add (+) even whe
   });
   const doc = emptyDesignCanvas();
   render(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}
+    >
       <div data-design-app-card="">
         <button type="button" data-consent-default-focus="">
           Launch Not now
@@ -212,7 +226,9 @@ test("UI m1-R2: cancelling ComponentCardPicker returns focus to Add (+) even whe
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
-  await until(() => assert.equal(screen.queryByRole("dialog", { name: "Add component cards" }), null));
+  await until(() =>
+    assert.equal(screen.queryByRole("dialog", { name: "Add component cards" }), null),
+  );
   void dialog;
   const addButton = screen.getByRole("button", { name: "Add" });
   await until(() =>

@@ -24,8 +24,8 @@ export function agentCommandEnvironment(
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL/i;
 
 /**
- * Environment for shell commands the agent runs. Aiden's own credentials (the
- * Telegram bot token, image-generation and model-insight keys) authorize only
+ * Environment for shell commands the agent runs. Aiden's own credentials (such
+ * as its image-generation keys) authorize only
  * Aiden, so they are withheld from workspace commands. Other variables stay,
  * including tooling credentials such as GH_TOKEN or NPM_TOKEN that builds and
  * package managers authenticate with.

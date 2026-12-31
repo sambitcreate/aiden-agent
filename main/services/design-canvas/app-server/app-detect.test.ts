@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { detectWebApp, readBounded } from "./app-detect.js";
-import { designTarget, installCommand, type DetectedApp, type WebAppDetection } from "./app-server-core.js";
+import {
+  designTarget,
+  installCommand,
+  type DetectedApp,
+  type WebAppDetection,
+} from "./app-server-core.js";
 
 type TreeValue = string | Record<string, unknown> | { symlink: string } | { dir: true };
 
@@ -15,7 +20,8 @@ async function writeTree(base: string, tree: Record<string, TreeValue>): Promise
     const target = path.join(base, rel);
     await mkdir(path.dirname(target), { recursive: true });
     if (typeof value === "string") await writeFile(target, value);
-    else if ("symlink" in value && typeof value.symlink === "string") await symlink(value.symlink, target);
+    else if ("symlink" in value && typeof value.symlink === "string")
+      await symlink(value.symlink, target);
     else if ("dir" in value && value.dir === true) await mkdir(target, { recursive: true });
     else await writeFile(target, JSON.stringify(value));
   }
@@ -37,7 +43,10 @@ function detect(base: string, rel = "ws"): Promise<WebAppDetection> {
 
 function app(detection: WebAppDetection, root: string): DetectedApp {
   const found = detection.apps.find((candidate) => candidate.root === root);
-  assert.ok(found, `no app at ${root}; found ${detection.apps.map((candidate) => candidate.root).join(", ")}`);
+  assert.ok(
+    found,
+    `no app at ${root}; found ${detection.apps.map((candidate) => candidate.root).join(", ")}`,
+  );
   return found;
 }
 
@@ -52,7 +61,11 @@ const viteReact = (name = "web") => ({
 
 test("a single Vite React app at the root is the one web app and counts as installed", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/package.json": viteReact(), "ws/package-lock.json": "{}", "ws/node_modules": { dir: true } });
+    await writeTree(base, {
+      "ws/package.json": viteReact(),
+      "ws/package-lock.json": "{}",
+      "ws/node_modules": { dir: true },
+    });
     const detection = await detect(base);
     assert.deepEqual(detection, {
       apps: [
@@ -65,7 +78,12 @@ test("a single Vite React app at the root is the one web app and counts as insta
           script: "dev",
           scripts: ["dev", "build"],
           usesReact: true,
-          packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+          packageManager: {
+            name: "npm",
+            source: "lockfile",
+            lockfile: "package-lock.json",
+            lockfileLevelsUp: 0,
+          },
           installRoot: ".",
           installed: true,
         },
@@ -78,7 +96,10 @@ test("a single Vite React app at the root is the one web app and counts as insta
 
 test("the design-live-app fixture shape counts as installed through a symlinked node_modules", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "shared/node_modules/vite/package.json": { name: "vite" }, "ws/package.json": viteReact() });
+    await writeTree(base, {
+      "shared/node_modules/vite/package.json": { name: "vite" },
+      "ws/package.json": viteReact(),
+    });
     await symlink(path.join(base, "shared/node_modules"), path.join(base, "ws/node_modules"));
     const web = app(await detect(base), ".");
     assert.equal(web.kind, "web");
@@ -89,7 +110,10 @@ test("the design-live-app fixture shape counts as installed through a symlinked 
 
 test("a dangling node_modules symlink is not installed and does not throw", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/package.json": viteReact(), "ws/node_modules": { symlink: path.join(base, "gone") } });
+    await writeTree(base, {
+      "ws/package.json": viteReact(),
+      "ws/node_modules": { symlink: path.join(base, "gone") },
+    });
     assert.equal(app(await detect(base), ".").installed, false);
   });
 });
@@ -109,7 +133,10 @@ test("an Electron app shaped like Aiden is react-nonweb, and packages without Re
     assert.equal(app(detection, ".").kind, "react-nonweb");
     assert.equal(app(detection, ".").desktopShell, "electron");
     assert.equal(app(detection, "packages/cli").kind, "none");
-    assert.deepEqual(designTarget(detection), { kind: "react-nonweb", apps: [app(detection, ".")] });
+    assert.deepEqual(designTarget(detection), {
+      kind: "react-nonweb",
+      apps: [app(detection, ".")],
+    });
   });
 });
 
@@ -124,7 +151,10 @@ test("a folder with no package.json anywhere gives no apps and target none", asy
 
 test("a Deno-only folder with no package.json is listed, with Deno as its unsupported manager", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/deno.json": { tasks: { dev: "deno run -A main.ts" } }, "ws/main.ts": "" });
+    await writeTree(base, {
+      "ws/deno.json": { tasks: { dev: "deno run -A main.ts" } },
+      "ws/main.ts": "",
+    });
     const detection = await detect(base);
     const deno = app(detection, ".");
     assert.equal(deno.kind, "none");
@@ -153,12 +183,27 @@ test("a pnpm monorepo lists apps/web, apps/docs and packages/ui, with the root's
       "ws/pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
       "ws/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "ws/node_modules/.modules.yaml": "",
-      "ws/apps/web/package.json": { name: "web", dependencies: { next: "15.0.0", react: "^19.0.0" }, scripts: { dev: "next dev" } },
-      "ws/apps/docs/package.json": { name: "docs", dependencies: { astro: "^5.0.0" }, scripts: { dev: "astro dev" } },
-      "ws/packages/ui/package.json": { name: "ui", peerDependencies: { react: "^19.0.0" }, devDependencies: { react: "^19.0.0" } },
+      "ws/apps/web/package.json": {
+        name: "web",
+        dependencies: { next: "15.0.0", react: "^19.0.0" },
+        scripts: { dev: "next dev" },
+      },
+      "ws/apps/docs/package.json": {
+        name: "docs",
+        dependencies: { astro: "^5.0.0" },
+        scripts: { dev: "astro dev" },
+      },
+      "ws/packages/ui/package.json": {
+        name: "ui",
+        peerDependencies: { react: "^19.0.0" },
+        devDependencies: { react: "^19.0.0" },
+      },
     });
     const detection = await detect(base);
-    assert.deepEqual(detection.apps.map((candidate) => candidate.root), [".", "apps/docs", "apps/web", "packages/ui"]);
+    assert.deepEqual(
+      detection.apps.map((candidate) => candidate.root),
+      [".", "apps/docs", "apps/web", "packages/ui"],
+    );
     for (const candidate of detection.apps) {
       assert.equal(candidate.installRoot, ".", candidate.root);
       assert.equal(candidate.packageManager.name, "pnpm", candidate.root);
@@ -167,7 +212,10 @@ test("a pnpm monorepo lists apps/web, apps/docs and packages/ui, with the root's
     assert.equal(app(detection, "apps/web").framework, "next");
     assert.equal(app(detection, "apps/docs").framework, "astro");
     assert.equal(app(detection, "packages/ui").kind, "react-nonweb");
-    assert.deepEqual(designTarget(detection), { kind: "choose", apps: [app(detection, "apps/docs"), app(detection, "apps/web")] });
+    assert.deepEqual(designTarget(detection), {
+      kind: "choose",
+      apps: [app(detection, "apps/docs"), app(detection, "apps/web")],
+    });
   });
 });
 
@@ -189,18 +237,31 @@ test("npm workspaces hoist: a member without node_modules is installed when the 
 test("an excluded workspace pattern drops that folder", async () => {
   await withBase(async (base) => {
     await writeTree(base, {
-      "ws/package.json": { name: "mono", private: true, workspaces: ["packages/*", "!packages/legacy"] },
+      "ws/package.json": {
+        name: "mono",
+        private: true,
+        workspaces: ["packages/*", "!packages/legacy"],
+      },
       "ws/packages/site/package.json": viteReact("site"),
       "ws/packages/legacy/package.json": viteReact("legacy"),
     });
-    assert.deepEqual((await detect(base)).apps.map((candidate) => candidate.root), [".", "packages/site"]);
+    assert.deepEqual(
+      (await detect(base)).apps.map((candidate) => candidate.root),
+      [".", "packages/site"],
+    );
   });
 });
 
 test("a turbo monorepo root is workspace-runner and its apps are found", async () => {
   await withBase(async (base) => {
     await writeTree(base, {
-      "ws/package.json": { name: "mono", private: true, workspaces: ["apps/*"], devDependencies: { turbo: "^2.0.0" }, scripts: { dev: "turbo dev" } },
+      "ws/package.json": {
+        name: "mono",
+        private: true,
+        workspaces: ["apps/*"],
+        devDependencies: { turbo: "^2.0.0" },
+        scripts: { dev: "turbo dev" },
+      },
       "ws/turbo.json": {},
       "ws/apps/web/package.json": viteReact(),
     });
@@ -214,12 +275,20 @@ test("a turbo monorepo root is workspace-runner and its apps are found", async (
 test("an Nx integrated repo with no member package.json gives one workspace-runner root and target none", async () => {
   await withBase(async (base) => {
     await writeTree(base, {
-      "ws/package.json": { name: "nx-repo", dependencies: { react: "^19.0.0" }, devDependencies: { nx: "^20.0.0", vite: "^6.0.0" }, scripts: {} },
+      "ws/package.json": {
+        name: "nx-repo",
+        dependencies: { react: "^19.0.0" },
+        devDependencies: { nx: "^20.0.0", vite: "^6.0.0" },
+        scripts: {},
+      },
       "ws/nx.json": {},
       "ws/apps/web/project.json": {},
     });
     const detection = await detect(base);
-    assert.deepEqual(detection.apps.map((candidate) => [candidate.root, candidate.kind, candidate.reason]), [[".", "none", "workspace-runner"]]);
+    assert.deepEqual(
+      detection.apps.map((candidate) => [candidate.root, candidate.kind, candidate.reason]),
+      [[".", "none", "workspace-runner"]],
+    );
     assert.deepEqual(designTarget(detection), { kind: "none", apps: detection.apps });
   });
 });
@@ -235,7 +304,13 @@ test("a standalone frontend folder with its own lockfile is its own install root
     assert.equal(detection.apps.length, 1);
     const frontend = app(detection, "frontend");
     assert.equal(frontend.installRoot, "frontend");
-    assert.deepEqual(frontend.packageManager, { name: "yarn", source: "lockfile", lockfile: "yarn.lock", lockfileLevelsUp: 0, yarn: "classic" });
+    assert.deepEqual(frontend.packageManager, {
+      name: "yarn",
+      source: "lockfile",
+      lockfile: "yarn.lock",
+      lockfileLevelsUp: 0,
+      yarn: "classic",
+    });
   });
 });
 
@@ -243,7 +318,11 @@ test("a standalone frontend folder with its own lockfile is its own install root
 
 test("conflicting lockfiles leave the app web with no manager", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/package.json": viteReact(), "ws/package-lock.json": "{}", "ws/yarn.lock": "" });
+    await writeTree(base, {
+      "ws/package.json": viteReact(),
+      "ws/package-lock.json": "{}",
+      "ws/yarn.lock": "",
+    });
     const detection = await detect(base);
     const web = app(detection, ".");
     assert.equal(web.kind, "web");
@@ -280,7 +359,12 @@ test("a yarn.lock without the v1 header is berry", async () => {
 
 test("a Yarn PnP install counts as installed", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/package.json": viteReact(), "ws/.yarnrc.yml": "", "ws/yarn.lock": "", "ws/.pnp.cjs": "" });
+    await writeTree(base, {
+      "ws/package.json": viteReact(),
+      "ws/.yarnrc.yml": "",
+      "ws/yarn.lock": "",
+      "ws/.pnp.cjs": "",
+    });
     const web = app(await detect(base), ".");
     assert.equal(web.packageManager.yarn, "berry");
     assert.equal(web.installed, true);
@@ -298,7 +382,12 @@ test("a workspace opened inside a pnpm monorepo takes the enclosing lockfile", a
       "repo/apps/web/package.json": viteReact(),
     });
     const web = app(await detect(base, "repo/apps/web"), ".");
-    assert.deepEqual(web.packageManager, { name: "pnpm", source: "enclosing", lockfile: "pnpm-lock.yaml", lockfileLevelsUp: 2 });
+    assert.deepEqual(web.packageManager, {
+      name: "pnpm",
+      source: "enclosing",
+      lockfile: "pnpm-lock.yaml",
+      lockfileLevelsUp: 2,
+    });
     assert.equal(web.installRoot, ".");
     assert.equal(web.installed, false);
   });
@@ -306,7 +395,10 @@ test("a workspace opened inside a pnpm monorepo takes the enclosing lockfile", a
 
 test("an enclosing pnpm-workspace.yaml alone means pnpm", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "repo/pnpm-workspace.yaml": "packages: ['apps/*']\n", "repo/apps/web/package.json": viteReact() });
+    await writeTree(base, {
+      "repo/pnpm-workspace.yaml": "packages: ['apps/*']\n",
+      "repo/apps/web/package.json": viteReact(),
+    });
     const { packageManager } = app(await detect(base, "repo/apps/web"), ".");
     assert.deepEqual(packageManager, { name: "pnpm", source: "enclosing", lockfileLevelsUp: 2 });
   });
@@ -335,7 +427,11 @@ test("the walk stops at a .git folder and never reads above it", async () => {
       "outer/repo/.git": { dir: true },
       "outer/repo/apps/web/package.json": viteReact(),
     });
-    assert.deepEqual(app(await detect(base, "outer/repo/apps/web"), ".").packageManager, { name: "npm", source: "none", lockfileLevelsUp: 0 });
+    assert.deepEqual(app(await detect(base, "outer/repo/apps/web"), ".").packageManager, {
+      name: "npm",
+      source: "none",
+      lockfileLevelsUp: 0,
+    });
   });
 });
 
@@ -347,7 +443,11 @@ test("the walk never runs when the workspace root holds .git", async () => {
       "outer/ws/.git": "gitdir: elsewhere\n",
       "outer/ws/package.json": viteReact(),
     });
-    assert.deepEqual(app(await detect(base, "outer/ws"), ".").packageManager, { name: "npm", source: "none", lockfileLevelsUp: 0 });
+    assert.deepEqual(app(await detect(base, "outer/ws"), ".").packageManager, {
+      name: "npm",
+      source: "none",
+      lockfileLevelsUp: 0,
+    });
   });
 });
 
@@ -373,7 +473,11 @@ test("the walk never reads stopAt or home, compared after realpath", async () =>
 
 test("an enclosing lockfile counts only when the workspace is one of that repo's members", async () => {
   await withBase(async (base) => {
-    const nextApp = { name: "next-app", dependencies: { next: "15.0.0", react: "^19.0.0" }, scripts: { dev: "next dev" } };
+    const nextApp = {
+      name: "next-app",
+      dependencies: { next: "15.0.0", react: "^19.0.0" },
+      scripts: { dev: "next dev" },
+    };
     await writeTree(base, {
       // A library with an example app it doesn't list as a workspace.
       "lib/.git": { dir: true },
@@ -400,14 +504,24 @@ test("an enclosing lockfile counts only when the workspace is one of that repo's
       assert.deepEqual(installCommand(packageManager), { command: "npm", args: ["install"] }, rel);
     }
     const member = app(await detect(base, "npm-mono/examples/next-app"), ".").packageManager;
-    assert.deepEqual(member, { name: "npm", source: "enclosing", lockfile: "package-lock.json", lockfileLevelsUp: 2 });
+    assert.deepEqual(member, {
+      name: "npm",
+      source: "enclosing",
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 2,
+    });
     assert.deepEqual(installCommand(member), { command: "npm", args: ["ci"] });
   });
 });
 
 test("a workspace root whose script hands off to a member leaves that member the one web app", async () => {
   await withBase(async (base) => {
-    const member = (name: string) => ({ name, dependencies: { react: "^19.0.0" }, devDependencies: { vite: "^6.0.0" }, scripts: { dev: "vite" } });
+    const member = (name: string) => ({
+      name,
+      dependencies: { react: "^19.0.0" },
+      devDependencies: { vite: "^6.0.0" },
+      scripts: { dev: "vite" },
+    });
     const roots: Record<string, Record<string, string>> = {
       npm: { dev: "npm run dev -w apps/web" },
       yarn: { dev: "yarn workspace web dev" },
@@ -417,13 +531,23 @@ test("a workspace root whose script hands off to a member leaves that member the
     };
     for (const [name, scripts] of Object.entries(roots)) {
       await writeTree(base, {
-        [`${name}/package.json`]: { name, private: true, workspaces: ["apps/*"], devDependencies: { vite: "^6.0.0" }, scripts },
+        [`${name}/package.json`]: {
+          name,
+          private: true,
+          workspaces: ["apps/*"],
+          devDependencies: { vite: "^6.0.0" },
+          scripts,
+        },
         [`${name}/package-lock.json`]: "{}",
         [`${name}/apps/web/package.json`]: member("web"),
       });
       const detection = await detect(base, name);
       assert.equal(app(detection, ".").reason, "workspace-runner", name);
-      assert.deepEqual(designTarget(detection), { kind: "single", app: app(detection, "apps/web") }, name);
+      assert.deepEqual(
+        designTarget(detection),
+        { kind: "single", app: app(detection, "apps/web") },
+        name,
+      );
     }
   });
 });
@@ -435,7 +559,10 @@ test("a broken package.json is reported, not thrown", async () => {
     await writeTree(base, {
       "ws/package.json": { name: "mono", private: true },
       "ws/apps/broken/package.json": "{ not json",
-      "ws/apps/huge/package.json": JSON.stringify({ name: "huge", description: "x".repeat(600 * 1024) }),
+      "ws/apps/huge/package.json": JSON.stringify({
+        name: "huge",
+        description: "x".repeat(600 * 1024),
+      }),
     });
     const detection = await detect(base);
     assert.equal(app(detection, "apps/broken").reason, "invalid-package-json");
@@ -443,18 +570,25 @@ test("a broken package.json is reported, not thrown", async () => {
   });
 });
 
-test("a FIFO named package.json is unreadable and the read returns at once", { timeout: 2_000 }, async () => {
-  await withBase(async (base) => {
-    await mkdir(path.join(base, "ws"), { recursive: true });
-    execFileSync("mkfifo", [path.join(base, "ws/package.json")]);
-    assert.equal(await readBounded(path.join(base, "ws/package.json"), 1024), null);
-    assert.equal(app(await detect(base), ".").reason, "invalid-package-json");
-  });
-});
+test(
+  "a FIFO named package.json is unreadable and the read returns at once",
+  { timeout: 2_000 },
+  async () => {
+    await withBase(async (base) => {
+      await mkdir(path.join(base, "ws"), { recursive: true });
+      execFileSync("mkfifo", [path.join(base, "ws/package.json")]);
+      assert.equal(await readBounded(path.join(base, "ws/package.json"), 1024), null);
+      assert.equal(app(await detect(base), ".").reason, "invalid-package-json");
+    });
+  },
+);
 
 test("a symlinked package.json is unreadable, not followed", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "elsewhere/package.json": viteReact(), "ws/package.json": { symlink: path.join(base, "elsewhere/package.json") } });
+    await writeTree(base, {
+      "elsewhere/package.json": viteReact(),
+      "ws/package.json": { symlink: path.join(base, "elsewhere/package.json") },
+    });
     assert.equal(app(await detect(base), ".").reason, "invalid-package-json");
   });
 });
@@ -472,29 +606,47 @@ test("readBounded reads a file up to its cap and refuses anything longer", async
 test("symlinked candidate folders, node_modules and dot folders are never scanned", async () => {
   await withBase(async (base) => {
     await writeTree(base, {
-      "other/package.json": { name: "linked", dependencies: { next: "15.0.0" }, scripts: { dev: "next dev" } },
-      "ws/package.json": { name: "mono", private: true, workspaces: ["apps/*", "packages/*", "packages/node_modules/*"] },
+      "other/package.json": {
+        name: "linked",
+        dependencies: { next: "15.0.0" },
+        scripts: { dev: "next dev" },
+      },
+      "ws/package.json": {
+        name: "mono",
+        private: true,
+        workspaces: ["apps/*", "packages/*", "packages/node_modules/*"],
+      },
       "ws/apps/.cache/package.json": viteReact("cache"),
       "ws/packages/node_modules/x/package.json": viteReact("x"),
       "ws/web": { symlink: path.join(base, "other") },
     });
     await symlink(path.join(base, "other"), path.join(base, "ws/apps/linked"));
-    assert.deepEqual((await detect(base)).apps.map((candidate) => candidate.root), ["."]);
+    assert.deepEqual(
+      (await detect(base)).apps.map((candidate) => candidate.root),
+      ["."],
+    );
   });
 });
 
 test("a packages folder that is a symlink to / is never listed", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/package.json": { name: "mono", private: true, workspaces: ["packages/*", "apps/*"] }, "ws/apps": { symlink: "/" } });
+    await writeTree(base, {
+      "ws/package.json": { name: "mono", private: true, workspaces: ["packages/*", "apps/*"] },
+      "ws/apps": { symlink: "/" },
+    });
     await symlink("/", path.join(base, "ws/packages"));
-    assert.deepEqual((await detect(base)).apps.map((candidate) => candidate.root), ["."]);
+    assert.deepEqual(
+      (await detect(base)).apps.map((candidate) => candidate.root),
+      ["."],
+    );
   });
 });
 
 test("the scan stops at 100 candidates and says so", async () => {
   await withBase(async (base) => {
     const tree: Record<string, TreeValue> = { "ws/package.json": { name: "mono", private: true } };
-    for (let i = 0; i < 120; i++) tree[`ws/packages/p${String(i).padStart(3, "0")}/package.json`] = { name: `p${i}` };
+    for (let i = 0; i < 120; i++)
+      tree[`ws/packages/p${String(i).padStart(3, "0")}/package.json`] = { name: `p${i}` };
     await writeTree(base, tree);
     const detection = await detect(base);
     assert.equal(detection.truncated, true);
@@ -516,7 +668,11 @@ test("results hold only relative paths", async () => {
     const detection = await detect(base, "repo/apps/ws");
     assert.ok(detection.apps.length >= 3);
     for (const candidate of detection.apps) {
-      for (const value of [candidate.root, candidate.installRoot, candidate.packageManager.lockfile ?? "x"]) {
+      for (const value of [
+        candidate.root,
+        candidate.installRoot,
+        candidate.packageManager.lockfile ?? "x",
+      ]) {
         assert.ok(!path.isAbsolute(value) && !value.split("/").includes(".."), value);
       }
     }
@@ -535,12 +691,22 @@ test("a Storybook-only repo, scripts as an array and a null dev script never giv
         devDependencies: { vite: "^6.0.0", "@storybook/react-vite": "^8.0.0" },
         scripts: { storybook: "storybook dev -p 6006", "build-storybook": "storybook build" },
       },
-      "ws/packages/array/package.json": { dependencies: { react: "^19.0.0" }, scripts: ["dev", "vite"] },
-      "ws/packages/nulldev/package.json": { devDependencies: { vite: "^6.0.0" }, scripts: { dev: null, start: "vite" } },
+      "ws/packages/array/package.json": {
+        dependencies: { react: "^19.0.0" },
+        scripts: ["dev", "vite"],
+      },
+      "ws/packages/nulldev/package.json": {
+        devDependencies: { vite: "^6.0.0" },
+        scripts: { dev: null, start: "vite" },
+      },
     });
     const detection = await detect(base);
     assert.deepEqual(
-      ["packages/stories", "packages/array", "packages/nulldev"].map((root) => [root, app(detection, root).kind, app(detection, root).reason]),
+      ["packages/stories", "packages/array", "packages/nulldev"].map((root) => [
+        root,
+        app(detection, root).kind,
+        app(detection, root).reason,
+      ]),
       [
         ["packages/stories", "react-nonweb", "no-web-framework"],
         ["packages/array", "react-nonweb", "no-web-framework"],
@@ -561,7 +727,11 @@ const mockPackage = () => ({
   dependencies: { react: "19.2.7", "react-dom": "19.2.7" },
   devDependencies: { vite: "8.3.5", "@vitejs/plugin-react": "6.0.3" },
 });
-const electronApp = () => ({ name: "desk", dependencies: { react: "^19.0.0", electron: "^43.0.0" }, scripts: { start: "electron ." } });
+const electronApp = () => ({
+  name: "desk",
+  dependencies: { react: "^19.0.0", electron: "^43.0.0" },
+  scripts: { start: "electron ." },
+});
 
 test("a design-app folder is a candidate, and the marker makes it a mock", async () => {
   await withBase(async (base) => {
@@ -577,7 +747,9 @@ test("a design-app folder is a candidate, and the marker makes it a mock", async
     assert.equal(mock.mock, true);
     assert.equal(mock.installRoot, "design-app");
     // Without the marker it's an ordinary web app.
-    await writeTree(base, { "ws/design-app/package.json": { ...mockPackage(), aiden: { designApp: "1" } } });
+    await writeTree(base, {
+      "ws/design-app/package.json": { ...mockPackage(), aiden: { designApp: "1" } },
+    });
     assert.equal(app(await detect(base), "design-app").mock, undefined);
   });
 });
@@ -597,7 +769,10 @@ test("design-app-3 is found too, design is not", async () => {
 
 test("an Electron root with a mock app gives the mock as the single web target", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "ws/package.json": electronApp(), "ws/design-app/package.json": mockPackage() });
+    await writeTree(base, {
+      "ws/package.json": electronApp(),
+      "ws/design-app/package.json": mockPackage(),
+    });
     const target = designTarget(await detect(base));
     assert.equal(target.kind, "single");
     assert.equal(target.kind === "single" && target.app.root, "design-app");
@@ -606,9 +781,15 @@ test("an Electron root with a mock app gives the mock as the single web target",
 
 test("a linked design-app is skipped", async () => {
   await withBase(async (base) => {
-    await writeTree(base, { "elsewhere/package.json": mockPackage(), "ws/package.json": electronApp() });
+    await writeTree(base, {
+      "elsewhere/package.json": mockPackage(),
+      "ws/package.json": electronApp(),
+    });
     await symlink(path.join(base, "elsewhere"), path.join(base, "ws", "design-app"));
-    assert.deepEqual((await detect(base)).apps.map((candidate) => candidate.root), ["."]);
+    assert.deepEqual(
+      (await detect(base)).apps.map((candidate) => candidate.root),
+      ["."],
+    );
   });
 });
 
@@ -623,8 +804,16 @@ test('workspaces ["*", "!design-app"] still finds the mock, as its own install r
     const mock = app(await detect(base), "design-app");
     assert.equal(mock.kind, "web");
     assert.equal(mock.mock, true);
-    assert.equal(mock.installRoot, "design-app", "not a workspace member, so not installed from the root");
-    assert.equal(app(await detect(base), "tools").installRoot, ".", "an ordinary member still installs at the root");
+    assert.equal(
+      mock.installRoot,
+      "design-app",
+      "not a workspace member, so not installed from the root",
+    );
+    assert.equal(
+      app(await detect(base), "tools").installRoot,
+      ".",
+      "an ordinary member still installs at the root",
+    );
   });
 });
 
@@ -635,6 +824,9 @@ test("an excluded pattern still drops a fixed-container folder", async () => {
       "ws/apps/web/package.json": viteReact(),
       "ws/apps/old/package.json": viteReact("old"),
     });
-    assert.deepEqual((await detect(base)).apps.map((candidate) => candidate.root), [".", "apps/web"]);
+    assert.deepEqual(
+      (await detect(base)).apps.map((candidate) => candidate.root),
+      [".", "apps/web"],
+    );
   });
 });

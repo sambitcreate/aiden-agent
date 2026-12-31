@@ -81,10 +81,12 @@ class FakeController implements GeminiLiveComputerUseController {
   }
 }
 
-function harness(overrides: {
-  controller?: FakeController;
-  authorized?: () => boolean | Promise<boolean>;
-} = {}) {
+function harness(
+  overrides: {
+    controller?: FakeController;
+    authorized?: () => boolean | Promise<boolean>;
+  } = {},
+) {
   const controller = overrides.controller ?? new FakeController();
   const responses: Array<{ id: string; response: Record<string, unknown> }> = [];
   const bridge = new GeminiLiveComputerUseBridge({
@@ -307,8 +309,6 @@ test("tool response keeps only bounded transient screenshots and has no persiste
   assert.deepEqual((small.screenshot as { mime_type: string }).mime_type, "image/png");
   assert.equal("path" in small, false);
   assert.equal("history" in small, false);
-  const large = geminiLiveComputerUseResponse(
-    result("capture", { image: "a".repeat(12_001) }),
-  );
+  const large = geminiLiveComputerUseResponse(result("capture", { image: "a".repeat(12_001) }));
   assert.equal("screenshot" in large, false);
 });

@@ -184,9 +184,9 @@ class AidenInboxHomeTriageTest {
         val cache = AidenChatCache(root = File(root, "cache"))
         val scope = CoroutineScope(main + Job())
         val owners = ViewModelStore()
-        lateinit var coordinator: AidenRemoteCoordinator
-        lateinit var home: AidenWorkspaceHomeViewModel
-        private lateinit var homeJob: Job
+        val coordinator: AidenRemoteCoordinator
+        val home: AidenWorkspaceHomeViewModel
+        private val homeJob: Job
 
         init {
             for (desk in desks.reversed()) store.addInstallation(desk.pairing(), null)

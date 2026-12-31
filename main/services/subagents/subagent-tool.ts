@@ -94,8 +94,7 @@ function capabilitySchema(
   return Type.Object(
     {
       workspaceRead: Type.Boolean({
-        description:
-          "Request bounded read-only access to the selected workspace.",
+        description: "Request bounded read-only access to the selected workspace.",
       }),
       ...(writeEnabled
         ? {
@@ -127,13 +126,16 @@ function capabilitySchema(
             ),
           }
         : {}),
-      web: Type.Optional(Type.Boolean({
-        description:
-          "Request host-proxied web search. Every exact call still needs approval.",
-      })),
-      mcp: Type.Optional(Type.Array(mcpScope, {
-        maxItems: MAX_SUBAGENT_REQUESTED_MCP_SERVERS,
-      })),
+      web: Type.Optional(
+        Type.Boolean({
+          description: "Request host-proxied web search. Every exact call still needs approval.",
+        }),
+      ),
+      mcp: Type.Optional(
+        Type.Array(mcpScope, {
+          maxItems: MAX_SUBAGENT_REQUESTED_MCP_SERVERS,
+        }),
+      ),
       ...(mutationsDeclared
         ? {
             mcpMutations: Type.Optional(
@@ -154,6 +156,12 @@ function capabilitySchema(
 export interface SubagentToolDeclarationOptions {
   chatBatch?: import("./subagent-chat-batch.js").SubagentChatBatch;
   listHelpers?: () => Promise<readonly { runId: string; label: string; role: string }[]>;
+  listMcpInventory?: (
+    signal?: AbortSignal,
+  ) => Promise<readonly SubagentRequestableMcpInventoryV2[]>;
+  listMcpMutationInventory?: (
+    signal?: AbortSignal,
+  ) => Promise<readonly SubagentRequestableMcpInventoryV2[]>;
   /** Declare `mcpMutations`. Defaults to whether any mutating tool is requestable. */
   mcpMutationsDeclared?: boolean;
   /** Declare per-task `model` and `effort`. Defaults to whether a model choice exists. */
@@ -238,7 +246,10 @@ export function subagentToolInventory(
   return {
     status: "listed" as const,
     mcp: mcpInventory.map(({ serverId, tools }) => ({ serverId, tools: [...tools] })),
-    mcpMutations: mcpMutationInventory.map(({ serverId, tools }) => ({ serverId, tools: [...tools] })),
+    mcpMutations: mcpMutationInventory.map(({ serverId, tools }) => ({
+      serverId,
+      tools: [...tools],
+    })),
     ...(models.length > 0 ? { currentModel: subagentModelKey(models[0]!) } : {}),
     models: models.map((model) => ({
       model: subagentModelKey(model),
@@ -278,10 +289,8 @@ export function createSubagentTool(
   const customAgentsDeclared = declaration.customAgentsDeclared === true;
   const forkModeDeclared = declaration.forkModeDeclared === true;
   const pipelinesDeclared = declaration.pipelinesDeclared === true;
-  const workflowScriptsDeclared =
-    pipelinesDeclared && declaration.workflowScriptsDeclared === true;
-  const workflowResumeDeclared =
-    pipelinesDeclared && declaration.workflowResumeDeclared === true;
+  const workflowScriptsDeclared = pipelinesDeclared && declaration.workflowScriptsDeclared === true;
+  const workflowResumeDeclared = pipelinesDeclared && declaration.workflowResumeDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -340,9 +349,7 @@ export function createSubagentTool(
   const actionEnum = [
     "run",
     "list",
-    ...(backgroundDeclared
-      ? ["status", "wait", "stop", "steer", "retry", "resume", "detach"]
-      : []),
+    ...(backgroundDeclared ? ["status", "wait", "stop", "steer", "retry", "resume", "detach"] : []),
     ...(pipelinesDeclared ? ["run_pipeline"] : []),
     ...(workflowScriptsDeclared ? ["run_workflow", "validate_workflow"] : []),
     ...(workflowResumeDeclared ? ["resume_workflow"] : []),
@@ -450,134 +457,152 @@ export function createSubagentTool(
             }
           : {}),
         capabilities: Type.Optional(capabilities),
-        tasks: Type.Optional(Type.Array(
-          Type.Object(
-            {
-              // A flat enum is more reliably followed by OpenAI-compatible
-              // providers than TypeBox's equivalent `anyOf` + `const` union.
-              // `parseSubagentToolRequest` still independently enforces the
-              // exact role allowlist before any child can launch.
-              role: Type.String({
-                enum: roles,
-                description: `Exactly one of: ${roles.join(", ")}.`,
-              }),
-              label: Type.String({
-                minLength: 1,
-                maxLength: MAX_SUBAGENT_LABEL_CHARS,
-                pattern: SUBAGENT_SAFE_LABEL_PATTERN,
-                description: "Short user-facing label for this delegated task.",
-              }),
-              task: Type.String({
-                minLength: 1,
-                maxLength: MAX_SUBAGENT_TASK_CHARS,
-                description: "One self-contained investigation for the child.",
-              }),
-              ...(declaration.listHelpers ? {
-                previousRunId: Type.Optional(Type.String({ description: "Run ID from this chat's helper list. Continue that conversation with fresh permissions." })),
-              } : {}),
-              maxTurns: Type.Optional(Type.Integer({
-                minimum: 1,
-                maximum: MAX_SUBAGENT_REQUESTED_TURNS,
-                description: "Read-only investigation turn budget; default 24. Other host limits still apply.",
-              })),
-              capabilities: Type.Optional(capabilities),
-              // Free strings: the requestable models and the effort ceiling
-              // come from action "list". `parseSubagentToolRequest` checks
-              // the shape and the child model resolver refuses any model or
-              // effort outside the live policy before a child launches.
-              ...(modelChoiceDeclared
-                ? {
-                    model: Type.Optional(Type.String({
-                      minLength: 1,
-                      description: 'Only when the user asks for a specific model: a model value from action "list". Omit to inherit the current model.',
-                    })),
-                    effort: Type.Optional(Type.String({
-                      enum: [...GENERATION_THINKING_LEVELS],
-                      description: 'Only when the user asks for a reasoning effort, within the efforts action "list" returns. Omit to use the chosen model\'s default.',
-                    })),
-                  }
-                : {}),
-              ...(worktreeDeclared
-                ? {
-                    worktree: Type.Optional(
-                      Type.Object(
-                        {
-                          mode: Type.String({
-                            enum: ["auto", "isolated", "none"],
+        tasks: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                // A flat enum is more reliably followed by OpenAI-compatible
+                // providers than TypeBox's equivalent `anyOf` + `const` union.
+                // `parseSubagentToolRequest` still independently enforces the
+                // exact role allowlist before any child can launch.
+                role: Type.String({
+                  enum: roles,
+                  description: `Exactly one of: ${roles.join(", ")}.`,
+                }),
+                label: Type.String({
+                  minLength: 1,
+                  maxLength: MAX_SUBAGENT_LABEL_CHARS,
+                  pattern: SUBAGENT_SAFE_LABEL_PATTERN,
+                  description: "Short user-facing label for this delegated task.",
+                }),
+                task: Type.String({
+                  minLength: 1,
+                  maxLength: MAX_SUBAGENT_TASK_CHARS,
+                  description: "One self-contained investigation for the child.",
+                }),
+                ...(declaration.listHelpers
+                  ? {
+                      previousRunId: Type.Optional(
+                        Type.String({
+                          description:
+                            "Run ID from this chat's helper list. Continue that conversation with fresh permissions.",
+                        }),
+                      ),
+                    }
+                  : {}),
+                maxTurns: Type.Optional(
+                  Type.Integer({
+                    minimum: 1,
+                    maximum: MAX_SUBAGENT_REQUESTED_TURNS,
+                    description:
+                      "Read-only investigation turn budget; default 24. Other host limits still apply.",
+                  }),
+                ),
+                capabilities: Type.Optional(capabilities),
+                // Free strings: the requestable models and the effort ceiling
+                // come from action "list". `parseSubagentToolRequest` checks
+                // the shape and the child model resolver refuses any model or
+                // effort outside the live policy before a child launches.
+                ...(modelChoiceDeclared
+                  ? {
+                      model: Type.Optional(
+                        Type.String({
+                          minLength: 1,
+                          description:
+                            'Only when the user asks for a specific model: a model value from action "list". Omit to inherit the current model.',
+                        }),
+                      ),
+                      effort: Type.Optional(
+                        Type.String({
+                          enum: [...GENERATION_THINKING_LEVELS],
+                          description:
+                            'Only when the user asks for a reasoning effort, within the efforts action "list" returns. Omit to use the chosen model\'s default.',
+                        }),
+                      ),
+                    }
+                  : {}),
+                ...(worktreeDeclared
+                  ? {
+                      worktree: Type.Optional(
+                        Type.Object(
+                          {
+                            mode: Type.String({
+                              enum: ["auto", "isolated", "none"],
+                              description:
+                                '"auto" (default) isolates background writers and concurrent writers in a managed Git worktree; "isolated" forces a dedicated worktree; "none" stays in the shared checkout.',
+                            }),
+                          },
+                          { additionalProperties: false },
+                        ),
+                      ),
+                    }
+                  : {}),
+                ...(structuredOutputDeclared
+                  ? {
+                      outputSchema: Type.Optional(
+                        Type.Object(
+                          {},
+                          {
+                            additionalProperties: true,
                             description:
-                              '"auto" (default) isolates background writers and concurrent writers in a managed Git worktree; "isolated" forces a dedicated worktree; "none" stays in the shared checkout.',
-                          }),
-                        },
-                        { additionalProperties: false },
+                              "Optional JSON Schema (<= 16 KiB, no regex keywords, local #/$defs only) requiring the child to call submit_result with matching JSON.",
+                          },
+                        ),
                       ),
-                    ),
-                  }
-                : {}),
-              ...(structuredOutputDeclared
-                ? {
-                    outputSchema: Type.Optional(
-                      Type.Object(
-                        {},
-                        {
-                          additionalProperties: true,
+                    }
+                  : {}),
+                ...(acceptanceGatesDeclared
+                  ? {
+                      acceptance: Type.Optional(
+                        Type.Union(
+                          [
+                            Type.String({
+                              enum: [...SUBAGENT_ACCEPTANCE_STRING_SHORTHANDS],
+                            }),
+                            Type.Object(
+                              {
+                                mode: Type.Optional(
+                                  Type.String({
+                                    enum: [...SUBAGENT_ACCEPTANCE_MODES],
+                                  }),
+                                ),
+                                verify: Type.Optional(verifyGateSchema),
+                                reviewRequired: Type.Optional(Type.Boolean()),
+                              },
+                              { additionalProperties: false },
+                            ),
+                          ],
+                          {
+                            description:
+                              'Optional acceptance gate ("auto" | "none" | "attested" | "checked" | { mode, verify, reviewRequired }). Never combine with gate.',
+                          },
+                        ),
+                      ),
+                      gate: Type.Optional(verifyGateSchema),
+                    }
+                  : {}),
+                ...(customAgentsDeclared
+                  ? {
+                      agent: Type.Optional(
+                        Type.String({
+                          minLength: 1,
+                          maxLength: MAX_CUSTOM_AGENT_NAME_CHARS,
                           description:
-                            "Optional JSON Schema (<= 16 KiB, no regex keywords, local #/$defs only) requiring the child to call submit_result with matching JSON.",
-                        },
+                            'Optional approved custom Markdown agent name returned by action "list".',
+                        }),
                       ),
-                    ),
-                  }
-                : {}),
-              ...(acceptanceGatesDeclared
-                ? {
-                    acceptance: Type.Optional(
-                      Type.Union(
-                        [
-                          Type.String({
-                            enum: [...SUBAGENT_ACCEPTANCE_STRING_SHORTHANDS],
-                          }),
-                          Type.Object(
-                            {
-                              mode: Type.Optional(
-                                Type.String({
-                                  enum: [...SUBAGENT_ACCEPTANCE_MODES],
-                                }),
-                              ),
-                              verify: Type.Optional(verifyGateSchema),
-                              reviewRequired: Type.Optional(Type.Boolean()),
-                            },
-                            { additionalProperties: false },
-                          ),
-                        ],
-                        {
-                          description:
-                            'Optional acceptance gate ("auto" | "none" | "attested" | "checked" | { mode, verify, reviewRequired }). Never combine with gate.',
-                        },
-                      ),
-                    ),
-                    gate: Type.Optional(verifyGateSchema),
-                  }
-                : {}),
-              ...(customAgentsDeclared
-                ? {
-                    agent: Type.Optional(
-                      Type.String({
-                        minLength: 1,
-                        maxLength: MAX_CUSTOM_AGENT_NAME_CHARS,
-                        description:
-                          'Optional approved custom Markdown agent name returned by action "list".',
-                      }),
-                    ),
-                  }
-                : {}),
+                    }
+                  : {}),
+              },
+              { additionalProperties: false },
+            ),
+            {
+              minItems: 1,
+              maxItems: MAX_SUBAGENT_TASKS_PER_CALL,
+              description: 'Required to delegate; omit with action "list".',
             },
-            { additionalProperties: false },
           ),
-          {
-            minItems: 1,
-            maxItems: MAX_SUBAGENT_TASKS_PER_CALL,
-            description: "Required to delegate; omit with action \"list\".",
-          },
-        )),
+        ),
         ...(pipelinesDeclared
           ? {
               pipeline: Type.Optional(
@@ -594,14 +619,10 @@ export function createSubagentTool(
                     context: Type.Optional(Type.String({ enum: ["fresh", "fork"] })),
                     ...(forkModeDeclared
                       ? {
-                          forkMode: Type.Optional(
-                            Type.String({ enum: ["auto", "pruned"] }),
-                          ),
+                          forkMode: Type.Optional(Type.String({ enum: ["auto", "pruned"] })),
                         }
                       : {}),
-                    execution: Type.Optional(
-                      Type.String({ enum: ["foreground"] }),
-                    ),
+                    execution: Type.Optional(Type.String({ enum: ["foreground"] })),
                     concurrency: Type.Optional(
                       Type.Integer({
                         minimum: MIN_WORKFLOW_STAGE0_CONCURRENCY,
@@ -787,9 +808,7 @@ export function createSubagentTool(
                         },
                       ),
                     ),
-                    isolation: Type.Optional(
-                      Type.String({ enum: [...WORKFLOW_ISOLATION_MODES] }),
-                    ),
+                    isolation: Type.Optional(Type.String({ enum: [...WORKFLOW_ISOLATION_MODES] })),
                     capabilities: Type.Optional(capabilities),
                     ...(workflowResumeDeclared
                       ? {
@@ -830,21 +849,34 @@ export function createSubagentTool(
     execute: async (_toolCallId, params, signal) => {
       if (isRecord(params) && params.action === "list") {
         // Reads host inventories only; nothing launches.
-        const customAgents = customAgentsDeclared
-          ? await supervisor.listCustomAgents?.().catch(() => [])
-          : undefined;
+        const [customAgents, liveMcpInventory, liveMcpMutationInventory, helpers] =
+          await Promise.all([
+            customAgentsDeclared
+              ? supervisor.listCustomAgents?.().catch(() => [])
+              : Promise.resolve(undefined),
+            declaration.listMcpInventory
+              ? declaration.listMcpInventory(signal)
+              : Promise.resolve(mcpInventory),
+            declaration.listMcpMutationInventory
+              ? declaration.listMcpMutationInventory(signal)
+              : Promise.resolve(mcpMutationInventory),
+            declaration.listHelpers ? declaration.listHelpers() : Promise.resolve(undefined),
+          ]);
         return textResult(
           JSON.stringify({
-            ...subagentToolInventory(mcpInventory, mcpMutationInventory, modelOptions, customAgents),
-            ...(declaration.listHelpers ? { helpers: await declaration.listHelpers() } : {}),
+            ...subagentToolInventory(
+              liveMcpInventory,
+              liveMcpMutationInventory,
+              modelOptions,
+              customAgents,
+            ),
+            ...(helpers !== undefined ? { helpers } : {}),
           }),
         );
       }
       if (isRecord(params) && params.action === "run_pipeline") {
         if (!pipelinesDeclared || !supervisor.runPipeline) {
-          throw new Error(
-            'Subagent action "run_pipeline" is unavailable in this context.',
-          );
+          throw new Error('Subagent action "run_pipeline" is unavailable in this context.');
         }
         const callRecord = snapshotExactPlainRecord(params, ["action", "pipeline"]);
         if (!callRecord) {
@@ -866,9 +898,7 @@ export function createSubagentTool(
       }
       if (isRecord(params) && params.action === "resume_workflow") {
         if (!workflowResumeDeclared || !supervisor.resumeWorkflow) {
-          throw new Error(
-            'Subagent action "resume_workflow" is unavailable in this context.',
-          );
+          throw new Error('Subagent action "resume_workflow" is unavailable in this context.');
         }
         const callRecord = snapshotExactPlainRecord(params, ["action", "workflowId"]);
         if (
@@ -893,9 +923,7 @@ export function createSubagentTool(
           !workflowScriptsDeclared ||
           (isDryValidate ? !supervisor.validateWorkflow : !supervisor.runWorkflow)
         ) {
-          throw new Error(
-            `Subagent action "${params.action}" is unavailable in this context.`,
-          );
+          throw new Error(`Subagent action "${params.action}" is unavailable in this context.`);
         }
         const callRecord = snapshotExactPlainRecord(params, ["action", "workflow"]);
         if (!callRecord) {
@@ -924,12 +952,20 @@ export function createSubagentTool(
         const parsed = parseSubagentManagementToolAction(params);
         return textResult(await supervisor.manage(parsed, signal));
       }
-      return textResult(declaration.chatBatch
-        ? await declaration.chatBatch.run(_toolCallId,
-          isRecord(params) && Array.isArray(params.tasks) && params.tasks.length === 1 &&
-            isRecord(params.tasks[0]) && typeof params.tasks[0].previousRunId === "string",
-          (scope, renewed) => supervisor.execute(params, scope, renewed), signal)
-        : await supervisor.execute(params, signal));
+      return textResult(
+        declaration.chatBatch
+          ? await declaration.chatBatch.run(
+              _toolCallId,
+              isRecord(params) &&
+                Array.isArray(params.tasks) &&
+                params.tasks.length === 1 &&
+                isRecord(params.tasks[0]) &&
+                typeof params.tasks[0].previousRunId === "string",
+              (scope, renewed) => supervisor.execute(params, scope, renewed),
+              signal,
+            )
+          : await supervisor.execute(params, signal),
+      );
     },
   };
 }

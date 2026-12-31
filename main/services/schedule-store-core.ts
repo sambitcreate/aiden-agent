@@ -14,15 +14,18 @@ import {
   validateScheduledMcpServerIds,
 } from "./schedule-guard.js";
 import type {
+  ScheduledCodemodeBinding,
   ScheduledRun,
   ScheduledRunResult,
   ScheduledRunSkipReason,
   ScheduledTask,
   ScheduledTaskInput,
 } from "./types.js";
+import type { ScheduledTask as RendererScheduledTask } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import { validateScheduledMcpServerBindings } from "./schedule-mcp-binding.js";
 import { acpHarnessUnavailableReason } from "../../renderer/shared/acp-harness.js";
 import { parseBotRoutineFailure } from "../../renderer/shared/bot-routine-failure.js";
+import { parseBotRoutineApprovedReadActions } from "../../renderer/shared/bot-routine-read-scope.js";
 import { parseBotRoutineTiming } from "./bot-routines-port.js";
 import {
   botRoutineCron,
@@ -32,9 +35,17 @@ import {
 } from "../../renderer/shared/bot-routine-schedule.js";
 import { isPathSafeBotCapabilityId } from "../../renderer/shared/bot-capabilities.js";
 import { BOT_LIMITS } from "../../renderer/shared/bots.js";
-import { TASK_CONNECTOR_NEEDS_SOURCE, parseScheduledTaskTrigger, type ScheduledTaskTrigger } from "../../renderer/shared/scheduled-task-trigger.js";
+import {
+  SCHEDULED_TASK_TIME_LIMITS,
+  TASK_CONNECTOR_NEEDS_SOURCE,
+  parseScheduledTaskPrecheck,
+  parseScheduledTaskTrigger,
+  type ScheduledTaskCodemodePrecheck,
+  type ScheduledTaskTrigger,
+} from "../../renderer/shared/scheduled-task-trigger.js";
+import type { ListRunsFinishedSinceOptions, ScheduleRunLedger } from "./schedule-run-ledger.js";
 
-const RUNS_PER_TASK = 50;
+export const RUNS_PER_TASK = 50;
 const STORED_OUTPUT_LIMIT = 64 * 1024;
 const STORED_ERROR_LIMIT = 4 * 1024;
 
@@ -43,8 +54,99 @@ interface Persistence<T> {
   update<R>(mutation: (draft: T) => R | Promise<R>, isCurrent?: () => boolean): Promise<R>;
 }
 
+function isScheduleRunLedger(
+  runs: Persistence<unknown[]> | ScheduleRunLedger,
+): runs is ScheduleRunLedger {
+  return typeof (runs as ScheduleRunLedger).recordRun === "function";
+}
+
 function finiteTimestamp(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function parseFiniteTimestamp(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a valid timestamp.`);
+  }
+  return value;
+}
+
+function triggerCodemodeCode(trigger: ScheduledTaskTrigger | undefined): string | undefined {
+  if (trigger?.kind === "watch" && trigger.source.type === "codemode") {
+    return trigger.source.code;
+  }
+  if (trigger?.kind === "mcp_event" && trigger.code !== undefined) {
+    return trigger.code;
+  }
+  return undefined;
+}
+
+function assertSubMinuteCodemodeWatchExpiry(
+  trigger: ScheduledTaskTrigger | undefined,
+  expiresAt: number | undefined,
+): void {
+  if (
+    trigger?.kind === "watch" &&
+    trigger.source.type === "codemode" &&
+    trigger.everySeconds !== undefined &&
+    trigger.everySeconds < 60 &&
+    expiresAt === undefined
+  ) {
+    throw new Error("A sub-minute codemode watch requires an expiresAt deadline.");
+  }
+}
+
+export function normalizeScheduledCodemodeBinding(
+  value: unknown,
+): ScheduledCodemodeBinding | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    !Object.keys(record).every(
+      (key) => key === "digest" || key === "approvedTools" || key === "approvedAt",
+    ) ||
+    typeof record.digest !== "string" ||
+    !record.digest.trim() ||
+    record.digest.length > 128 ||
+    record.digest.includes("\0") ||
+    !Array.isArray(record.approvedTools) ||
+    record.approvedTools.length > 64 ||
+    !record.approvedTools.every(
+      (tool) => typeof tool === "string" && tool.trim().length > 0 && tool.length <= 200,
+    ) ||
+    typeof record.approvedAt !== "number" ||
+    !Number.isSafeInteger(record.approvedAt) ||
+    record.approvedAt < 0
+  ) {
+    return undefined;
+  }
+  return {
+    digest: record.digest.trim(),
+    approvedTools: [...new Set(record.approvedTools.map((tool) => tool.trim()))],
+    approvedAt: record.approvedAt,
+  };
+}
+
+/** Strip main-only bindings, fingerprints, and Bot routine state before projecting a task to renderer surfaces. */
+export function projectScheduledTaskForRenderer(task: ScheduledTask): RendererScheduledTask {
+  const {
+    pendingRoutineFires: _pendingRoutineFires,
+    enabledAt: _enabledAt,
+    providerFingerprint: _providerFingerprint,
+    scriptBinding: _scriptBinding,
+    codemodeBinding: _codemodeBinding,
+    precheckBinding: _precheckBinding,
+    mcpServerBindings: _mcpServerBindings,
+    botId: _botId,
+    routineSchedule: _routineSchedule,
+    sourceProposalId: _sourceProposalId,
+    wakeUp: _wakeUp,
+    approvedReadActions: _approvedReadActions,
+    modelAuthoredPrompt: _modelAuthoredPrompt,
+    failurePausedAt: _failurePausedAt,
+    ...projected
+  } = task;
+  return projected;
 }
 
 function isWakeUpMarker(value: unknown): value is NonNullable<ScheduledTask["wakeUp"]> {
@@ -129,7 +231,10 @@ function assertTriggerShape(
   task: { botId?: string; mode: string; permission: string },
 ): void {
   if (task.botId !== undefined) throw new Error("A Bot routine can't have a task trigger.");
-  if (task.mode !== "llm") throw new Error("A task that runs when something changes asks Aiden. Use a script watch to check with a script.");
+  if (task.mode !== "llm")
+    throw new Error(
+      "A task that runs when something changes asks Aiden. Use a script watch to check with a script.",
+    );
   if (trigger.kind === "watch" && trigger.source.type === "script" && task.permission !== "full") {
     throw new Error("A script watch runs a script unattended, so the task needs Full permission.");
   }
@@ -167,7 +272,9 @@ export function validateScriptName(value: string): string {
   if (
     !script ||
     script !== script.trim() ||
-    [...script].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
+    [...script].some(
+      (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+    ) ||
     script.startsWith(".") ||
     /\.(?:pem|key|p12|pfx|jks|keystore)$/iu.test(script) ||
     script.length > 255 ||
@@ -245,7 +352,7 @@ function assertBotRoutineShape(task: {
 }
 
 function observeQueuedRetries(fires: ScheduledTask["pendingRoutineFires"]) {
-  return fires?.map((fire) => fire.retry ? { ...fire, observeOnly: true as const } : fire);
+  return fires?.map((fire) => (fire.retry ? { ...fire, observeOnly: true as const } : fire));
 }
 
 function normalizeInput(
@@ -276,12 +383,81 @@ function normalizeInput(
       : input.trigger !== undefined
         ? storedTrigger(parseScheduledTaskTrigger(input.trigger))
         : existing?.trigger;
-  const cron = trigger ? "" : routineSchedule ? botRoutineCron(routineSchedule) : input.cron.trim();
+  const runAt =
+    input.runAt === null
+      ? undefined
+      : input.runAt !== undefined
+        ? parseFiniteTimestamp(input.runAt, "One-shot run time")
+        : existing?.runAt;
+  if (trigger && runAt !== undefined) {
+    throw new Error("A scheduled task cannot have both a trigger and a one-shot run time.");
+  }
+  if (botId !== undefined && runAt !== undefined) {
+    throw new Error("A Bot routine uses routineSchedule instead of a one-shot run time.");
+  }
+  const expiresAt =
+    input.expiresAt === null
+      ? undefined
+      : input.expiresAt !== undefined
+        ? parseFiniteTimestamp(input.expiresAt, "Expiry time")
+        : existing?.expiresAt;
+  const cron =
+    trigger || runAt !== undefined
+      ? ""
+      : routineSchedule
+        ? botRoutineCron(routineSchedule)
+        : input.cron.trim();
   const enabled = input.enabled ?? existing?.enabled ?? true;
+  if (runAt !== undefined) {
+    if (runAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+      throw new Error("One-shot run time cannot be more than one year ahead.");
+    }
+    const mustBeFuture = existing === undefined || enabled || runAt !== existing.runAt;
+    if (mustBeFuture && runAt <= now) {
+      throw new Error("One-shot run time must be in the future.");
+    }
+  }
+  if (expiresAt !== undefined) {
+    if (expiresAt > now + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+      throw new Error("Expiry time cannot be more than one year ahead.");
+    }
+    if (enabled && expiresAt <= now) {
+      throw new Error("Expiry time must be in the future.");
+    }
+    if (runAt !== undefined && expiresAt < runAt) {
+      throw new Error("Expiry time must be at or after the one-shot run time.");
+    }
+  }
+  assertSubMinuteCodemodeWatchExpiry(trigger, expiresAt);
+  if (
+    trigger?.kind === "watch" &&
+    trigger.source.type === "codemode" &&
+    trigger.everySeconds !== undefined &&
+    trigger.everySeconds < 60 &&
+    expiresAt !== undefined &&
+    expiresAt > now + 24 * 60 * 60_000
+  ) {
+    throw new Error("Sub-minute codemode watches must stop automatically within 24 hours.");
+  }
+  const precheck: ScheduledTaskCodemodePrecheck | undefined =
+    input.precheck === null
+      ? undefined
+      : input.precheck !== undefined
+        ? parseScheduledTaskPrecheck(input.precheck)
+        : existing?.precheck;
+  if (precheck !== undefined) {
+    if (input.mode !== "llm") {
+      throw new Error("Only Ask Aiden tasks can use a codemode pre-check.");
+    }
+    if (trigger !== undefined) {
+      throw new Error("A trigger task cannot use a codemode pre-check.");
+    }
+  }
   const prompt = input.mode === "llm" ? cleanOptional(input.prompt, 32 * 1024) : undefined;
   const script = input.mode === "script" ? validateScriptName(input.script ?? "") : undefined;
   if (input.mode === "llm" && !prompt) throw new Error("LLM tasks require a prompt.");
-  const harnessReason = input.mode === "llm" ? acpHarnessUnavailableReason(input.providerId) : undefined;
+  const harnessReason =
+    input.mode === "llm" ? acpHarnessUnavailableReason(input.providerId) : undefined;
   if (harnessReason) throw new Error(harnessReason);
   if (prompt) assertSafeScheduledPrompt(prompt);
   if (
@@ -367,22 +543,55 @@ function normalizeInput(
     });
   }
   const permissionForTrigger = input.mode === "script" ? "full" : permission;
-  if (trigger) assertTriggerShape(trigger, { botId, mode: input.mode, permission: permissionForTrigger });
+  if (trigger)
+    assertTriggerShape(trigger, { botId, mode: input.mode, permission: permissionForTrigger });
   const triggerScript =
     trigger?.kind === "watch" && trigger.source.type === "script"
       ? validateScriptName(trigger.source.script)
       : undefined;
   const boundScriptName = script ?? triggerScript;
   const scriptBinding =
-    boundScriptName !== undefined ? normalizeScheduledScriptBinding(input.scriptBinding) : undefined;
+    boundScriptName !== undefined
+      ? normalizeScheduledScriptBinding(input.scriptBinding)
+      : undefined;
   if (
     boundScriptName !== undefined &&
     (!scriptBinding || path.basename(scriptBinding.selection) !== boundScriptName)
   ) {
     throw new Error(SCRIPT_REVIEW_REQUIRED);
   }
+  const currentTriggerCodemode = triggerCodemodeCode(trigger);
+  const existingTriggerCodemode = triggerCodemodeCode(existing?.trigger);
+  let codemodeBinding: ScheduledCodemodeBinding | undefined;
+  if (currentTriggerCodemode !== undefined) {
+    if (input.codemodeBinding !== undefined) {
+      codemodeBinding = normalizeScheduledCodemodeBinding(input.codemodeBinding);
+      if (!codemodeBinding) throw new Error("Invalid codemode binding.");
+    } else if (existingTriggerCodemode === currentTriggerCodemode) {
+      codemodeBinding = existing?.codemodeBinding;
+    }
+  }
+  let precheckBinding: ScheduledCodemodeBinding | undefined;
+  if (precheck !== undefined) {
+    if (input.precheckBinding !== undefined) {
+      precheckBinding = normalizeScheduledCodemodeBinding(input.precheckBinding);
+      if (!precheckBinding) throw new Error("Invalid pre-check binding.");
+    } else if (existing?.precheck?.code === precheck.code) {
+      precheckBinding = existing?.precheckBinding;
+    }
+  }
   // A trigger task has no cron: it runs when its trigger sees a change.
-  const nextRunAt = enabled && !trigger ? nextScheduledRun(cron, timezone, new Date(now)) : undefined;
+  let nextRunAt: number | undefined;
+  if (enabled && !trigger) {
+    if (expiresAt !== undefined && now >= expiresAt) {
+      nextRunAt = undefined;
+    } else if (runAt !== undefined) {
+      nextRunAt = runAt > now ? runAt : undefined;
+    } else {
+      const next = nextScheduledRun(cron, timezone, new Date(now));
+      nextRunAt = expiresAt !== undefined && next > expiresAt ? undefined : next;
+    }
+  }
   if (
     routineSchedule?.kind === "once" &&
     nextRunAt !== undefined &&
@@ -397,14 +606,26 @@ function normalizeInput(
     botId !== undefined
       ? undefined
       : existing
-        ? workspaceId === existing.workspaceId ? existing.originChatId : undefined
+        ? workspaceId === existing.workspaceId
+          ? existing.originChatId
+          : undefined
         : cleanOptional(input.originChatId, 200);
-  // Triggers don't use the cron floor: the chat's hourly task-run share and
+  // Triggers and one-shot tasks don't use the cron floor: the chat's hourly task-run share and
   // the trigger's own gap bound how often they post.
-  if (originChatId && !trigger) assertChatTaskCadence(cron, timezone, new Date(now));
-  const retiredRetries = existing && (!enabled || !existing.enabled || existing.prompt !== prompt ||
-    existing.cron !== cron || existing.timezone !== timezone);
-  const pending = retiredRetries ? observeQueuedRetries(existing.pendingRoutineFires) : existing?.pendingRoutineFires;
+  if (originChatId && !trigger && runAt === undefined) {
+    assertChatTaskCadence(cron, timezone, new Date(now));
+  }
+  const completedAt = !enabled ? existing?.completedAt : undefined;
+  const retiredRetries =
+    existing &&
+    (!enabled ||
+      !existing.enabled ||
+      existing.prompt !== prompt ||
+      existing.cron !== cron ||
+      existing.timezone !== timezone);
+  const pending = retiredRetries
+    ? observeQueuedRetries(existing.pendingRoutineFires)
+    : existing?.pendingRoutineFires;
   return {
     id: existing?.id ?? cleanOptional(input.id, 160) ?? randomUUID(),
     name,
@@ -422,6 +643,8 @@ function normalizeInput(
     prompt,
     script,
     ...(scriptBinding ? { scriptBinding } : {}),
+    ...(codemodeBinding ? { codemodeBinding } : {}),
+    ...(precheckBinding ? { precheckBinding } : {}),
     permission,
     mcpServerIds,
     mcpServerBindings,
@@ -430,8 +653,13 @@ function normalizeInput(
     chatId: workspaceId === existing?.workspaceId ? existing?.chatId : undefined,
     ...(originChatId ? { originChatId } : {}),
     ...(trigger ? { trigger } : {}),
+    ...(runAt !== undefined ? { runAt } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    ...(precheck ? { precheck } : {}),
     ...(botId !== undefined ? { botId, routineSchedule } : {}),
-    ...(botId !== undefined && (existing && !existing.enabled && enabled ? now : existing?.enabledAt) !== undefined
+    ...(botId !== undefined &&
+    (existing && !existing.enabled && enabled ? now : existing?.enabledAt) !== undefined
       ? { enabledAt: existing && !existing.enabled && enabled ? now : existing!.enabledAt }
       : {}),
     // Set once, when a Bot proposal is accepted; never changed by an edit.
@@ -442,6 +670,26 @@ function normalizeInput(
     ...(botId !== undefined && isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
       ? { wakeUp: existing ? existing.wakeUp : input.wakeUp }
       : {}),
+    ...(botId !== undefined && !isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
+      ? (() => {
+          const promptChanged = existing !== undefined && existing.prompt !== prompt;
+          const nextReads =
+            input.approvedReadActions !== undefined
+              ? input.approvedReadActions
+              : promptChanged
+                ? undefined
+                : existing?.approvedReadActions;
+          const parsedReads = parseBotRoutineApprovedReadActions(nextReads);
+          const modelAuthoredPrompt =
+            input.modelAuthoredPrompt !== undefined
+              ? input.modelAuthoredPrompt === true
+              : existing?.modelAuthoredPrompt === true;
+          return {
+            ...(parsedReads ? { approvedReadActions: parsedReads } : {}),
+            ...(modelAuthoredPrompt ? { modelAuthoredPrompt: true } : {}),
+          };
+        })()
+      : {}),
     notify: input.notify ?? existing?.notify ?? true,
     lastResult: existing?.lastResult,
     // "Needs its source" belongs to a connected-app task; saving it as anything else clears it.
@@ -451,8 +699,12 @@ function normalizeInput(
         ? undefined
         : existing?.lastError,
     // Turning a chat task back on starts a new count of failed runs.
-    ...(botId === undefined && (existing && !existing.enabled && enabled ? now : existing?.failurePausedAt) !== undefined
-      ? { failurePausedAt: existing && !existing.enabled && enabled ? now : existing!.failurePausedAt }
+    ...(botId === undefined &&
+    (existing && !existing.enabled && enabled ? now : existing?.failurePausedAt) !== undefined
+      ? {
+          failurePausedAt:
+            existing && !existing.enabled && enabled ? now : existing!.failurePausedAt,
+        }
       : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: nextTaskRevision(now, existing?.updatedAt),
@@ -476,7 +728,9 @@ function isSkipReason(value: unknown): value is ScheduledRunSkipReason {
     value === "paused_by_person" ||
     value === "chat_busy" ||
     value === "chat_budget" ||
-    value === "too_late"
+    value === "too_late" ||
+    value === "precheck_silent" ||
+    value === "expired"
   );
 }
 
@@ -488,31 +742,45 @@ export function botRoutineRetryRequestId(failedRunId: string, attempt: 1 | 2): s
 function storedRoutineRetry(value: unknown, requestId: unknown, taskId: string): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const retry = value as Record<string, unknown>;
-  return Object.keys(retry).length === (retry.verifiedToolFree === true ? 3 : 2) &&
+  return (
+    Object.keys(retry).length === (retry.verifiedToolFree === true ? 3 : 2) &&
     (retry.attempt === 1 || retry.attempt === 2) &&
-    typeof retry.failedRunId === "string" && retry.failedRunId.length <= 200 &&
+    typeof retry.failedRunId === "string" &&
+    retry.failedRunId.length <= 200 &&
     retry.failedRunId.startsWith(`routine:${taskId}:`) &&
-    requestId === botRoutineRetryRequestId(retry.failedRunId, retry.attempt);
+    requestId === botRoutineRetryRequestId(retry.failedRunId, retry.attempt)
+  );
 }
 
 function storedRoutineFires(value: unknown, taskId: string): ScheduledTask["pendingRoutineFires"] {
   if (!Array.isArray(value)) return undefined;
-  const fires = value.filter((item): item is NonNullable<ScheduledTask["pendingRoutineFires"]>[number] => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-    const fire = item as Record<string, unknown>;
-    return Number.isSafeInteger(fire.fireTime) && (fire.fireTime as number) >= 0 &&
-      (fire.retry === undefined
-        ? fire.requestId === `routine:${taskId}:${fire.fireTime}`
-        : storedRoutineRetry(fire.retry, fire.requestId, taskId)) &&
-      typeof fire.prompt === "string" && fire.prompt.length <= 32 * 1024 &&
-      typeof fire.name === "string" && fire.name.length <= 120 &&
-      (fire.routineTiming === undefined || parseRoutineTiming(fire.routineTiming) !== undefined);
-  });
+  const fires = value.filter(
+    (item): item is NonNullable<ScheduledTask["pendingRoutineFires"]>[number] => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      const fire = item as Record<string, unknown>;
+      return (
+        Number.isSafeInteger(fire.fireTime) &&
+        (fire.fireTime as number) >= 0 &&
+        (fire.retry === undefined
+          ? fire.requestId === `routine:${taskId}:${fire.fireTime}`
+          : storedRoutineRetry(fire.retry, fire.requestId, taskId)) &&
+        typeof fire.prompt === "string" &&
+        fire.prompt.length <= 32 * 1024 &&
+        typeof fire.name === "string" &&
+        fire.name.length <= 120 &&
+        (fire.routineTiming === undefined || parseRoutineTiming(fire.routineTiming) !== undefined)
+      );
+    },
+  );
   return fires.length ? fires.slice(0, RUNS_PER_TASK) : undefined;
 }
 
 function parseRoutineTiming(value: unknown): ScheduledRun["routineTiming"] {
-  try { return parseBotRoutineTiming(value); } catch { return undefined; }
+  try {
+    return parseBotRoutineTiming(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizeStoredTask(value: unknown): ScheduledTask | null {
@@ -561,16 +829,57 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
   let routineSchedule: BotRoutineSchedule | undefined;
   let trigger: ScheduledTaskTrigger | undefined;
   let scriptBinding: ScheduledTask["scriptBinding"];
+  let codemodeBinding: ScheduledTask["codemodeBinding"];
+  let precheckBinding: ScheduledTask["precheckBinding"];
+  let runAt: number | undefined;
+  let expiresAt: number | undefined;
+  let precheck: ScheduledTaskCodemodePrecheck | undefined;
+  const completedAt = finiteTimestamp(task.completedAt);
   try {
     if (task.trigger !== undefined) {
       trigger = storedTrigger(parseScheduledTaskTrigger(task.trigger));
       assertTriggerShape(trigger, { botId, mode: task.mode, permission: task.permission });
     }
+    if (task.runAt !== undefined) {
+      runAt = parseFiniteTimestamp(task.runAt, "One-shot run time");
+      if (trigger) {
+        throw new Error("A scheduled task cannot have both a trigger and a one-shot run time.");
+      }
+      if (botId !== undefined) {
+        throw new Error("A Bot routine uses routineSchedule instead of a one-shot run time.");
+      }
+    }
+    if (task.expiresAt !== undefined) {
+      expiresAt = parseFiniteTimestamp(task.expiresAt, "Expiry time");
+      if (runAt !== undefined && expiresAt < runAt) {
+        throw new Error("Expiry time must be at or after the one-shot run time.");
+      }
+    }
+    assertSubMinuteCodemodeWatchExpiry(trigger, expiresAt);
+    if (task.precheck !== undefined) {
+      precheck = parseScheduledTaskPrecheck(task.precheck);
+      if (task.mode !== "llm") {
+        throw new Error("Only Ask Aiden tasks can use a codemode pre-check.");
+      }
+      if (trigger !== undefined) {
+        throw new Error("A trigger task cannot use a codemode pre-check.");
+      }
+    }
     const triggerScript =
-      trigger?.kind === "watch" && trigger.source.type === "script" ? trigger.source.script : undefined;
+      trigger?.kind === "watch" && trigger.source.type === "script"
+        ? trigger.source.script
+        : undefined;
     const boundScriptName = task.mode === "script" ? script : triggerScript;
     scriptBinding =
-      boundScriptName !== undefined ? normalizeScheduledScriptBinding(task.scriptBinding) : undefined;
+      boundScriptName !== undefined
+        ? normalizeScheduledScriptBinding(task.scriptBinding)
+        : undefined;
+    codemodeBinding =
+      triggerCodemodeCode(trigger) !== undefined
+        ? normalizeScheduledCodemodeBinding(task.codemodeBinding)
+        : undefined;
+    precheckBinding =
+      precheck !== undefined ? normalizeScheduledCodemodeBinding(task.precheckBinding) : undefined;
     if (botId !== undefined) {
       routineSchedule = parseBotRoutineSchedule(task.routineSchedule);
       assertBotRoutineShape({
@@ -579,7 +888,9 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
         workspaceId,
         script,
         mcpServerIds: Array.isArray(task.mcpServerIds) ? task.mcpServerIds : undefined,
-        mcpServerBindings: Array.isArray(task.mcpServerBindings) ? task.mcpServerBindings : undefined,
+        mcpServerBindings: Array.isArray(task.mcpServerBindings)
+          ? task.mcpServerBindings
+          : undefined,
         executionProfile,
         providerId,
         model,
@@ -592,8 +903,8 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     }
     mcpServerIds = validateScheduledMcpServerIds(task.mcpServerIds);
     mcpServerBindings = validateScheduledMcpServerBindings(task.mcpServerBindings);
-    // A trigger task has no cron to check.
-    if (!trigger) nextScheduledRun(task.cron, task.timezone);
+    // A trigger or one-shot runAt task has no cron to check.
+    if (!trigger && runAt === undefined) nextScheduledRun(task.cron, task.timezone);
     if (task.mode === "llm") {
       if (!prompt?.trim()) {
         throw new Error("LLM tasks require a prompt.");
@@ -644,7 +955,9 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     cron: task.cron,
     timezone: task.timezone,
     nextRunAt: scheduleError || trigger ? undefined : finiteTimestamp(task.nextRunAt),
-    ...(botId !== undefined ? { pendingRoutineFires: storedRoutineFires(task.pendingRoutineFires, task.id) } : {}),
+    ...(botId !== undefined
+      ? { pendingRoutineFires: storedRoutineFires(task.pendingRoutineFires, task.id) }
+      : {}),
     lastRunAt: finiteTimestamp(task.lastRunAt),
     workspaceId,
     // Resolve aliases only after config has had a chance to protect an edited
@@ -656,6 +969,8 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     prompt,
     script,
     ...(scriptBinding ? { scriptBinding } : {}),
+    ...(codemodeBinding ? { codemodeBinding } : {}),
+    ...(precheckBinding ? { precheckBinding } : {}),
     permission: task.permission,
     mcpServerIds,
     mcpServerBindings,
@@ -668,12 +983,34 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     // An unreadable trigger is dropped: the task stays off ("Needs attention")
     // until the person picks a schedule or a new trigger in the editor.
     ...(trigger ? { trigger } : {}),
+    ...(runAt !== undefined ? { runAt } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    ...(precheck ? { precheck } : {}),
     ...(botId !== undefined ? { botId, ...(routineSchedule ? { routineSchedule } : {}) } : {}),
-    ...(botId !== undefined && typeof task.enabledAt === "number" && Number.isFinite(task.enabledAt) ? { enabledAt: task.enabledAt } : {}),
-    ...(botId !== undefined && typeof task.sourceProposalId === "string" && /^[0-9a-f-]{36}$/u.test(task.sourceProposalId)
+    ...(botId !== undefined && typeof task.enabledAt === "number" && Number.isFinite(task.enabledAt)
+      ? { enabledAt: task.enabledAt }
+      : {}),
+    ...(botId !== undefined &&
+    typeof task.sourceProposalId === "string" &&
+    /^[0-9a-f-]{36}$/u.test(task.sourceProposalId)
       ? { sourceProposalId: task.sourceProposalId }
       : {}),
     ...(botId !== undefined && isWakeUpMarker(task.wakeUp) ? { wakeUp: task.wakeUp } : {}),
+    ...(botId !== undefined && !isWakeUpMarker(task.wakeUp)
+      ? (() => {
+          let approvedReadActions: string[] | undefined;
+          try {
+            approvedReadActions = parseBotRoutineApprovedReadActions(task.approvedReadActions);
+          } catch {
+            approvedReadActions = undefined;
+          }
+          return {
+            ...(approvedReadActions ? { approvedReadActions } : {}),
+            ...(task.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
+          };
+        })()
+      : {}),
     notify: task.notify !== false,
     lastResult: scheduleError
       ? "error"
@@ -685,7 +1022,9 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
       : typeof task.lastError === "string"
         ? task.lastError
         : undefined,
-    ...(botId === undefined && typeof task.failurePausedAt === "number" && Number.isFinite(task.failurePausedAt)
+    ...(botId === undefined &&
+    typeof task.failurePausedAt === "number" &&
+    Number.isFinite(task.failurePausedAt)
       ? { failurePausedAt: task.failurePausedAt }
       : {}),
     createdAt: task.createdAt,
@@ -693,7 +1032,7 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
   };
 }
 
-function normalizeStoredRun(value: unknown): ScheduledRun | null {
+export function normalizeStoredRun(value: unknown): ScheduledRun | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const run = value as Record<string, unknown>;
   if (
@@ -721,7 +1060,9 @@ function normalizeStoredRun(value: unknown): ScheduledRun | null {
     error: typeof run.error === "string" ? run.error.slice(0, STORED_ERROR_LIMIT) : undefined,
     ...(failure ? { failure } : {}),
     ...(claimCheck ? { claimCheck } : {}),
-    ...(typeof run.fingerprint === "string" && /^[a-f0-9]{64}$/u.test(run.fingerprint) ? { fingerprint: run.fingerprint } : {}),
+    ...(typeof run.fingerprint === "string" && /^[a-f0-9]{64}$/u.test(run.fingerprint)
+      ? { fingerprint: run.fingerprint }
+      : {}),
     ...(run.byHand === true ? { byHand: true as const } : {}),
     ...(run.cancelled === true && run.result === "blocked" ? { cancelled: true as const } : {}),
     chatId: typeof run.chatId === "string" ? run.chatId : undefined,
@@ -743,13 +1084,45 @@ function parseRunClaimCheck(value: unknown): ScheduledRun["claimCheck"] {
 
 export function createScheduleStore(
   tasks: Persistence<unknown[]>,
-  runs: Persistence<unknown[]>,
+  runs: Persistence<unknown[]> | ScheduleRunLedger,
   now: () => number = Date.now,
   resolveProviderId: (providerId: string | undefined) => Promise<string | undefined> = async (
     providerId,
   ) => migrateLegacyPiProviderId(providerId),
+  onLedgerError?: (message: string, error: unknown) => void,
 ) {
   const chatClaims = new Map<string, Promise<string>>();
+  const pendingRoutineListeners = new Set<() => void>();
+  const pendingOrphanRunDeletes = new Set<string>();
+
+  async function drainPendingOrphanRunDeletes(): Promise<void> {
+    if (pendingOrphanRunDeletes.size === 0) return;
+    for (const orphanTaskId of [...pendingOrphanRunDeletes]) {
+      try {
+        if (isScheduleRunLedger(runs)) {
+          await runs.removeRuns(orphanTaskId);
+        } else {
+          await runs.update((draft) => {
+            const kept = draft.filter(
+              (value) => normalizeStoredRun(value)?.taskId !== orphanTaskId,
+            );
+            draft.splice(0, draft.length, ...kept);
+          });
+        }
+        pendingOrphanRunDeletes.delete(orphanTaskId);
+      } catch (error) {
+        onLedgerError?.(
+          `Deferred cleanup of orphaned runs for task ${orphanTaskId} failed.`,
+          error,
+        );
+        break;
+      }
+    }
+  }
+
+  function notifyPendingRoutineListeners(): void {
+    for (const listener of [...pendingRoutineListeners]) listener();
+  }
 
   async function list(): Promise<ScheduledTask[]> {
     const normalized = (await tasks.load())
@@ -818,7 +1191,14 @@ export function createScheduleStore(
     patch: Partial<
       Pick<
         ScheduledTask,
-        "nextRunAt" | "lastRunAt" | "lastResult" | "lastError" | "chatId" | "enabled" | "failurePausedAt"
+        | "nextRunAt"
+        | "lastRunAt"
+        | "lastResult"
+        | "lastError"
+        | "chatId"
+        | "enabled"
+        | "failurePausedAt"
+        | "completedAt"
       >
     >,
     isCurrent: () => boolean = () => true,
@@ -831,11 +1211,14 @@ export function createScheduleStore(
         assertAssistantScheduleExecutionBoundary(existing);
         assertScriptBindingPresent(existing);
       }
-      const task = {
+      const task: ScheduledTask = {
         ...existing,
         ...patch,
         updatedAt: nextTaskRevision(now(), existing.updatedAt),
       };
+      if (patch.completedAt === undefined && "completedAt" in patch) {
+        delete task.completedAt;
+      }
       draft[index] = task;
       return structuredClone(task);
     }, isCurrent);
@@ -884,29 +1267,63 @@ export function createScheduleStore(
     };
   }
 
-  async function changeEnabled(id: string, enabled: boolean, options?: { clearRoutineRetriesExcept: string }) {
+  async function changeEnabled(
+    id: string,
+    enabled: boolean,
+    options?: { clearRoutineRetriesExcept: string },
+  ) {
     return tasks.update((draft) => {
       const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
       const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
       if (!existing) throw new Error(`Scheduled task ${id} not found.`);
+      const timestamp = now();
       if (enabled) {
         assertAssistantScheduleExecutionBoundary(existing);
         assertScriptBindingPresent(existing);
+        if (existing.expiresAt !== undefined && existing.expiresAt <= timestamp) {
+          throw new Error("Expiry time must be in the future.");
+        }
+        if (existing.runAt !== undefined) {
+          if (existing.runAt <= timestamp) {
+            throw new Error("One-shot run time must be in the future.");
+          }
+          if (existing.runAt > timestamp + SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs) {
+            throw new Error("One-shot run time cannot be more than one year ahead.");
+          }
+        }
       }
-      const timestamp = now();
+      let nextRunAt: number | undefined;
+      if (enabled && !existing.trigger) {
+        if (existing.runAt !== undefined) {
+          nextRunAt = existing.runAt;
+        } else {
+          const next = nextScheduledRun(existing.cron, existing.timezone, new Date(timestamp));
+          nextRunAt =
+            existing.expiresAt !== undefined && next > existing.expiresAt ? undefined : next;
+        }
+      }
+      const { completedAt: existingCompletedAt, ...existingWithoutCompletedAt } = existing;
       const task: ScheduledTask = {
-        ...existing,
+        ...existingWithoutCompletedAt,
+        ...(!enabled && existingCompletedAt !== undefined
+          ? { completedAt: existingCompletedAt }
+          : {}),
         enabled,
-        ...(!enabled && !options && existing.pendingRoutineFires?.length && { pendingRoutineFires: observeQueuedRetries(existing.pendingRoutineFires) }),
+        ...(!enabled &&
+          !options &&
+          existing.pendingRoutineFires?.length && {
+            pendingRoutineFires: observeQueuedRetries(existing.pendingRoutineFires),
+          }),
         ...(options && {
-          pendingRoutineFires: existing.pendingRoutineFires?.filter((fire) =>
-            !fire.retry || fire.requestId === options.clearRoutineRetriesExcept),
+          pendingRoutineFires: existing.pendingRoutineFires?.filter(
+            (fire) => !fire.retry || fire.requestId === options.clearRoutineRetriesExcept,
+          ),
         }),
-        nextRunAt: enabled && !existing.trigger
-          ? nextScheduledRun(existing.cron, existing.timezone, new Date(timestamp))
-          : undefined,
+        nextRunAt,
         // Turning a chat task back on starts a new count of failed runs.
-        ...(existing.botId === undefined && enabled && !existing.enabled ? { failurePausedAt: timestamp } : {}),
+        ...(existing.botId === undefined && enabled && !existing.enabled
+          ? { failurePausedAt: timestamp }
+          : {}),
         updatedAt: nextTaskRevision(timestamp, existing.updatedAt),
       };
       draft[index] = task;
@@ -927,7 +1344,11 @@ export function createScheduleStore(
       return (await saveWithRollback(input, isCurrent)).task;
     },
 
-    async setEnabled(id: string, enabled: boolean, options?: { clearRoutineRetriesExcept: string }): Promise<ScheduledTask> {
+    async setEnabled(
+      id: string,
+      enabled: boolean,
+      options?: { clearRoutineRetriesExcept: string },
+    ): Promise<ScheduledTask> {
       return (await changeEnabled(id, enabled, options)).task;
     },
 
@@ -947,32 +1368,39 @@ export function createScheduleStore(
       occurrenceTime: number = fireTime,
       beforePublish?: (task: ScheduledTask) => Promise<void>,
     ): Promise<ScheduledTask> {
-      return tasks.update(async (draft) => {
+      const claimed = await tasks.update(async (draft) => {
         const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
         const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
         if (!existing?.botId || !existing.enabled || existing.nextRunAt !== fireTime)
           throw new Error("This routine fire is no longer due.");
-        if (!Number.isSafeInteger(occurrenceTime) || occurrenceTime < fireTime) throw new Error("This routine occurrence is invalid.");
+        if (!Number.isSafeInteger(occurrenceTime) || occurrenceTime < fireTime)
+          throw new Error("This routine occurrence is invalid.");
         const pending = existing.pendingRoutineFires ?? [];
-        if (pending.length >= RUNS_PER_TASK) throw new Error("This routine has too many unsettled fires.");
+        if (pending.length >= RUNS_PER_TASK)
+          throw new Error("This routine has too many unsettled fires.");
         await beforePublish?.(structuredClone(existing));
         if (!isCurrent()) throw new Error("This routine fire is no longer current.");
-        const claimed: ScheduledTask = {
+        const claimedTask: ScheduledTask = {
           ...existing,
           enabled: existing.routineSchedule?.kind === "once" ? false : existing.enabled,
           nextRunAt: existing.routineSchedule?.kind === "once" ? undefined : nextRunAt,
-          pendingRoutineFires: [...pending, {
-            fireTime: occurrenceTime,
-            routineTiming: { scheduledFor: occurrenceTime, timezone: existing.timezone },
-            requestId: `routine:${id}:${occurrenceTime}`,
-            prompt: existing.prompt ?? "",
-            name: existing.name,
-          }],
+          pendingRoutineFires: [
+            ...pending,
+            {
+              fireTime: occurrenceTime,
+              routineTiming: { scheduledFor: occurrenceTime, timezone: existing.timezone },
+              requestId: `routine:${id}:${occurrenceTime}`,
+              prompt: existing.prompt ?? "",
+              name: existing.name,
+            },
+          ],
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
         };
-        draft[index] = claimed;
-        return structuredClone(claimed);
+        draft[index] = claimedTask;
+        return structuredClone(claimedTask);
       }, isCurrent);
+      notifyPendingRoutineListeners();
+      return claimed;
     },
 
     /**
@@ -982,31 +1410,48 @@ export function createScheduleStore(
      */
     async addRoutineRetry(
       id: string,
-      retry: { failedRunId: string; attempt: 1 | 2; at: number; verifiedToolFree?: true; routineTiming?: ScheduledRun["routineTiming"] },
+      retry: {
+        failedRunId: string;
+        attempt: 1 | 2;
+        at: number;
+        verifiedToolFree?: true;
+        routineTiming?: ScheduledRun["routineTiming"];
+      },
     ): Promise<boolean> {
-      return tasks.update((draft) => {
+      const added = await tasks.update((draft) => {
         const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
         const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
         if (!existing?.botId) return false;
         const requestId = botRoutineRetryRequestId(retry.failedRunId, retry.attempt);
         const pending = existing.pendingRoutineFires ?? [];
-        const timing = parseRoutineTiming(retry.routineTiming) ?? pending.find(fire => fire.requestId === retry.failedRunId)?.routineTiming;
+        const timing =
+          parseRoutineTiming(retry.routineTiming) ??
+          pending.find((fire) => fire.requestId === retry.failedRunId)?.routineTiming;
         if (pending.some((fire) => fire.requestId === requestId)) return false;
         if (pending.length >= RUNS_PER_TASK) return false;
         draft[index] = {
           ...existing,
-          pendingRoutineFires: [...pending, {
-            fireTime: retry.at,
-            ...(timing ? { routineTiming: timing } : {}),
-            requestId,
-            prompt: existing.prompt ?? "",
-            name: existing.name,
-            retry: { failedRunId: retry.failedRunId, attempt: retry.attempt, ...(retry.verifiedToolFree && { verifiedToolFree: true }) },
-          }],
+          pendingRoutineFires: [
+            ...pending,
+            {
+              fireTime: retry.at,
+              ...(timing ? { routineTiming: timing } : {}),
+              requestId,
+              prompt: existing.prompt ?? "",
+              name: existing.name,
+              retry: {
+                failedRunId: retry.failedRunId,
+                attempt: retry.attempt,
+                ...(retry.verifiedToolFree && { verifiedToolFree: true }),
+              },
+            },
+          ],
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
         };
         return true;
       });
+      if (added) notifyPendingRoutineListeners();
+      return added;
     },
 
     /** Drop every queued retry of a routine, for example when it is paused. */
@@ -1031,14 +1476,25 @@ export function createScheduleStore(
         if (!existing?.pendingRoutineFires?.some((fire) => fire.requestId === requestId)) return;
         draft[index] = {
           ...existing,
-          pendingRoutineFires: existing.pendingRoutineFires.filter((fire) => fire.requestId !== requestId),
+          pendingRoutineFires: existing.pendingRoutineFires.filter(
+            (fire) => fire.requestId !== requestId,
+          ),
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
         };
       });
     },
 
     async runById(taskId: string, runId: string): Promise<ScheduledRun | undefined> {
-      return (await runs.load()).map(normalizeStoredRun).find((run) => run?.taskId === taskId && run.id === runId) ?? undefined;
+      if (isScheduleRunLedger(runs)) {
+        if (runs.getRun) return await runs.getRun(taskId, runId);
+        const list = await runs.listRuns(taskId, RUNS_PER_TASK);
+        return list.find((run) => run.taskId === taskId && run.id === runId);
+      }
+      return (
+        (await runs.load())
+          .map(normalizeStoredRun)
+          .find((run) => run?.taskId === taskId && run.id === runId) ?? undefined
+      );
     },
 
     async ensureChatId(
@@ -1105,9 +1561,13 @@ export function createScheduleStore(
           throw new Error("This automation changed. Refresh it before trying again.");
         }
         if (!existing.originChatId) return undefined;
-        if (expectedChatId !== undefined && existing.originChatId !== expectedChatId) return undefined;
+        if (expectedChatId !== undefined && existing.originChatId !== expectedChatId)
+          return undefined;
         const { originChatId: _dropped, ...rest } = existing;
-        const task: ScheduledTask = { ...rest, updatedAt: nextTaskRevision(now(), existing.updatedAt) };
+        const task: ScheduledTask = {
+          ...rest,
+          updatedAt: nextTaskRevision(now(), existing.updatedAt),
+        };
         draft[index] = task;
         return structuredClone(task);
       });
@@ -1139,7 +1599,8 @@ export function createScheduleStore(
         const released: string[] = [];
         for (let index = 0; index < draft.length; index += 1) {
           const existing = normalizeStoredTask(draft[index]);
-          if (!existing || (existing.originChatId !== chatId && existing.chatId !== chatId)) continue;
+          if (!existing || (existing.originChatId !== chatId && existing.chatId !== chatId))
+            continue;
           const { originChatId, chatId: ownChatId, ...rest } = existing;
           draft[index] = {
             ...rest,
@@ -1155,10 +1616,43 @@ export function createScheduleStore(
 
     /** Drop every run recorded under `taskId` (an event routine that is gone). */
     async removeRuns(taskId: string): Promise<void> {
+      if (isScheduleRunLedger(runs)) {
+        await runs.removeRuns(taskId);
+        return;
+      }
       await runs.update((draft) => {
         const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== taskId);
         draft.splice(0, draft.length, ...kept);
       });
+    },
+
+    /** Sweep runs belonging to task IDs no longer present in `schedules.json` (or `extraKnownTaskIds`). */
+    async pruneOrphanRuns(extraKnownTaskIds?: ReadonlySet<string>): Promise<number> {
+      const known = new Set<string>((await list()).map((task) => task.id));
+      if (extraKnownTaskIds) {
+        for (const id of extraKnownTaskIds) known.add(id);
+      }
+      if (isScheduleRunLedger(runs)) {
+        if (!runs.pruneOrphanRuns) return 0;
+        const deleted = await runs.pruneOrphanRuns(known);
+        for (const id of [...pendingOrphanRunDeletes]) {
+          if (!known.has(id)) pendingOrphanRunDeletes.delete(id);
+        }
+        return deleted;
+      }
+      let deleted = 0;
+      await runs.update((draft) => {
+        const kept = draft.filter((value) => {
+          const normalized = normalizeStoredRun(value);
+          if (!normalized || !known.has(normalized.taskId)) {
+            deleted += 1;
+            return false;
+          }
+          return true;
+        });
+        draft.splice(0, draft.length, ...kept);
+      });
+      return deleted;
     },
 
     async remove(id: string): Promise<void> {
@@ -1167,21 +1661,50 @@ export function createScheduleStore(
         if (index < 0) throw new Error(`Scheduled task ${id} not found.`);
         draft.splice(index, 1);
       });
-      await runs.update((draft) => {
-        const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== id);
-        draft.splice(0, draft.length, ...kept);
-      });
+      try {
+        if (isScheduleRunLedger(runs)) {
+          await runs.removeRuns(id);
+        } else {
+          await runs.update((draft) => {
+            const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== id);
+            draft.splice(0, draft.length, ...kept);
+          });
+        }
+        pendingOrphanRunDeletes.delete(id);
+        await drainPendingOrphanRunDeletes();
+      } catch (error) {
+        // The task is already durably removed from schedules.json; do not fail removal
+        // or strand retries on "not found" if the run ledger is temporarily unavailable.
+        pendingOrphanRunDeletes.add(id);
+        onLedgerError?.(`Could not remove runs for deleted task ${id}.`, error);
+      }
     },
 
     async recordRun(
       run: Omit<ScheduledRun, "id"> & { id?: string },
       isCurrent: () => boolean = () => true,
     ): Promise<ScheduledRun> {
-      const pendingIds = new Set((await get(run.taskId))?.pendingRoutineFires?.map((fire) => fire.requestId) ?? []);
+      const allTasks = await list();
+      const targetTask = allTasks.find((task) => task.id === run.taskId);
+      const pendingIds = new Set(
+        targetTask?.pendingRoutineFires?.map((fire) => fire.requestId) ?? [],
+      );
+      const globalProtectedIds = new Set<string>();
+      for (const task of allTasks) {
+        if (!task.pendingRoutineFires) continue;
+        for (const fire of task.pendingRoutineFires) {
+          globalProtectedIds.add(fire.requestId);
+        }
+      }
       // Bounded and fail-closed here too: a run handed in by a caller is not
       // trusted to respect the failure contract's limits. The untrusted value is
       // dropped from the copy, so an invalid one cannot ride along in the spread.
-      const { failure: untrustedFailure, claimCheck: untrustedClaimCheck, routineTiming: untrustedTiming, ...rest } = run;
+      const {
+        failure: untrustedFailure,
+        claimCheck: untrustedClaimCheck,
+        routineTiming: untrustedTiming,
+        ...rest
+      } = run;
       const failure = parseBotRoutineFailure(untrustedFailure);
       const claimCheck = parseRunClaimCheck(untrustedClaimCheck);
       const routineTiming = parseRoutineTiming(untrustedTiming);
@@ -1194,34 +1717,112 @@ export function createScheduleStore(
         ...(claimCheck ? { claimCheck } : {}),
         ...(routineTiming ? { routineTiming } : {}),
       };
-      await runs.update((draft) => {
-        const normalized = draft
-          .map(normalizeStoredRun)
-          .filter((value): value is ScheduledRun => value !== null);
-        const previous = normalized.findIndex((value) => value.taskId === stored.taskId && value.id === stored.id);
-        if (previous >= 0) normalized.splice(previous, 1);
-        normalized.push(stored);
-        const sorted = normalized
-          .filter((value) => value.taskId === stored.taskId)
-          .sort((a, b) => b.startedAt - a.startedAt);
-        const retained = sorted.filter((value, index) => index < RUNS_PER_TASK || pendingIds.has(value.id));
-        const other = normalized.filter((value) => value.taskId !== stored.taskId);
-        draft.splice(0, draft.length, ...other, ...retained);
-      }, isCurrent);
-      await updateRuntime(stored.taskId, {
-        lastRunAt: stored.finishedAt,
-        lastResult: stored.result,
-        lastError: stored.error,
-      }, isCurrent);
+      if (isScheduleRunLedger(runs)) {
+        if (!isCurrent()) throw new Error("The renderer document is no longer active.");
+        await runs.recordRun(stored, pendingIds, globalProtectedIds);
+        await drainPendingOrphanRunDeletes();
+      } else {
+        await runs.update((draft) => {
+          const normalized = draft
+            .map(normalizeStoredRun)
+            .filter((value): value is ScheduledRun => value !== null);
+          const previous = normalized.findIndex(
+            (value) => value.taskId === stored.taskId && value.id === stored.id,
+          );
+          if (previous >= 0) normalized.splice(previous, 1);
+          normalized.push(stored);
+          const sorted = normalized
+            .filter((value) => value.taskId === stored.taskId)
+            .sort((a, b) => b.startedAt - a.startedAt);
+          const retained = sorted.filter(
+            (value, index) => index < RUNS_PER_TASK || pendingIds.has(value.id),
+          );
+          const other = normalized.filter((value) => value.taskId !== stored.taskId);
+          draft.splice(0, draft.length, ...other, ...retained);
+        }, isCurrent);
+      }
+      await updateRuntime(
+        stored.taskId,
+        {
+          lastRunAt: stored.finishedAt,
+          lastResult: stored.result,
+          lastError: stored.error,
+        },
+        isCurrent,
+      );
       return stored;
     },
 
     async runs(taskId: string): Promise<ScheduledRun[]> {
+      if (isScheduleRunLedger(runs)) {
+        return runs.listRuns(taskId, RUNS_PER_TASK);
+      }
       return (await runs.load())
         .map(normalizeStoredRun)
         .filter((run): run is ScheduledRun => run?.taskId === taskId)
         .sort((a, b) => b.startedAt - a.startedAt)
         .slice(0, RUNS_PER_TASK);
+    },
+
+    async runsFinishedSince(options: ListRunsFinishedSinceOptions): Promise<ScheduledRun[]> {
+      const limit = Math.floor(options.limit);
+      if (!Number.isFinite(limit) || limit <= 0) return [];
+      if (options.taskIds !== undefined && options.taskIds.size === 0) return [];
+
+      if (isScheduleRunLedger(runs)) {
+        if (typeof runs.listRunsFinishedSince === "function") {
+          return runs.listRunsFinishedSince({ ...options, limit });
+        }
+        const taskIds =
+          options.taskIds !== undefined
+            ? [...options.taskIds]
+            : (await list()).map((task) => task.id);
+        const excluded = options.excludeResults ? new Set(options.excludeResults) : undefined;
+        const matched: ScheduledRun[] = [];
+        for (const taskId of taskIds) {
+          const taskRuns = await runs.listRuns(taskId, RUNS_PER_TASK);
+          for (const run of taskRuns) {
+            if (options.since !== undefined && run.finishedAt < options.since) continue;
+            if (excluded?.has(run.result)) continue;
+            matched.push(run);
+          }
+        }
+        matched.sort(
+          (a, b) =>
+            a.finishedAt - b.finishedAt ||
+            a.result.localeCompare(b.result) ||
+            a.taskId.localeCompare(b.taskId) ||
+            a.id.localeCompare(b.id),
+        );
+        return matched.slice(0, limit);
+      }
+
+      const excluded = options.excludeResults ? new Set(options.excludeResults) : undefined;
+      return (await runs.load())
+        .map(normalizeStoredRun)
+        .filter((run): run is ScheduledRun => {
+          if (run === null) return false;
+          if (options.since !== undefined && run.finishedAt < options.since) return false;
+          if (excluded?.has(run.result)) return false;
+          if (options.taskIds !== undefined && !options.taskIds.has(run.taskId)) return false;
+          return true;
+        })
+        .sort(
+          (a, b) =>
+            a.finishedAt - b.finishedAt ||
+            a.result.localeCompare(b.result) ||
+            a.taskId.localeCompare(b.taskId) ||
+            a.id.localeCompare(b.id),
+        )
+        .slice(0, limit);
+    },
+
+    /** Subscribe to newly recorded pending Bot routine fires or delayed retries. */
+    onPendingRoutineFire(listener: () => void): () => void {
+      pendingRoutineListeners.add(listener);
+      return () => {
+        pendingRoutineListeners.delete(listener);
+      };
     },
   };
 }

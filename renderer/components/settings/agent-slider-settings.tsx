@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
   Text,
+  Tooltip,
   toast,
 } from "../ui";
 import { AgentSlider } from "../agent-slider";
@@ -78,6 +79,7 @@ import {
 } from "../../shared/agent-slider";
 import type { GenerationThinkingLevel } from "../../shared/generation-thinking";
 import type { AppSettings, Provider } from "../../lib/types";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 /** Typing pauses this long before a valid name is saved. */
 const LABEL_SAVE_DELAY_MS = 500;
@@ -126,7 +128,10 @@ export function AgentSliderSettings() {
     () => createModelEntries(providers, modelInfoByValue(providers, catalog.data)),
     [providers, catalog.data],
   );
-  const entries = React.useMemo(() => visibleModelEntries(allEntries, hidden), [allEntries, hidden]);
+  const entries = React.useMemo(
+    () => visibleModelEntries(allEntries, hidden),
+    [allEntries, hidden],
+  );
 
   if (!settings.data || providersQuery.isLoading) {
     return (
@@ -205,7 +210,7 @@ function AbsentSlider({
   const reason = catalogLoading
     ? "Loading your models…"
     : entries.length === 0
-      ? "Connect a provider in Settings → Providers first."
+      ? `Connect a provider in ${settingsPathLabel("providers")} first.`
       : undefined;
   const setUp = async () => {
     if (reason || busy) return;
@@ -840,7 +845,8 @@ function StopRow({
   const error = draft === undefined ? undefined : agentSliderLabelError(draft);
   const name = stop.label;
   const { levels, defaultLevel } = levelsFor(providers, entry);
-  const reason = view && !view.available && view.reason !== "unassigned" ? view.reasonText : undefined;
+  const reason =
+    view && !view.available && view.reason !== "unassigned" ? view.reasonText : undefined;
   const first = index === 0;
   const last = index === count - 1;
 
@@ -890,20 +896,21 @@ function StopRow({
           >
             <ArrowDown aria-hidden="true" />
           </Button>
-          <Button
-            variant="transparent"
-            size="small"
-            iconOnly
-            aria-label={`Remove ${name}`}
-            aria-disabled={atMin ? true : undefined}
-            aria-describedby={atMin ? removeReasonId : undefined}
-            title={atMin ? REMOVE_STOP_LIMIT_REASON : undefined}
-            onClick={() => {
-              if (!atMin) onRemove();
-            }}
-          >
-            <Trash2 aria-hidden="true" />
-          </Button>
+          <Tooltip content={atMin ? REMOVE_STOP_LIMIT_REASON : "Remove stop"}>
+            <Button
+              variant="transparent"
+              size="small"
+              iconOnly
+              aria-label={`Remove ${name}`}
+              aria-disabled={atMin ? true : undefined}
+              aria-describedby={atMin ? removeReasonId : undefined}
+              onClick={() => {
+                if (!atMin) onRemove();
+              }}
+            >
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </Tooltip>
         </div>
       </div>
       {error ? (

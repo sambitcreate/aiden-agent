@@ -14,8 +14,10 @@ import {
   BOT_FILES_READ_CHANNEL,
   BOT_FILES_READ_IMAGE_CHANNEL,
   BOT_FILES_REVEAL_CHANNEL,
-  registerBotFileHandlers,
+  createBotFileHandlers,
 } from "./bot-files.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 /** Real 1x1 PNG binary fixture (contains NUL and non-UTF-8 bytes). */
 const ONE_PIXEL_PNG = Buffer.from(
@@ -39,20 +41,24 @@ async function setup() {
   await symlink(join(root, "secret.png"), join(home, "media", "escape.png"));
   const revealed: string[] = [];
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotFileHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    homePath: async (botId) => {
-      if (botId !== "bot:1") throw new Error("This bot is no longer available.");
-      return home;
-    },
-    list: listWorkspaceFiles,
-    read: readWorkspaceFile,
-    readImage: readWorkspaceImage,
-    reveal: async (botRoot, relative, signal) => {
-      revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
-    },
-  });
-  const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args));
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotFileHandlers({
+      homePath: async (botId) => {
+        if (botId !== "bot:1") throw new Error("This bot is no longer available.");
+        return home;
+      },
+      list: listWorkspaceFiles,
+      read: readWorkspaceFile,
+      readImage: readWorkspaceImage,
+      reveal: async (botRoot, relative, signal) => {
+        revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
+      },
+    }),
+  );
+  const invoke = (channel: string, ...args: unknown[]) =>
+    Promise.resolve(handlers.get(channel)!({}, ...args));
   return { root, home, revealed, invoke };
 }
 
@@ -60,12 +66,24 @@ test("bots:files lists, reads text/images, and reveals files in the Bot's own fo
   const { root, home, revealed, invoke } = await setup();
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const index = (await invoke(BOT_FILES_LIST_CHANNEL, "bot:1")) as { entries: Array<{ path: string; kind: string }> };
-  assert.ok(index.entries.some((entry) => entry.path === "lists/groceries.md" && entry.kind === "file"));
-  assert.ok(index.entries.some((entry) => entry.path === "media/shot-1.png" && entry.kind === "file"));
-  assert.equal(index.entries.some((entry) => entry.path.includes("secret")), false);
+  const index = (await invoke(BOT_FILES_LIST_CHANNEL, "bot:1")) as {
+    entries: Array<{ path: string; kind: string }>;
+  };
+  assert.ok(
+    index.entries.some((entry) => entry.path === "lists/groceries.md" && entry.kind === "file"),
+  );
+  assert.ok(
+    index.entries.some((entry) => entry.path === "media/shot-1.png" && entry.kind === "file"),
+  );
+  assert.equal(
+    index.entries.some((entry) => entry.path.includes("secret")),
+    false,
+  );
 
-  const document = (await invoke(BOT_FILES_READ_CHANNEL, "bot:1", "lists/groceries.md")) as { path: string; content: string };
+  const document = (await invoke(BOT_FILES_READ_CHANNEL, "bot:1", "lists/groceries.md")) as {
+    path: string;
+    content: string;
+  };
   assert.deepEqual([document.path, document.content], ["lists/groceries.md", "eggs\nmilk\n"]);
 
   // Binary PNG is rejected by the text reader, but previewed cleanly by readImage.
@@ -82,8 +100,14 @@ test("bots:files lists, reads text/images, and reveals files in the Bot's own fo
   assert.deepEqual(Buffer.from(image.data), ONE_PIXEL_PNG);
 
   // Non-images and symlink/traversal escapes are refused by readImage.
-  await assert.rejects(invoke(BOT_FILES_READ_IMAGE_CHANNEL, "bot:1", "media/fake.png"), /not a supported image/u);
-  await assert.rejects(invoke(BOT_FILES_READ_IMAGE_CHANNEL, "bot:1", "archives/bundle.zip"), /not a supported image/u);
+  await assert.rejects(
+    invoke(BOT_FILES_READ_IMAGE_CHANNEL, "bot:1", "media/fake.png"),
+    /not a supported image/u,
+  );
+  await assert.rejects(
+    invoke(BOT_FILES_READ_IMAGE_CHANNEL, "bot:1", "archives/bundle.zip"),
+    /not a supported image/u,
+  );
   await assert.rejects(invoke(BOT_FILES_READ_IMAGE_CHANNEL, "bot:1", "../secret.png"));
   await assert.rejects(invoke(BOT_FILES_READ_IMAGE_CHANNEL, "bot:1", "media/escape.png"));
 
