@@ -9,6 +9,7 @@ use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Variant};
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::components::text::{BadgeColor, badge};
+use aiden_ui::focus::RING_REACH;
 use aiden_ui::{Pal, ShapeExt, Type};
 use rune::{El, Key, KeyEvent, Tx, col, el, icon, row, text, text_input};
 
@@ -507,8 +508,8 @@ pub fn ask_user_question_composer_within<H: ComposerHost + 'static>(
         .child(text(format!("{} of {count} · {mode}", active + 1)).font(t.small).color(p.text2).wrap().mt(4.0))
         .child(options);
     if window_height.is_some() {
-        // `min-h-0 overflow-y-auto`.
-        panel = panel.shrink().min_h(0.0).scroll(rune::ScrollSpec::default());
+        // `-mb-1 min-h-0 overflow-y-auto pb-1`: room for the last option's focus ring.
+        panel = panel.shrink().min_h(0.0).mb(-RING_REACH).pb(RING_REACH).scroll(rune::ScrollSpec::default());
     }
 
     // `.composer-shell .ask-user-question-shell -mt-1 p-2.5 bg-popover shadow-composer`, with the

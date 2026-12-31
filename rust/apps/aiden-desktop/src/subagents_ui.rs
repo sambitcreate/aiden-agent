@@ -2531,6 +2531,14 @@ impl SubagentHelperChatHost for App {
         &mut self.subagents_ui.helper_ui[helper_ui_index(surface)]
     }
 
+    fn helper_file_actions(&self) -> aiden_ui::components::file_actions::FileActionsOffer {
+        self.offered_activity_file_actions()
+    }
+
+    fn helper_file_action(&mut self, action: aiden_ui::components::file_actions::FileAction, path: &str, tx: &mut Tx) {
+        self.run_activity_file_action(action, path, tx);
+    }
+
     /// The main chat question card's Inspect (`environmentPanel.openSubagent(runId)`).
     fn helper_open_from_escalation(&mut self, run_id: &str, tx: &mut Tx) {
         self.open_subagents_panel(Some(run_id), None, tx);

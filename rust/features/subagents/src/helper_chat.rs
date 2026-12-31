@@ -6,7 +6,7 @@
 //! when it fills the main pane), the main-chat waiting bar, Technical details with Copy run ID, and
 //! Jump to latest. Everything the chat does goes through [`SubagentHelperChatHost`].
 
-use aiden_markdown::{ChatMarkdown, MarkdownTheme};
+use aiden_markdown::MarkdownTheme;
 use aiden_subagents::escalation_v2::{SubagentEscalationBlockingKind, SubagentPendingEscalationView};
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentRunSnapshot, SubagentWorktreeDisposition, SubagentWorktreeSummary,
@@ -19,7 +19,7 @@ use aiden_transcript_core::subagent_helper_chat::{
     HelperProblemRun, MainChatWaitingKind, SubagentHelperBlock, SubagentHelperTone, subagent_helper_blocks,
     subagent_helper_is_active, subagent_helper_problem, subagent_helper_tone, subagent_helper_work_summary,
 };
-use aiden_transcript_core::subagent_transcript::{SubagentTranscriptEntry, SubagentTranscriptV1};
+use aiden_transcript_core::subagent_transcript::SubagentTranscriptV1;
 use aiden_transcript_core::subagent_view::{
     SubagentViewState, snapshot_fields, subagent_activity_mark, subagent_model_display, subagent_model_line,
     subagent_model_name, subagent_role_label,
@@ -30,6 +30,7 @@ use aiden_transcript_core::subagent_view_state::{
 };
 use aiden_ui::activity_mark::{self, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::file_actions::{FileAction, FileActionsOffer, FileMenuUi};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
@@ -37,6 +38,10 @@ use rune::{El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use crate::copy::{CopyButtonHost, copy_button};
 use crate::detail::{format_subagent_detail_elapsed, subagent_state_label};
 use crate::panel_state::{SubagentDetailGrowthAction, subagent_detail_growth_action};
+
+mod message;
+
+use message::helper_message;
 
 /// Which surface draws a helper chat: the Environment side panel or the main pane (expanded).
 /// `MainChat` draws only question cards, above the main chat's message box (chat-pane
@@ -330,6 +335,8 @@ pub struct HelperChatUi {
     pub diff_error: Option<String>,
     pub escalation: EscalationUi,
     pub scroll: ScrollFollow,
+    /// The open "Actions for …" menu of a step that names a file.
+    pub file_menu: FileMenuUi,
 }
 
 impl HelperChatUi {
@@ -400,6 +407,12 @@ impl HelperChatUi {
 pub trait SubagentHelperChatHost: CopyButtonHost + 'static {
     fn helper_chat_ui(&self, surface: HelperSurface) -> &HelperChatUi;
     fn helper_chat_ui_mut(&mut self, surface: HelperSurface) -> &mut HelperChatUi;
+    /// What steps can do with the workspace files they name (`useOptionalEnvironmentActions`).
+    fn helper_file_actions(&self) -> FileActionsOffer {
+        FileActionsOffer::default()
+    }
+    /// Open such a file, or show it in its folder (`environmentActions.openFile` / `revealFile`).
+    fn helper_file_action(&mut self, _action: FileAction, _path: &str, _tx: &mut Tx) {}
     /// `onStop(run)`; the owner keeps and shows failures (`stopError`).
     fn helper_stop(&mut self, _run: SubagentRunSnapshot, _tx: &mut Tx) {}
     /// `onSteer(run, instruction)`: settle with [`HelperChatUi::steer_settled`].
@@ -805,53 +818,6 @@ pub fn subagent_escalation_card<H: SubagentHelperChatHost>(
     card
 }
 
-/// A helper message's steps and text (`HelperMessage`): one row per tool step, then the reply.
-fn helper_message<H: SubagentHelperChatHost>(
-    run_id: &str,
-    index: usize,
-    entry: &SubagentTranscriptEntry,
-    surface: HelperSurface,
-    markdown: &MarkdownTheme,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let SubagentTranscriptEntry::Message { text: body, steps, .. } = entry else { return col() };
-    let mut message =
-        col().key(format!("subagent-helper-message-{}-{index}", surface.slug())).w_full().min_w(0.0).gap(8.0);
-    let tools: Vec<_> = steps
-        .iter()
-        .filter_map(|step| match step {
-            aiden_protocol::AgentStep::Tool(tool) => Some(tool),
-            aiden_protocol::AgentStep::Thinking(_) => None,
-        })
-        .collect();
-    if !tools.is_empty() {
-        let mut feed = col().role("list").label("Steps").gap(4.0);
-        for (si, tool) in tools.iter().enumerate() {
-            let line = match tool.target.as_deref().filter(|target| !target.is_empty()) {
-                Some(target) => format!("{} {target}", tool.label),
-                None => tool.label.to_string(),
-            };
-            feed = feed.child(
-                row()
-                    .key(format!("subagent-helper-step-{}-{index}-{si}", surface.slug()))
-                    .role("listitem")
-                    .items_center()
-                    .gap(6.0)
-                    .child(text(line).font(t.small).color(p.text2).truncate()),
-            );
-        }
-        message = message.child(feed);
-    }
-    if !body.trim().is_empty() {
-        message = message.child(
-            ChatMarkdown::<H>::new(format!("subagent-helper-md-{run_id}-{}-{index}", surface.slug()), body)
-                .build(markdown),
-        );
-    }
-    message
-}
-
 /// `<SubagentHelperChat />`.
 #[allow(clippy::too_many_lines, reason = "mirrors the React component one to one")]
 pub fn subagent_helper_chat<H: SubagentHelperChatHost>(
@@ -1125,7 +1091,7 @@ pub fn subagent_helper_chat<H: SubagentHelperChatHost>(
                 );
             }
             SubagentHelperBlock::Message { index, entry, .. } => {
-                body = body.child(helper_message::<H>(&run_id, *index, entry, surface, markdown, p, t));
+                body = body.child(helper_message(host, &run_id, *index, entry, surface, markdown));
             }
         }
     }

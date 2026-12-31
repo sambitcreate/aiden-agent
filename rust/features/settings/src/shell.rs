@@ -19,6 +19,7 @@ use aiden_shell::roving::{Arrival, RovingAction, RovingItem};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
 use aiden_ui::components::shell::{SplitEffect, SplitEvent};
+use aiden_ui::focus::RING_REACH;
 use aiden_ui::typo::weight;
 use aiden_ui::{FocusExt, ShapeExt};
 use rune::{Cx, El, Key, LiveRegion, ScrollSpec, Span, Tx, col, el, icon, row, text};
@@ -720,6 +721,9 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             SCROLL_FADE,
         )
         .pr(SCROLL_GUTTER)
+        // `-mt-1 pt-1`: room for Back to app's focus ring.
+        .mt(-RING_REACH)
+        .pt(RING_REACH)
         .child(
             col()
                 .w_full()

@@ -9,7 +9,7 @@
 //! build ([`crate::list`]'s `settled_row` and everything under it) reads:
 //!
 //! - **Host:** `markdown_theme` (palette, type, syntax colors, reduced motion),
-//!   `reduced_motion`, `window_hidden`, `image_actions_offered`, `body_replacement_slot`
+//!   `reduced_motion`, `window_hidden`, `image_actions_offered`, `activity_file_actions`, `body_replacement_slot`
 //!   (covered hover cards), `fork_summary_slot` / `fork_summary_fingerprint`,
 //!   `attachment_image` (decode state), `svg_drawer` (only for an open code preview),
 //!   `transcript_image*` (only for a Markdown image),
@@ -23,7 +23,7 @@
 //! - **Formulas** still being typeset when the row was built ([`aiden_markdown::math::version`]).
 //! - **View state:** `copied`, `hover`, `unfolded`, `code_previews`, `grabbed_chip_open`,
 //!   `grabbed_chip_details_open`, `open_quote`, `expanded_image`, `image_context_menu`,
-//!   `fork_context_menu` (this row's anchor), `selected_quote` (whether it is this row's), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
+//!   `fork_context_menu` (this row's anchor), `file_menu` (when it is this row's), `selected_quote` (whether it is this row's), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
 //!   `sticky_top`, Find (open, query, current match, this row's first match) and this row's
 //!   `reasoning`, `activity_choice`, `command_outputs`, `sticky_sections` and `sticky_lives` entries (keyed
 //!   `{row}-…`, as [`crate::list::sync`] forgets them).
@@ -238,9 +238,28 @@ fn hash_shared_ui(ui: &TranscriptUi, h: &mut DefaultHasher) {
     }
 }
 
+/// The view state shared by all rows that can change which text a settled row holds. A row's own
+/// disclosures are in its stamp; what only moves or paints it (hover, the current match) is not
+/// here, so a scan for matches keeps its counts over it.
+fn hash_find_shared_ui(ui: &TranscriptUi, h: &mut DefaultHasher) {
+    ui.unfolded.hash(h);
+    ui.copied.as_ref().map(|(k, _)| k).hash(h);
+    for ((scope, src), entry) in &ui.images {
+        scope.hash(h);
+        src.hash(h);
+        (entry.consent.loading, entry.consent.loaded, &entry.consent.error).hash(h);
+        entry.image.as_ref().map(|i| (i.is_ready(), i.error().is_some())).hash(h);
+    }
+    ui.fork_summary_open.hash(h);
+    ui.fork_summary_busy.hash(h);
+    ui.code_previews.hash(h);
+}
+
 /// `TimelineRowCtx`: what every settled row's stamp shares, computed once per view build.
 pub(crate) struct TimelineRowCtx {
     shared: u64,
+    /// The stamps are for counting matches: a row's place among them is left out.
+    for_find: bool,
     /// `Some(first_user_index)` when the chat offers fork-with-summary (O(1) equivalent of
     /// `forkSummaryRows`, without allocating a per-message `HashSet<String>` every pass).
     summary_first_user: Option<Option<usize>>,
@@ -250,6 +269,15 @@ pub(crate) struct TimelineRowCtx {
 
 impl TimelineRowCtx {
     pub(crate) fn new(host: &dyn TranscriptHost, theme: &MarkdownTheme) -> Self {
+        Self::build(host, theme, false)
+    }
+
+    /// For the Find scan: a stamp that holds while a row's text does.
+    pub(crate) fn for_find(host: &dyn TranscriptHost, theme: &MarkdownTheme) -> Self {
+        Self::build(host, theme, true)
+    }
+
+    fn build(host: &dyn TranscriptHost, theme: &MarkdownTheme, for_find: bool) -> Self {
         let snap = host.transcript();
         let ui = host.transcript_ui();
         let mut h = DefaultHasher::new();
@@ -257,6 +285,7 @@ impl TimelineRowCtx {
         host.reduced_motion().hash(&mut h);
         host.window_hidden().hash(&mut h);
         host.image_actions_offered().hash(&mut h);
+        host.activity_file_actions().hash(&mut h);
         host.body_replacement_slot().is_some().hash(&mut h);
         let fork_summary_fp = host.fork_summary_fingerprint();
         fork_summary_fp.hash(&mut h);
@@ -270,9 +299,14 @@ impl TimelineRowCtx {
         snap.retain_latest_work_details.hash(&mut h);
         snap.lead_chat_label.hash(&mut h);
         snap.subagents_enabled.hash(&mut h);
-        hash_shared_ui(ui, &mut h);
+        if for_find {
+            hash_find_shared_ui(ui, &mut h);
+        } else {
+            hash_shared_ui(ui, &mut h);
+        }
         Self {
             shared: h.finish(),
+            for_find,
             summary_first_user: snap
                 .can_fork_with_summary
                 .then(|| snap.messages.iter().position(|m| m.role == ChatRole::User)),
@@ -328,8 +362,12 @@ pub(crate) fn settled_row_stamp(
     hash_prefixed(&ui.command_outputs, &prefix, &mut h, |p, h| (p.id(), p.revision).hash(h));
     hash_prefixed(&ui.sticky_sections, &prefix, &mut h, hash_debug);
     hash_prefixed(&ui.sticky_lives.borrow(), &prefix, &mut h, |_, _| {});
+    if ctx.for_find {
+        return Some(h.finish());
+    }
     ui.find.open.then(|| ui.find.row_start(key)).hash(&mut h);
     ui.selected_quote.as_ref().is_some_and(|selected| selected.row_key == key).hash(&mut h);
+    Some(&ui.file_menu).filter(|m| m.open.as_deref().is_some_and(|row| row.starts_with(&prefix))).hash(&mut h);
     let anchor = format!("{key}-fork-menu-anchor");
     ui.fork_context_menu
         .as_ref()
@@ -574,17 +612,7 @@ pub(crate) fn hash_find_ui_state(ui: &TranscriptUi, hasher: &mut DefaultHasher) 
         k.hash(hasher);
         r.gate.text.len().hash(hasher);
     }
-    ui.unfolded.hash(hasher);
-    ui.copied.as_ref().map(|(k, _)| k).hash(hasher);
-    for ((scope, src), entry) in &ui.images {
-        scope.hash(hasher);
-        src.hash(hasher);
-        (entry.consent.loading, entry.consent.loaded, &entry.consent.error).hash(hasher);
-        entry.image.as_ref().map(|i| (i.is_ready(), i.error().is_some())).hash(hasher);
-    }
-    ui.fork_summary_open.hash(hasher);
-    ui.fork_summary_busy.hash(hasher);
-    ui.code_previews.hash(hasher);
+    hash_find_shared_ui(ui, hasher);
 }
 
 /// Sentinel fingerprint when the find query is blank (matches are always empty).

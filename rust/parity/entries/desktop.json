@@ -202,11 +202,12 @@
     "status": "ported",
     "reason": "The one TS test runs against the real app step by step and passes: chat window (main, Conversation, Composer workspace bar and chip, textbox, Attach, Selected model, Send), model picker popover (Agent Slider focused on open, Reset/slider/stops list/separator/Other models…/Customize slider…, Other models view with Back to slider, heading, region \"Other models\", expanded Chat model combobox, Suggestions listbox with a selected option, Escape back to the slider then closed), confirm dialog through chat.delete, and Settings Providers and Appearance (region \"Theme\", System and Aiden checked). The axe gate reads the AccessKit tree (hidden elements left out, labelled_by names resolved), and the chat window, Providers, Appearance and delete dialog trees match the React tree.json through aiden_rune_test::golden::assert_tree (the React references hide the M2 composer branch chip and reasoning switch through v01-hidden and seed crypto.randomUUID so the placeholder is stable). Steps with no v0.1 surface are not run: the command palette (8.2), the browser grab chip (8.2 browser) and the Settings Agent Slider editor (not an 8.1(5) page); an empty draft shows \"Send message\" where TS shows \"Set up Aiden Live\" (Live is v0.5).",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
+      "rust/apps/aiden-desktop/tests/e2e/accessibility.rs",
+      "rust/apps/aiden-desktop/tests/e2e/accessibility/focus_rings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "6777f0150bbf292a784b81ab2ddb5e93020a755c4e70017d7cfebdcd802f1d96"
+      "commit": "652f186cf9",
+      "sha256": "862f591c2fb0c7adee741a50617f8947730469eccb8073939fa296f8b41c1eb8"
     }
   },
   {

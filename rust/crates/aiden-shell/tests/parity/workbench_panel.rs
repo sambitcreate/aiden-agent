@@ -9,6 +9,7 @@ use aiden_shell::workbench::{
     WorkbenchView, WorkbenchWidth, workbench_panel, workbench_tab_key, workbench_tab_strip,
 };
 use aiden_shell_core::environment_layout::ENVIRONMENT_PANEL_WIDTH_BOUNDS;
+use aiden_ui::focus::RING_REACH;
 use aiden_ui::platform::Host;
 use rune::{Cx, El, Key, KeyEvent, Mods, Tx, col, el, row, text};
 
@@ -324,7 +325,8 @@ fn a_selected_tab_scrolls_clear_of_the_faded_edges() {
     };
     let list = span(&h, "test-tablist");
     let first = span(&h, "test-notes-wrap");
-    assert!((first.0 - list.0).abs() < 1.0, "the first tab already shows");
+    // The strip's own padding (`-mx-1 p-1`, workbench-panel.tsx:170) is room for a focus ring.
+    assert!((first.0 - list.0 - RING_REACH).abs() < 1.0, "the first tab already shows");
     assert!(span(&h, "test-pinned-wrap").1 > list.1, "the strip has more tabs than room");
     press_on(&mut h, "Notes", "End");
     h.advance_in_steps(1000.0, 16.0);
@@ -627,4 +629,29 @@ fn the_shell_pins_or_floats() {
     let rect = surface(&h).info.rect;
     assert_eq!(rect[1], 56.0, "floating below the top bar");
     assert_eq!(rect[0] + rect[2], 888.0);
+}
+
+/// The divider lies half over the content beside the panel, first in the panel's Tab order, and
+/// its line ends at a floating panel's rounded corners (`workbench-panel.tsx`, main #1276).
+#[test]
+fn the_divider_straddles_the_panels_edge() {
+    for (container, inline) in [(1600.0, true), (900.0, false)] {
+        let mut h = notes(|s| s.container = container);
+        let [left, top, _, height] = surface(&h).info.rect;
+        let divider = h.by_key("notes-resize").expect("the divider");
+        assert_eq!(divider.info.rect, [left - 4.0, top, 8.0, height], "inline: {inline}");
+        let line = |h: &Harness<Notes>| {
+            let within = format!("{}/", divider.info.path);
+            let drawn = h.elements().into_iter().filter(|e| e.path.starts_with(&within));
+            let shown = drawn.filter(|e| e.effective_fill.is_some_and(|fill| fill.a > 0.0)).map(|e| e.rect);
+            shown.max_by(|a, b| a[2].total_cmp(&b[2])).expect("the divider's line")
+        };
+        let inset = if inline { 0.0 } else { aiden_theme::generated::RADII.sheet };
+        assert_eq!(line(&h), [left, top + inset, 1.0, height - 2.0 * inset], "inline: {inline}");
+        h.focus("toggle");
+        h.press("Tab");
+        h.settle();
+        assert_eq!(h.focused().as_deref(), Some("notes-resize"), "Tab reaches it before the tabs");
+        assert_eq!(line(&h)[2], 2.0, "its focus mark");
+    }
 }
