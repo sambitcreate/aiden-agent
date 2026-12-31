@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
 use aiden_json::{Object, Value, json};
+use base64::Engine as _;
 
 const API: &str = "/api/aiden/v1";
 
@@ -347,4 +348,32 @@ fn stop_stops_a_phones_run_only_while_the_window_shows_its_chat() {
     app.provider.release_completions();
     let events = stream_until_end(port, &stream, &credential);
     assert!(events.contains("\"type\":\"done\""), "the phone's run finishes on its own: {events}");
+}
+
+/// rust-only: with Skills off a turn runs on the saved messages. A phone's turn read them without the
+/// bytes of their PDFs, and the model got "[Document unavailable]" for each.
+#[test]
+fn a_phones_turn_with_skills_off_still_has_the_chats_pdf() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(true, false);
+    app.h.update(|state, _| {
+        let patch = json!({ "skillsEnabled": false }).as_object().cloned().unwrap();
+        state.services.stores.patch_settings(patch).unwrap();
+    });
+    let chat_id = create_chat(port, &credential);
+    let file = aiden_testkit::pdf::pdf(&["Maroon ibex plan"]);
+    let document = json!({
+        "id": "plan", "name": "plan.pdf", "kind": "document", "mimeType": "application/pdf",
+        "size": file.len(), "data": base64::engine::general_purpose::STANDARD.encode(&file),
+    });
+    let prompt =
+        json!({ "id": "with-pdf", "role": "user", "content": "Read this", "createdAt": 10, "attachments": [document] });
+    app.state().services.chats.append_message(&chat_id, &prompt, aiden_chats::AppendMeta::default()).unwrap();
+    let stream = phone_turn(port, &credential, &chat_id, "turn-start-key-pdf000001", "And what does it say?");
+    let events = stream_until_end(port, &stream, &credential);
+    assert!(events.contains("\"type\":\"done\""), "{events}");
+    let asked = app.provider.requests().into_iter().rfind(|request| request.url.ends_with("/chat/completions"));
+    let asked = format!("{:?}", asked.expect("the second turn").body);
+    assert!(asked.contains("And what does it say?"), "{asked}");
+    assert!(asked.contains("Maroon ibex plan") && !asked.contains("Document unavailable"), "{asked}");
 }

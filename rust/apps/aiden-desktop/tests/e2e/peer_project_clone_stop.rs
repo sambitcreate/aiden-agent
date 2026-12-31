@@ -209,7 +209,9 @@ fn stop_ends_a_running_project_transfer_on_the_other_computer() {
     wait_both(&mut mac_a, &mut mac_b, "Mac B's approved folder", |a, _| {
         a.role("dialog", "Add project to another computer").is_some() && a.role("button", "Projects").is_some()
     });
-    assert!(mac_a.has_text_containing(&format!("https://127.0.0.1:{}/widget.git", remote.port)));
+    // The project's address is read next to the folders, so either can be there first.
+    let address = format!("https://127.0.0.1:{}/widget.git", remote.port);
+    mac_a.wait_until("the project's address", |a| a.has_text_containing(&address));
     let stalled = Stalled::new(&mac_b);
     mac_a.click_role("button", "Projects");
     let place =

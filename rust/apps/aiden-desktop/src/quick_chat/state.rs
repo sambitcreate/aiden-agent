@@ -4,6 +4,7 @@
 use aiden_chats::application::{AttachFileAction, InspectAttachFilesResult};
 use aiden_feature_models::ModelsUi;
 use aiden_json::Value;
+use aiden_kernel::composer_keys::ComposerKeys;
 use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
 use aiden_provider_prefs::model_picker_data::InfoByProvider;
 use aiden_provider_prefs::model_preferences::ModelPreferences;
@@ -471,6 +472,8 @@ pub trait QuickChatHost: 'static {
     fn qc_providers(&self) -> Vec<QuickChatProvider>;
     fn qc_workspaces(&self) -> Vec<QuickChatWorkspace>;
     fn qc_look(&self) -> (Pal, Type, Motion);
+    /// The keys that send and break the line, as the person set them in the main window.
+    fn qc_composer_keys(&self) -> ComposerKeys;
 
     fn qc_set_mode(&mut self, mode: QuickChatWindowMode);
     fn qc_hide(&mut self);

@@ -462,7 +462,12 @@ fn apply_to_overrides(overrides: &mut FakeOverrides, mutation: &ShortcutMutation
                 .iter()
                 .map(|c| c.id)
                 .filter(|id| {
-                    *id != *command_id && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                    *id != *command_id
+                        && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                        && aiden_keymap::command_scopes_overlap(
+                            aiden_keymap::command(*command_id),
+                            aiden_keymap::command(*id),
+                        )
                 })
                 .collect();
             for owner in owners {

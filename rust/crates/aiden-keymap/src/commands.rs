@@ -138,6 +138,12 @@ pub enum CommandId {
     ChatFind,
     /// `composer.attach`
     ComposerAttach,
+    /// `composer.submit`
+    ComposerSubmit,
+    /// `composer.newline`
+    ComposerNewline,
+    /// `composer.submitAlternate`
+    ComposerSubmitAlternate,
     /// `workspace.access`
     WorkspaceAccess,
     /// `workspace.settings`
@@ -147,7 +153,7 @@ pub enum CommandId {
 }
 
 /// TS `COMMAND_IDS`.
-pub const COMMAND_IDS: [CommandId; 70] = [
+pub const COMMAND_IDS: [CommandId; 73] = [
     CommandId::ComposerFocus,
     CommandId::QuickChatToggle,
     CommandId::DictationToggle,
@@ -215,6 +221,9 @@ pub const COMMAND_IDS: [CommandId; 70] = [
     CommandId::DesignCanvasFind,
     CommandId::ChatFind,
     CommandId::ComposerAttach,
+    CommandId::ComposerSubmit,
+    CommandId::ComposerNewline,
+    CommandId::ComposerSubmitAlternate,
     CommandId::WorkspaceAccess,
     CommandId::WorkspaceSettings,
     CommandId::ShortcutsShow,
@@ -306,13 +315,16 @@ command_id_strings! {
     DesignCanvasFind => "designCanvas.find",
     ChatFind => "chat.find",
     ComposerAttach => "composer.attach",
+    ComposerSubmit => "composer.submit",
+    ComposerNewline => "composer.newline",
+    ComposerSubmitAlternate => "composer.submitAlternate",
     WorkspaceAccess => "workspace.access",
     WorkspaceSettings => "workspace.settings",
     ShortcutsShow => "shortcuts.show",
 }
 
 /// TS `COMMANDS`, in declaration order (dispatch runs the first match).
-pub const COMMANDS: [CommandDefinition; 70] = [
+pub const COMMANDS: [CommandDefinition; 73] = [
     CommandDefinition {
         id: CommandId::ComposerFocus,
         title: "Focus composer",
@@ -1643,4 +1655,7 @@ pub const COMMANDS: [CommandDefinition; 70] = [
         show_in_palette: true,
         show_in_settings: true,
     },
+    crate::composer_shortcuts::SUBMIT,
+    crate::composer_shortcuts::NEWLINE,
+    crate::composer_shortcuts::SUBMIT_ALTERNATE,
 ];

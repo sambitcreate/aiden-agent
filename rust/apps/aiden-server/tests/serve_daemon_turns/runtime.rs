@@ -1014,3 +1014,48 @@ async fn stop_ends_a_turn_that_waits_for_its_sign_in_and_the_new_token_is_still_
     assert!(provider.requests().is_empty(), "nothing was sent to the model");
     daemon.stop().await;
 }
+
+/// rust-only: main checks again after `getAuth` (cli-agents-instructions.ts:433-436).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn access_taken_away_while_the_sign_in_is_renewed_sends_nothing() {
+    use aiden_server::daemon_turns::{DaemonChats, workspace_command};
+    use aiden_testkit::net::{FakeHttp, Response};
+
+    use super::support::{BeginTurnOpts, begin_turn};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent_dir = tmp.path().join("agent");
+    let folder = tmp.path().join("ws");
+    std::fs::create_dir_all(&folder).unwrap();
+    let workspace = workspace_command(&agent_dir, &["add", folder.to_str().unwrap()]).unwrap();
+    let (profile, id, renewals) = (agent_dir.clone(), workspace.id.clone(), Arc::new(Mutex::new(0)));
+    let renewed = Arc::clone(&renewals);
+    // The first renewal is for the start of the turn, the second for its first request.
+    let tokens = FakeHttp::start(move |_| {
+        let mut renewals = renewed.lock().unwrap();
+        *renewals += 1;
+        if *renewals == 2 {
+            workspace_command(&profile, &["access", &id, "none"]).unwrap();
+        }
+        Response::json(
+            r#"{"access_token":"new","refresh_token":"rt-2","expires_in":0.001,"scope":"chatgpt.tokens.use.direct"}"#,
+        )
+    });
+    let provider = FakeHttp::start(|_| Response::text(500, ""));
+    let _store = store_expired(&agent_dir, "openai", &tokens.url()).await;
+    let models = serde_json::json!({ "providers": { "openai": { "baseUrl": provider.url(), "models": [{
+        "id": "codex-mini", "api": "openai-completions" }] } } });
+    std::fs::write(agent_dir.join("models.json"), models.to_string()).unwrap();
+    let daemon = DaemonChats::new(&agent_dir);
+    let opts = BeginTurnOpts { model: Some("codex-mini".to_owned()), ..BeginTurnOpts::default() };
+    let turn = begin_turn(&daemon, &workspace, "openai", "late-renewal", opts).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), daemon.wait_for_chat_idle("late-renewal")).await.expect("ended");
+    assert_eq!(
+        (*renewals.lock().unwrap(), turn.owner.of("chat:error").len()),
+        (2, 1),
+        "{:?}",
+        turn.owner.of("chat:error")
+    );
+    assert!(provider.requests().is_empty(), "nothing was sent to the model");
+    daemon.stop().await;
+}

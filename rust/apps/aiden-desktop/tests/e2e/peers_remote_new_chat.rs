@@ -221,6 +221,30 @@ fn a_new_chat_on_a_paired_mac_names_it_and_starts_on_it_with_the_picked_model_an
         mac_a.wait_until("the model menu closes after the shot", |a| a.role("menuitemradio", &default_label).is_none());
     }
 
+    // A model of Mac B that reads no pictures takes none. Its path on Mac A would tell it nothing, so
+    // no file is written for it (remote-new-chat-view.tsx:228).
+    let set_images = |app: &mut AppHarness, supported: bool| {
+        app.h.update(move |s, _| {
+            let nc = s.peers.active_new_chat.as_mut().expect("the new chat");
+            let models = nc.models.iter_mut().flat_map(|catalog| &mut catalog.providers).flat_map(|p| &mut p.models);
+            models.for_each(|model| model.supports_images = supported);
+            s.sync();
+        });
+        app.pump();
+    };
+    let offered = catalog.providers.iter().find(|p| p.id == default.provider_id).expect("the provider");
+    let offered = offered.models.iter().find(|m| m.id == default.model_id).expect("the model").supports_images;
+    set_images(&mut mac_a, false);
+    mac_a.h.focus("composer-input");
+    let image = rune::ClipboardImage::from_png(png_bytes()).expect("a PNG clipboard image");
+    mac_a.h.rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    mac_a.wait_until("the refusal", |a| {
+        a.has_text("1 clipboard image was skipped because of the attachment limit or model support.")
+    });
+    assert!(mac_a.state().composer.attachments.is_empty());
+    assert_eq!(std::fs::read_dir(mac_a.root().join("tmp")).expect("its temporary folder").count(), 0);
+    set_images(&mut mac_a, offered);
+
     // The host stages uploads, so the composer attaches; the picture goes to Mac B with the prompt.
     mac_a.h.focus("composer-input");
     let image = rune::ClipboardImage::from_png(png_bytes()).expect("a PNG clipboard image");
@@ -464,8 +488,14 @@ fn a_paired_macs_bot_chats_from_here_and_is_still_connected_after_a_restart() {
     wait_both(&mut mac_a, &mut mac_b, "Mac B's Planner is listed on Mac A", |a, _| a.h.by_key(&row).is_some());
     mac_a.click_key(&row);
     wait_both(&mut mac_a, &mut mac_b, "Planner's chat opens", |a, _| a.h.by_key("rb-composer").is_some());
+    // This computer's keys count in the box, whatever Mac B's are.
+    crate::app_commands::composer_keys::swap(&mut mac_a);
     mac_a.fill("rb-composer", "Plan the trip from the laptop");
-    mac_a.click_key("rb-send");
+    mac_a.press("Enter");
+    mac_a.pump();
+    let draft = |app: &AppHarness| app.state().bots_ui.remote_bot.as_ref().map(|bot| bot.edits.composer.text.clone());
+    assert_eq!(draft(&mac_a).as_deref(), Some("Plan the trip from the laptop\n"));
+    mac_a.press("mod+Enter");
     wait_both(&mut mac_a, &mut mac_b, "Planner answers on Mac A", |a, _| a.has_text(E2E_ASSISTANT_RESPONSE));
     assert!(mac_a.has_text("Plan the trip from the laptop"), "the message shows in the chat");
 

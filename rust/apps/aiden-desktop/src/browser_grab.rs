@@ -387,8 +387,12 @@ pub fn composer_available(app: &App) -> bool {
     !app.composer.sending && !saving && app.composer_snap.question.is_none()
 }
 
-/// `visionSupported === false` for the composer's model (`modelInfo[model].vision`).
+/// `visionSupported === false` for the composer's model (`modelInfo[model].vision`), or for the
+/// model chosen on the paired computer whose chat is open.
 pub fn text_only_model(app: &App) -> bool {
+    if crate::peers::active_peer_route(app).is_some() {
+        return crate::peers::remote_model_sees_images(app) == Some(false);
+    }
     let selection = aiden_feature_models::ModelsHost::model_selection(app);
     app.providers
         .models_info

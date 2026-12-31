@@ -3,14 +3,17 @@
 // application menu for both platforms. Read by rust/crates/aiden-keymap/tests/golden/main.rs.
 // Read-only over the repo; writes one fixture. No network.
 
-import { fileURLToPath } from "node:url";
-import { preflight } from "../lib/preflight.mjs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { tsRootFor } from "../lib/preflight.mjs";
 import { writeFixture } from "../lib/fixture.mjs";
 
-preflight();
+// Both modules import nothing outside renderer/shared and main/services.
+const root = tsRootFor(["tsx"]);
+const ts = (path) => import(pathToFileURL(join(root, path)).href);
 
-const keybindings = await import("../../../../renderer/shared/keybindings.ts");
-const menuCore = await import("../../../../main/services/application-menu-core.ts");
+const keybindings = await ts("renderer/shared/keybindings.ts");
+const menuCore = await ts("main/services/application-menu-core.ts");
 const {
   COMMAND_IDS,
   COMMANDS,

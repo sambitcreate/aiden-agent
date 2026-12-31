@@ -4,7 +4,7 @@
 //! scrolls or clips around the control must leave room for it.
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
-use aiden_feature_composer::option_key;
+use aiden_feature_composer::{COMPOSER_INPUT_KEY, option_key};
 use aiden_json::{Value, json};
 use aiden_rune_test::Node;
 use aiden_ui::focus::RING_REACH;
@@ -58,6 +58,8 @@ fn assert_rings_have_room(app: &mut AppHarness, surface: &str, skip: &[&str]) {
             || control.inert
             || control.rect[2] == 0.0
             || control.role == "separator"
+            // Text entry draws no ring (`aiden_ui::focus`), and this field scrolls in a box of its size.
+            || key == COMPOSER_INPUT_KEY
             || skip.iter().any(|skip| key.starts_with(skip))
             // Scrolled out of its list, whole or in part.
             || !cut_ring(app, &control, 0.0).is_empty()

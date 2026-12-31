@@ -410,6 +410,28 @@ async fn blocked_progress_sse_closes_immediately_on_revocation_without_waiting_f
     service.close();
 }
 
+/// The state published right before the server stops reaches a client that has not asked for it yet.
+#[tokio::test]
+async fn the_last_progress_frame_before_a_stop_is_sent() {
+    let (service, events) = progress_fixture(1);
+    events.begin("chat-1", "generation-1");
+    events.durable_todo("chat-1", "generation-1", todo_snapshot("pending"));
+    let stream = service.open_events("device-1", "chat-1", &[Capability::TasksRead], 0, None).await.unwrap();
+    let shutdown = CancellationToken::new();
+    let reply = open_progress_sse(Box::new(stream), SseTiming::default(), shutdown.clone());
+    let ReplyBody::Sse(mut body) = reply.body else { panic!("expected ReplyBody::Sse") };
+    assert!(body.next_frame().await.is_some());
+
+    events.durable_todo("chat-1", "generation-1", todo_snapshot("completed"));
+    shutdown.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let last = String::from_utf8(body.next_frame().await.expect("the last state").to_vec()).unwrap();
+    assert!(last.contains("\"status\":\"completed\""), "{last}");
+    let end = tokio::time::timeout(Duration::from_secs(1), body.next_frame()).await.expect("the stop ends it");
+    assert!(end.is_none() && body.was_aborted());
+    service.close();
+}
+
 #[tokio::test]
 async fn stalled_progress_sse_aborts_after_drain_timeout() {
     let (service, events) = progress_fixture(1);

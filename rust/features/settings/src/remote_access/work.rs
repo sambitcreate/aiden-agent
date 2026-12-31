@@ -115,6 +115,10 @@ pub fn start(host: &mut dyn SettingsHost, work: RemoteWork) {
     if let Some(operation) = work.operation() {
         let ui = &mut host.settings_ui_mut().remote;
         if ui.busy.is_some() {
+            // The system's folder picker can close long after it was opened: the choice waits.
+            if let RemoteWork::AddRoot(folder) = work {
+                ui.chosen_root = Some(folder);
+            }
             return;
         }
         ui.busy = Some(operation.to_owned());
@@ -191,6 +195,12 @@ pub fn finish(host: &mut dyn SettingsHost, work: RemoteWork, answer: Result<Remo
         _ => {}
     }
     sync_remote_snapshot(host);
+    let ui = &mut host.settings_ui_mut().remote;
+    if ui.busy.is_none()
+        && let Some(folder) = ui.chosen_root.take()
+    {
+        start(host, RemoteWork::AddRoot(folder));
+    }
 }
 
 /// The code window opens, or the page says why it can't. A code that comes after its page was left

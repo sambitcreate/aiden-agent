@@ -369,11 +369,12 @@
     "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/chat_preferences.rs",
-      "rust/apps/aiden-desktop/tests/e2e/chat_preferences_sticky.rs"
+      "rust/apps/aiden-desktop/tests/e2e/chat_preferences_sticky.rs",
+      "rust/features/composer/tests/parity/own_keys.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "ddc462ba56ecdb8d41b6bf2db62847e9c5ddc9df967047e5f5a078f814307c31"
+      "commit": "652f186cf9",
+      "sha256": "3dd9b9883146abbdad8648746913a62fb5393060603625249b77ee60266578e2"
     }
   },
   {

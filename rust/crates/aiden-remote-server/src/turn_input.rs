@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use aiden_chat_orchestration::service::InputTurn;
+use aiden_chat_orchestration::service::{RUN_START_WAIT, RunInputStart as Start};
 use aiden_chat_orchestration::{
     ChatRunInputAdmissionRequest, ChatRunInputAdmissionResult, ChatRunInputMode, GenerationService, RunInputQueue,
     RunInputRejectionReason,
@@ -18,13 +18,18 @@ use aiden_remote_proto::dto::{RunInputMode, StreamInputQueue, StreamInputRejecti
 pub type ServiceSource = Arc<dyn Fn() -> Option<GenerationService> + Send + Sync>;
 
 /// Waits until a starting run takes input and keeps the input's place in the line meanwhile.
-pub type RunInputStart = Arc<dyn Fn(&str) -> BoxFut<'static, Option<InputTurn>> + Send + Sync>;
+pub type RunInputStart = Arc<dyn Fn(&str) -> BoxFut<'static, Start> + Send + Sync>;
 
 /// `RouterExtensions::run_input_start` over the host's generation service.
 pub fn run_input_start(service: ServiceSource) -> RunInputStart {
     Arc::new(move |stream_id: &str| {
         let (service, stream_id) = (service(), stream_id.to_owned());
-        Box::pin(async move { service?.wait_for_run_start(&stream_id).await })
+        Box::pin(async move {
+            match service {
+                Some(service) => service.wait_for_run_start(&stream_id, RUN_START_WAIT).await,
+                None => Start::Asked(None),
+            }
+        })
     })
 }
 

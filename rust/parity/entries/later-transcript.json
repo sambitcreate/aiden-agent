@@ -7,12 +7,13 @@
     "milestone": "v0.7",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/attachments_contract.rs"
+      "rust/apps/aiden-desktop/tests/e2e/attachments_contract.rs",
+      "rust/apps/aiden-desktop/tests/e2e/attachments_contract/by_path.rs"
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "59e47aeb5068a9b5957cd9f717b8df1b63712e5c84d02b5484d77fc25628a8a3"
+      "commit": "652f186cf9",
+      "sha256": "ed92f5fc238e43d023c75f25cbe1df99fd1c7ce488199ac80fd4f0b7d9f5152d"
     }
   },
   {
@@ -55,12 +56,13 @@
     "milestone": "v0.7",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-chat-orchestration/tests/parity/attachments.rs"
+      "rust/crates/aiden-chat-orchestration/tests/parity/attachments.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/attachments/staging.rs"
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "e36ef6badc3979b76f6e9053ebf212b0ada495f6216320d97d3072225c367506"
+      "commit": "652f186cf9",
+      "sha256": "7862c294230e604a24212ca7bc3057110aa84da2eb6e13a2bc087ebe7f8e0490"
     }
   },
   {

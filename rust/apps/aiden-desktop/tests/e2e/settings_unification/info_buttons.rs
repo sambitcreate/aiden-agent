@@ -89,7 +89,7 @@ fn shortened_descriptions_keep_the_rest_behind_their_info_button() {
         (
             "appearance-busy-send-row",
             "send behavior while busy",
-            "Enter and the Send button use this default while a response runs.",
+            "↩ and the Send button use this default while a response runs.",
             "Steer accepts text only.",
         ),
         (

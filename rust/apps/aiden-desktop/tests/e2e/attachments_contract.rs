@@ -1,5 +1,7 @@
 //! port-of: main/handlers/attachments.contract.test.ts
 
+pub(crate) mod by_path;
+
 use std::path::{Path, PathBuf};
 
 use aiden_e2e::{AppHarness, Options};

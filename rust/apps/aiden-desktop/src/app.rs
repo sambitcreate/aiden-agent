@@ -1932,6 +1932,7 @@ impl App {
         // NOTE I3C-M1: roll forward any crash-interrupted chat deletions across design canvases.
         self.reconcile_pending_design_chat_deletions();
         self.sweep_left_temporary_chats();
+        self.sweep_left_clipboard_images();
         // NOTE O-subcore6: background subagent runtime host bound onto the V2 control plane.
         self.services
             .subagents

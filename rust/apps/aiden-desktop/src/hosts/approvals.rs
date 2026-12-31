@@ -14,13 +14,25 @@ impl ApprovalsHost for App {
     fn appearance(&self) -> Option<&aiden_theme::AppliedAppearance> {
         Some(&self.applied)
     }
+    /// The card of the chat on screen: a chat of a paired computer has its own.
     fn approvals(&self) -> &ApprovalsState {
-        &self.approvals
+        self.remote_approvals().unwrap_or(&self.approvals)
     }
     fn approvals_mut(&mut self) -> &mut ApprovalsState {
-        &mut self.approvals
+        if self.remote_approvals().is_some() { &mut self.peers.remote_ui.approvals } else { &mut self.approvals }
+    }
+    fn send_form_fill_decision(&mut self, reply: &ApprovalReply, excluded_orders: &[usize]) {
+        if self.remote_approvals().is_some_and(|state| state.waits_for(&reply.approval_id)) {
+            crate::remote_chat::answer_approval(self, reply, excluded_orders);
+        } else {
+            self.send_decision(reply);
+        }
     }
     fn send_decision(&mut self, reply: &ApprovalReply) {
+        if self.remote_approvals().is_some_and(|state| state.waits_for(&reply.approval_id)) {
+            crate::remote_chat::answer_approval(self, reply, &[]);
+            return;
+        }
         let is_remote = self
             .turns
             .approval_owners
@@ -171,6 +183,10 @@ impl ApprovalsHost for App {
         }
     }
     fn approval_live_voice(&self) -> Option<LiveVoiceApprovalMode> {
+        // Live reads out this computer's approvals only.
+        if self.remote_approvals().is_some() {
+            return None;
+        }
         let approval_id = self.approvals.pending.as_ref().map(|pending| pending.approval_id.as_str());
         match self.live.voice_approvals.voice_hint(approval_id)? {
             LiveApprovalVoiceHint::Voice => Some(LiveVoiceApprovalMode::Voice),
@@ -180,6 +196,12 @@ impl ApprovalsHost for App {
 }
 
 impl App {
+    /// The approval card's state of the paired computer's chat on screen.
+    pub(crate) fn remote_approvals(&self) -> Option<&ApprovalsState> {
+        let shown = crate::peers::active_peer_route(self).is_some() && self.peers.remote_ui.pane.is_some();
+        shown.then_some(&self.peers.remote_ui.approvals)
+    }
+
     /// Counts one plain "Allow once" of a card Auto would have judged (`chat-pane.tsx`'s
     /// `noteWorkspaceAllow`), before the settled card is dropped.
     pub(crate) fn note_workspace_allow(&mut self, approval_id: &str) {

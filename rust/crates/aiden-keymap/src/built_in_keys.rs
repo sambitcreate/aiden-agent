@@ -102,15 +102,6 @@ pub const BUILT_IN_KEYS: &[BuiltInKey] = &[
         requires_capability: None,
     },
     BuiltInKey {
-        id: "send",
-        title: "Send / new line",
-        description: "In the message box.",
-        keys: &["Return", "Shift+Return"],
-        also_keys: &[],
-        section: BuiltInKeySection::InAChat,
-        requires_capability: None,
-    },
-    BuiltInKey {
         id: "slash",
         title: "Slash commands",
         description: "Type / at the start of the message box.",
@@ -394,8 +385,8 @@ mod tests {
 
     #[test]
     fn built_in_keys_match_sections_and_v0_1_filter() {
-        assert_eq!(BUILT_IN_KEYS.len(), 37);
-        assert_eq!(v0_1_built_in_keys().len(), 17);
+        assert_eq!(BUILT_IN_KEYS.len(), 36);
+        assert_eq!(v0_1_built_in_keys().len(), 16);
         assert!(v0_1_built_in_keys().iter().all(|k| k.requires_capability.is_none()));
         assert_eq!(OTHER_MODELS_SHORTCUT, "Command+L");
     }

@@ -76,6 +76,7 @@ Cross-cutting behavior every Rust route must keep:
 
 - `Origin` header present → `403 invalid_request` "Browser-origin requests are not accepted by Aiden Remote." (`:3113-3119`).
 - Base path `/api/aiden/v1`; URL ≤2,048; JSON request ≤1 MiB (files 6 MiB, attachments 12 MiB envelope, avatars 6 MiB, webhooks 16 KiB / 256 KiB) (`:204-206, 1200-1340`).
+- A phone lists a message's PDF by its name as an attachment of kind `text` (`aiden_remote_host::chats::project_attachments`). Main sends kind `document` (`aiden-remote-chats.ts:593-606`), which both phone apps refuse together with the whole chat. Its content is not served.
 - `Authorization: Bearer` + `Aiden-Protocol-Version: 1` on everything except `/health`, pairing, pairing requests and the two webhook families.
 - Response headers `aiden-protocol-version: 1`, `cache-control: no-store`, `cross-origin-resource-policy: same-site`, `referrer-policy: no-referrer`, `x-content-type-options: nosniff` (`:1013-1021`).
 - JSON responses serialized and size-checked before headers (>1 MiB → `413 payload_too_large`); successful GETs get weak ETag `W/"<b64url sha256(body)>"`, `304` on `If-None-Match`, gzip when `Accept-Encoding` allows and body ≥1,024 B (`:1031-1113`).
