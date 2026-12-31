@@ -329,6 +329,47 @@ fn the_home_frame_lands_on_the_page_shown_when_the_card_is_answered() {
     assert_ne!(field(&home, "pageId"), Some("page-1"), "{home:?}");
 }
 
+/// rust-only (`scaffoldPage: () => ({ pages: designPages })`, `llm-client.ts`): Aiden's own app lands on
+/// the page its turn works on, also when the person looks at another page by then
+#[test]
+fn aidens_home_frame_stays_on_the_page_the_message_was_sent_from() {
+    let mut app = linked(&[]);
+    seed(&app, "design-mock-empty");
+    open_design_chat(&mut app, DESIGN_CHAT);
+    wait_chip(&mut app, "Connect", 20_000);
+    let scenario = start_turn(&mut app, "Mock test: start a design app.", vec![scaffold_call()]);
+    let card = wait_scaffold_card(&mut app, STARTER_QUESTION);
+    app.click_button("Page: Page 1");
+    app.click_role("menuitem", "New page");
+    app.wait_until("the second page", |a| a.button("Page: Page 2").is_some());
+    app.advance_clock(1_500);
+    press_button(&mut app, &card, "Add design app");
+    let home = only_frame(&mut app, "/");
+    assert_eq!(field(&home, "pageId"), Some("page-1"), "{home:?}");
+    wait_turn(&mut app, &scenario, 90_000);
+}
+
+/// rust-only: a page that Aiden added and showed in the turn is the turn's page from then on
+#[test]
+fn aidens_home_frame_lands_on_the_page_aiden_showed_in_the_turn() {
+    let mut app = linked(&[]);
+    seed(&app, "design-mock-empty");
+    open_design_chat(&mut app, DESIGN_CHAT);
+    wait_chip(&mut app, "Connect", 20_000);
+    let add = call("canvas_page", &json!({ "action": "add", "name": "Mobile" }));
+    let scenario = start_turn(&mut app, "Mock test: a page and a design app.", vec![add, scaffold_call()]);
+    let card = wait_scaffold_card(&mut app, STARTER_QUESTION);
+    app.wait_until("Aiden's page", |a| a.button("Page: Mobile").is_some());
+    app.click_button("Page: Mobile");
+    app.click_role("menuitemradio", "Page 1, This chat");
+    app.wait_until("the first page", |a| a.button("Page: Page 1").is_some());
+    app.advance_clock(1_500);
+    press_button(&mut app, &card, "Add design app");
+    let home = only_frame(&mut app, "/");
+    assert!(field(&home, "pageId").is_some_and(|page| page != "page-1"), "{home:?}");
+    wait_turn(&mut app, &scenario, 90_000);
+}
+
 /// `gate: workspaceMutationGate` (`design-canvas/main.ts:453`): nothing is written into a workspace
 /// that is being changed or deleted.
 #[test]

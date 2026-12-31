@@ -728,8 +728,9 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
                     views: Some(views),
                     chat_id: input.chat_id.clone(),
                     message: msg_view,
-                    // The person may have gone to another page while the card waited.
-                    prefer_kept_view: true,
+                    // The person may have gone to another page while the card waited; Aiden's own
+                    // app stays on the page its turn works on.
+                    prefer_kept_view: by_person,
                 },
             );
             let outcome = place_mock_home(
