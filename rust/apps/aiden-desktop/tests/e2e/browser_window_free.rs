@@ -24,7 +24,7 @@ while IFS= read -r line; do
   tab=${line#*\"tabId\":\"}; tab=${tab%%\"*}
   case "$method" in
     create_page) hold create; reply "$info"
-      case "$line" in *popup*) page popup 'Opened page' ;; *) page slow 'Slow page' ;; esac ;;
+      case "$line" in */popup*) page popup 'Opened page' ;; *) page slow 'Slow page' ;; esac ;;
     # The page's script opens a window as the page loads again.
     reload) reply "$info"; page slow 'Slow page'; event popup '"url":"http://127.0.0.1:9/popup"' ;;
     go_back) hold back; reply "$info"; page before 'Page before' ;;

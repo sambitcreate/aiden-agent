@@ -18,7 +18,8 @@ use crate::handlers::{
     TabFindHandler, TabLifeSpanHandler, TabLoadHandler, TabMeta, TabPermissionHandler, TabRenderHandler,
     TabRequestHandler, ViewRectState, bgra_to_png,
 };
-use crate::keys::{MenuEdit, cef_mods, menu_edit, send_key};
+use crate::keys::{cef_mods, menu_edit, send_key};
+use crate::popups::PopupSource;
 use crate::protocol::{DownloadInfo, EnginePageInfo, WireCookie};
 use deferred::{Deferred, PendingCommand};
 
@@ -54,6 +55,8 @@ pub struct ManagedTab {
     pub runtime_sessions: std::collections::HashSet<String>,
     /// What the engine last told Chromium (`CefBrowserHost::WasHidden`).
     pub hidden: bool,
+    /// What the windows its page opens take over from it, if it may open any.
+    popups: Option<Arc<PopupSource>>,
 }
 
 impl ManagedTab {
@@ -93,7 +96,7 @@ pub struct EngineManager {
     /// NOTE O-browser13: the host's guest identity, for requests no tab owns (service workers).
     guest_identity: crate::handlers::SharedGuestHeaders,
     /// File-preview grants the host serves (`preview_grants_set`), read by every tab's requests.
-    preview_grants: crate::handlers::PreviewGrants,
+    preview_grants: crate::preview_headers::PreviewGrants,
     /// Running recordings by tab id (`tab.recording` in service.ts).
     recordings: HashMap<String, RecordingSession>,
     /// A recording the five-minute limit stopped; the next `record_stop` returns it.
@@ -198,7 +201,7 @@ impl EngineManager {
             retired_contexts: HashMap::new(),
             default_context: None,
             guest_identity: Arc::default(),
-            preview_grants: crate::handlers::PreviewGrants::default(),
+            preview_grants: crate::preview_headers::PreviewGrants::default(),
             recordings: HashMap::new(),
             auto_stopped: HashMap::new(),
             isolated_worlds: HashMap::new(),
@@ -291,7 +294,7 @@ impl EngineManager {
     }
 
     pub fn pump_once() {
-        cef::do_message_loop_work();
+        crate::cef_runtime::pump_chromium();
         #[cfg(target_os = "macos")]
         crate::mac_app::pump_run_loop(0.004);
         #[cfg(not(target_os = "macos"))]
@@ -511,6 +514,10 @@ impl EngineManager {
     /// Dispatch a single unified NDJSON RPC request. Returns `(response, should_continue)`.
     pub fn handle_rpc(&mut self, method: &str, params: Value) -> (Result<Value, String>, bool) {
         self.before_request(method, &params);
+        crate::cef_runtime::with_pool(|| self.answer(method, params))
+    }
+
+    fn answer(&mut self, method: &str, params: Value) -> (Result<Value, String>, bool) {
         match method {
             "hello" => {
                 if let Some(sf) = params.get("softwareFrames").and_then(Value::as_bool) {
@@ -560,7 +567,7 @@ impl EngineManager {
             "clear_site" => (self.cmd_clear_site(params), true),
             "private_session_clear" => (self.cmd_private_session_clear(params), true),
             "preview_grants_set" => {
-                let grants: Vec<crate::handlers::PreviewGrant> =
+                let grants: Vec<crate::preview_headers::PreviewGrant> =
                     params.get("grants").cloned().and_then(|g| serde_json::from_value(g).ok()).unwrap_or_default();
                 *self.preview_grants.lock().unwrap_or_else(|e| e.into_inner()) = grants;
                 (Ok(json!({ "ok": true })), true)
@@ -586,6 +593,7 @@ impl EngineManager {
                 true,
             ),
             "devtools_state" => (self.with_tab(&params, |tab| json!({ "open": tab.host.has_dev_tools() == 1 })), true),
+            "close_popup" | "stop_popup" => (crate::popups::command(method, &params), true),
             "shutdown" => {
                 // Cookie stores are written lazily: flush before CEF goes away.
                 let flushed = crate::cookies::flush_all(self.private_contexts.values());
@@ -616,6 +624,9 @@ impl EngineManager {
             "test_windows" => {
                 let (windows, on_screen) = crate::mac_app::own_windows();
                 Ok(json!({ "devTools": crate::dev_tools::windows(), "windows": windows, "onScreen": on_screen }))
+            }
+            "test_popups" | "test_popup_cdp" | "test_popup_key" => {
+                crate::popups::test_hook(method, params, self.next_cdp_id.fetch_add(1, Ordering::Relaxed))
             }
             // `guest.emit = …` holding the listed notification kinds.
             "test_hold_nav" => {
@@ -798,7 +809,7 @@ impl EngineManager {
         let deferred_load = init_script.is_some() || sign_in_user_agent.is_some() || guest_override.is_some();
 
         if let Some(old) = self.tabs.remove(&tab_id) {
-            old.host.close_browser(1);
+            old.close();
         }
 
         let view_state = Arc::new(Mutex::new(ViewRectState { width_pt, height_pt, scale }));
@@ -831,13 +842,23 @@ impl EngineManager {
             reach,
             Arc::clone(&meta),
             self.sink.clone(),
-            workspace_id,
+            workspace_id.clone(),
             Arc::clone(&self.preview_grants),
             guest_override.as_ref().and_then(crate::handlers::GuestHeaders::from_override),
         );
         let permission = TabPermissionHandler::new();
         let jsdialog = TabDialogHandler::new();
-        let life_span = TabLifeSpanHandler::new(tab_id.clone(), Some(self.sink.clone()));
+        let popups = (params.get("popupWindows").and_then(Value::as_bool) == Some(true)).then(|| {
+            PopupSource::new(
+                tab_id.clone(),
+                workspace_id.clone(),
+                Arc::clone(&self.preview_grants),
+                guest_override.clone(),
+                sign_in_user_agent.clone(),
+                self.sink.clone(),
+            )
+        });
+        let life_span = TabLifeSpanHandler::new(tab_id.clone(), Some(self.sink.clone()), popups.clone());
         let download = TabDownloadHandler::new(
             tab_id.clone(),
             self.downloads_dir.clone(),
@@ -932,6 +953,7 @@ impl EngineManager {
             runtime_sessions: std::collections::HashSet::new(),
             background_throttling: true,
             hidden: false,
+            popups,
         };
         if let Some(app) = params.get("appearance").and_then(Value::as_str) {
             self.apply_appearance(&managed, app);
@@ -1143,7 +1165,7 @@ impl EngineManager {
         self.favicon_loads.remove(tab_id);
         self.lifecycle.forget(tab_id);
         if let Some(tab) = self.tabs.remove(tab_id) {
-            tab.host.close_browser(1);
+            tab.close();
             for _ in 0..8 {
                 Self::pump_once();
             }
@@ -1691,14 +1713,7 @@ impl EngineManager {
             && let Some(edit) = text.and_then(|key| menu_edit(key, mods))
             && let Some(frame) = tab.browser.focused_frame()
         {
-            match edit {
-                MenuEdit::SelectAll => frame.select_all(),
-                MenuEdit::Copy => frame.copy(),
-                MenuEdit::Cut => frame.cut(),
-                MenuEdit::Paste => frame.paste(),
-                MenuEdit::Undo => frame.undo(),
-                MenuEdit::Redo => frame.redo(),
-            }
+            edit.apply(&frame);
         }
         Ok(json!({ "ok": true }))
     }

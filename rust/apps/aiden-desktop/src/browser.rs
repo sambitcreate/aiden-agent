@@ -244,6 +244,7 @@ impl App {
     pub fn browser_live_tick(&mut self, tx: &mut Tx) -> bool {
         // NOTE O-browser6: a page's `window.open` / `target=_blank` (`setWindowOpenHandler`): a new
         // shown tab owned per `resolveBrowserPopupPresentation`, or the system browser.
+        self.services.browser.follow_popup_windows();
         for outcome in self.services.browser.open_engine_popups() {
             if let aiden_browser::engine::BrowserPopupOutcome::External(url) = outcome {
                 drop(crate::links::open_external(self, &url));

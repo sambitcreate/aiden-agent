@@ -1017,7 +1017,7 @@ impl EngineManager {
             DesignRequestHandler::new(Arc::clone(&shared), Arc::clone(&meta)),
             TabPermissionHandler::new(),
             TabDialogHandler::new(),
-            TabLifeSpanHandler::new(tab_id.clone(), None),
+            TabLifeSpanHandler::new(tab_id.clone(), None, None),
             NoDownloads::new(),
             TabFindHandler::new(
                 tab_id.clone(),
@@ -1081,6 +1081,7 @@ impl EngineManager {
             frames,
             runtime_sessions: HashSet::new(),
             hidden: false,
+            popups: None,
         };
         let frame = managed.browser.main_frame().ok_or("CEF browser has no main frame")?;
         self.design.shared.insert(tab_id.clone(), shared);

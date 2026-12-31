@@ -307,7 +307,7 @@ impl EngineManager {
             ),
             TabPermissionHandler::new(),
             TabDialogHandler::new(),
-            TabLifeSpanHandler::new(tab_id.clone(), None),
+            TabLifeSpanHandler::new(tab_id.clone(), None, None),
             NoDownloads::new(),
             TabFindHandler::new(
                 tab_id.clone(),
@@ -361,6 +361,7 @@ impl EngineManager {
                 frames,
                 runtime_sessions: HashSet::new(),
                 hidden: false,
+                popups: None,
             },
         );
         frame.load_url(Some(&CefString::from(document.as_str())));

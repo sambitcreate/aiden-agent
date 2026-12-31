@@ -37,6 +37,21 @@ pub enum MenuEdit {
     Redo,
 }
 
+impl MenuEdit {
+    /// Carries the command out in `frame`.
+    pub fn apply(self, frame: &cef::Frame) {
+        use cef::ImplFrame as _;
+        match self {
+            Self::SelectAll => frame.select_all(),
+            Self::Copy => frame.copy(),
+            Self::Cut => frame.cut(),
+            Self::Paste => frame.paste(),
+            Self::Undo => frame.undo(),
+            Self::Redo => frame.redo(),
+        }
+    }
+}
+
 /// What ⌘ with `key` edits. On macOS a page leaves these keys to the app's Edit menu, which a page
 /// drawn off screen has none of; on other systems the page handles them itself.
 pub fn menu_edit(key: &str, modifiers: u32) -> Option<MenuEdit> {

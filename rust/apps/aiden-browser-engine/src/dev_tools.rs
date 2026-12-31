@@ -3,7 +3,7 @@
 //!
 //! CEF 156 shows DevTools in a window of its own, whatever the window info asks for; an engine a
 //! test starts keeps it off the screen (`mac_app::keep_windows_off_screen`). It is the only kind of
-//! window this engine has that Chromium counts as a browser window. So closing one, or the tab it
+//! window this engine has that Chromium counts as a browser window (`popups.rs` has the other kind). So closing one, or the tab it
 //! inspects, looked like the last window closing: Chromium began to exit and ended the renderer of
 //! every tab without telling CEF. The pages stayed on screen, frozen, and no script answered again.
 //!
@@ -108,8 +108,8 @@ pub fn windows() -> usize {
     WINDOWS.with_borrow(Vec::len)
 }
 
-/// Closes every DevTools window and every tab in `hosts`, and gives Chromium the time to finish with
-/// them and with the cookie stores `flushed` stands for.
+/// Closes every DevTools window, every window a page opened and every tab in `hosts`, and gives
+/// Chromium the time to finish with them and with the cookie stores `flushed` stands for.
 pub fn close_all(hosts: &[BrowserHost], flushed: &[Arc<AtomicBool>]) {
     let leave_by = Instant::now() + LEAVING_LIMIT;
     LEAVE_BY.set(Some(leave_by));
@@ -119,6 +119,7 @@ pub fn close_all(hosts: &[BrowserHost], flushed: &[Arc<AtomicBool>]) {
             host.close_browser(1);
         }
     }
+    crate::popups::close_all();
     for host in hosts {
         host.close_browser(1);
     }
@@ -128,7 +129,7 @@ pub fn close_all(hosts: &[BrowserHost], flushed: &[Arc<AtomicBool>]) {
         slices += 1;
         let saved = flushed.iter().all(|done| done.load(Ordering::Acquire));
         let now = Instant::now();
-        if (slices >= SETTLING_SLICES && windows() == 0 && saved)
+        if (slices >= SETTLING_SLICES && windows() == 0 && crate::popups::count() == 0 && saved)
             || (now >= leave_by && (saved || now >= leave_by + COOKIE_GRACE))
         {
             break;
@@ -150,10 +151,13 @@ wrap_task! {
     }
 }
 
-/// Lets go of the hold, if DevTools was ever open. `false`: a window or the hold is still there after
-/// the time for it, and `cef::shutdown` would abort. The release is a task because Chromium takes it
+/// Lets go of the hold, if DevTools was ever open. `false`: a window (of either kind) or the hold is
+/// still there after the time for it, and `cef::shutdown` would abort. The release is a task because Chromium takes it
 /// only inside its message loop, and it runs here because CEF ignores it once `cef::shutdown` began.
 pub fn release() -> bool {
+    if crate::popups::count() > 0 {
+        return false;
+    }
     if !HELD.get() {
         return true;
     }
@@ -168,10 +172,10 @@ pub fn release() -> bool {
         if Instant::now() >= leave_by {
             return false;
         }
-        cef::do_message_loop_work();
+        crate::cef_runtime::pump_chromium();
     }
     for _ in 0..SETTLING_SLICES {
-        cef::do_message_loop_work();
+        crate::cef_runtime::pump_chromium();
     }
     true
 }

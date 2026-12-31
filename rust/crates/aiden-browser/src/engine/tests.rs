@@ -130,6 +130,7 @@ fn a_sidecar_with_no_binary_reports_unavailable_without_starting() {
         page_updates: Arc::new(Mutex::new(HashMap::new())),
         favicons: Arc::new(Mutex::new(HashMap::new())),
         popups: Arc::new(Mutex::new(Vec::new())),
+        popup_windows: Arc::default(),
         guest_events: Arc::new(Mutex::new(HashMap::new())),
         design_handler: Arc::default(),
         nav_events: Arc::new(Mutex::new(HashMap::new())),

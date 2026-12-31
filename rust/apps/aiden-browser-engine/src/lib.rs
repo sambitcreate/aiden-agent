@@ -31,6 +31,8 @@ mod mac_app;
 #[cfg(target_os = "macos")]
 pub mod mp4_writer;
 mod page_reach;
+mod popups;
+mod preview_headers;
 mod profile;
 pub mod protocol;
 
@@ -193,7 +195,7 @@ pub fn run() -> i32 {
 
         let now = Instant::now();
         if now >= next_pump {
-            cef::do_message_loop_work();
+            cef_runtime::pump_chromium();
             let step = if manager.has_tabs() { Duration::from_millis(8) } else { Duration::from_millis(40) };
             next_pump = Instant::now() + step;
         }
