@@ -541,6 +541,99 @@ final class AidenSearchModelTests: XCTestCase {
         XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
     }
 
+    /// A machine that answered once and then fails keeps its hits on screen,
+    /// and is named as one that couldn't be searched.
+    func testAMachineThatFailsWhenAskedAgainKeepsItsHitsAndIsNamed() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        await runToEnd(model)
+
+        desk.fail("studio", "scout")
+        elapsed = AidenSearchModel.answerLifetime + 1
+        await runToEnd(model)
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+        XCTAssertEqual(model.unsearchedMachines, ["Studio Mac"])
+        XCTAssertFalse(model.isSearchingBots)
+    }
+
+    /// Stopped while it asks again, a search every machine had answered still
+    /// has something to show for each, so it doesn't go back to the skeleton.
+    func testASettledSearchStoppedWhileAskingAgainStaysSettled() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        await runToEnd(model)
+
+        elapsed = AidenSearchModel.answerLifetime + 1
+        let again = await startRun(model)
+        again.cancel()
+        await again.value
+        XCTAssertFalse(model.isSearchingBots)
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+
+        // It was never answered, so the next run asks without waiting for expiry.
+        await runToEnd(model)
+        XCTAssertEqual(desk.asks, ["studio: scout", "studio: scout"])
+    }
+
+    /// The last machine going away during the debounce leaves nothing to wait
+    /// for, and one that connects after that is asked at once.
+    func testEveryMachineLeavingDuringTheDebounceSettlesTheSearch() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        let run = await startRun(model)
+        machineList = [machine("studio", "Studio Mac", isConnected: false)]
+        pastDebounce()
+        await run.value
+        XCTAssertEqual(desk.asks, [])
+        XCTAssertEqual(model.unsearchedMachines, ["Studio Mac"])
+
+        machineList = [machine("studio", "Studio Mac")]
+        XCTAssertFalse(model.isSearchingBots)
+        await runToEnd(model)
+        XCTAssertEqual(desk.asks, ["studio: scout"])
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+        XCTAssertEqual(model.unsearchedMachines, [])
+    }
+
+    /// An answer that lands though its run was cancelled still shows; the
+    /// search stays unsettled, because another machine's may have been lost.
+    func testAnAnswerThatOutlivesACancelledRunStillShows() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.hold("studio", "scout", ignoringCancellation: true)
+        let model = makeModel()
+        model.query = "scout"
+        let run = await startRun(model)
+        pastDebounce()
+        await settle("asked") { desk.asks.count == 1 }
+        run.cancel()
+        desk.release("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        await run.value
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+        XCTAssertTrue(model.isSearchingBots)
+    }
+
+    /// Bookkeeping and an unchanged answer redraw nothing.
+    func testAnAnswerThatStandsRedrawsNothing() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        await runToEnd(model)
+
+        let redraws = RedrawCount()
+        withObservationTracking {
+            _ = (model.bots, model.unsearchedMachines, model.isSearchingBots)
+        } onChange: { redraws.value += 1 }
+        await model.run()
+        XCTAssertEqual(redraws.value, 0)
+    }
+
     func testTheDebounceWaitsForTheLastKeystroke() async {
         machineList = [machine("studio", "Studio Mac")]
         let model = makeModel()
@@ -1045,6 +1138,10 @@ private extension ISO8601DateFormatter {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }()
+}
+
+private final class RedrawCount: @unchecked Sendable {
+    var value = 0
 }
 
 /// The query items of the last request a reply closure saw.
