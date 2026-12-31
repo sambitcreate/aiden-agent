@@ -1,5 +1,5 @@
 //! A Bot's two models in its Settings: a model that reads text only gets one for photos, a model that
-//! reads images needs none, and "Use recommended" saves both (`renderer/main/bots/bot-advanced.tsx`
+//! reads images needs none, and "Use recommended" changes both. Each waits for Save (`renderer/main/bots/bot-advanced.tsx`
 //! 221-250 and 266-273, `bot-model-choice.ts`).
 
 use aiden_e2e::{AppHarness, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
@@ -43,6 +43,19 @@ fn second_service(app: &mut AppHarness, waits_for_a_key: bool) {
     });
 }
 
+/// Without its key the second service offers nothing, so the local model is the first one, which is the
+/// recommended one, whatever order this profile has.
+fn recommend_the_local_model(app: &mut AppHarness) {
+    second_service(app, true);
+    press(app, MODEL);
+    app.wait_until("its models to leave the list", |a| {
+        let options = a.h.all_by_role("option");
+        !options.is_empty() && !options.iter().any(|option| option.name().is_some_and(|name| name.starts_with("eyes")))
+    });
+    app.press("Escape");
+    app.wait_until("something to change", |a| a.h.by_key(RECOMMENDED).is_some_and(|n| !n.info.disabled));
+}
+
 /// The Bot's model and its model for photos, as saved.
 fn saved(app: &AppHarness) -> (Option<String>, Option<String>) {
     let store = &app.state().services.bots.runtime.capability_store;
@@ -66,10 +79,15 @@ fn pick(app: &mut AppHarness, picker: &str, model: &str) {
     press(app, picker);
     app.click_starting("option", model);
     app.h.settle();
-    saving_ends(app);
 }
 
-fn saving_ends(app: &mut AppHarness) {
+fn pick_and_save(app: &mut AppHarness, picker: &str, model: &str) {
+    pick(app, picker, model);
+    save(app);
+}
+
+fn save(app: &mut AppHarness) {
+    app.click_button("Save");
     app.wait_until("the save", |a| !a.state().bots_ui.advanced.saving);
 }
 
@@ -80,39 +98,63 @@ fn has(model: &str, photos: Option<&str>) -> (Option<String>, Option<String>) {
 #[test]
 fn a_model_that_reads_text_only_gets_one_for_photos_and_one_that_reads_images_drops_it() {
     let mut app = settings();
-    pick(&mut app, MODEL, "eyes");
+    pick_and_save(&mut app, MODEL, "eyes");
     assert_eq!(saved(&app), has("eyes", None));
     assert!(app.h.by_key(PHOTOS).is_none(), "no second model to choose");
 
-    pick(&mut app, MODEL, "words");
+    pick_and_save(&mut app, MODEL, "words");
     assert_eq!(saved(&app), has("words", Some("eyes")));
     let shown = app.h.by_key(PHOTOS).expect("the model for photos").info.path + "/";
     assert!(app.h.elements().iter().any(|e| e.path.starts_with(&shown) && e.text.as_deref() == Some("eyes")));
 
     // The model for photos can be another one, which leaves the Bot's model alone.
-    pick(&mut app, PHOTOS, E2E_MODEL_DISPLAY_NAME);
+    pick_and_save(&mut app, PHOTOS, E2E_MODEL_DISPLAY_NAME);
     assert_eq!(saved(&app), has("words", Some(E2E_MODEL_ID)));
 
-    pick(&mut app, MODEL, "eyes");
+    pick_and_save(&mut app, MODEL, "eyes");
     assert_eq!(saved(&app), has("eyes", None));
 }
 
 #[test]
 fn use_recommended_takes_the_model_for_photos_away_and_is_done() {
     let mut app = settings();
-    pick(&mut app, MODEL, "words");
+    pick_and_save(&mut app, MODEL, "words");
     assert_eq!(saved(&app), has("words", Some("eyes")));
-    // Without its key that service offers nothing, so the local model is the first one.
-    second_service(&mut app, true);
-    press(&mut app, MODEL);
-    app.wait_until("its models to leave the list", |a| {
-        let options = a.h.all_by_role("option");
-        !options.is_empty() && !options.iter().any(|option| option.name().is_some_and(|name| name.starts_with("eyes")))
-    });
-    app.press("Escape");
-    app.wait_until("something to change", |a| a.h.by_key(RECOMMENDED).is_some_and(|n| !n.info.disabled));
+    recommend_the_local_model(&mut app);
     press(&mut app, RECOMMENDED);
-    saving_ends(&mut app);
+    save(&mut app);
     assert_eq!(saved(&app), has(E2E_MODEL_ID, None));
     assert!(app.h.by_key(RECOMMENDED).expect("the button").info.disabled, "nothing is left to change");
+}
+
+/// `onChange` and `revert` (renderer/main/bots/bot-advanced.tsx:222, 267 and 1016): a pick waits for Save.
+#[test]
+fn a_picked_model_waits_for_save_and_revert_takes_it_back() {
+    let mut app = settings();
+    pick_and_save(&mut app, MODEL, "eyes");
+    let shown = |app: &AppHarness, model: &str| {
+        let picker = app.h.by_key(MODEL).expect("the model").info.path + "/";
+        app.h.elements().iter().any(|e| e.path.starts_with(&picker) && e.text.as_deref() == Some(model))
+    };
+    pick(&mut app, MODEL, "words");
+    assert!(shown(&app, "words") && app.h.by_key(PHOTOS).is_some());
+    assert_eq!(saved(&app), has("eyes", None), "nothing is saved yet");
+    app.click_button("Revert");
+    app.h.settle();
+    assert!(shown(&app, "eyes") && app.h.by_key(PHOTOS).is_none());
+    assert!(app.role("region", "Unsaved changes").is_none());
+    assert_eq!(saved(&app), has("eyes", None));
+
+    // The saved one picked again is no change.
+    pick(&mut app, MODEL, "words");
+    pick(&mut app, MODEL, "eyes");
+    assert!(app.role("region", "Unsaved changes").is_none());
+
+    recommend_the_local_model(&mut app);
+    assert!(app.role("region", "Unsaved changes").is_none(), "nothing is picked yet");
+    press(&mut app, RECOMMENDED);
+    assert!(app.role("region", "Unsaved changes").is_some());
+    assert_eq!(saved(&app), has("eyes", None), "Use recommended waits too");
+    save(&mut app);
+    assert_eq!(saved(&app), has(E2E_MODEL_ID, None));
 }

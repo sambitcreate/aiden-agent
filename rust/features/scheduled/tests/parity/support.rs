@@ -39,6 +39,7 @@ pub struct MockView {
     pub preview: Vec<i64>,
     /// `findSources`.
     pub sources: Option<Result<ConnectorSourceList, String>>,
+    pub source_runs: Vec<u64>,
     pub sources_calls: usize,
     pub now: i64,
     pub paused: Vec<String>,
@@ -123,9 +124,12 @@ impl ScheduledViewHost for MockView {
     ) -> Result<PreparedScript, String> {
         self.prepare.clone().unwrap_or_else(|| Err("Could not prepare this script for review.".to_owned()))
     }
-    fn scheduled_find_connector_sources(&mut self) -> Result<ConnectorSourceList, String> {
+    fn scheduled_start_find_connector_sources(&mut self, run: u64) {
         self.sources_calls += 1;
-        self.sources.clone().unwrap_or_else(|| Err("Aiden couldn't list sources.".to_owned()))
+        self.source_runs.push(run);
+        if let Some(result) = self.sources.clone() {
+            self.scheduled_editor_action(EditorAction::SourcesFound { run, result });
+        }
     }
     fn scheduled_trigger_link_state(&mut self, _task_id: &str) -> Result<TaskLinkStateView, String> {
         self.link_state_calls += 1;

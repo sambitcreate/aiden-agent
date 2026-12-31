@@ -21,12 +21,11 @@ use crate::attachment_intake::{
     skipped_copy,
 };
 
-/// Takes files dropped on or pasted into the message box on screen. A box that can't send now
-/// takes none, like its paperclip.
+/// Takes files dropped on or pasted into the message box on screen, also while it can't send yet.
 pub(super) fn receive(app: &mut App, incoming: BotIncomingFiles<'_>) {
     detach(app);
     match open_box(app) {
-        Some(DesktopBotsRoute::Bot { bot_id }) if !app.bots_ui.chat_pane.composer_blocked() => match incoming {
+        Some(DesktopBotsRoute::Bot { bot_id }) => match incoming {
             BotIncomingFiles::Dropped(paths) => attach_bot_files(app, &bot_id, paths, "dropped"),
             BotIncomingFiles::Pasted { files, picture } => {
                 attach_bot_files(app, &bot_id, files, "dropped");
@@ -35,9 +34,7 @@ pub(super) fn receive(app: &mut App, incoming: BotIncomingFiles<'_>) {
                 }
             }
         },
-        Some(DesktopBotsRoute::RemoteBot { host_id, bot_id })
-            if app.bots_ui.remote_bot.as_ref().is_some_and(|active| !active.state.composer_blocked()) =>
-        {
+        Some(DesktopBotsRoute::RemoteBot { host_id, bot_id }) => {
             let (paths, picture) = match incoming {
                 BotIncomingFiles::Dropped(paths) => (paths, None),
                 BotIncomingFiles::Pasted { files, picture } => (files, picture),

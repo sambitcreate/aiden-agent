@@ -1,4 +1,6 @@
-//! Messages a connector's app sends for the person.
+//! Messages a connector's app sends for the person, and what tells a message's files from others.
+
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use super::*;
 
@@ -21,5 +23,15 @@ impl BotChatPaneState {
             Some((prev_text, prev_identity, prev_id)) if prev_text == text && prev_identity == identity => prev_id,
             _ => self.mint_uuid(),
         }
+    }
+
+    /// Tells the staged files from others by what is in them: every pasted picture has the same name.
+    pub(super) fn attachments_identity(&self) -> String {
+        let mut content = DefaultHasher::new();
+        for file in &self.attachments {
+            (&file.data, &file.path).hash(&mut content);
+        }
+        let names = self.attachment_names.join("|");
+        format!("photos:{}:{names}:{:x}", self.attached_photos, content.finish())
     }
 }

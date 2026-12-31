@@ -155,12 +155,12 @@ pub(crate) fn start_codemode_test(app: &mut App, target: CodemodeTarget, run: u6
 
 /// **Find sources** (`schedule:trigger-connector:find-sources`) over the connections that are open
 /// already (`findTaskConnectorSources`). Each Mail connector answers in its own time.
-pub(crate) fn start_find_sources(app: &mut App) {
+pub(crate) fn start_find_sources(app: &mut App, run: u64) {
     in_background(
         app,
         |scheduler| async move { Ok(scheduler.connectors.find_sources().await) },
-        |app, found| {
-            let found = found.map(|list| ConnectorSourceList {
+        move |app, found| {
+            let result = found.map(|list| ConnectorSourceList {
                 choices: list
                     .choices
                     .into_iter()
@@ -175,7 +175,7 @@ pub(crate) fn start_find_sources(app: &mut App) {
                     .collect(),
                 unavailable_reasons: list.unavailable_reasons,
             });
-            app.scheduled_editor_action(EditorAction::SourcesFound(found));
+            app.scheduled_editor_action(EditorAction::SourcesFound { run, result });
         },
     );
 }

@@ -68,9 +68,10 @@ fn files_go_to_the_message_box_of_the_bot_on_screen() {
     assert_eq!(names, ["notes.txt"]);
     assert!(h.state().composer.attachments.is_empty(), "not to a message box that is not shown");
 
-    // A paused Bot takes no message, and so no files.
+    // A paused Bot takes no message yet, but files can be got ready for it: `attachDisabled`
+    // (renderer/components/composer.tsx:3074) does not ask whether the message can be sent.
     shown(&mut h, 2, BotSessionState::Paused { since: 1, by: "phone".to_owned(), interrupted: None }, &["First ask"]);
-    assert!(!offered(&h, CommandId::ComposerAttach));
+    assert!(offered(&h, CommandId::ComposerAttach));
 }
 
 #[test]

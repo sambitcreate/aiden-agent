@@ -231,10 +231,11 @@ pub enum EditorAction {
         run: u64,
         result: Result<Vec<McpPushEventDescriptor>, String>,
     },
-    /// Find sources started.
-    FindingSources,
-    /// Find sources finished.
-    SourcesFound(Result<ConnectorSourceList, String>),
+    /// Find sources finished; the answer to another run or another editor is dropped.
+    SourcesFound {
+        run: u64,
+        result: Result<ConnectorSourceList, String>,
+    },
 }
 
 /// The open editor (`ScheduledTaskEditor`'s state).
@@ -263,7 +264,8 @@ pub struct ScheduledEditorState {
     pub connector_sources: Option<ConnectorSourceList>,
     pub connector_error: Option<String>,
     /// Find sources is at work.
-    pub finding_sources: bool,
+    /// The Find sources under way.
+    pub finding_sources: Option<u64>,
     pub scripts: Vec<String>,
     pub name: TextEdit,
     pub prompt: TextEdit,
@@ -899,13 +901,11 @@ pub fn apply(st: &mut ScheduledViewState, now_ms: i64, action: EditorAction) {
             }
             return;
         }
-        EditorAction::FindingSources => {
-            ed.finding_sources = true;
-            ed.connector_error = None;
-            return;
-        }
-        EditorAction::SourcesFound(result) => {
-            ed.finding_sources = false;
+        EditorAction::SourcesFound { run, result } => {
+            if ed.finding_sources != Some(run) {
+                return;
+            }
+            ed.finding_sources = None;
             match result {
                 Ok(list) => {
                     ed.connector_sources = Some(list);
@@ -1276,6 +1276,18 @@ pub fn run_codemode_test<H: ScheduledViewHost + ?Sized>(h: &mut H, target: Codem
     let run = next_run();
     *ed.test_mut(target) = CodemodeTest { running: Some(run), ..CodemodeTest::default() };
     h.scheduled_start_codemode_test(target, run, input);
+}
+
+/// Find sources: the mailboxes and calendars a task can watch.
+pub fn find_sources<H: ScheduledViewHost + ?Sized>(h: &mut H) {
+    let Some(ed) = h.scheduled_view_state_mut().editor.as_mut() else { return };
+    if ed.finding_sources.is_some() {
+        return;
+    }
+    let run = next_run();
+    ed.finding_sources = Some(run);
+    ed.connector_error = None;
+    h.scheduled_start_find_connector_sources(run);
 }
 
 /// Load events: what the chosen MCP server says it can push.

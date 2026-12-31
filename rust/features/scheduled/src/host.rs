@@ -572,16 +572,10 @@ pub trait ScheduledViewHost: 'static {
     ) -> Result<crate::editor::PreparedScript, String> {
         Err("Could not prepare this script for review.".to_owned())
     }
-    /// Find sources for a connected-app trigger (`schedule:findTriggerConnectorSources`).
-    fn scheduled_find_connector_sources(&mut self) -> Result<crate::editor::ConnectorSourceList, String> {
-        Err("Aiden couldn't list sources.".to_owned())
-    }
-    /// Find sources away from the window, then answers with
-    /// [`crate::editor::EditorAction::SourcesFound`]: each Mail connector can take seconds.
-    fn scheduled_start_find_connector_sources(&mut self) {
-        let found = self.scheduled_find_connector_sources();
-        self.scheduled_editor_action(crate::editor::EditorAction::SourcesFound(found));
-    }
+    /// Find sources for a connected-app trigger (`schedule:findTriggerConnectorSources`) away from the
+    /// window, then answers with [`crate::editor::EditorAction::SourcesFound`] carrying the same `run`:
+    /// each Mail connector can take seconds.
+    fn scheduled_start_find_connector_sources(&mut self, run: u64);
     /// "Use its own chat" for a task made in a chat (`scheduleApi.useOwnChat`).
     fn scheduled_use_own_chat(&mut self) -> Result<(), String> {
         Err("Couldn’t change where this task posts.".to_owned())

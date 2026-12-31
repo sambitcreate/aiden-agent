@@ -416,7 +416,9 @@ impl GoalLoop {
             self.settle(counted);
             return None;
         }
-        self.write(counted.clone());
+        if !self.write_over(&expected, &counted) {
+            return None;
+        }
 
         let this_c = Arc::clone(self);
         let chat_c = chat_id.to_owned();
@@ -442,20 +444,13 @@ impl GoalLoop {
         if !matches!(result, StartTurnResult::Started { .. }) {
             let counted_ref = GoalRef { id: counted.id.clone(), revision: counted.revision };
             let now = self.deps.now();
-            let (matched, restored_to_write) = {
-                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let cur = st.goals.get(chat_id);
-                match compare_and_set_goal(cur, &counted_ref, |g| goal_round_not_started(g, latest.rounds, now)) {
-                    Some(restored) => {
-                        let changed = cur != Some(&restored);
-                        (true, if changed { Some(restored) } else { None })
-                    }
-                    None => (false, None),
-                }
-            };
-            if let Some(restored) = restored_to_write {
-                self.write(restored);
-            }
+            let mut matched = false;
+            self.change(chat_id, |goal| {
+                let restored =
+                    compare_and_set_goal(Some(goal), &counted_ref, |g| goal_round_not_started(g, latest.rounds, now));
+                matched = restored.is_some();
+                restored
+            });
             if matched {
                 self.relook_when_idle(chat_id, false, false);
             }
@@ -488,36 +483,13 @@ impl GoalLoop {
     }
 
     pub fn window_wanted(&self, chat_id: &str) {
-        let next = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(goal) = st.goals.get(chat_id) else {
-                return;
-            };
-            if goal.status != GoalStatus::Active {
-                return;
-            }
-            let updated = goal_window_wanted(goal, true, self.deps.now());
-            if updated == *goal {
-                return;
-            }
-            updated
-        };
-        self.write(next);
+        let now = self.deps.now();
+        self.change(chat_id, |goal| (goal.status == GoalStatus::Active).then(|| goal_window_wanted(goal, true, now)));
     }
 
     pub fn window_round_started(&self, chat_id: &str) {
-        let next = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(goal) = st.goals.get(chat_id) else {
-                return;
-            };
-            let updated = goal_window_wanted(goal, false, self.deps.now());
-            if updated == *goal {
-                return;
-            }
-            updated
-        };
-        self.write(next);
+        let now = self.deps.now();
+        self.change(chat_id, |goal| Some(goal_window_wanted(goal, false, now)));
     }
 
     pub fn delete_chat(&self, chat_id: &str) {
@@ -697,8 +669,9 @@ impl GoalLoop {
                 return Ok(());
             }
             GoalSettleStep::Skip { goal: skipped } => {
-                if skipped != goal {
-                    self.write(skipped.clone());
+                let seen = GoalRef { id: goal.id.clone(), revision: goal.revision };
+                if skipped != goal && !self.write_over(&seen, &skipped) {
+                    return Ok(());
                 }
                 self.update_look_ref(chat_id, look_id, &skipped);
                 self.arm_watchdog(&skipped);
@@ -791,7 +764,9 @@ impl GoalLoop {
             self.settle(next.goal);
             return Ok(());
         }
-        self.write(next.goal.clone());
+        if !self.write_over(&ref_before, &next.goal) {
+            return Ok(());
+        }
         self.update_look_ref(chat_id, look_id, &next.goal);
         if next.next == GoalNext::Wait {
             self.arm_watchdog(&next.goal);
@@ -1119,14 +1094,46 @@ impl GoalLoop {
     }
 
     fn write(&self, goal: GoalRecordV1) {
+        self.write_if(goal, |_| true);
+    }
+
+    /// Writes `goal` unless somebody, for example a Pause, changed the one it was made from.
+    fn write_over(&self, seen: &GoalRef, goal: &GoalRecordV1) -> bool {
+        self.write_if(goal.clone(), |now| now.is_some_and(|now| now.id == seen.id && now.revision == seen.revision))
+    }
+
+    /// Looks at a goal and writes what it becomes in one step.
+    fn change(&self, chat_id: &str, next: impl FnOnce(&GoalRecordV1) -> Option<GoalRecordV1>) {
+        let (goal, all_goals) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(before) = st.goals.get(chat_id) else { return };
+            let Some(goal) = next(before).filter(|goal| goal != before) else { return };
+            (goal.clone(), Self::put_locked(&mut st, goal))
+        };
+        self.written(goal, all_goals);
+    }
+
+    fn write_if(&self, goal: GoalRecordV1, may: impl FnOnce(Option<&GoalRecordV1>) -> bool) -> bool {
         let all_goals = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if goal.status != GoalStatus::Active {
-                Self::cancel_watchdog_locked(&mut st, &goal.chat_id);
+            if !may(st.goals.get(&goal.chat_id)) {
+                return false;
             }
-            st.goals.insert(goal.chat_id.clone(), goal.clone());
-            st.goals.values().cloned().collect::<Vec<_>>()
+            Self::put_locked(&mut st, goal.clone())
         };
+        self.written(goal, all_goals);
+        true
+    }
+
+    fn put_locked(st: &mut LoopState, goal: GoalRecordV1) -> Vec<GoalRecordV1> {
+        if goal.status != GoalStatus::Active {
+            Self::cancel_watchdog_locked(st, &goal.chat_id);
+        }
+        st.goals.insert(goal.chat_id.clone(), goal);
+        st.goals.values().cloned().collect()
+    }
+
+    fn written(&self, goal: GoalRecordV1, all_goals: Vec<GoalRecordV1>) {
         self.deps.persist(all_goals);
         self.deps.on_change(&goal.chat_id, Some(goal_view(&goal)));
     }
