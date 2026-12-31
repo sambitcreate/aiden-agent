@@ -15,7 +15,7 @@ use aiden_ui::components::overlay::{DialogState, MenuState};
 use aiden_ui::components::shell::{SidebarLimits, SplitView};
 use aiden_ui::layers::LayerStack;
 use aiden_ui::platform::Host;
-use rune::{KeyEvent, TextEdit, Tx};
+use rune::{El, KeyEvent, TextEdit, Tx};
 
 use aiden_shell_core::sidebar::organize::{SidebarMachineFilter, SidebarProjectGrouping};
 
@@ -973,6 +973,11 @@ pub trait ChatTopBarHost: ShellUiAccess {
     /// The design chat column while design mode is on. The header then lets its title shrink to
     /// nothing and folds Quick View and Terminal into "More workspace tools" when it is tight.
     fn design_header(&self) -> Option<DesignHeader> {
+        None
+    }
+    /// Controls of the host's own before the workspace tools (`leading`). What they show belongs in
+    /// [`Self::top_bar_stamp_extra`].
+    fn top_bar_leading(&self) -> Option<El> {
         None
     }
     fn toggle_quick_view(&mut self, _tx: &mut Tx) {}

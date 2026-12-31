@@ -335,6 +335,32 @@ fn a_selected_tab_scrolls_clear_of_the_faded_edges() {
     assert!((span(&h, "test-notes-wrap").0 - first.0).abs() < 1.0);
 }
 
+/// The same for a tab nobody pressed: one opened by a link or the top bar, and one restored at launch.
+#[test]
+fn a_tab_opened_from_outside_the_strip_is_scrolled_into_view() {
+    let shown = |h: &mut Harness<Strip>, key: &str| {
+        h.advance_in_steps(1000.0, 16.0);
+        let span = |key: &str| {
+            let rect = h.by_key(key).unwrap_or_else(|| panic!("{key}")).info.rect;
+            (rect[0], rect[0] + rect[2])
+        };
+        let (list, tab) = (span("test-tablist"), span(key));
+        assert!(tab.0 >= list.0 - 0.5 && tab.1 <= list.1 + 0.5, "{key} {tab:?} in {list:?}");
+    };
+    let mut h = strip(|s| {
+        s.width = 300.0;
+        s.selected = "pinned".to_owned();
+    });
+    shown(&mut h, "test-pinned-wrap");
+    h.update(|s, _| s.selected = "notes".to_owned());
+    shown(&mut h, "test-notes-wrap");
+    h.update(|s, _| s.selected = "pinned".to_owned());
+    shown(&mut h, "test-pinned-wrap");
+    // Fewer tabs: the selected one stays in view.
+    h.update(|s, _| s.open.retain(|id| *id != "log"));
+    shown(&mut h, "test-pinned-wrap");
+}
+
 /// ts: Close panel names the panel toggle shortcut
 #[test]
 fn close_panel_names_its_shortcut() {

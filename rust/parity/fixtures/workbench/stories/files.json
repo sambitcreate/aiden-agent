@@ -1,0 +1,102 @@
+{
+  "about": "workbench/files: Files with the tree",
+  "extends": "base",
+  "localStorage": {
+    "aiden-agent.environment.open": "1",
+    "aiden-agent.environment.surface-state-version": "2",
+    "aiden-agent.environment.front-surface": "tools",
+    "aiden-agent.environment.tab.scene-chat": "files",
+    "aiden-agent.environment.open-tabs-v1.scene-chat": "{\"version\": 1, \"tabs\": [\"files\"]}",
+    "aiden-agent.environment.chat-navigation-migrated-v1": "1"
+  },
+  "channels": {
+    "workspaces:files": {
+      "entries": [
+        {
+          "path": "docs",
+          "name": "docs",
+          "parentPath": "",
+          "depth": 0,
+          "kind": "directory",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "docs/notes.md",
+          "name": "notes.md",
+          "parentPath": "docs",
+          "depth": 1,
+          "kind": "file",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "src",
+          "name": "src",
+          "parentPath": "",
+          "depth": 0,
+          "kind": "directory",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "src/app.ts",
+          "name": "app.ts",
+          "parentPath": "src",
+          "depth": 1,
+          "kind": "file",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "src/retry.ts",
+          "name": "retry.ts",
+          "parentPath": "src",
+          "depth": 1,
+          "kind": "file",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "logo.png",
+          "name": "logo.png",
+          "parentPath": "",
+          "depth": 0,
+          "kind": "file",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "package.json",
+          "name": "package.json",
+          "parentPath": "",
+          "depth": 0,
+          "kind": "file",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        },
+        {
+          "path": "README.md",
+          "name": "README.md",
+          "parentPath": "",
+          "depth": 0,
+          "kind": "file",
+          "size": 1200,
+          "modifiedAt": 1764000000000
+        }
+      ],
+      "truncated": false,
+      "skippedDirectories": 1
+    },
+    "workspaces:readFile": {
+      "$byArg": {},
+      "$default": {
+        "path": "src/retry.ts",
+        "content": "// Limits of the retries.\nexport const MAX = 10;\n\nexport function wait(attempt: number): number {\n  return Math.min(2 ** attempt * 100, 30_000);\n}\n",
+        "size": 147,
+        "modifiedAt": 1764000000000,
+        "version": "v1"
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "about": "workbench/context: the Context tab",
+  "extends": "base",
+  "localStorage": {
+    "aiden-agent.environment.open": "1",
+    "aiden-agent.environment.surface-state-version": "2",
+    "aiden-agent.environment.front-surface": "tools",
+    "aiden-agent.environment.tab.scene-chat": "context",
+    "aiden-agent.environment.open-tabs-v1.scene-chat": "{\"version\": 1, \"tabs\": [\"context\"]}",
+    "aiden-agent.environment.chat-navigation-migrated-v1": "1"
+  }
+}

@@ -501,6 +501,22 @@ impl<S: 'static> Harness<S> {
         Some(Snap { width: pw, height: ph, rgba: target.read(&gpu.device) })
     }
 
+    /// Whether the area `[x, y, w, h]` (points) shows one colour only, so nothing is drawn on it. Also true
+    /// when no GPU is available.
+    pub fn is_blank(&mut self, [x, y, w, h]: [f32; 4]) -> bool {
+        let scale = self.scale;
+        let Some(snap) = self.snap() else { return true };
+        let px = |points: f32, most: u32| ((points * scale).round().max(0.0) as u32).min(most);
+        let (left, right) = (px(x, snap.width), px(x + w, snap.width));
+        let (top, bottom) = (px(y, snap.height), px(y + h, snap.height));
+        assert!(left < right && top < bottom, "an area inside the window");
+        let at = |x: u32, y: u32| {
+            let start = ((y * snap.width + x) * 4) as usize;
+            &snap.rgba[start..start + 4]
+        };
+        (top..bottom).all(|y| (left..right).all(|x| at(x, y) == at(left, top)))
+    }
+
     /// Renders and writes a PNG; returns the path when written.
     pub fn snap_to(&mut self, path: impl Into<PathBuf>) -> Option<PathBuf> {
         let path = path.into();

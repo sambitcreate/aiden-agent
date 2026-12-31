@@ -13,6 +13,7 @@ use aiden_limits::usage_limit_stream::terminal_message;
 use aiden_pi_ai::{AbortHandle, AssistantMessage, AssistantMessageEvent, EventStream, Model, StopReason};
 use aiden_subagents::inference_process::InferenceAssistantMessage;
 
+use crate::bots::spending_gate::tool_request;
 use crate::turns::generation::PiRuntime;
 
 const CANCELLED: &str = "The isolated provider request was cancelled.";
@@ -44,20 +45,23 @@ pub(super) fn paying_bot(owner: &SpendingOwner) -> &str {
 pub(super) fn waiting_helpers(
     pi: PiRuntime,
     owner: &SpendingOwner,
+    name: Option<String>,
     sending: Arc<Mutex<Option<PiRuntime>>>,
 ) -> SubagentRuntimeTransform {
-    let bot_id = paying_bot(owner).to_owned();
+    let payer = Arc::new((owner.clone(), name));
     Arc::new(move |isolated, _| {
-        let (pi, bot_id, sending) = (pi.clone(), bot_id.clone(), Arc::clone(&sending));
+        let (pi, payer, sending) = (pi.clone(), Arc::clone(&payer), Arc::clone(&sending));
         let worker = Arc::clone(&isolated.streams);
         let waiting: SubagentStreamSimple = Arc::new(move |model, context, options| {
-            let (pi, bot_id, model) = (pi.clone(), bot_id.clone(), model.clone());
+            let (pi, payer, model) = (pi.clone(), Arc::clone(&payer), model.clone());
             let (worker, sending) = (Arc::clone(&worker), Arc::clone(&sending));
             let (context, options) = (context.clone(), options.clone());
             Box::pin(async move {
                 let handle = tokio::runtime::Handle::current();
                 let asked = model.clone();
-                let sent = pi.stream_for_bot(&bot_id, model.clone(), move |runtime| {
+                let paid_by = Arc::clone(&payer);
+                let sent = pi.stream_for_bot(paying_bot(&payer.0), model.clone(), move |runtime| {
+                    tool_request(runtime, &paid_by.0, paid_by.1.as_deref())?;
                     *sending.lock().unwrap_or_else(PoisonError::into_inner) = Some(runtime.clone());
                     let answer = worker(&asked, &context, &options);
                     Ok(as_stream(&handle, asked.clone(), answer))

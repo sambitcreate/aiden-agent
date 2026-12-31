@@ -679,7 +679,14 @@ fn multi_node_wrapper_host_interactions_succeed_without_state_type_panic() {
             .h_full()
             .child(rune::el().w_full().h(460.0).child(app_frame_view_for(host, "f-app", app_hooks, &p, &t)))
             .child(rune::el().w_full().h(460.0).child(app_frame_view_for(host, "f-app-stuck", app_hooks, &p, &t)))
-            .child(rune::el().w_full().h(520.0).child(styles_frame_view_for(host, "f-styles", styles_hooks, &p, &t)))
+            .child(rune::el().w_full().h(520.0).child(styles_frame_view_for(
+                host,
+                "f-styles",
+                styles_hooks,
+                Default::default(),
+                &p,
+                &t,
+            )))
             .child(rune::el().w_full().h(460.0).child(component_node_view_for(host, "f-comp", comp_hooks, &p, &t)))
             .child(rune::el().w_full().h(460.0).child(file_frame_view_for(host, "f-file", file_hooks, &p, &t)))
     }

@@ -28,6 +28,7 @@ use aiden_ui::pal::Pal;
 use rune::{Cx, El, Key, KeyEvent, Mods, TextEdit, Tx, col};
 
 struct FakeHost {
+    scheme: Scheme,
     placement: TerminalPlacement,
     height: f32,
     window_height: f32,
@@ -57,6 +58,7 @@ impl FakeHost {
             0,
         );
         Self {
+            scheme: Scheme::Dark,
             placement: TerminalPlacement::Bottom,
             height: DEFAULT_DRAWER_HEIGHT,
             window_height: 800.0,
@@ -171,7 +173,11 @@ impl TerminalHost for FakeHost {
         }
     }
     fn terminal_pane_drawing(&self, pane_id: usize) -> Option<PaneDrawing> {
-        (pane_id == 1).then(|| PaneDrawing { view: pane_of(self), colors: terminal_colors(), revision: self.revision })
+        (pane_id == 1).then(|| PaneDrawing {
+            view: pane_of(self),
+            colors: terminal_colors(self.scheme),
+            revision: self.revision,
+        })
     }
 }
 
@@ -186,12 +192,12 @@ fn print_next(h: &mut FakeHost, _now: f64, tx: &mut Tx) -> bool {
     !h.islands.as_ref().is_some_and(|islands| islands.redraw(&[(1, h.revision)], tx))
 }
 
-fn terminal_colors() -> TerminalColors {
-    TerminalColors::from_cascade(Cascade::fallback(Scheme::Dark))
+fn terminal_colors(scheme: Scheme) -> TerminalColors {
+    TerminalColors::from_cascade(Cascade::fallback(scheme))
 }
 
 fn pane_of(h: &FakeHost) -> TerminalPaneView {
-    let (t, colors) = (Type::at(13.0, 12.0), terminal_colors());
+    let (t, colors) = (Type::at(13.0, 12.0), terminal_colors(h.scheme));
     let first_abs_row = h.vt.scrollback_len().saturating_sub(h.vt.viewport_offset());
     let visible_cursor = h.cursor_on.then(|| h.vt.visible_cursor()).flatten();
     let lines = h.vt.visible_rows();
@@ -222,12 +228,12 @@ fn pane_of(h: &FakeHost) -> TerminalPaneView {
 
 fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
     h.views.set(h.views.get() + 1);
-    let p = Pal::from_cascade(Cascade::fallback(Scheme::Dark));
+    let p = Pal::from_cascade(Cascade::fallback(h.scheme));
     let t = Type::at(13.0, 12.0);
     let m = Motion::new(false);
     let props = TerminalDrawerProps {
         placement: h.placement,
-        colors: terminal_colors(),
+        colors: terminal_colors(h.scheme),
         hide_shortcut: None,
         height: h.height,
         window_height: h.window_height,
@@ -455,4 +461,46 @@ fn the_input_method_composes_over_the_cursor() {
     assert_eq!((h.state().views.get(), after.splices), (views, before.splices + 1), "{after:?}");
     h.update(|s, _| s.ime_cell = None);
     assert_eq!(h.rt.ime_area(), None);
+}
+
+/// How far apart two colours are, by their widest channel.
+fn apart(pixel: &[u8], [r, g, b]: [u8; 3]) -> u8 {
+    pixel[0].abs_diff(r).max(pixel[1].abs_diff(g)).max(pixel[2].abs_diff(b))
+}
+
+/// The colour in the middle of the first printed cell, or `None` where no picture can be drawn.
+fn first_cell(h: &mut Harness<FakeHost>) -> Option<[u8; 3]> {
+    let screen = h.by_key("terminal-screen-1").map(|screen| screen.info.rect);
+    assert!(screen.is_some(), "the pane has a screen");
+    let [x, y, _, _] = screen?;
+    let snap = h.snap()?;
+    let left = (x + 1.5 * aiden_feature_terminal::DEFAULT_CELL_W) as usize;
+    let top = (y + 0.5 * aiden_feature_terminal::DEFAULT_CELL_H) as usize;
+    let at = (top * snap.width as usize + left) * 4;
+    Some([snap.rgba[at], snap.rgba[at + 1], snap.rgba[at + 2]])
+}
+
+/// Output without a colour of its own is drawn in `--terminal-foreground`, also after the theme
+/// changed under an open terminal (terminal-drawer.tsx:107 hands xterm that `foreground`; its values
+/// are those of styles.css:215 and :307).
+#[test]
+fn plain_output_is_drawn_in_the_themes_foreground() {
+    for islands in [false, true] {
+        let mut host = FakeHost::new();
+        // Solid cells: letters are thinner than a pixel and never reach their full colour.
+        host.vt = VtScreen::new(60, 8);
+        host.vt.write_bytes("\u{2588}\u{2588}\u{2588}\u{2588}\r\n".as_bytes(), 0);
+        host.cursor_on = false;
+        host.scheme = Scheme::Light;
+        host.islands = islands.then(PaneIslands::default);
+        let mut h = Harness::mount(host, render, (900.0, 800.0), false);
+        h.settle();
+        let (light, dark) = ((Scheme::Light, [0x3d, 0x3f, 0x41]), (Scheme::Dark, [0xd1, 0xd4, 0xda]));
+        for (scheme, foreground) in [light, dark, light] {
+            h.update(|s, _| s.scheme = scheme);
+            h.settle();
+            let Some(drawn) = first_cell(&mut h) else { return };
+            assert!(apart(&drawn, foreground) <= 2, "{scheme:?}, islands {islands}: {drawn:?}, not {foreground:?}");
+        }
+    }
 }

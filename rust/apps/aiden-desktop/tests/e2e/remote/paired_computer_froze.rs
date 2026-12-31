@@ -197,7 +197,7 @@ fn a_paired_computer_that_froze_is_told_of_once_and_named_in_settings() {
         diagnostics: None,
     }));
     drop(studio.set_enabled(&runtime, true).expect("the other computer serves"));
-    let serving = studio.snapshot(Some(&runtime));
+    let serving = studio.snapshot();
     let port = u16::try_from(serving.status.lan_port).expect("a port");
     let RemoteBeginPairingResult::Bootstrap(pairing) =
         studio.begin_pairing(&runtime, RemotePairingTransport::Lan).expect("a setup code")

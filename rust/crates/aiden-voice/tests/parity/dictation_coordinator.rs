@@ -45,6 +45,8 @@ struct FakeCoordinatorDeps {
     cleanup_result: Option<Result<String, String>>,
     dictionary_result: Option<Result<String, String>>,
     paste_result: Result<PasteDeliveryResult, String>,
+    /// The answer lands later, through `pasted`.
+    paste_held: bool,
     prepare_delivery_fails: bool,
     history_policy: Option<DictationHistoryPolicy>,
     history_write_result: Result<aiden_voice::coordinator::HistoryWriteResult, String>,
@@ -85,6 +87,7 @@ impl FakeCoordinatorDeps {
             cleanup_result: None,
             dictionary_result: None,
             paste_result: Ok(PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }),
+            paste_held: false,
             prepare_delivery_fails: false,
             history_policy: None,
             history_write_result: Ok(aiden_voice::coordinator::HistoryWriteResult::Committed(true)),
@@ -122,10 +125,10 @@ impl DictationCoordinatorDeps for FakeCoordinatorDeps {
     fn broadcast(&mut self, payload: DictationStatePayload) {
         self.broadcasts.push(payload);
     }
-    fn paste(&mut self, text: &str) -> Result<PasteDeliveryResult, String> {
+    fn paste(&mut self, _operation_id: &str, text: &str) -> Option<Result<PasteDeliveryResult, String>> {
         self.pasted.push(text.to_owned());
         self.now += self.on_paste_advance_ms;
-        self.paste_result.clone()
+        (!self.paste_held).then(|| self.paste_result.clone())
     }
     fn set_timer(&mut self, kind: CoordinatorTimerKind, delay_ms: u64) -> TimerId {
         let id = TimerId(self.next_timer);
@@ -1045,4 +1048,57 @@ fn dismissing_retryable_failure_hides_pill_and_forgets_it() {
     c.cancel();
     assert_eq!(c.deps().hidden, before_hide + 1);
     assert_eq!(c.retry(&op), None);
+}
+
+fn delivering(c: &mut DictationCoordinator<FakeCoordinatorDeps>) -> String {
+    c.press();
+    c.ready();
+    c.press();
+    let op = c.current_operation_id().unwrap().to_owned();
+    c.deps_mut().paste_held = true;
+    c.result("hello", &op, None);
+    assert_eq!(c.current_stage(), DictationStage::Delivering);
+    op
+}
+
+/// `enqueue`: what comes in during `await this.deps.paste(transcript)` runs once the paste landed
+/// (dictation-coordinator.ts:310-318, 684-783).
+#[test]
+fn a_paste_that_takes_its_time_ends_the_operation_when_it_lands() {
+    let mut c = coord();
+    let op = delivering(&mut c);
+    c.deps_mut().now += 700;
+    c.error("late", &op, None);
+    c.cancel();
+    c.pasted("another", Ok(PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }));
+    assert_eq!(c.current_stage(), DictationStage::Delivering, "only its own answer ends it");
+
+    c.pasted(&op, Ok(PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }));
+    assert_eq!(c.current_stage(), DictationStage::Idle);
+    assert_eq!(c.deps().states(), vec!["recording", "stopping", "delivering", "pasted"], "too late to cancel");
+    assert_eq!(c.deps().timings[0].deliver_ms, 700);
+    c.pasted(&op, Err("again".to_owned()));
+    assert_eq!(c.deps().states().len(), 4);
+}
+
+#[test]
+fn a_press_during_a_paste_starts_the_next_dictation_once_it_landed() {
+    let mut c = coord();
+    let op = delivering(&mut c);
+    c.press();
+    assert_eq!(c.current_stage(), DictationStage::Delivering);
+    c.pasted(&op, Err("The app went away.".to_owned()));
+    assert_eq!(c.current_stage(), DictationStage::Recording);
+    let states = c.deps().states();
+    assert_eq!(states[states.len() - 2..], ["error", "recording"]);
+}
+
+#[test]
+fn quitting_during_a_paste_ignores_its_answer() {
+    let mut c = coord();
+    let op = delivering(&mut c);
+    c.dispose();
+    let told = c.deps().states().len();
+    c.pasted(&op, Ok(PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }));
+    assert_eq!((c.current_stage(), c.deps().states().len()), (DictationStage::Idle, told));
 }

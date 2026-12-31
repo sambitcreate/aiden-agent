@@ -1314,9 +1314,10 @@ pub fn view<H: TranscriptHost + 'static>(
                 .key("turn-deck-status")
                 .role("status")
                 .live_region(LiveRegion::Polite)
-                .w(0.0)
-                .h(0.0)
-                .clip_x(),
+                .absolute(0.0, 0.0)
+                .w(1.0)
+                .h(1.0)
+                .clip_rounded(0.0),
         );
     }
 

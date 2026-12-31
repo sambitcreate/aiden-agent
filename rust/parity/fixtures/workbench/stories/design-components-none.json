@@ -1,0 +1,14 @@
+{
+  "about": "workbench/design-components-none: an app without component cards",
+  "extends": "design-components",
+  "channels": {
+    "designApp:components": {
+      "status": "ok",
+      "appRoot": "apps/web",
+      "framework": "vite",
+      "setupFile": ".aiden/canvas/setup.tsx",
+      "files": [],
+      "truncated": false
+    }
+  }
+}

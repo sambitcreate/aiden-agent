@@ -243,13 +243,13 @@ fn shell_regions_skip_rebuilds_on_typing_and_streaming_and_invalidate_on_mutatio
         s.services.remote.set_enabled(runtime, true).expect("enable Remote Access");
     });
     app.wait_until("Remote Access running", |a| {
-        let st = a.state().services.remote.snapshot(None).status;
+        let st = a.state().services.remote.snapshot().status;
         st.enabled && st.running
     });
     // Move focus off `SEARCH_KEY` into the composer before capturing the baseline stamp.
     app.h.focus(COMPOSER_INPUT_KEY);
     app.pump();
-    assert!(app.state().services.remote.snapshot(None).status.enabled);
+    assert!(app.state().services.remote.snapshot().status.enabled);
     assert!(!app.state().peers.popover.open);
     let side_remote_before = current_stamps(&app).0;
     for chunk in ["remote ", "typing "] {

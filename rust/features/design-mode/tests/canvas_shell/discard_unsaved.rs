@@ -1,13 +1,17 @@
 //! rust-only: giving every unsaved canvas edit up, as the window that held them closes. Main's
-//! renderer goes with its window, and so does what it had not saved.
+//! renderer goes with its window, and so does what it had not saved. And a change the canvas could
+//! not take after a page went to the Trash.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use aiden_design_core::schema::{DesignCanvas, DesignFrame, empty_design_canvas};
+use aiden_feature_design_mode::canvas_shell::design_canvas_state::AppPageTrashReply;
 use aiden_feature_design_mode::canvas_shell::design_canvas_sync::{
     DESIGN_CANVAS_CLOSED_RETRY_MS, DesignCanvasRuntime, DesignCanvasSaveReply,
 };
 
+use crate::design_canvas::{app_frame, doc_with_frames, mount_canvas, running_app_backend, toasts_of};
 use crate::support::{FakeDesignCanvasIpc, ScriptedSaveReply};
 
 fn note(id: &str) -> DesignFrame {
@@ -86,4 +90,22 @@ fn a_closed_canvas_with_edits_that_were_never_saved_is_let_go() {
         canvas.tick(120_000);
         assert_eq!(ids(Some(&ipc.borrow().stored)), ["a"], "nothing saves the edit later");
     }
+}
+
+/// A file that went to the Trash while the canvas could not change, and could not be put back,
+/// says where it is.
+#[test]
+fn a_trash_that_could_not_be_restored_says_the_file_is_in_the_trash() {
+    let doc = doc_with_frames(vec![app_frame("a1", "/pricing", "Pricing", 0.0, 0.0)]);
+    let mut backend = running_app_backend(&[(".", "App")]);
+    backend.hold_trash = true;
+    let mut h = mount_canvas(doc, true, backend, BTreeMap::new());
+    h.update(|s, tx| {
+        s.trash_app_page("a1", Some(tx));
+    });
+    let req_id = *h.state().ipc.borrow().trash_req_ids.last().unwrap();
+    h.update(|s, tx| s.deliver_trash_reply(req_id, AppPageTrashReply::RestoreFailed("io".into()), Some(tx)));
+    assert!(!h.state().is_frame_dimmed("a1"));
+    let expected = "The page's file is in the Trash, but the canvas couldn't change. Put the file back from the Trash.";
+    assert!(toasts_of(&h).iter().any(|t| t.title == expected));
 }

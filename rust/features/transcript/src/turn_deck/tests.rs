@@ -54,6 +54,19 @@ fn multi_turn_host() -> FakeHost {
     host
 }
 
+/// Rust-only: which turn is shown is told, not drawn: the line stood under the cards, over the composer.
+#[test]
+fn the_line_that_tells_the_turn_is_not_drawn() {
+    let mut host = multi_turn_host();
+    host.dark = true;
+    let view = |s: &FakeHost, cx: &mut rune::Cx<FakeHost>| {
+        rune::col().w_full().h_full().child(rune::col().w_full().h(600.0).child(crate::view(s, cx)))
+    };
+    let mut h = Harness::mount(host, view, (960.0, 640.0), true);
+    assert_eq!(h.by_key("turn-deck-status").and_then(|line| line.info.text).as_deref(), Some("Turn 3 of 3"));
+    assert!(h.is_blank([0.0, 604.0, 960.0, 32.0]));
+}
+
 #[test]
 fn turn_deck_navigates_with_keyboard_rail_peeks_work_trace_and_outcome_review() {
     let mut h = Harness::mount(multi_turn_host(), |s, cx| crate::view(s, cx), (960.0, 640.0), false);

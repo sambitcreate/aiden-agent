@@ -25,7 +25,7 @@ pub(super) fn block_on<T>(work: impl Future<Output = T>) -> T {
 }
 
 /// [`block_on`] for work that goes on after its answer: it runs with the app's own.
-pub(super) fn on_app<T: Send + 'static>(app: &AppHarness, work: impl Future<Output = T> + Send + 'static) -> T {
+pub(crate) fn on_app<T: Send + 'static>(app: &AppHarness, work: impl Future<Output = T> + Send + 'static) -> T {
     let app = app.state().services.background.as_ref().expect("the app's runtime");
     block_on(app.runtime.handle().spawn(work)).expect("the work")
 }

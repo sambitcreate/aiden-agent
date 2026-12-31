@@ -222,6 +222,27 @@ fn places_all_cards_in_file_when_add_all_row_is_confirmed() {
     );
 }
 
+/// A double click on a card adds it, as Add does with the lit one (`onDoubleClick`).
+#[test]
+fn a_double_click_on_a_card_adds_it() {
+    let mut host = PickerHost::new();
+    let seq = host.picker.open_and_begin_load(None);
+    host.picker.finish_load(
+        seq,
+        ComponentCardsLoadAnswer::Loaded {
+            apps: vec![ComponentCardApp { app_root: ".".to_owned(), label: "Vite · workspace root".to_owned() }],
+            discovery: ok_discovery(".", default_files(), None),
+        },
+    );
+    let mut h = Harness::mount(host, view, (800.0, 600.0), false);
+    let [x, y, w, height] = h.by_key(&picker_option_key(2)).expect("the third row").info.rect;
+    h.click_at(x + w / 2.0, y + height / 2.0);
+    assert!(h.state().placed.is_empty(), "one click only lights it");
+    h.click_at(x + w / 2.0, y + height / 2.0);
+    assert_eq!(h.state().placed.first().and_then(|placed| placed.export_name.as_deref()), Some("Disabled"));
+    assert_eq!(h.state().closed, 1);
+}
+
 /// ts: ComponentCardPicker renders untrusted meta.title and exportName strictly as plain text (m9)
 #[test]
 fn renders_untrusted_meta_title_and_export_name_strictly_as_plain_text() {

@@ -1037,6 +1037,8 @@ struct PendingApproval {
 }
 
 type ChatDeletingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Why no reply may start in a workspace now, given its id.
+pub type WorkspaceRefusalProbe = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 type ReasoningVisibilityProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
 type CompactionPreferencesProbe = Arc<dyn Fn() -> TurnCompactionPreferences + Send + Sync>;
 
@@ -1052,6 +1054,7 @@ struct Inner {
     chat_store: Mutex<Option<Arc<ChatStore>>>,
     owed_turns: Mutex<Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>>,
     is_chat_deleting: Mutex<Option<ChatDeletingProbe>>,
+    workspace_refusal: Mutex<Option<WorkspaceRefusalProbe>>,
     show_local_model_reasoning: Mutex<Option<ReasoningVisibilityProbe>>,
     compaction_preferences: Mutex<Option<CompactionPreferencesProbe>>,
     retry_wait_on_clock: std::sync::atomic::AtomicBool,
@@ -1131,6 +1134,7 @@ impl GenerationService {
             chat_store: Mutex::new(None),
             owed_turns: Mutex::new(None),
             is_chat_deleting: Mutex::new(None),
+            workspace_refusal: Mutex::new(None),
             show_local_model_reasoning: Mutex::new(None),
             compaction_preferences: Mutex::new(None),
             retry_wait_on_clock: std::sync::atomic::AtomicBool::new(false),
@@ -1263,12 +1267,6 @@ impl GenerationService {
         host: Arc<dyn OwedTurnHost<OwedTurnContext, GenerationCancellationOrigin>>,
     ) -> Self {
         *lock(&self.0.owed_turns) = Some(Arc::new(ChatOwedTurns::new(host)));
-        self
-    }
-
-    /// Registers a probe identifying chats currently being deleted (blocks run-input admission).
-    pub fn with_is_chat_deleting(self, probe: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
-        *lock(&self.0.is_chat_deleting) = Some(probe);
         self
     }
 

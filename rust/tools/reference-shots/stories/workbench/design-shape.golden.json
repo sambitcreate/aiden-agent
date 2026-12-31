@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: a shape selected with its properties.",
+  "story": "design-shape",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": ".react-flow__node-shape"
+    },
+    {
+      "click": "[aria-label='Show side panel']"
+    }
+  ]
+}

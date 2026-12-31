@@ -4,9 +4,8 @@
 use aiden_design_core::app_frame::DESIGN_FRAME_HEADER_PX;
 use aiden_design_core::schema::{DesignFrameKind, DesignViewport};
 use aiden_icons::lucide;
-use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Variant};
-use aiden_ui::{Pal, Type};
+use aiden_ui::components::button::{Button, Variant, opaque_over};
+use aiden_ui::{Pal, ShapeExt as _, Type};
 use rune::{El, LiveRegion, Tx, el, row, text};
 
 use crate::canvas_core::canvas_keymap::CanvasKeyEvent;
@@ -163,8 +162,8 @@ pub(crate) fn present_bar<S: HasDesignCanvasShell>(
         .items_center()
         .gap(4.0)
         .padding(4.0)
-        .radius(RADII.button)
-        .fill(p.glass);
+        .button_shape()
+        .fill(opaque_over(p.glass, p.window_base));
     if !shown.single {
         let first = shown.index == 0;
         bar = bar.child(step(

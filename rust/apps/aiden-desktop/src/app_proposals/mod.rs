@@ -133,7 +133,7 @@ fn commit_with(host: &Host, kind: ProposalKind, context: &CommitContext<'_>) -> 
     context.assert_current()?;
     let change =
         Approved { kind, payload: context.payload.clone(), secrets: context.secrets.clone(), remote: context.remote };
-    if let Some(committed) = commit::apply_here(host, &change) {
+    if let Some(committed) = commit::apply_here(host, &change, &context.is_current) {
         return committed;
     }
     let is_current = Arc::clone(&context.is_current);

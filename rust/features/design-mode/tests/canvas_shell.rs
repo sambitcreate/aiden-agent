@@ -15,6 +15,8 @@ mod design_canvas;
 mod discard_unsaved;
 #[path = "canvas_shell/frame_presses.rs"]
 mod frame_presses;
+#[path = "canvas_shell/resize_and_overview.rs"]
+mod resize_and_overview;
 #[path = "canvas_shell/unification_fixes.rs"]
 mod unification_fixes;
 #[path = "canvas_shell/use_design_canvas.rs"]

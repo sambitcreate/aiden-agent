@@ -625,6 +625,11 @@ impl DesktopBotCatalog {
         self.inventory_leases.invalidate(BotRuntimeInventoryMutation::ProviderConfiguration);
     }
 
+    /// Goes up whenever a provider, a connector, a sign-in or a setting that gives tools changed.
+    pub(super) fn configuration_revision(&self) -> u64 {
+        self.inventory_leases.configuration_revision()
+    }
+
     /// Lets go of the attached MCP manager (`crate::quit`).
     pub fn detach(&self) {
         let manager = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner).take();

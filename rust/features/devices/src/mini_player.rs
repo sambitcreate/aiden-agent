@@ -21,6 +21,7 @@ use rune::{Drag, El, Icon, Phase, Tx, col, el, text};
 use crate::controls::sr_only;
 use crate::features::device_keys_ready;
 use crate::host::{DevicesCommand, DevicesHost, MiniPlayerDrag, ViewerStreamStatus};
+use crate::panel::stopped_overlay;
 use crate::screen::{touch_dots, touch_surface};
 
 pub const DEVICE_MINI_PLAYER_KEY: &str = "device-mini-player";
@@ -227,7 +228,7 @@ pub fn device_mini_player<H: DevicesHost>(host: &H, rect: DeviceMiniPlayerRect) 
 /// While it has focus its keys, Escape included, go to the device.
 fn mini_screen<H: DevicesHost>(host: &H, name: &str, target: &(String, String), size: (f32, f32), live: bool) -> El {
     let ui = host.devices_ui();
-    let (p, t, _) = host.devices_kit();
+    let (p, t, reduced) = host.devices_kit();
     let screen = col()
         .key("mini-screen")
         // ARIA's `application`: Rune has no such role, and drops the description of a role it does not know.
@@ -243,11 +244,13 @@ fn mini_screen<H: DevicesHost>(host: &H, name: &str, target: &(String, String), 
     if let Some(frame) = ui.frame.as_ref().filter(|_| live) {
         let label = format!("{name} screen");
         screen = screen.child(el().key("mini-frame").role("img").label(label).w_full().h_full().pixels(frame.pixels()));
-    } else if ui.stream_status == ViewerStreamStatus::Offline {
-        screen = screen.child(text("The simulator stream stopped.").font(t.small).color(p.text2));
     }
     for dot in touch_dots(ui, size, &p) {
         screen = screen.child(dot);
+    }
+    if ui.stream_status == ViewerStreamStatus::Offline {
+        let stopped = "The simulator stream stopped.".to_owned();
+        screen = screen.child(stopped_overlay::<H>("mini-stream-reconnect", stopped, reduced, &p, &t));
     }
     screen
 }

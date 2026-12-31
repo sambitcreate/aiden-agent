@@ -1,0 +1,36 @@
+{
+  "about": "workbench/terminal: the Terminal drawer",
+  "extends": "base",
+  "channels": {
+    "terminal:attach": null,
+    "terminal:list": [
+      {
+        "id": "term-1",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "zsh",
+        "cwd": "/Users/me/Aiden",
+        "cols": 80,
+        "rows": 24,
+        "status": "running",
+        "exited": false
+      }
+    ],
+    "terminal:create": {
+      "id": "term-1",
+      "workspaceId": "aiden-e2e-workspace",
+      "title": "zsh",
+      "cwd": "/Users/me/Aiden",
+      "cols": 80,
+      "rows": 24,
+      "status": "running",
+      "exited": false
+    },
+    "terminal:snapshot": {
+      "sessionId": "term-1",
+      "data": "$ npm test\r\n\u001b[32m3 passed\u001b[0m\r\n$ ",
+      "sequence": 1
+    },
+    "terminal:resize": null,
+    "terminal:foregroundCommand": null
+  }
+}

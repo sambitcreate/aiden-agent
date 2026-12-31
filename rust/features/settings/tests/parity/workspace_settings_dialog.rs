@@ -17,6 +17,7 @@ struct DialogHost {
     workspace_memory: bool,
     navigated: Option<SettingsSection>,
     dialog_state: DialogState,
+    changing: bool,
 }
 
 impl WorkspaceMemoryHost for DialogHost {
@@ -28,6 +29,9 @@ impl WorkspaceMemoryHost for DialogHost {
     }
     fn set_workspace_memory_enabled(&mut self, enabled: bool) {
         self.workspace_memory = enabled;
+    }
+    fn workspace_changing(&self) -> bool {
+        self.changing
     }
     fn open_memory_settings(&mut self, _tx: &mut Tx) {
         self.navigated = Some(SettingsSection::Memory);
@@ -67,6 +71,7 @@ fn mount_dialog(global_memory: bool, workspace_memory: bool) -> Harness<DialogHo
             workspace_memory,
             navigated: None,
             dialog_state: DialogState::default(),
+            changing: false,
         },
         view,
         (1000.0, 800.0),
@@ -102,4 +107,16 @@ fn with_memory_off_in_settings_the_workspace_s_choice_is_kept_but_locked_and_set
     h.settle();
     assert_eq!(h.state().navigated, Some(SettingsSection::Memory));
     assert!(h.by_role("dialog", "Workspace settings").is_none());
+}
+
+/// Rust-only: what works in the workspace stops before its memory changes, which takes seconds. main
+/// shows the new choice at once and takes another press; here the switch waits for its answer.
+#[test]
+fn a_workspaces_memory_switch_waits_while_its_change_is_saved() {
+    let mut h = mount_dialog(true, false);
+    h.update(|s, _| s.changing = true);
+    h.settle();
+    assert!(states(&h, WORKSPACE_MEMORY_SWITCH_KEY).iter().any(|s| s == "disabled"));
+    h.click(WORKSPACE_MEMORY_SWITCH_KEY);
+    assert!(!h.state().workspace_memory);
 }

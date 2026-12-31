@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the picker of component cards.",
+  "story": "design-components",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button[aria-label='Add']"
+    },
+    {
+      "click": "[role=menuitem]:has-text('Component cards')"
+    }
+  ]
+}
