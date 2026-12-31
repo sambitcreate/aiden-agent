@@ -605,6 +605,7 @@ pub fn canvas_node_chrome(
         .gap(space::S2)
         .items_center()
         .justify_between()
+        .corners([RADII.button, RADII.button, 0.0, 0.0])
         .fill(header_bg)
         .child(row().shrink().min_w(0.0).items_center().gap(space::S1_5).child(title_el));
 

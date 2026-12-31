@@ -5,13 +5,17 @@
 //! [`PopoverState`]); `sync` joins or leaves the app's [`LayerStack`] so custom layers know what
 //! covers them. Escape reaches overlays first ([`route_escape`]), then uncovered custom layers.
 
+mod menu_item;
+
+pub use menu_item::{MenuItem, MenuTone, color_swatch};
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use aiden_theme::generated::{RADII, Z};
 use rune::{
-    Align, El, HasPopup, Icon, Key, KeyEvent, OverlayTarget, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text,
+    Align, El, HasPopup, Key, KeyEvent, OverlayTarget, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text,
 };
 
 use crate::components::button::{Button, Variant as ButtonVariant};
@@ -853,98 +857,6 @@ pub fn popup_entrance(t_ms: f32, duration_ms: f32, reduced: bool) -> (f32, f32) 
     (s0 + (1.0 - s0) * e, e)
 }
 
-/// A menu row's colour (`DropdownMenuItem color`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MenuTone {
-    #[default]
-    Default,
-    /// `color="red"`: `--support-red` ink, danger highlight.
-    Red,
-    /// `color="status-red"`: `--status-red` ink, danger highlight.
-    StatusRed,
-}
-
-/// One menu item.
-#[derive(Clone, Debug)]
-pub struct MenuItem {
-    pub id: String,
-    pub label: String,
-    /// Optional trailing detail span (`ml-4 shrink-0 text-small text-tertiary`), e.g. Snooze times.
-    pub detail: Option<String>,
-    /// Optional second line under the label (`mt-0.5 block text-small text-tertiary`).
-    pub sublabel: Option<String>,
-    pub icon: Option<&'static Icon>,
-    /// The icon's own colour at rest (`<Clock className="text-status-warning" />`); lit rows use
-    /// the row's ink.
-    pub icon_ink: Option<rune::Color>,
-    pub tone: MenuTone,
-    pub disabled: bool,
-    pub help: Option<String>,
-    /// The words on the row and the pill after them, where the name says both: "Inbox" + "Beta".
-    pub chip: Option<(&'static str, &'static str)>,
-}
-
-impl MenuItem {
-    pub fn new(id: &str, label: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            label: label.to_owned(),
-            detail: None,
-            sublabel: None,
-            icon: None,
-            icon_ink: None,
-            tone: MenuTone::Default,
-            disabled: false,
-            help: None,
-            chip: None,
-        }
-    }
-
-    /// Shows `label` with a quiet pill (`rounded-pill bg-control text-mini text-tertiary`) at the
-    /// row's end; the item keeps its own accessible name.
-    pub fn chip(mut self, label: &'static str, chip: &'static str) -> Self {
-        self.chip = Some((label, chip));
-        self
-    }
-
-    pub fn detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-
-    /// Adds the second line; it wraps, and the icon stays with the first line (`items-start`).
-    pub fn sublabel(mut self, sublabel: impl Into<String>) -> Self {
-        self.sublabel = Some(sublabel.into());
-        self
-    }
-
-    pub fn icon(mut self, icon: &'static Icon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// Draws the icon in `ink` while the row is not lit.
-    pub fn icon_ink(mut self, ink: rune::Color) -> Self {
-        self.icon_ink = Some(ink);
-        self
-    }
-
-    pub fn tone(mut self, tone: MenuTone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn help(mut self, help: impl Into<String>) -> Self {
-        self.help = Some(help.into());
-        self
-    }
-}
-
 /// One row of a menu (`DropdownMenu*` / `ContextMenu*` parts).
 #[derive(Clone, Debug)]
 pub enum MenuEntry {
@@ -1092,7 +1004,7 @@ fn walk_rows<S: 'static>(
         }
         if let Some((row, item)) = state.highlighted.and_then(|row| Some((row, entries.get(row)?.row_item()?))) {
             highlight(s, Some(row));
-            tx.focus(format!("{key}-{}", item.id), true);
+            tx.focus(item.row_key(&key), true);
         }
         true
     }
@@ -1176,10 +1088,10 @@ pub fn menu<S: 'static>(
             _ => ("menuitem", None, false),
         };
         let mut row_el = row()
-            .key(format!("{key}-{}", item.id))
+            .key(item.row_key(key))
             .role(role)
-            .label(item.label.clone())
-            .focusable(!item.disabled)
+            .label(item.spoken.clone().unwrap_or_else(|| item.label.clone()))
+            .focusable(!item.disabled || item.reachable)
             .no_focus_ring()
             .items_center()
             .gap(8.0)
@@ -1202,6 +1114,9 @@ pub fn menu<S: 'static>(
                     .items_center()
                     .child(icon(&aiden_icons::lucide::CHECK, 14.0).color(ink)),
             );
+        }
+        if let Some(color) = item.swatch {
+            row_el = row_el.child(color_swatch(color, p));
         }
         if let Some(i) = item.icon {
             let glyph = icon(i, 16.0).color(item.icon_ink.filter(|_| !lit).unwrap_or(ink));

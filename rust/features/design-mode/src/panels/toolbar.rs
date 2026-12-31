@@ -9,12 +9,10 @@ use aiden_design_core::design_app::{DesignAppsSnapshot, DesignAppsTarget, Framew
 use aiden_design_core::schema::DesignCanvas;
 use aiden_icons::lucide;
 use aiden_keymap::{KeyboardPlatform, pretty_accelerator_for_platform};
-use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::overlay::{MenuEntry, MenuItem, menu_trigger};
-use aiden_ui::focus::FocusExt;
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu, menu_trigger};
 use aiden_ui::{Motion, Pal, Type};
-use rune::{El, HasPopup, Tx, col, el, row, text};
+use rune::{El, Tx, col, icon, row};
 
 use super::component_card_picker::{
     ComponentCardPickerHooks, ComponentCardPickerState, ComponentCardPlaceRequest, component_card_picker_view,
@@ -23,6 +21,7 @@ use super::menu_button::{ButtonMenus, MenuAccess, MenuChoose, menu_button};
 use crate::app_actions::app_route_picker::{
     AppRoutePickerState, RoutePickerAction, app_route_picker, snapshot_has_app,
 };
+use crate::canvas_core::canvas_controls::{glass_group, tool_divider};
 use crate::canvas_core::design_canvas_keymap::DESIGN_DRAW_SHORTCUTS;
 
 /// Key of the toolbar container (`role="toolbar"`, `label="Canvas tools"`).
@@ -131,6 +130,8 @@ pub struct DesignToolbarState {
     /// Apps a Styles frame can be placed for; `None` leaves the item out.
     pub styles_apps: Option<usize>,
     pub add_menu_open: bool,
+    /// The highlighted row of the open Add menu.
+    pub add_highlighted: Option<usize>,
     /// The Shapes and Draw menus.
     pub menus: ButtonMenus,
     /// The tool each menu's button shows: the one last picked from it.
@@ -161,6 +162,7 @@ impl DesignToolbarState {
             has_component_cards_source: true,
             styles_apps: None,
             add_menu_open: false,
+            add_highlighted: None,
             menus: ButtonMenus::default(),
             last_shape: DesignDrawTool::Rect,
             last_draw: DesignDrawTool::Pencil,
@@ -260,12 +262,19 @@ fn draw_tool_menu<S: 'static>(
     let trigger = Button::<S>::new(key, spoken)
         .variant(Variant::Bar)
         .size(Size::Small)
-        .icon(glyph)
-        .icon_only()
-        .trailing_icon(&lucide::CHEVRON_DOWN)
+        .padding(6.0)
+        .content(
+            row()
+                .items_center()
+                .gap(2.0)
+                .child(icon(glyph, 16.0).color(if active.is_some() { p.text } else { p.toolbar_icon }))
+                .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(p.text2)),
+        )
         .pressed(active.is_some())
+        .expanded(st.menus.is_open(key))
         .on_press(move |s: &mut S, _| state_mut(s).menus.toggle(key))
-        .build(p, t);
+        .build(p, t)
+        .help(label.to_owned());
     let entries = tools
         .iter()
         .map(|tool| {
@@ -281,6 +290,41 @@ fn draw_tool_menu<S: 'static>(
     });
     let menus: MenuAccess<S> = Rc::new(move |s| &mut state_mut(s).menus);
     menu_button(key, trigger, label, entries, &st.menus, menus, choose, m, p, t)
+}
+
+/// The rows of the Add menu. A row that needs an app of the workspace says so while there is none.
+fn add_menu_entries(st: &DesignToolbarState, routes: bool) -> Vec<MenuEntry> {
+    const NO_APP: &str = "No web app in this workspace";
+    const NO_BOARD_APP: &str = "No Vite or Next.js React app in this workspace";
+    let mut entries = vec![
+        MenuEntry::Item(MenuItem::new("group", "Group").keyed("design-toolbar-add-group")),
+        MenuEntry::Item(MenuItem::new("file", "File…").keyed("design-toolbar-add-file").disabled(!st.can_add_files)),
+        MenuEntry::Item(MenuItem::new("image", "Image…").keyed("design-toolbar-add-image").disabled(!st.can_add_files)),
+    ];
+    if routes {
+        let mut item = MenuItem::new("route", "Page from app…").keyed(TOOLBAR_APP_ROUTE_ITEM_KEY);
+        if !snapshot_has_app(st.snapshot.as_ref()) {
+            item = item.spoken(format!("Page from app… {NO_APP}")).sublabel(NO_APP).disabled(true);
+        }
+        entries.push(MenuEntry::Item(item));
+    }
+    if st.design_live && st.has_component_cards_source {
+        let mut item = MenuItem::new("components", "Component cards…").keyed(TOOLBAR_COMPONENT_CARDS_ITEM_KEY);
+        if !st.has_board_app() {
+            // 6a/6b (n6): off, and still in reach of the keyboard, so the reason can be heard.
+            item = item.spoken(format!("Component cards… {NO_BOARD_APP}")).sublabel(NO_BOARD_APP).off_but_reachable();
+        }
+        entries.push(MenuEntry::Item(item));
+    }
+    if let Some(apps) = st.styles_apps.filter(|_| st.design_live) {
+        let item = MenuItem::new("styles", "Styles frame").keyed(TOOLBAR_STYLES_ITEM_KEY);
+        entries.push(match apps {
+            0 => MenuEntry::Item(item.spoken(format!("Styles frame {NO_APP}")).sublabel(NO_APP).disabled(true)),
+            1 => MenuEntry::Item(item),
+            _ => MenuEntry::Sub { item, open: false },
+        });
+    }
+    entries
 }
 
 /// Host callbacks for [`design_toolbar_view`].
@@ -300,6 +344,17 @@ pub struct DesignToolbarHooks<S> {
     pub on_route_picker: Option<fn(&mut S, RoutePickerAction, &mut Tx)>,
 }
 
+/// Buttons the canvas gives the toolbar, at main's places in it.
+#[derive(Default)]
+pub struct DesignToolbarSlots {
+    /// The page picker's trigger, first.
+    pub page: Option<El>,
+    /// Comment, before Inspect.
+    pub comment: Option<El>,
+    /// All comments, after Inspect.
+    pub all_comments: Option<El>,
+}
+
 /// Build the Rune `El` for `DesignToolbar` and its Add dropdown + ComponentCardPicker dialog.
 pub fn design_toolbar_view<S: 'static>(
     host: &S,
@@ -309,11 +364,24 @@ pub fn design_toolbar_view<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    design_toolbar_view_with(host, hooks, DesignToolbarSlots::default(), viewport, m, p, t)
+}
+
+/// [`design_toolbar_view`] with the canvas's own buttons in it.
+#[allow(clippy::too_many_arguments, reason = "explicit hooks, slots and theme tokens")]
+pub fn design_toolbar_view_with<S: 'static>(
+    host: &S,
+    hooks: DesignToolbarHooks<S>,
+    slots: DesignToolbarSlots,
+    viewport: (f32, f32),
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let st = (hooks.state)(host);
     let state_mut = hooks.state_mut;
     let on_add = hooks.on_add;
     let on_open_picker = hooks.on_open_component_picker;
-    let has_board_app = st.has_board_app();
 
     let on_tool = hooks.on_tool;
     let pick_canvas_tool = move |s: &mut S, tool: CanvasTool, tx: &mut Tx| match on_tool {
@@ -331,7 +399,8 @@ pub fn design_toolbar_view<S: 'static>(
         .icon_only()
         .pressed(select_on)
         .on_press(move |s: &mut S, tx: &mut Tx| pick_canvas_tool(s, CanvasTool::Select, tx))
-        .build(p, t);
+        .build(p, t)
+        .help("Select (V)");
 
     let hand_btn = Button::<S>::new("design-toolbar-hand", "Hand")
         .variant(Variant::Bar)
@@ -340,7 +409,8 @@ pub fn design_toolbar_view<S: 'static>(
         .icon_only()
         .pressed(hand_on)
         .on_press(move |s: &mut S, tx: &mut Tx| pick_canvas_tool(s, CanvasTool::Hand, tx))
-        .build(p, t);
+        .build(p, t)
+        .help("Hand (H)");
 
     let note_btn = Button::<S>::new(TOOLBAR_NOTE_KEY, "Note")
         .variant(Variant::Bar)
@@ -348,7 +418,8 @@ pub fn design_toolbar_view<S: 'static>(
         .icon(&lucide::STICKY_NOTE)
         .icon_only()
         .on_press(move |s: &mut S, _| on_add(s, DesignAddKind::Note))
-        .build(p, t);
+        .build(p, t)
+        .help("Note (N)");
 
     let add_btn = menu_trigger(
         Button::<S>::new(TOOLBAR_ADD_KEY, "Add")
@@ -356,29 +427,27 @@ pub fn design_toolbar_view<S: 'static>(
             .size(Size::Small)
             .icon(&lucide::PLUS)
             .icon_only()
+            .expanded(st.add_menu_open)
             .on_press(move |s: &mut S, _| {
                 let tb = state_mut(s);
                 tb.add_menu_open = !tb.add_menu_open;
+                tb.add_highlighted = None;
             })
-            .build(p, t),
+            .build(p, t)
+            .help("Add"),
         st.add_menu_open,
     );
 
-    let mut toolbar = row()
-        .key(TOOLBAR_KEY)
-        .role("toolbar")
-        .label("Canvas tools")
-        .items_center()
-        .gap(2.0)
-        .padding(4.0)
-        .radius(RADII.button)
-        .fill(p.glass)
-        .child(select_btn)
-        .child(hand_btn);
+    // `max-w-full flex-wrap`: a narrow canvas gets the tools in rows, not cut off.
+    let mut toolbar = glass_group(p).key(TOOLBAR_KEY).role("toolbar").label("Canvas tools").w_full().flex_wrap();
+    if let Some(page) = slots.page {
+        toolbar = toolbar.child(page).child(tool_divider(p));
+    }
+    toolbar = toolbar.child(select_btn).child(hand_btn);
 
     if let Some(on_tool) = on_tool {
         toolbar = toolbar
-            .child(el().w(1.0).h(16.0).mx(4.0).fill(p.separator).a11y_hidden())
+            .child(tool_divider(p))
             .child(draw_tool_button(DesignDrawTool::Text, st.draw_tool, on_tool, p, t))
             .child(draw_tool_button(DesignDrawTool::Frame, st.draw_tool, on_tool, p, t))
             .child(draw_tool_menu(
@@ -407,9 +476,14 @@ pub fn design_toolbar_view<S: 'static>(
             ));
     }
 
-    if st.design_live
-        && let Some(on_inspect) = hooks.on_inspect
-    {
+    let inspect = hooks.on_inspect.filter(|_| st.design_live);
+    if slots.comment.is_some() || inspect.is_some() || slots.all_comments.is_some() {
+        toolbar = toolbar.child(tool_divider(p));
+    }
+    if let Some(comment) = slots.comment {
+        toolbar = toolbar.child(comment);
+    }
+    if let Some(on_inspect) = inspect {
         let inspect_btn = Button::<S>::new(crate::inspect::TOOLBAR_INSPECT_KEY, "Inspect")
             .variant(Variant::Bar)
             .size(Size::Small)
@@ -417,14 +491,17 @@ pub fn design_toolbar_view<S: 'static>(
             .icon_only()
             .pressed(st.inspecting)
             .on_press(move |s: &mut S, tx: &mut Tx| on_inspect(s, tx))
-            .build(p, t);
+            .build(p, t)
+            .help("Inspect (X)");
         toolbar = toolbar.child(inspect_btn);
     }
 
-    let toolbar =
-        toolbar.child(el().w(1.0).h(16.0).mx(4.0).fill(p.separator).a11y_hidden()).child(note_btn).child(add_btn);
+    if let Some(all_comments) = slots.all_comments {
+        toolbar = toolbar.child(all_comments);
+    }
+    let toolbar = toolbar.child(tool_divider(p)).child(note_btn).child(add_btn);
 
-    let mut root = col().key("design-toolbar-root").w_full().h_full().gap(8.0);
+    let mut root = col().key("design-toolbar-root").w_full().min_w(0.0).gap(8.0);
 
     if st.show_unrelated_launch_consent {
         root = root.child(
@@ -440,177 +517,42 @@ pub fn design_toolbar_view<S: 'static>(
     root = root.child(toolbar);
 
     if st.add_menu_open {
-        let mut menu_box = col()
-            .key(TOOLBAR_ADD_MENU_KEY)
-            .role("menu")
-            .label("Add")
-            .min_w(220.0)
-            .padding(4.0)
-            .gap(2.0)
-            .radius(RADII.popover)
-            .fill(p.popover);
-
-        let group_item = row()
-            .key("design-toolbar-add-group")
-            .role("menuitem")
-            .label("Group")
-            .focusable(true)
-            .min_h(28.0)
-            .px(8.0)
-            .py(4.0)
-            .radius(RADII.menu)
-            .hover_fill(p.list_hover)
-            .focus_default(p)
-            .on_press(move |s: &mut S| {
-                state_mut(s).add_menu_open = false;
-                on_add(s, DesignAddKind::Group);
-            })
-            .child(text("Group").font(t.regular).color(p.text));
-        menu_box = menu_box.child(group_item);
-
-        let file_disabled = !st.can_add_files;
-        let mut file_item = row()
-            .key("design-toolbar-add-file")
-            .role("menuitem")
-            .label("File…")
-            .min_h(28.0)
-            .px(8.0)
-            .py(4.0)
-            .radius(RADII.menu)
-            .child(text("File…").font(t.regular).color(p.text));
-        if file_disabled {
-            file_item = file_item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-        } else {
-            file_item = file_item.focusable(true).hover_fill(p.list_hover).on_press(move |s: &mut S| {
-                state_mut(s).add_menu_open = false;
-                on_add(s, DesignAddKind::File);
-            });
-        }
-        menu_box = menu_box.child(file_item);
-
-        let mut image_item = row()
-            .key("design-toolbar-add-image")
-            .role("menuitem")
-            .label("Image…")
-            .min_h(28.0)
-            .px(8.0)
-            .py(4.0)
-            .radius(RADII.menu)
-            .child(text("Image…").font(t.regular).color(p.text));
-        if file_disabled {
-            image_item = image_item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-        } else {
-            image_item = image_item.focusable(true).hover_fill(p.list_hover).on_press(move |s: &mut S| {
-                state_mut(s).add_menu_open = false;
-                on_add(s, DesignAddKind::Image);
-            });
-        }
-        menu_box = menu_box.child(image_item);
-
-        if st.design_live
-            && let Some(on_route) = hooks.on_route_picker
-        {
-            let has_app = snapshot_has_app(st.snapshot.as_ref());
-            let reason = "No web app in this workspace";
-            let mut content = col().child(text("Page from app…").font(t.regular).color(p.text));
-            if !has_app {
-                content = content.child(text(reason).font(t.small).color(p.text3));
-            }
-            let mut route_item = col()
-                .key(TOOLBAR_APP_ROUTE_ITEM_KEY)
-                .role("menuitem")
-                .label(if has_app { "Page from app…".to_owned() } else { format!("Page from app… {reason}") })
-                .has_popup(HasPopup::Dialog)
-                .min_h(28.0)
-                .px(8.0)
-                .py(4.0)
-                .radius(RADII.menu)
-                .child(content);
-            if has_app {
-                route_item = route_item.focusable(true).hover_fill(p.list_hover).focus_default(p).on_press(
-                    move |s: &mut S, tx: &mut Tx| {
-                        let tb = state_mut(s);
-                        tb.add_menu_open = false;
-                        let seq = tb.route_picker.open(Some(TOOLBAR_ADD_KEY));
+        let routes = hooks.on_route_picker.filter(|_| st.design_live);
+        let entries = add_menu_entries(st, routes.is_some());
+        let choose = move |s: &mut S, picked: &str, tx: &mut Tx| {
+            state_mut(s).add_menu_open = false;
+            match picked {
+                "group" => on_add(s, DesignAddKind::Group),
+                "file" => on_add(s, DesignAddKind::File),
+                "image" => on_add(s, DesignAddKind::Image),
+                "styles" => on_add(s, DesignAddKind::Styles),
+                "components" => on_open_picker(s, tx),
+                "route" => {
+                    if let Some(on_route) = routes {
+                        let seq = state_mut(s).route_picker.open(Some(TOOLBAR_ADD_KEY));
                         on_route(s, RoutePickerAction::Load { seq, app_root: None }, tx);
-                    },
-                );
-            } else {
-                route_item = route_item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-            }
-            menu_box = menu_box.child(route_item);
-        }
-
-        if st.design_live && st.has_component_cards_source {
-            // 6a/6b (n6): when no Vite or Next.js React app, keep item keyboard-focusable
-            // with `aria-disabled="true"` (disabled state) and reason sublabel, no-op on click.
-            let item_label = if has_board_app {
-                "Component cards…".to_owned()
-            } else {
-                "Component cards… No Vite or Next.js React app in this workspace".to_owned()
-            };
-            let mut item_content = col().child(text("Component cards…").font(t.regular).color(p.text));
-            if !has_board_app {
-                item_content = item_content
-                    .child(text("No Vite or Next.js React app in this workspace").font(t.small).color(p.text3));
-            }
-            let mut comp_item = col()
-                .key(TOOLBAR_COMPONENT_CARDS_ITEM_KEY)
-                .role("menuitem")
-                .label(item_label)
-                .has_popup(HasPopup::Dialog)
-                .focusable(true)
-                .min_h(28.0)
-                .px(8.0)
-                .py(4.0)
-                .radius(RADII.menu)
-                .hover_fill(p.list_hover)
-                .focus_default(p)
-                .child(item_content);
-            if !has_board_app {
-                comp_item = comp_item.disabled(true).opacity(0.5);
-            } else {
-                comp_item = comp_item.on_press(move |s: &mut S, tx: &mut Tx| {
-                    state_mut(s).add_menu_open = false;
-                    on_open_picker(s, tx);
-                });
-            }
-            menu_box = menu_box.child(comp_item);
-        }
-
-        if st.design_live
-            && let Some(apps) = st.styles_apps
-        {
-            let mut styles_item = col()
-                .key(TOOLBAR_STYLES_ITEM_KEY)
-                .role("menuitem")
-                .focusable(true)
-                .min_h(28.0)
-                .px(8.0)
-                .py(4.0)
-                .radius(RADII.menu)
-                .hover_fill(p.list_hover)
-                .focus_default(p)
-                .child(text("Styles frame").font(t.regular).color(p.text));
-            if apps == 0 {
-                styles_item = styles_item
-                    .label("Styles frame No web app in this workspace")
-                    .child(text("No web app in this workspace").font(t.small).color(p.text3))
-                    .disabled(true)
-                    .opacity(aiden_ui::components::DISABLED_OPACITY);
-            } else {
-                styles_item = styles_item.label("Styles frame").on_press(move |s: &mut S| {
-                    state_mut(s).add_menu_open = false;
-                    on_add(s, DesignAddKind::Styles);
-                });
-                if apps > 1 {
-                    styles_item = styles_item.has_popup(HasPopup::Menu);
+                    }
                 }
+                _ => {}
             }
-            menu_box = menu_box.child(styles_item);
-        }
-
-        root = root.child(menu_box);
+        };
+        root = root.child(
+            menu(
+                TOOLBAR_ADD_MENU_KEY,
+                TOOLBAR_ADD_KEY,
+                &entries,
+                st.add_highlighted,
+                MenuHandlers {
+                    select: Rc::new(choose),
+                    highlight: Rc::new(move |s: &mut S, row| state_mut(s).add_highlighted = row),
+                    dismiss: Box::new(move |s: &mut S, _: &mut Tx| state_mut(s).add_menu_open = false),
+                },
+                m,
+                p,
+                t,
+            )
+            .label("Add"),
+        );
     }
 
     if st.design_live
@@ -643,7 +585,7 @@ pub fn design_toolbar_view<S: 'static>(
                 state_mut: Rc::new(move |s: &mut S| &mut sm_fn(s).picker),
                 on_close: Rc::new(move |s: &mut S, tx: &mut Tx| {
                     sm_fn(s).picker.close();
-                    tx.focus(TOOLBAR_ADD_KEY, true);
+                    tx.focus(TOOLBAR_ADD_KEY, tx.focus_visible());
                 }),
                 on_place: Rc::new(move |s: &mut S, req, tx| place_fn(s, req, tx)),
                 on_switch_app: Rc::new(move |s: &mut S, root, tx| switch_fn(s, root, tx)),

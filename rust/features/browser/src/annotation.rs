@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use aiden_browser::annotation_raster::parse_css_color;
 use aiden_browser::annotations::{
     AnnotationDimension, AnnotationMarks, BrowserStylePreview, ElementStyleChange, browser_annotation_dimension_styles,
     browser_annotation_element_bounds, browser_annotation_style_preview, erase_browser_annotation_at_point,
@@ -18,12 +19,13 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::slider;
-use aiden_ui::{Pal, Type};
+use aiden_ui::components::field::SelectSize;
+use aiden_ui::{Motion, Pal, Type};
 use rune::{
     Drag, El, Key, LineCap, Path, Phase, PointerEvent, Shape, TextEdit, Tx, canvas_with, col, el, row, text, text_input,
 };
 
-use crate::host::{BrowserHost, BrowserPanelCommand};
+use crate::host::{BrowserHost, BrowserPanelCommand, BrowserUiState};
 
 /// The editor's region (`<section aria-label="Annotate browser">`).
 pub const ANNOTATION_EDITOR_KEY: &str = "browser-annotation";
@@ -111,6 +113,8 @@ pub struct AnnotationEditor {
     pub start: Option<(f64, f64)>,
     /// Submission running (`pending`).
     pub pending: bool,
+    /// The section's height as last laid out: what is under the canvas takes 45% of it at most.
+    pub section_height: f32,
     /// "Select an element by name" disclosure open.
     pub pick_by_name_open: bool,
     /// "Suggested style changes" disclosure open.
@@ -155,6 +159,7 @@ impl AnnotationEditor {
             draft_region: None,
             start: None,
             pending: false,
+            section_height: 0.0,
             pick_by_name_open: false,
             styles_open: false,
             style_ref: String::new(),
@@ -491,7 +496,13 @@ fn editor_mut<H: BrowserHost>(h: &mut H) -> Option<&mut AnnotationEditor> {
 }
 
 /// `<BrowserAnnotationEditor>`.
-pub fn annotation_editor<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p: &Pal, t: &Type) -> El {
+pub(crate) fn annotation_editor<H: BrowserHost>(
+    selects: &mut Selects<'_>,
+    editor: &AnnotationEditor,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let reduced = selects.reduced;
     let small = Type { button: t.small, ..*t };
     let mode_button = |key: &str, label: &str, glyph: &'static aiden_icons::Icon, mode: AnnotationMode| {
         let on = editor.mode == mode;
@@ -561,7 +572,7 @@ pub fn annotation_editor<H: BrowserHost>(editor: &AnnotationEditor, reduced: boo
         );
 
     let canvas = annotation_canvas::<H>(editor, p);
-    let composer = annotation_composer::<H>(editor, reduced, p, t);
+    let composer = annotation_composer::<H>(selects, editor, p, t);
 
     col()
         .key(ANNOTATION_EDITOR_KEY)
@@ -572,6 +583,10 @@ pub fn annotation_editor<H: BrowserHost>(editor: &AnnotationEditor, reduced: boo
         .min_h(0.0)
         .min_w(0.0)
         .fill(p.popover)
+        .on_layout_tx(|h: &mut H, [_, _, _, height], tx| match editor_mut(h) {
+            Some(ed) if (ed.section_height - height).abs() > 0.5 => ed.section_height = height,
+            _ => tx.live_only(),
+        })
         // The section's `onKeyDown`: a DOM textarea lets Escape and Mod+Enter bubble to it, while a
         // Rune text field keeps them, so the editor previews them first.
         .on_key_preview(|h: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -655,7 +670,7 @@ fn annotation_canvas<H: BrowserHost>(editor: &AnnotationEditor, p: &Pal) -> El {
         .role("image")
         .label("Browser page annotation canvas")
         .w_full()
-        .aspect_fit((width / height.max(1.0)) as f32)
+        .aspect_ratio((width / height.max(1.0)) as f32)
         .on_drag(move |h: &mut H, d: &mut Drag, _| {
             let point = to_image(d.x, d.y, d.w, d.h);
             if let Some(ed) = editor_mut(h) {
@@ -682,6 +697,7 @@ fn annotation_canvas<H: BrowserHost>(editor: &AnnotationEditor, p: &Pal) -> El {
     col()
         .key("browser-annotation-canvas-well")
         .w_full()
+        .h(0.0)
         .grow(1.0)
         .min_h(100.0)
         .fill(p.well)
@@ -735,9 +751,10 @@ fn disclosure<H: BrowserHost>(
     t: &Type,
 ) -> El {
     let small = Type { button: t.small, ..*t };
-    Button::<H>::new(key, summary)
+    let summary = Button::<H>::new(key, summary)
         .variant(Variant::Transparent)
         .size(Size::Small)
+        .padding(4.0)
         .icon(if open { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT })
         .tint(p.text2)
         .expanded(open)
@@ -747,15 +764,19 @@ fn disclosure<H: BrowserHost>(
                 toggle(ed);
             }
         })
-        .build(p, &small)
+        .build(p, &small);
+    // At the left like a `<summary>`, not stretched and centred.
+    row().child(summary)
 }
 
-fn annotation_composer<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p: &Pal, t: &Type) -> El {
+fn annotation_composer<H: BrowserHost>(selects: &mut Selects<'_>, editor: &AnnotationEditor, p: &Pal, t: &Type) -> El {
+    let reduced = selects.reduced;
     let mut composer = col()
         .key("browser-annotation-composer")
         .w_full()
         .gap(8.0)
         .padding(10.0)
+        .max_h(if editor.section_height > 0.0 { editor.section_height * 0.45 } else { f32::INFINITY })
         .scroll(rune::ScrollSpec::default())
         .border_sides([1.0, 0.0, 0.0, 0.0], p.separator);
     if let Some(selected) = &editor.selected_text {
@@ -775,7 +796,9 @@ fn annotation_composer<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool,
             col().key("browser-annotation-elements").role("list").label("Selected elements").w_full().gap(4.0);
         for (index, element) in editor.elements.iter().enumerate() {
             let name = if element.text.is_empty() { element.tag.clone() } else { element.text.clone() };
-            let code = element.source.clone().unwrap_or_else(|| element.selector.clone());
+            // A page without React's own hints has an empty list for its source: its selector says more.
+            let source = element.source.as_deref().filter(|source| *source != "[]");
+            let code = source.unwrap_or(&element.selector).to_owned();
             let ref_id = element.ref_id.clone();
             list = list.child(
                 row()
@@ -794,7 +817,7 @@ fn annotation_composer<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool,
                             .min_w(0.0)
                             .gap(2.0)
                             .child(text(format!("{}. {name}", index + 1)).font(t.small).color(p.text).truncate())
-                            .child(text(code).font(t.mini).color(p.text3).truncate()),
+                            .child(text(code).font(t.mini.mono()).color(p.text3).truncate()),
                     )
                     .child(
                         Button::<H>::new(
@@ -829,36 +852,25 @@ fn annotation_composer<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool,
         t,
     ));
     if editor.pick_by_name_open {
-        let mut options =
-            col().key("browser-annotation-by-name-list").role("listbox").label("Element to annotate").w_full().gap(1.0);
-        for element in &editor.snapshot.elements {
-            let ref_id = element.ref_id.clone();
-            let label =
-                format!("{}: {}", element.tag, if element.text.is_empty() { &element.selector } else { &element.text });
-            options = options.child(
-                row()
-                    .key(format!("browser-annotation-option-{}", element.ref_id))
-                    .role("option")
-                    .label(label.clone())
-                    .focusable(true)
-                    .w_full()
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(RADII.control)
-                    .hover_fill(p.list_hover)
-                    .on_press(move |h: &mut H| {
-                        if let Some(ed) = editor_mut(h) {
-                            ed.add_by_name(&ref_id);
-                        }
-                    })
-                    .child(text(label).font(t.small).color(p.text).truncate()),
-            );
-        }
-        by_name = by_name.child(options);
+        let options = editor.snapshot.elements.iter().map(|element| {
+            let name = if element.text.is_empty() { &element.selector } else { &element.text };
+            (element.ref_id.clone(), format!("{}: {name}", element.tag))
+        });
+        let choose = select_field::<H>(
+            selects,
+            ("browser-annotation-by-name-select", "Element to annotate"),
+            // Nothing is chosen: an element that is picked joins the list above.
+            "Choose an element…",
+            options.collect(),
+            |ed, ref_id| ed.add_by_name(ref_id),
+            p,
+            t,
+        );
+        by_name = by_name.child(choose.w_full());
     }
     composer = composer.child(by_name);
 
-    if let Some(styles) = annotation_styles::<H>(editor, reduced, p, t) {
+    if let Some(styles) = annotation_styles::<H>(selects, editor, p, t) {
         composer = composer.child(styles);
     }
 
@@ -963,18 +975,98 @@ fn style_field<H: BrowserHost>(
                 None => &mut ui.address,
             }
         });
+    let row = style_row(label.trim_end_matches(" value").trim_start_matches("Element "), property, p, t);
+    // Beside a colour's text, the colour it is now.
+    let color = property.ends_with("color").then(|| {
+        let [r, g, b, a] = parse_css_color(&edit.text).unwrap_or_default();
+        let shown = rune::hex(&format!("#{r:02x}{g:02x}{b:02x}{a:02x}")).unwrap_or(p.input);
+        el().key(format!("browser-annotation-swatch-{property}"))
+            .size(26.0, 26.0)
+            .radius(RADII.control)
+            .border(1.0, p.border_field)
+            .fill(shown)
+            .a11y_hidden()
+    });
+    row.children(color).child(input)
+}
+
+/// `.browser-annotation-style-field`: a 90 px name, then its control.
+fn style_row(name: &str, property: &str, p: &Pal, t: &Type) -> El {
     row()
         .key(format!("browser-annotation-style-field-{property}"))
         .w_full()
         .items_center()
         .gap(8.0)
         .min_h(28.0)
-        .child(text(label.trim_end_matches(" value").to_owned()).font(t.small).color(p.text2).w(90.0))
-        .child(input)
+        .child(text(name.to_owned()).font(t.small).color(p.text2).w(90.0))
+}
+
+/// The value of the font select's "Current font" (`CURRENT_FONT_VALUE`): no change of the font.
+const CURRENT_FONT: &str = "__current__";
+
+/// What the editor's selects share: which one is open, and where its list goes.
+pub(crate) struct Selects<'a> {
+    pub(crate) ui: &'a BrowserUiState,
+    pub(crate) popups: &'a mut Vec<El>,
+    pub(crate) reduced: bool,
+}
+
+/// One of the editor's selects; `choose` gets the picked value.
+fn select_field<H: BrowserHost>(
+    selects: &mut Selects<'_>,
+    (key, name): (&'static str, &str),
+    value: &str,
+    options: Vec<crate::settings::SelectOption>,
+    choose: impl Fn(&mut AnnotationEditor, &str) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    crate::settings::browser_select::<H>(
+        selects.ui,
+        selects.popups,
+        key,
+        name,
+        (192.0, SelectSize::Default),
+        value,
+        options,
+        move |h: &mut H, value: &str, _| {
+            if let Some(ed) = editor_mut(h) {
+                choose(ed, value);
+            }
+        },
+        &Motion::new(selects.reduced),
+        p,
+        t,
+    )
+}
+
+/// A style that is one of a few values. The choice goes the way of a typed one: the field's text
+/// becomes the change.
+fn style_select<H: BrowserHost>(
+    selects: &mut Selects<'_>,
+    (name, property): (&'static str, &'static str),
+    value: &str,
+    options: Vec<crate::settings::SelectOption>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let key = if property == "font-family" { "browser-annotation-font" } else { "browser-annotation-weight" };
+    let choose = move |ed: &mut AnnotationEditor, value: &str| {
+        let value = if value == CURRENT_FONT { "" } else { value };
+        ed.style_edits.insert(property, TextEdit::new(value));
+    };
+    let select = select_field::<H>(selects, (key, name), value, options, choose, p, t);
+    style_row(name, property, p, t).child(select.w(0.0).grow(1.0))
 }
 
 /// `<BrowserAnnotationStyles>`: `null` with no selected element.
-fn annotation_styles<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p: &Pal, t: &Type) -> Option<El> {
+fn annotation_styles<H: BrowserHost>(
+    selects: &mut Selects<'_>,
+    editor: &AnnotationEditor,
+    p: &Pal,
+    t: &Type,
+) -> Option<El> {
+    let reduced = selects.reduced;
     let selected = editor.styled_element()?;
     let mut details = col().key("browser-annotation-styles").w_full().child(disclosure::<H>(
         "browser-annotation-styles-toggle",
@@ -991,30 +1083,41 @@ fn annotation_styles<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p
     if !editor.styles_open {
         return Some(details);
     }
-    let small = Type { button: t.small, ..*t };
-    let mut chooser =
-        row().key("browser-annotation-style-element").role("group").label("Element to style").gap(2.0).wrap();
-    for (index, element) in editor.selected_elements().iter().enumerate() {
-        let on = element.ref_id == selected.ref_id;
-        let ref_id = element.ref_id.clone();
-        let name = if element.text.is_empty() { element.tag.clone() } else { element.text.clone() };
-        chooser = chooser.child(
-            Button::<H>::new(
-                format!("browser-annotation-style-el-{}", element.ref_id),
-                format!("{}. {name}", index + 1),
-            )
-            .variant(if on { Variant::Muted } else { Variant::Transparent })
-            .size(Size::Small)
-            .pressed(on)
-            .reduced(reduced)
-            .on_press(move |h: &mut H, _| {
-                if let Some(ed) = editor_mut(h) {
-                    ed.style_ref = ref_id.clone();
-                }
-            })
-            .build(p, &small),
-        );
-    }
+    let elements = editor.selected_elements();
+    let options = elements.iter().enumerate().map(|(index, element)| {
+        let name = if element.text.is_empty() { &element.tag } else { &element.text };
+        (element.ref_id.clone(), format!("{}. {name}", index + 1))
+    });
+    let chooser = select_field::<H>(
+        selects,
+        ("browser-annotation-style-element", "Element to style"),
+        &selected.ref_id,
+        options.collect(),
+        |ed, ref_id| ed.style_ref = ref_id.to_owned(),
+        p,
+        t,
+    )
+    .w(192.0);
+    let font = editor.style_value(&selected, "font-family");
+    let mut fonts = vec![(CURRENT_FONT.to_owned(), "Current font".to_owned())];
+    fonts.extend(["inherit", "system-ui", "sans-serif", "serif", "monospace"].map(|f| (f.to_owned(), f.to_owned())));
+    let fonts = style_select::<H>(
+        selects,
+        ("Font", "font-family"),
+        if font.is_empty() { CURRENT_FONT } else { &font },
+        fonts,
+        p,
+        t,
+    );
+    let weight = editor.style_value(&selected, "font-weight");
+    let weights = style_select::<H>(
+        selects,
+        ("Font weight", "font-weight"),
+        if weight.is_empty() { "400" } else { &weight },
+        [300, 400, 500, 600, 700, 800, 900].map(|w| (w.to_string(), w.to_string())).to_vec(),
+        p,
+        t,
+    );
     let heading = |s: &str| text(s.to_owned()).font(t.small_strong).color(p.text);
     let field = |label: &str| match STYLE_FIELDS.iter().find(|f| f.0 == label) {
         Some(&(_, property, placeholder, _)) => style_field::<H>(editor, label, property, placeholder, p, t),
@@ -1028,22 +1131,32 @@ fn annotation_styles<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p
         .w_full()
         .gap(12.0)
         .mt(8.0)
-        .child(row().items_center().gap(8.0).child(text("Style element").font(t.small).color(p.text2)).child(chooser))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(text("Style element").font(t.small).color(p.text2))
+                .child(chooser),
+        )
         .child(
             col()
                 .role("group")
                 .label("Text styles")
+                .w_full()
                 .gap(6.0)
                 .child(heading("Text"))
-                .child(field("Font"))
+                .child(fonts)
                 .child(field("Font size"))
-                .child(field("Font weight"))
+                .child(weights)
                 .child(field("Line height")),
         )
         .child(
             col()
                 .role("group")
                 .label("Color styles")
+                .w_full()
                 .gap(6.0)
                 .child(heading("Colors"))
                 .child(field("Text color value"))
@@ -1068,6 +1181,7 @@ fn annotation_styles<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p
             col()
                 .role("group")
                 .label("Border styles")
+                .w_full()
                 .gap(6.0)
                 .child(heading("Borders"))
                 .child(field("Radius"))
@@ -1078,6 +1192,7 @@ fn annotation_styles<H: BrowserHost>(editor: &AnnotationEditor, reduced: bool, p
             col()
                 .role("group")
                 .label("Sizing styles")
+                .w_full()
                 .gap(6.0)
                 .child(
                     row().w_full().items_center().justify_between().child(heading("Sizing")).child(

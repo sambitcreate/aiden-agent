@@ -1,0 +1,4 @@
+{
+  "about": "workbench/quick-view-commit: the Commit dialog",
+  "extends": "quick-view-open"
+}

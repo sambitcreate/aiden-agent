@@ -28,7 +28,16 @@ export function readFixture(shard, story, { required = false } = {}) {
     if (required) throw new Error(`no fixture ${path.relative(repoRoot, file)}`);
     return { channels: {} };
   }
-  return JSON.parse(readFileSync(file, "utf8"));
+  const fixture = JSON.parse(readFileSync(file, "utf8"));
+  if (!fixture.extends) return fixture;
+  // A story that differs from another only in a few answers names it in `extends`.
+  const base = readFixture(shard, fixture.extends, { required: true });
+  return {
+    ...base,
+    ...fixture,
+    localStorage: { ...base.localStorage, ...fixture.localStorage },
+    channels: { ...base.channels, ...fixture.channels },
+  };
 }
 
 /** The init-script argument for one story and variant. `desktopHost`: answer as the real macOS app. */

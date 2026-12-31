@@ -10,7 +10,7 @@ use aiden_design_core::design_app::{
 use aiden_design_core::element_chips::{ChipErrorOrigin, DesignChip};
 use aiden_feature_design_mode::app_chrome::app_chip::{
     CHIP_MENU_KEY, CHIP_STATUS_KEY, CHIP_TRIGGER_KEY, ChipMenuCommand, ChipViewHandlers, DesignAppAction,
-    DesignAppChipState, DesignAppsSnapshotCache, DesignBoardAction, design_app_chip_view,
+    DesignAppChipState, DesignAppsSnapshotCache, DesignBoardAction, design_app_chip_view, design_app_sheets_view,
 };
 use aiden_feature_design_mode::app_chrome::app_logs::LogDrawerKind;
 use aiden_feature_design_mode::app_chrome::app_sheets::{
@@ -192,7 +192,7 @@ fn chip_view(s: &ChipHarnessState, _cx: &mut Cx<ChipHarnessState>) -> El {
     let t = Type::at(14.0, 13.0);
     let m = Motion::new(true);
 
-    let handlers = ChipViewHandlers {
+    let handlers = || ChipViewHandlers {
         on_toggle_menu: Rc::new(|st: &mut ChipHarnessState, by_keys: bool, tx: &mut rune::Tx| {
             if st.chip.menu.open {
                 if let Some((kind, root)) = st.chip.close_menu(&mut st.layers, false, tx) {
@@ -342,9 +342,8 @@ fn chip_view(s: &ChipHarnessState, _cx: &mut Cx<ChipHarnessState>) -> El {
     };
 
     let mut root = col().w_full().h_full().fill(p.window_base);
-    if let Some(chip_el) = design_app_chip_view(&s.chip, (800.0, 600.0), handlers, &m, &p, &t) {
-        root = root.child(chip_el);
-    }
+    root = root.children(design_app_chip_view(&s.chip, handlers(), &p, &t));
+    root = root.children(design_app_sheets_view(&s.chip, (800.0, 600.0), handlers(), &m, &p, &t));
     if s.host.show_external_not_now {
         root = root.child(
             Button::<ChipHarnessState>::new("scaffold-card-not-now", "Not now")

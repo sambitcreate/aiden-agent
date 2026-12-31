@@ -1,0 +1,4 @@
+{
+  "about": "workbench/files-open: Files with a source file open",
+  "extends": "files"
+}

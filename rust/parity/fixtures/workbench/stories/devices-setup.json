@@ -1,0 +1,41 @@
+{
+  "about": "workbench/devices-setup: the Device tab before setup",
+  "extends": "base",
+  "localStorage": {
+    "aiden-agent.environment.open": "1",
+    "aiden-agent.environment.surface-state-version": "2",
+    "aiden-agent.environment.front-surface": "tools",
+    "aiden-agent.environment.tab.scene-chat": "devices",
+    "aiden-agent.environment.open-tabs-v1.scene-chat": "{\"version\": 1, \"tabs\": [\"devices\"]}",
+    "aiden-agent.environment.chat-navigation-migrated-v1": "1"
+  },
+  "channels": {
+    "devices:get-state": {
+      "hostStatus": "needs-consent",
+      "hostStatuses": {
+        "local": {
+          "status": "needs-consent"
+        }
+      },
+      "hosts": [
+        {
+          "id": "local",
+          "kind": "local",
+          "name": "This Mac",
+          "status": "needs-consent"
+        }
+      ],
+      "consent": {
+        "streaming": false,
+        "agentAccess": false,
+        "peerSharing": false
+      },
+      "devices": [],
+      "sessions": [],
+      "toolVersions": {
+        "hub": "0.12.0",
+        "agent": "0.21.12"
+      }
+    }
+  }
+}

@@ -18,8 +18,7 @@ use aiden_design_core::schema::{
 };
 use aiden_rune_test::Harness;
 use aiden_theme::{AppearanceConfig, SystemAppearance};
-use aiden_ui::components::DISABLED_OPACITY;
-use aiden_ui::{Motion, Pal, Type};
+use aiden_ui::{Motion, Pal, Type, components::DISABLED_OPACITY};
 use rune::{GesturePhase, MagnifyEvent, WheelEvent};
 
 use aiden_feature_design_mode::canvas_core::canvas_focus_requests::CANVAS_REGION_KEY;
@@ -40,7 +39,8 @@ use aiden_feature_design_mode::nodes::styles_node::LiveVarsState;
 use aiden_feature_design_mode::panels::side_panel::DesignPanelTab;
 
 use crate::support::{
-    ComposerAndCanvasHost, FakeDesignCanvasIpc, ScriptedSaveReply, composer_and_canvas_view, test_theme,
+    ComposerAndCanvasHost, FakeDesignCanvasIpc, ScriptedSaveReply, clear_of_the_tools, composer_and_canvas_view,
+    test_theme,
 };
 
 const TEST_WORKSPACE: &str = "ws-unify";
@@ -805,7 +805,7 @@ fn r4_download_ready_handoff_tweaks_and_all_comments_filter() {
             truncated: false,
         },
     );
-    let mut h = mount_unify(doc, true, ipc);
+    let mut h = clear_of_the_tools(mount_unify(doc, true, ipc));
 
     // 1. Download routes to `DesignCanvasIpc::download` (PDF & HTML/Source).
     assert!(h.click("download-btn-f1"));
@@ -1279,7 +1279,7 @@ fn no1_composed_component_file_and_kept_measures_controls_click_without_panic() 
             }],
         },
     );
-    let mut h = mount_unify(doc, true, ipc);
+    let mut h = clear_of_the_tools(mount_unify(doc, true, ipc));
 
     // Trigger File frame iframe load without a bridge ready reply, then elapse the 2 s missing
     // timeout so its composed `file_frame_view_for` renders the missing-file card + Remove button.
@@ -1559,7 +1559,7 @@ fn cs10_inspect_click_point_and_hover_follow_real_pointer() {
 
     let mut ipc = FakeDesignCanvasIpc::running_apps(TEST_WORKSPACE, doc.clone(), &[(".", "App")]);
     ipc.capture_reply = Some("data:image/png;base64,SHIFTCHIP".into());
-    let mut h = mount_unify(doc, true, ipc);
+    let mut h = clear_of_the_tools(mount_unify(doc, true, ipc));
 
     assert!(h.click(TOOLBAR_INSPECT_KEY));
     let rect = h.by_key("frame-node-f-app").expect("f-app node").info.rect;

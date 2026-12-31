@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: All Images.",
+  "story": "images-library",
+  "path": "/images?view=images",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

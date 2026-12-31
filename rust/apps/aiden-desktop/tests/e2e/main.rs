@@ -112,6 +112,7 @@ mod launch_env;
 mod linux_window_controls;
 mod lmstudio_chat_attachments;
 mod look;
+mod look_workbench;
 mod managed_worktree;
 mod managed_worktree_delete_restore;
 mod mcp_credential_cleanup;

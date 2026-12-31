@@ -162,7 +162,7 @@ fn file_row(file: &ReviewEntry, selected: bool, mode: ReviewSubtab, p: &Pal, t: 
     }
     if file.additions.is_some() || file.deletions.is_some() {
         let count = |sign: char, lines: Option<u64>, ink: rune::Color| {
-            text(format!("{sign}{}", lines.unwrap_or(0))).font(t.mini).color(ink)
+            text(format!("{sign}{}", lines.unwrap_or(0))).font(t.mini.mono()).color(ink)
         };
         out = out.child(row().gap(4.0).child(count('+', file.additions, green.fill)).child(count(
             '\u{2212}',

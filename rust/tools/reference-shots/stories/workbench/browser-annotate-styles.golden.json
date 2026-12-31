@@ -1,0 +1,22 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the style changes of a marked element.",
+  "story": "browser-annotate-styles",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Browser')"
+    },
+    {
+      "click": "[aria-label='Annotate']"
+    },
+    {
+      "click": "summary:has-text('Suggested style changes')"
+    }
+  ]
+}

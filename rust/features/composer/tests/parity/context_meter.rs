@@ -5,7 +5,9 @@ use aiden_composer_core::context_pressure::{
 };
 use aiden_feature_composer::fake::FakeComposerHost;
 use aiden_feature_composer::format::{ContextMeterPhase, context_meter_phase};
-use aiden_feature_composer::{ChatContextDetails, RecordedChatUsage, chat_context_panel, recorded_chat_usage};
+use aiden_feature_composer::{
+    ChatContextDetails, ContextPanelOptions, RecordedChatUsage, chat_context_panel, recorded_chat_usage,
+};
 use aiden_json::{Object, Value};
 use aiden_protocol::{ChatMessage, ChatRole};
 use aiden_rune_test::Harness;
@@ -213,7 +215,14 @@ fn render_panel(details: ChatContextDetails) -> (Harness<ChatContextDetails>, St
         |s, _| {
             let p = Pal::fallback(Scheme::Light);
             let t = Type::at(14.0, 12.0);
-            chat_context_panel(Some(s), &p, &t)
+            let options = ContextPanelOptions::<ChatContextDetails> {
+                width: 720.0,
+                now_ms: None,
+                deferred_open: false,
+                on_toggle_deferred: None,
+                date_time: |at| format!("11/24/2025, 10:00:{at:02} AM"),
+            };
+            chat_context_panel(Some(s), &options, &p, &t)
         },
         (720.0, 800.0),
         false,

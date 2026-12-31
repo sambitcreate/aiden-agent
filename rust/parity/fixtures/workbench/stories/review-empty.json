@@ -1,0 +1,26 @@
+{
+  "about": "workbench/review-empty: Review with nothing changed",
+  "extends": "review",
+  "channels": {
+    "git:review": {
+      "isRepo": true,
+      "branch": "main",
+      "files": [],
+      "summary": {
+        "fileCount": 0,
+        "additions": 0,
+        "deletions": 0,
+        "unavailableStats": 0,
+        "stagedFiles": 0,
+        "unstagedFiles": 0,
+        "conflictedFiles": 0
+      },
+      "commit": {
+        "allowed": true,
+        "snapshot": "s1",
+        "snapshotComplete": true,
+        "repositoryRoot": true
+      }
+    }
+  }
+}

@@ -52,6 +52,8 @@ pub const MIN_CONVERSATION_WIDTH: f32 = environment_layout::MIN_CONVERSATION_WID
 pub const PANEL_EDGE_GUTTER: f32 = environment_layout::PANEL_EDGE_GUTTER as f32;
 /// Quick View nominal width (`QUICK_VIEW_WIDTH`).
 pub const QUICK_VIEW_WIDTH: f32 = environment_layout::QUICK_VIEW_WIDTH as f32;
+/// Quick View's first card below the top bar (`top-14 -m-1.5 p-2`).
+const QUICK_VIEW_TOP: f32 = 58.0;
 /// Gap between docked surfaces (`SURFACE_GAP`).
 pub const SURFACE_GAP: f32 = environment_layout::SURFACE_GAP as f32;
 /// Below this column width the chat stops making room and Quick View floats over it (`MIN_DOCKED_CHAT_COLUMN_WIDTH`).
@@ -400,6 +402,8 @@ pub struct EnvironmentUi {
     pub tools_opener: Option<String>,
     /// Element key that opened Quick View (defaults to `QUICK_VIEW_TOGGLE_KEY`).
     pub quick_view_opener: Option<String>,
+    /// "MCP tools by server" is unfolded in the Context tab.
+    pub context_servers_open: bool,
     /// True while a Git mutation (branch checkout/create) is in flight.
     pub git_busy: bool,
     /// Cached Git probe for the active workspace folder.
@@ -475,6 +479,7 @@ impl Default for EnvironmentUi {
             quick_view_expanded: BTreeSet::new(),
             tools_opener: None,
             quick_view_opener: None,
+            context_servers_open: false,
             git_busy: false,
             git_probe: WorkspaceGitProbe::default(),
             line_counts_in_flight: false,
@@ -1625,6 +1630,9 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     if s.environment_ui.tools_open && s.environment_ui.active_tab == EnvironmentTab::Devices {
         out.extend(on_top(crate::devices::viewer_dialogs(s)));
     }
+    if s.environment_ui.tools_open && s.environment_ui.active_tab == EnvironmentTab::Artifacts {
+        out.extend(on_top(crate::artifacts_ui::artifacts_dialogs(s)));
+    }
     // NOTE R-git: Environment → Review's commit and push dialogs mount in their own top layer
     // in view.rs (Radix portals them above every panel; here the docked tools panel covered them).
     out
@@ -1689,6 +1697,16 @@ fn strip_tabs(s: &App) -> Vec<StripTab> {
             target: StripTarget::Tool(tab),
         });
     }
+    // Without a page the Browser is a tool like the others (`environment-panel-surface.tsx:446-478`).
+    if active == EnvironmentTab::Browser && browser.tabs.is_empty() {
+        tabs.push(StripTab {
+            key: active.tab_key().to_owned(),
+            id: active.id().to_owned(),
+            label: active.label().to_owned(),
+            selected: true,
+            target: StripTarget::Tool(active),
+        });
+    }
     tabs
 }
 
@@ -1721,7 +1739,6 @@ fn workbench_tab(s: &App, tab: &StripTab, p: &Pal, t: &Type) -> WorkbenchTab {
     let mut out = WorkbenchTab::new(&tab.key, kind.id(), &tab.label, tab.selected);
     out.keys = Some([tab.key.clone(), format!("{wrap}-{}", tab.id), format!("{close}-{}", tab.id)]);
     out.icon = Some(launcher::tool_icon(kind));
-    out.closable = kind != EnvironmentTab::NewTab;
     let StripTarget::Device(Some(device)) = &tab.target else { return out };
     out.renameable = true;
     out.title = Some(format!("{} \u{2014} double-click to rename", tab.label));
@@ -1971,19 +1988,31 @@ fn context_tab_body(s: &App, p: &Pal, t: &Type) -> El {
         let sel = aiden_feature_models::ModelsHost::model_selection(s);
         let provider_id = (!sel.provider_id.is_empty()).then(|| sel.provider_id.clone());
         let model_id = (!sel.model.is_empty()).then(|| sel.model.clone());
+        let chat = s.open_chat_id().and_then(|id| s.sidebar.chats.iter().find(|chat| chat.id == id));
+        let names = aiden_feature_models::popover::selection_names(s);
         aiden_feature_composer::ChatContextDetails {
             chat_title: s.top.title.clone(),
-            created_at: 0.0,
-            updated_at: 0.0,
+            created_at: chat.map_or(pressure.computed_at, |chat| chat.created_at),
+            updated_at: chat.map_or(pressure.computed_at, |chat| chat.last_activity_at),
             messages: s.transcript.messages.clone(),
             provider_id,
-            provider_label: sel.provider_id.clone(),
+            provider_label: names.0,
             model_id,
-            model_label: sel.model.clone(),
+            model_label: names.1,
             pressure: Some(pressure.clone()),
             compacting: s.composer_snap.compacting,
         }
     });
+    let options = aiden_feature_composer::ContextPanelOptions::<App> {
+        // Less the tab's `p-5` on both sides.
+        width: resolve_panel_layout(s.environment_ui.width, s.viewport().0).width - 40.0,
+        now_ms: Some(s.now() as f64),
+        deferred_open: s.environment_ui.context_servers_open,
+        on_toggle_deferred: Some(|s: &mut App, _| {
+            s.environment_ui.context_servers_open = !s.environment_ui.context_servers_open;
+        }),
+        date_time: |at| aiden_schedule::tz::format_local_datetime(at as i64, &aiden_schedule::system_timezone()),
+    };
     col()
         .key("environment-context-panel")
         .role("tabpanel")
@@ -1991,8 +2020,9 @@ fn context_tab_body(s: &App, p: &Pal, t: &Type) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .padding(16.0)
-        .child(aiden_feature_composer::chat_context_panel(details.as_ref(), p, t))
+        .scroll(rune::ScrollSpec::default())
+        .padding(20.0)
+        .child(aiden_feature_composer::chat_context_panel(details.as_ref(), &options, p, t))
 }
 
 fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
@@ -2005,7 +2035,7 @@ fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
         .key(QUICK_VIEW_SURFACE_KEY)
         .role("complementary")
         .label("Quick View")
-        .pin(None, Some(HEADER_BAND + 8.0), Some(right_offset), None)
+        .pin(None, Some(QUICK_VIEW_TOP), Some(right_offset), None)
         .w(width)
         .gap(8.0)
         .paint_order(60)

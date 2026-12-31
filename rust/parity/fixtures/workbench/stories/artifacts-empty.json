@@ -1,0 +1,12 @@
+{
+  "about": "workbench/artifacts-empty: the Artifacts tab without a page",
+  "extends": "base",
+  "localStorage": {
+    "aiden-agent.environment.open": "1",
+    "aiden-agent.environment.surface-state-version": "2",
+    "aiden-agent.environment.front-surface": "tools",
+    "aiden-agent.environment.tab.scene-chat": "artifacts",
+    "aiden-agent.environment.open-tabs-v1.scene-chat": "{\"version\": 1, \"tabs\": [\"artifacts\"]}",
+    "aiden-agent.environment.chat-navigation-migrated-v1": "1"
+  }
+}
