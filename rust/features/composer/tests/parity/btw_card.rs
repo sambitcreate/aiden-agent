@@ -239,7 +239,7 @@ fn btw_slash_eligibility_is_scoped_to_ordinary_chat_surfaces() {
 #[test]
 fn btw_follow_up_follows_the_persons_own_send_and_new_line_keys() {
     let mut host = FakeBtwHost::answered();
-    host.keys = crate::composer_keys::swapped();
+    host.keys = crate::own_keys::swapped();
     let mut h = Harness::mount(host, render_btw, (720.0, 600.0), false);
     h.settle();
     assert!(h.click(BTW_INPUT_KEY));
