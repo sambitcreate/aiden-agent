@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import test from "node:test";
+import { DataStore } from "./data-store.js";
 import type { ScheduledScriptBinding } from "./schedule-script-policy.js";
 
 const scriptBinding = (name = "report.sh"): ScheduledScriptBinding => ({
@@ -18,6 +22,16 @@ import {
   validateScriptName,
   validateTimezone,
 } from "./schedule-store.js";
+import {
+  SCHEDULE_TASKS_MAX_BYTES,
+  SCHEDULE_TASKS_SCHEMA_VERSION,
+  createScheduleTasksPersistenceAdapter,
+  defaultScheduleTasksEnvelope,
+  extractScheduleTasksVersion,
+  isSafeScheduleTasksPayload,
+  normalizeScheduleTasksEnvelope,
+  type ScheduleTasksEnvelope,
+} from "./schedule-store-envelope.js";
 import {
   TASK_CONNECTOR_NEEDS_SOURCE,
   type ScheduledTaskTrigger,
@@ -1147,4 +1161,170 @@ test("a task trigger is checked strictly and only asks Aiden", async () => {
     trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 60 },
   });
   assert.equal(script.trigger?.kind === "watch" && script.trigger.source.type, "script");
+});
+
+test("updateRuntimeBatch applies multiple task patches in one persistence update and skips stale or missing entries", async () => {
+  const tasks = new MemoryPersistence<unknown[]>([]);
+  let updateCalls = 0;
+  const origUpdate = tasks.update.bind(tasks);
+  tasks.update = (mutation, isCurrent) => {
+    updateCalls += 1;
+    return origUpdate(mutation, isCurrent);
+  };
+  let clock = 1_800_000_000_000;
+  const store = createScheduleStore(tasks, new MemoryPersistence<unknown[]>([]), () => clock);
+
+  const a = await store.save({
+    name: "Task A",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    prompt: "Run A.",
+  });
+  const b = await store.save({
+    name: "Task B",
+    mode: "llm",
+    cron: "0 10 * * *",
+    timezone: "UTC",
+    prompt: "Run B.",
+  });
+  const c = await store.save({
+    name: "Task C",
+    mode: "llm",
+    cron: "0 11 * * *",
+    timezone: "UTC",
+    prompt: "Run C.",
+  });
+  const untouched = await store.save({
+    name: "Untouched",
+    mode: "llm",
+    cron: "0 12 * * *",
+    timezone: "UTC",
+    prompt: "Stay untouched.",
+  });
+
+  // Empty batch performs zero persistence updates.
+  updateCalls = 0;
+  assert.deepEqual(await store.updateRuntimeBatch([]), []);
+  assert.equal(updateCalls, 0);
+
+  // Advance task B concurrently so its expectedUpdatedAt is stale.
+  clock += 1_000;
+  const newerB = await store.updateRuntime(b.id, { chatId: "chat-b-newer" });
+
+  updateCalls = 0;
+  clock += 1_000;
+  const committed = await store.updateRuntimeBatch([
+    { id: a.id, patch: { nextRunAt: a.nextRunAt! + 60_000 }, expectedUpdatedAt: a.updatedAt },
+    { id: b.id, patch: { nextRunAt: b.nextRunAt! + 60_000 }, expectedUpdatedAt: b.updatedAt },
+    {
+      id: c.id,
+      patch: { nextRunAt: c.nextRunAt! + 60_000 },
+      expectedUpdatedAt: c.updatedAt,
+      isCurrent: () => false,
+    },
+    { id: "deleted-task-id", patch: { nextRunAt: clock + 60_000 } },
+  ]);
+
+  assert.equal(updateCalls, 1, "batch must commit in a single persistence update");
+  assert.deepEqual(
+    committed.map((task) => task.id),
+    [a.id],
+    "only matching, current, existing entries commit",
+  );
+  assert.equal((await store.get(a.id))?.nextRunAt, a.nextRunAt! + 60_000);
+  assert.equal((await store.get(b.id))?.chatId, "chat-b-newer");
+  assert.equal((await store.get(b.id))?.nextRunAt, newerB.nextRunAt);
+  assert.equal((await store.get(c.id))?.nextRunAt, c.nextRunAt);
+  assert.equal((await store.get(untouched.id))?.updatedAt, untouched.updatedAt);
+
+  // Top-level isCurrent() fence aborts an obsolete batch before writing.
+  await assert.rejects(
+    store.updateRuntimeBatch(
+      [{ id: a.id, patch: { enabled: false, nextRunAt: undefined } }],
+      () => false,
+    ),
+    /Stale persistence operation|no longer active/u,
+  );
+  assert.equal((await store.get(a.id))?.enabled, true);
+});
+
+test("updateRuntimeBatch persists 40 tasks in one atomic fsync write with .last-good crash recovery", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-sched-batch-store-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let atomicWrites = 0;
+  const makeRealStore = (counting: boolean) => {
+    const envelopeStore = new DataStore<ScheduleTasksEnvelope>(
+      "schedules.json",
+      defaultScheduleTasksEnvelope(),
+      () => dir,
+      {
+        compact: true,
+        fileMode: 0o600,
+        maxBytes: SCHEDULE_TASKS_MAX_BYTES,
+        preserveCorruptFile: true,
+        normalize: normalizeScheduleTasksEnvelope,
+        isSafe: isSafeScheduleTasksPayload,
+        rejectCorruptWrite: true,
+        rejectUnsafeWrite: true,
+        lastGoodBackup: true,
+        schemaVersion: SCHEDULE_TASKS_SCHEMA_VERSION,
+        getSchemaVersion: extractScheduleTasksVersion,
+        ...(counting
+          ? {
+              afterWritePublish: () => {
+                atomicWrites += 1;
+              },
+            }
+          : {}),
+      },
+    );
+    const taskPersistence = createScheduleTasksPersistenceAdapter(envelopeStore);
+    const runPersistence = new MemoryPersistence<unknown[]>([]);
+    return { envelopeStore, store: createScheduleStore(taskPersistence, runPersistence, Date.now) };
+  };
+
+  const now = Date.now();
+  const baseNext = nextScheduledRun("0 9 * * *", "UTC", new Date(now));
+  const seeded = Array.from({ length: 40 }, (_, i) => ({
+    id: `batch-task-${i}`,
+    name: `Task ${i}`,
+    prompt: `Check status ${i}.`,
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    mode: "llm" as const,
+    permission: "read-only" as const,
+    enabled: true,
+    notify: true,
+    nextRunAt: baseNext,
+    createdAt: now - 10_000,
+    updatedAt: now - 5_000,
+  }));
+
+  const writer = makeRealStore(true);
+  await writer.envelopeStore.update((env) => {
+    env.tasks = seeded;
+  });
+
+  atomicWrites = 0;
+  const shiftedNext = baseNext + 3_600_000;
+  const committed = await writer.store.updateRuntimeBatch(
+    seeded.map((task) => ({
+      id: task.id,
+      patch: { nextRunAt: shiftedNext },
+      expectedUpdatedAt: task.updatedAt,
+    })),
+  );
+  assert.equal(committed.length, 40);
+  assert.equal(atomicWrites, 1, "40 runtime patches must publish in one atomic fsync write");
+
+  // Simulate a torn/corrupt primary file after the batched write and verify .last-good recovery.
+  const primaryPath = path.join(dir, "schedules.json");
+  await fs.writeFile(primaryPath, "{corrupt-json", { mode: 0o600 });
+
+  const recovered = makeRealStore(false);
+  const loaded = await recovered.store.list();
+  assert.equal(loaded.length, 40);
+  assert.ok(loaded.every((task) => task.nextRunAt === shiftedNext));
 });
