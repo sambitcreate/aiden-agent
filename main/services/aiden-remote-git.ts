@@ -152,16 +152,64 @@ function operationId(): string {
   return `op_${randomBytes(24).toString("base64url")}`;
 }
 
+const HIGH_SURROGATE_OR_ASTRAL_PATTERN = /[\uD800-\uDBFF\u{10000}-\u{10FFFF}]/u;
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Truncates `value` to at most `maximum` Unicode code points with exact
+ * `[...value].slice(0, maximum).join("")` and `[...value].length > maximum`
+ * semantics (including astral surrogate pairs and lone surrogates) without
+ * allocating a per-code-point array.
+ */
+function boundCodePoints(value: string, maximum: number): { text: string; truncated: boolean } {
+  if (maximum <= 0) {
+    return { text: "", truncated: value.length > 0 };
+  }
+  // UTF-16 code units >= Unicode code points, so value.length <= maximum guarantees fit in O(1).
+  if (value.length <= maximum) {
+    return { text: value, truncated: false };
+  }
+  const prefix = value.slice(0, maximum);
+  const firstHighSurrogate = prefix.search(HIGH_SURROGATE_OR_ASTRAL_PATTERN);
+  if (firstHighSurrogate === -1) {
+    return { text: prefix, truncated: true };
+  }
+  let codePoints = firstHighSurrogate;
+  let index = firstHighSurrogate;
+  const length = value.length;
+  while (index < length && codePoints < maximum) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 2;
+        codePoints += 1;
+        continue;
+      }
+    }
+    index += 1;
+    codePoints += 1;
+  }
+  if (index >= length) {
+    return { text: value, truncated: false };
+  }
+  return { text: value.slice(0, index), truncated: true };
+}
+
 function isSafeDisplayPath(value: string): boolean {
   return (
     Boolean(value) &&
     value.length <= 4_096 &&
     !path.isAbsolute(value) &&
     !value.split("/").some((part) => part === "..") &&
-    ![...value].some((character) => {
-      const code = character.codePointAt(0) ?? 0;
-      return code <= 0x1f || code === 0x7f;
-    })
+    !hasControlCharacter(value)
   );
 }
 
@@ -177,7 +225,7 @@ function safeDisplayPath(value: string): string {
 }
 
 function safeString(value: string, maximum: number): string {
-  return [...value].slice(0, maximum).join("");
+  return boundCodePoints(value, maximum).text;
 }
 
 function status(value: GitReviewFile["status"]): GitFileStatus {
@@ -199,7 +247,10 @@ function branchesDigest(value: GitBranches): string {
 }
 
 function boundedString(value: unknown, maximum: number): value is string {
-  return typeof value === "string" && value.length > 0 && [...value].length <= maximum;
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length <= maximum) return true;
+  if (value.length > maximum * 2) return false;
+  return !boundCodePoints(value, maximum).truncated;
 }
 
 function requireConfirmation(record: Record<string, unknown>): void {
@@ -478,6 +529,7 @@ export class AidenRemoteGitService {
           signal,
         ),
       );
+      const bounded = boundCodePoints(diff.patch, MAX_DIFF_CHARACTERS);
       return {
         operationId: operationId(),
         status: "snapshot",
@@ -485,8 +537,8 @@ export class AidenRemoteGitService {
         result: {
           kind: "diff",
           displayPath: safeDisplayPath(diff.path),
-          diff: [...diff.patch].slice(0, MAX_DIFF_CHARACTERS).join(""),
-          truncated: diff.truncated || [...diff.patch].length > MAX_DIFF_CHARACTERS,
+          diff: bounded.text,
+          truncated: diff.truncated || bounded.truncated,
         },
       };
     } catch (error) {
@@ -879,6 +931,7 @@ export class AidenRemoteGitService {
           signal,
         ),
       );
+      const bounded = boundCodePoints(diff.patch, MAX_DIFF_CHARACTERS);
       return {
         operationId: operationId(),
         status: "snapshot",
@@ -886,8 +939,8 @@ export class AidenRemoteGitService {
         result: {
           kind: "diff",
           displayPath: safeDisplayPath(diff.path),
-          diff: [...diff.patch].slice(0, MAX_DIFF_CHARACTERS).join(""),
-          truncated: diff.truncated || [...diff.patch].length > MAX_DIFF_CHARACTERS,
+          diff: bounded.text,
+          truncated: diff.truncated || bounded.truncated,
         },
       };
     } catch (error) {

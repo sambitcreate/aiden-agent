@@ -25,7 +25,41 @@ export const ttsService = createTtsService({
     getDedicatedKey: () => secrets.getKeyStrict(TTS_DEDICATED_SECRET_ID),
   },
   source: {
-    getChat: async (chatId) => (await chatStore.get(chatId)) ?? null,
+    getChat: (chatId) =>
+      chatStore.readWithImageReferencesReadOnly(chatId, (chat) => {
+        if (!chat) return null;
+        let lastUserIndex = -1;
+        for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
+          if (chat.messages[index]!.role === "user") {
+            lastUserIndex = index;
+            break;
+          }
+        }
+        for (let index = chat.messages.length - 1; index > lastUserIndex; index -= 1) {
+          const message = chat.messages[index]!;
+          if (message.role === "assistant") {
+            return {
+              messages: [
+                {
+                  id: message.id,
+                  role: message.role,
+                  content: message.content,
+                  ...(message.providerFailure !== undefined
+                    ? { providerFailure: message.providerFailure }
+                    : {}),
+                  ...(message.timeline !== undefined
+                    ? { timeline: { status: message.timeline.status } }
+                    : {}),
+                  ...(message.pi !== undefined
+                    ? { pi: { stopReason: message.pi.stopReason } }
+                    : {}),
+                },
+              ],
+            };
+          }
+        }
+        return { messages: [] };
+      }),
     isChatBusy: (chatId) => llmClient.isChatBusy(chatId),
   },
   provider: createGeminiTtsProvider(),

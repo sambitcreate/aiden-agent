@@ -8,6 +8,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { getActiveCompileCacheDir, withCompileCacheEnv } from "../../compile-cache.js";
 
 export const BOT_SQLITE_PREFLIGHT_TIMEOUT_MS = 5_000;
 export const BOT_SQLITE_PREFLIGHT_CONCURRENCY = 4;
@@ -191,10 +192,12 @@ function executePreflightWorker(
 
     let worker: Worker;
     try {
+      const compileCacheDir = getActiveCompileCacheDir();
       worker = new Worker(url, {
         workerData: { dbPath, maxErrors, busyTimeoutMs },
         resourceLimits: { maxOldGenerationSizeMb: 64 },
         execArgv,
+        ...(compileCacheDir ? { env: withCompileCacheEnv(process.env, compileCacheDir) } : {}),
       });
     } catch (error) {
       resolve({

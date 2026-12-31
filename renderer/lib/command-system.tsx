@@ -31,6 +31,8 @@ export interface CommandActionsValue {
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openMode: (mode?: CommandPaletteMode) => void;
   binding: (commandId: CommandId) => string | null;
+  /** Loaded effective keybindings map, or null before shortcuts have loaded. */
+  effectiveBindings: Readonly<Record<CommandId, string | null>> | null;
 }
 
 export interface CommandPaletteValue {
@@ -283,8 +285,9 @@ export function CommandSystemProvider({
       setPaletteOpen,
       openMode,
       binding,
+      effectiveBindings: shortcuts.data?.effective ?? null,
     }),
-    [binding, canExecute, execute, openMode, register],
+    [binding, canExecute, execute, openMode, register, shortcuts.data?.effective],
   );
 
   const paletteValue = React.useMemo<CommandPaletteValue>(
@@ -414,4 +417,10 @@ export function useOptionalCommandHandler(
 export function useOptionalShortcutBinding(commandId: CommandId): string | null {
   const context = React.useContext(CommandActionsContext);
   return context ? context.binding(commandId) : null;
+}
+
+/** Loaded effective shortcut map inside CommandSystemProvider, or null outside / before load. */
+export function useOptionalEffectiveBindings(): Readonly<Record<CommandId, string | null>> | null {
+  const context = React.useContext(CommandActionsContext);
+  return context?.effectiveBindings ?? null;
 }

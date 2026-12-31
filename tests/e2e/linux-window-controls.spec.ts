@@ -140,7 +140,7 @@ test.describe("Aiden title bar", () => {
       .getByRole("navigation", { name: "Settings" })
       .getByRole("button", { name: "Preferences", exact: true })
       .click();
-    await page.locator("summary", { hasText: "Window" }).click();
+    await page.getByRole("button", { name: /^Window\b/u }).click();
     const toggle = page.getByRole("switch", { name: "Use system title bar" });
     await expect(toggle).not.toBeChecked();
     await toggle.click();

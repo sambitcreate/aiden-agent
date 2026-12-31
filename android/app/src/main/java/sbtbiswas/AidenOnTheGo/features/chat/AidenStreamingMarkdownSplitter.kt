@@ -7,12 +7,13 @@ package sbtbiswas.AidenOnTheGo.features.chat
  * heading or a thematic break), and only once it is at least
  * [STABLE_CHUNK_TARGET_UTF8_BYTES] long, so short replies stay one document.
  *
- * Code blocks pair their ``` runs exactly as the message renderer does (each
- * run toggles a block, wherever it sits on the line), so a chunk never splits
- * a block the finished message would show whole. Prose seams also wait while
- * an inline span the renderer styles (such as `**bold**`, which may run across
- * lines) crosses them, or could once a closing delimiter streams in, so every
- * chunk formats exactly as the finished message would.
+ * Code blocks use the same fenced-code rules as the finished message renderer
+ * (leading indentation, fence character, fence length, and info string), so a
+ * chunk never splits a block the renderer would show whole, including ``` and
+ * ~~~ fences. Prose seams also wait while an inline span the renderer styles
+ * (such as `**bold**`, which may run across lines) crosses them, or could once
+ * a closing delimiter streams in, so every chunk formats exactly as the
+ * finished message would.
  *
  * The chunks plus the tail always reproduce the reply exactly, and a growing
  * reply keeps every chunk it already sealed, with the same id and text.
@@ -63,8 +64,7 @@ object AidenStreamingMarkdownSplitter {
         var lineStart = from
         var chunkStart = from
         var chunkBytes = 0
-        var inCodeBlock = false
-        var fenceSearchFrom = from
+        var openFence: FenceOpening? = null
         // Where the renderer's current prose piece starts, and the inline
         // spans it holds, found once a seam first needs them.
         var proseStart = from
@@ -76,27 +76,27 @@ object AidenStreamingMarkdownSplitter {
             val nextLineStart = if (hasLineBreak) lineEnd + 1 else text.length
             chunkBytes += utf8Length(text, lineStart, nextLineStart)
 
-            var fenceRuns = 0
-            var searchFrom = maxOf(lineStart, fenceSearchFrom)
-            while (true) {
-                val run = fenceRunIndex(text, searchFrom, lineEnd)
-                if (run < 0) break
-                inCodeBlock = !inCodeBlock
-                fenceRuns++
-                searchFrom = run + FENCE.length
-                if (!inCodeBlock) {
-                    proseStart = searchFrom
-                    spans = null
-                }
+            val lineText = text.substring(lineStart, lineEnd)
+            var closedFence = false
+            val fence = openFence
+            if (fence == null) {
+                val opening = parseFenceOpening(lineText)
+                if (opening != null) openFence = opening
+            } else if (isFenceClosing(lineText, fence)) {
+                openFence = null
+                closedFence = true
+                proseStart = nextLineStart
+                spans = null
             }
-            fenceSearchFrom = searchFrom
 
             val seam = when {
-                inCodeBlock -> null
-                fenceRuns > 0 -> Seam.CODE_FENCE
+                openFence != null -> null
+                closedFence -> Seam.CODE_FENCE
                 !hasLineBreak -> null
-                text.substring(lineStart, lineEnd).isBlank() -> Seam.BLANK_LINE
-                isStableSingleLineBlock(text.substring(lineStart, lineEnd).trim()) -> Seam.SINGLE_LINE_BLOCK
+                lineText.isBlank() -> {
+                    if (nextNonBlankLineIsIndented(text, nextLineStart)) null else Seam.BLANK_LINE
+                }
+                isStableSingleLineBlock(lineText.trim()) -> Seam.SINGLE_LINE_BLOCK
                 else -> null
             }
 
@@ -119,10 +119,10 @@ object AidenStreamingMarkdownSplitter {
         return chunkStart
     }
 
-    private const val FENCE = "```"
-
     /** Closers that complete any inline span still open at the end of the streamed text. */
     private val SPAN_CLOSERS = listOf("", "**", "*", "_", "~")
+
+    private data class FenceLine(val lineStart: Int, val opening: FenceOpening)
 
     /**
      * The inline spans of the prose piece starting at [start], as offsets in
@@ -130,23 +130,54 @@ object AidenStreamingMarkdownSplitter {
      * also counts every span a closing delimiter streaming in next would form.
      */
     private fun inlineSpans(text: String, start: Int): List<IntRange> {
-        val fence = text.indexOf(FENCE, start)
-        val finished = fence >= 0 && text.indexOf(FENCE, fence + FENCE.length) >= 0
-        val prose = if (finished) text.substring(start, fence) else text.substring(start)
-        val closers = if (finished) SPAN_CLOSERS.take(1) else SPAN_CLOSERS
+        val fenceLine = firstFenceOpeningLine(text, start)
+        val proseEnd = fenceLine?.takeIf { hasClosingFence(text, it) }?.lineStart
+        val prose = if (proseEnd != null) text.substring(start, proseEnd) else text.substring(start)
+        val closers = if (proseEnd != null) SPAN_CLOSERS.take(1) else SPAN_CLOSERS
         return closers.flatMap { closer ->
             aidenInlineMarkdownPattern.findAll(prose + closer).map { (it.range.first + start)..(it.range.last + start) }.toList()
         }
     }
 
-    /** The first ``` run starting in [from, end) that also ends by [end], or -1. */
-    private fun fenceRunIndex(text: String, from: Int, end: Int): Int {
-        var index = from
-        while (index + FENCE.length <= end) {
-            if (text[index] == '`' && text[index + 1] == '`' && text[index + 2] == '`') return index
-            index++
+    /** The first line at or after [from] that opens a fenced code block, if any. */
+    private fun firstFenceOpeningLine(text: String, from: Int): FenceLine? {
+        var lineStart = from
+        while (lineStart < text.length) {
+            val end = lineEnd(text, lineStart)
+            val opening = parseFenceOpening(text.substring(lineStart, end))
+            if (opening != null) return FenceLine(lineStart, opening)
+            if (end >= text.length) break
+            lineStart = end + 1
         }
-        return -1
+        return null
+    }
+
+    private fun hasClosingFence(text: String, fenceLine: FenceLine): Boolean {
+        val openLineEnd = lineEnd(text, fenceLine.lineStart)
+        var lineStart = openLineEnd + 1
+        while (lineStart < text.length) {
+            val end = lineEnd(text, lineStart)
+            if (isFenceClosing(text.substring(lineStart, end), fenceLine.opening)) return true
+            if (end >= text.length) break
+            lineStart = end + 1
+        }
+        return false
+    }
+
+    /** Whether the next non-blank line after [from] starts with indentation (list continuation / indented code). */
+    private fun nextNonBlankLineIsIndented(text: String, from: Int): Boolean {
+        var lineStart = from
+        while (lineStart < text.length) {
+            val end = lineEnd(text, lineStart)
+            val line = text.substring(lineStart, end)
+            if (line.isNotBlank()) {
+                val first = line.first()
+                return first == ' ' || first == '\t'
+            }
+            if (end >= text.length) return false
+            lineStart = end + 1
+        }
+        return false
     }
 
     /** The `\n` ending the line that starts at [start]; a `\r\n` pair does not end a line. */

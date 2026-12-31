@@ -7,12 +7,15 @@ import {
 } from "@earendil-works/pi-mcp";
 import { mcpToolSendGuard } from "./mcp-client.js";
 import {
-  adaptOAuthProvider,
   authorizeMcp,
   McpOAuthAuthorizationRequiredError,
   OAuthInsecureEndpointError,
+  OAuthIssuerMismatchError,
   parseWwwAuthenticate,
+  stepUpScope,
   type OAuthClientProvider,
+  type OAuthFlowOptions,
+  type OAuthFlowResult,
 } from "@earendil-works/pi-mcp/oauth";
 import { parseMcpOAuthEndpointUrl } from "../../renderer/shared/mcp-oauth-config.js";
 import {
@@ -20,6 +23,7 @@ import {
   MAX_MCP_RESPONSE_BYTES,
   type McpFetchPolicyOptions,
 } from "./mcp-fetch-policy.js";
+import { matchesMcpOAuthTenantTemplate } from "./mcp-oauth-session.js";
 
 /**
  * An OAuth provider that may also hear why a token refresh failed for a
@@ -103,25 +107,75 @@ function validateChallengeResourceMetadata(
   return challenge.resourceMetadataUrl;
 }
 
+/**
+ * Run `authorizeMcp` with strict RFC 8414 issuer validation first, retrying
+ * once with `skipIssuerValidation: true` only when discovery failed because
+ * the authorization server returned a Microsoft Entra `{tenantid}` issuer
+ * template matching the selected authority. `McpOAuthAuthorizationFlow.saveDiscovery`
+ * enforces Aiden's own issuer check on the retried metadata.
+ */
+export async function authorizeMcpWithTenantIssuer(
+  provider: OAuthClientProvider,
+  options: OAuthFlowOptions,
+): Promise<OAuthFlowResult> {
+  try {
+    return await authorizeMcp(provider, options);
+  } catch (error) {
+    if (
+      !options.skipIssuerValidation &&
+      error instanceof OAuthIssuerMismatchError &&
+      matchesMcpOAuthTenantTemplate(error.received, error.expected)
+    ) {
+      return authorizeMcp(provider, { ...options, skipIssuerValidation: true });
+    }
+    throw error;
+  }
+}
+
 function adaptRemoteOAuthProvider(
   provider: McpRemoteOAuthProvider,
   service: { serverUrl: URL; fetch: typeof globalThis.fetch },
 ): AuthProvider {
-  const adapted = adaptOAuthProvider(provider);
   const mapError = (error: unknown) =>
     provider.mapAuthorizationError ? provider.mapAuthorizationError(error) : error;
+  let fallbackInFlight: Promise<void> | undefined;
+  const runUnauthorizedFallback = async (
+    context: Parameters<NonNullable<AuthProvider["onUnauthorized"]>>[0],
+  ): Promise<void> => {
+    const challenge = parseWwwAuthenticate(context.response.headers.get("www-authenticate"));
+    const insufficientScope = challenge.error === "insufficient_scope";
+    if (!insufficientScope && !fallbackInFlight && context.token !== undefined) {
+      const current = (await provider.tokens())?.access_token;
+      if (current !== undefined && current !== context.token) return;
+    }
+    fallbackInFlight ??= Promise.resolve(insufficientScope ? provider.tokens() : undefined)
+      .then((granted) =>
+        authorizeMcpWithTenantIssuer(provider, {
+          serverUrl: context.serverUrl ?? service.serverUrl,
+          resourceMetadataUrl: challenge.resourceMetadataUrl,
+          scope: insufficientScope ? stepUpScope(granted?.scope, challenge.scope) : challenge.scope,
+          fetch: context.fetch ?? service.fetch,
+          skipRefresh: insufficientScope,
+        }),
+      )
+      .then((result) => {
+        if (result === "REDIRECT") throw new McpOAuthAuthorizationRequiredError();
+      })
+      .finally(() => {
+        fallbackInFlight = undefined;
+      });
+    await fallbackInFlight;
+  };
   if (!provider.withRefreshLock) {
-    if (!adapted.onUnauthorized) return adapted;
-    const onUnauthorized = adapted.onUnauthorized.bind(adapted);
     return {
-      token: () => adapted.token(),
+      token: async () => (await provider.tokens())?.access_token,
       onUnauthorized: async (context) => {
         try {
           validateChallengeResourceMetadata(
             context.response.headers.get("www-authenticate"),
             context.serverUrl ?? service.serverUrl,
           );
-          await onUnauthorized(context);
+          await runUnauthorizedFallback(context);
         } catch (error) {
           throw mapError(error);
         }
@@ -140,7 +194,7 @@ function adaptRemoteOAuthProvider(
     refreshing ??= provider.withRefreshLock!(async (): Promise<void> => {
       const current = (await provider.tokens())?.access_token;
       if (current !== undefined && current !== staleToken) return;
-      const result = await authorizeMcp(provider, {
+      const result = await authorizeMcpWithTenantIssuer(provider, {
         ...options,
         serverUrl: options.serverUrl ?? service.serverUrl,
         fetch: options.fetch ?? service.fetch,
@@ -184,8 +238,8 @@ function adaptRemoteOAuthProvider(
           header,
           context.serverUrl ?? service.serverUrl,
         );
-        // A step-up for more scope keeps the tokens; Pi's recovery handles it.
-        if (challenge.error === "insufficient_scope") return await adapted.onUnauthorized!(context);
+        // A step-up for more scope keeps the tokens; the fallback flow handles it.
+        if (challenge.error === "insufficient_scope") return await runUnauthorizedFallback(context);
         await refresh(context.token, {
           serverUrl: context.serverUrl,
           resourceMetadataUrl,

@@ -5,8 +5,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
+import * as React from "react";
 import { useSettings } from "./queries";
-import { useSettingsSave } from "./use-settings-save";
+import {
+  combineSettingsSaveControllers,
+  useSettingsSave,
+  useSettingsSaveQueue,
+} from "./use-settings-save";
 import type { AppSettings } from "./types";
 import { SettingsSaveBanner } from "../components/settings/settings-save-banner";
 
@@ -67,7 +72,9 @@ test("useSettingsSave applies optimistic updates immediately and serializes rapi
           aria-pressed={settings.data?.cacheWarmingEnabled === true}
           onClick={() =>
             void saveState.save(
-              { cacheWarmingEnabled: !(settings.data?.cacheWarmingEnabled === true) },
+              {
+                cacheWarmingEnabled: !(settings.data?.cacheWarmingEnabled === true),
+              },
               "Couldn't update warming.",
             )
           }
@@ -236,8 +243,12 @@ test("useSettingsSave debounced revision tracking supersedes earlier pending wri
   let firstResult: boolean | undefined;
   let secondResult: boolean | undefined;
   await act(async () => {
-    const p1 = controllerRef!.save({ dictationSounds: true }, "Failed", { revision: 1 });
-    const p2 = controllerRef!.save({ dictationCleanup: true }, "Failed", { revision: 2 });
+    const p1 = controllerRef!.save({ dictationSounds: true }, "Failed", {
+      revision: 1,
+    });
+    const p2 = controllerRef!.save({ dictationCleanup: true }, "Failed", {
+      revision: 2,
+    });
     firstResult = await p1;
     secondResult = await p2;
   });
@@ -250,7 +261,9 @@ test("useSettingsSave debounced revision tracking supersedes earlier pending wri
   // cancelPending prevents a scheduled write from firing.
   let cancelledResult: boolean | undefined;
   await act(async () => {
-    const p3 = controllerRef!.save({ dictationSilenceStop: true }, "Failed", { revision: 3 });
+    const p3 = controllerRef!.save({ dictationSilenceStop: true }, "Failed", {
+      revision: 3,
+    });
     controllerRef!.cancelPending();
     cancelledResult = await p3;
   });
@@ -315,7 +328,10 @@ test("a stale full response from one sibling controller never reverts another co
   await waitFor(() => assert.equal(hour.getAttribute("aria-pressed"), "true"));
   // Sibling A resolves last with a stale snapshot of B's key.
   await act(async () =>
-    held[0]!.finish({ longPromptCacheRetention: false, cacheWarmingEnabled: true }),
+    held[0]!.finish({
+      longPromptCacheRetention: false,
+      cacheWarmingEnabled: true,
+    }),
   );
   await waitFor(() => assert.equal(warming.getAttribute("aria-pressed"), "true"));
   assert.equal(
@@ -521,7 +537,10 @@ test("Retry during a newer debounce keeps the newer choice, revision and error s
   await waitFor(() => assert.equal(held.length, 2));
   assert.deepEqual(patches[1], { dictationActivationMode: "hybrid" });
   await act(async () =>
-    held[1]!.finish({ dictationActivationMode: "hybrid", dictationSounds: false }),
+    held[1]!.finish({
+      dictationActivationMode: "hybrid",
+      dictationSounds: false,
+    }),
   );
   await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
 });
@@ -571,7 +590,10 @@ test("Retry with a newer queued save does not rewind the revision or overwrite t
   await waitFor(() => assert.equal(held.length, 2));
   const retryResultPromise = controllerRef!.retry();
   await act(async () =>
-    held[1]!.finish({ cacheWarmingEnabled: false, longPromptCacheRetention: false }),
+    held[1]!.finish({
+      cacheWarmingEnabled: false,
+      longPromptCacheRetention: false,
+    }),
   );
   const retryResult = await retryResultPromise;
   assert.equal(retryResult, false);
@@ -642,4 +664,175 @@ test("a post-persistence effect failure keeps the saved value and surfaces a par
   await waitFor(() => assert.equal(attempts.length, 2));
   await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
   assert.equal(warming.getAttribute("aria-pressed"), "true");
+});
+
+test("useSettingsSaveQueue serializes writes in FIFO order, rolls back only failed keys, retains unrelated failures, and supports Retry and Dismiss", async () => {
+  const order: string[] = [];
+  const held: Array<{ key: string; finish(): void; fail(msg: string): void }> = [];
+
+  function Harness() {
+    const queue = useSettingsSaveQueue();
+    const [alpha, setAlpha] = React.useState(false);
+    const [beta, setBeta] = React.useState(false);
+    const confirmedRef = React.useRef({ alpha: false, beta: false });
+
+    const toggleAlpha = () => {
+      const next = !alpha;
+      void queue.enqueue({
+        key: "alpha",
+        failure: "Could not save Alpha.",
+        optimistic: () => setAlpha(next),
+        write: () =>
+          new Promise<void>((resolve, reject) => {
+            order.push(`alpha:${next}`);
+            held.push({
+              key: "alpha",
+              finish: () => {
+                confirmedRef.current.alpha = next;
+                setAlpha(next);
+                resolve();
+              },
+              fail: (msg) => reject(new Error(msg)),
+            });
+          }),
+        onRollback: () => setAlpha(confirmedRef.current.alpha),
+      });
+    };
+
+    const toggleBeta = () => {
+      const next = !beta;
+      void queue.enqueue({
+        key: "beta",
+        failure: "Could not save Beta.",
+        optimistic: () => setBeta(next),
+        write: () =>
+          new Promise<void>((resolve, reject) => {
+            order.push(`beta:${next}`);
+            held.push({
+              key: "beta",
+              finish: () => {
+                confirmedRef.current.beta = next;
+                setBeta(next);
+                resolve();
+              },
+              fail: (msg) => reject(new Error(msg)),
+            });
+          }),
+        onRollback: () => setBeta(confirmedRef.current.beta),
+      });
+    };
+
+    return (
+      <div>
+        <SettingsSaveBanner save={queue} />
+        <button type="button" aria-label="Alpha" aria-pressed={alpha} onClick={toggleAlpha}>
+          Alpha
+        </button>
+        <button type="button" aria-label="Beta" aria-pressed={beta} onClick={toggleBeta}>
+          Beta
+        </button>
+      </div>
+    );
+  }
+
+  render(<Harness />);
+  const alphaBtn = screen.getByRole("button", { name: "Alpha" });
+  const betaBtn = screen.getByRole("button", { name: "Beta" });
+
+  fireEvent.click(alphaBtn);
+  fireEvent.click(betaBtn);
+  assert.equal(alphaBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(betaBtn.getAttribute("aria-pressed"), "true");
+  await waitFor(() => assert.equal(held.length, 1));
+  assert.deepEqual(order, ["alpha:true"]);
+
+  // Alpha fails while Beta is queued: Alpha rolls back, Beta stays optimistic and runs next.
+  await act(async () => held[0]!.fail("read-only store"));
+  await waitFor(() => assert.equal(held.length, 2));
+  assert.deepEqual(order, ["alpha:true", "beta:true"]);
+  assert.equal(alphaBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(betaBtn.getAttribute("aria-pressed"), "true");
+
+  // Beta succeeds: Alpha's failure remains visible in the sticky banner.
+  await act(async () => held[1]!.finish());
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Could not save Alpha\./u);
+  assert.match(alert.textContent ?? "", /read-only store/u);
+  const stickyWrapper = alert.closest("[data-settings-save-banner]");
+  assert.ok(stickyWrapper);
+  assert.match(stickyWrapper.className, /\bsticky\b/u);
+  assert.match(stickyWrapper.className, /\btop-0\b/u);
+
+  // Retry replays Alpha and clears the banner on success.
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.equal(held.length, 3));
+  assert.deepEqual(order, ["alpha:true", "beta:true", "alpha:true"]);
+  await act(async () => held[2]!.finish());
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
+  assert.equal(alphaBtn.getAttribute("aria-pressed"), "true");
+});
+
+test("combineSettingsSaveControllers merges useSettingsSave and useSettingsSaveQueue errors, Retry, and Dismiss", async () => {
+  let settingsShouldFail = true;
+  let queueShouldFail = true;
+  installBotTestIpc({
+    "settings:get": () => ({ cacheWarmingEnabled: false }),
+    "settings:set": (value: unknown) => {
+      if (settingsShouldFail) throw new Error("settings offline");
+      return value;
+    },
+  });
+
+  function Harness() {
+    const appSave = useSettingsSave();
+    const domainQueue = useSettingsSaveQueue();
+    const combined = React.useMemo(
+      () => combineSettingsSaveControllers([appSave, domainQueue]),
+      [appSave, domainQueue],
+    );
+    return (
+      <div>
+        <SettingsSaveBanner save={combined} />
+        <button
+          type="button"
+          onClick={() => void appSave.save({ cacheWarmingEnabled: true }, "Could not save cache.")}
+        >
+          Save app
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void domainQueue.enqueue({
+              key: "links",
+              failure: "Could not save links.",
+              write: async () => {
+                if (queueShouldFail) throw new Error("links offline");
+              },
+            })
+          }
+        >
+          Save domain
+        </button>
+      </div>
+    );
+  }
+
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Save app" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save domain" }));
+  const alert = await screen.findByRole("alert");
+  await waitFor(() => {
+    assert.match(alert.textContent ?? "", /Could not save cache\./u);
+    assert.match(alert.textContent ?? "", /Could not save links\./u);
+  });
+
+  settingsShouldFail = false;
+  queueShouldFail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
 });

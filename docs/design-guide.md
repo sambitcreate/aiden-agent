@@ -604,6 +604,19 @@ bounds and saving: `onResize` gets the size while a pointer drags and
   hook marks the element `data-resize-divider`, which turns the global ring
   off, because a ring around a full-length divider is always cut off at its
   panel's edges.
+- A divider on a panel's edge straddles it, about half its width over the
+  neighbour (the workbench panels' 8px target is 4px over the chat), so it still takes a press where the panel's content can't
+  give one up, such as the Environment browser's native page, which sits above
+  the whole window. The panel must not clip its own divider: the workbench
+  panels clip an inner column instead, and a floating panel's line stops where
+  its rounded corners begin.
+- Window-drag areas (`drag-region`) take a press ahead of anything on top of
+  them: Electron applies drag and no-drag areas in document order, last one
+  wins, whatever the stacking order. A divider that crosses one, such as the
+  workbench panels' tab strip, needs a `no-drag` box after that area in
+  document order. The workbench panels add an empty `aria-hidden` one, without
+  pointer events, while the panel is open and uncovered, so the divider keeps
+  its place first in Tab order.
 - Two-dimensional handles (the floating browser's edges and corners, the
   browser viewport's) and the device mini player's edges are not dividers and
   keep their own code.

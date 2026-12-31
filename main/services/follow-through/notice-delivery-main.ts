@@ -54,10 +54,10 @@ function lastMessageId(chat: Chat): string {
   return chat.messages[chat.messages.length - 1]?.id ?? "";
 }
 
-type FollowUpChat = { chat: Chat; workspaceId: string; providerId: string; model: string };
+type FollowUpChat = { workspaceId: string; providerId: string; model: string };
 
 async function followUpChat(chatId: string): Promise<FollowUpChat | { unavailable: string }> {
-  const chat = await chatStore.get(chatId);
+  const chat = await chatStore.getMeta(chatId);
   if (!chat) return { unavailable: "The chat no longer exists." };
   if (chat.botId || chat.owner !== undefined)
     return { unavailable: "This conversation runs its own way." };
@@ -67,7 +67,7 @@ async function followUpChat(chatId: string): Promise<FollowUpChat | { unavailabl
   if (!workspace?.folderPath || workspace.permission === "none") {
     return { unavailable: "Folder access is off for this chat." };
   }
-  return { chat, workspaceId: workspace.id, providerId: chat.providerId, model: chat.model };
+  return { workspaceId: workspace.id, providerId: chat.providerId, model: chat.model };
 }
 
 async function queueIntoRun(post: AgentNoticePost): Promise<QueueIntoRunResult> {
@@ -195,7 +195,7 @@ async function startTurn(
 }
 
 async function append(post: AgentNoticePost): Promise<AppendResult> {
-  const chat = await chatStore.get(post.chatId);
+  const chat = await chatStore.getMeta(post.chatId);
   if (!chat) return { kind: "gone", reason: "The chat no longer exists." };
   const turnId = `notice-${randomUUID()}`;
   const ownerId = `follow-up-append:${turnId}`;
@@ -211,7 +211,8 @@ async function append(post: AgentNoticePost): Promise<AppendResult> {
     return { kind: "appended", messageId: lastMessageId(saved) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "The notice could not be saved.";
-    if (!(await chatStore.get(post.chatId).catch(() => undefined))) return { kind: "gone", reason };
+    if (!(await chatStore.getMeta(post.chatId).catch(() => undefined)))
+      return { kind: "gone", reason };
     logger.warn("follow-through", "A follow-up notice could not be saved.", error);
     return { kind: "failed", reason };
   } finally {

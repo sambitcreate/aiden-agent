@@ -72,13 +72,6 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     section: "Moving around",
   },
   {
-    id: "send",
-    title: "Send / new line",
-    description: "In the message box.",
-    keys: ["Return", "Shift+Return"],
-    section: "In a chat",
-  },
-  {
     id: "slash",
     title: "Slash commands",
     description: "Type / at the start of the message box.",

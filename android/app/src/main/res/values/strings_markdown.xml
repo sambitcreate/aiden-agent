@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chat Markdown: inline SVG preview and inline images -->
+    <string name="markdown_svg_title">Drawing</string>
+    <string name="markdown_svg_preview">Preview</string>
+    <string name="markdown_svg_code">Code</string>
+    <string name="markdown_svg_show_code">Show SVG source</string>
+    <string name="markdown_svg_show_preview">Show SVG preview</string>
+    <string name="markdown_svg_fullscreen">Open drawing full screen</string>
+    <string name="markdown_svg_failed">Couldn\'t draw this SVG.</string>
+    <string name="markdown_svg_loading">Loading drawing</string>
+    <string name="markdown_image">Image</string>
+    <string name="markdown_task_checked">Task complete</string>
+    <string name="markdown_task_unchecked">Task incomplete</string>
+</resources>

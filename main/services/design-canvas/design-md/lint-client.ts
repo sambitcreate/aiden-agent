@@ -9,6 +9,7 @@
  * drops the switches that make the bundled `debug` and `yaml` print content.
  */
 import { Worker } from "node:worker_threads";
+import { withCompileCacheEnv } from "../../../compile-cache.js";
 
 export const DESIGN_MD_LINT_DEADLINE_MS = 2_000;
 export const DESIGN_MD_WORKER_LOAD_TIMEOUT_MS = 10_000;
@@ -177,7 +178,7 @@ function executeWorker(
     let worker: Worker;
     try {
       worker = new Worker(url, {
-        env: scrubbedEnv(options.env ?? process.env),
+        env: withCompileCacheEnv(scrubbedEnv(options.env ?? process.env)),
         resourceLimits: { maxOldGenerationSizeMb: 128 },
         stdout: true,
         stderr: true,

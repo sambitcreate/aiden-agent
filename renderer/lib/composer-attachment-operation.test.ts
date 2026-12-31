@@ -56,6 +56,19 @@ test("commit uses latest model support and deduplicates retained identities", ()
   assert.deepEqual(acceptComposerAttachments([], [image("image")], true), [image("image")]);
 });
 
+test("non-vision commit accepts staged image path text attachments while still dropping inline images", () => {
+  const stagedPath: Attachment = {
+    id: "staged-1",
+    kind: "text",
+    name: "Pasted image.png",
+    mimeType: "text/plain",
+    size: 56,
+    text: "Image file path: /tmp/aiden-clipboard-images/pasted.png",
+  };
+  const inlineImage = image("inline-1");
+  assert.deepEqual(acceptComposerAttachments([], [inlineImage, stagedPath], false), [stagedPath]);
+});
+
 test("capacity uses retained UTF-8 text, including exact byte boundaries", () => {
   const current = [image("current", MAX_ATTACHMENT_INLINE_BYTES - 4)];
   const unicode = { ...text("unicode", "😀"), size: 999_999_999 };

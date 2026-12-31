@@ -170,12 +170,23 @@ export function systemTimezone(): string {
   }
 }
 
+const VALIDATED_TIMEZONE_CACHE_LIMIT = 256;
+const validatedTimezones = new Set<string>();
+const VALIDATED_CRON_CACHE_LIMIT = 512;
+const validatedStoredCrons = new Set<string>();
+
 export function validateTimezone(value: string): string {
-  const timezone = value.trim() || systemTimezone();
+  const trimmed = value.trim();
+  if (trimmed && validatedTimezones.has(trimmed)) return trimmed;
+  const timezone = trimmed || systemTimezone();
   try {
     Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(0);
   } catch {
     throw new Error(`Unknown timezone "${timezone}".`);
+  }
+  if (trimmed) {
+    if (validatedTimezones.size >= VALIDATED_TIMEZONE_CACHE_LIMIT) validatedTimezones.clear();
+    validatedTimezones.add(trimmed);
   }
   return timezone;
 }
@@ -199,6 +210,17 @@ export function nextScheduledRun(cron: string, timezone: string, from = new Date
     return next.getTime();
   } finally {
     job.stop();
+  }
+}
+
+function validateStoredCronSchedule(cron: string, timezone: string): void {
+  const trimmedTimezone = timezone.trim();
+  const cacheKey = trimmedTimezone ? `${cron}\0${trimmedTimezone}` : "";
+  if (cacheKey && validatedStoredCrons.has(cacheKey)) return;
+  nextScheduledRun(cron, timezone);
+  if (cacheKey) {
+    if (validatedStoredCrons.size >= VALIDATED_CRON_CACHE_LIMIT) validatedStoredCrons.clear();
+    validatedStoredCrons.add(cacheKey);
   }
 }
 
@@ -904,7 +926,7 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     mcpServerIds = validateScheduledMcpServerIds(task.mcpServerIds);
     mcpServerBindings = validateScheduledMcpServerBindings(task.mcpServerBindings);
     // A trigger or one-shot runAt task has no cron to check.
-    if (!trigger && runAt === undefined) nextScheduledRun(task.cron, task.timezone);
+    if (!trigger && runAt === undefined) validateStoredCronSchedule(task.cron, task.timezone);
     if (task.mode === "llm") {
       if (!prompt?.trim()) {
         throw new Error("LLM tasks require a prompt.");
@@ -1082,6 +1104,67 @@ function parseRunClaimCheck(value: unknown): ScheduledRun["claimCheck"] {
   return stepIds?.length && toolNames ? { stepIds, toolNames } : undefined;
 }
 
+type ScheduledTaskRuntimePatch = Partial<
+  Pick<
+    ScheduledTask,
+    | "nextRunAt"
+    | "lastRunAt"
+    | "lastResult"
+    | "lastError"
+    | "chatId"
+    | "enabled"
+    | "failurePausedAt"
+    | "completedAt"
+  >
+>;
+
+export interface ScheduledTaskRuntimeBatchEntry {
+  id: string;
+  patch: ScheduledTaskRuntimePatch;
+  /** When set, skip this entry if the stored task's revision changed concurrently. */
+  expectedUpdatedAt?: number;
+  /** When set, skip this entry if its per-task predicate is no longer current at commit time. */
+  isCurrent?: () => boolean;
+}
+
+function rawRecordId(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const id = (value as Record<string, unknown>).id;
+  return typeof id === "string" && id ? id : undefined;
+}
+
+function findNormalizedTaskInDraft(
+  draft: readonly unknown[],
+  id: string,
+): { index: number; task: ScheduledTask } | undefined {
+  for (let index = 0; index < draft.length; index += 1) {
+    if (rawRecordId(draft[index]) !== id) continue;
+    const task = normalizeStoredTask(draft[index]);
+    if (task) return { index, task };
+  }
+  return undefined;
+}
+
+function applyRuntimePatchToTask(
+  existing: ScheduledTask,
+  patch: ScheduledTaskRuntimePatch,
+  timestamp: number,
+): ScheduledTask {
+  if (patch.enabled === true) {
+    assertAssistantScheduleExecutionBoundary(existing);
+    assertScriptBindingPresent(existing);
+  }
+  const task: ScheduledTask = {
+    ...existing,
+    ...patch,
+    updatedAt: nextTaskRevision(timestamp, existing.updatedAt),
+  };
+  if (patch.completedAt === undefined && "completedAt" in patch) {
+    delete task.completedAt;
+  }
+  return task;
+}
+
 export function createScheduleStore(
   tasks: Persistence<unknown[]>,
   runs: Persistence<unknown[]> | ScheduleRunLedger,
@@ -1153,8 +1236,9 @@ export function createScheduleStore(
           if (!value || typeof value !== "object" || Array.isArray(value)) continue;
           const id = (value as Record<string, unknown>).id;
           const migration = typeof id === "string" ? migratedIds.get(id) : undefined;
+          if (!migration) continue;
           const current = normalizeStoredTask(value);
-          if (!migration || !current || current.providerId !== migration.from) continue;
+          if (!current || current.providerId !== migration.from) continue;
           draft[index] = {
             ...value,
             providerId: migration.to,
@@ -1168,7 +1252,23 @@ export function createScheduleStore(
   }
 
   async function get(id: string): Promise<ScheduledTask | undefined> {
-    return (await list()).find((task) => task.id === id);
+    const found = findNormalizedTaskInDraft(await tasks.load(), id);
+    if (!found) return undefined;
+    const task = found.task;
+    const providerId = await resolveProviderId(task.providerId);
+    if (providerId === task.providerId) return task;
+    await tasks.update((draft) => {
+      const latest = findNormalizedTaskInDraft(draft, id);
+      if (!latest || latest.task.providerId !== task.providerId) return;
+      const value = draft[latest.index];
+      if (!value || typeof value !== "object" || Array.isArray(value)) return;
+      draft[latest.index] = {
+        ...value,
+        providerId,
+        updatedAt: nextTaskRevision(now(), latest.task.updatedAt),
+      };
+    });
+    return get(id);
   }
 
   async function restoreIfRevision(
@@ -1177,50 +1277,61 @@ export function createScheduleStore(
     previous: ScheduledTask | undefined,
   ): Promise<boolean> {
     return tasks.update((draft) => {
-      const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-      const current = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-      if (!current || current.updatedAt !== expectedUpdatedAt) return false;
-      if (previous) draft[index] = previous;
-      else draft.splice(index, 1);
+      const found = findNormalizedTaskInDraft(draft, id);
+      if (!found || found.task.updatedAt !== expectedUpdatedAt) return false;
+      if (previous) draft[found.index] = previous;
+      else draft.splice(found.index, 1);
       return true;
     });
   }
 
   async function updateRuntime(
     id: string,
-    patch: Partial<
-      Pick<
-        ScheduledTask,
-        | "nextRunAt"
-        | "lastRunAt"
-        | "lastResult"
-        | "lastError"
-        | "chatId"
-        | "enabled"
-        | "failurePausedAt"
-        | "completedAt"
-      >
-    >,
+    patch: ScheduledTaskRuntimePatch,
     isCurrent: () => boolean = () => true,
   ): Promise<ScheduledTask> {
     return tasks.update((draft) => {
-      const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-      const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-      if (!existing) throw new Error(`Scheduled task ${id} not found.`);
-      if (patch.enabled === true) {
-        assertAssistantScheduleExecutionBoundary(existing);
-        assertScriptBindingPresent(existing);
-      }
-      const task: ScheduledTask = {
-        ...existing,
-        ...patch,
-        updatedAt: nextTaskRevision(now(), existing.updatedAt),
-      };
-      if (patch.completedAt === undefined && "completedAt" in patch) {
-        delete task.completedAt;
-      }
-      draft[index] = task;
+      const found = findNormalizedTaskInDraft(draft, id);
+      if (!found) throw new Error(`Scheduled task ${id} not found.`);
+      const task = applyRuntimePatchToTask(found.task, patch, now());
+      draft[found.index] = task;
       return structuredClone(task);
+    }, isCurrent);
+  }
+
+  async function updateRuntimeBatch(
+    entries: readonly ScheduledTaskRuntimeBatchEntry[],
+    isCurrent: () => boolean = () => true,
+  ): Promise<ScheduledTask[]> {
+    if (entries.length === 0) return [];
+    return tasks.update((draft) => {
+      const pendingById = new Map<string, ScheduledTaskRuntimeBatchEntry>();
+      for (const entry of entries) {
+        pendingById.set(entry.id, entry);
+      }
+      const timestamp = now();
+      const updated: ScheduledTask[] = [];
+      for (let index = 0; index < draft.length; index += 1) {
+        if (pendingById.size === 0) break;
+        const id = rawRecordId(draft[index]);
+        if (!id) continue;
+        const entry = pendingById.get(id);
+        if (!entry) continue;
+        const existing = normalizeStoredTask(draft[index]);
+        if (!existing) continue;
+        pendingById.delete(id);
+        if (entry.isCurrent && !entry.isCurrent()) continue;
+        if (
+          entry.expectedUpdatedAt !== undefined &&
+          existing.updatedAt !== entry.expectedUpdatedAt
+        ) {
+          continue;
+        }
+        const task = applyRuntimePatchToTask(existing, entry.patch, timestamp);
+        draft[index] = task;
+        updated.push(structuredClone(task));
+      }
+      return updated;
     }, isCurrent);
   }
 
@@ -1237,10 +1348,11 @@ export function createScheduleStore(
     if (!isCurrent()) throw new Error("Scheduled task save was cancelled.");
     const resolvedInput = providerId === input.providerId ? input : { ...input, providerId };
     const saved = await tasks.update((draft) => {
-      const index = draft
-        .map(normalizeStoredTask)
-        .findIndex((task) => task?.id === resolvedInput.id);
-      const existing = index >= 0 ? (normalizeStoredTask(draft[index]) ?? undefined) : undefined;
+      const found = resolvedInput.id
+        ? findNormalizedTaskInDraft(draft, resolvedInput.id)
+        : undefined;
+      const index = found?.index ?? -1;
+      const existing = found?.task;
       if (resolvedInput.id && !existing)
         throw new Error(`Scheduled task ${resolvedInput.id} not found.`);
       if (expectedUpdatedAt !== undefined && existing?.updatedAt !== expectedUpdatedAt) {
@@ -1273,9 +1385,9 @@ export function createScheduleStore(
     options?: { clearRoutineRetriesExcept: string },
   ) {
     return tasks.update((draft) => {
-      const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-      const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-      if (!existing) throw new Error(`Scheduled task ${id} not found.`);
+      const found = findNormalizedTaskInDraft(draft, id);
+      if (!found) throw new Error(`Scheduled task ${id} not found.`);
+      const { index, task: existing } = found;
       const timestamp = now();
       if (enabled) {
         assertAssistantScheduleExecutionBoundary(existing);
@@ -1358,6 +1470,7 @@ export function createScheduleStore(
     },
 
     updateRuntime,
+    updateRuntimeBatch,
 
     /** Claim and advance one Bot fire in the same durable task-file write. */
     async claimRoutineFire(
@@ -1369,9 +1482,9 @@ export function createScheduleStore(
       beforePublish?: (task: ScheduledTask) => Promise<void>,
     ): Promise<ScheduledTask> {
       const claimed = await tasks.update(async (draft) => {
-        const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-        const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-        if (!existing?.botId || !existing.enabled || existing.nextRunAt !== fireTime)
+        const found = findNormalizedTaskInDraft(draft, id);
+        const existing = found?.task ?? null;
+        if (!found || !existing?.botId || !existing.enabled || existing.nextRunAt !== fireTime)
           throw new Error("This routine fire is no longer due.");
         if (!Number.isSafeInteger(occurrenceTime) || occurrenceTime < fireTime)
           throw new Error("This routine occurrence is invalid.");
@@ -1396,7 +1509,7 @@ export function createScheduleStore(
           ],
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
         };
-        draft[index] = claimedTask;
+        draft[found.index] = claimedTask;
         return structuredClone(claimedTask);
       }, isCurrent);
       notifyPendingRoutineListeners();
@@ -1419,9 +1532,9 @@ export function createScheduleStore(
       },
     ): Promise<boolean> {
       const added = await tasks.update((draft) => {
-        const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-        const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-        if (!existing?.botId) return false;
+        const found = findNormalizedTaskInDraft(draft, id);
+        const existing = found?.task ?? null;
+        if (!found || !existing?.botId) return false;
         const requestId = botRoutineRetryRequestId(retry.failedRunId, retry.attempt);
         const pending = existing.pendingRoutineFires ?? [];
         const timing =
@@ -1429,7 +1542,7 @@ export function createScheduleStore(
           pending.find((fire) => fire.requestId === retry.failedRunId)?.routineTiming;
         if (pending.some((fire) => fire.requestId === requestId)) return false;
         if (pending.length >= RUNS_PER_TASK) return false;
-        draft[index] = {
+        draft[found.index] = {
           ...existing,
           pendingRoutineFires: [
             ...pending,
@@ -1457,11 +1570,11 @@ export function createScheduleStore(
     /** Drop every queued retry of a routine, for example when it is paused. */
     async clearRoutineRetries(id: string): Promise<void> {
       await tasks.update((draft) => {
-        const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-        const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-        if (!existing?.pendingRoutineFires?.some((fire) => fire.retry)) return;
+        const found = findNormalizedTaskInDraft(draft, id);
+        const existing = found?.task ?? null;
+        if (!found || !existing?.pendingRoutineFires?.some((fire) => fire.retry)) return;
         const remaining = existing.pendingRoutineFires.filter((fire) => !fire.retry);
-        draft[index] = {
+        draft[found.index] = {
           ...existing,
           pendingRoutineFires: remaining.length ? remaining : undefined,
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
@@ -1471,10 +1584,11 @@ export function createScheduleStore(
 
     async settleRoutineFire(id: string, requestId: string): Promise<void> {
       await tasks.update((draft) => {
-        const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-        const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-        if (!existing?.pendingRoutineFires?.some((fire) => fire.requestId === requestId)) return;
-        draft[index] = {
+        const found = findNormalizedTaskInDraft(draft, id);
+        const existing = found?.task ?? null;
+        if (!found || !existing?.pendingRoutineFires?.some((fire) => fire.requestId === requestId))
+          return;
+        draft[found.index] = {
           ...existing,
           pendingRoutineFires: existing.pendingRoutineFires.filter(
             (fire) => fire.requestId !== requestId,
@@ -1531,11 +1645,11 @@ export function createScheduleStore(
 
     async clearChatId(id: string, expectedChatId: string): Promise<void> {
       await tasks.update((draft) => {
-        const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-        const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-        if (!existing) throw new Error(`Scheduled task ${id} not found.`);
+        const found = findNormalizedTaskInDraft(draft, id);
+        if (!found) throw new Error(`Scheduled task ${id} not found.`);
+        const existing = found.task;
         if (existing.chatId !== expectedChatId) return;
-        draft[index] = {
+        draft[found.index] = {
           ...existing,
           chatId: undefined,
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
@@ -1554,9 +1668,9 @@ export function createScheduleStore(
     ): Promise<ScheduledTask | undefined> {
       const { expectedChatId, expectedUpdatedAt } = options;
       return tasks.update((draft) => {
-        const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
-        const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
-        if (!existing) throw new Error(`Scheduled task ${id} not found.`);
+        const found = findNormalizedTaskInDraft(draft, id);
+        if (!found) throw new Error(`Scheduled task ${id} not found.`);
+        const existing = found.task;
         if (expectedUpdatedAt !== undefined && existing.updatedAt !== expectedUpdatedAt) {
           throw new Error("This automation changed. Refresh it before trying again.");
         }
@@ -1568,7 +1682,7 @@ export function createScheduleStore(
           ...rest,
           updatedAt: nextTaskRevision(now(), existing.updatedAt),
         };
-        draft[index] = task;
+        draft[found.index] = task;
         return structuredClone(task);
       });
     },
@@ -1578,7 +1692,10 @@ export function createScheduleStore(
       return tasks.update((draft) => {
         const released: string[] = [];
         for (let index = 0; index < draft.length; index += 1) {
-          const existing = normalizeStoredTask(draft[index]);
+          const raw = draft[index];
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+          if ((raw as Record<string, unknown>).originChatId !== chatId) continue;
+          const existing = normalizeStoredTask(raw);
           if (!existing || existing.originChatId !== chatId) continue;
           const { originChatId: _dropped, ...rest } = existing;
           draft[index] = { ...rest, updatedAt: nextTaskRevision(now(), existing.updatedAt) };
@@ -1598,7 +1715,11 @@ export function createScheduleStore(
       return tasks.update((draft) => {
         const released: string[] = [];
         for (let index = 0; index < draft.length; index += 1) {
-          const existing = normalizeStoredTask(draft[index]);
+          const raw = draft[index];
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+          const record = raw as Record<string, unknown>;
+          if (record.originChatId !== chatId && record.chatId !== chatId) continue;
+          const existing = normalizeStoredTask(raw);
           if (!existing || (existing.originChatId !== chatId && existing.chatId !== chatId))
             continue;
           const { originChatId, chatId: ownChatId, ...rest } = existing;
@@ -1657,9 +1778,9 @@ export function createScheduleStore(
 
     async remove(id: string): Promise<void> {
       await tasks.update((draft) => {
-        const index = draft.findIndex((value) => normalizeStoredTask(value)?.id === id);
-        if (index < 0) throw new Error(`Scheduled task ${id} not found.`);
-        draft.splice(index, 1);
+        const found = findNormalizedTaskInDraft(draft, id);
+        if (!found) throw new Error(`Scheduled task ${id} not found.`);
+        draft.splice(found.index, 1);
       });
       try {
         if (isScheduleRunLedger(runs)) {

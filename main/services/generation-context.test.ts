@@ -2582,3 +2582,246 @@ test("anchors activeTurnBoundaryIndex on the latest summary so batch removal nev
     true,
   );
 });
+
+test("compactGenerationContext incrementally tracks provider-anchored costs across stripped thinking, compacted tool calls, duplicate anchor refs, and 300+ tool steps", () => {
+  // 1) Provider usage anchor sits in the middle of a multi-step turn with
+  //    both reasoning and oversized completed tool-call arguments, so
+  //    stripThinkingPass and compactCompletedToolCallsPass modify messages
+  //    before, at, and after the anchor.
+  const anchorStep: AssistantMessage = {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "a".repeat(2_400) },
+      {
+        type: "toolCall",
+        id: "call-anchor",
+        name: "write_file",
+        arguments: { path: "src/anchor.ts", content: "v".repeat(6_000) },
+      },
+    ],
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    usage: {
+      input: 40_000,
+      output: 2_000,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 42_000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "toolUse",
+    timestamp: 102,
+  };
+  const anchoredTurn: AgentMessage[] = [
+    user("Refactor the whole workspace."),
+    {
+      ...anchorStep,
+      content: [
+        { type: "thinking", thinking: "p".repeat(2_400) },
+        {
+          type: "toolCall",
+          id: "call-before",
+          name: "write_file",
+          arguments: { path: "src/before.ts", content: "b".repeat(6_000) },
+        },
+      ],
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      timestamp: 100,
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call-before",
+      toolName: "write_file",
+      content: [{ type: "text", text: "Wrote src/before.ts" }],
+      isError: false,
+      timestamp: 101,
+    },
+    anchorStep,
+    {
+      role: "toolResult",
+      toolCallId: "call-anchor",
+      toolName: "write_file",
+      content: [{ type: "text", text: "Wrote src/anchor.ts" }],
+      isError: false,
+      timestamp: 103,
+    },
+    {
+      ...anchorStep,
+      content: [
+        { type: "thinking", thinking: "s".repeat(2_400), thinkingSignature: "sig_opaque_123" },
+        {
+          type: "toolCall",
+          id: "call-after",
+          name: "write_file",
+          arguments: { path: "src/after.ts", content: "f".repeat(6_000) },
+        },
+      ],
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      timestamp: 104,
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call-after",
+      toolName: "write_file",
+      content: [{ type: "text", text: "Wrote src/after.ts" }],
+      isError: false,
+      timestamp: 105,
+    },
+  ];
+  const anchoredResult = compactGenerationContext(anchoredTurn, {
+    contextWindow: 12_000,
+    systemPrompt: "You are Aiden.",
+    tools: [],
+    providerId: "anthropic",
+    modelId: "claude-sonnet-4-5",
+  });
+  assert.equal(anchoredResult.compacted, true);
+  assert.equal(anchoredResult.usedContextFallback, false);
+  assert.ok(anchoredResult.reducedAssistantPayloads >= 2);
+  assert.ok(anchoredResult.estimatedTokensAfter <= anchoredResult.inputBudgetTokens);
+  assertToolProtocolIsPaired(anchoredResult.messages);
+  // Signed thinking on a current-turn tool-call step must still be preserved.
+  const afterMsg = anchoredResult.messages.find(
+    (message): message is AssistantMessage =>
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "toolCall" && part.id === "call-after"),
+  );
+  assert.ok(afterMsg);
+  assert.equal(
+    afterMsg.content.some(
+      (part) => part.type === "thinking" && part.thinkingSignature === "sig_opaque_123",
+    ),
+    true,
+  );
+
+  // 2) Duplicate usage-anchor object reference: replacing the first occurrence
+  //    must keep cost tracking exact and still produce a valid, in-budget result.
+  const sharedAnchor: AssistantMessage = {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "d".repeat(3_000) },
+      {
+        type: "toolCall",
+        id: "call-shared",
+        name: "write_file",
+        arguments: { path: "src/shared.ts", content: "x".repeat(6_000) },
+      },
+    ],
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    usage: {
+      input: 12_000,
+      output: 1_000,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 13_000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "toolUse",
+    timestamp: 200,
+  };
+  const duplicateAnchorMessages: AgentMessage[] = [
+    user("Apply shared edits."),
+    sharedAnchor,
+    {
+      role: "toolResult",
+      toolCallId: "call-shared",
+      toolName: "write_file",
+      content: [{ type: "text", text: "ok-1" }],
+      isError: false,
+      timestamp: 201,
+    },
+    sharedAnchor,
+    {
+      role: "toolResult",
+      toolCallId: "call-shared",
+      toolName: "write_file",
+      content: [{ type: "text", text: "ok-2" }],
+      isError: false,
+      timestamp: 202,
+    },
+  ];
+  const dupResult = compactGenerationContext(duplicateAnchorMessages, {
+    contextWindow: 10_000,
+    systemPrompt: "You are Aiden.",
+    tools: [],
+    providerId: "anthropic",
+    modelId: "claude-sonnet-4-5",
+  });
+  assert.equal(dupResult.compacted, true);
+  assert.equal(dupResult.usedContextFallback, false);
+  assert.ok(dupResult.estimatedTokensAfter <= dupResult.inputBudgetTokens);
+  assertToolProtocolIsPaired(dupResult.messages);
+
+  // 3) Large 320-step over-budget turn compacts cleanly within budget and preserves
+  //    tool-call protocol parity across all surviving steps.
+  const largeTurn: AgentMessage[] = [user("Implement 320 modules.")];
+  const thinking = "Checking invariants across modules. ".repeat(80);
+  const body = "export const value = 42;\n".repeat(260);
+  for (let i = 0; i < 320; i += 1) {
+    const id = `bulk_${i}`;
+    largeTurn.push(
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking },
+          {
+            type: "toolCall",
+            id,
+            name: "write_file",
+            arguments: { path: `src/m_${i}.ts`, content: body },
+          },
+        ],
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        usage: {
+          input: 5_000,
+          output: 500,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 5_500,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "toolUse",
+        timestamp: 1_000 + i * 2,
+      },
+      {
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "write_file",
+        content: [{ type: "text", text: `Wrote src/m_${i}.ts` }],
+        isError: false,
+        timestamp: 1_001 + i * 2,
+      },
+    );
+  }
+  const bulkResult = compactGenerationContext(largeTurn, {
+    contextWindow: 128_000,
+    systemPrompt: "You are Aiden.",
+    tools: [],
+    providerId: "anthropic",
+    modelId: "claude-sonnet-4-5",
+  });
+  assert.equal(bulkResult.compacted, true);
+  assert.equal(bulkResult.usedContextFallback, false);
+  assert.ok(bulkResult.reducedAssistantPayloads >= 320);
+  assert.ok(bulkResult.estimatedTokensAfter <= bulkResult.inputBudgetTokens);
+  assertToolProtocolIsPaired(bulkResult.messages);
+});

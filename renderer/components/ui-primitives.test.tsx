@@ -625,3 +625,116 @@ test("Field static markup labels the group once without treating zero registered
   assert.equal(input.getAttribute("aria-labelledby"), labelId);
   assert.equal(input.getAttribute("aria-describedby"), null);
 });
+
+test("Field wires error alerts, merges errorId before descriptionId, and defaults aria-invalid for single controls", () => {
+  render(
+    <div>
+      <Field label="Account ID" description="32 hex characters." error="Must be 32 hex characters.">
+        <Input defaultValue="bad" aria-describedby="extra-note" />
+      </Field>
+      <span id="extra-note">Extra note</span>
+
+      <Field label="Bio" description="Short summary." error="Bio is required.">
+        <Textarea defaultValue="" />
+      </Field>
+
+      <Field label="Region" description="Closest cluster." error="Pick a supported region.">
+        <Select defaultValue="us">
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+        </Select>
+      </Field>
+
+      <Field label="Consent" description="Required to continue." error="You must enable consent.">
+        <Switch />
+      </Field>
+
+      <Field label="Override invalid" error="Still shows alert.">
+        <Input aria-invalid={false} />
+      </Field>
+
+      <Field label="Bounds" description="Min and max values." error="Max must exceed min.">
+        <Input aria-label="Min" />
+        <Input aria-label="Max" />
+      </Field>
+    </div>,
+  );
+
+  const accountInput = screen.getByRole("textbox", { name: "Account ID" });
+  assert.equal(accountInput.getAttribute("aria-invalid"), "true");
+  const accountAlert = screen.getByText("Must be 32 hex characters.");
+  assert.equal(accountAlert.getAttribute("role"), "alert");
+  assert.ok(accountAlert.id);
+  const accountDescribedBy = (accountInput.getAttribute("aria-describedby") ?? "").split(/\s+/u);
+  assert.equal(accountDescribedBy[0], accountAlert.id, "errorId comes first in aria-describedby");
+  assert.equal(
+    document.getElementById(accountDescribedBy[1] ?? "")?.textContent,
+    "32 hex characters.",
+  );
+  assert.equal(accountDescribedBy[2], "extra-note");
+  assert.equal(
+    screen.getByRole("group", { name: "Account ID" }).getAttribute("aria-describedby"),
+    null,
+  );
+
+  const bioTextarea = screen.getByRole("textbox", { name: "Bio" });
+  assert.equal(bioTextarea.getAttribute("aria-invalid"), "true");
+  assert.equal(
+    (bioTextarea.getAttribute("aria-describedby") ?? "").split(/\s+/u)[0],
+    screen.getByText("Bio is required.").id,
+  );
+
+  const regionTrigger = screen.getByRole("combobox", { name: "Region" });
+  assert.equal(regionTrigger.getAttribute("aria-invalid"), "true");
+  assert.equal(
+    (regionTrigger.getAttribute("aria-describedby") ?? "").split(/\s+/u)[0],
+    screen.getByText("Pick a supported region.").id,
+  );
+
+  const consentSwitch = screen.getByRole("switch", { name: "Consent" });
+  assert.equal(consentSwitch.getAttribute("aria-invalid"), "true");
+  assert.equal(
+    (consentSwitch.getAttribute("aria-describedby") ?? "").split(/\s+/u)[0],
+    screen.getByText("You must enable consent.").id,
+  );
+
+  const overrideInput = screen.getByRole("textbox", { name: "Override invalid" });
+  assert.equal(overrideInput.getAttribute("aria-invalid"), "false");
+  assert.equal(
+    overrideInput.getAttribute("aria-describedby"),
+    screen.getByText("Still shows alert.").id,
+  );
+
+  const boundsGroup = screen.getByRole("group", { name: "Bounds" });
+  const boundsAlert = screen.getByText("Max must exceed min.");
+  assert.equal(boundsAlert.getAttribute("role"), "alert");
+  const boundsDescribedBy = (boundsGroup.getAttribute("aria-describedby") ?? "").split(/\s+/u);
+  assert.equal(boundsDescribedBy[0], boundsAlert.id);
+  assert.equal(
+    document.getElementById(boundsDescribedBy[1] ?? "")?.textContent,
+    "Min and max values.",
+  );
+  assert.equal(screen.getByRole("textbox", { name: "Min" }).getAttribute("aria-invalid"), null);
+  assert.equal(screen.getByRole("textbox", { name: "Max" }).getAttribute("aria-invalid"), null);
+});
+
+test("Field static markup attaches errorId before descriptionId on the outer group", () => {
+  const html = renderToStaticMarkup(
+    <Field label="Account ID" description="32 hex characters." error="Invalid ID.">
+      <Input />
+    </Field>,
+  );
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  const group = container.querySelector('[role="group"]')!;
+  const alert = container.querySelector('[role="alert"]')!;
+  assert.equal(alert.textContent, "Invalid ID.");
+  const describedBy = (group.getAttribute("aria-describedby") ?? "").split(/\s+/u);
+  assert.equal(describedBy[0], alert.id);
+  assert.equal(
+    Array.from(container.querySelectorAll("[id]")).find((el) => el.id === describedBy[1])
+      ?.textContent,
+    "32 hex characters.",
+  );
+});

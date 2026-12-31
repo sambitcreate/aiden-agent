@@ -3,6 +3,7 @@
 // the gate asks about (Ask) or judges (Auto).
 
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 
 import {
@@ -16,6 +17,7 @@ import { createChildChatsTool } from "../chat-orchestration/child-chats-tool.js"
 import { scheduledTaskNoticeText } from "../schedule-chat-delivery.js";
 import type { ScheduledTask } from "../types.js";
 import {
+  namedHosts,
   ownerRequestText,
   RunTaint,
   runTaintHistoryOfBranch,
@@ -964,4 +966,236 @@ test("a message carrying elements grabbed from a web page brings that page's wor
     ]),
   });
   assert.equal(plain.isNewDestination(UNNAMED_FETCH), false);
+});
+
+test("namedHosts matches BARE_HOST_PATTERN boundaries across underscores, hyphens, label/TLD lengths, numeric chains, uppercase, and interleaved URLs/emails", () => {
+  const referencePattern = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi;
+  const referenceBareHosts = (text: string): Set<string> => {
+    const out = new Set<string>();
+    for (const match of text.matchAll(referencePattern)) {
+      const raw = match[1]!;
+      const start = match.index ?? 0;
+      const end = start + raw.length;
+      const prev = start > 0 ? text[start - 1] : undefined;
+      const next = end < text.length ? text[end] : undefined;
+      if (
+        prev === "/" ||
+        prev === "\\" ||
+        prev === "." ||
+        prev === "@" ||
+        next === "(" ||
+        next === "@"
+      )
+        continue;
+      const normalized = raw.toLowerCase().replace(/^www\./, "");
+      out.add(normalized);
+    }
+    return out;
+  };
+
+  // Curated boundary cases covering underscores, hyphens, 63/64-char labels, 24/25-char TLDs,
+  // numeric/IP chains, uppercase, dotfiles, paths, and method calls (using non-file-extension TLDs).
+  const bareCases = [
+    "",
+    "plain prose without dots",
+    "WWW.EXAMPLE.COM and API.GitHub.COM",
+    "_foo.com",
+    "_foo-bar.com",
+    "foo_bar.com",
+    "foo.com_",
+    "foo.com_bar.org",
+    "foo.com-bar_baz.org",
+    "foo.com-bar",
+    "foo.com-bar.org",
+    "foo.com-bar.123",
+    "foo.com-.1",
+    "foo.com-.org",
+    "foo.com-bar-.org",
+    "a.com-bar.-baz.org",
+    "a.com-b.com-c-.org",
+    `a.com-${"x".repeat(70)}-bar.org`,
+    `a.com-b.com-c${"-".repeat(60)}d.org`,
+    `${"a".repeat(63)}.com`,
+    `${"a".repeat(64)}.com`,
+    `${"a".repeat(50)}-${"b".repeat(12)}.com`,
+    `${"a".repeat(50)}-${"b".repeat(13)}.com`,
+    `${"a".repeat(50)}-${"b".repeat(19)}.com`,
+    `${"a".repeat(20)}-${"b".repeat(50)}-${"c".repeat(10)}.com`,
+    `foo.${"a".repeat(1)}`,
+    `foo.${"a".repeat(2)}`,
+    `foo.${"a".repeat(24)}`,
+    `foo.${"a".repeat(25)}`,
+    `foo.${"a".repeat(24)}-bar`,
+    `foo.${"a".repeat(25)}-bar`,
+    `foo.${"a".repeat(24)}_bar`,
+    `foo.${"a".repeat(24)}1`,
+    "-foo.com",
+    "--foo.com",
+    "foo-.com",
+    "a.-foo.com",
+    "a..b.com",
+    "a.b..c.com",
+    ".env.local",
+    "/etc/hosts.com",
+    "C:\\hosts.com",
+    "@foo.com",
+    "foo.com@",
+    "foo.bar()",
+    "a.b.c.1",
+    "1.2.3.4",
+    "1.2.3.4.5",
+    "1.2.com.3.4",
+    "1.2.com.3.org",
+    "a.com-b.1.2.3",
+    "a.b.c.com.1.d.e.org",
+  ];
+  for (const sample of bareCases) {
+    assert.deepEqual(namedHosts(sample), referenceBareHosts(sample), sample);
+  }
+
+  // Deterministic differential parity across 1,000 generated dot/dash/underscore/length combinations.
+  let seed = 0x51a7f3c1;
+  const nextRand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed;
+  };
+  const parts = [
+    "a",
+    "ab",
+    "com",
+    "ORG",
+    "io",
+    "1",
+    "23",
+    "a1",
+    "1a",
+    "-",
+    "--",
+    ".",
+    "..",
+    "_",
+    " ",
+    "/",
+    "(",
+    "a".repeat(24),
+    "a".repeat(25),
+    "a".repeat(62),
+    "a".repeat(63),
+    "a".repeat(64),
+    `${"a".repeat(30)}-${"b".repeat(32)}`,
+    `${"a".repeat(30)}-${"b".repeat(33)}`,
+    "com-1",
+    "com-a",
+    "com-",
+    "-com",
+    "a_b",
+  ];
+  for (let i = 0; i < 1000; i += 1) {
+    const count = 2 + (nextRand() % 10);
+    let sample = "";
+    for (let j = 0; j < count; j += 1) sample += parts[nextRand() % parts.length]!;
+    assert.deepEqual(namedHosts(sample), referenceBareHosts(sample), `seed#${i}: ${sample}`);
+  }
+
+  // Interleaved URLs and RFC 5322 emails (including nested comments and URL userinfo) match exact sweep semantics.
+  const interleaved = [
+    'https://u1@site1.example/a?x=b@c user1@mail1.example "https://quoted.example"@mail2.example',
+    "a (https://comment1.example) @ (https://comment2.example) mail3.example https://site2.example/path",
+    "a (b @ mail4.example) @ mail5.example https://u2@site3.example/p docs.site4.example",
+  ].join(" ");
+  assert.deepEqual(
+    namedHosts(interleaved),
+    new Set(["site1.example", "site2.example", "site3.example", "docs.site4.example"]),
+  );
+});
+
+test("RunTaint lazily computes named hosts on first tainted fetch while preserving construction-time personText snapshot semantics", () => {
+  const messages = ["Check docs.python.org and https://api.github.com/repos/foo/bar"];
+  const taint = new RunTaint({ personText: messages });
+
+  // Mutating the caller's array after construction must not affect hosts seen by this run.
+  messages.push("https://injected-later.example/path");
+
+  // Untainted fetch, non-fetch, and connector checks never flag a new destination before taint.
+  assert.equal(
+    taint.isNewDestination({ toolName: "web_fetch", args: { url: "https://unknown.example/" } }),
+    false,
+  );
+  assert.equal(
+    taint.isNewDestination({ toolName: "read_file", args: { path: "README.md" } }),
+    false,
+  );
+
+  // Taint the run; connector and non-fetch checks still work before any host lookup.
+  taint.markOutside();
+  assert.equal(taint.isNewDestination({ toolName: "slack__read", connectorId: "slack" }), true);
+  assert.equal(
+    taint.isNewDestination({ toolName: "read_file", args: { path: "README.md" } }),
+    false,
+  );
+  assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url: "not-a-url" } }), true);
+
+  // First valid tainted fetch materializes named hosts once; subsequent checks reuse them.
+  assert.equal(
+    taint.isNewDestination({ toolName: "web_fetch", args: { url: "https://docs.python.org/3/" } }),
+    false,
+  );
+  assert.equal(
+    taint.isNewDestination({
+      toolName: "web_fetch",
+      args: { url: "https://sub.api.github.com/v1" },
+    }),
+    false,
+  );
+  assert.equal(
+    taint.isNewDestination({
+      toolName: "web_fetch",
+      args: { url: "https://injected-later.example/path" },
+    }),
+    true,
+    "later mutations to the caller's personText array must not whitelist hosts",
+  );
+  assert.equal(taint.isNewDestination(UNNAMED_FETCH), true);
+});
+
+test("namedHosts and RunTaint stay linear on large dotted chains without stalling turn start", () => {
+  for (const kb of [16, 25, 50]) {
+    const dottedChain = `${"a.b.c.d.".repeat(Math.floor((kb * 1024) / 8))}1`;
+    const messages = [
+      "Review https://api.github.com/repos/foo/bar and docs.python.org",
+      dottedChain,
+      "Now summarize what went wrong.",
+    ];
+
+    const startUntainted = performance.now();
+    const taint = new RunTaint({ personText: messages });
+    assert.equal(taint.isNewDestination(UNNAMED_FETCH), false);
+    const untaintedMs = performance.now() - startUntainted;
+
+    taint.markOutside();
+    const startTainted = performance.now();
+    assert.equal(
+      taint.isNewDestination({
+        toolName: "web_fetch",
+        args: { url: "https://docs.python.org/3/" },
+      }),
+      false,
+    );
+    assert.equal(
+      taint.isNewDestination({ toolName: "web_fetch", args: { url: "https://api.github.com/" } }),
+      false,
+    );
+    assert.equal(taint.isNewDestination(UNNAMED_FETCH), true);
+    const taintedMs = performance.now() - startTainted;
+
+    assert.equal(namedHosts(dottedChain).size, 0, `${kb}KB dotted chain has no valid TLD`);
+    assert.ok(
+      untaintedMs < 250,
+      `untainted ${kb}KB RunTaint turn should be O(1), took ${untaintedMs.toFixed(2)}ms`,
+    );
+    assert.ok(
+      taintedMs < 250,
+      `tainted ${kb}KB RunTaint host scan should be linear, took ${taintedMs.toFixed(2)}ms`,
+    );
+  }
 });

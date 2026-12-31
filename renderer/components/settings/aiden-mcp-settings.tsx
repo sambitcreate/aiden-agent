@@ -22,6 +22,8 @@ import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { aidenMcpApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
+import { useSettingsSaveQueue } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { aidenMcpQueryKeys } from "../../lib/aiden-mcp";
 import { localComputerNoun, type LocalComputerNoun } from "../../shared/computer-noun";
 import {
@@ -118,6 +120,7 @@ function AddAppDialog({
   onOpenChange: (open: boolean) => void;
   onAdded: (issued: { credential: string; app: AidenMcpAppView }) => void;
 }) {
+  const errorId = React.useId();
   const [name, setName] = React.useState("");
   const [access, setAccess] = React.useState<AidenMcpAccess>("read");
   const [saving, setSaving] = React.useState(false);
@@ -150,6 +153,13 @@ function AddAppDialog({
       description="Aiden makes a token for this app. You'll copy it into the app next."
       confirmLabel="Add app"
       confirmDisabled={!trimmed || tooLong}
+      confirmDisabledReason={
+        !trimmed
+          ? "Enter an app name to add this app."
+          : tooLong
+            ? `Use ${MAX_APP_NAME_LENGTH} characters or fewer.`
+            : undefined
+      }
       busy={saving}
       submitOnEnter
       onConfirm={add}
@@ -162,6 +172,7 @@ function AddAppDialog({
             autoFocus
             placeholder="Claude Code"
             aria-invalid={failure !== null || tooLong || undefined}
+            aria-describedby={failure !== null || tooLong ? errorId : undefined}
             onChange={(event) => {
               setName(event.target.value);
               setFailure(null);
@@ -191,11 +202,11 @@ function AddAppDialog({
           </RadioGroup>
         </div>
         {tooLong ? (
-          <Text as="p" variant="small" color="status-red" role="alert">
+          <Text as="p" id={errorId} variant="small" color="status-red" role="alert">
             Give the app a name of up to {MAX_APP_NAME_LENGTH} characters.
           </Text>
         ) : failure ? (
-          <Text as="p" variant="small" color="status-red" role="alert">
+          <Text as="p" id={errorId} variant="small" color="status-red" role="alert">
             {failure}
           </Text>
         ) : null}
@@ -316,39 +327,31 @@ export function AidenMcpSettings() {
 
 function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
   const queryClient = useQueryClient();
-  const status = useQuery({ queryKey: aidenMcpQueryKeys.status(), queryFn: aidenMcpApi.status });
-  const apps = useQuery({ queryKey: aidenMcpQueryKeys.apps(), queryFn: aidenMcpApi.listApps });
-  const [switching, setSwitching] = React.useState(false);
+  const status = useQuery({
+    queryKey: aidenMcpQueryKeys.status(),
+    queryFn: aidenMcpApi.status,
+  });
+  const apps = useQuery({
+    queryKey: aidenMcpQueryKeys.apps(),
+    queryFn: aidenMcpApi.listApps,
+  });
+  const serverSave = useSettingsSaveQueue();
   const [adding, setAdding] = React.useState(false);
-  const [issued, setIssued] = React.useState<{ credential: string; app: AidenMcpAppView } | null>(
-    null,
-  );
+  const [issued, setIssued] = React.useState<{
+    credential: string;
+    app: AidenMcpAppView;
+  } | null>(null);
   const [revoking, setRevoking] = React.useState<AidenMcpAppView | null>(null);
   const [revokeBusy, setRevokeBusy] = React.useState(false);
 
-  const setEnabled = async (enabled: boolean) => {
-    const previous = queryClient.getQueryData<AidenMcpServerStatusView>(aidenMcpQueryKeys.status());
-    if (previous) {
-      queryClient.setQueryData<AidenMcpServerStatusView>(aidenMcpQueryKeys.status(), {
-        ...previous,
-        enabled,
-        running: enabled && previous.running,
-      });
-    }
-    setSwitching(true);
-    try {
-      queryClient.setQueryData(aidenMcpQueryKeys.status(), await aidenMcpApi.setEnabled(enabled));
-    } catch (error) {
-      if (previous) queryClient.setQueryData(aidenMcpQueryKeys.status(), previous);
-      toast.error(
-        errorMessage(
-          error,
-          enabled ? "Couldn't turn on the MCP server." : "Couldn't turn off the MCP server.",
-        ),
-      );
-    } finally {
-      setSwitching(false);
-    }
+  const setEnabled = (enabled: boolean) => {
+    void serverSave.enqueue({
+      key: "aidenMcpEnabled",
+      failure: enabled ? "Couldn't turn on the MCP server." : "Couldn't turn off the MCP server.",
+      write: async () => {
+        queryClient.setQueryData(aidenMcpQueryKeys.status(), await aidenMcpApi.setEnabled(enabled));
+      },
+    });
   };
 
   const revoke = async () => {
@@ -360,7 +363,9 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
       queryClient.setQueryData<AidenMcpAppView[]>(aidenMcpQueryKeys.apps(), (current) =>
         current?.filter((entry) => entry.id !== app.id),
       );
-      void queryClient.invalidateQueries({ queryKey: aidenMcpQueryKeys.apps() });
+      void queryClient.invalidateQueries({
+        queryKey: aidenMcpQueryKeys.apps(),
+      });
       setRevoking(null);
     } catch (error) {
       toast.error(errorMessage(error, "Couldn't revoke this app."));
@@ -389,14 +394,15 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
 
   return (
     <>
+      <SettingsSaveBanner save={serverSave} />
       <FieldSet title="MCP server">
         <Field label="Let apps use Aiden" description={presentation.detail}>
           <div className="flex items-center justify-end gap-3">
             <Badge color={presentation.tone}>{presentation.label}</Badge>
             <Switch
               checked={server.enabled}
-              disabled={switching}
-              onCheckedChange={(checked) => void setEnabled(checked)}
+              aria-busy={serverSave.saving || undefined}
+              onCheckedChange={(checked) => setEnabled(checked)}
               aria-label="Let apps use Aiden"
             />
           </div>
@@ -417,8 +423,8 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
               <Button
                 size="small"
                 variant="filled"
-                disabled={switching}
-                onClick={() => void setEnabled(true)}
+                aria-busy={serverSave.saving || undefined}
+                onClick={() => setEnabled(true)}
               >
                 <RotateCw /> Try again
               </Button>
@@ -483,7 +489,9 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
         onAdded={(next) => {
           setAdding(false);
           setIssued(next);
-          void queryClient.invalidateQueries({ queryKey: aidenMcpQueryKeys.apps() });
+          void queryClient.invalidateQueries({
+            queryKey: aidenMcpQueryKeys.apps(),
+          });
         }}
       />
       <CredentialDialog issued={issued} url={server.url} onClose={() => setIssued(null)} />

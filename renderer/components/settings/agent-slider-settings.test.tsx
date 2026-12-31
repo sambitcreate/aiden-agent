@@ -31,7 +31,9 @@ const acme = {
   needsKey: false,
   hasKey: true,
   isBuiltin: true,
-  modelMetadata: { "smart-model": { thinkingLevels: ["low", "medium", "high"] } },
+  modelMetadata: {
+    "smart-model": { thinkingLevels: ["low", "medium", "high"] },
+  },
 } as unknown as Provider;
 const lab = {
   id: "lab",
@@ -123,14 +125,18 @@ const isHome = (label: string) =>
   "true";
 
 async function stopNames(): Promise<string[]> {
-  const inputs = await screen.findAllByRole("textbox", { name: /^Name of stop/u });
+  const inputs = await screen.findAllByRole("textbox", {
+    name: /^Name of stop/u,
+  });
   return inputs.map((input) => (input as HTMLInputElement).value);
 }
 
 test("each stop is a row with its name, model and effort, and the preview rests on home", async () => {
   mount({ agentSlider: threeStops() });
   assert.deepEqual(await stopNames(), ["Fast", "Balanced", "Smart"]);
-  await screen.findByRole("button", { name: "Model for Smart: Smart Model. Choose a model." });
+  await screen.findByRole("button", {
+    name: "Model for Smart: Smart Model. Choose a model.",
+  });
   const preview = screen.getByRole("slider", { name: "Agent Slider" });
   assert.match(preview.getAttribute("aria-valuetext") ?? "", /^Balanced, Mid Model/u);
   assert.equal(
@@ -220,7 +226,9 @@ test("the move buttons reorder by keyboard, keep focus and announce the new plac
 
 test("a name saves after a pause; an invalid one shows why and is never saved", async () => {
   const { saves } = mount({ agentSlider: threeStops() });
-  const [fast] = await screen.findAllByRole("textbox", { name: /^Name of stop/u });
+  const [fast] = await screen.findAllByRole("textbox", {
+    name: /^Name of stop/u,
+  });
   fireEvent.change(fast!, { target: { value: "Quick" } });
   assert.equal(saves.length, 0, "typing waits for a pause");
   await waitFor(() => assert.equal(saves.length, 1), { timeout: 2_000 });
@@ -281,7 +289,9 @@ test("Undo after the slider changed elsewhere saves nothing and says so", async 
 
 test("the effort select lists only the model's levels and is absent for a model without them", async () => {
   const { lastSaved } = mount({ agentSlider: threeStops() });
-  const effort = await screen.findByRole("combobox", { name: "Effort for Smart" });
+  const effort = await screen.findByRole("combobox", {
+    name: "Effort for Smart",
+  });
   assert.equal(screen.queryByRole("combobox", { name: "Effort for Fast" }), null);
   assert.equal(screen.queryByRole("combobox", { name: "Effort for Balanced" }), null);
   fireEvent.click(effort);
@@ -310,16 +320,27 @@ test("a model chosen for an empty stop is saved on that stop", async () => {
 
 test("a stop that can't run says why", async () => {
   const slider = threeStops();
-  slider.stops[0] = { id: "fast", label: "Fast", providerId: "acme", model: "retired-model" };
+  slider.stops[0] = {
+    id: "fast",
+    label: "Fast",
+    providerId: "acme",
+    model: "retired-model",
+  };
   mount({ agentSlider: slider });
-  const trigger = await screen.findByRole("button", { name: /^Model for Fast/u });
+  const trigger = await screen.findByRole("button", {
+    name: /^Model for Fast/u,
+  });
   const reason = document.getElementById(trigger.getAttribute("aria-describedby") ?? "");
   assert.equal(reason?.textContent, "Model not found");
 });
 
 async function openTemplates() {
   const trigger = await screen.findByRole("button", { name: "Templates" });
-  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.pointerDown(trigger, {
+    button: 0,
+    ctrlKey: false,
+    pointerType: "mouse",
+  });
 }
 
 test("the Effort ladder template replaces the slider with one stop per level, home in the middle", async () => {
@@ -370,7 +391,9 @@ test("Local to cloud puts the first local model, an empty Balanced and the new-c
 
 test("with no slider saved, Set up builds one around the new-chat model", async () => {
   const { seeds } = mount({});
-  const setUp = await screen.findByRole("button", { name: "Set up the Agent Slider" });
+  const setUp = await screen.findByRole("button", {
+    name: "Set up the Agent Slider",
+  });
   // Disabled, with its reason, until the models have loaded.
   await waitFor(() => assert.equal(setUp.getAttribute("aria-disabled"), null));
   fireEvent.click(setUp);
@@ -425,7 +448,14 @@ test("when the newest save fails, the editor reports it and shows what main kept
   await act(async () => {
     first.resolve(true);
   });
-  await screen.findByText(SAVE_ERROR);
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", new RegExp(SAVE_ERROR));
+  assert.match(alert.textContent ?? "", /The disk is full\./u);
+  assert.ok(within(alert).getByRole("button", { name: "Retry" }));
+  assert.ok(within(alert).getByRole("button", { name: "Dismiss" }));
+  assert.equal(document.querySelector("[data-sonner-toast]"), null);
   assert.equal(persisted().agentSlider?.homeStopId, "smart");
   await waitFor(() => assert.ok(isHome("Smart"), "the editor settles on the slider main kept"));
+  fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
 });

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -233,6 +234,7 @@ private fun AidenSpeechModelRow(
     onCancel: () -> Unit
 ) {
     val palette = AidenTheme.palette
+    val buttonColors = ButtonDefaults.textButtonColors(contentColor = palette.accentText)
     val download = model.download?.takeIf { it.status == "downloading" }
     AidenSettingsListItem(
         headline = model.name,
@@ -258,20 +260,38 @@ private fun AidenSpeechModelRow(
         },
         trailing = {
             when {
-                download != null -> TextButton(contentPadding = AidenButtonDefaults.TextContentPadding, onClick = onCancel, enabled = enabled, shape = AidenShape.Button) {
+                download != null -> TextButton(
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    onClick = onCancel,
+                    enabled = enabled,
+                    shape = AidenShape.Button,
+                    colors = buttonColors
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
                 model.installed && status.selectedModelId == model.id -> Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.voice_selected), style = MaterialTheme.typography.labelLarge, color = palette.accent)
+                    Icon(Icons.Default.Check, contentDescription = null, tint = palette.accentText, modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.voice_selected), style = MaterialTheme.typography.labelLarge, color = palette.accentText)
                 }
-                model.installed -> TextButton(contentPadding = AidenButtonDefaults.TextContentPadding, onClick = onSelect, enabled = enabled, shape = AidenShape.Button) {
+                model.installed -> TextButton(
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    onClick = onSelect,
+                    enabled = enabled,
+                    shape = AidenShape.Button,
+                    colors = buttonColors
+                ) {
                     Text(stringResource(R.string.voice_use))
                 }
-                else -> TextButton(contentPadding = AidenButtonDefaults.TextContentPadding, onClick = onDownload, enabled = enabled, shape = AidenShape.Button) {
+                else -> TextButton(
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    onClick = onDownload,
+                    enabled = enabled,
+                    shape = AidenShape.Button,
+                    colors = buttonColors
+                ) {
                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.voice_download), modifier = Modifier.padding(start = 4.dp))
                 }

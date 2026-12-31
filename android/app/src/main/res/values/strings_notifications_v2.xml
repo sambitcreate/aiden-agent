@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lock-screen public versions never include chat titles, prompts, tool names or paths. -->
+    <string name="notification_v2_redacted_title">Aiden</string>
+    <string name="notification_v2_redacted_run_in_progress">Run in progress</string>
+    <string name="notification_v2_redacted_needs_attention">Needs your attention</string>
+    <string name="notification_v2_redacted_run_finished">Run finished</string>
+
+    <!-- Interactive notification actions. -->
+    <string name="notification_v2_action_approve">Approve</string>
+    <string name="notification_v2_action_deny">Deny</string>
+    <string name="notification_v2_action_reply">Reply</string>
+    <string name="notification_v2_reply_hint">Type a reply</string>
+    <string name="notification_v2_action_sending">Sending…</string>
+
+    <!-- LiveUpdate short critical status text. -->
+    <string name="notification_v2_live_running">Running</string>
+    <string name="notification_v2_live_needs_you">Needs you</string>
+    <string name="notification_v2_live_done">Done</string>
+    <string name="notification_v2_live_failed">Failed</string>
+    <string name="notification_v2_live_stopped">Stopped</string>
+
+    <plurals name="notification_v2_active_runs_ongoing">
+        <item quantity="one">%1$d run in progress</item>
+        <item quantity="other">%1$d runs in progress</item>
+    </plurals>
+</resources>

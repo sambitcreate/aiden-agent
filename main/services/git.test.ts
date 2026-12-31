@@ -5464,7 +5464,10 @@ test("GitService bounds wide untracked statistics and reuses verified counts", a
     true,
     "display stats budget does not weaken the independent commit snapshot",
   );
-  assert.equal(metrics.peak, 1);
+  assert.ok(
+    metrics.peak >= 1 && metrics.peak <= 16,
+    `expected bounded read concurrency <= 16, got ${metrics.peak}`,
+  );
   assert.equal(metrics.bytes, 10_000);
   const second = await service.review(repository);
   assert.equal(
@@ -5487,7 +5490,7 @@ test("GitService bounds wide untracked statistics and reuses verified counts", a
     (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
   );
   t.diagnostic(
-    `100 untracked files of 1,000 bytes; first refresh: 10,000 fallback bytes, peak 1 read, 90 explicitly unavailable stats`,
+    `100 untracked files of 1,000 bytes; first refresh: 10,000 fallback bytes, peak ${metrics.peak} reads (<=16), 90 explicitly unavailable stats`,
   );
 });
 
@@ -6338,4 +6341,137 @@ test("GitService comparisonDiff verifies refs directly, handles renames, and det
     }),
     (error) => error instanceof GitServiceError && error.code === "stale_snapshot",
   );
+});
+
+test("parseGitReviewStatus and parseGitNameStatus preserve exact numeric, Unicode, and mixed-case sort parity", () => {
+  const unsorted = [
+    "pkg-10/file-2.ts",
+    "pkg-2/file-10.ts",
+    "pkg-2/file-2.ts",
+    "pkg-1/file-100.ts",
+    "pkg-1/file-20.ts",
+    "Alpha.ts",
+    "alpha.ts",
+    "Beta.ts",
+    "beta.ts",
+    "café.ts",
+    "cafe.ts",
+    "α-10.ts",
+    "α-2.ts",
+    "dir/sub-10/a.ts",
+    "dir/sub-2/z.ts",
+  ];
+  const expected = unsorted
+    .slice()
+    .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+
+  const statusRaw = `${unsorted.map((filePath) => `? ${filePath}`).join("\u0000")}\u0000`;
+  const parsedStatus = parseGitReviewStatus(statusRaw);
+  assert.deepEqual(
+    parsedStatus.map((file) => file.path),
+    expected,
+  );
+
+  const nameStatusRaw = `${unsorted.map((filePath) => `A\u0000${filePath}`).join("\u0000")}\u0000`;
+  const parsedNameStatus = parseGitNameStatus(nameStatusRaw);
+  assert.deepEqual(
+    parsedNameStatus.map((file) => file.path),
+    expected,
+  );
+});
+
+test("GitService.review enforces bounded concurrency, deterministic multi-batch budgets, symlink escape refusal, cache invalidation, and unborn repos", async (t) => {
+  // 1. Multi-batch bounded concurrency + deterministic byte cap + warm-hit coalescing + modify/delete invalidation.
+  const repository = await createRepository(t);
+  const content = "row\n".repeat(100); // 400 bytes -> capacity 401
+  const fileCount = 48;
+  await Promise.all(
+    Array.from({ length: fileCount }, (_, index) =>
+      fs.writeFile(
+        path.join(repository, `item-${String(index).padStart(3, "0")}.txt`),
+        content,
+        "utf8",
+      ),
+    ),
+  );
+
+  const metrics = await observeReviewReads(t);
+  // Budget fits exactly 20 files (20 * 401 = 8_020), spanning across the 16-file batch boundary.
+  const budgeted = new GitService({ cacheTtlMs: 0, reviewStatsMaxBytes: 8_020 });
+  const firstBudgeted = await budgeted.review(repository);
+  assert.equal(firstBudgeted.files.length, fileCount);
+  assert.equal(firstBudgeted.summary.additions, 2_000);
+  assert.equal(firstBudgeted.summary.unavailableStats, fileCount - 20);
+  assert.equal(metrics.bytes, 8_000);
+  assert.ok(metrics.peak >= 1 && metrics.peak <= 16);
+  // Deterministic path order: exactly item-000 .. item-019 got stats; item-020+ stayed unavailable.
+  for (let index = 0; index < fileCount; index += 1) {
+    const file = firstBudgeted.files[index]!;
+    assert.equal(file.path, `item-${String(index).padStart(3, "0")}.txt`);
+    assert.equal(file.additions, index < 20 ? 100 : undefined);
+  }
+
+  // Unbounded budget reads all 48 files while capping peak concurrent reads at <= 16,
+  // and warm review reuses cached counts with zero FileHandle.read calls.
+  metrics.peak = 0;
+  metrics.bytes = 0;
+  metrics.calls = 0;
+  const full = new GitService({ cacheTtlMs: 0 });
+  const coldFull = await full.review(repository);
+  assert.equal(coldFull.summary.additions, fileCount * 100);
+  assert.equal(coldFull.summary.unavailableStats, 0);
+  assert.ok(
+    metrics.peak >= 1 && metrics.peak <= 16,
+    `expected bounded concurrency <= 16 for ${fileCount} files, got ${metrics.peak}`,
+  );
+  assert.equal(metrics.bytes, fileCount * 400);
+
+  metrics.bytes = 0;
+  metrics.calls = 0;
+  const warmFull = await full.review(repository);
+  assert.equal(warmFull.summary.additions, fileCount * 100);
+  assert.equal(warmFull.commit.snapshot, coldFull.commit.snapshot);
+  assert.equal(metrics.calls, 0, "warm review must not re-read cached untracked files");
+
+  // Modifying and deleting untracked files invalidates only affected entries and updates snapshot.
+  await fs.writeFile(path.join(repository, "item-005.txt"), "one\ntwo\nthree\n", "utf8");
+  await fs.unlink(path.join(repository, "item-047.txt"));
+  const afterEdit = await full.review(repository);
+  assert.equal(afterEdit.files.length, fileCount - 1);
+  assert.equal(afterEdit.files.find((file) => file.path === "item-005.txt")?.additions, 3);
+  assert.equal(
+    afterEdit.files.find((file) => file.path === "item-047.txt"),
+    undefined,
+  );
+  assert.notEqual(afterEdit.commit.snapshot, warmFull.commit.snapshot);
+
+  // 2. Symlink escape refusal: untracked symlink pointing outside repo never leaks target file line counts.
+  const outsideDir = await temporaryDirectory(t);
+  const secretFile = path.join(outsideDir, "secret.txt");
+  await fs.writeFile(secretFile, "secret\n".repeat(50), "utf8");
+  await fs.symlink(secretFile, path.join(repository, "escape-link.txt"));
+  const symlinkReview = await full.review(repository);
+  const linkEntry = symlinkReview.files.find((file) => file.path === "escape-link.txt");
+  assert.equal(
+    linkEntry?.additions,
+    1,
+    "untracked symlink must count only the symlink target path, never external target contents",
+  );
+
+  // 3. Unborn repository (no HEAD): staged + untracked files counted accurately on both cold and warm passes.
+  const unbornRoot = await temporaryDirectory(t);
+  const unbornRepo = path.join(unbornRoot, "unborn-batch");
+  await fs.mkdir(unbornRepo);
+  await git(unbornRepo, ["init", "--initial-branch=main"]);
+  await fs.writeFile(path.join(unbornRepo, "staged.txt"), "a\nb\n", "utf8");
+  await git(unbornRepo, ["add", "staged.txt"]);
+  await fs.writeFile(path.join(unbornRepo, "untracked.txt"), "x\ny\nz\n", "utf8");
+  const unbornService = new GitService({ cacheTtlMs: 0 });
+  const unbornCold = await unbornService.review(unbornRepo);
+  assert.equal(unbornCold.summary.fileCount, 2);
+  assert.equal(unbornCold.summary.additions, 5);
+  assert.equal(unbornCold.summary.unavailableStats, 0);
+  const unbornWarm = await unbornService.review(unbornRepo);
+  assert.equal(unbornWarm.summary.additions, 5);
+  assert.equal(unbornWarm.commit.snapshot, unbornCold.commit.snapshot);
 });
