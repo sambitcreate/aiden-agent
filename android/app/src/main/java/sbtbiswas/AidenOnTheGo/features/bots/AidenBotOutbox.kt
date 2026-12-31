@@ -48,6 +48,8 @@ data class AidenBotOutgoingMessage(
     /** The Idempotency-Key: every attempt uses it unless the Mac definitely refused it. */
     val key: UUID,
     val text: String,
+    /** Revision 33 (`bot-attachments-v1`): the staged upload references this message spends. */
+    val attachmentIds: List<String> = emptyList(),
     /** Steer or Queue, when it was sent while the Bot worked on a Mac that offers them. */
     val mode: AidenStreamInputMode?,
     /** Sent while the Bot worked: it reads as Queued until the turn takes it in. */
@@ -114,11 +116,13 @@ data class AidenBotOutgoingMessage(
             enqueuedWhileRunning: Boolean,
             retryOf: String?,
             nowMs: Long,
-            key: UUID = UUID.randomUUID()
+            key: UUID = UUID.randomUUID(),
+            attachmentIds: List<String> = emptyList()
         ) = AidenBotOutgoingMessage(
             id = "outgoing:${UUID.randomUUID()}",
             key = key,
             text = text,
+            attachmentIds = attachmentIds,
             mode = mode,
             enqueuedWhileRunning = enqueuedWhileRunning,
             retryOf = retryOf,
@@ -485,6 +489,7 @@ class AidenBotSessionStore(
         val id: String,
         val key: String,
         val text: String,
+        val attachmentIds: List<String> = emptyList(),
         val mode: AidenStreamInputMode? = null,
         val enqueuedWhileRunning: Boolean = false,
         val retryOf: String? = null,
@@ -498,12 +503,18 @@ class AidenBotSessionStore(
         val keepsKey: Boolean = false
     ) {
         fun message(): AidenBotOutgoingMessage {
-            require(text.isNotBlank() && text.codePointCount(0, text.length) <= AidenBotSessionWire.MAX_MESSAGE_LENGTH)
+            require((text.isNotBlank() || attachmentIds.isNotEmpty()) && text.codePointCount(0, text.length) <= AidenBotSessionWire.MAX_MESSAGE_LENGTH)
             require(id.startsWith("outgoing:") && id.length <= 80 && connectionAttempts >= 0)
+            require(
+                attachmentIds.size <= AidenBotSessionWire.MAX_MESSAGE_ATTACHMENTS &&
+                    attachmentIds.toSet().size == attachmentIds.size &&
+                    attachmentIds.all { AidenBotSessionWire.isAttachmentId(it) }
+            )
             return AidenBotOutgoingMessage(
                 id = id,
                 key = UUID.fromString(key),
                 text = text,
+                attachmentIds = attachmentIds,
                 mode = mode,
                 enqueuedWhileRunning = enqueuedWhileRunning,
                 retryOf = retryOf,
@@ -527,6 +538,7 @@ class AidenBotSessionStore(
                 id = message.id,
                 key = message.key.toString(),
                 text = message.text,
+                attachmentIds = message.attachmentIds,
                 mode = message.mode,
                 enqueuedWhileRunning = message.enqueuedWhileRunning,
                 retryOf = message.retryOf,

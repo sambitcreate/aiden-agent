@@ -93,6 +93,7 @@ interface FieldControlContextValue {
   controlId: string;
   labelId?: string;
   descriptionId?: string;
+  errorId?: string;
   singleControlKey?: string;
   nativeLabelControlKey?: string;
   registerControl: (key: string, id: string | undefined, labelledExplicitly: boolean) => () => void;
@@ -100,30 +101,32 @@ interface FieldControlContextValue {
 
 const FieldControlContext = React.createContext<FieldControlContextValue | null>(null);
 
-function mergeDescribedBy(
-  explicit: string | undefined,
-  fallback: string | undefined,
-): string | undefined {
-  if (!fallback) return explicit;
-  if (!explicit) return fallback;
-  const tokens = explicit.trim().split(/\s+/u).filter(Boolean);
-  if (tokens.includes(fallback)) return explicit;
-  return [...tokens, fallback].join(" ");
+function mergeDescribedBy(...values: Array<string | undefined>): string | undefined {
+  const tokens: string[] = [];
+  for (const value of values) {
+    if (!value) continue;
+    for (const token of value.trim().split(/\s+/u)) {
+      if (token && !tokens.includes(token)) tokens.push(token);
+    }
+  }
+  return tokens.length > 0 ? tokens.join(" ") : undefined;
 }
 
 /**
  * Connects a single labelable form control (`Input`, `Textarea`, `SelectTrigger`, `Switch`)
- * to its enclosing `Field` label and description unless the caller provides explicit overrides.
+ * to its enclosing `Field` label, description, and error unless the caller provides explicit overrides.
  */
 export function useFieldControl(props: {
   id?: string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
 }): {
   id?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
 } {
   const field = React.useContext(FieldControlContext);
   const controlKey = React.useId();
@@ -141,6 +144,7 @@ export function useFieldControl(props: {
       id: props.id,
       "aria-labelledby": props["aria-labelledby"],
       "aria-describedby": props["aria-describedby"],
+      "aria-invalid": props["aria-invalid"],
     };
   }
 
@@ -154,11 +158,13 @@ export function useFieldControl(props: {
     "aria-labelledby":
       props["aria-labelledby"] ??
       (!hasExplicitLabel && !namedByNativeLabel && !hasExplicitId ? field.labelId : undefined),
-    // Single-control rows describe the control; group rows describe the group once.
+    // Single-control rows describe the control (error first, then description); group rows describe the group once.
     "aria-describedby": mergeDescribedBy(
-      props["aria-describedby"],
+      isSingleControl ? field.errorId : undefined,
       isSingleControl ? field.descriptionId : undefined,
+      props["aria-describedby"],
     ),
+    "aria-invalid": props["aria-invalid"] ?? (isSingleControl && field.errorId ? true : undefined),
   };
 }
 
@@ -169,6 +175,7 @@ export function Input({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...props
 }: React.InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
   const fieldProps = useFieldControl({
@@ -176,6 +183,7 @@ export function Input({
     "aria-label": ariaLabel,
     "aria-labelledby": ariaLabelledBy,
     "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
   });
   return (
     <input
@@ -189,6 +197,7 @@ export function Input({
       aria-label={ariaLabel}
       aria-labelledby={fieldProps["aria-labelledby"]}
       aria-describedby={fieldProps["aria-describedby"]}
+      aria-invalid={fieldProps["aria-invalid"]}
     />
   );
 }
@@ -206,6 +215,7 @@ export function Textarea({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...props
 }: TextareaProps) {
   const fieldProps = useFieldControl({
@@ -213,6 +223,7 @@ export function Textarea({
     "aria-label": ariaLabel,
     "aria-labelledby": ariaLabelledBy,
     "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
   });
   return (
     <textarea
@@ -227,6 +238,7 @@ export function Textarea({
       aria-label={ariaLabel}
       aria-labelledby={fieldProps["aria-labelledby"]}
       aria-describedby={fieldProps["aria-describedby"]}
+      aria-invalid={fieldProps["aria-invalid"]}
     />
   );
 }
@@ -528,6 +540,7 @@ export function Field({
   label,
   hint,
   description,
+  error,
   orientation = "horizontal",
   className,
   children,
@@ -536,12 +549,15 @@ export function Field({
   /** An `InfoHint` beside the label, kept out of the row's accessible name. */
   hint?: React.ReactNode;
   description?: React.ReactNode;
+  /** Validation error rendered with `role="alert"` and linked to the field control or group. */
+  error?: React.ReactNode;
   orientation?: "horizontal" | "vertical";
   className?: string;
 }>) {
   const controlId = React.useId();
   const labelId = React.useId();
   const descriptionId = React.useId();
+  const errorId = React.useId();
   const [registeredControls, setRegisteredControls] = React.useState<RegisteredFieldControl[]>([]);
 
   const registerControl = React.useCallback(
@@ -569,11 +585,13 @@ export function Field({
       : undefined;
   const hasLabel = Boolean(label);
   const hasDescription = Boolean(description);
+  const hasError = Boolean(error);
   const fieldContext = React.useMemo<FieldControlContextValue>(
     () => ({
       controlId,
       labelId: hasLabel ? labelId : undefined,
       descriptionId: hasDescription ? descriptionId : undefined,
+      errorId: hasError ? errorId : undefined,
       singleControlKey: singleControl?.key,
       nativeLabelControlKey: nativeLabelControl?.key,
       registerControl,
@@ -584,18 +602,23 @@ export function Field({
       labelId,
       hasDescription,
       descriptionId,
+      hasError,
+      errorId,
       singleControl?.key,
       nativeLabelControl?.key,
       registerControl,
     ],
   );
+  const groupDescribedBy = !singleControl
+    ? mergeDescribedBy(hasError ? errorId : undefined, hasDescription ? descriptionId : undefined)
+    : undefined;
 
   return (
     <FieldControlContext.Provider value={fieldContext}>
       <div
         role={label ? "group" : undefined}
         aria-labelledby={label ? labelId : undefined}
-        aria-describedby={description && !singleControl ? descriptionId : undefined}
+        aria-describedby={groupDescribedBy}
         className={cn(
           "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
           orientation === "horizontal"
@@ -631,7 +654,21 @@ export function Field({
             ) : null}
           </div>
         ) : null}
-        <div className="settings-field-control min-w-0">{children}</div>
+        <div className="settings-field-control min-w-0">
+          {children}
+          {hasError ? (
+            <Text
+              as="p"
+              id={errorId}
+              variant="small"
+              color="status-red"
+              role="alert"
+              className="mt-1.5"
+            >
+              {error}
+            </Text>
+          ) : null}
+        </div>
       </div>
     </FieldControlContext.Provider>
   );
@@ -745,7 +782,7 @@ export function SettingsDisclosure({
   followDefaultOpen?: boolean;
   className?: string;
 }>) {
-  const detailsRef = React.useRef<HTMLDetailsElement>(null);
+  const panelId = React.useId();
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
   if (controlledOpen === undefined && !touched) {
@@ -762,15 +799,31 @@ export function SettingsDisclosure({
     onOpenChange?.(next);
   };
   const inset = variant === "inset";
+  const headerCornerClass = inset
+    ? open
+      ? "group-first:rounded-t-[var(--settings-card-radius,var(--radius-card))] rounded-b-none"
+      : "group-first:rounded-t-[var(--settings-card-radius,var(--radius-card))] group-last:rounded-b-[var(--settings-card-radius,var(--radius-card))]"
+    : open
+      ? "rounded-t-[var(--settings-card-radius,var(--radius-card))] rounded-b-none"
+      : "rounded-[var(--settings-card-radius,var(--radius-card))]";
+  const triggerCornerClass = inset
+    ? open
+      ? action
+        ? "group-first:rounded-tl-[var(--settings-card-radius,var(--radius-card))]! rounded-b-none!"
+        : "group-first:rounded-t-[var(--settings-card-radius,var(--radius-card))]! rounded-b-none!"
+      : action
+        ? "group-first:rounded-tl-[var(--settings-card-radius,var(--radius-card))]! group-last:rounded-bl-[var(--settings-card-radius,var(--radius-card))]!"
+        : "group-first:rounded-t-[var(--settings-card-radius,var(--radius-card))]! group-last:rounded-b-[var(--settings-card-radius,var(--radius-card))]!"
+    : open
+      ? action
+        ? "rounded-tl-[var(--settings-card-radius,var(--radius-card))]! rounded-b-none!"
+        : "rounded-t-[var(--settings-card-radius,var(--radius-card))]! rounded-b-none!"
+      : action
+        ? "rounded-l-[var(--settings-card-radius,var(--radius-card))]!"
+        : "rounded-[var(--settings-card-radius,var(--radius-card))]!";
   return (
-    <details
-      ref={detailsRef}
-      open={open}
-      onToggle={(event) => {
-        if (event.currentTarget.open !== open) {
-          event.currentTarget.open = open;
-        }
-      }}
+    <div
+      data-state={open ? "open" : "closed"}
       className={cn(
         inset
           ? "group relative overflow-visible after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden"
@@ -778,51 +831,67 @@ export function SettingsDisclosure({
         className,
       )}
     >
-      <summary
-        tabIndex={0}
-        className={cn(
-          "flex cursor-default list-none items-center gap-3 px-4 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden",
-          inset
-            ? "min-h-11 py-2.5 group-first:rounded-t-[var(--settings-card-radius,var(--radius-card))] group-last:rounded-b-[var(--settings-card-radius,var(--radius-card))]"
-            : "min-h-14 rounded-[var(--settings-card-radius,var(--radius-card))] py-3",
-        )}
-        onClick={(event) => {
-          event.preventDefault();
-          if (event.target instanceof Element && event.target.closest("[data-disclosure-action]")) {
-            if (detailsRef.current) detailsRef.current.open = open;
-            return;
-          }
-          toggle();
-        }}
-      >
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-2">
-            <span
-              className={cn(
-                inset ? "text-small-strong" : "text-large-strong",
-                "break-words text-primary",
-              )}
-            >
-              {title}
-            </span>
-            {badge}
-          </span>
-          {summary ? (
-            <span className="mt-0.5 block truncate text-small text-secondary">{summary}</span>
-          ) : null}
-        </span>
-        {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
-        {action ? (
-          <span data-disclosure-action="" className="inline-flex shrink-0 items-center">
-            {action}
-          </span>
-        ) : null}
-        <ChevronDown
-          aria-hidden="true"
-          className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none"
-        />
-      </summary>
       <div
+        className={cn(
+          "relative flex items-center transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-data-[state=open]:rounded-b-none",
+          headerCornerClass,
+        )}
+      >
+        <button
+          type="button"
+          data-shape="flush"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={toggle}
+          className={cn(
+            "flex min-w-0 flex-1 cursor-default items-center gap-3 pl-4 text-left outline-none [--keyboard-focus-offset:-2px]",
+            inset ? "min-h-11 py-2.5" : "min-h-14 py-3",
+            action ? "pr-3 after:absolute after:inset-0 after:content-['']" : "pr-4",
+            triggerCornerClass,
+          )}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  inset ? "text-small-strong" : "text-large-strong",
+                  "break-words text-primary",
+                )}
+              >
+                {title}
+              </span>
+              {badge}
+            </span>
+            {summary ? (
+              <span className="mt-0.5 block truncate text-small text-secondary">{summary}</span>
+            ) : null}
+          </span>
+          {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
+          {!action ? (
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+            />
+          ) : null}
+        </button>
+        {action ? (
+          <>
+            <div
+              data-disclosure-action=""
+              className="relative z-10 inline-flex shrink-0 items-center"
+            >
+              {action}
+            </div>
+            <ChevronDown
+              aria-hidden="true"
+              className="pointer-events-none mr-4 ml-3 size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+            />
+          </>
+        ) : null}
+      </div>
+      <div
+        id={panelId}
+        hidden={!open}
         className={
           inset
             ? "relative before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator"
@@ -836,7 +905,7 @@ export function SettingsDisclosure({
         ) : null}
         {children}
       </div>
-    </details>
+    </div>
   );
 }
 

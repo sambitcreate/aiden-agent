@@ -42,11 +42,18 @@ const val AIDEN_CAPPED_FRAME_INTERVAL_MS = 33L
 fun aidenFrameDue(shownMs: Long, elapsedMs: Long, intervalMs: Long = AIDEN_CAPPED_FRAME_INTERVAL_MS): Boolean =
     elapsedMs == 0L || elapsedMs - shownMs >= intervalMs || elapsedMs < shownMs
 
+/** Whether skeleton shimmers should animate given motion and battery saver settings. */
+internal fun aidenSkeletonShouldAnimate(
+    animate: Boolean,
+    reduceMotion: Boolean,
+    powerSaveMode: Boolean
+): Boolean = animate && !reduceMotion && !powerSaveMode
+
 /**
  * Placeholder block for content that is still arriving. Aiden never shows a spinner for
  * a read: cached content renders immediately, and only a first load with nothing cached
- * shows these shaped placeholders. The shimmer stops under Reduce Motion, and when
- * [animate] is false (a read that has failed, or an app in the background).
+ * shows these shaped placeholders. The shimmer stops under Reduce Motion, Battery Saver,
+ * and when [animate] is false (a read that has failed, or an app in the background).
  */
 @Composable
 fun AidenSkeletonBlock(
@@ -57,8 +64,9 @@ fun AidenSkeletonBlock(
     animate: Boolean = true
 ) {
     val reduceMotion = aidenReduceMotion()
+    val powerSaveMode = rememberIsPowerSaveMode()
     val base = MaterialTheme.colorScheme.surfaceContainerHigh
-    val brush = if (reduceMotion || !animate) {
+    val brush = if (!aidenSkeletonShouldAnimate(animate, reduceMotion, powerSaveMode)) {
         Brush.linearGradient(listOf(base, base))
     } else {
         val highlight = MaterialTheme.colorScheme.surfaceContainerHighest

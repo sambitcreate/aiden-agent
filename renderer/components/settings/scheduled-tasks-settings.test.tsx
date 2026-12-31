@@ -97,21 +97,18 @@ test("a host that can't keep itself awake shows no keep-awake row", async () => 
 
 test("New task defaults folds with a live summary, preserves half-filled timezone, and opens automatically on Full permission", async () => {
   await mount();
-  const summary = (await screen.findByText("New task defaults")).closest("summary");
-  assert.ok(summary);
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  await waitFor(() => assert.match(summary.textContent ?? "", /Ask Aiden · Read-only · UTC/u));
-  assert.equal(details.open, false);
+  const trigger = await screen.findByRole("button", { name: /^New task defaults/u });
+  await waitFor(() => assert.match(trigger.textContent ?? "", /Ask Aiden · Read-only · UTC/u));
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
   // Open, type a partial timezone, close and reopen — input stays mounted.
-  fireEvent.click(summary);
-  assert.equal(details.open, true);
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
   const tzInput = screen.getByRole("textbox", { name: "Default timezone" }) as HTMLInputElement;
   fireEvent.change(tzInput, { target: { value: "America/Los" } });
-  fireEvent.click(summary);
-  assert.equal(details.open, false);
-  fireEvent.click(summary);
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  fireEvent.click(trigger);
   assert.equal(
     (screen.getByRole("textbox", { name: "Default timezone" }) as HTMLInputElement).value,
     "America/Los",
@@ -134,18 +131,16 @@ test("New task defaults folds with a live summary, preserves half-filled timezon
     "mcp:list": () => [],
   });
   await mountWithBotRouter(<ScheduledTasksSettings />, { initialPath: "/settings" });
-  const fullSummary = (await screen.findByText("New task defaults")).closest("summary");
-  assert.ok(fullSummary);
-  const fullDetails = fullSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(fullDetails);
+  const fullTrigger = await screen.findByRole("button", { name: /^New task defaults/u });
   await waitFor(() => {
-    assert.equal(fullDetails.open, true);
-    assert.match(fullSummary.textContent ?? "", /Run script · Full · America\/New_York/u);
+    assert.equal(fullTrigger.getAttribute("aria-expanded"), "true");
+    assert.match(fullTrigger.textContent ?? "", /Run script · Full · America\/New_York/u);
   });
 });
 
 test("clearing Default timezone shows inline validation feedback and valid changes save cleanly", async () => {
   const page = await mount();
+  fireEvent.click(await screen.findByRole("button", { name: /^New task defaults/u }));
   const input = await screen.findByRole("textbox", { name: "Default timezone" });
   await waitFor(() => assert.equal((input as HTMLInputElement).value, "UTC"));
 
@@ -211,6 +206,7 @@ test("a timezone change made while another scheduled save is in flight queues in
   const toggle = await screen.findByRole("switch", { name: "Enable scheduled tasks" });
   fireEvent.click(toggle);
   await waitFor(() => assert.equal(patches.length, 1));
+  fireEvent.click(screen.getByRole("button", { name: /^New task defaults/u }));
   const input = await screen.findByRole("textbox", { name: "Default timezone" });
   await waitFor(() => assert.equal((input as HTMLInputElement).value, "UTC"));
   fireEvent.change(input, { target: { value: "America/New_York" } });
@@ -220,5 +216,49 @@ test("a timezone change made while another scheduled save is in flight queues in
   releaseFirst();
   await waitFor(() => assert.equal(patches.length, 2));
   assert.deepEqual(patches, [{ enabled: false }, { defaultTimezone: "America/New_York" }]);
-  await waitFor(() => assert.equal(screen.queryByRole("alert"), null));
+  await waitFor(() => assert.equal(screen.queryByRole("alert") === null, true));
+});
+
+test("Delete scheduled task AlertDialog stays open while deleting and surfaces an inline alert on failure", async () => {
+  let rejectRemove!: (error: Error) => void;
+  installBotTestIpc({
+    "schedule:settings": () => ({
+      enabled: true,
+      defaultMode: "llm",
+      defaultPermission: "read-only",
+      defaultMcpEnabled: false,
+      defaultNotify: true,
+      defaultTimezone: "UTC",
+      keepAwakeWhileWorking: true,
+    }),
+    "schedule:keepAwakeStatus": () => idle,
+    "schedule:list": () => [
+      {
+        id: "task-1",
+        name: "Nightly summary",
+        prompt: "Summarize",
+        enabled: true,
+        schedule: { kind: "interval", everyMinutes: 60 },
+        updatedAt: 100,
+      },
+    ],
+    "schedule:remove": () =>
+      new Promise<void>((_, reject) => {
+        rejectRemove = reject;
+      }),
+    "mcp:list": () => [],
+  });
+  await mountWithBotRouter(<ScheduledTasksSettings />, { initialPath: "/settings" });
+
+  await screen.findByText("Nightly summary");
+  fireEvent.click(screen.getByRole("button", { name: "Delete Nightly summary" }));
+  const confirm = await screen.findByRole("alertdialog", { name: "Delete this scheduled task?" });
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  assert.equal(confirm.getAttribute("aria-busy"), "true");
+
+  rejectRemove(new Error("Schedule locked"));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Schedule locked/u);
+  assert.ok(screen.getByRole("alertdialog", { name: "Delete this scheduled task?" }));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
 });

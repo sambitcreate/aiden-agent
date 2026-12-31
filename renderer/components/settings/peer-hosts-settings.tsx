@@ -157,11 +157,23 @@ export function PeerHostRow({
       </div>
       <Badge color={presentation.tone}>{presentation.label}</Badge>
       {presentation.needsRepair ? (
-        <Button size="small" variant="filled" disabled={busy} onClick={onRepair}>
+        <Button
+          size="small"
+          variant="filled"
+          disabled={busy}
+          aria-label={`Re-pair ${host.name}`}
+          onClick={onRepair}
+        >
           Re-pair
         </Button>
       ) : presentation.canReconnect ? (
-        <Button size="small" variant="transparent" disabled={busy} onClick={onReconnect}>
+        <Button
+          size="small"
+          variant="transparent"
+          disabled={busy}
+          aria-label={`Reconnect ${host.name}`}
+          onClick={onReconnect}
+        >
           {busy ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCw />}
           Reconnect
         </Button>
@@ -207,6 +219,7 @@ export function PeerHostRow({
 }
 
 function RenameDialog({ host, onClose }: { host: PeerHostView | null; onClose: () => void }) {
+  const errorId = React.useId();
   const [draft, setDraft] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -215,6 +228,7 @@ function RenameDialog({ host, onClose }: { host: PeerHostView | null; onClose: (
     setFailure(null);
   }, [host]);
   const invalid = peerLocalNameError(draft);
+  const errorText = failure ?? (invalid && draft.trim() ? invalid : null);
   const save = async () => {
     if (!host || invalid) return;
     setSaving(true);
@@ -235,29 +249,27 @@ function RenameDialog({ host, onClose }: { host: PeerHostView | null; onClose: (
       description="Only this device uses this name. The other computer keeps its own."
       confirmLabel="Save"
       confirmDisabled={invalid !== null || draft.trim() === host?.name}
+      confirmDisabledReason={
+        invalid ?? (draft.trim() === host?.name ? "Change the name to save." : undefined)
+      }
       busy={saving}
+      submitOnEnter
       onConfirm={save}
     >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
+      <Input
+        value={draft}
+        autoFocus
+        aria-label="Local name"
+        aria-invalid={errorText !== null || undefined}
+        aria-describedby={errorText !== null ? errorId : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setFailure(null);
         }}
-      >
-        <Input
-          value={draft}
-          autoFocus
-          aria-label="Local name"
-          aria-invalid={failure !== null || undefined}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setFailure(null);
-          }}
-        />
-      </form>
-      {failure || (invalid && draft.trim()) ? (
-        <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
-          {failure ?? invalid}
+      />
+      {errorText ? (
+        <Text as="p" id={errorId} variant="small" color="status-red" role="alert" className="mt-2">
+          {errorText}
         </Text>
       ) : null}
     </Dialog>

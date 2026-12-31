@@ -15,7 +15,11 @@ import {
   MAX_TEXT_READ_BYTES,
   readClipboardAttachments,
   readPickedAttachments,
+  stageClipboardAttachmentsToTemp,
+  sweepStaleClipboardTempImages,
+  validateClipboardAttachmentPayload,
 } from "./attachments.js";
+import { parseAttachments } from "./attachment-contract.js";
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../../renderer/shared/attachment-contract.js";
 import { createTempDirRegistry } from "../shared/temp-dir-test-support.js";
 
@@ -340,5 +344,149 @@ test("attachment admission enforces global concurrent count and representation b
     () =>
       countAdmission.acquire("document-d", 1, MAX_ATTACHMENT_INGESTION_REPRESENTATION_BYTES + 1),
     /Invalid attachment ingestion reservation/u,
+  );
+});
+
+test("stageClipboardAttachmentsToTemp writes 0o600 files and returns valid text path attachments", async () => {
+  const tempDir = path.join(await tempDirs.create("aiden-staged-clipboard-"), "images");
+  const payload = validateClipboardAttachmentPayload(
+    [
+      { mimeType: "image/png", bytes: new Uint8Array(ONE_PIXEL_PNG) },
+      { mimeType: "image/gif", bytes: new Uint8Array(ONE_PIXEL_GIF) },
+    ],
+    2,
+    MAX_ATTACHMENT_BATCH_BYTES,
+  );
+
+  const attachments = await stageClipboardAttachmentsToTemp(payload, { tempDir });
+  assert.equal(attachments.length, 2);
+
+  // Must satisfy the strict append attachment contract without schema changes.
+  const parsed = parseAttachments(attachments);
+  assert.equal(parsed?.length, 2);
+
+  for (const [index, attachment] of attachments.entries()) {
+    assert.equal(attachment.kind, "text");
+    assert.equal(attachment.mimeType, "text/plain");
+    assert.equal(attachment.name, index === 0 ? "Pasted image.png" : "Pasted image.gif");
+    const match = /^Image file path: (.+)$/u.exec(attachment.text ?? "");
+    assert.ok(match, "expected text attachment to carry the staged file path");
+    const stagedPath = match[1]!;
+    assert.equal(path.dirname(stagedPath), tempDir);
+    assert.equal(path.extname(stagedPath), index === 0 ? ".png" : ".gif");
+
+    const diskBytes = await fs.readFile(stagedPath);
+    assert.deepEqual(diskBytes, index === 0 ? ONE_PIXEL_PNG : ONE_PIXEL_GIF);
+    if (process.platform !== "win32") {
+      const stat = await fs.stat(stagedPath);
+      assert.equal(stat.mode & 0o777, 0o600);
+    }
+  }
+});
+
+test("stageClipboardAttachmentsToTemp rejects magic-byte mismatches and cleans up on cancellation", async () => {
+  const tempDir = path.join(await tempDirs.create("aiden-staged-cancel-"), "images");
+  const mismatched = validateClipboardAttachmentPayload(
+    [{ mimeType: "image/png", bytes: new Uint8Array(ONE_PIXEL_GIF) }],
+    1,
+    MAX_ATTACHMENT_BATCH_BYTES,
+  );
+  await assert.rejects(
+    stageClipboardAttachmentsToTemp(mismatched, { tempDir }),
+    /do not match the declared image type/u,
+  );
+  await assert.rejects(fs.access(tempDir));
+
+  // Cancel after the first file is written in a two-image batch: no orphan files remain.
+  const multi = validateClipboardAttachmentPayload(
+    [
+      { mimeType: "image/png", bytes: new Uint8Array(ONE_PIXEL_PNG) },
+      { mimeType: "image/gif", bytes: new Uint8Array(ONE_PIXEL_GIF) },
+    ],
+    2,
+    MAX_ATTACHMENT_BATCH_BYTES,
+  );
+  let active = true;
+  await assert.rejects(
+    stageClipboardAttachmentsToTemp(multi, {
+      tempDir,
+      isActive: () => active,
+      onFileWritten: () => {
+        active = false;
+      },
+    }),
+    /no longer active/u,
+  );
+  const remaining = await fs.readdir(tempDir);
+  assert.deepEqual(remaining, [], "cancelled staging must remove partially written files");
+});
+
+test("stageClipboardAttachmentsToTemp fails cleanly when temp target is unsafe or unwritable", async () => {
+  const parent = await tempDirs.create("aiden-staged-unsafe-");
+  const realTarget = path.join(parent, "real");
+  const symlinkDir = path.join(parent, "link");
+  await fs.mkdir(realTarget);
+  await fs.symlink(realTarget, symlinkDir);
+
+  const payload = validateClipboardAttachmentPayload(
+    [{ mimeType: "image/png", bytes: new Uint8Array(ONE_PIXEL_PNG) }],
+    1,
+    MAX_ATTACHMENT_BATCH_BYTES,
+  );
+  await assert.rejects(
+    stageClipboardAttachmentsToTemp(payload, { tempDir: symlinkDir }),
+    /safe temporary folder/u,
+  );
+});
+
+test("sweepStaleClipboardTempImages removes expired and excess files while keeping recent ones", async () => {
+  const tempDir = await tempDirs.create("aiden-staged-sweep-");
+  const nowMs = Date.now();
+  const stalePath = path.join(tempDir, "stale.png");
+  const olderKeptPath = path.join(tempDir, "older.png");
+  const newerKeptPath = path.join(tempDir, "newer.png");
+  const newestKeptPath = path.join(tempDir, "newest.png");
+
+  await fs.writeFile(stalePath, ONE_PIXEL_PNG);
+  await fs.writeFile(olderKeptPath, ONE_PIXEL_PNG);
+  await fs.writeFile(newerKeptPath, ONE_PIXEL_PNG);
+  await fs.writeFile(newestKeptPath, ONE_PIXEL_PNG);
+
+  await fs.utimes(stalePath, (nowMs - 10_000) / 1000, (nowMs - 10_000) / 1000);
+  await fs.utimes(olderKeptPath, (nowMs - 3_000) / 1000, (nowMs - 3_000) / 1000);
+  await fs.utimes(newerKeptPath, (nowMs - 2_000) / 1000, (nowMs - 2_000) / 1000);
+  await fs.utimes(newestKeptPath, (nowMs - 1_000) / 1000, (nowMs - 1_000) / 1000);
+
+  const removed = await sweepStaleClipboardTempImages({
+    tempDir,
+    maxAgeMs: 5_000,
+    maxFiles: 2,
+    nowMs,
+  });
+  assert.equal(removed, 2);
+  const remaining = (await fs.readdir(tempDir)).sort();
+  assert.deepEqual(remaining, ["newer.png", "newest.png"]);
+
+  // Missing directory is a clean no-op.
+  assert.equal(
+    await sweepStaleClipboardTempImages({ tempDir: path.join(tempDir, "does-not-exist") }),
+    0,
+  );
+});
+
+test("readPickedAttachments returns validated path-reference text attachments when includeImages is false", async () => {
+  const validPng = await temporaryFile("diagram.png", ONE_PIXEL_PNG);
+  const mislabeledPng = await temporaryFile("fake.png", ONE_PIXEL_GIF);
+
+  const [attachment] = await readPickedAttachments([validPng], { includeImages: false });
+  assert.equal(attachment.kind, "text");
+  assert.equal(attachment.mimeType, "text/plain");
+  assert.equal(attachment.name, "diagram.png");
+  assert.equal(attachment.text, `Image file path: ${path.normalize(validPng)}`);
+  assert.equal(parseAttachments([attachment])?.length, 1);
+
+  await assert.rejects(
+    readPickedAttachments([mislabeledPng], { includeImages: false }),
+    /doesn't match its image file type/u,
   );
 });

@@ -6,6 +6,7 @@ import { useScrollAreaContentGrowth } from "./ui-scroll-area";
 import { cn } from "../lib/ui-utils";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { ActivityFeed } from "./activity-feed";
+import { useOptionalEnvironmentActions } from "./environment-panel";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
 import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
@@ -802,6 +803,7 @@ function AssistantResponse({
   );
   const showReasoning = Boolean(reasoning);
   const hasSubagentChips = Boolean(subagentChips);
+  const environmentActions = useOptionalEnvironmentActions();
   if (!rows || !timeline) {
     const activityTimeline = timeline
       ? resolveCachedActivityFragment(
@@ -832,6 +834,8 @@ function AssistantResponse({
             animate={streaming}
             mode={workDetails}
             retainDetails={retainWorkDetails || (streaming && !streamComplete)}
+            onOpenFile={environmentActions?.openFile}
+            onRevealFile={environmentActions?.revealFile}
           />,
           ...(timeline?.steps
             .filter(isExtractionStep)
@@ -938,6 +942,8 @@ function AssistantResponse({
                 animate={streaming}
                 mode={workDetails}
                 retainDetails={retainWorkDetails || (streaming && !streamComplete)}
+                onOpenFile={environmentActions?.openFile}
+                onRevealFile={environmentActions?.revealFile}
               />
               {visualNodes(slots.byRowKey.get(row.key))}
               {draftNodes(slots.draftsByRowKey.get(row.key))}

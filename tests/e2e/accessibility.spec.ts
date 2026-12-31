@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Locator, Page } from "@playwright/test";
 import type {
   BrowserCommand,
   BrowserCommandResult,
@@ -375,4 +376,120 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
   });
 
   expect(problems).toEqual([]);
+});
+
+// The part of a focused control's keyboard ring that a scrolling or clipping
+// box around it cuts off, as "side px" strings; empty when the whole ring shows.
+async function clippedFocusRing(page: Page, target: Locator): Promise<string[]> {
+  // A key press first, so the script focus after it counts as keyboard focus.
+  await page.keyboard.press("Tab");
+  await target.focus();
+  await page.evaluate(() =>
+    document.documentElement.setAttribute("data-input-modality", "keyboard"),
+  );
+  await expect(target).toBeFocused();
+  return target.evaluate((element) => {
+    const style = getComputedStyle(element);
+    if (style.outlineStyle === "none") return ["no ring"];
+    const extent = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
+    const ring = element.getBoundingClientRect();
+    const cut: string[] = [];
+    for (let box = element.parentElement; box; box = box.parentElement) {
+      const boxStyle = getComputedStyle(box);
+      const clipsX = boxStyle.overflowX !== "visible";
+      const clipsY = boxStyle.overflowY !== "visible";
+      if (!clipsX && !clipsY) continue;
+      const outer = box.getBoundingClientRect();
+      const left = outer.left + box.clientLeft;
+      const top = outer.top + box.clientTop;
+      const gaps = {
+        left: clipsX ? ring.left - extent - left : 0,
+        right: clipsX ? left + box.clientWidth - (ring.right + extent) : 0,
+        top: clipsY ? ring.top - extent - top : 0,
+        bottom: clipsY ? top + box.clientHeight - (ring.bottom + extent) : 0,
+      };
+      for (const [side, gap] of Object.entries(gaps))
+        if (gap < -0.5) cut.push(`${side} ${(-gap).toFixed(1)}`);
+    }
+    return cut;
+  });
+}
+
+test("keyboard focus rings are not cut off by the strips and lists that hold them", async ({
+  aiden,
+}) => {
+  const { page, lmStudio } = aiden;
+  await finishLmStudioOnboarding(page);
+  await waitForToastsToClear(page);
+
+  // The first row of a scrolling sidebar list.
+  const sidebar = page.locator("[data-sidebar]");
+  expect(
+    await clippedFocusRing(page, sidebar.getByRole("button", { name: "New Agent", exact: true })),
+  ).toEqual([]);
+
+  // The first tab of the Environment panel's sideways-scrolling tab strip.
+  await page.getByRole("button", { name: "Show Environment" }).click();
+  const surface = page.getByRole("complementary", { name: "Environment work surface" });
+  await surface.getByRole("button", { name: "Context", exact: true }).click();
+  const firstTab = surface
+    .getByRole("tablist", { name: "Environment views" })
+    .getByRole("tab")
+    .first();
+  expect(await clippedFocusRing(page, firstTab)).toEqual([]);
+
+  // A divider's focus mark is its own thickened line; it draws no ring.
+  const divider = page.getByRole("separator", { name: "Resize sidebar" });
+  await page.keyboard.press("Tab");
+  await divider.focus();
+  await page.evaluate(() =>
+    document.documentElement.setAttribute("data-input-modality", "keyboard"),
+  );
+  const mark = await divider.evaluate((element) => ({
+    outline: getComputedStyle(element).outlineStyle,
+    line: getComputedStyle(element, "::before").width,
+  }));
+  expect(mark).toEqual({ outline: "none", line: "2px" });
+
+  // The question card's tabs and its last option.
+  const prompt = "Ask two questions for the focus ring check";
+  lmStudio.enqueueToolScenario!({
+    prompt,
+    calls: [
+      {
+        name: "ask_user_question",
+        arguments: {
+          questions: [
+            {
+              question: "Which database should the new service use?",
+              header: "Database",
+              options: [
+                { label: "Postgres", description: "Matches the rest of the stack." },
+                { label: "SQLite", description: "Simplest to run." },
+              ],
+            },
+            {
+              question: "Where should it run?",
+              header: "Hosting",
+              options: [
+                { label: "Fly", description: "Close to users." },
+                { label: "Render", description: "Simple deploys." },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    finalText: "Thanks.",
+  });
+  const composer = page.locator("textarea");
+  await composer.fill(prompt);
+  await composer.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Which database should the new service use?" }),
+  ).toBeVisible({ timeout: 15_000 });
+  const questionTabs = page.getByRole("tablist", { name: "Questions" });
+  expect(await clippedFocusRing(page, questionTabs.getByRole("tab").first())).toEqual([]);
+  const lastOption = page.getByRole("group", { name: "Database" }).getByRole("button").last();
+  expect(await clippedFocusRing(page, lastOption)).toEqual([]);
 });

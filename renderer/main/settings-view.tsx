@@ -9,7 +9,6 @@ import { ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
 import { NotificationsSettingsPage } from "../components/settings/notifications-settings";
-import { ExperimentsSettings } from "../components/settings/experiments-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -114,7 +113,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   appearance: AppearanceSettings,
   notifications: NotificationsSettingsPage,
   storage: StorageSettingsPage,
-  experiments: ExperimentsSettings,
+  experiments: AppearanceSettings,
   about: AboutSettings,
 };
 
@@ -152,12 +151,11 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "hooks",
   "notifications",
   "storage",
-  "experiments",
 ]);
 
 // Live may flip switches only where they change how Aiden looks; every other
 // switch or checkbox is the user's (main's guard rule treats them as "you").
-const LIVE_SAFE_TOGGLE_SECTIONS = new Set<SettingsSection>(["appearance", "links"]);
+const LIVE_SAFE_TOGGLE_SECTIONS = new Set<SettingsSection>(["appearance", "links", "experiments"]);
 
 function SettingsLiveGuard({
   section,

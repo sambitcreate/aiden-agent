@@ -14,12 +14,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -332,6 +335,20 @@ private fun AidenApprovalRuleRowView(
     }
 }
 
+/** Filters Add Rule picker options case-insensitively across label, description, and group. */
+internal fun filterApprovalRulePickerOptions(
+    options: List<AidenApprovalRulePickerOption>,
+    query: String
+): List<AidenApprovalRulePickerOption> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return options
+    return options.filter { option ->
+        option.label.contains(trimmed, ignoreCase = true) ||
+            option.description?.contains(trimmed, ignoreCase = true) == true ||
+            option.group.contains(trimmed, ignoreCase = true)
+    }
+}
+
 /** Add rule: pick one of the Mac's targets, then what happens when it comes up. */
 @Composable
 private fun AidenApprovalRulePicker(
@@ -340,6 +357,7 @@ private fun AidenApprovalRulePicker(
     onAdd: (AidenApprovalRulePickerOption, AidenApprovalRuleDecision) -> Unit
 ) {
     val palette = AidenTheme.palette
+    var query by remember { mutableStateOf("") }
     var chosen by remember { mutableStateOf<AidenApprovalRulePickerOption?>(null) }
     var decision by remember { mutableStateOf(AidenApprovalRuleDecision.ALLOW) }
     val labels = aidenApprovalDecisionLabels()
@@ -372,27 +390,57 @@ private fun AidenApprovalRulePicker(
             options == null -> repeat(4) { AidenSettingsSkeletonRow(leading = false) }
             options.isEmpty() -> Text(stringResource(R.string.approvals_picker_empty), color = palette.secondary)
             else -> {
-                val grouped = options.groupBy { it.group }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
-                    grouped.forEach { (group, members) ->
-                        item(key = "h-$group") {
-                            Text(
-                                group,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
-                            )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(stringResource(R.string.approvals_picker_search_placeholder)) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.action_clear_search)
+                                )
+                            }
                         }
-                        items(members, key = { it.target.toString() }) { member ->
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable(role = Role.Button) { chosen = member }
-                                    .padding(vertical = 10.dp)
-                            ) {
-                                Text(member.label, style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
-                                member.description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondary) }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val filtered = remember(options, query) { filterApprovalRulePickerOptions(options, query) }
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.approvals_picker_no_matches, query.trim()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondary
+                    )
+                } else {
+                    val grouped = filtered.groupBy { it.group }
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        grouped.forEach { (group, members) ->
+                            item(key = "h-$group") {
+                                Text(
+                                    group,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                                )
+                            }
+                            items(members, key = { it.target.toString() }) { member ->
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button) { chosen = member }
+                                        .padding(vertical = 10.dp)
+                                ) {
+                                    Text(member.label, style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                                    member.description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondary) }
+                                }
                             }
                         }
                     }

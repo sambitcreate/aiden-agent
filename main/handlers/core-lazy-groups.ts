@@ -797,6 +797,7 @@ export type AttachmentEndpoints = {
       value: unknown,
       remainingSlots: unknown,
       remainingInlineBytes: unknown,
+      includeImages?: boolean,
     ];
     readonly result: unknown;
   };
@@ -1172,6 +1173,10 @@ export type WorkspaceEndpoints = WorkspaceIntakeEndpoints & {
     readonly args: readonly [workspaceId: unknown, filePath: unknown];
     readonly result: unknown;
   };
+  "workspaces:revealFile": {
+    readonly args: readonly [workspaceId: unknown, filePath: unknown];
+    readonly result: void;
+  };
   "workspaces:writeFile": {
     readonly args: readonly [
       workspaceId: unknown,
@@ -1282,6 +1287,7 @@ export const WORKSPACE_IPC_GROUP = defineIpcGroup<WorkspaceEndpoints, "workspace
   "git:pullRequestStatus": "main-window",
   "workspaces:files": "main-window",
   "workspaces:readFile": "main-window",
+  "workspaces:revealFile": "main-window",
   "workspaces:writeFile": "main-window",
   "git:review": "main-window",
   "git:diff": "main-window",

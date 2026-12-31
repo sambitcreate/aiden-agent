@@ -62,6 +62,7 @@ import type {
   SubagentTranscriptV1,
 } from "../shared/subagent-transcript";
 import { ActivityFeed } from "./activity-feed";
+import { useOptionalEnvironmentActions } from "./environment-panel";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { AskUserQuestionRecap } from "./ask-user-question-recap";
 import { BrowserRecordingCard } from "./browser-recording-card";
@@ -196,6 +197,7 @@ interface HelperMessageProps {
 }
 
 function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps) {
+  const environmentActions = useOptionalEnvironmentActions();
   const timeline = subagentHelperTimeline(runId, index, entry, runState);
   const running = timeline.status === "running";
   const rows = assistantPresentationRows(entry.text, timeline);
@@ -208,7 +210,12 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
       : null;
     return (
       <>
-        <ActivityFeed timeline={activity} animate={running} />
+        <ActivityFeed
+          timeline={activity}
+          animate={running}
+          onOpenFile={environmentActions?.openFile}
+          onRevealFile={environmentActions?.revealFile}
+        />
         {timeline.steps.filter(isExtractionStep).map((step) => (
           <WebExtractRecap key={`extraction-${step.id}`} recap={step.extraction} />
         ))}
@@ -248,6 +255,8 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
               key={row.key}
               timeline={activityTimelineFragment(timeline, row.steps)}
               animate={running}
+              onOpenFile={environmentActions?.openFile}
+              onRevealFile={environmentActions?.revealFile}
             />
           );
         }

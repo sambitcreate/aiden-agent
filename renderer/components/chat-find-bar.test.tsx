@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test";
 import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { ChatFindBar, useChatFind } from "./chat-find-bar";
+import { ChatFindBar, reconcileRemoteMatchesWithDom, useChatFind } from "./chat-find-bar";
 import { TurnDeck } from "./turn-deck";
 import { ScrollArea } from "./ui";
 import {
@@ -18,7 +18,12 @@ import { LiveTurnStore } from "../lib/live-turn-store";
 import { jumpToLocalWindowMessage } from "../lib/chat-window-paging";
 import { queryKeys } from "../lib/queries";
 import type { Chat, ChatMessage } from "../lib/types";
-import { chatFindStatus, findChatMatches } from "../lib/chat-find";
+import {
+  CHAT_FIND_CURRENT_HIGHLIGHT,
+  CHAT_FIND_HIGHLIGHT,
+  chatFindStatus,
+  findChatMatches,
+} from "../lib/chat-find";
 import { CommandSystemProvider, useCommandSystem } from "../lib/command-system";
 import type { CommandId } from "../shared/keybindings";
 import { createTestQueryClient } from "../lib/test-harness";
@@ -817,4 +822,219 @@ test("jumpToLocalWindowMessage reports false for superseded or cross-chat respon
   assert.equal(await crossChatJump, false, "cross-chat jump returns false after chat switch");
 
   qc.clear();
+});
+
+test("reconcileRemoteMatchesWithDom queries [data-message-id] once, preserves first duplicate in document order, and returns ranges", () => {
+  const transcript = document.createElement("div");
+  for (let i = 0; i < 40; i += 1) {
+    const row = document.createElement("div");
+    row.dataset.messageId = `msg-${i}`;
+    row.innerHTML = i % 2 === 0 ? `<p>Needle ${i} and needle again</p>` : `<p>Other ${i}</p>`;
+    transcript.appendChild(row);
+  }
+  // Duplicate data-message-id="msg-0" later in document order must NOT override the first element.
+  const dup = document.createElement("div");
+  dup.dataset.messageId = "msg-0";
+  dup.innerHTML = "<p>needle needle needle needle</p>";
+  transcript.appendChild(dup);
+
+  let qsaCalls = 0;
+  const origQsa = transcript.querySelectorAll.bind(transcript);
+  transcript.querySelectorAll = ((selector: string) => {
+    if (selector === "[data-message-id]") qsaCalls += 1;
+    return origQsa(selector);
+  }) as typeof transcript.querySelectorAll;
+
+  const rawMatches = [
+    { messageId: "msg-0", messageIndex: 0, matchIndexInMessage: 0 },
+    { messageId: "msg-2", messageIndex: 2, matchIndexInMessage: 0 },
+    { messageId: "msg-4", messageIndex: 4, matchIndexInMessage: 0 },
+    { messageId: "msg-unmounted", messageIndex: 99, matchIndexInMessage: 0 },
+  ];
+
+  const { reconciled, mountedById, rangesByMessageId } = reconcileRemoteMatchesWithDom(
+    transcript,
+    rawMatches,
+    "needle",
+  );
+
+  assert.equal(qsaCalls, 1, "querySelectorAll('[data-message-id]') runs exactly once per pass");
+  assert.equal(
+    mountedById.get("msg-0"),
+    transcript.firstElementChild,
+    "duplicate [data-message-id] keeps the first element in document order",
+  );
+  assert.equal(rangesByMessageId.get("msg-0")?.length, 2);
+  assert.deepEqual(reconciled, [
+    { messageId: "msg-0", messageIndex: 0, matchIndexInMessage: 0 },
+    { messageId: "msg-0", messageIndex: 0, matchIndexInMessage: 1 },
+    { messageId: "msg-2", messageIndex: 2, matchIndexInMessage: 0 },
+    { messageId: "msg-2", messageIndex: 2, matchIndexInMessage: 1 },
+    { messageId: "msg-4", messageIndex: 4, matchIndexInMessage: 0 },
+    { messageId: "msg-4", messageIndex: 4, matchIndexInMessage: 1 },
+    { messageId: "msg-unmounted", messageIndex: 99, matchIndexInMessage: 0 },
+  ]);
+});
+
+test("ChatFindBar with localSearch preserves match order, paints active highlight, reveals target, and highlights unpersisted streaming rows", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+
+  const highlights = new Map<string, Range[]>();
+  class FakeHighlight {
+    ranges: Range[];
+    constructor(...ranges: Range[]) {
+      this.ranges = ranges;
+    }
+  }
+  const prevCss = (globalThis as { CSS?: unknown }).CSS;
+  const prevHighlight = (globalThis as { Highlight?: unknown }).Highlight;
+  (globalThis as { CSS?: unknown }).CSS = {
+    highlights: {
+      set: (key: string, value: FakeHighlight) => highlights.set(key, value.ranges),
+      delete: (key: string) => highlights.delete(key),
+    },
+  };
+  (globalThis as { Highlight?: unknown }).Highlight = FakeHighlight;
+
+  const localSearch = {
+    search: async (q: string) =>
+      q === "needle"
+        ? {
+            totalMatches: 3,
+            truncated: false,
+            matches: [
+              { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 0 },
+              { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 1 },
+              { messageId: "msg-2", messageIndex: 1, matchIndexInMessage: 0 },
+            ],
+          }
+        : { totalMatches: 0, truncated: false, matches: [] },
+    onJumpToMessage: async () => undefined,
+  };
+
+  function StreamingLocalSearchHost({ streamingText }: { streamingText: string }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <ScrollArea
+            overlay={
+              <ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />
+            }
+          >
+            <div data-message-id="msg-1">
+              <p>First needle and second NEEDLE.</p>
+            </div>
+            <div data-message-id="msg-2">
+              <p>Third needle in second message.</p>
+            </div>
+            {streamingText ? (
+              <div data-streaming-reply="true">
+                <p>{streamingText}</p>
+              </div>
+            ) : null}
+          </ScrollArea>
+        </CommandSystemProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  try {
+    const { rerender } = render(<StreamingLocalSearchHost streamingText="" />);
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+
+    fireEvent.change(searchbox, { target: { value: "needle" } });
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "1 of 3");
+      assert.equal(highlights.get(CHAT_FIND_HIGHLIGHT)?.length, 3);
+    });
+    assert.deepEqual(
+      highlights.get(CHAT_FIND_HIGHLIGHT)?.map((r) => r.toString()),
+      ["needle", "NEEDLE", "needle"],
+    );
+    assert.equal(highlights.get(CHAT_FIND_CURRENT_HIGHLIGHT)?.[0]?.toString(), "needle");
+
+    // Step to second match ("NEEDLE" in msg-1) and verify active highlight moves in order.
+    fireEvent.keyDown(searchbox, { key: "Enter" });
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "2 of 3");
+      assert.equal(highlights.get(CHAT_FIND_CURRENT_HIGHLIGHT)?.[0]?.toString(), "NEEDLE");
+    });
+
+    // An unpersisted streaming row arrives with another match; the 120ms MutationObserver
+    // must still paint it alongside the precomputed persisted ranges.
+    rerender(<StreamingLocalSearchHost streamingText="Live streaming Needle arrives." />);
+    await waitFor(() => {
+      assert.equal(highlights.get(CHAT_FIND_HIGHLIGHT)?.length, 4);
+    });
+    assert.deepEqual(
+      highlights.get(CHAT_FIND_HIGHLIGHT)?.map((r) => r.toString()),
+      ["needle", "NEEDLE", "needle", "Needle"],
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+    (globalThis as { CSS?: unknown }).CSS = prevCss;
+    (globalThis as { Highlight?: unknown }).Highlight = prevHighlight;
+  }
+});
+
+test("TurnDeck findCardsRef memoizes array reference on unchanged snapshots and patches only the live card on stream updates", () => {
+  const store = new LiveTurnStore();
+  store.update({
+    streamingText: "Initial streaming reply",
+    isStartingGeneration: false,
+    persistedHandoffMessageId: null,
+  });
+  const messages: ChatMessage[] = [
+    { id: "u1", role: "user", content: "First question", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "First answer", createdAt: 2 },
+    { id: "u2", role: "user", content: "Second question", createdAt: 3 },
+  ];
+  const findCardsRef: React.RefObject<
+    (() => readonly import("../lib/turn-deck").TurnCard[]) | null
+  > = { current: null };
+
+  render(
+    <TurnDeck
+      chatId="chat-memo-find-cards"
+      messages={messages}
+      liveTurnStore={store}
+      findCardsRef={findCardsRef}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+    />,
+  );
+
+  assert.ok(findCardsRef.current, "TurnDeck registers findCardsRef");
+  const first = findCardsRef.current();
+  const second = findCardsRef.current();
+  assert.equal(first, second, "unchanged snapshot returns the exact same card array reference");
+  assert.equal(first.length, 2);
+  assert.equal(first[1]?.isLive, true);
+  assert.equal(first[1]?.liveContent, "Initial streaming reply");
+
+  // Mutate live streaming text without changing messages: only the live card object should change.
+  act(() => {
+    store.update({
+      streamingText: "Initial streaming reply\n\nSecond paragraph with needle.",
+      isStartingGeneration: false,
+      persistedHandoffMessageId: null,
+    });
+  });
+
+  const third = findCardsRef.current();
+  assert.notEqual(third, first);
+  assert.equal(third[0], first[0], "settled cards reuse the exact memoized card object reference");
+  assert.notEqual(third[1], first[1]);
+  assert.equal(third[1]?.liveContent, "Initial streaming reply\n\nSecond paragraph with needle.");
+  assert.equal(
+    findCardsRef.current(),
+    third,
+    "subsequent call with same streaming text returns cached array reference",
+  );
 });

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Unified Inbox parity upgrades -->
+    <string name="unified_inbox_loading">Loading Inbox</string>
+    <string name="unified_inbox_action_delete">Delete</string>
+    <string name="unified_inbox_delete_title">Delete this chat?</string>
+    <string name="unified_inbox_delete_body">This permanently removes the chat from its computer.</string>
+    <string name="unified_inbox_delete_confirm">Delete chat</string>
+    <string name="unified_inbox_offline_card_body">%1$s is offline. Chats shown are from when it was last connected.</string>
+    <string name="unified_inbox_reconnect">Reconnect</string>
+    <string name="unified_inbox_notice_dismiss_cd">Dismiss notice</string>
+    <plurals name="unified_inbox_catchup_unreachable">
+        <item quantity="one">%1$d chat is waiting on an offline computer.</item>
+        <item quantity="other">%1$d chats are waiting on offline computers.</item>
+    </plurals>
+
+    <!-- Home screen parity upgrades -->
+    <string name="home_bots_loading">Loading your Bots</string>
+    <string name="home_bots_offline_empty">Your computer is offline. Your Bots show here when it’s back.</string>
+    <string name="home_digest_offline">Your computer is offline. News from your Bots shows up once it’s back.</string>
+    <string name="home_digest_partial">Nothing new from the computers that answered. Pull down to try the others.</string>
+
+    <!-- Drawer pins and loading -->
+    <string name="drawer_section_pinned">Pinned</string>
+    <string name="drawer_pin_unpin">Unpin</string>
+    <string name="drawer_pin_needs_you_cd">Needs you</string>
+    <string name="drawer_loading_chats">Loading chats</string>
+
+    <!-- Dock recents parity -->
+    <string name="dock_recents_new_workspace_chat">New workspace chat</string>
+    <string name="dock_recents_needs_you_cd">Needs you</string>
+    <string name="dock_recents_running_cd">Running</string>
+
+    <!-- Run-On and Machines parity -->
+    <string name="run_on_platform_mac">Mac</string>
+    <string name="machines_cap_live_voice">Live voice</string>
+</resources>
