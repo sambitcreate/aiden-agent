@@ -511,3 +511,365 @@ test("a repository with no commits says so in its branch list", async (t) => {
     "Git still names the branch the first commit will create",
   );
 });
+
+function createStubRemoteGitService(overrides: {
+  patch?: string;
+  patchTruncated?: boolean;
+  reviewFiles?: Array<{
+    path: string;
+    status: "added" | "modified" | "deleted" | "renamed" | "untracked" | "conflicted";
+    staged: boolean;
+  }>;
+  branches?: string[];
+  currentBranch?: string;
+}): AidenRemoteGitService {
+  const folderPath = "/tmp/stub-repo";
+  const files = (
+    overrides.reviewFiles ?? [{ path: "src/app.ts", status: "modified" as const, staged: false }]
+  ).map((file) => ({ ...file, unstaged: !file.staged }));
+  const summary = {
+    fileCount: files.length,
+    additions: 1,
+    deletions: 0,
+    unavailableStats: 0,
+    stagedFiles: files.filter((file) => file.staged).length,
+    unstagedFiles: files.filter((file) => file.unstaged).length,
+    conflictedFiles: 0,
+  };
+  const workspace: Workspace = {
+    id: "workspace-stub",
+    name: "Stub",
+    folderPath,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  return new AidenRemoteGitService({
+    application: {
+      resolve: async () => ({ folderPath, workspace }),
+      run: async (_owner, _workspaceId, operation) =>
+        operation({ folderPath, workspace }, new AbortController().signal),
+    },
+    owners: new AidenRemoteWorkspaceOwnerRegistry(),
+    git: {
+      review: async () => ({
+        isRepo: true,
+        branch: overrides.currentBranch ?? "main",
+        summary,
+        commit: {
+          allowed: true,
+          snapshot: "snap_stub",
+          snapshotComplete: true,
+          repositoryRoot: true,
+        },
+        files,
+      }),
+      diff: async () => ({
+        path: files[0]?.path ?? "src/app.ts",
+        patch: overrides.patch ?? "",
+        truncated: overrides.patchTruncated ?? false,
+      }),
+      branches: async () => ({
+        isRepo: true,
+        current: overrides.currentBranch ?? "main",
+        branches: overrides.branches ?? ["main"],
+        remoteBranches: [],
+        uncommitted: 0,
+      }),
+      checkout: async () => undefined,
+      createBranch: async () => undefined,
+      commit: async () => ({ commit: "a".repeat(40), branch: "main", subject: "ok" }),
+      pushCapability: async () => ({
+        allowed: false,
+        remotes: [],
+        remoteIdentities: {},
+        ahead: 0,
+        behind: 0,
+        repositoryRoot: true,
+        remoteState: "local-ref",
+      }),
+      push: async () => ({ branch: "main", commit: "a".repeat(40), remote: "origin" }),
+      compare: async () => ({
+        targetRef: "refs/heads/main",
+        targetLabel: "main",
+        currentBranch: "feature",
+        expectedHead: "a".repeat(40),
+        expectedTarget: "b".repeat(40),
+        mergeBase: "c".repeat(40),
+        ahead: 1,
+        behind: 0,
+        summary,
+        snapshot: "snap_compare",
+        remoteState: "local-ref",
+        files,
+      }),
+      comparisonDiff: async () => ({
+        path: files[0]?.path ?? "src/app.ts",
+        patch: overrides.patch ?? "",
+        truncated: overrides.patchTruncated ?? false,
+      }),
+      worktrees: async () => [],
+    },
+    listWorkspaces: async () => [workspace],
+  });
+}
+
+test("diff and comparisonDiff truncate at 2,000,000 Unicode code points without splitting surrogate pairs", async () => {
+  const MAX_DIFF = 2_000_000;
+  const asciiPrefix = "a".repeat(MAX_DIFF - 1);
+  const asciiPrefix2 = "a".repeat(MAX_DIFF - 2);
+  const cases: Array<{
+    name: string;
+    patch: string;
+    upstreamTruncated?: boolean;
+    expectedTail: string;
+    expectedLength: number;
+    expectedTruncated: boolean;
+  }> = [
+    {
+      name: "empty patch",
+      patch: "",
+      expectedTail: "",
+      expectedLength: 0,
+      expectedTruncated: false,
+    },
+    {
+      name: "upstream truncated short patch stays truncated",
+      patch: "+short\n",
+      upstreamTruncated: true,
+      expectedTail: "+short\n",
+      expectedLength: 7,
+      expectedTruncated: true,
+    },
+    {
+      name: "exact 2,000,000 ASCII code points fits without truncation",
+      patch: `${asciiPrefix}Z`,
+      expectedTail: "aaaZ",
+      expectedLength: MAX_DIFF,
+      expectedTruncated: false,
+    },
+    {
+      name: "2,000,001 ASCII code points truncates to 2,000,000",
+      patch: `${asciiPrefix}ZY`,
+      expectedTail: "aaaZ",
+      expectedLength: MAX_DIFF,
+      expectedTruncated: true,
+    },
+    {
+      name: "astral emoji at exact 2,000,000th code point fits despite 2,000,001 UTF-16 units",
+      patch: `${asciiPrefix}🚀`,
+      expectedTail: "aaa🚀",
+      expectedLength: MAX_DIFF + 1,
+      expectedTruncated: false,
+    },
+    {
+      name: "astral emoji at 2,000,000th code point followed by ASCII keeps intact surrogate pair",
+      patch: `${asciiPrefix}🚀z`,
+      expectedTail: "aaa🚀",
+      expectedLength: MAX_DIFF + 1,
+      expectedTruncated: true,
+    },
+    {
+      name: "CJK Extension B surrogate pair at exact boundary",
+      patch: `${asciiPrefix}𠮷x`,
+      expectedTail: "aaa𠮷",
+      expectedLength: MAX_DIFF + 1,
+      expectedTruncated: true,
+    },
+    {
+      name: "lone high surrogate at boundary followed by BMP char truncates at 2,000,000 code units",
+      patch: `${asciiPrefix}\uD83Dz`,
+      expectedTail: "aaa\uD83D",
+      expectedLength: MAX_DIFF,
+      expectedTruncated: true,
+    },
+    {
+      name: "lone low surrogate at boundary fits as one code point",
+      patch: `${asciiPrefix}\uDE80z`,
+      expectedTail: "aaa\uDE80",
+      expectedLength: MAX_DIFF,
+      expectedTruncated: true,
+    },
+    {
+      name: "consecutive high surrogate plus valid pair fits at exact 2,000,000 code points",
+      patch: `${asciiPrefix2}\uD83D\uD83D\uDE80`,
+      expectedTail: "aa\uD83D🚀",
+      expectedLength: MAX_DIFF + 1,
+      expectedTruncated: false,
+    },
+    {
+      name: "consecutive high surrogate plus valid pair truncates cleanly before trailing char",
+      patch: `${asciiPrefix2}\uD83D\uD83D\uDE80!`,
+      expectedTail: "aa\uD83D🚀",
+      expectedLength: MAX_DIFF + 1,
+      expectedTruncated: true,
+    },
+    {
+      name: "reversed surrogates (low then high) at boundary",
+      patch: `${asciiPrefix2}\uDE80\uD83Dz`,
+      expectedTail: "aa\uDE80\uD83D",
+      expectedLength: MAX_DIFF,
+      expectedTruncated: true,
+    },
+  ];
+
+  for (const scenario of cases) {
+    const service = createStubRemoteGitService({
+      patch: scenario.patch,
+      patchTruncated: scenario.upstreamTruncated,
+    });
+    const review = await service.review("device-1", "workspace-stub");
+    if (review.result?.kind !== "review" || !review.snapshotId) throw new Error("missing review");
+    const diff = await service.diff("device-1", "workspace-stub", {
+      snapshotId: review.snapshotId,
+      fileId: review.result.files[0]!.id,
+    });
+    assert.equal(diff.result?.kind, "diff", scenario.name);
+    if (diff.result?.kind !== "diff") throw new Error("missing diff");
+    assert.equal(
+      diff.result.truncated,
+      scenario.expectedTruncated,
+      `diff truncated: ${scenario.name}`,
+    );
+    assert.equal(diff.result.diff.length, scenario.expectedLength, `diff length: ${scenario.name}`);
+    assert.equal(
+      diff.result.diff.slice(-scenario.expectedTail.length || diff.result.diff.length),
+      scenario.expectedTail,
+      `diff tail: ${scenario.name}`,
+    );
+
+    const comparison = await service.compare("device-1", "workspace-stub", {
+      baseRef: "refs/heads/main",
+    });
+    if (comparison.result?.kind !== "comparison") throw new Error("missing comparison");
+    const cmpDiff = await service.comparisonDiff("device-1", "workspace-stub", {
+      comparisonId: comparison.result.comparisonId,
+      fileId: comparison.result.files[0]!.id,
+    });
+    assert.equal(cmpDiff.result?.kind, "diff", `comparisonDiff kind: ${scenario.name}`);
+    if (cmpDiff.result?.kind !== "diff") throw new Error("missing comparisonDiff");
+    assert.equal(
+      cmpDiff.result.truncated,
+      scenario.expectedTruncated,
+      `comparisonDiff truncated: ${scenario.name}`,
+    );
+    assert.equal(
+      cmpDiff.result.diff,
+      diff.result.diff,
+      `comparisonDiff matches diff: ${scenario.name}`,
+    );
+  }
+});
+
+test("branch projection, branch validation, and display path checks match code-point semantics", async () => {
+  const safeStringInputs = [
+    "",
+    "main",
+    "a".repeat(499),
+    "a".repeat(500),
+    "a".repeat(501),
+    "日".repeat(505),
+    `${"a".repeat(499)}🚀`,
+    `${"a".repeat(499)}🚀z`,
+    `${"a".repeat(499)}𠮷x`,
+    "🚀".repeat(500),
+    "🚀".repeat(501),
+    `${"a".repeat(499)}\uD83Dz`,
+    `${"a".repeat(499)}\uDE80z`,
+    `${"a".repeat(498)}\uD83D\uD83D\uDE80x`,
+    `${"a".repeat(498)}\uDE80\uD83Dx`,
+    `${"a".repeat(495)}👨‍👩‍👧‍👦end`,
+  ];
+
+  const service = createStubRemoteGitService({
+    branches: safeStringInputs,
+    currentBranch: `${"b".repeat(499)}🚀extra`,
+    reviewFiles: [
+      { path: "docs/🚀-notes.md", status: "modified", staged: false },
+      { path: "bad\u0000name.txt", status: "modified", staged: false },
+      { path: "bad\u001fname.txt", status: "modified", staged: false },
+      { path: "bad\u007fname.txt", status: "modified", staged: false },
+      { path: "ok/日本語.ts", status: "added", staged: true },
+    ],
+  });
+
+  const branches = await service.branches("device-1", "workspace-stub");
+  if (branches.result?.kind !== "branches") throw new Error("missing branches");
+  assert.equal(branches.result.current, [...("b".repeat(499) + "🚀extra")].slice(0, 500).join(""));
+  for (let index = 0; index < safeStringInputs.length; index += 1) {
+    assert.equal(
+      branches.result.branches[index],
+      [...safeStringInputs[index]!].slice(0, 500).join(""),
+      `safeString mismatch at index ${index}`,
+    );
+  }
+
+  const review = await service.review("device-1", "workspace-stub");
+  if (review.result?.kind !== "review") throw new Error("missing review");
+  assert.deepEqual(
+    review.result.files.map((file) => file.displayPath),
+    ["docs/🚀-notes.md", "ok/日本語.ts"],
+  );
+
+  // createBranch validates `name` with boundedString(name, 200) before requiring foreground confirmation.
+  const boundedCases = [
+    "",
+    "a".repeat(200),
+    "a".repeat(201),
+    "🚀".repeat(200),
+    "🚀".repeat(201),
+    `${"a".repeat(199)}🚀`,
+    `${"a".repeat(199)}🚀x`,
+    `${"a".repeat(199)}\uD83D`,
+    `${"a".repeat(199)}\uD83Dx`,
+    "x".repeat(5_000),
+  ];
+  for (const name of boundedCases) {
+    const expectedAccepted = name.length > 0 && [...name].length <= 200;
+    await assert.rejects(
+      () =>
+        service.createBranch("device-1", "workspace-stub", "branch-bound-key-0001", {
+          name,
+          startPoint: "main",
+          confirmedForeground: false,
+        }),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError &&
+        error.code === (expectedAccepted ? "permission_confirmation_required" : "invalid_request"),
+      `boundedString mismatch for length=${name.length}`,
+    );
+  }
+});
+
+test("large 2 MiB and 3 MiB high-frequency diffs complete without stalling", async () => {
+  const line = "+const exampleLine = 'benchmark git diff content for remote review';\n";
+  const patch2M = line.repeat(Math.ceil(2_000_000 / line.length)).slice(0, 2_000_000);
+  const patch3M = line.repeat(Math.ceil(3_000_000 / line.length)).slice(0, 3_000_000);
+
+  for (const [label, patch, expectedTruncated] of [
+    ["2M fit", patch2M, false],
+    ["3M truncated", patch3M, true],
+  ] as const) {
+    const service = createStubRemoteGitService({ patch });
+    const review = await service.review("device-1", "workspace-stub");
+    if (review.result?.kind !== "review" || !review.snapshotId) throw new Error("missing review");
+    const fileId = review.result.files[0]!.id;
+
+    const start = performance.now();
+    for (let i = 0; i < 25; i += 1) {
+      const diff = await service.diff("device-1", "workspace-stub", {
+        snapshotId: review.snapshotId,
+        fileId,
+      });
+      if (diff.result?.kind !== "diff") throw new Error("missing diff");
+      assert.equal(diff.result.truncated, expectedTruncated, label);
+      assert.equal(diff.result.diff.length, 2_000_000, label);
+    }
+    const elapsedMs = performance.now() - start;
+    // Previously 25 calls of a 2M-3M diff blocked for 18s-75s; with O(1) fast path it finishes in milliseconds.
+    assert.ok(
+      elapsedMs < 2_000,
+      `expected 25 ${label} diff calls to complete well under 2s, took ${elapsedMs.toFixed(1)}ms`,
+    );
+  }
+});

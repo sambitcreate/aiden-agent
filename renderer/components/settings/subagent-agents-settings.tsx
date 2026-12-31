@@ -117,6 +117,7 @@ function AgentRow({
             size="small"
             variant="transparent"
             disabled={busy}
+            aria-label={`Memory & refinements for ${item.name}`}
             onClick={() => onInspect(item)}
           >
             <MemoryCardIcon className="mr-1.5 size-3.5" />
@@ -124,12 +125,24 @@ function AgentRow({
           </Button>
         ) : null}
         {needsApproval ? (
-          <Button size="small" variant="accent" disabled={busy} onClick={() => onReview(item)}>
+          <Button
+            size="small"
+            variant="accent"
+            disabled={busy}
+            aria-label={`${item.status === "changed" ? "Re-approve" : "Review & approve"} ${item.name}`}
+            onClick={() => onReview(item)}
+          >
             {item.status === "changed" ? "Re-approve" : "Review & approve"}
           </Button>
         ) : null}
         {canRevoke ? (
-          <Button size="small" variant="transparent" disabled={busy} onClick={() => onRevoke(item)}>
+          <Button
+            size="small"
+            variant="transparent"
+            disabled={busy}
+            aria-label={`Revoke ${item.name}`}
+            onClick={() => onRevoke(item)}
+          >
             Revoke
           </Button>
         ) : null}
@@ -304,6 +317,9 @@ export function SubagentAgentsSettings(): React.ReactElement {
         cancelLabel="Cancel"
         confirmLabel="Approve digest"
         confirmDisabled={!reviewing?.digest}
+        confirmDisabledReason={
+          !reviewing?.digest ? "No SHA-256 digest is available to approve." : undefined
+        }
         busy={busyId !== null}
         onConfirm={() => {
           if (reviewing) void handleApprove(reviewing);

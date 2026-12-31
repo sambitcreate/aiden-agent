@@ -1,5 +1,6 @@
 import { botFixture } from "../../renderer/main/bots/test-fixtures";
 import { expect, finishLmStudioOnboarding, test } from "./fixtures";
+import { probeDividerEdge } from "./panel-divider-edge";
 
 // The e2e profile cannot open the real Bot store (no Keychain authority), so
 // only the Bot IPC is substituted, as in bots-starter.spec.ts. The sidebar,
@@ -138,6 +139,13 @@ test("the Bots page lists only Bots, opens the latest one, and its panel shows a
       const composer = await page.getByPlaceholder("Message Planner").boundingBox();
       const surface = await page.locator("#bot-panel").boundingBox();
       return Boolean(composer && surface && composer.x + composer.width <= surface.x);
+    })
+    .toBe(true);
+  // Its divider takes a press down its whole height, beside the header too.
+  await expect
+    .poll(async () => {
+      const edge = await probeDividerEdge(page, "#bot-panel");
+      return edge.misses.length === 0 && edge.narrowestRow >= 4;
     })
     .toBe(true);
 

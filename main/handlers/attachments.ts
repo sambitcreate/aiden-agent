@@ -1,5 +1,6 @@
 // Reading user-attached files.
 
+import * as fs from "node:fs/promises";
 import { BrowserWindow, createTrustedIpc, dialog } from "../platform.js";
 import { quadArgs, tripleArgs } from "../trusted-ipc-core.js";
 import { bindTrustedIpcGroup } from "./define-ipc-group.js";
@@ -7,9 +8,9 @@ import { ATTACHMENT_IPC_GROUP } from "./core-lazy-groups.js";
 import {
   attachmentIngestionRepresentationBytes,
   AttachmentIngestionAdmission,
-  isImageAttachmentPath,
   materializeClipboardAttachments,
   readPickedAttachments,
+  stageClipboardAttachmentsToTemp,
   validateClipboardAttachmentPayload,
 } from "../services/attachments.js";
 import {
@@ -28,6 +29,7 @@ async function runOwnedAttachmentIngestion<T>(
   attachmentCount: number,
   representationBytes: number,
   operation: (isActive: () => boolean) => T | Promise<T>,
+  onDiscard?: (result: T) => void | Promise<void>,
 ): Promise<T> {
   const lease = attachmentIngestionAdmission.acquire(
     owner.documentId,
@@ -43,7 +45,10 @@ async function runOwnedAttachmentIngestion<T>(
     // Keep accounting through one main-loop turn so simultaneous invoke bursts
     // cannot each materialize an unaccounted Base64 result before delivery.
     await new Promise<void>((resolve) => setImmediate(resolve));
-    if (!isActive()) throw new Error("The renderer document is no longer active.");
+    if (!isActive()) {
+      await onDiscard?.(result);
+      throw new Error("The renderer document is no longer active.");
+    }
     return result;
   } finally {
     removeOwnerInvalidation();
@@ -110,14 +115,10 @@ export function registerAttachmentHandlers(): void {
               if (result.canceled || result.filePaths.length === 0) {
                 return { attachments: [], skipped: 0 };
               }
-              const selectedPaths: string[] = [];
-              for (const filePath of result.filePaths.slice(0, 200)) {
-                if (!includeImages && isImageAttachmentPath(filePath)) continue;
-                selectedPaths.push(filePath);
-                if (selectedPaths.length === remainingSlots) break;
-              }
+              const selectedPaths = result.filePaths.slice(0, Math.min(200, remainingSlots));
               const attachments = await readPickedAttachments(selectedPaths, {
                 isActive,
+                includeImages,
                 maxBatchBytes: remainingInlineBytes,
               });
               return {
@@ -178,9 +179,7 @@ export function registerAttachmentHandlers(): void {
       ),
       handle: async (event, paths, remainingSlots, includeImages, remainingInlineBytes) => {
         const owner = rendererDocumentOwner(event, () => new Error("Untrusted attachment drop."));
-        const selected = paths
-          .filter((filePath) => includeImages || !isImageAttachmentPath(filePath))
-          .slice(0, remainingSlots);
+        const selected = paths.slice(0, remainingSlots);
         if (selected.length === 0) return [];
         return runOwnedAttachmentIngestion(
           owner,
@@ -189,25 +188,46 @@ export function registerAttachmentHandlers(): void {
           (isActive) =>
             readPickedAttachments(selected, {
               isActive,
+              includeImages,
               maxBatchBytes: remainingInlineBytes,
             }),
         );
       },
     },
     "aiden:attachments:clipboard-read": {
-      decode: tripleArgs(identity, identity, identity),
-      handle: async (event, value, remainingSlots, remainingInlineBytes) => {
+      decode: quadArgs(identity, identity, identity, (includeImages) => {
+        if (includeImages === undefined) return true;
+        if (typeof includeImages !== "boolean") {
+          throw new Error("Invalid clipboard image payload.");
+        }
+        return includeImages;
+      }),
+      handle: async (event, value, remainingSlots, remainingInlineBytes, includeImages = true) => {
         const owner = rendererDocumentOwner(event, () => new Error("Untrusted clipboard image."));
         const payload = validateClipboardAttachmentPayload(
           value,
           remainingSlots,
           remainingInlineBytes,
         );
+        const stagedPaths: string[] = [];
         return runOwnedAttachmentIngestion(
           owner,
           payload.images.length,
           payload.representationBytes,
-          (isActive) => materializeClipboardAttachments(payload, isActive),
+          (isActive) =>
+            includeImages
+              ? materializeClipboardAttachments(payload, isActive)
+              : stageClipboardAttachmentsToTemp(payload, {
+                  isActive,
+                  onFileWritten: (filePath) => {
+                    stagedPaths.push(filePath);
+                  },
+                }),
+          !includeImages
+            ? async () => {
+                await Promise.allSettled(stagedPaths.map((filePath) => fs.unlink(filePath)));
+              }
+            : undefined,
         );
       },
     },

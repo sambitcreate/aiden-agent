@@ -9,6 +9,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
@@ -16,7 +17,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
@@ -90,7 +95,7 @@ data class AidenMessageAttachment(
                 size in 0..AidenRemoteProtocol.MAX_SAFE_INTEGER
 }
 
-@Serializable
+@Serializable(with = AidenAttachmentUploadSerializer::class)
 sealed interface AidenAttachmentUpload {
     val name: String
     val mimeType: String
@@ -113,6 +118,67 @@ sealed interface AidenAttachmentUpload {
         val text: String,
         override val kind: AidenAttachmentKind = AidenAttachmentKind.TEXT
     ) : AidenAttachmentUpload
+}
+
+/**
+ * The upload envelope every Mac route takes: the fields of the chosen kind only, with no
+ * polymorphic `type` discriminator. Unknown keys are refused on decode.
+ */
+object AidenAttachmentUploadSerializer : KSerializer<AidenAttachmentUpload> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AidenAttachmentUpload")
+
+    override fun serialize(encoder: Encoder, value: AidenAttachmentUpload) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("Attachment uploads are JSON only")
+        jsonEncoder.encodeJsonElement(
+            when (value) {
+                is AidenAttachmentUpload.Image -> buildJsonObject {
+                    put("name", value.name)
+                    put("mimeType", value.mimeType)
+                    put("kind", "image")
+                    put("data", value.data)
+                }
+                is AidenAttachmentUpload.Text -> buildJsonObject {
+                    put("name", value.name)
+                    put("mimeType", value.mimeType)
+                    put("kind", "text")
+                    put("text", value.text)
+                }
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): AidenAttachmentUpload {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("Attachment uploads are JSON only")
+        val root = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("Expected attachment upload object")
+        val kind = (root["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun requiredString(key: String): String {
+            return (root[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw SerializationException("Missing attachment upload field $key")
+        }
+        fun assertOnlyKeys(expected: Set<String>) {
+            if (root.keys != expected) throw SerializationException("Unexpected attachment upload fields")
+        }
+        return when (kind) {
+            "image" -> {
+                assertOnlyKeys(setOf("name", "mimeType", "kind", "data"))
+                AidenAttachmentUpload.Image(
+                    name = requiredString("name"),
+                    mimeType = requiredString("mimeType"),
+                    data = requiredString("data")
+                )
+            }
+            "text" -> {
+                assertOnlyKeys(setOf("name", "mimeType", "kind", "text"))
+                AidenAttachmentUpload.Text(
+                    name = requiredString("name"),
+                    mimeType = requiredString("mimeType"),
+                    text = requiredString("text")
+                )
+            }
+            else -> throw SerializationException("Unknown attachment upload kind")
+        }
+    }
 }
 
 typealias AidenMessageAttachmentUpload = AidenAttachmentUpload
@@ -1800,7 +1866,9 @@ data class AidenTurnStart(
     val modelId: String? = null,
     val thinkingLevel: String? = null,
     val attachmentIds: List<String>? = null,
-    val skill: AidenSkillInvocation? = null
+    val skill: AidenSkillInvocation? = null,
+    /** Revision 70: true only when the Mac should keep this provider, model and level as the chat's own. */
+    val saveSelection: Boolean? = null
 )
 
 @Serializable
@@ -2474,7 +2542,8 @@ object AidenTurnRequestBuilder {
         modelId: String?,
         thinkingLevel: String?,
         attachments: List<AidenAttachmentReference>,
-        skill: AidenRemoteSkillCatalogEntry? = null
+        skill: AidenRemoteSkillCatalogEntry? = null,
+        saveSelection: Boolean = false
     ): AidenTurnStart {
         return AidenTurnStart(
             text = text,
@@ -2482,7 +2551,8 @@ object AidenTurnRequestBuilder {
             modelId = modelId,
             thinkingLevel = thinkingLevel,
             attachmentIds = if (attachments.isEmpty()) null else attachments.map { it.id },
-            skill = skill?.takeIf { it.available }?.let { AidenSkillInvocation(it) }
+            skill = skill?.takeIf { it.available }?.let { AidenSkillInvocation(it) },
+            saveSelection = if (saveSelection && providerId != null && modelId != null) true else null
         )
     }
 }

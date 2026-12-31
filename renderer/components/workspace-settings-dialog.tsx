@@ -38,6 +38,8 @@ import { McpPresetIcon } from "./settings/mcp-preset-icons";
 import { MemoryCardIcon } from "./memory-card-icon";
 import { cn } from "../lib/ui-utils";
 import { workspacesApi } from "../lib/ipc";
+import { useSettingsSaveQueue } from "../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings/settings-save-banner";
 import { queryKeys, useProviders, useSettings, useWorkspaces } from "../lib/queries";
 import { useWorkspaceSkillChoices } from "../lib/queries-settings";
 import { useMcpLiveStatus, useMcpServers } from "../lib/queries-settings";
@@ -82,8 +84,16 @@ export { openWorkspaceSettings };
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac/u.test(navigator.userAgent);
 
-const TABS: ReadonlyArray<{ id: WorkspaceSettingsTab; title: string; icon: React.ReactNode }> = [
-  { id: "general", title: "General", icon: <SlidersHorizontal className="size-4" /> },
+const TABS: ReadonlyArray<{
+  id: WorkspaceSettingsTab;
+  title: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    id: "general",
+    title: "General",
+    icon: <SlidersHorizontal className="size-4" />,
+  },
   { id: "skills", title: "Skills", icon: <Wand2 className="size-4" /> },
   { id: "connectors", title: "Connectors", icon: <Plug className="size-4" /> },
 ];
@@ -100,7 +110,11 @@ const ACCESS_OPTIONS: ReadonlyArray<{
     label: "Work in this folder",
     description: "Chats can read, change files and run commands here, as Approvals allow.",
   },
-  { value: "none", label: "Chat only", description: "Chats can't read or change this folder." },
+  {
+    value: "none",
+    label: "Chat only",
+    description: "Chats can't read or change this folder.",
+  },
 ];
 
 /** The approvals control's value: this workspace's own mode, or the global one. */
@@ -119,35 +133,109 @@ function patchedWorkspace(workspace: Workspace, patch: WorkspacePatch): Workspac
   });
 }
 
-/** Saves a change at once on screen, then rolls it back if saving fails. */
+function isPermissionPatch(patch: WorkspacePatch): boolean {
+  return "permission" in patch || "approvalMode" in patch || "revokeMacGrant" in patch;
+}
+
+type WorkspacePatchFn = (patch: WorkspacePatch, failure: string) => Promise<void>;
+
+/** Saves workspace changes in FIFO order, rolling back optimistic fields on failure. */
 function useWorkspacePatch(workspaceId: string | undefined) {
   const qc = useQueryClient();
-  return React.useCallback(
-    async (patch: WorkspacePatch, failure: string) => {
+  const saveQueue = useSettingsSaveQueue();
+  const confirmedFieldsRef = React.useRef<Map<string, unknown>>(new Map());
+
+  React.useEffect(() => {
+    confirmedFieldsRef.current.clear();
+  }, [workspaceId]);
+
+  const patch: WorkspacePatchFn = React.useCallback(
+    async (nextPatch: WorkspacePatch, failure: string) => {
       if (!workspaceId) return;
-      const previous = qc.getQueryData<Workspace[]>(queryKeys.workspaces);
-      qc.setQueryData<Workspace[]>(queryKeys.workspaces, (list) =>
-        list?.map((workspace) =>
-          workspace.id === workspaceId ? patchedWorkspace(workspace, patch) : workspace,
-        ),
-      );
-      try {
-        await workspacesApi.update(workspaceId, patch);
-      } catch (error) {
-        qc.setQueryData(queryKeys.workspaces, previous);
-        toast.error(
-          error instanceof Error && error.message ? `${failure} ${error.message}` : failure,
-        );
-      } finally {
-        void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-        if ("disabledSkills" in patch || "permission" in patch) {
-          void qc.invalidateQueries({ queryKey: queryKeys.workspaceSkillChoices(workspaceId) });
-          void qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(workspaceId) });
-        }
+      const patchKeys = Object.keys(nextPatch) as Array<keyof WorkspacePatch>;
+      const key = patchKeys.slice().sort().join(",");
+      const optimisticPatch = !isPermissionPatch(nextPatch);
+
+      const enqueueOptions: Parameters<typeof saveQueue.enqueue>[0] = {
+        key,
+        failure,
+        write: async () => {
+          const updated = await workspacesApi.update(workspaceId, nextPatch);
+          qc.setQueryData<Workspace[]>(queryKeys.workspaces, (list) =>
+            list?.map((workspace) =>
+              workspace.id === workspaceId
+                ? (updated ?? patchedWorkspace(workspace, nextPatch))
+                : workspace,
+            ),
+          );
+          for (const field of patchKeys) {
+            confirmedFieldsRef.current.delete(field);
+          }
+          void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+          if ("disabledSkills" in nextPatch || "permission" in nextPatch) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.workspaceSkillChoices(workspaceId),
+            });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.skillCatalog(workspaceId),
+            });
+          }
+        },
+      };
+
+      if (optimisticPatch) {
+        enqueueOptions.optimistic = () => {
+          const current = qc
+            .getQueryData<Workspace[]>(queryKeys.workspaces)
+            ?.find((workspace) => workspace.id === workspaceId);
+          if (current) {
+            for (const field of patchKeys) {
+              if (!confirmedFieldsRef.current.has(field)) {
+                confirmedFieldsRef.current.set(field, current[field as keyof Workspace]);
+              }
+            }
+          }
+          qc.setQueryData<Workspace[]>(queryKeys.workspaces, (list) =>
+            list?.map((workspace) =>
+              workspace.id === workspaceId ? patchedWorkspace(workspace, nextPatch) : workspace,
+            ),
+          );
+        };
+        enqueueOptions.onRollback = () => {
+          const restore: Record<string, unknown> = {};
+          let hasRestore = false;
+          for (const field of patchKeys) {
+            if (confirmedFieldsRef.current.has(field)) {
+              restore[field] = confirmedFieldsRef.current.get(field);
+              confirmedFieldsRef.current.delete(field);
+              hasRestore = true;
+            }
+          }
+          if (hasRestore) {
+            qc.setQueryData<Workspace[]>(queryKeys.workspaces, (list) =>
+              list?.map((workspace) =>
+                workspace.id === workspaceId ? { ...workspace, ...restore } : workspace,
+              ),
+            );
+          }
+          void qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+          if ("disabledSkills" in nextPatch) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.workspaceSkillChoices(workspaceId),
+            });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.skillCatalog(workspaceId),
+            });
+          }
+        };
       }
+
+      await saveQueue.enqueue(enqueueOptions);
     },
-    [qc, workspaceId],
+    [qc, saveQueue, workspaceId],
   );
+
+  return { patch, saveQueue };
 }
 
 export function WorkspaceSettingsDialog({
@@ -249,6 +337,7 @@ function WorkspaceSettingsBody({
 }) {
   const tabIds = React.useId();
   const tabRefs = React.useRef(new Map<WorkspaceSettingsTab, HTMLButtonElement>());
+  const { patch, saveQueue } = useWorkspacePatch(workspace.id);
   const moveTab = (event: React.KeyboardEvent, current: WorkspaceSettingsTab) => {
     const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
     const backward = event.key === "ArrowUp" || event.key === "ArrowLeft";
@@ -308,11 +397,19 @@ function WorkspaceSettingsBody({
         role="tabpanel"
         id={`${tabIds}-${tab}-panel`}
         aria-labelledby={`${tabIds}-${tab}-tab`}
+        aria-busy={saveQueue.saving || undefined}
         className="settings-responsive min-h-0 min-w-0 flex-1 overflow-y-auto pr-1"
       >
-        {tab === "general" ? <GeneralTab workspace={workspace} onClose={onClose} /> : null}
-        {tab === "skills" ? <SkillsTab workspace={workspace} onClose={onClose} /> : null}
-        {tab === "connectors" ? <ConnectorsTab workspace={workspace} onClose={onClose} /> : null}
+        <SettingsSaveBanner save={saveQueue} className="mb-4" />
+        {tab === "general" ? (
+          <GeneralTab workspace={workspace} onPatch={patch} onClose={onClose} />
+        ) : null}
+        {tab === "skills" ? (
+          <SkillsTab workspace={workspace} onPatch={patch} onClose={onClose} />
+        ) : null}
+        {tab === "connectors" ? (
+          <ConnectorsTab workspace={workspace} onPatch={patch} onClose={onClose} />
+        ) : null}
       </div>
     </div>
   );
@@ -363,7 +460,9 @@ export function WorkspaceApprovalFields({
             value="global"
             title={`Use Settings (${APPROVAL_MODE_LABELS[globalMode]})`}
             description={`Follows ${settingsPathLabel("approvals")}. ${approvalModeHelp(globalMode, computer)}`}
-            radioProps={{ "aria-label": `Use Settings (${APPROVAL_MODE_LABELS[globalMode]})` }}
+            radioProps={{
+              "aria-label": `Use Settings (${APPROVAL_MODE_LABELS[globalMode]})`,
+            }}
           />
           {modes.map((mode) => (
             <RadioChoiceCard
@@ -398,10 +497,17 @@ export function WorkspaceApprovalFields({
   );
 }
 
-function GeneralTab({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+function GeneralTab({
+  workspace,
+  onPatch: patch,
+  onClose,
+}: {
+  workspace: Workspace;
+  onPatch: WorkspacePatchFn;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const settings = useSettings();
-  const patch = useWorkspacePatch(workspace.id);
   // As in Settings → Memory: with memory off for every chat, this workspace's choice is kept but can't change.
   const memoryGloballyOff = settings.data?.memoryEnabled === false;
   const openMemorySettings = () => {
@@ -598,11 +704,18 @@ function NextMessageNote() {
   );
 }
 
-function SkillsTab({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+function SkillsTab({
+  workspace,
+  onPatch: patch,
+  onClose,
+}: {
+  workspace: Workspace;
+  onPatch: WorkspacePatchFn;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const settings = useSettings();
   const choices = useWorkspaceSkillChoices(workspace.id);
-  const patch = useWorkspacePatch(workspace.id);
   const [query, setQuery] = React.useState("");
   const globallyOff = settings.data?.skillsEnabled === false;
   const off = React.useMemo(
@@ -740,11 +853,18 @@ function SkillsTab({ workspace, onClose }: { workspace: Workspace; onClose: () =
   );
 }
 
-function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+function ConnectorsTab({
+  workspace,
+  onPatch: patch,
+  onClose,
+}: {
+  workspace: Workspace;
+  onPatch: WorkspacePatchFn;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const servers = useMcpServers();
   const live = useMcpLiveStatus();
-  const patch = useWorkspacePatch(workspace.id);
   const [query, setQuery] = React.useState("");
   const off = React.useMemo(
     () => new Set(workspace.disabledMcpServerIds ?? []),
@@ -867,6 +987,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
                           <button
                             type="button"
                             className="rounded-menu text-secondary underline-offset-2 outline-none hover:underline"
+                            aria-label={`Change ${name} in Settings`}
                             onClick={openConnectorSettings}
                           >
                             Change in Settings
@@ -878,6 +999,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
                           <button
                             type="button"
                             className="rounded-menu text-secondary underline-offset-2 outline-none hover:underline"
+                            aria-label={`Fix ${name} in Settings`}
                             onClick={openConnectorSettings}
                           >
                             Fix in Settings

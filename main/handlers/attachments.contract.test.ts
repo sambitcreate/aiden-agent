@@ -34,4 +34,19 @@ test("every attachment ingestion channel uses process-owned owner-bound admissio
   );
   assert.match(handlerSource, /validateClipboardAttachmentPayload\(/u);
   assert.match(handlerSource, /materializeClipboardAttachments\(payload, isActive\)/u);
+  assert.match(handlerSource, /stageClipboardAttachmentsToTemp\(payload,/u);
+});
+
+test("non-vision attachment ingestion stages clipboard images and forwards includeImages to picked/dropped reads", () => {
+  assert.match(
+    handlerSource,
+    /includeImages\s*\?\s*materializeClipboardAttachments\(payload, isActive\)\s*:\s*stageClipboardAttachmentsToTemp\(payload,/u,
+  );
+  assert.doesNotMatch(handlerSource, /if \(!includeImages && isImageAttachmentPath/u);
+  assert.equal(
+    handlerSource.match(/readPickedAttachments\([^,]+,\s*\{\s*isActive,\s*includeImages,/gu)
+      ?.length,
+    2,
+    "picker and drop handlers must pass includeImages to readPickedAttachments",
+  );
 });

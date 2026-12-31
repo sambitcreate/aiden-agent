@@ -40,7 +40,7 @@ import type {
   BotManagedWorkspaceResolution,
 } from "./bot-managed-workspace-core.js";
 import type { ChatStore } from "./chat-store-core.js";
-import type { Chat } from "./types.js";
+import type { ChatMeta } from "./types.js";
 import type { BotStore } from "./bot-store-core.js";
 import { inspectBotRoutineModelGrant, type BotRoutineModelGrant } from "./bot-routine-models.js";
 
@@ -204,7 +204,7 @@ export interface BotRuntimeAuthorityAdmission {
 }
 
 type BotStorePort = Pick<BotStore, "get">;
-type ChatStorePort = Pick<ChatStore, "get">;
+type ChatStorePort = Pick<ChatStore, "get"> & Partial<Pick<ChatStore, "getMeta">>;
 type CapabilityStorePort = Pick<
   BotCapabilityStore,
   "admit" | "getBotBinding" | "getBotPolicy" | "getChatPolicy" | "assertAuthorityBindingsCurrent"
@@ -359,7 +359,7 @@ function customBinding(
   }
 }
 
-function assertProviderMatchesChat(chat: Chat, provider: BotRuntimeProviderAuthority): void {
+function assertProviderMatchesChat(chat: ChatMeta, provider: BotRuntimeProviderAuthority): void {
   if (chat.providerId !== provider.sourceProviderId || chat.model !== provider.sourceModelId) {
     fail("provider_mismatch");
   }
@@ -379,7 +379,7 @@ function managedHomeAuthority(
 function buildAuthority(input: {
   audienceId: string;
   bot: BotDefinition;
-  chat: Chat;
+  chat: ChatMeta;
   workspace: BotManagedWorkspaceResolution;
   admission: BotCapabilityAdmission;
   snapshot: BotCapabilityCatalogSnapshot;
@@ -484,7 +484,7 @@ function buildAuthority(input: {
 
 function sameIdentity(
   bot: BotDefinition | null,
-  chat: Chat | null,
+  chat: ChatMeta | null,
   expected: BotRuntimeEffectiveAuthority,
 ): boolean {
   return Boolean(
@@ -517,8 +517,11 @@ async function resolveIdentities(
   deps: BotRuntimeAuthorityDependencies,
   botId: string,
   chatId: string,
-): Promise<{ bot: BotDefinition; chat: Chat }> {
-  const [bot, chat] = await Promise.all([deps.botStore.get(botId), deps.chatStore.get(chatId)]);
+): Promise<{ bot: BotDefinition; chat: ChatMeta }> {
+  const [bot, chat] = await Promise.all([
+    deps.botStore.get(botId),
+    deps.chatStore.getMeta ? deps.chatStore.getMeta(chatId) : deps.chatStore.get(chatId),
+  ]);
   if (!bot) fail("bot_unavailable");
   if (!chat || chat.botId !== botId) fail("chat_unavailable");
   return { bot, chat };
@@ -535,7 +538,7 @@ async function retainedBinding(
 async function retainedProviders(
   deps: BotRuntimeAuthorityDependencies,
   botId: string,
-  chat: Chat,
+  chat: ChatMeta,
 ): Promise<readonly BotRetainedProvider[]> {
   const vision = await deps.capabilityStore.getBotVisionModelAuthority?.(botId);
   return [

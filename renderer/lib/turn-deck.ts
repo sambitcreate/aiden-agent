@@ -239,20 +239,257 @@ function foldedMessageText(message: ChatMessage): string {
   return folded;
 }
 
+interface LiveFoldedCacheEntry {
+  liveContent: string;
+  liveTimeline: GenerationTimeline | null | undefined;
+  liveUiVisuals: readonly ChatUiVisualV1[] | undefined;
+  liveHtmlArtifacts: readonly ChatHtmlArtifactV1[] | undefined;
+  finalContent: string;
+  prefixEnd: number;
+  tailStart: number;
+  foldedPrefix: string;
+  foldedContent: string;
+  foldedFull: string;
+}
+
+const MAX_LIVE_FOLDED_CACHE_ENTRIES = 8;
+const liveFoldedTextCache = new Map<string, LiveFoldedCacheEntry>();
+
+function hasUnsafeCrossParagraphConstruct(prose: string): boolean {
+  const withoutComments = prose.replace(/<!--[\s\S]*?-->/gu, "");
+  if (withoutComments.includes("<!--")) return true;
+  const withoutInlineCode = withoutComments.replace(/`[^`\n]+`/gu, "");
+  let bracketDepth = 0;
+  for (let i = 0; i < withoutInlineCode.length; i += 1) {
+    const ch = withoutInlineCode[i]!;
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (ch === "[") bracketDepth += 1;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+  }
+  if (bracketDepth > 0) return true;
+  const withoutCompleteLinks = withoutInlineCode.replace(
+    /\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu,
+    "",
+  );
+  if (withoutCompleteLinks.includes("](")) return true;
+  const boldStripped = withoutCompleteLinks.replace(/\*\*([^*]+)\*\*/gu, "");
+  if (boldStripped.includes("**")) return true;
+  const underStripped = boldStripped.replace(/__([^_]+)__/gu, "");
+  if (underStripped.includes("__")) return true;
+  const strikeStripped = underStripped.replace(/~~([^~]+)~~/gu, "");
+  if (strikeStripped.includes("~~")) return true;
+  return false;
+}
+
+/**
+ * Finds the latest `\n\n` block boundary in `chunk` that is outside any fenced
+ * code block and free of cross-paragraph constructs (unclosed HTML comments,
+ * links/brackets, reference definitions, or multi-line formatting markers).
+ */
+function findSafeMarkdownBlockSplit(
+  chunk: string,
+): { prefixEnd: number; tailStart: number } | null {
+  if (!chunk.includes("\n\n")) return null;
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  const proseLines: string[] = [];
+  let latestCandidate: { prefixEnd: number; tailStart: number; proseCount: number } | null = null;
+  let offset = 0;
+  let sawContent = false;
+
+  while (offset <= chunk.length) {
+    const nl = chunk.indexOf("\n", offset);
+    const lineEnd = nl === -1 ? chunk.length : nl;
+    const line = chunk.slice(offset, lineEnd);
+
+    if (!activeFence) {
+      const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/u.exec(line);
+      if (openMatch) {
+        const fence = openMatch[1]!;
+        activeFence = { char: fence[0] as "`" | "~", length: fence.length };
+        sawContent = true;
+      } else if (line.length === 0) {
+        if (sawContent && nl !== -1) {
+          // Collapse consecutive blank lines to find the start of the next block.
+          let nextOffset = nl + 1;
+          while (nextOffset < chunk.length && chunk[nextOffset] === "\n") {
+            nextOffset += 1;
+          }
+          if (nextOffset < chunk.length) {
+            latestCandidate = {
+              prefixEnd: offset - 1,
+              tailStart: nextOffset,
+              proseCount: proseLines.length,
+            };
+          }
+        }
+        proseLines.push(line);
+      } else {
+        sawContent = true;
+        proseLines.push(line);
+      }
+    } else {
+      const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1]![0] === activeFence.char &&
+        closeMatch[1]!.length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+    }
+
+    if (nl === -1) break;
+    offset = nl + 1;
+  }
+
+  if (!latestCandidate || latestCandidate.prefixEnd <= 0) return null;
+  const tail = chunk.slice(latestCandidate.tailStart);
+  if (/^[ \t]*\[[^\]]+\]:/u.test(tail)) return null;
+  const prefixProse = proseLines.slice(0, latestCandidate.proseCount).join("\n");
+  if (hasUnsafeCrossParagraphConstruct(prefixProse)) return null;
+  return { prefixEnd: latestCandidate.prefixEnd, tailStart: latestCandidate.tailStart };
+}
+
+function joinFoldedLiveParts(
+  foldedContent: string,
+  uiVisuals: readonly ChatUiVisualV1[] | undefined,
+  htmlArtifacts: readonly ChatHtmlArtifactV1[] | undefined,
+): string {
+  const titleParts: string[] = [];
+  for (const visual of uiVisuals ?? []) {
+    if (visual.title) titleParts.push(visual.title);
+  }
+  for (const artifact of htmlArtifacts ?? []) {
+    if (artifact.title) titleParts.push(artifact.title);
+  }
+  if (titleParts.length === 0) return foldedContent;
+  const foldedTitles = foldChatFindText(titleParts.join(TEXT_RUN_SEPARATOR));
+  return foldedContent ? `${foldedContent}${TEXT_RUN_SEPARATOR}${foldedTitles}` : foldedTitles;
+}
+
+function setLiveFoldedCache(cardId: string, entry: LiveFoldedCacheEntry): void {
+  if (liveFoldedTextCache.has(cardId)) {
+    liveFoldedTextCache.delete(cardId);
+  } else if (liveFoldedTextCache.size >= MAX_LIVE_FOLDED_CACHE_ENTRIES) {
+    const oldestKey = liveFoldedTextCache.keys().next().value;
+    if (oldestKey !== undefined) liveFoldedTextCache.delete(oldestKey);
+  }
+  liveFoldedTextCache.set(cardId, entry);
+}
+
 function foldedLiveCardText(card: TurnCard): string {
-  const parts: string[] = [];
-  if (card.liveContent) {
-    const extracted = extractFinalAnswer(card.liveContent, card.liveTimeline, "", true);
-    const visible = stripMarkdownToVisibleText(extracted.finalContent);
-    if (visible) parts.push(visible);
+  const liveContent = card.liveContent ?? "";
+  const liveTimeline = card.liveTimeline;
+  const liveUiVisuals = card.liveUiVisuals;
+  const liveHtmlArtifacts = card.liveHtmlArtifacts;
+  const cached = liveFoldedTextCache.get(card.id);
+
+  if (cached && cached.liveContent === liveContent && cached.liveTimeline === liveTimeline) {
+    if (cached.liveUiVisuals === liveUiVisuals && cached.liveHtmlArtifacts === liveHtmlArtifacts) {
+      return cached.foldedFull;
+    }
+    const foldedFull = joinFoldedLiveParts(cached.foldedContent, liveUiVisuals, liveHtmlArtifacts);
+    setLiveFoldedCache(card.id, {
+      ...cached,
+      liveUiVisuals,
+      liveHtmlArtifacts,
+      foldedFull,
+    });
+    return foldedFull;
   }
-  for (const visual of card.liveUiVisuals ?? []) {
-    if (visual.title) parts.push(visual.title);
+
+  const finalContent = liveContent
+    ? extractFinalAnswer(liveContent, liveTimeline, "", true).finalContent
+    : "";
+
+  let prefixEnd = 0;
+  let tailStart = 0;
+  let foldedPrefix = "";
+  let foldedContent = "";
+
+  if (finalContent) {
+    const canReusePrefix =
+      cached !== undefined &&
+      cached.liveTimeline === liveTimeline &&
+      cached.finalContent.length > 0 &&
+      finalContent.length >= cached.finalContent.length &&
+      finalContent.startsWith(cached.finalContent);
+
+    if (canReusePrefix) {
+      const baseTailStart = cached.tailStart;
+      const tail = finalContent.slice(baseTailStart);
+      const split = findSafeMarkdownBlockSplit(tail);
+      if (split) {
+        const newlyCompletedVisible = stripMarkdownToVisibleText(tail.slice(0, split.prefixEnd));
+        const newlyCompletedFolded = newlyCompletedVisible
+          ? foldChatFindText(newlyCompletedVisible)
+          : "";
+        if (cached.foldedPrefix && newlyCompletedFolded) {
+          foldedPrefix = `${cached.foldedPrefix}${TEXT_RUN_SEPARATOR}${newlyCompletedFolded}`;
+        } else {
+          foldedPrefix = cached.foldedPrefix || newlyCompletedFolded;
+        }
+        prefixEnd = baseTailStart + split.prefixEnd;
+        tailStart = baseTailStart + split.tailStart;
+        const remainingTailVisible = stripMarkdownToVisibleText(tail.slice(split.tailStart));
+        const remainingTailFolded = remainingTailVisible
+          ? foldChatFindText(remainingTailVisible)
+          : "";
+        if (foldedPrefix && remainingTailFolded) {
+          foldedContent = `${foldedPrefix}${TEXT_RUN_SEPARATOR}${remainingTailFolded}`;
+        } else {
+          foldedContent = foldedPrefix || remainingTailFolded;
+        }
+      } else {
+        prefixEnd = cached.prefixEnd;
+        tailStart = cached.tailStart;
+        foldedPrefix = cached.foldedPrefix;
+        const tailVisible = stripMarkdownToVisibleText(tail);
+        const tailFolded = tailVisible ? foldChatFindText(tailVisible) : "";
+        if (foldedPrefix && tailFolded) {
+          foldedContent = `${foldedPrefix}${TEXT_RUN_SEPARATOR}${tailFolded}`;
+        } else {
+          foldedContent = foldedPrefix || tailFolded;
+        }
+      }
+    } else {
+      const split = findSafeMarkdownBlockSplit(finalContent);
+      if (split) {
+        const prefixVisible = stripMarkdownToVisibleText(finalContent.slice(0, split.prefixEnd));
+        foldedPrefix = prefixVisible ? foldChatFindText(prefixVisible) : "";
+        prefixEnd = split.prefixEnd;
+        tailStart = split.tailStart;
+        const tailVisible = stripMarkdownToVisibleText(finalContent.slice(split.tailStart));
+        const tailFolded = tailVisible ? foldChatFindText(tailVisible) : "";
+        if (foldedPrefix && tailFolded) {
+          foldedContent = `${foldedPrefix}${TEXT_RUN_SEPARATOR}${tailFolded}`;
+        } else {
+          foldedContent = foldedPrefix || tailFolded;
+        }
+      } else {
+        const visible = stripMarkdownToVisibleText(finalContent);
+        foldedContent = visible ? foldChatFindText(visible) : "";
+      }
+    }
   }
-  for (const artifact of card.liveHtmlArtifacts ?? []) {
-    if (artifact.title) parts.push(artifact.title);
-  }
-  return parts.length > 0 ? foldChatFindText(parts.join(TEXT_RUN_SEPARATOR)) : "";
+
+  const foldedFull = joinFoldedLiveParts(foldedContent, liveUiVisuals, liveHtmlArtifacts);
+  setLiveFoldedCache(card.id, {
+    liveContent,
+    liveTimeline,
+    liveUiVisuals,
+    liveHtmlArtifacts,
+    finalContent,
+    prefixEnd,
+    tailStart,
+    foldedPrefix,
+    foldedContent,
+    foldedFull,
+  });
+  return foldedFull;
 }
 
 export function normalizeWheelDelta(delta: number, deltaMode = 0, viewportHeight = 600): number {

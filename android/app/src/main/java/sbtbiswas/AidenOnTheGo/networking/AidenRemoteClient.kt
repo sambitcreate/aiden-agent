@@ -8,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -44,6 +45,7 @@ import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnostics
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
@@ -119,6 +121,15 @@ class AidenRemoteClient(
     private inline fun <reified T> decode(bytes: ByteArray): T =
         json.decodeFromString(String(bytes, Charsets.UTF_8))
 
+    /** Strict contract decode for new wire shapes: unknown fields or malformed JSON become InvalidResponse. */
+    private inline fun <T> strictContractDecode(parse: () -> T): T = try {
+        parse()
+    } catch (error: AidenRemoteClientException) {
+        throw error
+    } catch (_: Exception) {
+        throw AidenRemoteClientException.InvalidResponse()
+    }
+
     private val httpClient: OkHttpClient = customOkHttpClient ?: createOkHttpClient(
         serverSpkiSha256 = "",
         trust = null,
@@ -131,6 +142,8 @@ class AidenRemoteClient(
         const val SIMULATOR_HELPER_PATH = "/simulators/hub/vendor/serve-sim/helper"
         /** The Mac's route grammar for revision-61 change, proposal and lesson ids. */
         private val BOT_UX_ITEM_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
+        /** The Mac's route grammar for scheduled task ids. */
+        private val SCHEDULED_TASK_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
 
         // Null optional pairing fields must be omitted. Older Macs reject the
         // additive keys (and even explicit nulls) as an unknown payload shape.
@@ -1209,6 +1222,27 @@ class AidenRemoteClient(
         botScope = AidenBotPrivateResponseScope.ChatProjection
     ) { bytes -> decode(bytes) }
 
+    /** `PATCH /chats/{id}` with `If-Match: [revision]`. */
+    suspend fun updateChat(id: String, revision: String, title: String): AidenChat =
+        renameChat(id, revision, title)
+
+    /** `PATCH /chats/{chatId}` renaming a chat with an explicit `If-Match` revision. */
+    suspend fun renameChat(chatId: String, revision: String, title: String): AidenChat {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        validateRevisionHeader(revision)
+        return executeRequest(
+            "/chats/$chatId",
+            method = "PATCH",
+            ifMatchRevision = revision,
+            bodyJson = json.encodeToString(ChatUpdateRequest(title)),
+            botScope = AidenBotPrivateResponseScope.ChatProjection
+        ) { bytes ->
+            val chat = strictContractDecode { strictJsonParser.decodeFromString<AidenChat>(String(bytes, Charsets.UTF_8)) }
+            if (chat.id != chatId) throw AidenRemoteClientException.InvalidResponse()
+            chat
+        }
+    }
+
     suspend fun removeChat(id: String, revision: String) =
         executeRequest<Unit>(
             "/chats/$id",
@@ -1824,6 +1858,12 @@ class AidenRemoteClient(
         }
     }
 
+    /** Revision 73 (`inbox:events`): phone-only lightweight invalidation hint stream on `GET /inbox/events`. */
+    fun inboxEvents(): Flow<AidenInboxHintEvent> = rawSseEvents(
+        path = "/inbox/events",
+        after = 0
+    ) { stream -> AidenInboxHintStream.parse(stream) }
+
     /** The chat's newest run, possibly already ended. The first frame fixes
      * the run identity; a frame naming any other run ends the feed. */
     fun currentRunEvents(chatId: String): Flow<AidenRemoteRunEvent> = rawSseEvents(
@@ -2149,16 +2189,22 @@ class AidenRemoteClient(
      * `POST /bots/{id}/messages`: sends one turn. Control writes never auto-retry; a manual retry
      * reuses [idempotencyKey]. [whenBusy] goes out only when [supportsBotActivity] (the Mac
      * announces `bot-activity-v1` and this phone holds `bot:activity`): an older Mac refuses the key.
+     * Revision 33 (`bot-attachments-v1`): [attachmentIds] spends staged uploads; text may be empty.
      */
     suspend fun sendBotMessage(
         botId: String,
         text: String,
         idempotencyKey: UUID,
         whenBusy: AidenStreamInputMode? = null,
-        supportsBotActivity: Boolean = false
+        supportsBotActivity: Boolean = false,
+        attachmentIds: List<String> = emptyList()
     ): AidenBotSessionSendResponse {
         AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        val request = AidenBotSessionSendRequest(text, whenBusy.takeIf { supportsBotActivity })
+        val request = AidenBotSessionSendRequest(
+            text = text,
+            whenBusy = whenBusy.takeIf { supportsBotActivity },
+            attachmentIds = attachmentIds.takeIf { it.isNotEmpty() }
+        )
         val body = botJson.encodeToString(AidenBotSessionSendRequest.serializer(), request)
         return executeRequest(
             "/bots/$botId/messages",
@@ -2172,6 +2218,61 @@ class AidenRemoteClient(
             decodeBotWire(AidenBotSessionSendResponse.serializer(), String(bytes, Charsets.UTF_8))
         }
     }
+
+    /**
+     * Revision 33 (`bot-attachments-v1`): stages one image or text file for this device's next
+     * message to the Bot. The reference is single-use. With [rawImages] (this phone holds
+     * `attachments:raw`, revision 50) a PNG or JPEG picture goes as its own bytes; anything else
+     * keeps the JSON envelope. [onProgress] hears the share of the request body sent, 0 to 1.
+     */
+    suspend fun uploadBotAttachment(
+        botId: String,
+        upload: AidenAttachmentUpload,
+        rawImages: Boolean = false,
+        onProgress: ((Float) -> Unit)? = null
+    ): AidenAttachmentReference {
+        AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
+        val raw = if (rawImages) AidenRawAttachmentUpload.from(upload) else null
+        val body: ByteArray
+        val contentType: String
+        val headers = mutableMapOf<String, String>()
+        if (raw != null) {
+            body = raw.data
+            contentType = raw.mimeType
+            headers[AidenRawAttachmentUpload.NAME_HEADER] = raw.encodedName
+        } else {
+            body = json.encodeToString(upload).toByteArray(Charsets.UTF_8)
+            contentType = "application/json"
+        }
+        return executeRequest(
+            "/bots/$botId/attachments",
+            method = "POST",
+            headers = headers,
+            acceptedStatus = setOf(201),
+            customBody = AidenProgressRequestBody(body, contentType.toMediaType(), onProgress)
+        ) { bytes ->
+            strictContractDecode {
+                strictJsonParser.decodeFromString<AidenAttachmentReference>(String(bytes, Charsets.UTF_8))
+            }
+        }
+    }
+
+    /** Drops a staged Bot upload the person removed before sending; an unknown reference is already gone. */
+    suspend fun removeBotAttachment(botId: String, attachmentId: String) {
+        AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
+        if (!AidenBotSessionWire.isAttachmentId(attachmentId)) {
+            throw AidenRemoteClientException.InvalidResponse()
+        }
+        executeRequest<Unit>(
+            "/bots/$botId/attachments/$attachmentId",
+            method = "DELETE",
+            acceptedStatus = setOf(204)
+        ) {}
+    }
+
+    /** Bot chats read attachment bytes through the same chat attachment content route. */
+    suspend fun botAttachmentContent(chatId: String, attachmentId: String): AidenAttachmentContent =
+        attachmentContent(chatId, attachmentId)
 
     suspend fun resumeBotSession(botId: String, idempotencyKey: UUID, request: AidenBotResumeRequest = AidenBotResumeRequest()): AidenBotSessionStateView {
         AidenRoutineModelWire.id(botId)
@@ -2972,18 +3073,54 @@ class AidenRemoteClient(
         resp
     }
 
-    suspend fun botConversationFiles(chatId: String): AidenWorkspaceFileIndex = executeRequest(
-        "/bot-conversations/$chatId/files"
-    ) { bytes ->
-        val index = json.decodeFromString<AidenWorkspaceFileIndex>(String(bytes, Charsets.UTF_8))
-        AidenWorkspaceEnvironmentValidation.validated(index)
+    suspend fun botConversationFiles(chatId: String): AidenWorkspaceFileIndex {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        return executeRequest(
+            "/bot-conversations/$chatId/files",
+            maximumResponseBytes = AidenRemoteProtocol.MAX_FILE_JSON_BODY_BYTES
+        ) { bytes ->
+            val index = strictContractDecode {
+                strictJsonParser.decodeFromString<AidenWorkspaceFileIndex>(String(bytes, Charsets.UTF_8))
+            }
+            AidenWorkspaceEnvironmentValidation.validated(index)
+        }
     }
 
-    suspend fun botConversationFile(chatId: String, fileId: String): AidenWorkspaceFileDocument = executeRequest(
-        "/bot-conversations/$chatId/files/$fileId"
-    ) { bytes ->
-        val doc = json.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
-        AidenWorkspaceEnvironmentValidation.validated(doc, fileId)
+    suspend fun botConversationFile(chatId: String, fileId: String): AidenWorkspaceFileDocument {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        validateOpaqueFileIdentifier(fileId)
+        return executeRequest(
+            "/bot-conversations/$chatId/files/$fileId",
+            maximumResponseBytes = AidenRemoteProtocol.MAX_FILE_JSON_BODY_BYTES
+        ) { bytes ->
+            val doc = strictContractDecode {
+                strictJsonParser.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
+            }
+            AidenWorkspaceEnvironmentValidation.validated(doc, fileId)
+        }
+    }
+
+    /** `PUT /bot-conversations/{chatId}/files/{fileId}` guarded by [expectedVersion]. */
+    suspend fun writeBotConversationFile(
+        chatId: String,
+        fileId: String,
+        content: String,
+        expectedVersion: String
+    ): AidenWorkspaceFileDocument {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        validateOpaqueFileIdentifier(fileId)
+        validateRevisionHeader(expectedVersion)
+        return executeRequest(
+            "/bot-conversations/$chatId/files/$fileId",
+            method = "PUT",
+            bodyJson = json.encodeToString(AidenWorkspaceFileWriteRequest(content = content, expectedVersion = expectedVersion)),
+            maximumResponseBytes = AidenRemoteProtocol.MAX_FILE_JSON_BODY_BYTES
+        ) { bytes ->
+            val doc = strictContractDecode {
+                strictJsonParser.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
+            }
+            AidenWorkspaceEnvironmentValidation.validated(doc, fileId)
+        }
     }
 
     suspend fun putBotAvatar(
@@ -3085,6 +3222,105 @@ class AidenRemoteClient(
     suspend fun scheduledTasks(): List<AidenScheduledTask> = executeRequest("/scheduled-tasks") { bytes ->
         val resp = json.decodeFromString<ScheduledTaskListResponse>(String(bytes, Charsets.UTF_8))
         AidenScheduledTaskValidation.tasks(resp.tasks)
+    }
+
+    private fun isValidScheduledTaskId(id: String): Boolean =
+        SCHEDULED_TASK_ID.matches(id) && id != "." && id != ".."
+
+    suspend fun scheduledTask(id: String): AidenScheduledTask {
+        if (!isValidScheduledTaskId(id)) throw AidenRemoteClientException.InvalidResponse()
+        return executeRequest(
+            "/scheduled-tasks/$id"
+        ) { bytes ->
+            val task = decodeScheduledTask(bytes)
+            if (task.id != id) throw AidenRemoteClientException.InvalidResponse()
+            task
+        }
+    }
+
+    suspend fun createScheduledTask(
+        mutation: AidenScheduledTaskMutation,
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): AidenScheduledTask = executeRequest(
+        "/scheduled-tasks",
+        method = "POST",
+        bodyJson = json.encodeToString(AidenScheduledTaskMutation.serializer(), mutation),
+        idempotencyKey = idempotencyKey,
+        acceptedStatus = setOf(201)
+    ) { bytes -> decodeScheduledTask(bytes) }
+
+    suspend fun updateScheduledTask(
+        id: String,
+        revision: String,
+        mutation: AidenScheduledTaskMutation
+    ): AidenScheduledTask {
+        if (!isValidScheduledTaskId(id)) throw AidenRemoteClientException.InvalidResponse()
+        validateRevisionHeader(revision)
+        return executeRequest(
+            "/scheduled-tasks/$id",
+            method = "PATCH",
+            bodyJson = json.encodeToString(AidenScheduledTaskMutation.serializer(), mutation),
+            ifMatchRevision = revision
+        ) { bytes ->
+            val saved = decodeScheduledTask(bytes)
+            if (saved.id != id) throw AidenRemoteClientException.InvalidResponse()
+            saved
+        }
+    }
+
+    /** `POST /scheduled-tasks/preview`: next [count] (clamped to 1...20) run times in [timezone]. */
+    suspend fun previewSchedule(cron: String, timezone: String, count: Int = 3): List<Instant> {
+        val request = AidenScheduledPreviewRequest(cron = cron, timezone = timezone, count = count.coerceIn(1, 20))
+        return executeRequest(
+            "/scheduled-tasks/preview",
+            method = "POST",
+            bodyJson = json.encodeToString(AidenScheduledPreviewRequest.serializer(), request)
+        ) { bytes ->
+            val preview = strictContractDecode {
+                strictJsonParser.decodeFromString<AidenScheduledPreview>(String(bytes, Charsets.UTF_8))
+            }
+            if (preview.dates.size > 20) throw AidenRemoteClientException.InvalidResponse()
+            preview.dates
+        }
+    }
+
+    /** `GET /scheduled-tasks/scripts`: server-inventoried scripts without paths. */
+    suspend fun scheduledScripts(workspaceId: String? = null): List<AidenScheduledScript> {
+        val query = workspaceId?.let { "?workspaceId=${AidenHostQuery.value(it)}" } ?: ""
+        return executeRequest("/scheduled-tasks/scripts$query") { bytes ->
+            val resp = strictContractDecode {
+                strictJsonParser.decodeFromString<ScheduledScriptListResponse>(String(bytes, Charsets.UTF_8))
+            }
+            if (resp.scripts.size > 4_000 ||
+                resp.scripts.any { script ->
+                    !script.id.startsWith("script_") ||
+                        script.id.codePointCount(0, script.id.length) != 50 ||
+                        script.name.isEmpty()
+                }
+            ) {
+                throw AidenRemoteClientException.InvalidResponse()
+            }
+            resp.scripts
+        }
+    }
+
+    /** `GET /scheduled-tasks/mcp-servers`: enabled MCP server IDs and display names only. */
+    suspend fun scheduledMcpServers(): List<AidenScheduledMcpServer> = executeRequest(
+        "/scheduled-tasks/mcp-servers"
+    ) { bytes ->
+        val resp = strictContractDecode {
+            strictJsonParser.decodeFromString<ScheduledMcpServerListResponse>(String(bytes, Charsets.UTF_8))
+        }
+        if (resp.servers.size > 4_000 ||
+            resp.servers.any { server ->
+                server.id.isEmpty() || server.id.codePointCount(0, server.id.length) > 256 ||
+                    server.name.isEmpty() || server.name.codePointCount(0, server.name.length) > 256
+            } ||
+            resp.servers.map { it.id }.toSet().size != resp.servers.size
+        ) {
+            throw AidenRemoteClientException.InvalidResponse()
+        }
+        resp.servers
     }
 
     suspend fun scheduledSettings(): AidenScheduledSettings = executeRequest("/scheduled-tasks/settings") { bytes ->
@@ -3491,6 +3727,22 @@ class AidenRemoteClient(
         AidenWorkspaceEnvironmentValidation.validated(result)
     }
 
+    suspend fun gitComparisonDiff(workspaceId: String, comparisonId: String, fileId: String): AidenGitResult {
+        AidenBotWire.validateIdentifier(workspaceId, "workspaceId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        return executeRequest(
+            "/workspaces/$workspaceId/git/comparison-diff",
+            method = "POST",
+            bodyJson = json.encodeToString(
+                AidenGitComparisonDiffRequest(comparisonId = comparisonId, fileId = fileId)
+            )
+        ) { bytes ->
+            val result = strictContractDecode {
+                strictJsonParser.decodeFromString(AidenGitResultWire, String(bytes, Charsets.UTF_8))
+            }
+            AidenWorkspaceEnvironmentValidation.validated(result)
+        }
+    }
+
     suspend fun gitWorktrees(workspaceId: String): AidenGitResult = executeRequest(
         "/workspaces/$workspaceId/git/worktrees"
     ) { bytes ->
@@ -3634,8 +3886,24 @@ class AidenRemoteClient(
     }
 
     private fun decodeScheduledTask(bytes: ByteArray): AidenScheduledTask {
-        val task = json.decodeFromString<AidenScheduledTask>(String(bytes, Charsets.UTF_8))
+        val task = strictContractDecode {
+            strictJsonParser.decodeFromString<AidenScheduledTask>(String(bytes, Charsets.UTF_8))
+        }
         return AidenScheduledTaskValidation.tasks(listOf(task)).first()
+    }
+
+    private fun validateRevisionHeader(value: String) {
+        if (value.isEmpty() || value.length > AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH ||
+            value.any { it.code !in 0x21..0x7e }
+        ) {
+            throw AidenRemoteClientException.InvalidResponse()
+        }
+    }
+
+    private fun validateOpaqueFileIdentifier(value: String) {
+        if (!AidenWorkspaceEnvironmentValidation.opaqueFileID(value)) {
+            throw AidenRemoteClientException.InvalidResponse()
+        }
     }
 
     // Request/Response helper DTOs
@@ -3682,6 +3950,9 @@ class AidenRemoteClient(
     )
 
     @Serializable
+    private data class ChatUpdateRequest(val title: String)
+
+    @Serializable
     private data class ChatTriageResponse(
         val chatId: String,
         val revision: Int,
@@ -3718,6 +3989,12 @@ class AidenRemoteClient(
 
     @Serializable
     private data class ScheduledTaskListResponse(val tasks: List<AidenScheduledTask>)
+
+    @Serializable
+    private data class ScheduledScriptListResponse(val scripts: List<AidenScheduledScript>)
+
+    @Serializable
+    private data class ScheduledMcpServerListResponse(val servers: List<AidenScheduledMcpServer>)
 
     @Serializable
     private data class ScheduledRunListResponse(val runs: List<AidenScheduledRun>)
@@ -3774,6 +4051,12 @@ data class AidenGitPushRequest(
 @Serializable
 data class AidenGitCompareRequest(
     val baseRef: String
+)
+
+@Serializable
+data class AidenGitComparisonDiffRequest(
+    val comparisonId: String,
+    val fileId: String
 )
 
 @Serializable
@@ -3946,6 +4229,138 @@ internal class AidenRawAttachmentUpload private constructor(
             }
         }
     }
+}
+
+/**
+ * Revision 73 (`inbox:events`): parses `GET /inbox/events` frames. Frames carry no SSE `id:`
+ * cursor; an optional `event:` line must match the JSON `type`, and EOF never applies a
+ * pending partial frame.
+ */
+internal object AidenInboxHintStream {
+    internal const val MAX_FRAME_BYTES = 160 * 1_024
+
+    private fun wireType(event: AidenInboxHintEvent): String = when (event) {
+        AidenInboxHintEvent.Ready -> "ready"
+        is AidenInboxHintEvent.Hint -> "hint"
+    }
+
+    fun decodeFrame(rawBytes: ByteArray, eventName: String?): AidenInboxHintEvent {
+        if (rawBytes.size > MAX_FRAME_BYTES) {
+            throw AidenRemoteContractException.PayloadTooLarge
+        }
+        val event = AidenSeamlessSyncWire.inboxHintEvent(rawBytes)
+        if (eventName != null && eventName != wireType(event)) {
+            throw AidenSSEParserException.EventNameMismatch
+        }
+        return event
+    }
+
+    fun parse(inputStream: InputStream): Flow<AidenInboxHintEvent> = flow {
+        val reader = BoundedInboxSseLineReader(inputStream, MAX_FRAME_BYTES)
+        var eventName: String? = null
+        val dataLines = mutableListOf<String>()
+        var frameBytes = 0
+
+        fun reset() {
+            eventName = null
+            dataLines.clear()
+            frameBytes = 0
+        }
+
+        while (true) {
+            val line = reader.readLine() ?: break
+            frameBytes += line.toByteArray(Charsets.UTF_8).size + 1
+            if (frameBytes > MAX_FRAME_BYTES) {
+                throw AidenSSEParserException.FrameTooLarge
+            }
+            if (line.isEmpty()) {
+                if (dataLines.isEmpty()) {
+                    if (eventName != null) {
+                        reset()
+                        throw AidenSSEParserException.MissingData
+                    }
+                    frameBytes = 0
+                    continue
+                }
+                val name = eventName
+                val raw = dataLines.joinToString("\n").toByteArray(Charsets.UTF_8)
+                reset()
+                emit(decodeFrame(raw, name))
+                continue
+            }
+            if (line.startsWith(":")) continue
+            val colon = line.indexOf(':')
+            val field: String
+            var value: String
+            if (colon == -1) {
+                field = line
+                value = ""
+            } else {
+                field = line.substring(0, colon)
+                value = line.substring(colon + 1)
+                if (value.startsWith(" ")) value = value.substring(1)
+            }
+            when (field) {
+                "event" -> eventName = value
+                "data" -> dataLines.add(value)
+            }
+        }
+        // EOF is not a frame delimiter: discard any pending partial frame.
+    }
+}
+
+/**
+ * Reads UTF-8 lines from an SSE body without buffering more than [maxLineBytes] for one line,
+ * so a host that omits newlines cannot grow memory without bound.
+ */
+private class BoundedInboxSseLineReader(
+    private val input: InputStream,
+    private val maxLineBytes: Int
+) {
+    private val readBuffer = ByteArray(8 * 1_024)
+    private var readStart = 0
+    private var readEnd = 0
+    private var skipLeadingLf = false
+    private val lineBytes = ByteArrayOutputStream(1_024)
+
+    fun readLine(): String? {
+        lineBytes.reset()
+        var sawAny = false
+        while (true) {
+            if (readStart >= readEnd) {
+                val count = input.read(readBuffer)
+                if (count < 0) {
+                    if (!sawAny) return null
+                    return decodeLine()
+                }
+                if (count == 0) continue
+                readStart = 0
+                readEnd = count
+            }
+            while (readStart < readEnd) {
+                val byte = readBuffer[readStart++]
+                if (byte == '\n'.code.toByte()) {
+                    if (skipLeadingLf) {
+                        skipLeadingLf = false
+                        continue
+                    }
+                    return decodeLine()
+                }
+                sawAny = true
+                if (byte == '\r'.code.toByte()) {
+                    skipLeadingLf = true
+                    return decodeLine()
+                }
+                skipLeadingLf = false
+                if (lineBytes.size() >= maxLineBytes) {
+                    throw AidenSSEParserException.FrameTooLarge
+                }
+                lineBytes.write(byte.toInt())
+            }
+        }
+    }
+
+    private fun decodeLine(): String = String(lineBytes.toByteArray(), Charsets.UTF_8)
 }
 
 /**

@@ -2,22 +2,32 @@ package sbtbiswas.AidenOnTheGo.features.bots
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenBotPreset
@@ -26,6 +36,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 
 /** Empty Bots home: a paged carousel of starter Bots with Start chat and Create my own. */
 @Composable
@@ -140,6 +151,164 @@ private fun AidenBotPresetCard(preset: AidenBotPreset) {
             }
             preset.version?.let { version ->
                 Text(stringResource(R.string.bot_presets_version, version), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+            }
+        }
+    }
+}
+
+/**
+ * Revision 61 (`bot:templates`) modal sheet matching iOS `AidenBotTemplatesView`:
+ * lists the host's Bot templates with version, sample copy, and Use / Open actions.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AidenBotTemplatesSheet(
+    presets: List<AidenBotPreset>,
+    onDismiss: () -> Unit,
+    onUse: (AidenBotPreset) -> Unit,
+    onOpen: (String) -> Unit = {},
+    isBusy: Boolean = false,
+    canCreate: Boolean = true
+) {
+    val palette = AidenTheme.palette
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.canvas
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aidenReadableWidth()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AidenUi.ScreenGutter, vertical = 4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.bot_templates_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() }
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = palette.foreground
+                    )
+                }
+            }
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    start = AidenUi.ScreenGutter,
+                    end = AidenUi.ScreenGutter,
+                    top = 8.dp,
+                    bottom = 24.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(presets, key = { it.id }) { preset ->
+                    AidenBotTemplateRowCard(
+                        preset = preset,
+                        isBusy = isBusy,
+                        canCreate = canCreate,
+                        onUse = { onUse(preset) },
+                        onOpen = onOpen
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenBotTemplateRowCard(
+    preset: AidenBotPreset,
+    isBusy: Boolean,
+    canCreate: Boolean,
+    onUse: () -> Unit,
+    onOpen: (String) -> Unit
+) {
+    val palette = AidenTheme.palette
+    Surface(
+        color = palette.raised,
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(16.dp)
+        ) {
+            AidenBotSemanticAvatarView(
+                avatar = AidenBotSemanticAvatar.Recipe(preset.avatar),
+                name = preset.name,
+                size = 44.dp
+            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = preset.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    preset.version?.let { version ->
+                        Text(
+                            text = stringResource(R.string.bot_presets_version, version),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondary
+                        )
+                    }
+                }
+                if (preset.subtitle.isNotBlank()) {
+                    Text(
+                        text = preset.subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondary
+                    )
+                }
+                preset.sample?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { sample ->
+                    Text(
+                        text = stringResource(R.string.bot_templates_sample_quote, sample),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                val existingId = preset.existingBotId
+                if (existingId != null) {
+                    AidenTonalButton(
+                        text = stringResource(R.string.bot_presets_open),
+                        onClick = { onOpen(existingId) }
+                    )
+                } else {
+                    AidenPrimaryButton(
+                        text = stringResource(R.string.bot_templates_use),
+                        enabled = !isBusy && canCreate,
+                        onClick = onUse
+                    )
+                }
             }
         }
     }

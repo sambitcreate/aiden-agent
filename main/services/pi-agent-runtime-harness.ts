@@ -605,21 +605,49 @@ function cloneAndDeepFreeze<T>(value: T, seen = new Map<object, object>(), depth
   if (frozenHostSnapshots.has(value)) return value;
   const existing = seen.get(value);
   if (existing) return existing as T;
-  const clone: object = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
+  const isArr = Array.isArray(value);
+  const proto = Object.getPrototypeOf(value);
+  const isPlain =
+    proto === Object.prototype || proto === null || (isArr && proto === Array.prototype);
+  const clone: object = isArr
+    ? proto === Array.prototype
+      ? new Array(value.length)
+      : Object.setPrototypeOf(new Array(value.length), proto)
+    : proto === Object.prototype
+      ? {}
+      : Object.create(proto);
   seen.set(value, clone);
-  for (const key of Reflect.ownKeys(value)) {
+  const keys = Reflect.ownKeys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isArr && key === "length") continue;
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (!descriptor) continue;
-    Object.defineProperty(
-      clone,
-      key,
-      "value" in descriptor
-        ? {
-            ...descriptor,
-            value: cloneAndDeepFreeze(descriptor.value, seen, depth + 1),
-          }
-        : descriptor,
-    );
+    if (
+      isPlain &&
+      "value" in descriptor &&
+      descriptor.enumerable &&
+      descriptor.configurable &&
+      descriptor.writable &&
+      key !== "__proto__"
+    ) {
+      const propValue = descriptor.value;
+      (clone as Record<PropertyKey, unknown>)[key] =
+        propValue && typeof propValue === "object"
+          ? cloneAndDeepFreeze(propValue, seen, depth + 1)
+          : propValue;
+    } else {
+      Object.defineProperty(
+        clone,
+        key,
+        "value" in descriptor
+          ? {
+              ...descriptor,
+              value: cloneAndDeepFreeze(descriptor.value, seen, depth + 1),
+            }
+          : descriptor,
+      );
+    }
   }
   const frozen = Object.freeze(clone) as T;
   if (depth === 0) {
@@ -631,8 +659,83 @@ function cloneAndDeepFreeze<T>(value: T, seen = new Map<object, object>(), depth
 }
 
 /**
- * Freezes immediate tool-call hook inputs while deferring deep cloning of
- * `context` (`messages` / `tools`) until an extension explicitly accesses it.
+ * Builds a deeply-immutable view of a plain object whose own object-valued data
+ * properties are cloned and deep-frozen lazily on first read. Non-plain objects,
+ * arrays, symbols, accessors, and non-default descriptors fall back to eager
+ * `cloneAndDeepFreeze`.
+ */
+function lazyFreezePlainObject<T>(value: T, maxLazyDepth: number): T {
+  if (!value || typeof value !== "object") return value;
+  if (frozenHostSnapshots.has(value)) return value;
+  if (maxLazyDepth <= 0 || Array.isArray(value)) return cloneAndDeepFreeze(value);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return cloneAndDeepFreeze(value);
+  const keys = Reflect.ownKeys(value);
+  const entries: Array<{ key: string; raw: unknown }> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (typeof key !== "string" || key === "__proto__") return cloneAndDeepFreeze(value);
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (
+      !descriptor ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable ||
+      !descriptor.configurable ||
+      !descriptor.writable
+    ) {
+      return cloneAndDeepFreeze(value);
+    }
+    entries.push({ key, raw: descriptor.value });
+  }
+  const wrapper: Record<string, unknown> = proto === null ? Object.create(null) : {};
+  for (let i = 0; i < entries.length; i += 1) {
+    const { key, raw } = entries[i]!;
+    if (!raw || typeof raw !== "object" || frozenHostSnapshots.has(raw)) {
+      wrapper[key] = raw;
+    } else {
+      let cached: unknown;
+      let resolved = false;
+      Object.defineProperty(wrapper, key, {
+        enumerable: true,
+        get() {
+          if (!resolved) {
+            cached = lazyFreezePlainObject(raw, maxLazyDepth - 1);
+            resolved = true;
+          }
+          return cached;
+        },
+      });
+    }
+  }
+  const frozen = Object.freeze(wrapper);
+  frozenHostSnapshots.add(frozen);
+  return frozen as T;
+}
+
+function defineLazyFrozenProperty(
+  target: Record<string, unknown>,
+  key: string,
+  compute: () => unknown,
+): void {
+  let cached: unknown;
+  let resolved = false;
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    get() {
+      if (!resolved) {
+        cached = compute();
+        resolved = true;
+      }
+      return cached;
+    },
+  });
+}
+
+/**
+ * Freezes tool-call hook inputs while deferring deep cloning of `context`
+ * (`messages` / `tools`) until an extension explicitly accesses it. When
+ * `lazyFields` is enabled (for finalized `afterToolCall` snapshots), `toolCall`,
+ * `args`, and `result` fields are likewise frozen lazily on first read.
  */
 function snapshotToolHookContext<
   T extends {
@@ -642,25 +745,25 @@ function snapshotToolHookContext<
     result?: unknown;
     isError?: boolean;
   },
->(value: T): T {
-  const snapshot: Record<string, unknown> = {
-    toolCall: cloneAndDeepFreeze(value.toolCall),
-    args: cloneAndDeepFreeze(value.args),
-    ...("result" in value ? { result: cloneAndDeepFreeze(value.result) } : {}),
-    ...("isError" in value ? { isError: value.isError } : {}),
-  };
-  let frozenNestedContext: unknown;
-  let hasFrozenNestedContext = false;
-  Object.defineProperty(snapshot, "context", {
-    enumerable: true,
-    get() {
-      if (!hasFrozenNestedContext) {
-        frozenNestedContext = cloneAndDeepFreeze(value.context);
-        hasFrozenNestedContext = true;
-      }
-      return frozenNestedContext;
-    },
-  });
+>(value: T, options?: { lazyFields?: boolean }): T {
+  const snapshot: Record<string, unknown> = {};
+  if (options?.lazyFields) {
+    defineLazyFrozenProperty(snapshot, "toolCall", () => cloneAndDeepFreeze(value.toolCall));
+    defineLazyFrozenProperty(snapshot, "args", () => cloneAndDeepFreeze(value.args));
+    if ("result" in value) {
+      defineLazyFrozenProperty(snapshot, "result", () => lazyFreezePlainObject(value.result, 2));
+    }
+  } else {
+    snapshot.toolCall = cloneAndDeepFreeze(value.toolCall);
+    snapshot.args = cloneAndDeepFreeze(value.args);
+    if ("result" in value) {
+      snapshot.result = cloneAndDeepFreeze(value.result);
+    }
+  }
+  if ("isError" in value) {
+    snapshot.isError = value.isError;
+  }
+  defineLazyFrozenProperty(snapshot, "context", () => cloneAndDeepFreeze(value.context));
   return Object.freeze(snapshot) as T;
 }
 
@@ -825,20 +928,30 @@ function publicProviderResponseHeaders(
   );
 }
 
-function cloneAgentMessages(messages: readonly AgentMessage[]): AgentMessage[] {
+function unwrapExtensionAgentMessages(
+  messages: unknown,
+  hostMessagesByFrozen: WeakMap<object, AgentMessage>,
+): AgentMessage[] {
   if (!Array.isArray(messages)) {
     throw new Error("Pi runtime context extension returned an invalid message list.");
   }
-  const cloned = structuredClone(messages) as AgentMessage[];
-  if (
-    cloned.some(
-      (message) =>
-        message === null || typeof message !== "object" || typeof message.role !== "string",
-    )
-  ) {
-    throw new Error("Pi runtime context extension returned an invalid message.");
+  const result = new Array<AgentMessage>(messages.length);
+  for (let i = 0; i < messages.length; i += 1) {
+    const message: unknown = messages[i];
+    if (
+      message === null ||
+      typeof message !== "object" ||
+      typeof (message as { role?: unknown }).role !== "string"
+    ) {
+      throw new Error("Pi runtime context extension returned an invalid message.");
+    }
+    const original = hostMessagesByFrozen.get(message);
+    // Unchanged frozen views map back to their immutable host message so
+    // downstream WeakMap caches (such as prompt-cache telemetry) keep hitting.
+    // Any newly created or modified message is defensively cloned to break aliases.
+    result[i] = original ?? (structuredClone(message) as AgentMessage);
   }
-  return cloned;
+  return result;
 }
 
 function cloneAfterToolPatch(patch: AfterToolCallResult): AfterToolCallResult {
@@ -1369,8 +1482,25 @@ export class PiAgentRuntimeHarness {
       : agentOptions.streamFn;
 
     const sideBySideTools = createSideBySideToolPolicy();
+    // Per-harness bidirectional cache between immutable host messages and their
+    // deep-frozen extension views. Unchanged history messages are frozen once
+    // across turns and unwrapped back to the host reference so downstream
+    // WeakMap caches (e.g. pi-cache-telemetry) keep hitting.
+    const frozenMessagesByHost = new WeakMap<AgentMessage, AgentMessage>();
+    const hostMessagesByFrozen = new WeakMap<object, AgentMessage>();
+    const freezeHostMessage = (message: AgentMessage): AgentMessage => {
+      const cached = frozenMessagesByHost.get(message);
+      if (cached !== undefined) return cached;
+      const frozen = cloneAndDeepFreeze(message);
+      frozenMessagesByHost.set(message, frozen);
+      hostMessagesByFrozen.set(frozen, message);
+      return frozen;
+    };
     const finishTurnExtensions = extensions.filter(
       (extension) => extension.finishTurn !== undefined,
+    );
+    const transformContextExtensions = extensions.filter(
+      (extension) => extension.transformContext !== undefined,
     );
     const hostFinishTurn = agentOptions.finishTurn;
     const finishTurn: AgentOptions["finishTurn"] =
@@ -1384,10 +1514,16 @@ export class PiAgentRuntimeHarness {
             if (turn.message.stopReason === "error" || turn.message.stopReason === "aborted") {
               return hostDecision;
             }
-            const view: PiExtensionTurn = cloneAndDeepFreeze({
-              message: turn.message,
-              toolResults: turn.toolResults,
-            });
+            const viewSnapshot: Record<string, unknown> = {};
+            defineLazyFrozenProperty(viewSnapshot, "message", () =>
+              freezeHostMessage(turn.message),
+            );
+            defineLazyFrozenProperty(viewSnapshot, "toolResults", () =>
+              Object.freeze(
+                turn.toolResults.map((result) => freezeHostMessage(result) as ToolResultMessage),
+              ),
+            );
+            const view = Object.freeze(viewSnapshot) as unknown as PiExtensionTurn;
             let end = false;
             for (const extension of finishTurnExtensions) {
               try {
@@ -1426,23 +1562,34 @@ export class PiAgentRuntimeHarness {
           }
         : finishTurn,
       transformContext:
-        options.transformContext || extensions.some((extension) => extension.transformContext)
+        options.transformContext || transformContextExtensions.length > 0
           ? async (messages, signal) => {
-              let current = cloneAgentMessages(messages);
-              for (const extension of extensions) {
-                if (!extension.transformContext) continue;
-                try {
-                  current = cloneAgentMessages(
-                    await extension.transformContext(cloneAndDeepFreeze(current), signal),
-                  );
-                } catch (error) {
-                  this.policyFault ??= toError(error);
-                  reportExtensionFault("extension_context", extension.id, error);
-                  throw new PiAgentRuntimeHostError(
-                    "A Pi runtime context extension failed.",
-                    "policy",
-                  );
+              let current: AgentMessage[];
+              if (transformContextExtensions.length === 0) {
+                // Shallow array copy protects agent.state.messages from array-level
+                // edits while preserving every message object reference for WeakMap caches.
+                current = messages.slice();
+              } else {
+                let working: readonly AgentMessage[] = messages;
+                for (const extension of transformContextExtensions) {
+                  try {
+                    const frozenInput = Object.freeze(
+                      working.map((message) => freezeHostMessage(message)),
+                    );
+                    working = unwrapExtensionAgentMessages(
+                      await extension.transformContext!(frozenInput as AgentMessage[], signal),
+                      hostMessagesByFrozen,
+                    );
+                  } catch (error) {
+                    this.policyFault ??= toError(error);
+                    reportExtensionFault("extension_context", extension.id, error);
+                    throw new PiAgentRuntimeHostError(
+                      "A Pi runtime context extension failed.",
+                      "policy",
+                    );
+                  }
                 }
+                current = working as AgentMessage[];
               }
               // The host capacity/privacy transform is deliberately last so an
               // extension cannot re-expand an already bounded provider request.
@@ -1499,13 +1646,12 @@ export class PiAgentRuntimeHarness {
                 };
               }
               if (hostResult?.block) return hostResult;
+              let frozenBeforeContext: BeforeToolCallContext | undefined;
               for (const extension of extensions) {
                 if (!extension.beforeToolCall) continue;
                 try {
-                  const result = await extension.beforeToolCall(
-                    snapshotToolHookContext(context),
-                    signal,
-                  );
+                  frozenBeforeContext ??= snapshotToolHookContext(context);
+                  const result = await extension.beforeToolCall(frozenBeforeContext, signal);
                   if (result?.block) return result;
                 } catch (error) {
                   this.policyFault ??= toError(error);
@@ -1581,17 +1727,17 @@ export class PiAgentRuntimeHarness {
                 };
               }
               if (combined) current = applyAfterToolPatch(current, combined);
+              let frozenAfterContext: AfterToolCallContext | undefined;
               for (const extension of extensions) {
                 if (!extension.afterToolCall) continue;
                 try {
-                  const extensionPatch = await extension.afterToolCall(
-                    snapshotToolHookContext(current),
-                    signal,
-                  );
+                  frozenAfterContext ??= snapshotToolHookContext(current, { lazyFields: true });
+                  const extensionPatch = await extension.afterToolCall(frozenAfterContext, signal);
                   if (!extensionPatch) continue;
                   const patch = cloneAfterToolPatch(extensionPatch);
                   combined = { ...combined, ...patch };
                   current = applyAfterToolPatch(current, patch);
+                  frozenAfterContext = undefined;
                 } catch (error) {
                   this.policyFault ??= toError(error);
                   reportExtensionFault("extension_after_tool", extension.id, error);

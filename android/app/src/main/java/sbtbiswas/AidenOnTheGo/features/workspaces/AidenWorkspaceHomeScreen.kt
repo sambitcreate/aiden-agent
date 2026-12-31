@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Forum
@@ -72,8 +74,10 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import kotlinx.coroutines.delay
 import java.time.Instant
+import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
 import sbtbiswas.AidenOnTheGo.models.AidenChatTriageChange
 import sbtbiswas.AidenOnTheGo.models.AidenInboxProjection
+import sbtbiswas.AidenOnTheGo.models.AidenInboxSection
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,6 +115,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import sbtbiswas.AidenOnTheGo.features.chat.AidenChatRenameDialog
+import sbtbiswas.AidenOnTheGo.features.chat.AidenChatRenameTransport
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBar
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
@@ -120,6 +126,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBarHeight
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledTasksScreen
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenUsageSummary
@@ -170,7 +177,9 @@ fun AidenWorkspaceShellScreen(
     productSwitcher: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    isActive: Boolean = true
+    isActive: Boolean = true,
+    onNavigateToWorkspaceArtifacts: (String) -> Unit = {},
+    onOpenUsage: (() -> Unit)? = null
 ) {
     var destination by rememberSaveable { mutableStateOf(AidenWorkspaceDestination.HOME) }
     BackHandler(enabled = isActive && destination == AidenWorkspaceDestination.DIRECTORY) {
@@ -190,7 +199,8 @@ fun AidenWorkspaceShellScreen(
                 productSwitcher = productSwitcher,
                 onOpenSettings = onOpenSettings,
                 onOpenDirectory = { destination = AidenWorkspaceDestination.DIRECTORY },
-                onNavigateToChat = onNavigateToChat
+                onNavigateToChat = onNavigateToChat,
+                onOpenUsage = onOpenUsage
             )
             AidenWorkspaceDestination.DIRECTORY -> AidenWorkspaceDirectoryScreen(
                 coordinator = coordinator,
@@ -198,6 +208,7 @@ fun AidenWorkspaceShellScreen(
                 onNavigateToChat = onNavigateToChat,
                 onNavigateToFiles = onNavigateToFiles,
                 onNavigateToGit = onNavigateToGit,
+                onNavigateToWorkspaceArtifacts = onNavigateToWorkspaceArtifacts,
                 isActive = isActive
             )
         }
@@ -213,7 +224,8 @@ private fun AidenWorkspaceHome(
     productSwitcher: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDirectory: () -> Unit,
-    onNavigateToChat: (String) -> Unit
+    onNavigateToChat: (String) -> Unit,
+    onOpenUsage: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -227,6 +239,7 @@ private fun AidenWorkspaceHome(
     val workspaces by coordinator.workspaces.collectAsStateWithLifecycle()
     val archivedByInstance by coordinator.archiveStore.workspaceIDsByInstance.collectAsStateWithLifecycle()
     val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val inlinePrompts by viewModel.inlinePrompts.collectAsStateWithLifecycle()
     val scheduledTasks by viewModel.scheduledTasks.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val modelCatalog by viewModel.modelCatalog.collectAsStateWithLifecycle()
@@ -240,7 +253,9 @@ private fun AidenWorkspaceHome(
     val chatPaginationErrorMessage by viewModel.chatPaginationErrorMessage.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val activeInstallation = installations.firstOrNull { it.id == activeInstallationId }
+    val activeInstanceId = coordinator.activeInstanceId
     val canReadSchedules = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ) == true
+    val canRenameChats = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE) == true && client != null
     val openChatId = LocalAidenOpenChatId.current
 
     var isSearching by rememberSaveable { mutableStateOf(false) }
@@ -251,9 +266,9 @@ private fun AidenWorkspaceHome(
     var showExistingWorkspacePicker by rememberSaveable { mutableStateOf(false) }
     var showNewWorkspaceDialog by rememberSaveable { mutableStateOf(false) }
     var showScratchConfirmation by rememberSaveable { mutableStateOf(false) }
+    var chatToRename by remember(activeInstanceId) { mutableStateOf<AidenChatSummary?>(null) }
     var workspaceName by rememberSaveable { mutableStateOf("") }
     var creationStatus by remember { mutableStateOf<String?>(null) }
-    val activeInstanceId = coordinator.activeInstanceId
     var sidebarOrganizationRaw by rememberSaveable(activeInstanceId) {
         mutableStateOf(
             activeInstanceId?.let(navigationStore::workspaceSidebarOrganization)?.name
@@ -345,7 +360,13 @@ private fun AidenWorkspaceHome(
         if (client != null && connectionState == AidenConnectionState.CONNECTED) viewModel.load()
     }
     // Coming back to the app rereads stale data underneath what is already shown.
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.revalidate() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.onForegroundChanged(true)
+        viewModel.revalidate()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.onForegroundChanged(false)
+    }
     LaunchedEffect(errorMessage) {
         errorMessage?.let {
             if (
@@ -508,8 +529,11 @@ private fun AidenWorkspaceHome(
                                 title = stringResource(R.string.workspace_home_usage),
                                 enabled = connectionState == AidenConnectionState.CONNECTED || usage != null,
                                 onClick = {
-                                    if (usage != null) showUsage = true
-                                    else {
+                                    if (onOpenUsage != null) {
+                                        onOpenUsage()
+                                    } else if (usage != null) {
+                                        showUsage = true
+                                    } else {
                                         viewModel.load(force = true)
                                         scope.launch {
                                             snackbarHostState.showSnackbar(
@@ -691,7 +715,9 @@ private fun AidenWorkspaceHome(
                                 onRevealAllChats = {
                                     fullyRevealedWorkspaceIds =
                                         fullyRevealedWorkspaceIds + section.workspace.id
-                                }
+                                },
+                                canRenameChats = canRenameChats,
+                                onRenameChat = { chatToRename = it }
                             )
                         }
                     } else if (showsInbox) {
@@ -732,7 +758,25 @@ private fun AidenWorkspaceHome(
                                     viewModel.setInboxTriage(id, AidenChatTriageChange.wake, isOpen = id == openChatId)
                                 } else inboxSnoozeChatId = id
                             },
-                            onShowMore = { showsAllInboxEarlier = true }
+                            onShowMore = { showsAllInboxEarlier = true },
+                            promptFor = { row ->
+                                val summary = row.summary
+                                if (row.placement.section == AidenInboxSection.NEEDS_YOU &&
+                                    (summary.displayRowState == AidenChatRowState.NEEDS_APPROVAL ||
+                                        summary.displayRowState == AidenChatRowState.NEEDS_INPUT)
+                                ) {
+                                    inlinePrompts[summary.id]
+                                } else {
+                                    null
+                                }
+                            },
+                            onPromptOpen = onNavigateToChat,
+                            onApprovalChoice = { chatId, choice ->
+                                viewModel.respondToInboxApproval(chatId, choice)
+                            },
+                            onQuestionReply = { chatId, reply ->
+                                viewModel.respondToInboxQuestion(chatId, reply)
+                            }
                         )
                     } else {
                         items(sidebarProjection.recents, key = AidenChatSummary::id) { chat ->
@@ -741,7 +785,9 @@ private fun AidenWorkspaceHome(
                                 workspaceName = activeById[chat.workspaceId]?.let(AidenNoWorkspace::label).orEmpty(),
                                 showsWorkspaceName = true,
                                 indented = false,
-                                onClick = { onNavigateToChat(chat.id) }
+                                onClick = { onNavigateToChat(chat.id) },
+                                canRename = canRenameChats,
+                                onRename = { chatToRename = chat }
                             )
                         }
                     }
@@ -840,6 +886,7 @@ private fun AidenWorkspaceHome(
             AidenUsageSheet(
                 summary = usage!!,
                 providers = modelCatalog?.providers.orEmpty(),
+                coordinator = coordinator,
                 onDismiss = { showUsage = false }
             )
         }
@@ -991,6 +1038,41 @@ private fun AidenWorkspaceHome(
             dismissButton = { AidenDialogDismissButton(onClick = { showScratchConfirmation = false }) },
             shape = AidenShape.Dialog,
             containerColor = palette.raised
+        )
+    }
+
+    val renameTarget = chatToRename
+    LaunchedEffect(renameTarget?.id, canRenameChats, client) {
+        if (renameTarget != null && (!canRenameChats || client == null)) chatToRename = null
+    }
+    val renameClient = client
+    val renameInstanceId = activeInstanceId
+    if (renameTarget != null && canRenameChats && renameClient != null) {
+        val renameTransport = remember(renameClient, renameInstanceId) {
+            AidenChatRenameTransport { chatId, revision, title ->
+                if (!coordinator.holdsReadAuthority(renameClient, renameInstanceId)) {
+                    throw AidenRemoteClientException.InstallationChanged
+                }
+                val renamed = renameClient.renameChat(chatId, revision, title)
+                if (!coordinator.holdsReadAuthority(renameClient, renameInstanceId)) {
+                    throw AidenRemoteClientException.InstallationChanged
+                }
+                renamed
+            }
+        }
+        AidenChatRenameDialog(
+            chatId = renameTarget.id,
+            revision = renameTarget.revision,
+            currentTitle = renameTarget.title,
+            transport = renameTransport,
+            onRenamed = { renamed ->
+                if (coordinator.holdsReadAuthority(renameClient, renameInstanceId)) {
+                    viewModel.accept(renamed)
+                    viewModel.load(force = true)
+                }
+                chatToRename = null
+            },
+            onDismissRequest = { chatToRename = null }
         )
     }
 }
@@ -1383,7 +1465,9 @@ internal fun AidenWorkspaceSidebarSectionRow(
     onCreateChat: () -> Unit,
     onNavigateToChat: (String) -> Unit,
     revealsAllChats: Boolean = false,
-    onRevealAllChats: () -> Unit = {}
+    onRevealAllChats: () -> Unit = {},
+    canRenameChats: Boolean = false,
+    onRenameChat: (AidenChatSummary) -> Unit = {}
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
@@ -1482,7 +1566,9 @@ internal fun AidenWorkspaceSidebarSectionRow(
                             workspaceName = section.workspace.name,
                             showsWorkspaceName = false,
                             indented = true,
-                            onClick = { onNavigateToChat(chat.id) }
+                            onClick = { onNavigateToChat(chat.id) },
+                            canRename = canRenameChats,
+                            onRename = { onRenameChat(chat) }
                         )
                     }
                 }
@@ -1543,9 +1629,13 @@ private fun AidenWorkspaceChatRow(
     workspaceName: String,
     showsWorkspaceName: Boolean,
     indented: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    canRename: Boolean = false,
+    onRename: () -> Unit = {}
 ) {
     val palette = AidenTheme.palette
+    val rowTitle = chat.title.ifBlank { stringResource(R.string.workspace_new_chat) }
+    var showRowMenu by remember(chat.id) { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         color = Color.Transparent,
@@ -1573,7 +1663,7 @@ private fun AidenWorkspaceChatRow(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    chat.title.ifBlank { stringResource(R.string.workspace_new_chat) },
+                    rowTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
                     color = palette.foreground,
@@ -1600,6 +1690,32 @@ private fun AidenWorkspaceChatRow(
             )
             Spacer(Modifier.width(8.dp))
             Text(aidenRelativeTimestamp(chat.updatedAt), style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+            if (canRename) {
+                Box {
+                    IconButton(onClick = { showRowMenu = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.chat_row_more_actions_cd, rowTitle),
+                            tint = palette.secondary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showRowMenu,
+                        onDismissRequest = { showRowMenu = false },
+                        shape = AidenShape.Snackbar,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_rename)) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                showRowMenu = false
+                                onRename()
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }
