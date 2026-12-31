@@ -240,7 +240,7 @@ impl App {
         let pick = match AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room) {
             Ok(pick) => pick,
             Err(error) => {
-                self.composer.attach_op.finish(token);
+                self.end_attachments(token);
                 self.toast_error_now(&error, None);
                 return;
             }
@@ -252,7 +252,7 @@ impl App {
                 if !app.composer.attach_op.is_current(token) {
                     return;
                 }
-                let Ok(Some(paths)) = result else { return app.composer.attach_op.finish(token) };
+                let Ok(Some(paths)) = result else { return app.end_attachments(token) };
                 app.read_beside(
                     token,
                     move || pick.read(&paths),
@@ -289,7 +289,13 @@ impl App {
         token
     }
 
-    /// Reads beside the window: ten megabytes from a slow disk take a while. The message can't be sent until
+    /// The read is over, and with it the reason a send had to wait for it (`blockedSend.busy`).
+    fn end_attachments(&mut self, token: u64) {
+        self.composer.attach_op.finish(token);
+        self.composer.client_send_blocked_reason = None;
+    }
+
+    /// Reads beside the window: ten megabytes from a slow disk take a while. `submit` sends nothing until
     /// then, and a chat left meanwhile gets nothing.
     fn read_beside<T: Send + 'static>(
         &mut self,
@@ -299,13 +305,13 @@ impl App {
     ) {
         let started = self.run_apart(read, move |app, read| {
             if app.composer.attach_op.is_current(token) {
-                app.composer.attach_op.finish(token);
+                app.end_attachments(token);
                 take(app, read);
                 app.sync();
             }
         });
         if let Err(error) = started {
-            self.composer.attach_op.finish(token);
+            self.end_attachments(token);
             self.toast_error_now(&error, None);
         }
         self.sync();

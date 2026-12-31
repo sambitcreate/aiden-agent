@@ -733,6 +733,7 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
 
 /// `blockSend("Message text exceeds the 1 MB limit.")`.
 const TEXT_TOO_LONG: &str = "Message text exceeds the 1 MB limit.";
+const FILES_STILL_READ: &str = "Wait for the selected attachments to finish loading before sending.";
 
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
@@ -755,6 +756,11 @@ pub(super) fn submit_with_alternate(
     }
     if h.composer().history.open {
         let _ = commit_history(h, tx);
+        return;
+    }
+    // The message would go out without the file, and the file with the next one.
+    if h.composer().attach_op.is_busy() {
+        h.composer_mut().client_send_blocked_reason = Some(FILES_STILL_READ.to_owned());
         return;
     }
     sync_design_chip_workspace(h);

@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use aiden_e2e::{AppHarness, Options};
-use aiden_feature_composer::{ComposerHost as _, request_attach};
+use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
+use aiden_feature_composer::{COMPOSER_INPUT_KEY, ComposerHost as _, request_attach, submit};
 use aiden_shared::attachment_contract::MAX_ATTACHMENTS_PER_MESSAGE;
 
 const BUSY: &str = "Another attachment request is already running for this window.";
@@ -71,7 +71,7 @@ fn every_attachment_ingestion_channel_uses_process_owned_owner_bound_admission()
     held.release();
     app.h.update(move |s, _| {
         s.attach_paths(&files);
-        assert!(s.composer.attach_op.is_busy(), "the message waits for its file");
+        assert!(s.composer.attach_op.is_busy(), "the file is read beside the window");
         // Another one meanwhile is refused aloud.
         s.paste_image(&icon());
     });
@@ -91,4 +91,58 @@ fn every_attachment_ingestion_channel_uses_process_owned_owner_bound_admission()
     app.pump();
     assert_eq!(attached(&app), ["note-0.txt", "Pasted image.png"]);
     assert!(admission.acquire("main", 1, 1).is_ok(), "the closed dialog gave its room back");
+}
+
+/// Rust-only: `submit` of `composer.tsx` holds a message whose file is still being read.
+#[test]
+fn a_message_waits_for_the_file_dropped_on_it() {
+    const WAIT: &str = "Wait for the selected attachments to finish loading before sending.";
+    let mut app = launch();
+    let files = notes(app.workspace_dir(), 1);
+    let asked = |app: &AppHarness| {
+        let requests = app.provider.requests();
+        requests
+            .iter()
+            .map(|r| aiden_json::to_string(&r.body))
+            .filter(|body| body.contains("Summarise this"))
+            .collect::<Vec<_>>()
+    };
+
+    // The file's answer reaches the window only after this update, so the send is always too early.
+    app.fill(COMPOSER_INPUT_KEY, "Summarise this");
+    let dropped = files.clone();
+    app.h.update(move |s, tx| {
+        s.attach_paths(&dropped);
+        submit(s, tx);
+        assert!(!s.composer.sending);
+        assert_eq!(s.composer.edit.text, "Summarise this");
+        assert_eq!(s.composer.client_send_blocked_reason.as_deref(), Some(WAIT));
+    });
+    app.wait_until("the dropped file", |a| attached(a) == ["note-0.txt"]);
+    assert!(!app.has_text(WAIT), "the reason goes with the wait");
+    assert!(app.state().transcript.messages.is_empty());
+    assert!(asked(&app).is_empty(), "nothing was sent without the file");
+
+    app.press("Enter");
+    app.wait_until("the reply", |a| a.has_text(E2E_ASSISTANT_RESPONSE));
+    let asked = asked(&app);
+    let replies: Vec<_> = asked.iter().filter(|body| !body.contains("Write a concise title")).collect();
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].contains("note 0"), "the message carries its file: {replies:?}");
+    let sent: Vec<_> =
+        app.state().transcript.messages.iter().filter(|m| m.content.contains("Summarise this")).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].attachments.as_ref().map(Vec::len), Some(1));
+
+    // A chat left while its file is read takes the reason with it.
+    app.fill(COMPOSER_INPUT_KEY, "And this");
+    app.h.update(move |s, tx| {
+        s.attach_paths(&files);
+        submit(s, tx);
+        assert!(s.composer.client_send_blocked_reason.is_some());
+        s.new_chat(None);
+        assert_eq!(s.composer.client_send_blocked_reason, None);
+    });
+    app.pump();
+    assert!(attached(&app).is_empty() && !app.has_text(WAIT));
 }
