@@ -21,12 +21,11 @@ use cef::rc::Rc as _;
 use cef::{
     Browser, BrowserHost, BrowserSettings, CefString, Client, ContextMenuHandler, ContextMenuParams, DictionaryValue,
     DisplayHandler, DownloadHandler, Frame, ImplBrowser, ImplBrowserHost, ImplClient, ImplContextMenuHandler,
-    ImplDictionaryValue, ImplDisplayHandler, ImplDownloadHandler, ImplFrame, ImplKeyboardHandler, ImplLifeSpanHandler,
-    ImplMenuModel, JsdialogHandler, KeyEvent, KeyEventType, KeyboardHandler, LifeSpanHandler, LoadHandler, MenuModel,
-    PermissionHandler, Rect, Registration, RequestHandler, RuntimeStyle, WindowInfo, WindowOpenDisposition, WrapClient,
-    WrapContextMenuHandler, WrapDisplayHandler, WrapDownloadHandler, WrapKeyboardHandler, WrapLifeSpanHandler,
-    wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler, wrap_keyboard_handler,
-    wrap_life_span_handler,
+    ImplDictionaryValue, ImplDisplayHandler, ImplDownloadHandler, ImplFrame, ImplLifeSpanHandler, ImplMenuModel,
+    JsdialogHandler, KeyboardHandler, LifeSpanHandler, LoadHandler, MenuModel, PermissionHandler, Rect, Registration,
+    RequestHandler, RuntimeStyle, WindowInfo, WindowOpenDisposition, WrapClient, WrapContextMenuHandler,
+    WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, wrap_client, wrap_context_menu_handler,
+    wrap_display_handler, wrap_download_handler, wrap_life_span_handler,
 };
 use serde_json::{Value, json};
 
@@ -36,10 +35,8 @@ use crate::handlers::{
     TabPermissionHandler, TabRequestHandler, google_sign_in_fetch_params, send_observer_message,
     sign_in_auto_attach_params, will_navigate_allowed,
 };
-use crate::keys::{cef_mods, menu_edit};
 use crate::page_reach::PageReach;
 use crate::preview_headers::PreviewGrants;
-use crate::protocol::MOD_CMD;
 
 /// `BROWSER_POPUP_WINDOW_TITLE`: the window's title for its lifetime, whatever its page is called.
 pub const TITLE: &str = "Aiden Browser Popup";
@@ -95,6 +92,38 @@ thread_local! {
     static WINDOWS: RefCell<Vec<PopupWindow>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(target_os = "macos")]
+mod keyboard;
+
+#[cfg(target_os = "macos")]
+fn keyboard_handler() -> Option<KeyboardHandler> {
+    Some(keyboard::PopupKeyboardHandler::new())
+}
+
+#[cfg(target_os = "macos")]
+fn show(host: &BrowserHost, user_gesture: bool) {
+    crate::mac_app::show_popup_window(host.window_handle(), TITLE, SIZE, user_gesture);
+}
+
+#[cfg(target_os = "macos")]
+fn facts(host: &BrowserHost) -> serde_json::Map<String, Value> {
+    crate::mac_app::popup_window_facts(host.window_handle())
+}
+
+// Elsewhere no host asks for windows (`popupWindows`): such a page opens as a tab.
+#[cfg(not(target_os = "macos"))]
+fn keyboard_handler() -> Option<KeyboardHandler> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show(_host: &BrowserHost, _user_gesture: bool) {}
+
+#[cfg(not(target_os = "macos"))]
+fn facts(_host: &BrowserHost) -> serde_json::Map<String, Value> {
+    serde_json::Map::new()
+}
+
 /// Whether `window.open` with this result gets a window with an opener. A plain `target=_blank` or
 /// `window.open(url)` asks for a tab and stays one.
 ///
@@ -144,7 +173,8 @@ pub fn prepare(
     *window_info = WindowInfo {
         window_name: CefString::from(TITLE),
         bounds: Rect { x: 0, y: 0, width: SIZE.0, height: SIZE.1 },
-        // Shown once it has its place ([`PopupLifeSpan`]).
+        // Shown once it has its place ([`show`]).
+        #[cfg(target_os = "macos")]
         hidden: 1,
         runtime_style: RuntimeStyle::ALLOY,
         ..Default::default()
@@ -233,12 +263,11 @@ fn list() -> Value {
             .iter()
             .map(|window| {
                 let url = window.browser.main_frame().map(|frame| CefString::from(&frame.url()).to_string());
-                let mut seen = json!({ "popupId": window.id, "tabId": window.source.tab_id, "url": url });
-                #[cfg(target_os = "macos")]
-                if let (Some(host), Value::Object(seen)) = (window.browser.host(), &mut seen) {
-                    seen.extend(crate::mac_app::popup_window_facts(host.window_handle()));
-                }
-                seen
+                let mut seen = window.browser.host().map(|host| facts(&host)).unwrap_or_default();
+                seen.insert("popupId".to_owned(), json!(window.id));
+                seen.insert("tabId".to_owned(), json!(window.source.tab_id));
+                seen.insert("url".to_owned(), json!(url));
+                Value::Object(seen)
             })
             .collect()
     })
@@ -336,8 +365,7 @@ wrap_life_span_handler! {
                 host.close_browser(1);
                 return;
             }
-            #[cfg(target_os = "macos")]
-            crate::mac_app::show_popup_window(host.window_handle(), TITLE, SIZE, self.user_gesture);
+            show(&host, self.user_gesture);
             // What is typed goes to its page, with no click first.
             host.set_focus(1);
         }
@@ -409,47 +437,6 @@ wrap_context_menu_handler! {
     }
 }
 
-/// Whether `event` is a key going down, and which one, as [`menu_edit`] names it.
-fn pressed(event: &KeyEvent) -> Option<String> {
-    let key = u8::try_from(event.windows_key_code).ok().filter(u8::is_ascii_alphabetic)?;
-    (event.type_ == KeyEventType::RAWKEYDOWN).then(|| char::from(key).to_string())
-}
-
-/// Command and W, and nothing else.
-fn closes(key: &str, modifiers: u32) -> bool {
-    key.eq_ignore_ascii_case("w") && modifiers & cef_mods(u8::MAX) == cef_mods(MOD_CMD)
-}
-
-// The shortcuts of an app's Edit and Window menus. This process has no menus, and a password that
-// cannot be pasted ends a sign-in.
-wrap_keyboard_handler! {
-    struct PopupKeyboardHandler;
-
-    impl KeyboardHandler {
-        fn on_pre_key_event(
-            &self,
-            browser: Option<&mut Browser>,
-            event: Option<&KeyEvent>,
-            _os_event: *mut u8,
-            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
-        ) -> ::std::os::raw::c_int {
-            let (Some(browser), Some(event)) = (browser, event) else { return 0 };
-            let Some(key) = pressed(event) else { return 0 };
-            if closes(&key, event.modifiers) {
-                if let Some(host) = browser.host() {
-                    host.close_browser(0);
-                }
-                return 1;
-            }
-            let (Some(edit), Some(frame)) = (menu_edit(&key, event.modifiers), browser.focused_frame()) else {
-                return 0;
-            };
-            edit.apply(&frame);
-            1
-        }
-    }
-}
-
 wrap_client! {
     struct PopupClient {
         load: LoadHandler,
@@ -480,7 +467,7 @@ wrap_client! {
             Some(PopupDownloadHandler::new())
         }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
-            Some(PopupKeyboardHandler::new())
+            keyboard_handler()
         }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(PopupContextMenuHandler::new())
@@ -491,7 +478,6 @@ wrap_client! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::MOD_SHIFT;
 
     #[test]
     fn only_a_window_with_a_web_address_keeps_its_opener() {
@@ -509,19 +495,5 @@ mod tests {
         for disposition in [D::NEW_FOREGROUND_TAB, D::NEW_BACKGROUND_TAB, D::CURRENT_TAB] {
             assert!(!opens_window(disposition, "https://example.com/"), "{disposition:?} stays a tab");
         }
-    }
-
-    #[test]
-    fn command_w_closes_the_window_and_letters_alone_are_text() {
-        let key = |code: u8, bits: u8| KeyEvent {
-            type_: KeyEventType::RAWKEYDOWN,
-            windows_key_code: i32::from(code),
-            modifiers: cef_mods(bits),
-            ..KeyEvent::default()
-        };
-        assert_eq!(pressed(&key(b'V', MOD_CMD)).as_deref(), Some("V"));
-        assert_eq!(pressed(&KeyEvent { type_: KeyEventType::KEYUP, ..key(b'V', MOD_CMD) }), None);
-        assert!(closes("W", cef_mods(MOD_CMD)));
-        assert!(!closes("W", 0) && !closes("W", cef_mods(MOD_CMD | MOD_SHIFT)) && !closes("V", cef_mods(MOD_CMD)));
     }
 }
