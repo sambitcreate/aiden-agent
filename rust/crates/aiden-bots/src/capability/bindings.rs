@@ -368,16 +368,13 @@ fn stored_source_identity(value: Option<&Value>, label: &str) -> CapResult<Strin
     let Some(text) = value.and_then(Value::as_str) else {
         return Err(CapabilityError::Message(format!("{label} has an invalid private identity.")));
     };
-    let lower = text.to_ascii_lowercase();
+    let is_drive = matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
     if !is_bounded_bot_text(text, private_limits::SOURCE_ID_CHARS, false)
         || has_unsafe_identity_character(text)
-        || lower.starts_with("~/")
-        || lower.starts_with('/')
-        || text.as_bytes().get(1) == Some(&b':')
-        || lower.starts_with("file://")
-        || (text.len() >= 2
-            && text.as_bytes()[1].is_ascii_alphabetic()
-            && (text.as_bytes().get(2) == Some(&b'\\') || text.as_bytes().get(2) == Some(&b'/')))
+        || text.starts_with("~/")
+        || text.starts_with('/')
+        || is_drive
+        || text.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("file://"))
     {
         return Err(CapabilityError::Message(format!("{label} has an invalid private identity.")));
     }
