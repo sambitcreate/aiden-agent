@@ -166,7 +166,7 @@ cd rust && cargo xtask package macos \
   --output ../build/try-package \
   --sign-identity - --trial --allow-missing-vendor-apps
 ```
-- `--trial` builds `Aiden Agent Trial.app` with its own bundle id (`com.sambitcreate.aiden-agent.trial`) and no `aiden://` registration, and writes `Resources/trial-copy`. The app sees that file and always uses `~/Library/Application Support/Aiden Agent Trial`, `~/.aiden-trial` and the Keychain item `Aiden Agent Trial Safe Storage`, as a development profile: no global shortcuts, no updates, the development Remote and MCP ports.
+- `--trial` builds `Aiden Agent Trial.app` with its own bundle id (`com.sambitcreate.aiden-agent.trial`) and no `aiden://` registration, and writes `Resources/trial-copy`. The app sees that file and always uses `~/Library/Application Support/Aiden Agent Trial`, `~/.aiden-trial` and the Keychain item `Aiden Agent Trial Safe Storage`, as a development profile: no global shortcuts, no updates, the development Remote and MCP ports. Its two Bot access entries in the Keychain have the installed app's names and an account of their own, made from the folder's path; whoever deletes the folder has to delete them too (commands in `TRY-IT.md`), or the next trial copy keeps its Bots off.
 - `--allow-missing-vendor-apps` packages without `CuaDriver.app`, `lume.app` or the Linux driver if they were never vendored on this Mac, and prints which were left out.
 - `--browser-engine <app>` takes the browser engine from another place than `rust/target/Aiden Browser Engine.app`.
 - `--distribution` and `--enable-auto-updates` refuse `--trial` and `--allow-missing-vendor-apps`.

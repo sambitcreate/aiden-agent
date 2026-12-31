@@ -47,8 +47,18 @@ Quit it, then delete:
 - anything named `com.sambitcreate.aiden-agent.trial` in `~/Library/Preferences`, `~/Library/Caches`, `~/Library/HTTPStorages` and `~/Library/Saved Application State`
 - "Aiden Agent Trial Safe Storage" and "Aiden Browser Safe Storage" in the Keychain Access app
 
-Leave the small Keychain entries that start with `com.aiden.bot-capability`. Your installed Aiden has
-entries of the same names for its Bots, and the ones of the trial copy do no harm.
+Then paste this into Terminal. It deletes the two Keychain entries the trial copy made for its Bots:
+
+```sh
+account="user-data:$(printf %s "$HOME/Library/Application Support/Aiden Agent Trial/bot-service" | shasum -a 256 | cut -d ' ' -f 1)"
+security delete-generic-password -a "$account" -s com.aiden.bot-capability.rollback-authority.v1
+security delete-generic-password -a "$account" -s com.aiden.bot-capability.bootstrap-consumed.v1
+```
+
+"Could not be found" is fine: that entry was never made. Don't skip this step, and don't delete these
+two while you keep the trial's folder: a new trial copy that finds only one half keeps its Bots off.
+If that happens, quit it and do this whole list again. Don't delete such entries by hand in Keychain
+Access: your installed Aiden has two with the same names, and its Bots need them.
 
 If you turned them on, also remove Aiden Agent Trial in System Settings under Notifications and under
 Privacy & Security, and the second computer in the phone app.
