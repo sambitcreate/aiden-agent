@@ -43,6 +43,30 @@ fn status_text(app: &AppHarness) -> String {
     app.h.by_key(QUICK_VIEW_STATUS_KEY).and_then(|e| e.info.text).unwrap_or_default()
 }
 
+/// Rust-only: what a screen reader is told while a card moves is not drawn over the cards.
+#[test]
+fn the_line_that_tells_a_cards_place_is_not_drawn() {
+    let options = Options { viewport: (1400.0, 900.0), dark: true, ..Options::default() };
+    let mut app = AppHarness::launch(options.with_workspace("Aiden E2E workspace"));
+    let workspace_dir = app.workspace_dir().to_path_buf();
+    init_repository(&workspace_dir, true);
+    app.finish_lm_studio_onboarding();
+    app.click_key(QUICK_VIEW_TOGGLE_KEY);
+    app.h.focus("quick-view-grip-changes");
+    app.press("Space");
+    app.h.settle();
+    assert_eq!(status_text(&app), "Picked up Changes, position 2 of 2.");
+    app.h.advance(1000.0);
+    let Some(told) = app.h.snap() else { return };
+    app.h.update(|s, _| s.quick_view.announcement.clear());
+    app.h.settle();
+    let silent = app.h.snap().expect("the picture");
+    let width = told.width as usize;
+    let differs = told.rgba.chunks(4).zip(silent.rgba.chunks(4)).enumerate().filter(|(_, (a, b))| a != b);
+    let places: Vec<(usize, usize)> = differs.map(|(at, _)| (at % width, at / width)).collect();
+    assert!(places.is_empty(), "the line is drawn: {:?} to {:?}, {}", places.first(), places.last(), places.len());
+}
+
 /// ts: sections collapse, survive a reload, and reorder by keyboard and pointer
 #[test]
 fn sections_collapse_survive_a_reload_and_reorder_by_keyboard_and_pointer() {

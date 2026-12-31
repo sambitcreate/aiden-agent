@@ -83,9 +83,9 @@ fn open_with(app: &mut App, bot_id: &str, change_id: Option<String>, start: impl
 }
 
 impl Instructions {
-    /// Closes it and keeps what was typed for the next time. A card keeps its own proposal.
+    /// Closes it and keeps what was typed for the next time, also when a card opened it.
     pub(super) fn close(&mut self) {
-        let Some(edit) = self.open.take().filter(|edit| edit.change_id.is_none()) else { return };
+        let Some(edit) = self.open.take() else { return };
         let typed = edit.edit.text.trim();
         if typed.is_empty() || typed == edit.base.trim() {
             self.kept.remove(&edit.bot_id);
@@ -113,13 +113,13 @@ fn save(app: &mut App) {
     match saved {
         Ok(bot) => {
             app.bots_ui.instructions.open = None;
+            app.bots_ui.instructions.kept.remove(&edit.bot_id);
             match edit.change_id {
                 Some(change_id) => {
                     let card = BotCard::Settings { change_id };
                     app.services.bots.answer_card_async(&edit.bot_id, card, "edited".to_owned());
                 }
                 None => {
-                    app.bots_ui.instructions.kept.remove(&edit.bot_id);
                     app.toast_now(aiden_ui::toast::ToastKind::Success, "Instructions saved", None);
                 }
             }
