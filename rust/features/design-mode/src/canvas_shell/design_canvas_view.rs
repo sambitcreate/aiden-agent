@@ -522,6 +522,8 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
             .items_start()
             .gap(8.0)
             .raise()
+            // It takes a new width at once, as the pane does: it never slides over the panel's tabs.
+            .instant_changes()
             // It folds onto more rows before it reaches the actions.
             .child(col().min_w(0.0).shrink().child(render_composed_toolbar(host, doc, pal, ty, motion)))
             .child(el().grow(1.0))

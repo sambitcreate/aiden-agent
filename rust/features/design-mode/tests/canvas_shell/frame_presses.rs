@@ -105,3 +105,29 @@ fn the_side_panel_closes_from_its_button_however_narrow_the_canvas_is() {
         assert!(!h.state().panel.open, "{width}");
     }
 }
+
+/// The pane narrows at once when the side panel opens, and its tools with it: a bar that slid over
+/// the panel would take the first press meant for one of its tabs.
+#[test]
+fn the_tools_stand_beside_the_side_panel_from_its_first_frame() {
+    let ipc = default_backend().shared();
+    let shell = DesignCanvasShell::new("ws-1", "chat-1", true, ipc.clone(), BTreeMap::new());
+    let mut h = Harness::mount(
+        ShellTestHost { shell, ipc },
+        |host, _| {
+            let (pal, ty, motion) = test_theme(false);
+            design_canvas_view_with(host, &pal, &ty, &motion)
+        },
+        (900.0, 800.0),
+        true,
+    );
+    h.settle();
+    let button = h.by_role("button", "Show side panel").expect("the panel button");
+    h.click_node(&button);
+    h.advance(16.0);
+    let opening = h.by_role("toolbar", "Canvas view").expect("the actions").info.rect;
+    let tab = h.by_role("radio", "Tweaks").expect("the panel's tab");
+    assert!(h.hittable(&tab), "{:?} under {opening:?}", tab.info.rect);
+    h.settle();
+    assert_eq!(h.by_role("toolbar", "Canvas view").expect("the actions").info.rect, opening);
+}
