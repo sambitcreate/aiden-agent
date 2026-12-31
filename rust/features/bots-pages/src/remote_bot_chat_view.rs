@@ -1883,24 +1883,7 @@ impl RemoteBotChatViewState {
                 });
             }
             RemoteBotChatAction::ToggleAccessMenu => self.access_menu_open = !self.access_menu_open,
-            RemoteBotChatAction::AnswerAccess { wait_id, choice } => {
-                self.access_menu_open = false;
-                // Another request may have taken its place since the card was drawn.
-                let request = self.access_request().filter(|request| request.wait_id == wait_id).cloned();
-                let Some(request) = request else { return };
-                if self.is_busy(RemoteBotOperation::Access) {
-                    return;
-                }
-                self.answering_access = Some(request);
-                self.started(RemoteBotOperation::Access);
-                self.outbox.push(RemoteBotChatEffect::AnswerAccess {
-                    host_id,
-                    resource_id,
-                    item_id: wait_id,
-                    idempotency_key: Self::new_key(),
-                    body: serde_json::json!({ "choice": choice }),
-                });
-            }
+            RemoteBotChatAction::AnswerAccess { wait_id, choice } => self.answer_access(wait_id, &choice),
             RemoteBotChatAction::AnswerPlan { plan_id, decision } => {
                 let Some(plan) = self.plan().filter(|plan| plan.plan_id == plan_id).cloned() else { return };
                 if self.plan_busy(&plan_id) {

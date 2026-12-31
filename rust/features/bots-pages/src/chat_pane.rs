@@ -10,8 +10,6 @@ mod questions;
 mod routines;
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use aiden_approvals::card_model::ApprovalCardSource;
 use aiden_core::{IdSource, RandomIds};
@@ -2224,17 +2222,6 @@ impl BotChatPaneState {
         let effect =
             BotChatEffect::Send { bot_id: self.bot_id.clone(), text, request_id: request_id.clone(), queue, photos };
         Ok((request_id, Some(effect)))
-    }
-
-    /// Tells the staged files from others by what is in them: every pasted picture has the same name.
-    fn attachments_identity(&self) -> String {
-        let mut identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
-        for file in &self.attachments {
-            let mut content = DefaultHasher::new();
-            (&file.data, &file.path).hash(&mut content);
-            let _ = write!(identity, "|{:x}", content.finish());
-        }
-        identity
     }
 
     /// Main took the send: its echo settles into its entry, or leaves with [`Self::tick`].

@@ -845,14 +845,6 @@ async fn the_private_settings_record_preserves_newer_evidence_and_refuses_symlin
     let mut newer = result.clone();
     newer.checked_at = 3;
     assert!(save_composio_settings_inspection(&f.directory, &newer, &check_ok()).await.is_err());
-    // `ALLOWED_KEYS` in main/services/bot-routine-events/composio-diagnostic-storage.ts.
-    for more in [r#""account":"a""#, r#""privateProof":["a"]"#] {
-        let record =
-            format!(r#"{{"version":1,"checkedAt":2,"status":"unavailable","code":"unsupported_meta_schema",{more}}}"#);
-        std::fs::write(&file, &record).unwrap();
-        assert!(save_composio_settings_inspection(&f.directory, &newer, &check_ok()).await.is_err());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), record);
-    }
 
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&f.permission_file, &file).unwrap();

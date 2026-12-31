@@ -194,4 +194,21 @@ impl RemoteBotChatViewState {
         }
         self.absorb(Vec::new())
     }
+
+    /// Answers the access card with `wait_id`. Another request may have taken its place since the card was
+    /// drawn, and that one is not answered.
+    pub(super) fn answer_access(&mut self, wait_id: String, choice: &str) {
+        self.access_menu_open = false;
+        let request = self.access_request().filter(|request| request.wait_id == wait_id).cloned();
+        let Some(request) = request.filter(|_| !self.is_busy(RemoteBotOperation::Access)) else { return };
+        self.answering_access = Some(request);
+        self.started(RemoteBotOperation::Access);
+        self.outbox.push(RemoteBotChatEffect::AnswerAccess {
+            host_id: self.host_id.clone(),
+            resource_id: self.bot_id.clone(),
+            item_id: wait_id,
+            idempotency_key: Self::new_key(),
+            body: serde_json::json!({ "choice": choice }),
+        });
+    }
 }

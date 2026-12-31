@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aiden_bot_routine_events::composio_inspection_file::{COMPOSIO_INSPECTION_FILE, save_composio_watch_inspection};
+use aiden_bot_routine_events::composio_settings_inspection::{
+    COMPOSIO_SETTINGS_INSPECTION_FILE, save_composio_settings_inspection,
+};
 use aiden_bot_routine_events::connector_watch_composio_probe::ComposioWatchProbeResult;
 use aiden_bot_routine_events::runtime_scope::{CheckFn, check_ok, check_sync};
 use aiden_bots::issues::store::bot_directory_name;
@@ -186,5 +189,21 @@ async fn corrupt_or_newer_version_diagnostics_are_preserved_instead_of_overwritt
         assert!(save(&f, &later, &check_ok()).await.is_err());
         assert_eq!(fs::read_to_string(&f.file).unwrap(), existing);
         assert_eq!(listing(&f.directory), vec![COMPOSIO_INSPECTION_FILE.to_owned()]);
+    }
+}
+
+/// `ALLOWED_KEYS` in main/services/bot-routine-events/composio-diagnostic-storage.ts: a Settings record
+/// with a field this version does not know is a newer Aiden's.
+#[tokio::test]
+async fn a_settings_record_with_unknown_fields_is_left_as_it_is() {
+    let f = fixture();
+    let file = f.directory.join(COMPOSIO_SETTINGS_INSPECTION_FILE);
+    for more in [r#""account":"a""#, r#""privateProof":["a"]"#] {
+        let record =
+            format!(r#"{{"version":1,"checkedAt":2,"status":"unavailable","code":"unsupported_meta_schema",{more}}}"#);
+        fs::write(&file, &record).unwrap();
+        let directory = f.directory.to_str().unwrap();
+        assert!(save_composio_settings_inspection(directory, &result(), &check_ok()).await.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), record);
     }
 }

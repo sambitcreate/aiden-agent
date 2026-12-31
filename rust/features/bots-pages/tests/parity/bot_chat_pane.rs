@@ -2812,26 +2812,6 @@ fn a_working_bots_box_offers_queue_alone_and_every_way_to_send_queues() {
     }
 }
 
-/// rust-only (`canSubmit={canSend}` at renderer/components/composer.tsx:4413, `ready` false while a
-/// plan waits): the busy send button is off while the box can't send.
-#[test]
-fn the_queue_button_is_off_while_a_plan_waits_for_its_answer() {
-    let mut pane = pane_with(working());
-    pane.draft = "And Porto".to_owned();
-    let mut h = mount_pane(pane);
-    let off = |h: &Harness<PaneHarness>| states(h, "button", "Queue message").iter().any(|s| s == "disabled");
-    assert!(!off(&h));
-    let mut waiting = working();
-    waiting.plan = Some(pending_plan("pending"));
-    h.update(|s, _| s.pane.on_snapshot(BotLiveSnapshot { seq: 9, ..waiting }));
-    h.settle();
-    assert!(off(&h));
-    click_role(&mut h, "button", "Queue message");
-    h.settle();
-    assert_eq!(send_effects(&h), []);
-    assert!(!all_text(&h).contains("Composer is blocked."));
-}
-
 /// ts: a send that fails takes back Getting ready, and an interrupted card left with the send comes back
 #[test]
 fn a_send_that_fails_takes_back_getting_ready_and_an_interrupted_card_left_with_the_send_comes_back() {

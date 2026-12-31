@@ -104,3 +104,23 @@ fn a_swapped_picture_of_the_same_name_is_a_new_message() {
     assert!(sent_twice("aaaa", "aaaa"));
     assert!(!sent_twice("aaaa", "bbbb"));
 }
+
+/// rust-only (`canSubmit={canSend}` at renderer/components/composer.tsx:4413, `ready` false while a
+/// plan waits): the busy send button is off while the box can't send.
+#[test]
+fn the_queue_button_is_off_while_a_plan_waits_for_its_answer() {
+    let mut pane = pane_with(working());
+    pane.draft = "And Porto".to_owned();
+    let mut h = mount_pane(pane);
+    let off = |h: &Harness<PaneHarness>| states(h, "button", "Queue message").iter().any(|s| s == "disabled");
+    assert!(!off(&h));
+    let mut waiting = working();
+    waiting.plan = Some(pending_plan("pending"));
+    h.update(|s, _| s.pane.on_snapshot(BotLiveSnapshot { seq: 9, ..waiting }));
+    h.settle();
+    assert!(off(&h));
+    click_role(&mut h, "button", "Queue message");
+    h.settle();
+    assert_eq!(send_effects(&h), []);
+    assert!(!all_text(&h).contains("Composer is blocked."));
+}
