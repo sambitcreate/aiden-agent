@@ -16,5 +16,6 @@ mod scroll_into_view;
 mod scrollbar_gutter_contract;
 mod text_entry_focus_contract;
 mod ui_info_hint;
+mod ui_overlays;
 mod ui_primitives;
 mod use_presence;

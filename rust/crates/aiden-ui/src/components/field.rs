@@ -39,6 +39,23 @@ impl<S: 'static> Focus<S> {
     }
 }
 
+/// The key of the text that says what is wrong with the text field `key`. [`input`] and
+/// [`textarea`] name it while they are invalid, so it is read with the field.
+pub fn field_error_key(key: &str) -> String {
+    format!("{key}-error")
+}
+
+/// What is wrong with the text field `key`: small red text that is read out when it appears
+/// (`role="alert"`) and again with the field.
+pub fn field_error(key: &str, message: impl Into<String>, p: &Pal, t: &Type) -> El {
+    text(message.into())
+        .key(field_error_key(key))
+        .role("alert")
+        .font(t.small)
+        .color(p.status(crate::pal::Tone::Red).ink)
+        .wrap()
+}
+
 /// `px-3` inside a 1 px border: a CSS border takes its own room, Rune's `border` does not.
 const FIELD_PX: f32 = 13.0;
 
@@ -130,7 +147,7 @@ fn input_aligned<S: 'static>(
         .grow(1.0)
         .min_w(MIN_FIELD_W)
         .on_edit(access);
-    let field = if invalid { field.invalid(true) } else { field };
+    let field = if invalid { field.invalid(true).described_by(field_error_key(key)) } else { field };
     let field = match submit {
         Some(submit) if !disabled => field.on_submit(move |s: &mut S, tx: &mut rune::Tx| submit(s, tx)),
         _ => field,
@@ -242,7 +259,7 @@ pub fn textarea<S: 'static>(
         .grow(1.0)
         .min_w(MIN_FIELD_W)
         .on_edit(access);
-    let field = if invalid { field.invalid(true) } else { field };
+    let field = if invalid { field.invalid(true).described_by(field_error_key(key)) } else { field };
     let mut shell = row()
         .key(format!("{key}-shell"))
         .min_h(if density == Density::Compact { 28.0 } else { 64.0 })
