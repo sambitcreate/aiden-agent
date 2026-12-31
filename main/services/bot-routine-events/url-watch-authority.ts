@@ -52,6 +52,8 @@ export interface BotUrlWatchAuthority {
   isOwnerApproved(botId: string, routineId: string, url: string): Promise<boolean>;
   /** Exact `routineId -> url` owner grants for one Bot. Fails closed (empty map) if authority is unreadable. */
   ownerSourcesForBot(botId: string): Promise<ReadonlyMap<string, string>>;
+  /** Exact `botId -> (routineId -> url)` owner grants across all Bots. Fails closed (empty map) if authority is unreadable. */
+  allOwnerSources?(): Promise<ReadonlyMap<string, ReadonlyMap<string, string>>>;
   /** Record or update an owner-authored URL source for `(botId, routineId)`. */
   approveOwnerSource(botId: string, routineId: string, url: string): Promise<void>;
   /** Remove an owner URL grant for `(botId, routineId)` if present. */
@@ -59,6 +61,9 @@ export interface BotUrlWatchAuthority {
   /** Remove all owner URL grants for `botId` if any exist. */
   forgetBot(botId: string): Promise<void>;
 }
+
+const EMPTY_OWNER_SOURCES: ReadonlyMap<string, string> = new Map();
+const EMPTY_ALL_OWNER_SOURCES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
 
 function invalidAuthority(): never {
   throw new Error("Invalid URL watch authority storage.");
@@ -123,25 +128,54 @@ function parseAuthorityState(raw: string | null): BotUrlWatchAuthorityState {
   return { version: 1, ownerSources };
 }
 
+function indexOwnerSources(
+  state: BotUrlWatchAuthorityState,
+): ReadonlyMap<string, ReadonlyMap<string, string>> {
+  const byBot = new Map<string, Map<string, string>>();
+  for (const entry of state.ownerSources) {
+    let grants = byBot.get(entry.botId);
+    if (!grants) {
+      grants = new Map<string, string>();
+      byBot.set(entry.botId, grants);
+    }
+    grants.set(entry.routineId, entry.url);
+  }
+  return byBot;
+}
+
 export function createBotUrlWatchAuthority(options: {
   persistence: BotUrlWatchAuthorityPersistence;
 }): BotUrlWatchAuthority {
   const serial = createKeyedSerial();
-
-  async function ownerSourcesForBot(botId: string): Promise<ReadonlyMap<string, string>> {
-    try {
-      const state = parseAuthorityState(await options.persistence.read());
-      const grants = new Map<string, string>();
-      for (const entry of state.ownerSources) {
-        if (entry.botId === botId) grants.set(entry.routineId, entry.url);
+  let cached:
+    | {
+        raw: string | null;
+        byBot: ReadonlyMap<string, ReadonlyMap<string, string>>;
       }
-      return grants;
+    | undefined;
+
+  async function allOwnerSources(): Promise<ReadonlyMap<string, ReadonlyMap<string, string>>> {
+    try {
+      const raw = await options.persistence.read();
+      if (cached && cached.raw === raw) {
+        return cached.byBot;
+      }
+      const state = parseAuthorityState(raw);
+      const byBot = indexOwnerSources(state);
+      cached = { raw, byBot };
+      return byBot;
     } catch {
-      return new Map();
+      cached = undefined;
+      return EMPTY_ALL_OWNER_SOURCES;
     }
   }
 
+  async function ownerSourcesForBot(botId: string): Promise<ReadonlyMap<string, string>> {
+    return (await allOwnerSources()).get(botId) ?? EMPTY_OWNER_SOURCES;
+  }
+
   return {
+    allOwnerSources,
     ownerSourcesForBot,
 
     async isOwnerApproved(botId: string, routineId: string, url: string): Promise<boolean> {
@@ -184,6 +218,7 @@ export function createBotUrlWatchAuthority(options: {
           async () => {},
           () => true,
         );
+        cached = { raw: next, byBot: indexOwnerSources(state) };
       });
     },
 
@@ -195,16 +230,18 @@ export function createBotUrlWatchAuthority(options: {
           (entry) => !(entry.botId === botId && entry.routineId === routineId),
         );
         if (kept.length === state.ownerSources.length) return;
-        const next = JSON.stringify({
+        const nextState: BotUrlWatchAuthorityState = {
           version: 1,
           ownerSources: kept,
-        } satisfies BotUrlWatchAuthorityState);
+        };
+        const next = JSON.stringify(nextState);
         await options.persistence.write(
           previous,
           next,
           async () => {},
           () => true,
         );
+        cached = { raw: next, byBot: indexOwnerSources(nextState) };
       });
     },
 
@@ -214,16 +251,18 @@ export function createBotUrlWatchAuthority(options: {
         const state = parseAuthorityState(previous);
         const kept = state.ownerSources.filter((entry) => entry.botId !== botId);
         if (kept.length === state.ownerSources.length) return;
-        const next = JSON.stringify({
+        const nextState: BotUrlWatchAuthorityState = {
           version: 1,
           ownerSources: kept,
-        } satisfies BotUrlWatchAuthorityState);
+        };
+        const next = JSON.stringify(nextState);
         await options.persistence.write(
           previous,
           next,
           async () => {},
           () => true,
         );
+        cached = { raw: next, byBot: indexOwnerSources(nextState) };
       });
     },
   };

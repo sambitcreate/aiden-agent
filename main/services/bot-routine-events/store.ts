@@ -16,6 +16,7 @@ import {
 import { botIdFromDirectoryName } from "../bot-runtime/harness-host.js";
 import { botSessionDirectory, createKeyedSerial } from "../bot-routine-notes.js";
 import { writeJsonAtomic, type DurableFsIo } from "../durable-fs.js";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import {
   parseConnectorPrivate,
   parseConnectorBaseline,
@@ -30,6 +31,8 @@ import type { BotConnectorWatchCondition } from "../../../renderer/shared/bot-co
 export const BOT_EVENT_ROUTINES_FILE = "event-routines.json";
 export const BOT_EVENT_ROUTINES_MAX = 16;
 export const BOT_WEBHOOK_LIMITS = { tokenBytes: 32, bodyBytes: 16_384 } as const;
+const ALL_BOT_LOAD_CONCURRENCY = 16;
+const EMPTY_OWNER_SOURCES: ReadonlyMap<string, string> = new Map();
 
 export interface BotEventReceipt {
   eventId: string;
@@ -311,8 +314,12 @@ function watchView(state: BotWatchState): NonNullable<BotEventRoutineView["watch
   return shown;
 }
 
+function hashWebhookTokenBuffer(token: string): Buffer {
+  return createHash("sha256").update(token, "utf8").digest();
+}
+
 export function hashWebhookToken(token: string): string {
-  return createHash("sha256").update(token, "utf8").digest("hex");
+  return hashWebhookTokenBuffer(token).toString("hex");
 }
 
 /** A fresh token (base64url, 32 bytes) and the hash stored in its place. */
@@ -675,22 +682,112 @@ export function createBotEventRoutineStore(options: {
   const fileOf = (botId: string) =>
     path.join(botSessionDirectory(options.profileDir(), botId), BOT_EVENT_ROUTINES_FILE);
 
-  async function load(botId: string): Promise<BotEventRoutine[]> {
-    let routines: BotEventRoutine[];
+  interface TokenIndexEntry {
+    botId: string;
+    routineId: string;
+    hashBuf: Buffer;
+  }
+
+  /**
+   * Webhook token hashes indexed per Bot so `findByToken()` answers unknown
+   * tokens in memory without disk scans and verifies hits against only the
+   * matched Bot's file.
+   */
+  const botTokens = new Map<string, readonly TokenIndexEntry[]>();
+  const botTokenRevision = new Map<string, number>();
+  let indexedProfileDir: string | undefined;
+  let tokenIndexSeeded = false;
+  let tokenIndexSeedPromise: Promise<void> | undefined;
+
+  function ensureTokenIndexProfile(): string {
+    const current = options.profileDir();
+    if (indexedProfileDir !== current) {
+      indexedProfileDir = current;
+      tokenIndexSeeded = false;
+      tokenIndexSeedPromise = undefined;
+      botTokens.clear();
+      botTokenRevision.clear();
+    }
+    return current;
+  }
+
+  function syncBotTokens(botId: string, routines: readonly BotEventRoutine[]): void {
+    const entries: TokenIndexEntry[] = [];
+    for (const routine of routines) {
+      if (routine.trigger.kind === "webhook" && routine.tokenHash !== undefined) {
+        const hashBuf = Buffer.from(routine.tokenHash, "hex");
+        if (hashBuf.length === 32) {
+          entries.push({ botId, routineId: routine.id, hashBuf });
+        }
+      }
+    }
+    if (entries.length === 0) {
+      botTokens.delete(botId);
+    } else {
+      botTokens.set(botId, entries);
+    }
+  }
+
+  function snapshotBotRevisions(): Map<string, number> {
+    const snapshot = new Map<string, number>();
+    for (const botId of botTokens.keys()) {
+      snapshot.set(botId, botTokenRevision.get(botId) ?? 0);
+    }
+    return snapshot;
+  }
+
+  function pruneRemovedBots(
+    liveIds: readonly string[],
+    revAtStart: ReadonlyMap<string, number>,
+  ): void {
+    const live = new Set(liveIds);
+    for (const [botId, revBefore] of revAtStart) {
+      if (!live.has(botId) && (botTokenRevision.get(botId) ?? 0) === revBefore) {
+        botTokens.delete(botId);
+        botTokenRevision.delete(botId);
+      }
+    }
+  }
+
+  async function readBotRoutines(botId: string): Promise<BotEventRoutine[] | undefined> {
     try {
       const parsed = JSON.parse(await fs.readFile(fileOf(botId), "utf8")) as unknown;
       if (!Array.isArray(parsed)) throw new ConnectorWatchStorageError();
-      routines = parsed
+      return parsed
         .map((item) => parseRoutine(item, botId))
         .filter((item): item is BotEventRoutine => item !== undefined);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        clearBotWatchCache(botId);
-        return [];
+        return undefined;
       }
       throw error instanceof ConnectorWatchStorageError ? error : new ConnectorWatchStorageError();
     }
+  }
+
+  async function load(
+    botId: string,
+    resolveOwnerSources?: (id: string) => Promise<ReadonlyMap<string, string>>,
+  ): Promise<BotEventRoutine[]> {
+    const targetProfileDir = ensureTokenIndexProfile();
+    const revBefore = botTokenRevision.get(botId) ?? 0;
+    const routines = await readBotRoutines(botId);
+    if (routines === undefined) {
+      clearBotWatchCache(botId);
+      if (
+        indexedProfileDir === targetProfileDir &&
+        (botTokenRevision.get(botId) ?? 0) === revBefore
+      ) {
+        botTokens.delete(botId);
+      }
+      return [];
+    }
     clearBotWatchCache(botId, new Set(routines.map((routine) => routine.id)));
+    if (
+      indexedProfileDir === targetProfileDir &&
+      (botTokenRevision.get(botId) ?? 0) === revBefore
+    ) {
+      syncBotTokens(botId, routines);
+    }
     if (
       !options.urlWatchAuthority ||
       !routines.some(
@@ -699,7 +796,9 @@ export function createBotEventRoutineStore(options: {
     ) {
       return applyEphemeralWatchChecks(botId, routines);
     }
-    const ownerSources = await options.urlWatchAuthority.ownerSourcesForBot(botId);
+    const ownerSources = resolveOwnerSources
+      ? await resolveOwnerSources(botId)
+      : await options.urlWatchAuthority.ownerSourcesForBot(botId);
     return applyEphemeralWatchChecks(
       botId,
       routines.map((routine) => {
@@ -728,6 +827,9 @@ export function createBotEventRoutineStore(options: {
       ...guard,
       io: options.io,
     });
+    ensureTokenIndexProfile();
+    botTokenRevision.set(botId, (botTokenRevision.get(botId) ?? 0) + 1);
+    syncBotTokens(botId, routines);
     const at = now();
     const keepIds = new Set(routines.map((routine) => routine.id));
     clearBotWatchCache(botId, keepIds);
@@ -754,13 +856,72 @@ export function createBotEventRoutineStore(options: {
     return ids;
   }
 
+  async function ensureTokenIndexSeeded(): Promise<void> {
+    const targetProfileDir = ensureTokenIndexProfile();
+    if (tokenIndexSeeded) return;
+    if (tokenIndexSeedPromise) {
+      await tokenIndexSeedPromise;
+      if (indexedProfileDir === targetProfileDir && tokenIndexSeeded) return;
+    }
+    const run = (async () => {
+      const revAtStart = snapshotBotRevisions();
+      const ids = await botIds();
+      await mapWithConcurrency(ids, ALL_BOT_LOAD_CONCURRENCY, async (botId) => {
+        const revBefore = botTokenRevision.get(botId) ?? 0;
+        const routines = await readBotRoutines(botId);
+        if (indexedProfileDir !== targetProfileDir) return;
+        if ((botTokenRevision.get(botId) ?? 0) !== revBefore) return;
+        if (routines === undefined) {
+          botTokens.delete(botId);
+        } else {
+          syncBotTokens(botId, routines);
+        }
+      });
+      if (indexedProfileDir === targetProfileDir) {
+        pruneRemovedBots(ids, revAtStart);
+        tokenIndexSeeded = true;
+      }
+    })();
+    tokenIndexSeedPromise = run;
+    try {
+      await run;
+    } finally {
+      if (tokenIndexSeedPromise === run) {
+        tokenIndexSeedPromise = undefined;
+      }
+    }
+  }
+
   return {
-    list: load,
+    list: (botId: string) => load(botId),
 
     /** Every Bot's event routines, for the sources that watch for events. */
     async all(): Promise<BotEventRoutine[]> {
+      const targetProfileDir = ensureTokenIndexProfile();
+      const revAtStart = snapshotBotRevisions();
+      const ids = await botIds();
+      let allOwnerSourcesPromise:
+        | Promise<ReadonlyMap<string, ReadonlyMap<string, string>>>
+        | undefined;
+      const resolveOwnerSources = (botId: string): Promise<ReadonlyMap<string, string>> => {
+        if (!options.urlWatchAuthority) return Promise.resolve(EMPTY_OWNER_SOURCES);
+        if (options.urlWatchAuthority.allOwnerSources) {
+          allOwnerSourcesPromise ??= options.urlWatchAuthority.allOwnerSources();
+          return allOwnerSourcesPromise.then(
+            (allSources) => allSources.get(botId) ?? EMPTY_OWNER_SOURCES,
+          );
+        }
+        return options.urlWatchAuthority.ownerSourcesForBot(botId);
+      };
+      const perBot = await mapWithConcurrency(ids, ALL_BOT_LOAD_CONCURRENCY, (botId) =>
+        load(botId, resolveOwnerSources),
+      );
+      if (indexedProfileDir === targetProfileDir) {
+        pruneRemovedBots(ids, revAtStart);
+        tokenIndexSeeded = true;
+      }
       const routines: BotEventRoutine[] = [];
-      for (const botId of await botIds()) routines.push(...(await load(botId)));
+      for (const list of perBot) routines.push(...list);
       return routines;
     },
 
@@ -1086,8 +1247,43 @@ export function createBotEventRoutineStore(options: {
     /** The webhook routine a token opens, compared by hash in constant time. */
     async findByToken(token: string): Promise<BotEventRoutine | undefined> {
       if (!/^[A-Za-z0-9_-]{20,100}$/u.test(token)) return undefined;
-      const hash = hashWebhookToken(token);
-      return (await this.all()).find(
+      const hashBuf = hashWebhookTokenBuffer(token);
+      const targetProfileDir = ensureTokenIndexProfile();
+      await ensureTokenIndexSeeded();
+      let matched: TokenIndexEntry | undefined;
+      for (const entries of botTokens.values()) {
+        for (const entry of entries) {
+          if (timingSafeEqual(entry.hashBuf, hashBuf)) {
+            matched = entry;
+          }
+        }
+      }
+      // The seeded index is authoritative for misses between refreshes so unknown
+      // probes never scan disk: in-process writes update the index immediately,
+      // while tokens written externally to event-routines.json become visible on
+      // the next periodic refresh (5 minutes) or app restart.
+      if (!matched) return undefined;
+      const botId = matched.botId;
+      const revBefore = botTokenRevision.get(botId) ?? 0;
+      const routines = await readBotRoutines(botId);
+      if (routines === undefined) {
+        clearBotWatchCache(botId);
+        if (
+          indexedProfileDir === targetProfileDir &&
+          (botTokenRevision.get(botId) ?? 0) === revBefore
+        ) {
+          botTokens.delete(botId);
+        }
+        return undefined;
+      }
+      if (
+        indexedProfileDir === targetProfileDir &&
+        (botTokenRevision.get(botId) ?? 0) === revBefore
+      ) {
+        syncBotTokens(botId, routines);
+      }
+      const hash = hashBuf.toString("hex");
+      return routines.find(
         (routine) =>
           routine.trigger.kind === "webhook" &&
           routine.tokenHash !== undefined &&
