@@ -328,9 +328,12 @@ export function estimateContextBreakdown(options: GenerationContextOptions): Con
   return { categories, deferred };
 }
 
-function messageTokens(messages: AgentMessage[]): number {
+function messageTokens(
+  messages: AgentMessage[],
+  tokenCost: (message: AgentMessage) => number = estimateTokens,
+): number {
   return messages.reduce(
-    (total, message) => total + (message.role === "system" ? 0 : estimateTokens(message)),
+    (total, message) => total + (message.role === "system" ? 0 : tokenCost(message)),
     0,
   );
 }
@@ -429,9 +432,10 @@ function staticAnchoredTailTokens(
   messages: AgentMessage[],
   anchorIndex: number,
   options: GenerationContextOptions,
+  tokenCost: (message: AgentMessage) => number = estimateTokens,
 ): number {
   return (
-    messageTokens(messages.slice(anchorIndex + 1)) +
+    messageTokens(messages.slice(anchorIndex + 1), tokenCost) +
     retainedTailSystemTokensBeyondPrompt(messages, anchorIndex, options)
   );
 }
@@ -440,9 +444,10 @@ function staticAnchoredTailTokens(
 function transcriptMessageTokens(
   messages: AgentMessage[],
   options: GenerationContextOptions,
+  tokenCost: (message: AgentMessage) => number = estimateTokens,
 ): number {
   return (
-    messageTokens(messages) +
+    messageTokens(messages, tokenCost) +
     (options.retainsSystemUpdates ? retainedSystemUpdateTokens(messages) : 0)
   );
 }
@@ -722,6 +727,7 @@ function isSignedThinkingPart(part: AssistantMessage["content"][number]): boolea
 function stripThinkingFromAssistant(
   message: AssistantMessage,
   includeSigned: boolean,
+  tokenCost: (message: AgentMessage) => number = estimateTokens,
 ): { message: AssistantMessage; stripped: boolean } {
   let stripped = false;
   let droppedLargeSignature = false;
@@ -745,7 +751,7 @@ function stripThinkingFromAssistant(
     ? kept
     : [{ type: "text", text: OMITTED_THINKING_TEXT }];
   const next: AssistantMessage = { ...message, content };
-  if (!droppedLargeSignature && estimateTokens(next) >= estimateTokens(message)) {
+  if (!droppedLargeSignature && tokenCost(next) >= tokenCost(message)) {
     return { message, stripped: false };
   }
   return {
@@ -1203,6 +1209,7 @@ function protectedRecentToolResults(
   messages: AgentMessage[],
   indexes: number[],
   budgetTokens: number,
+  tokenCost: (message: AgentMessage) => number = estimateTokens,
 ): Set<number> {
   const protectedIndexes = new Set<number>();
   let tokens = 0;
@@ -1211,7 +1218,7 @@ function protectedRecentToolResults(
     if (index === undefined) continue;
     const message = messages[index];
     if (!message || !isToolResult(message)) continue;
-    const nextTokens = tokens + estimateTokens(message);
+    const nextTokens = tokens + tokenCost(message);
     if (protectedIndexes.size < MIN_RECENT_TOOL_RESULTS || nextTokens <= budgetTokens) {
       protectedIndexes.add(index);
       tokens = nextTokens;
@@ -1262,6 +1269,7 @@ interface ActiveMessageCosts {
 function activeMessageCosts(
   messages: AgentMessage[],
   anchor: AgentMessage | undefined,
+  tokenCost: (message: AgentMessage) => number = estimateTokens,
 ): ActiveMessageCosts | undefined {
   const anchorIndex = anchor ? messages.indexOf(anchor) : -1;
   let total = 0;
@@ -1272,7 +1280,7 @@ function activeMessageCosts(
       if (index !== 0) return undefined;
       continue;
     }
-    const tokens = estimateTokens(message);
+    const tokens = tokenCost(message);
     total += tokens;
     if (index <= anchorIndex) prefix += tokens;
   }
@@ -1354,8 +1362,17 @@ export function compactGenerationContext(
     options.supportsPdf === true,
     options.mediaLimits,
   );
+  const tokenCache = new WeakMap<AgentMessage, number>();
+  const tokenCost = (message: AgentMessage): number => {
+    let cached = tokenCache.get(message);
+    if (cached === undefined) {
+      cached = estimateTokens(message);
+      tokenCache.set(message, cached);
+    }
+    return cached;
+  };
   const { contextWindow, reserveTokens, staticTokens, inputBudgetTokens } = contextLimits(options);
-  const estimatedMessageTokensBefore = transcriptMessageTokens(retained, options);
+  const estimatedMessageTokensBefore = transcriptMessageTokens(retained, options, tokenCost);
   const providerEstimate = estimateContextTokens(retained);
   const candidateUsageAnchor =
     providerEstimate.lastUsageIndex === null
@@ -1384,7 +1401,7 @@ export function compactGenerationContext(
   const estimatedPrefixTokens =
     !usageAnchorIsCurrent || providerEstimate.lastUsageIndex === null
       ? 0
-      : messageTokens(retained.slice(0, providerEstimate.lastUsageIndex + 1));
+      : messageTokens(retained.slice(0, providerEstimate.lastUsageIndex + 1), tokenCost);
   // The anchor's usage covered the prompt as it stood then. For a retaining
   // model, content and still-active sections set after the anchor are in the
   // current static prompt but not in that usage, so they are not part of the
@@ -1402,7 +1419,7 @@ export function compactGenerationContext(
       ? Math.max(1, (providerEstimate.usageTokens - anchorStaticTokens) / estimatedPrefixTokens)
       : 1;
   const estimatedTotalTokens = (candidate: AgentMessage[]) => {
-    const estimatedMessages = transcriptMessageTokens(candidate, options);
+    const estimatedMessages = transcriptMessageTokens(candidate, options, tokenCost);
     const heuristicTotal = staticTokens + estimatedMessages;
     if (!currentUsageAnchor) return Math.ceil(heuristicTotal);
 
@@ -1412,8 +1429,8 @@ export function compactGenerationContext(
       // measurement no longer describes this outbound request.
       return Math.ceil(heuristicTotal);
     }
-    const retainedPrefixTokens = messageTokens(candidate.slice(0, anchorIndex + 1));
-    const trailingTokens = staticAnchoredTailTokens(candidate, anchorIndex, options);
+    const retainedPrefixTokens = messageTokens(candidate.slice(0, anchorIndex + 1), tokenCost);
+    const trailingTokens = staticAnchoredTailTokens(candidate, anchorIndex, options, tokenCost);
     return Math.ceil(
       Math.max(
         heuristicTotal,
@@ -1472,10 +1489,10 @@ export function compactGenerationContext(
   const replaceResult = (index: number): boolean => {
     const old = transformed[index];
     if (!old || !isToolResult(old)) return false;
-    const before = activeCosts ? estimateTokens(old) : 0;
+    const before = activeCosts ? tokenCost(old) : 0;
     if (!replaceToolResult(transformed, index)) return false;
     if (activeCosts) {
-      const delta = estimateTokens(transformed[index]) - before;
+      const delta = tokenCost(transformed[index]) - before;
       activeCosts.total += delta;
       if (index <= activeCosts.anchorIndex) activeCosts.prefix += delta;
     }
@@ -1494,6 +1511,22 @@ export function compactGenerationContext(
   let reducedAssistantPayloads = 0;
   let removedCurrentTurnMessages = 0;
   let usedContextFallback = false;
+  const replaceAssistantPayload = (index: number, next: AssistantMessage): void => {
+    const old = transformed[index];
+    const anchorReplaced = old === currentUsageAnchor;
+    if (anchorReplaced) currentUsageAnchor = next;
+    transformed[index] = next;
+    reducedAssistantPayloads += 1;
+    if (activeCosts) {
+      if (anchorReplaced && index !== activeCosts.anchorIndex) {
+        activeCosts = activeMessageCosts(transformed, currentUsageAnchor, tokenCost);
+      } else {
+        const delta = tokenCost(next) - (old ? tokenCost(old) : 0);
+        activeCosts.total += delta;
+        if (index <= activeCosts.anchorIndex) activeCosts.prefix += delta;
+      }
+    }
+  };
   const stripThinkingPass = (includeSignedInCurrentTurn: boolean) => {
     const boundary = activeTurnBoundaryIndex(transformed);
     for (let index = 0; index < transformed.length; index += 1) {
@@ -1503,12 +1536,9 @@ export function compactGenerationContext(
       const isPriorTurn = boundary >= 0 && index < boundary;
       const hasToolCall = message.content.some((part) => part.type === "toolCall");
       const includeSigned = isPriorTurn || (includeSignedInCurrentTurn && !hasToolCall);
-      const reduced = stripThinkingFromAssistant(message, includeSigned);
+      const reduced = stripThinkingFromAssistant(message, includeSigned, tokenCost);
       if (!reduced.stripped) continue;
-      if (message === currentUsageAnchor) currentUsageAnchor = reduced.message;
-      transformed[index] = reduced.message;
-      reducedAssistantPayloads += 1;
-      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+      replaceAssistantPayload(index, reduced.message);
     }
   };
   const compactCompletedToolCallsPass = () => {
@@ -1523,10 +1553,7 @@ export function compactGenerationContext(
       if (!message || message.role !== "assistant") continue;
       const reduced = compactCompletedToolCallsInAssistant(message, completedIds);
       if (!reduced.compacted) continue;
-      if (message === currentUsageAnchor) currentUsageAnchor = reduced.message;
-      transformed[index] = reduced.message;
-      reducedAssistantPayloads += 1;
-      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+      replaceAssistantPayload(index, reduced.message);
     }
   };
 
@@ -1541,13 +1568,18 @@ export function compactGenerationContext(
   }
 
   if (overBudget()) {
-    activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+    activeCosts = activeMessageCosts(transformed, currentUsageAnchor, tokenCost);
     const toolIndexes = currentTurnToolResultIndexes(transformed);
     const recentBudget = Math.min(
       RECENT_TOOL_OUTPUT_BUDGET_TOKENS,
       Math.max(MIN_RESERVE_TOKENS, Math.floor(messageBudgetTokens * 0.45)),
     );
-    const protectedIndexes = protectedRecentToolResults(transformed, toolIndexes, recentBudget);
+    const protectedIndexes = protectedRecentToolResults(
+      transformed,
+      toolIndexes,
+      recentBudget,
+      tokenCost,
+    );
 
     for (const index of toolIndexes) {
       if (!overBudget()) break;
@@ -1582,7 +1614,7 @@ export function compactGenerationContext(
       const start = Math.max(systemPrefixEnd, checkpointIndex >= 0 ? checkpointIndex + 1 : 0);
       const removed = currentUser - start;
       transformed.splice(start, removed);
-      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor, tokenCost);
       removedHistoryMessages += removed;
     }
   }
@@ -1608,7 +1640,7 @@ export function compactGenerationContext(
       currentUsageAnchor,
       (candidate) => estimatedTotalTokens(candidate) > inputBudgetTokens,
     );
-    if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+    if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor, tokenCost);
   }
 
   // This is an extreme fallback for small-context local models: keep the latest

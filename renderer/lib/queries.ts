@@ -26,12 +26,14 @@ import {
   pullRequestsApi,
   settingsApi,
   shortcutApi,
+  unwrapChatWindowReadResponse,
   workspacesApi,
 } from "./ipc";
 import { pollWhileWindowActive, queryKeys } from "./query-keys";
 import { isWindowActive } from "./window-activity";
 import { skillsApi } from "./ipc-settings";
 import { keepPullRequestWhilePaused, pausedPollInterval } from "./github-pause";
+import type { AppBootstrapPayload } from "../shared/app-bootstrap";
 import type {
   CodexProviderSnapshot,
   CodexProviderStatusChanged,
@@ -599,6 +601,27 @@ export function markChatRecentlyPromoted(chatId: string): void {
     if (expiresAt < now) recentlyPromotedChats.delete(id);
   }
   recentlyPromotedChats.set(chatId, now + RECENTLY_PROMOTED_CHAT_TTL_MS);
+}
+
+/**
+ * Unwrap `app:bootstrap`'s windowed `initialChat` payload into the same
+ * bounded query cache shape that `useChat` fetches via `chats:getWindow`,
+ * preserving window metadata (`windowHasOlder`, `windowHasNewer`,
+ * `totalMessageCount`, `windowStartIndex`, `windowRevision`) and marking it
+ * freshly promoted so initial mount skips a redundant `chats:getWindow` IPC.
+ */
+export function hydrateBootstrapInitialChat(
+  queryClient: Pick<QueryClient, "setQueryData">,
+  initialChatPayload: AppBootstrapPayload["initialChat"],
+): Chat | null {
+  if (!initialChatPayload) return null;
+  const expectedChatId = initialChatPayload.chat?.id ?? initialChatPayload.reconciliation?.chatId;
+  if (!expectedChatId) return null;
+  const initialChat = unwrapChatWindowReadResponse(initialChatPayload, expectedChatId);
+  if (!initialChat) return null;
+  queryClient.setQueryData(queryKeys.chat(initialChat.id), initialChat);
+  markChatRecentlyPromoted(initialChat.id);
+  return initialChat;
 }
 
 function isChatRecentlyPromoted(chatId: string | undefined): boolean {

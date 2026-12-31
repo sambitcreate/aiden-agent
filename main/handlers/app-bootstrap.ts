@@ -4,7 +4,10 @@ import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { createTrustedIpc, nativeTheme } from "../platform.js";
 import { appearancePreview } from "../services/appearance-events-main.js";
 import { chatActivityRegistry } from "../services/chat-activity.js";
-import { listRegularDesktopChats, readDesktopChatForRenderer } from "../services/chat-read-main.js";
+import {
+  listRegularDesktopChats,
+  readDesktopChatWindowForRenderer,
+} from "../services/chat-read-main.js";
 import { configStore } from "../services/config-store.js";
 import { getOnboardingSnapshot } from "../services/onboarding-state.js";
 import { pendingLastWorkspace } from "../services/pending-last-workspace.js";
@@ -41,7 +44,7 @@ export function registerAppBootstrapHandlers(dependencies: {
       }),
       assertChatAccess: (event, chatId) =>
         peekLoadedSubsystem("quickChatWindow")?.assertQuickChatConversationAccess(event, chatId),
-      readChat: (chatId) => readDesktopChatForRenderer(chatId),
+      readChat: (chatId, request) => readDesktopChatWindowForRenderer(chatId, request),
       getActivitySnapshot: () => chatActivityRegistry.snapshot(),
     }),
   );

@@ -2644,6 +2644,30 @@ test("listSummaryMetadata returns defensive copies across cached reads and refre
   assert.equal(third[0]?.title, "Updated summary");
 });
 
+test("getSummaryMetadata returns O(1) defensive copies, null for unknown IDs, and refreshes on index write", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-summary-single-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const first = await store.create({ title: "First chat" });
+  const second = await store.create({ title: "Second chat" });
+
+  const hit = await store.getSummaryMetadata(first.id);
+  assert.equal(hit?.title, "First chat");
+  hit!.title = "Caller mutated";
+
+  const hitAgain = await store.getSummaryMetadata(first.id);
+  assert.equal(hitAgain?.title, "First chat");
+  assert.equal((await store.getSummaryMetadata(second.id))?.title, "Second chat");
+  assert.equal(await store.getSummaryMetadata("missing-id"), null);
+
+  await store.rename(first.id, "Renamed first");
+  assert.equal((await store.getSummaryMetadata(first.id))?.title, "Renamed first");
+
+  await store.remove(second.id);
+  assert.equal(await store.getSummaryMetadata(second.id), null);
+});
+
 test("removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

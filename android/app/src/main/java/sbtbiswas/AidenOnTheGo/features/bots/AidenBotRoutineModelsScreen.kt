@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -89,7 +90,11 @@ fun AidenBotRoutineModelsScreen(botId:String,coordinator:AidenRemoteCoordinator,
             when {
                 !readable()->Text(stringResource(R.string.bot_routine_models_old_host),color=palette.secondary)
                 failed->Text(stringResource(R.string.bot_routine_models_failed),color=palette.secondary)
-                directory==null->CircularProgressIndicator()
+                directory==null->AidenSkeletonList(
+                    count = 3,
+                    leading = false,
+                    loadingDescription = stringResource(R.string.bot_routine_models_loading)
+                )
                 directory!!.routines.isEmpty()->Text(stringResource(R.string.bot_routine_models_empty),color=palette.secondary)
             }
             if(readable())directory?.routines?.forEach { row ->
@@ -162,7 +167,7 @@ internal fun AidenRoutineModelDetail(name:String?,ui:AidenBotRoutineModelsUiStat
                         Text(model.label,style=MaterialTheme.typography.bodyLarge)
                         if(!provider.available || !model.available || model.thinkingLevels.isEmpty())Text(stringResource(R.string.bot_routine_models_unavailable),color=palette.secondary)
                         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) { model.thinkingLevels.forEach { level ->
-                            AidenTonalButton(level.name.lowercase(),enabled=editable && provider.available && model.available,onClick={controller.select(AidenRoutineModelChoice(provider.id,model.id,level),fallback);picker=null})
+                            AidenTonalButton(stringResource(aidenRoutineThinkingLevelLabelRes(level)),enabled=editable && provider.available && model.available,onClick={controller.select(AidenRoutineModelChoice(provider.id,model.id,level),fallback);picker=null})
                         } }
                     }
                 }
@@ -177,7 +182,7 @@ internal fun AidenRoutineModelDetail(name:String?,ui:AidenBotRoutineModelsUiStat
             Text(title,style=MaterialTheme.typography.titleMedium,modifier=Modifier.semantics{heading()})
             if(selection.mode==AidenRoutineModelMode.INHERIT)Text(stringResource(R.string.bot_routine_models_inherit))
             listOfNotNull(selection.primary?.let { stringResource(R.string.bot_routine_models_primary_label) to it },selection.fallback?.let { stringResource(R.string.bot_routine_models_fallback_label) to it }).forEach { (role,choice)->
-                Text("$role: ${catalog?.label(choice) ?: stringResource(R.string.bot_routine_models_saved_choice)} · ${choice.thinkingLevel.name.lowercase()}")
+                Text("$role: ${catalog?.label(choice) ?: stringResource(R.string.bot_routine_models_saved_choice)} · ${stringResource(aidenRoutineThinkingLevelLabelRes(choice.thinkingLevel))}")
                 if(catalog!=null && !catalog.admits(choice))Text(stringResource(R.string.bot_routine_models_unavailable),style=MaterialTheme.typography.bodySmall,color=AidenTheme.palette.secondary)
             }
         }
@@ -187,8 +192,8 @@ internal fun AidenRoutineModelDetail(name:String?,ui:AidenBotRoutineModelsUiStat
     val model=run.model
     Surface(color=AidenTheme.palette.raised,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.bot_routine_models_chosen,model.chosenProviderLabel,model.chosenModelLabel,model.chosen.thinkingLevel.name.lowercase()))
-            Text(stringResource(R.string.bot_routine_models_actual,model.providerLabel,model.modelLabel,model.actual.thinkingLevel.name.lowercase()))
+            Text(stringResource(R.string.bot_routine_models_chosen,model.chosenProviderLabel,model.chosenModelLabel,stringResource(aidenRoutineThinkingLevelLabelRes(model.chosen.thinkingLevel))))
+            Text(stringResource(R.string.bot_routine_models_actual,model.providerLabel,model.modelLabel,stringResource(aidenRoutineThinkingLevelLabelRes(model.actual.thinkingLevel))))
             model.fallbackReason?.let { Text(stringResource(if(it==AidenRoutineFallbackReason.MODEL_UNAVAILABLE)R.string.bot_routine_models_fallback_model else R.string.bot_routine_models_fallback_credentials),color=AidenTheme.palette.secondary) }
             val zone=run.timezone?.let(ZoneId::of) ?: ZoneId.systemDefault()
             val format=DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm:ss z").withZone(zone)
@@ -203,6 +208,28 @@ internal fun AidenRoutineModelDetail(name:String?,ui:AidenBotRoutineModelsUiStat
             }
         }
     }
+}
+
+/** Human-readable thinking level label for tests and non-Compose formatting. */
+fun aidenFormatThinkingLevel(level: AidenRoutineThinkingLevel): String = when (level) {
+    AidenRoutineThinkingLevel.OFF -> "Off"
+    AidenRoutineThinkingLevel.MINIMAL -> "Minimal"
+    AidenRoutineThinkingLevel.LOW -> "Low"
+    AidenRoutineThinkingLevel.MEDIUM -> "Medium"
+    AidenRoutineThinkingLevel.HIGH -> "High"
+    AidenRoutineThinkingLevel.XHIGH -> "Extra high"
+    AidenRoutineThinkingLevel.MAX -> "Max"
+}
+
+@StringRes
+fun aidenRoutineThinkingLevelLabelRes(level: AidenRoutineThinkingLevel): Int = when (level) {
+    AidenRoutineThinkingLevel.OFF -> R.string.bot_thinking_level_off
+    AidenRoutineThinkingLevel.MINIMAL -> R.string.bot_thinking_level_minimal
+    AidenRoutineThinkingLevel.LOW -> R.string.bot_thinking_level_low
+    AidenRoutineThinkingLevel.MEDIUM -> R.string.bot_thinking_level_medium
+    AidenRoutineThinkingLevel.HIGH -> R.string.bot_thinking_level_high
+    AidenRoutineThinkingLevel.XHIGH -> R.string.bot_thinking_level_xhigh
+    AidenRoutineThinkingLevel.MAX -> R.string.bot_thinking_level_max
 }
 
 /** A queued admission is not an actual start; missing start time cannot claim lateness. */

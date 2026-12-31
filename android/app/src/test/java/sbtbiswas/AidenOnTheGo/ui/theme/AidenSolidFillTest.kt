@@ -69,12 +69,15 @@ class AidenSolidFillTest {
     }
 
     @Test
-    fun lightAccentAndRedsThatFailWhiteDeepenInsteadOfTakingBlackInk() {
+    fun lightAidenAccentKeepsItsColorWhileRedsThatFailWhiteDeepen() {
         val aiden = AidenThemeCatalog.palette(AidenThemePresetID.AIDEN, isDark = false)
-        // #0B7DE5 reads only ~4.1:1 with white, so it deepens rather than carrying black.
-        assertTrue(contrast(aiden.accent, Color.White) < 4.5)
+        // The iOS neutral accent #1F2228 already carries white past 4.5:1, so it stays unchanged.
+        assertTrue(contrast(aiden.accent, Color.White) >= 4.5)
         assertEquals(Color.White, aiden.accentFill.content)
-        assertTrue(luminance(aiden.accentFill.fill) < luminance(aiden.accent))
+        assertEquals(hex(aiden.accent), hex(aiden.accentFill.fill))
+        assertTrue(contrast(aiden.danger, Color.White) < 4.5)
+        assertEquals(Color.White, aiden.dangerFill.content)
+        assertTrue(luminance(aiden.dangerFill.fill) < luminance(aiden.danger))
         for (preset in listOf(AidenThemePresetID.MOSS, AidenThemePresetID.PAPER, AidenThemePresetID.CALM, AidenThemePresetID.SLATE, AidenThemePresetID.BERRY)) {
             val palette = AidenThemeCatalog.palette(preset, isDark = false)
             assertTrue("$preset light danger starts below 4.5:1", contrast(palette.danger, Color.White) < 4.5)
@@ -83,11 +86,12 @@ class AidenSolidFillTest {
     }
 
     @Test
-    fun darkFillsMatchTheDesktopSolidFillsForSharedAndAndroidPalettes() {
-        // Values produced by renderer/shared/appearance.ts solidFill() for the same inputs.
+    fun darkFillsMatchTheSharedSolidFillRule() {
+        // Values produced by the shared solidFill() rule for the same inputs; Aiden's dark
+        // accent is the near-white iOS accent, so it keeps its color with black content.
         val expected = mapOf(
-            Triple(AidenThemePresetID.AIDEN, "accent", true) to "#3A78BA",
-            Triple(AidenThemePresetID.AIDEN, "danger", true) to "#C94D47",
+            Triple(AidenThemePresetID.AIDEN, "accent", true) to "#E4E7EC",
+            Triple(AidenThemePresetID.AIDEN, "danger", true) to "#CC4B46",
             Triple(AidenThemePresetID.BERRY, "accent", true) to "#BE5082",
             Triple(AidenThemePresetID.BERRY, "danger", true) to "#B9575E",
             Triple(AidenThemePresetID.PAPER, "accent", true) to "#897354",

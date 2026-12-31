@@ -182,20 +182,20 @@ test("a failed setup shows why and offers Try again", async () => {
 
 test("the running limit shows the memory cost, offers up to maxRunningLimit, and explains what happens at the limit", async () => {
   mount(status(READY));
-  const runningSummary = (await screen.findByText("Running")).closest("summary");
-  assert.ok(runningSummary);
-  const runningDetails = runningSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(runningDetails);
-  assert.equal(runningDetails.open, false);
+  const runningTrigger = await screen.findByRole("button", { name: /^Running/u });
+  const runningDisclosure = runningTrigger.closest("[data-state]") as HTMLElement | null;
+  assert.ok(runningDisclosure);
+  assert.equal(runningTrigger.getAttribute("aria-expanded"), "false");
   assert.match(
-    runningSummary.textContent ?? "",
+    runningTrigger.textContent ?? "",
     /Shared computer · 2 computers · Stop after 10 minutes/u,
   );
   assert.equal(
-    runningDetails.contains(screen.getByRole("button", { name: "Remove everything" })),
+    runningDisclosure.contains(screen.getByRole("button", { name: "Remove everything" })),
     false,
     "Remove everything must stay outside the Running fold",
   );
+  fireEvent.click(runningTrigger);
   const row = await screen.findByRole("group", { name: "Computers running at once" });
   assert.match(row.textContent ?? "", /about 4 GB of memory/u);
   fireEvent.click(within(row).getByRole("button", { name: "About running limit" }));
@@ -204,6 +204,7 @@ test("the running limit shows the memory cost, offers up to maxRunningLimit, and
 
 test("changing a setting saves up to 4 computers, and a refused save restores the old choice", async () => {
   const { calls } = mount(status(READY));
+  fireEvent.click(await screen.findByRole("button", { name: /^Running/u }));
   fireEvent.click(await screen.findByRole("combobox", { name: "Computers running at once" }));
   const options = await screen.findAllByRole("option");
   assert.deepEqual(
@@ -225,6 +226,7 @@ test("changing a setting saves up to 4 computers, and a refused save restores th
   cleanup();
 
   mount(status(READY), { failSettings: true });
+  fireEvent.click(await screen.findByRole("button", { name: /^Running/u }));
   fireEvent.click(await screen.findByRole("combobox", { name: "Stop when idle" }));
   fireEvent.click(await screen.findByRole("option", { name: "30 minutes" }));
   await flush();
@@ -247,6 +249,7 @@ test("running-at-once choices are capped by maxRunningLimit from host memory", a
       },
     }),
   );
+  fireEvent.click(await screen.findByRole("button", { name: /^Running/u }));
   fireEvent.click(await screen.findByRole("combobox", { name: "Computers running at once" }));
   const options = await screen.findAllByRole("option");
   assert.deepEqual(
@@ -430,6 +433,7 @@ test("Default for new Bots saves defaultComputerMode and Computers section manag
   assert.ok(screen.getByText("Outdated"));
 
   // Default for new Bots saves defaultComputerMode.
+  fireEvent.click(screen.getByRole("button", { name: /^Running/u }));
   const defaultSelect = screen.getByRole("combobox", { name: "Default for new Bots" });
   fireEvent.click(defaultSelect);
   fireEvent.click(await screen.findByRole("option", { name: "New computer for each Bot" }));

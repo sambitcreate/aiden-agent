@@ -67,6 +67,7 @@ const DEFAULT_CACHE_TTL_MS = 1_000;
 const DEFAULT_REVIEW_STATS_MAX_BYTES = 8 * 1024 * 1024;
 const DEFAULT_CACHE_ENTRIES = 64;
 const SNAPSHOT_CACHE_ENTRIES = 4_096;
+const SNAPSHOT_BATCH_CONCURRENCY = 16;
 const KILL_GRACE_MS = 750;
 const MANAGED_STATUS_PATH_LIMIT = 4_096;
 const MANAGED_STATUS_ARGS = [
@@ -316,6 +317,12 @@ interface ReviewSnapshot {
 interface SnapshotFileCacheEntry {
   digest: string;
   signature: string;
+}
+
+interface PrefetchedReviewFile {
+  stats: BigIntStats;
+  signature: string;
+  digest?: string;
 }
 
 interface GitIndexTransaction {
@@ -869,8 +876,10 @@ function reviewStatus(xy: string, recordType: string): GitReviewFileStatus {
   return "modified";
 }
 
+const NUMERIC_PATH_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+
 function compareReviewFilePath(left: GitReviewFile, right: GitReviewFile): number {
-  return left.path.localeCompare(right.path, undefined, { numeric: true });
+  return NUMERIC_PATH_COLLATOR.compare(left.path, right.path);
 }
 
 function reviewSummary(
@@ -3100,6 +3109,7 @@ export class GitService {
     files: GitReviewFile[],
     coreFileMode: boolean,
     signal?: AbortSignal,
+    prefetchedFiles?: ReadonlyMap<string, PrefetchedReviewFile>,
   ): Promise<ReviewSnapshot> {
     const symlinkStats = new Map<string, { signature: string; additions: number }>();
     const hash = createHash("sha256");
@@ -3107,7 +3117,6 @@ export class GitService {
     hash.update(rawStatus);
     hash.update(`\u0000core.fileMode:${coreFileMode}\u0000`);
     let totalBytes = Buffer.byteLength(rawStatus);
-    const SNAPSHOT_BATCH_CONCURRENCY = 16;
     type PreparedEntry =
       | { kind: "missing"; file: GitReviewFile }
       | { kind: "abort"; file: GitReviewFile; mode?: number }
@@ -3135,6 +3144,30 @@ export class GitService {
       const prepared = await Promise.all(
         batch.map(async (file): Promise<PreparedEntry> => {
           const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
+          const prefetched = prefetchedFiles?.get(file.path);
+          if (prefetched) {
+            const mode = Number(prefetched.stats.mode);
+            if (prefetched.stats.size > BigInt(this.snapshotMaxBytes)) {
+              return { kind: "abort", file, mode };
+            }
+            const size = Number(prefetched.stats.size);
+            const cacheKey = `${repo.cwd}\u0000${file.path}`;
+            const cached =
+              prefetched.digest === undefined ? this.snapshotFileCache.get(cacheKey) : undefined;
+            const digest =
+              prefetched.digest ??
+              (cached?.signature === prefetched.signature ? cached.digest : undefined);
+            return {
+              kind: "file",
+              file,
+              lexicalPath,
+              mode,
+              size,
+              signature: prefetched.signature,
+              cacheKey,
+              digest,
+            };
+          }
           try {
             const stats = await fs.lstat(lexicalPath, { bigint: true });
             const mode = Number(stats.mode);
@@ -3197,41 +3230,44 @@ export class GitService {
         { ok: true; digest: string; byteLength: number } | { ok: false }
       >();
 
-      await Promise.all([
-        ...symlinkIndices.map(async (index) => {
-          const entry = prepared[index]!;
-          if (entry.kind !== "symlink") return;
-          try {
-            const target = await fs.readlink(entry.lexicalPath);
-            const signature = reviewFileSignature(entry.stats);
-            let verifiedSignature: string | undefined;
-            if (
-              Buffer.byteLength(target) === Number(entry.stats.size) &&
-              reviewFileSignature(await fs.lstat(entry.lexicalPath, { bigint: true })) === signature
-            ) {
-              verifiedSignature = signature;
+      if (symlinkIndices.length > 0 || toReadIndices.length > 0) {
+        await Promise.all([
+          ...symlinkIndices.map(async (index) => {
+            const entry = prepared[index]!;
+            if (entry.kind !== "symlink") return;
+            try {
+              const target = await fs.readlink(entry.lexicalPath);
+              const signature = reviewFileSignature(entry.stats);
+              let verifiedSignature: string | undefined;
+              if (
+                Buffer.byteLength(target) === Number(entry.stats.size) &&
+                reviewFileSignature(await fs.lstat(entry.lexicalPath, { bigint: true })) ===
+                  signature
+              ) {
+                verifiedSignature = signature;
+              }
+              symlinkResults.set(index, { ok: true, target, verifiedSignature });
+            } catch {
+              symlinkResults.set(index, { ok: false });
             }
-            symlinkResults.set(index, { ok: true, target, verifiedSignature });
-          } catch {
-            symlinkResults.set(index, { ok: false });
-          }
-        }),
-        ...toReadIndices.map(async (index) => {
-          const entry = prepared[index]!;
-          if (entry.kind !== "file") return;
-          try {
-            const contents = await fs.readFile(entry.lexicalPath);
-            if (contents.byteLength !== entry.size) {
+          }),
+          ...toReadIndices.map(async (index) => {
+            const entry = prepared[index]!;
+            if (entry.kind !== "file") return;
+            try {
+              const contents = await fs.readFile(entry.lexicalPath);
+              if (contents.byteLength !== entry.size) {
+                fileReadResults.set(index, { ok: false });
+                return;
+              }
+              const digest = createHash("sha256").update(contents).digest("hex");
+              fileReadResults.set(index, { ok: true, digest, byteLength: contents.byteLength });
+            } catch {
               fileReadResults.set(index, { ok: false });
-              return;
             }
-            const digest = createHash("sha256").update(contents).digest("hex");
-            fileReadResults.set(index, { ok: true, digest, byteLength: contents.byteLength });
-          } catch {
-            fileReadResults.set(index, { ok: false });
-          }
-        }),
-      ]);
+          }),
+        ]);
+      }
 
       for (let index = 0; index < prepared.length; index += 1) {
         if (signal?.aborted) throw new GitServiceError("aborted", "Git operation was cancelled.");
@@ -3411,105 +3447,250 @@ export class GitService {
           })
         : Promise.resolve(null),
       (async (): Promise<ReviewSnapshot> => {
-        // Serial single-pass fallback bounds active descriptors/buffers
-        // independently of file count and seeds snapshotFileCache for regular
-        // cold untracked files so reviewSnapshot avoids re-reading them.
+        // Bounded-batch fallback caps active descriptors/buffers independently of
+        // file count, reserves byte budgets deterministically in path order, and
+        // hands verified stats/digests to reviewSnapshot to avoid redundant passes.
         let remainingStatsBytes = this.reviewStatsMaxBytes;
-        for (const file of files) {
+        const statsCandidates = hasHead
+          ? files.filter((file) => file.status === "untracked")
+          : files;
+        const prefetchedFiles = new Map<string, PrefetchedReviewFile>();
+
+        type CachedReviewStatsEntry = {
+          signature: string;
+          additions?: number;
+          deletions?: number;
+          binary?: boolean;
+        };
+        type ColdStatsCandidate = {
+          kind: "cold";
+          file: GitReviewFile;
+          lexicalPath: string;
+          canonicalPath: string;
+          stats: BigIntStats;
+          size: number;
+          capacity: number;
+          signature: string;
+          cacheKey: string;
+        };
+        type PreparedStatsCandidate =
+          | { kind: "skip" }
+          | { kind: "aborted" }
+          | {
+              kind: "cached";
+              file: GitReviewFile;
+              stats: BigIntStats;
+              signature: string;
+              cached: CachedReviewStatsEntry;
+            }
+          | ColdStatsCandidate;
+
+        for (let start = 0; start < statsCandidates.length; start += SNAPSHOT_BATCH_CONCURRENCY) {
           if (signal?.aborted) {
             throw new GitServiceError("aborted", "Git operation was cancelled.");
           }
-          // With no HEAD, report the working copy rather than an older staged blob.
-          if (hasHead && file.status !== "untracked") continue;
-          let handle: fs.FileHandle | undefined;
-          try {
-            const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
-            const lexicalStats = await fs.lstat(lexicalPath, { bigint: true });
-            if (lexicalStats.isSymbolicLink()) {
-              // Symlink target counts reuse reviewSnapshot output in Phase C.
-              continue;
-            }
-            const canonicalPath = await fs.realpath(lexicalPath);
-            const relative = path.relative(repo.cwd, canonicalPath);
-            if (
-              relative === ".." ||
-              relative.startsWith(`..${path.sep}`) ||
-              path.isAbsolute(relative)
-            )
-              continue;
-            if (!lexicalStats.isFile() || lexicalStats.size > BigInt(this.maxBufferBytes)) continue;
-            const before = reviewFileSignature(lexicalStats);
-            const cacheKey = `${repo.cwd}\u0000${file.path}`;
-            const cached = this.reviewStatsCache.get(cacheKey);
-            const capacity = Number(lexicalStats.size) + 1;
-            if (cached?.signature !== before && capacity > remainingStatsBytes) continue;
-            handle = await fs.open(
-              canonicalPath,
-              fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-            );
-            if (reviewFileSignature(await handle.stat({ bigint: true })) !== before) continue;
-            if (cached?.signature === before) {
-              if (reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) !== before) {
-                continue;
+          const batch = statsCandidates.slice(start, start + SNAPSHOT_BATCH_CONCURRENCY);
+          const batchBudgetSnapshot = remainingStatsBytes;
+          const prepared = await Promise.all(
+            batch.map(async (file): Promise<PreparedStatsCandidate> => {
+              if (signal?.aborted) return { kind: "aborted" };
+              const cacheKey = `${repo.cwd}\u0000${file.path}`;
+              const cached = this.reviewStatsCache.get(cacheKey);
+              if (batchBudgetSnapshot <= 0 && !cached) return { kind: "skip" };
+              try {
+                const lexicalPath = lexicalWorkspacePath(repo.cwd, file.path);
+                const lexicalStats = await fs.lstat(lexicalPath, { bigint: true });
+                if (lexicalStats.isSymbolicLink()) {
+                  // Symlink target counts reuse reviewSnapshot output in Phase C.
+                  return { kind: "skip" };
+                }
+                const canonicalPath = await fs.realpath(lexicalPath);
+                const relative = path.relative(repo.cwd, canonicalPath);
+                if (
+                  relative === ".." ||
+                  relative.startsWith(`..${path.sep}`) ||
+                  path.isAbsolute(relative)
+                ) {
+                  return { kind: "skip" };
+                }
+                if (!lexicalStats.isFile() || lexicalStats.size > BigInt(this.maxBufferBytes)) {
+                  return { kind: "skip" };
+                }
+                const before = reviewFileSignature(lexicalStats);
+                const size = Number(lexicalStats.size);
+                const capacity = size + 1;
+                if (cached?.signature === before) {
+                  const canonicalAfter = await fs.lstat(canonicalPath, { bigint: true });
+                  if (reviewFileSignature(canonicalAfter) !== before) return { kind: "skip" };
+                  if (canonicalPath !== lexicalPath) {
+                    const lexicalAfter = await fs.lstat(lexicalPath, { bigint: true });
+                    if (reviewFileSignature(lexicalAfter) !== before) return { kind: "skip" };
+                  }
+                  return {
+                    kind: "cached",
+                    file,
+                    stats: lexicalStats,
+                    signature: before,
+                    cached,
+                  };
+                }
+                if (capacity > batchBudgetSnapshot) return { kind: "skip" };
+                return {
+                  kind: "cold",
+                  file,
+                  lexicalPath,
+                  canonicalPath,
+                  stats: lexicalStats,
+                  size,
+                  capacity,
+                  signature: before,
+                  cacheKey,
+                };
+              } catch (error) {
+                if (
+                  signal?.aborted ||
+                  (error instanceof GitServiceError && error.code === "aborted")
+                ) {
+                  return { kind: "aborted" };
+                }
+                // Changed, unsupported or over-budget files retain unavailable counts.
+                return { kind: "skip" };
               }
-              file.additions = cached.additions;
-              file.deletions = cached.deletions;
-              file.binary = cached.binary;
+            }),
+          );
+
+          if (signal?.aborted || prepared.some((item) => item.kind === "aborted")) {
+            throw new GitServiceError("aborted", "Git operation was cancelled.");
+          }
+
+          const toRead: ColdStatsCandidate[] = [];
+          for (const item of prepared) {
+            if (item.kind === "skip" || item.kind === "aborted") continue;
+            if (item.kind === "cached") {
+              item.file.additions = item.cached.additions;
+              item.file.deletions = item.cached.deletions;
+              item.file.binary = item.cached.binary;
+              prefetchedFiles.set(item.file.path, {
+                stats: item.stats,
+                signature: item.signature,
+              });
               continue;
             }
+            if (item.capacity > remainingStatsBytes) continue;
             // Reserve the EOF probe as well; post-stat growth never expands a read.
-            remainingStatsBytes -= capacity;
-            const buffer = Buffer.allocUnsafe(capacity);
-            let length = 0;
-            while (length < capacity) {
-              if (signal?.aborted) {
-                throw new GitServiceError("aborted", "Git operation was cancelled.");
+            remainingStatsBytes -= item.capacity;
+            toRead.push(item);
+          }
+
+          if (toRead.length === 0) continue;
+
+          const readResults = await Promise.all(
+            toRead.map(async (item) => {
+              let handle: fs.FileHandle | undefined;
+              let startedRead = false;
+              try {
+                if (signal?.aborted) {
+                  return { kind: "aborted" as const, capacity: item.capacity };
+                }
+                handle = await fs.open(
+                  item.canonicalPath,
+                  fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+                );
+                if (reviewFileSignature(await handle.stat({ bigint: true })) !== item.signature) {
+                  return { kind: "skipped_before_read" as const, capacity: item.capacity };
+                }
+                startedRead = true;
+                const buffer = Buffer.allocUnsafe(item.capacity);
+                let length = 0;
+                while (length < item.capacity) {
+                  if (signal?.aborted) {
+                    return { kind: "aborted" as const, capacity: 0 };
+                  }
+                  const { bytesRead } = await handle.read(
+                    buffer,
+                    length,
+                    Math.min(64 * 1024, item.capacity - length),
+                    length,
+                  );
+                  if (!bytesRead) break;
+                  length += bytesRead;
+                }
+                if (signal?.aborted) {
+                  return { kind: "aborted" as const, capacity: 0 };
+                }
+                if (
+                  length !== item.size ||
+                  reviewFileSignature(await handle.stat({ bigint: true })) !== item.signature ||
+                  reviewFileSignature(await fs.lstat(item.lexicalPath, { bigint: true })) !==
+                    item.signature
+                ) {
+                  return { kind: "skip" as const };
+                }
+                const contents = buffer.subarray(0, length);
+                const binary = contents.subarray(0, 8_192).includes(0);
+                const additions = binary ? undefined : countTextLines(contents.toString("utf8"));
+                const deletions = binary ? undefined : 0;
+                const digest =
+                  length <= this.snapshotMaxBytes
+                    ? createHash("sha256").update(contents).digest("hex")
+                    : undefined;
+                return {
+                  kind: "ok" as const,
+                  item,
+                  binary,
+                  additions,
+                  deletions,
+                  digest,
+                };
+              } catch (error) {
+                if (
+                  signal?.aborted ||
+                  (error instanceof GitServiceError && error.code === "aborted")
+                ) {
+                  return { kind: "aborted" as const, capacity: startedRead ? 0 : item.capacity };
+                }
+                // Changed, unsupported or over-budget files retain unavailable counts.
+                return startedRead
+                  ? { kind: "skip" as const }
+                  : { kind: "skipped_before_read" as const, capacity: item.capacity };
+              } finally {
+                await handle?.close();
               }
-              const { bytesRead } = await handle.read(
-                buffer,
-                length,
-                Math.min(64 * 1024, capacity - length),
-                length,
-              );
-              if (!bytesRead) break;
-              length += bytesRead;
-            }
-            if (signal?.aborted) {
-              throw new GitServiceError("aborted", "Git operation was cancelled.");
-            }
-            if (
-              length !== Number(lexicalStats.size) ||
-              reviewFileSignature(await handle.stat({ bigint: true })) !== before ||
-              reviewFileSignature(await fs.lstat(lexicalPath, { bigint: true })) !== before
-            )
+            }),
+          );
+
+          if (signal?.aborted || readResults.some((result) => result.kind === "aborted")) {
+            throw new GitServiceError("aborted", "Git operation was cancelled.");
+          }
+
+          for (const result of readResults) {
+            if (result.kind === "skipped_before_read") {
+              remainingStatsBytes += result.capacity;
               continue;
-            const contents = buffer.subarray(0, length);
-            const binary = contents.subarray(0, 8_192).includes(0);
-            const additions = binary ? undefined : countTextLines(contents.toString("utf8"));
-            file.binary = binary;
-            file.additions = additions;
-            file.deletions = binary ? undefined : 0;
-            this.reviewStatsCache.delete(cacheKey);
-            this.reviewStatsCache.set(cacheKey, {
-              signature: before,
+            }
+            if (result.kind !== "ok") continue;
+            const { item, binary, additions, deletions, digest } = result;
+            item.file.binary = binary;
+            item.file.additions = additions;
+            item.file.deletions = deletions;
+            this.reviewStatsCache.delete(item.cacheKey);
+            this.reviewStatsCache.set(item.cacheKey, {
+              signature: item.signature,
               additions,
-              deletions: file.deletions,
+              deletions,
               binary,
             });
             trimBounded(this.reviewStatsCache, SNAPSHOT_CACHE_ENTRIES);
-            if (length <= this.snapshotMaxBytes) {
-              const digest = createHash("sha256").update(contents).digest("hex");
-              this.snapshotFileCache.delete(cacheKey);
-              this.snapshotFileCache.set(cacheKey, { digest, signature: before });
+            if (digest !== undefined) {
+              this.snapshotFileCache.delete(item.cacheKey);
+              this.snapshotFileCache.set(item.cacheKey, { digest, signature: item.signature });
               trimBounded(this.snapshotFileCache, SNAPSHOT_CACHE_ENTRIES);
             }
-          } catch (error) {
-            if (signal?.aborted || (error instanceof GitServiceError && error.code === "aborted")) {
-              throw new GitServiceError("aborted", "Git operation was cancelled.");
-            }
-            // Changed, unsupported or over-budget files retain unavailable counts.
-          } finally {
-            await handle?.close();
+            prefetchedFiles.set(item.file.path, {
+              stats: item.stats,
+              signature: item.signature,
+              digest,
+            });
           }
         }
         const computedSnapshot = await this.reviewSnapshot(
@@ -3518,6 +3699,7 @@ export class GitService {
           files,
           coreFileMode,
           signal,
+          prefetchedFiles,
         );
         for (const file of files) {
           if (signal?.aborted) {

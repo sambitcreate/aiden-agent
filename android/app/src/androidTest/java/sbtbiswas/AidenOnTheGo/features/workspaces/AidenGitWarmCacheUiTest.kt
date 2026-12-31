@@ -162,7 +162,8 @@ class AidenGitWarmCacheUiTest {
         }
 
         compose.onNodeWithText("Branch: release").assertIsDisplayed()
-        compose.onNodeWithText("src/App.kt").assertIsDisplayed()
+        compose.onNodeWithText("App.kt").assertIsDisplayed()
+        compose.onNodeWithText("· src").assertIsDisplayed()
         compose.onNodeWithContentDescription("Loading changes").assertDoesNotExist()
         compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
         // The saved snapshot id may be stale, so a commit cannot be sent from it.

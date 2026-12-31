@@ -408,6 +408,7 @@ export function createChatStore(
   let indexPayloadVerified = false;
   let forcePayloadVerification = false;
   let summaryMemo: ChatMeta[] | null = null;
+  let summaryMemoById: Map<string, ChatMeta> | null = null;
   let summaryMemoStamp: string | null = null;
   const chatReadCacheMaxBytes = Math.max(
     0,
@@ -435,6 +436,7 @@ export function createChatStore(
     memoStamp = null;
     indexPayloadVerified = false;
     summaryMemo = null;
+    summaryMemoById = null;
     summaryMemoStamp = null;
   }
 
@@ -1113,10 +1115,10 @@ export function createChatStore(
    * a list operation into N transcript reads. Normal mutations and the durable
    * transaction journal remain responsible for keeping the index authoritative.
    */
-  async function readSummaryIndex(): Promise<ChatMeta[]> {
+  async function loadSummaryIndexEntries(): Promise<ChatMeta[]> {
     const stamp = !durability.readFile ? await currentIndexStamp() : null;
     if (stamp !== null && summaryMemo !== null && stamp === summaryMemoStamp) {
-      return summaryMemo.map((entry) => ({ ...entry }));
+      return summaryMemo;
     }
     const target = await indexPath();
     let source: string;
@@ -1193,9 +1195,25 @@ export function createChatStore(
       invalidateIndexMemo();
     } else if (!durability.readFile && stamp !== null) {
       summaryMemo = migrated;
+      summaryMemoById = null;
       summaryMemoStamp = stamp;
     }
-    return migrated.map((entry) => ({ ...entry }));
+    return migrated;
+  }
+
+  async function readSummaryIndex(): Promise<ChatMeta[]> {
+    return (await loadSummaryIndexEntries()).map((entry) => ({ ...entry }));
+  }
+
+  async function readSummaryIndexEntry(id: string): Promise<ChatMeta | null> {
+    const entries = await loadSummaryIndexEntries();
+    if (summaryMemo === entries) {
+      summaryMemoById ??= new Map(entries.map((entry) => [entry.id, entry]));
+      const entry = summaryMemoById.get(id);
+      return entry ? { ...entry } : null;
+    }
+    const entry = entries.find((candidate) => candidate.id === id);
+    return entry ? { ...entry } : null;
   }
 
   async function removeFromIndexDurably(id: string): Promise<void> {
@@ -2252,6 +2270,21 @@ export function createChatStore(
         return await withIndexLock(async () => {
           await retryPendingDirectorySync();
           return readSummaryIndex();
+        });
+      } finally {
+        leaveShared();
+      }
+    },
+
+    /** Transcript-free single-chat metadata lookup from the summary index. */
+    async getSummaryMetadata(id: string): Promise<ChatMeta | null> {
+      if (indexDirty) await flushCoalescedIndex();
+      // Deliberately skips transaction reconciliation and payload binding.
+      await enterShared(false, false);
+      try {
+        return await withIndexLock(async () => {
+          await retryPendingDirectorySync();
+          return readSummaryIndexEntry(id);
         });
       } finally {
         leaveShared();

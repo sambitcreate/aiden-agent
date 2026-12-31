@@ -18,7 +18,10 @@ import { Toaster, toast } from "../ui";
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.endsWith(".css"))
-      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+      return {
+        url: "data:text/javascript,export%20default%20%7B%7D",
+        shortCircuit: true,
+      };
     return next(specifier, context);
   },
 });
@@ -47,7 +50,10 @@ type Handler = (...args: unknown[]) => unknown;
 
 /** A fake main process: the switch and the app list behave like the real channels. */
 function mcpServer(
-  initial: { status?: Partial<AidenMcpServerStatusView>; apps?: AidenMcpAppView[] } = {},
+  initial: {
+    status?: Partial<AidenMcpServerStatusView>;
+    apps?: AidenMcpAppView[];
+  } = {},
   overrides: Record<string, Handler> = {},
 ) {
   let status: AidenMcpServerStatusView = {
@@ -79,7 +85,10 @@ function mcpServer(
     },
     "remote:mcpListApps": () => apps,
     "remote:mcpIssueApp": (input) => {
-      const { name, access } = input as { name: string; access: "read" | "supervised" };
+      const { name, access } = input as {
+        name: string;
+        access: "read" | "supervised";
+      };
       const app: AidenMcpAppView = {
         id: `device_${apps.length + 1}`,
         name,
@@ -97,7 +106,9 @@ function mcpServer(
     },
     ...overrides,
   });
-  return { calls: (channel: string) => calls.filter((call) => call.channel === channel) };
+  return {
+    calls: (channel: string) => calls.filter((call) => call.channel === channel),
+  };
 }
 
 function mount(mcpServerCapability = true) {
@@ -152,7 +163,9 @@ test("a computer without the MCP server shows nothing and asks main nothing", as
 test("turning the server on shows the port and the address apps connect to", async () => {
   const server = mcpServer();
   mount();
-  const toggle = await screen.findByRole("switch", { name: "Let apps use Aiden" });
+  const toggle = await screen.findByRole("switch", {
+    name: "Let apps use Aiden",
+  });
   assert.ok(screen.getByText("Off"));
   fireEvent.click(toggle);
   assert.ok(await screen.findByText("Listening on port 49400"));
@@ -165,20 +178,38 @@ test("turning the server on shows the port and the address apps connect to", asy
 });
 
 test("a failed switch puts it back and says why", async () => {
+  let shouldFail = true;
   mcpServer(
     {},
     {
       "remote:mcpSetEnabled": () => {
-        throw new Error("This computer cannot run Aiden's MCP server.");
+        if (shouldFail) throw new Error("This computer cannot run Aiden's MCP server.");
+        return {
+          enabled: true,
+          running: true,
+          port: 49400,
+          url: "http://127.0.0.1:49400/mcp",
+          problem: null,
+        };
       },
     },
   );
   mount();
-  const toggle = await screen.findByRole("switch", { name: "Let apps use Aiden" });
+  const toggle = await screen.findByRole("switch", {
+    name: "Let apps use Aiden",
+  });
   fireEvent.click(toggle);
-  assert.ok(await screen.findByText("This computer cannot run Aiden's MCP server."));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Couldn't turn on the MCP server\./u);
+  assert.match(alert.textContent ?? "", /This computer cannot run Aiden's MCP server\./u);
+  assert.equal(document.querySelector("[data-sonner-toast]"), null);
   await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
   assert.ok(screen.getByText("Off"));
+
+  shouldFail = false;
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.ok(absent(screen.queryByRole("alert"))));
+  assert.ok(await screen.findByText("Listening on port 49400"));
 });
 
 test("a port held by another program says so and can try the same port again", async () => {
@@ -203,16 +234,25 @@ test("a port held by another program says so and can try the same port again", a
 
 test("adding an app shows its token once, with setup that reads it from the environment", async () => {
   const server = mcpServer({
-    status: { enabled: true, running: true, port: 49400, url: "http://127.0.0.1:49400/mcp" },
+    status: {
+      enabled: true,
+      running: true,
+      port: 49400,
+      url: "http://127.0.0.1:49400/mcp",
+    },
   });
   mount();
   assert.ok(await screen.findByText("No apps yet"));
   fireEvent.click(screen.getByRole("button", { name: "Add app" }));
 
   const addDialog = await screen.findByRole("dialog", { name: "Add an app" });
-  const add = within(addDialog).getByRole("button", { name: "Add app" }) as HTMLButtonElement;
+  const add = within(addDialog).getByRole("button", {
+    name: "Add app",
+  }) as HTMLButtonElement;
   assert.equal(add.disabled, true, "an app needs a name");
-  fireEvent.change(within(addDialog).getByRole("textbox"), { target: { value: "Claude Code" } });
+  fireEvent.change(within(addDialog).getByRole("textbox"), {
+    target: { value: "Claude Code" },
+  });
   assert.equal(
     within(addDialog).getByRole("radio", { name: "Read only" }).getAttribute("aria-checked"),
     "true",
@@ -220,7 +260,9 @@ test("adding an app shows its token once, with setup that reads it from the envi
   fireEvent.click(within(addDialog).getByRole("radio", { name: "Supervised" }));
   fireEvent.click(add);
 
-  const sheet = await screen.findByRole("dialog", { name: "Connect Claude Code" });
+  const sheet = await screen.findByRole("dialog", {
+    name: "Connect Claude Code",
+  });
   assert.deepEqual(
     server.calls("remote:mcpIssueApp").map((call) => call.args),
     [[{ name: "Claude Code", access: "supervised" }]],
@@ -256,7 +298,9 @@ test("adding an app shows its token once, with setup that reads it from the envi
 test("Add app waits until the server has an address for the setup commands", async () => {
   mcpServer();
   mount();
-  const add = (await screen.findByRole("button", { name: "Add app" })) as HTMLButtonElement;
+  const add = (await screen.findByRole("button", {
+    name: "Add app",
+  })) as HTMLButtonElement;
   assert.equal(
     add.disabled,
     true,
@@ -287,8 +331,16 @@ function tokenEachCommandReads(exportLines: string[], commands: string[]): strin
 test("two apps set up in one shell profile each connect with their own token", () => {
   const url = "http://127.0.0.1:49400/mcp";
   const apps = [
-    { id: "device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Claude Code", token: "first-token" },
-    { id: "device_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "Claude Code", token: "second'token" },
+    {
+      id: "device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      name: "Claude Code",
+      token: "first-token",
+    },
+    {
+      id: "device_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      name: "Claude Code",
+      token: "second'token",
+    },
     {
       id: "device_cccccccccccccccccccccccccccccccc",
       name: "\u{1F916}\u{1F916}",
@@ -309,7 +361,14 @@ test("two apps set up in one shell profile each connect with their own token", (
 
 test("a failed add keeps the sheet open with the reason", async () => {
   mcpServer(
-    { status: { enabled: true, running: true, port: 49400, url: "http://127.0.0.1:49400/mcp" } },
+    {
+      status: {
+        enabled: true,
+        running: true,
+        port: 49400,
+        url: "http://127.0.0.1:49400/mcp",
+      },
+    },
     {
       "remote:mcpIssueApp": () => {
         throw new Error("You can connect at most 16 apps.");
@@ -319,27 +378,38 @@ test("a failed add keeps the sheet open with the reason", async () => {
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Add app" }));
   const addDialog = await screen.findByRole("dialog", { name: "Add an app" });
-  fireEvent.change(within(addDialog).getByRole("textbox"), { target: { value: "Codex" } });
+  const nameInput = within(addDialog).getByRole("textbox");
+  fireEvent.change(nameInput, { target: { value: "Codex" } });
   fireEvent.click(within(addDialog).getByRole("button", { name: "Add app" }));
-  assert.equal(
-    (await within(addDialog).findByRole("alert")).textContent,
-    "You can connect at most 16 apps.",
-  );
+  const alert = await within(addDialog).findByRole("alert");
+  assert.equal(alert.textContent, "You can connect at most 16 apps.");
+  assert.equal(nameInput.getAttribute("aria-invalid"), "true");
+  assert.equal(nameInput.getAttribute("aria-describedby"), alert.id);
   assert.ok(absent(screen.queryByRole("dialog", { name: /^Connect/u })));
 });
 
 test("a name counts characters as Aiden does, so 80 emoji fit and 81 do not", async () => {
   const server = mcpServer({
-    status: { enabled: true, running: true, port: 49400, url: "http://127.0.0.1:49400/mcp" },
+    status: {
+      enabled: true,
+      running: true,
+      port: 49400,
+      url: "http://127.0.0.1:49400/mcp",
+    },
   });
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Add app" }));
   const addDialog = await screen.findByRole("dialog", { name: "Add an app" });
-  const add = within(addDialog).getByRole("button", { name: "Add app" }) as HTMLButtonElement;
+  const add = within(addDialog).getByRole("button", {
+    name: "Add app",
+  }) as HTMLButtonElement;
   const name = within(addDialog).getByRole("textbox");
   fireEvent.change(name, { target: { value: "🤖".repeat(81) } });
   assert.equal(add.disabled, true, "81 characters are too many");
-  assert.match(within(addDialog).getByRole("alert").textContent ?? "", /up to 80 characters/u);
+  const alert = within(addDialog).getByRole("alert");
+  assert.match(alert.textContent ?? "", /up to 80 characters/u);
+  assert.equal(name.getAttribute("aria-invalid"), "true");
+  assert.equal(name.getAttribute("aria-describedby"), alert.id);
   fireEvent.change(name, { target: { value: "🤖".repeat(80) } });
   assert.equal(add.disabled, false, "80 emoji are 160 UTF-16 units but 80 characters");
   fireEvent.click(add);
@@ -352,7 +422,12 @@ test("a name counts characters as Aiden does, so 80 emoji fit and 81 do not", as
 
 test("the page names this computer as the platform does", async () => {
   mcpServer({
-    status: { enabled: true, running: true, port: 49400, url: "http://127.0.0.1:49400/mcp" },
+    status: {
+      enabled: true,
+      running: true,
+      port: 49400,
+      url: "http://127.0.0.1:49400/mcp",
+    },
   });
   mount();
   assert.ok(await screen.findByText("Apps on this Mac connect here."));
@@ -368,7 +443,9 @@ test("revoking an app asks first, and Cancel leaves it connected", async () => {
   assert.match(screen.getByText(/^Added /u).textContent ?? "", /Last used/u);
 
   fireEvent.click(screen.getByRole("button", { name: "Revoke Codex" }));
-  const confirm = await screen.findByRole("alertdialog", { name: "Revoke Codex?" });
+  const confirm = await screen.findByRole("alertdialog", {
+    name: "Revoke Codex?",
+  });
   fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
   await waitFor(() => assert.ok(absent(screen.queryByRole("alertdialog"))));
   assert.equal(server.calls("remote:mcpRevokeApp").length, 0);

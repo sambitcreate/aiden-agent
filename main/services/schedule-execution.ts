@@ -373,11 +373,11 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
         }),
       );
     let chatId = await store.ensureChatId(task.id, create);
-    let chat = await chatStore.get(chatId);
+    let chat = await chatStore.getMeta(chatId);
     if (!chat) {
       await store.clearChatId(task.id, chatId);
       chatId = await store.ensureChatId(task.id, create);
-      chat = await chatStore.get(chatId);
+      chat = await chatStore.getMeta(chatId);
       if (!chat) throw new Error("Could not create the scheduled task's dedicated chat.");
     }
     if (chat) {
@@ -739,7 +739,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
   }
 
   const chatDelivery = createTaskRunChatDelivery({
-    getChat: async (chatId) => (await chatStore.get(chatId)) ?? undefined,
+    getChat: async (chatId) => (await chatStore.getMeta(chatId)) ?? undefined,
     currentTask: (taskId) => store.get(taskId),
     releaseOriginChat: async (taskId, chatId) => {
       if (await store.clearOriginChat(taskId, { expectedChatId: chatId })) {

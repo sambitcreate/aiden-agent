@@ -39,7 +39,7 @@ export async function attachWorkspaceToolOutputs(
       if (!stillCurrent()) throw new Error("Tool output access is no longer active.");
       const [workspace, chat, servers] = await Promise.all([
         configStore.getWorkspace(workspaceId),
-        chatStore.get(chatId),
+        chatStore.getMeta(chatId),
         configStore.listMcpServers(),
       ]);
       if (
