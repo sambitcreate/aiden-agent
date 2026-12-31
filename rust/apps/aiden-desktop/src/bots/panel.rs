@@ -4,7 +4,7 @@
 //! app uses. A change is shown only after the service confirms it; a refusal is shown as one.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_bot_handlers::ipc::RendererDocumentOwner;
@@ -97,6 +97,8 @@ pub struct PanelChanges {
     waiting: Arc<Mutex<ChangedParts>>,
     /// Bots whose settings or access were saved.
     settings: Arc<Mutex<HashSet<String>>>,
+    /// How often a connector came up.
+    connected: Arc<AtomicU64>,
     ui: Arc<OnceLock<UiSender>>,
 }
 
@@ -124,6 +126,18 @@ impl PanelChanges {
         if let Some(ui) = self.ui.get() {
             ui.wake();
         }
+    }
+
+    /// A connector came up: a Bot may be offered its tools now.
+    pub(super) fn add_connected(&self) {
+        self.connected.fetch_add(1, Ordering::SeqCst);
+        if let Some(ui) = self.ui.get() {
+            ui.wake();
+        }
+    }
+
+    pub(super) fn connected(&self) -> u64 {
+        self.connected.load(Ordering::SeqCst)
     }
 
     pub(super) fn take_settings(&self) -> HashSet<String> {

@@ -66,6 +66,11 @@ fn pick(app: &mut AppHarness, picker: &str, model: &str) {
     press(app, picker);
     app.click_starting("option", model);
     app.h.settle();
+    saving_ends(app);
+}
+
+fn saving_ends(app: &mut AppHarness) {
+    app.wait_until("the save", |a| !a.state().bots_ui.advanced.saving);
 }
 
 fn has(model: &str, photos: Option<&str>) -> (Option<String>, Option<String>) {
@@ -99,8 +104,15 @@ fn use_recommended_takes_the_model_for_photos_away_and_is_done() {
     assert_eq!(saved(&app), has("words", Some("eyes")));
     // Without its key that service offers nothing, so the local model is the first one.
     second_service(&mut app, true);
+    press(&mut app, MODEL);
+    app.wait_until("its models to leave the list", |a| {
+        let options = a.h.all_by_role("option");
+        !options.is_empty() && !options.iter().any(|option| option.name().is_some_and(|name| name.starts_with("eyes")))
+    });
+    app.press("Escape");
     app.wait_until("something to change", |a| a.h.by_key(RECOMMENDED).is_some_and(|n| !n.info.disabled));
     press(&mut app, RECOMMENDED);
+    saving_ends(&mut app);
     assert_eq!(saved(&app), has(E2E_MODEL_ID, None));
     assert!(app.h.by_key(RECOMMENDED).expect("the button").info.disabled, "nothing is left to change");
 }

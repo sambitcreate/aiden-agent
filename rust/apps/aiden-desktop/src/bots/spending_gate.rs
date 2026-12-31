@@ -30,8 +30,16 @@ fn refusal(
     owner: &SpendingOwner,
     name: Option<&str>,
 ) -> Result<Option<String>, BotRosterSpendingError> {
-    let bridge = locked(pi_runtime).as_ref().and_then(PiRuntime::usage_limit_bridge);
-    let Some(bridge) = bridge else { return Ok(None) };
+    let Some(pi) = locked(pi_runtime).clone() else { return Ok(None) };
+    refusal_of(&pi, owner, name)
+}
+
+fn refusal_of(
+    pi: &PiRuntime,
+    owner: &SpendingOwner,
+    name: Option<&str>,
+) -> Result<Option<String>, BotRosterSpendingError> {
+    let Some(bridge) = pi.usage_limit_bridge() else { return Ok(None) };
     bridge.limits.spending.refusal(owner, name).map_err(|error| match error.code {
         DispatchErrorCode::Uncertain => BotRosterSpendingError::Uncertain(error.message),
         _ => BotRosterSpendingError::Other(error.message),
@@ -69,6 +77,21 @@ impl BotSpendingStops {
     }
 }
 
+/// A cost that is still unknown refuses nothing.
+fn known(refused: Result<Option<String>, BotRosterSpendingError>) -> Result<Option<String>, String> {
+    match refused {
+        Ok(refused) => Ok(refused),
+        Err(BotRosterSpendingError::Uncertain(_)) => Ok(None),
+        Err(BotRosterSpendingError::Other(message)) => Err(message),
+    }
+}
+
+/// The same check before each request of a Bot's tools, which its session doesn't see. The error says why
+/// the request may not go out.
+pub(super) fn tool_request(pi: &PiRuntime, owner: &SpendingOwner, name: Option<&str>) -> Result<(), String> {
+    known(refusal_of(pi, owner, name))?.map_or(Ok(()), Err)
+}
+
 /// The session's check, before a message is taken and before every model request. A cost that is still
 /// unknown refuses nothing here: the request's own reservation holds it and shows the card.
 pub(super) fn session_refusal(
@@ -83,11 +106,7 @@ pub(super) fn session_refusal(
             None => SpendingOwner::bot(&bot_id),
         };
         let name = bots.get(&bot_id).ok().flatten().map(|bot| bot.name);
-        let refused = match refusal(&pi_runtime, &owner, name.as_deref()) {
-            Ok(refused) => Ok(refused),
-            Err(BotRosterSpendingError::Uncertain(_)) => Ok(None),
-            Err(BotRosterSpendingError::Other(message)) => Err(message),
-        };
+        let refused = known(refusal(&pi_runtime, &owner, name.as_deref()));
         if let Ok(Some(reason)) = &refused {
             stops.keep(&request_ids, reason);
         }
