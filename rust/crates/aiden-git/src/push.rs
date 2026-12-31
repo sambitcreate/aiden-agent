@@ -318,6 +318,30 @@ impl GitService {
         }))
     }
 
+    /// `configuredRemoteSet`: `git remote` also names a remote that has only a push address
+    /// (`remote.<name>.pushurl`), which main does not offer. The old files under `.git/remotes`
+    /// are not in the configuration, so with one of them every name counts.
+    fn remotes_with_an_address(
+        &self,
+        repo: &RepositoryPaths,
+        mut remotes: Vec<String>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<String>, GitError> {
+        let old_files = std::fs::read_dir(repo.common_dir.join("remotes"));
+        if remotes.is_empty() || old_files.is_ok_and(|mut files| files.next().is_some()) {
+            return Ok(remotes);
+        }
+        let listed = self.run(
+            &repo.cwd,
+            &["config", "--null", "--name-only", "--get-regexp", r"^remote\..*\.url$"],
+            &RunOptions { allow_exit_codes: &[1], cancel, ..RunOptions::default() },
+        )?;
+        let named: Vec<&str> =
+            listed.stdout.split('\0').filter_map(|key| key.strip_prefix("remote.")?.strip_suffix(".url")).collect();
+        remotes.retain(|remote| named.contains(&remote.as_str()));
+        Ok(remotes)
+    }
+
     fn inspect_push_capability(
         &self,
         repo: &RepositoryPaths,
@@ -349,6 +373,7 @@ impl GitService {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .collect();
+        let configured_remotes = self.remotes_with_an_address(repo, configured_remotes, cancel)?;
         let mut remote_identities = BTreeMap::new();
         for remote in &configured_remotes {
             if let Some(transport) = self.push_transport_for(repo, remote, cancel)? {

@@ -424,8 +424,15 @@ fn restore_revision<H: ArtifactsPanelHost>(h: &mut H, workspace: &str, page: &st
         dialog.restoring_revision = Some(revision);
         dialog.error = None;
     }
+    // A restore makes a new revision of the page (`refreshAtRevision`).
+    let now = h.artifacts_state().views.iter().find(|view| view.artifact.id == page);
+    let next = now.map(|view| (page.to_owned(), view.artifact.revision + 1));
+    h.artifacts_ui_mut().awaiting = next;
     let result = h.artifacts_restore(workspace, page, revision);
     let ui = h.artifacts_ui_mut();
+    if !matches!(result, Ok(true)) {
+        ui.awaiting = None;
+    }
     let here = ui.history.as_ref().is_some_and(|dialog| dialog.artifact_id == page);
     match result {
         Ok(true) if here => ui.history = None,

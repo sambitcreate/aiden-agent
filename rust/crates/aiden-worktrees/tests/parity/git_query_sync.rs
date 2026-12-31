@@ -289,6 +289,64 @@ fn a_burst_of_agent_tool_results_refreshes_working_tree_reads_at_most_once_per_w
     assert_eq!(h.reads(review), 3, "results inside the window are coalesced into one trailing refresh");
 }
 
+/// ts: read-only built-in tools skip working-tree refreshes while unknown/MCP and legacy names stay conservative
+#[test]
+fn read_only_built_in_tools_skip_working_tree_refreshes() {
+    let mut h = Harness::new();
+    let review = h.mount(&["git-review", "ws-1"]);
+    for name in [
+        "read_file",
+        "list_dir",
+        "list_files",
+        "glob",
+        "grep",
+        "web_search",
+        "web_fetch",
+        "memory_search",
+        "tool_search",
+        "read_tool_output",
+        "vcc_recall",
+    ] {
+        h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": name }));
+        h.emit("chat:tool", json!({ "streamId": "s", "phase": "error", "toolName": name }));
+    }
+    h.tick(TOOL_RESULT_REFRESH_MS);
+    assert_eq!(h.reads(review), 1, "read-only built-in tools do not refresh Git queries");
+
+    h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": "github__create_issue" }));
+    h.tick(0);
+    assert_eq!(h.reads(review), 2, "unknown/MCP tools still trigger working-tree refresh");
+
+    h.tick(TOOL_RESULT_REFRESH_MS);
+    h.emit("chat:tool", json!({ "streamId": "s", "phase": "result" }));
+    h.tick(0);
+    assert_eq!(h.reads(review), 3, "missing tool names stay conservative");
+}
+
+/// ts: workspace:files-touched coalesces with pendingToolRefresh so writes do not double-invalidate 750 ms apart
+#[test]
+fn files_touched_right_after_a_tools_result_do_not_refresh_twice() {
+    let mut h = Harness::new();
+    let review = h.mount(&["git-review", "ws-1"]);
+    let other = h.mount(&["git-review", "ws-2"]);
+
+    h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": "write_file" }));
+    h.tick(0);
+    assert_eq!([h.reads(review), h.reads(other)], [2, 2]);
+
+    // 750 ms later the same write arrives as touched files.
+    h.tick(750);
+    h.emit("workspace:files-touched", json!({ "workspaceId": "ws-1" }));
+    assert_eq!(h.reads(review), 2, "must not invalidate a second time 750 ms after chat:tool");
+
+    // Another write in the same window shares the refresh at its end.
+    h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": "edit_file" }));
+    h.tick(TOOL_RESULT_REFRESH_MS - 751);
+    assert_eq!(h.reads(review), 2);
+    h.tick(1);
+    assert_eq!([h.reads(review), h.reads(other)], [3, 3], "coalesces into the single trailing window refresh");
+}
+
 /// ts: safety-net polling stops while the window is inactive and resumes when it is activated
 #[test]
 fn safety_net_polling_stops_while_the_window_is_inactive_and_resumes_when_it_is_activated() {

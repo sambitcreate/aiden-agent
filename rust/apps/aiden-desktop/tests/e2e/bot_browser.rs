@@ -100,6 +100,13 @@ impl FixtureBrowserEngine {
         self.visit(tab_id, &profile_id, url);
     }
 
+    /// The page's process goes away (`render-process-gone`).
+    fn page_crashes(&self, tab_id: &str) {
+        let params = json!({ "tabId": tab_id, "kind": "gone", "crashed": true });
+        let gone = EngineNavEvent::from_params(&params).expect("a crash").1;
+        self.events.lock().unwrap().entry(tab_id.to_owned()).or_default().push(gone);
+    }
+
     pub(crate) fn hide_elements(&self, hidden: bool) {
         self.hides.store(hidden, Ordering::SeqCst);
     }
@@ -745,6 +752,38 @@ fn text_of(result: &aiden_agent_core::tool::AgentToolResult) -> String {
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// rust-only: main's `crashTimer` runs whatever the window shows; here the window's own looks run it, so a
+/// Bot's page that crashed asks for the next one, also when no browser was on screen since the start.
+#[test]
+fn a_bots_crashed_page_comes_back_while_no_browser_is_on_screen() {
+    const HOME: &str = "bot-home-crashed";
+    let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
+    app.finish_lm_studio_onboarding();
+    let engine = Arc::new(FixtureBrowserEngine::reporting());
+    let installed = Arc::clone(&engine);
+    app.h.update(move |s, _| s.services.browser.set_engine_for_tests(installed));
+    aiden_browser::bot_workspaces::register_bot_browser_workspace(HOME, "bot:crashed").expect("register");
+    let browser = Arc::clone(&app.state().services.browser);
+    let page = format!("{ORIGIN}/page");
+    let opened = browser.create_tab(UserAction::explicit(), HOME, Some(&page), None, None, false).expect("a page");
+    let tab_id = opened.tab_id.expect("a tab");
+    let tab = || browser.get_state(HOME).tabs.into_iter().find(|tab| tab.id == tab_id).expect("the tab");
+    app.pump();
+    assert!(app.state().browser.strip_state.is_none(), "no browser is on screen");
+
+    engine.page_crashes(&tab_id);
+    let mut asked = String::new();
+    app.h.update(|s, tx| {
+        s.browser_live_tick(tx);
+        asked = format!("{tx:?}");
+    });
+    assert!(tab().crashed);
+    let wakes = asked.split_once("wakes: [").and_then(|(_, rest)| rest.split_once(']')).expect("the wakes").0;
+    assert!(wakes.contains("300ms"), "the wakes asked for: {wakes:?}");
+    app.wait_until("the page again", |_| !tab().crashed && tab().error.is_none());
+    aiden_browser::bot_workspaces::forget_bot_browser_workspace("bot:crashed");
 }
 
 /* ───────────────────────── the ported test ───────────────────────── */

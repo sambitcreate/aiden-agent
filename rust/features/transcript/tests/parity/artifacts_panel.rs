@@ -20,9 +20,11 @@ use aiden_markdown::MarkdownTheme;
 use aiden_rune_test::Harness;
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_transcript_core::effects::TranscriptEffect;
+use aiden_ui::toast::{ToastId, ToastSpec, ToastStack};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, text_input};
 
 mod running;
+mod saving;
 mod tab;
 
 fn text_edit(value: &str) -> TextEdit {
@@ -175,6 +177,7 @@ struct PanelHost {
     handed_actions: Vec<AidenUiEvaluatedAction>,
     selected_history: Vec<String>,
     reloads: usize,
+    toasts: ToastStack,
 }
 
 impl PanelHost {
@@ -211,7 +214,17 @@ impl PanelHost {
             handed_actions: Vec::new(),
             selected_history: Vec::new(),
             reloads: 0,
+            toasts: ToastStack::new(),
         }
+    }
+}
+
+impl PanelHost {
+    /// The newest toast: its title and what stands under it.
+    fn toast(&self) -> (String, Option<String>) {
+        let newest = self.toasts.placements().into_iter().min_by_key(|toast| toast.index).expect("a toast");
+        let toast = self.toasts.spec(newest.id).expect("its words");
+        (toast.title.clone(), toast.description.clone())
     }
 }
 
@@ -281,6 +294,13 @@ impl ArtifactsPanelHost for PanelHost {
     }
     fn artifacts_composer_focus_key(&self) -> Option<&str> {
         self.has_composer.then_some("test-composer-input")
+    }
+    fn artifacts_toast(&mut self, toast: ToastSpec, before: Option<ToastId>) -> Option<ToastId> {
+        let now = self.now_ms();
+        Some(match before {
+            Some(before) => self.toasts.replace(before, toast, 60.0, now),
+            None => self.toasts.push(toast, 60.0, now),
+        })
     }
     fn artifacts_select(&mut self, artifact_id: &str, _tx: &mut Tx) {
         self.selected_id = Some(artifact_id.to_owned());
@@ -1358,6 +1378,7 @@ fn button_whose_page_is_waiting_for_approval_does_not_run() {
         },
     )]));
     press_role(&mut h, "button", "Merge #12");
+    assert_eq!(h.state().toast().0, "Allow this page\u{2019}s commands first.");
     assert!(h.by_role("dialog", "Merge pull request").is_none());
     assert!(h.state().runs.is_empty());
 }

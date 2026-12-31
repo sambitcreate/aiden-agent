@@ -35,7 +35,7 @@ For each turn in a workspace folder that belongs to a Git repository, the Rust d
 - Recording never makes a turn fail. It has a time limit (5 seconds before, 10 after); a folder that needs longer is left alone for ten minutes, and its turns have no checkpoint. A plain folder, and a repository that holds the whole home folder, have none either.
 - `aiden serve` records no checkpoints.
 
-Under a reply whose turn changed files, the footer shows how many files and lines changed, and **Rollback**. It asks once more, then puts the files back as they were before the turn: only files that differ are written, and files Git ignores stay. The reply then says **Rolled back**, also after a restart. Neither `HEAD` nor the branch or the staged files move. Chats of another computer, paired phones, and `aiden serve` have no Rollback.
+Under a reply whose turn changed files, the footer shows how many files and lines changed, and **Rollback**. It asks once more, then puts the files back as they were before the turn: only files that differ are written, and files Git ignores stay, also one the turn committed. The reply then says **Rolled back**, also after a restart. Neither `HEAD` nor the branch or the staged files move. Chats of another computer, paired phones, and `aiden serve` have no Rollback.
 
 A rollback overwrites files, so it is refused, with the reason in the footer, unless all of this holds:
 
@@ -45,7 +45,7 @@ A rollback overwrites files, so it is refused, with the reason in the footer, un
 - no file and not `HEAD` changed since the turn ended;
 - no file would be lost that neither state holds: where a file has to come back, there is no folder with an ignored file or a repository in it, and no ignored file stands where one of its folders has to be.
 
-Everything is checked twice: first in that order, then again right before the write, under the lock every change Aiden makes to the repository takes. A file saved in between is seen and kept. A turn that starts meanwhile waits.
+Everything is checked twice: first in that order, then again right before the write, under the lock every change Aiden makes to the repository takes. A file saved in between is seen and kept. A turn that starts meanwhile waits. Quitting stops a rollback that has not written yet and waits up to 20 seconds for one that has, so it never ends halfway.
 
 Where it is refused, **View turn diff** and **Copy reverse patch** are offered instead; they change nothing. A patch holds binary files as well. One over 256 KB, or with text that is not UTF-8, is not copied, and the footer says so.
 

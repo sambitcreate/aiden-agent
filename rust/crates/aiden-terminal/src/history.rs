@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 /// Maximum lines retained in a terminal history file (`terminal-history.ts`).
 pub const MAX_HISTORY_LINES: usize = 5_000;
@@ -303,14 +304,32 @@ pub fn append_history(path: &Path, text: &str) {
 }
 
 /// A workspace's on-disk history log written as PTY output arrives. Appends are cheap; once the
-/// file grows past twice the character cap it is rewritten capped (`capHistory`), as TS caps its
-/// in-memory history once the uncapped tail doubles, so the log stays bounded on disk.
+/// text grows past twice the character cap it is rewritten capped (`capHistory`), as TS caps its
+/// in-memory history once the uncapped tail doubles, so the log stays bounded on disk. A file that
+/// another program emptied, replaced or removed is written again whole. The terminals of one
+/// workspace share one file, and so what is known of it.
+#[derive(Clone, Debug)]
+pub struct HistoryLog(Arc<Mutex<Kept>>);
+
+/// What one log file holds, as far as this process wrote it.
 #[derive(Debug)]
-pub struct HistoryLog {
+struct Kept {
     path: PathBuf,
-    bytes: u64,
+    /// The file's text, read before the first append.
+    text: Option<String>,
+    /// The file as the last write left it.
+    file: Option<FileIdentity>,
     max_lines: usize,
     max_chars: usize,
+}
+
+/// Device, inode and size (`diskFileIdentity`).
+type FileIdentity = (u64, u64, u64);
+
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let file = fs::symlink_metadata(path).ok().filter(fs::Metadata::is_file)?;
+    Some((file.dev(), file.ino(), file.size()))
 }
 
 impl HistoryLog {
@@ -321,25 +340,46 @@ impl HistoryLog {
 
     /// A log at `path` with explicit bounds.
     pub fn with_bounds(path: PathBuf, max_lines: usize, max_chars: usize) -> Self {
-        let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        Self { path, bytes, max_lines, max_chars }
+        static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<Kept>>>>> = LazyLock::new(Mutex::default);
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|_, log| log.strong_count() > 0);
+        if let Some(log) = open.get(&path).and_then(Weak::upgrade) {
+            return Self(log);
+        }
+        let log = Arc::new(Mutex::new(Kept { path: path.clone(), text: None, file: None, max_lines, max_chars }));
+        open.insert(path, Arc::downgrade(&log));
+        Self(log)
     }
 
     /// Appends sanitized text, capping the file when it outgrows twice the character bound.
-    pub fn append(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
+    pub fn append(&self, text: &str) {
+        if !text.is_empty() {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).append(text);
         }
-        append_history(&self.path, text);
-        self.bytes = self.bytes.saturating_add(text.len() as u64);
-        if self.bytes > (self.max_chars as u64).saturating_mul(2) {
-            let capped = fs::read_to_string(&self.path)
-                .map(|raw| cap_history(&raw, self.max_lines, self.max_chars))
-                .unwrap_or_default();
+    }
+}
+
+impl Kept {
+    fn append(&mut self, text: &str) {
+        let known = self.text.get_or_insert_with(|| {
+            self.file = file_identity(&self.path);
+            fs::read(&self.path).map(|raw| String::from_utf8_lossy(&raw).into_owned()).unwrap_or_default()
+        });
+        known.push_str(text);
+        let grown = known.len() > self.max_chars.saturating_mul(2);
+        if grown {
+            *known = cap_history(known, self.max_lines, self.max_chars);
+        }
+        if !grown && self.file.is_some() && file_identity(&self.path) == self.file {
+            append_history(&self.path, text);
+        } else {
+            if let Some(parent) = self.path.parent() {
+                drop(fs::create_dir_all(parent));
+            }
             // Best effort, as TS: a terminal never fails on disk trouble.
-            drop(fs::write(&self.path, &capped));
-            self.bytes = capped.len() as u64;
+            drop(fs::write(&self.path, known.as_bytes()));
         }
+        self.file = file_identity(&self.path);
     }
 }
 
@@ -551,7 +591,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aiden-history-log-{}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         let path = dir.join("terminal-history").join("w.log");
-        let mut log = HistoryLog::with_bounds(path.clone(), 1_000, 100);
+        let log = HistoryLog::with_bounds(path.clone(), 1_000, 100);
         for i in 0..50 {
             log.append(&format!("line {i:03}\n"));
         }
@@ -560,6 +600,25 @@ mod tests {
         assert!(on_disk.ends_with("line 049\n"), "the newest output survives: {on_disk:?}");
         assert!(!on_disk.contains("line 000"), "the oldest output is dropped");
         drop(fs::remove_dir_all(&dir));
+    }
+
+    /// "Terminal history target changed externally." (terminal-history.ts:588): what another program did
+    /// to the file does not cost the history, and two terminals of a workspace do not undo each other.
+    #[test]
+    fn a_log_that_another_program_emptied_is_written_again_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.log");
+        fs::write(&path, "from before\n").unwrap();
+        let (one, two) = (HistoryLog::open(path.clone()), HistoryLog::open(path.clone()));
+        one.append("one\n");
+        two.append("two\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "from before\none\ntwo\n");
+        fs::write(&path, "").unwrap();
+        one.append("three\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "from before\none\ntwo\nthree\n");
+        fs::remove_file(&path).unwrap();
+        two.append("four\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "from before\none\ntwo\nthree\nfour\n");
     }
 
     /// rust-only: a character split across two PTY reads is carried, not replaced with U+FFFD.

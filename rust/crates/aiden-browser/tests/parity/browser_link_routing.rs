@@ -161,6 +161,11 @@ fn model_generated_links_always_prompt_without_remember_unless_cmd_clicked() {
         prompt("https://example.com/", BrowserLinkOpening::Browser, true, CMD),
         Some(LinkRoute::External { .. })
     ));
+    // Rust-only: a mail link asks too, and Aiden's browser cannot open it.
+    assert_eq!(
+        prompt("mailto:hi@example.com", BrowserLinkOpening::Browser, true, PLAIN),
+        Some(LinkRoute::Ask { url: "mailto:hi@example.com".to_owned(), remember: false, in_app: false })
+    );
 }
 
 /// ts: workspace HTML and PDF links preview in Aiden; other files open in Files

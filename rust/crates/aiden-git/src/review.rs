@@ -196,6 +196,14 @@ struct SnapshotCapture {
     symlink_stats: HashMap<String, (String, u64)>,
 }
 
+/// What `reviewSnapshotOnly` returns.
+struct SnapshotOnly {
+    status: crate::parse::ParsedStatus,
+    files: Vec<ReviewEntry>,
+    has_head: bool,
+    snapshot: SnapshotCapture,
+}
+
 /// Normalize a lexical join without touching disk (`path.resolve` + containment check).
 fn lexical_join(root: &Path, relative: &str) -> Option<PathBuf> {
     if relative.is_empty() || relative.contains('\0') || Path::new(relative).is_absolute() {
@@ -407,8 +415,13 @@ impl GitService {
         Ok(SnapshotCapture { complete: true, value: Some(hex(&hash.finalize())), symlink_stats })
     }
 
-    /// `inspectReview`: the whole workspace review plus its authoritative snapshot.
-    pub fn inspect_review(&self, repo: &RepositoryPaths, cancel: Option<&CancelToken>) -> Result<GitReview, GitError> {
+    /// `reviewSnapshotOnly`: which files changed and the review's snapshot, without counting lines or
+    /// asking whether a commit is possible. A file's diff needs no more, and needs it twice.
+    fn review_snapshot_only(
+        &self,
+        repo: &RepositoryPaths,
+        cancel: Option<&CancelToken>,
+    ) -> Result<SnapshotOnly, GitError> {
         let status_args = [
             "-c",
             "status.relativePaths=true",
@@ -431,11 +444,16 @@ impl GitService {
             &RunOptions { allow_exit_codes: &[128], cancel, ..RunOptions::default() },
         )?;
         let snapshot = self.review_snapshot(repo, &status_result.stdout, &files, core_file_mode, cancel)?;
+        Ok(SnapshotOnly { status: parsed_status, files, has_head: head.exit_code == 0, snapshot })
+    }
+
+    /// `inspectReview`: the whole workspace review plus its authoritative snapshot.
+    pub fn inspect_review(&self, repo: &RepositoryPaths, cancel: Option<&CancelToken>) -> Result<GitReview, GitError> {
+        let SnapshotOnly { status: parsed_status, mut files, has_head, snapshot } =
+            self.review_snapshot_only(repo, cancel)?;
         if let Some(hook) = &self.review_fs.after_snapshot {
             hook();
         }
-        let has_head = head.exit_code == 0;
-        let mut files = files;
         let mut stats_seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if has_head {
             let numstat = self.run(
@@ -617,10 +635,8 @@ impl GitService {
             return Err(GitError::new(GitErrorCode::NotRepo, "This workspace is not a Git repository."));
         };
         lexical_workspace_path(&repo.cwd, &input.path)?;
-        let review = self.inspect_review(&repo, cancel)?;
-        if !review.commit.snapshot_complete
-            || review.commit.snapshot.as_deref() != Some(input.expected_snapshot.as_str())
-        {
+        let review = self.review_snapshot_only(&repo, cancel)?;
+        if !review.snapshot.complete || review.snapshot.value.as_deref() != Some(input.expected_snapshot.as_str()) {
             return Err(GitError::new(
                 GitErrorCode::StaleSnapshot,
                 "The working tree changed after this review. Refresh changes before opening the diff.",
@@ -629,12 +645,7 @@ impl GitService {
         let Some(file) = review.files.iter().find(|candidate| candidate.path == input.path) else {
             return Err(GitError::new(GitErrorCode::StaleSnapshot, "That file is no longer part of this review."));
         };
-        let head = self.run(
-            &repo.cwd,
-            &["rev-parse", "--verify", "HEAD"],
-            &RunOptions { allow_exit_codes: &[128], cancel, ..RunOptions::default() },
-        )?;
-        let diff = if file.status == ReviewFileStatus::Untracked || head.exit_code != 0 {
+        let diff = if file.status == ReviewFileStatus::Untracked || !review.has_head {
             self.current_file_patch(&repo, &input.path, cancel)?
         } else {
             let pathspecs: Vec<&str> = file
@@ -666,8 +677,8 @@ impl GitService {
             });
             FileDiff { path: input.path.clone(), patch: result.stdout, binary, truncated: result.truncated }
         };
-        let verified = self.inspect_review(&repo, cancel)?;
-        if verified.commit.snapshot.as_deref() != Some(input.expected_snapshot.as_str()) {
+        let verified = self.review_snapshot_only(&repo, cancel)?;
+        if verified.snapshot.value.as_deref() != Some(input.expected_snapshot.as_str()) {
             return Err(GitError::new(
                 GitErrorCode::StaleSnapshot,
                 "The working tree changed while Aiden prepared this diff. Refresh changes and try again.",

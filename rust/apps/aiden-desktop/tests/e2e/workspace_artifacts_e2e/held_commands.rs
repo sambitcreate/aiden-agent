@@ -201,18 +201,21 @@ fn the_window_answers_while_a_page_button_runs() {
         press(&mut app);
         app.click_key("artifacts-action-run");
         app.wait_until("the command", |a| lines(a, "runs").len() == 1);
-        assert_eq!(notice(&app).as_deref(), Some("Merge\u{2026}"));
+        let said = |app: &AppHarness, words: &str| app.state().live_toasts().iter().any(|toast| toast == words);
+        assert!(said(&app, "Merge\u{2026}"));
         the_window_answers(&mut app, "a");
         press(&mut app);
-        assert_eq!(notice(&app).as_deref(), Some("Another button on this page is still running."));
+        assert!(said(&app, "Another button on this page is still running."));
         assert!(app.h.by_key("artifacts-action-run").is_none(), "the second press asks nothing");
         std::fs::write(file(&app, "pulls.json"), r#"[{ "number": 8 }]"#).unwrap();
         std::fs::remove_file(&hold).unwrap();
-        app.wait_until("what the command said", |a| notice(a).as_deref() == Some("Merged it all"));
+        app.wait_until("what the command said", |a| said(a, "Merge") && a.has_text("Merged it all"));
+        assert!(!said(&app, "Merge\u{2026}"));
         app.wait_until("the page's new data", |a| a.has_text("Pull 8"));
         assert_eq!(lines(&app, "runs").len(), 1);
 
-        // Its answer stays off a page opened meanwhile.
+        // Its answer shows on a page opened meanwhile too.
+        app.wait_for_toasts_to_clear();
         std::fs::write(&hold, "").unwrap();
         press(&mut app);
         app.click_key("artifacts-action-run");
@@ -223,7 +226,7 @@ fn the_window_answers_while_a_page_button_runs() {
         });
         std::fs::remove_file(&hold).unwrap();
         app.wait_until("the command to end", |a| a.state().artifacts_ui.work.action().is_none());
-        assert_eq!(notice(&app), None);
+        app.wait_until("what the command said", |a| said(a, "Merge"));
     });
 }
 
@@ -241,6 +244,35 @@ fn quitting_stops_a_page_button_that_still_runs() {
         let shell = lines(&app, "runs")[0].clone();
         drop(app);
         assert!(!alive(&shell), "the command outlived Aiden");
+    });
+}
+
+/// What a person changed on a page is on disk soon after, and at the latest when Aiden quits.
+#[test]
+fn what_was_changed_on_a_page_survives_a_restart() {
+    on_e2e_thread("artifact-state-quit", || {
+        let (mut app, first, _) = launch();
+        let change = |app: &mut AppHarness, tab: &str| {
+            let (page, state) = (first.clone(), [("tab".to_owned(), json!(tab))].into());
+            app.h.update(|s, _| {
+                s.transcript_ui.visual_states.insert(page, state);
+            });
+        };
+        let kept = |app: &AppHarness| {
+            let pages = app.state().services.artifacts.list_sync(E2E_WORKSPACE_ID).expect("the pages");
+            let page = pages.into_iter().find(|page| page.artifact.id == first).expect("the page");
+            page.artifact
+                .visual
+                .state
+                .and_then(|state| state.get("tab").and_then(|tab| tab.as_str().map(str::to_owned)))
+        };
+        change(&mut app, "one");
+        app.pump();
+        app.advance_clock(500);
+        app.wait_until("the saved state", |a| kept(a).as_deref() == Some("one"));
+        change(&mut app, "two");
+        let app = app.relaunch();
+        assert_eq!(kept(&app).as_deref(), Some("two"));
     });
 }
 
@@ -272,7 +304,7 @@ fn turning_access_off_stops_a_page_button_that_still_runs() {
         turn_access_off(&app);
         assert!(!alive(&lines(&app, "runs")[0]), "the command went on in a workspace that is off");
         app.wait_until("the button to end", |a| a.state().artifacts_ui.work.action().is_none());
-        assert_eq!(notice(&app).as_deref(), Some("Cancelled."));
+        assert!(app.state().live_toasts().contains(&"Cancelled.".to_owned()));
     });
 }
 

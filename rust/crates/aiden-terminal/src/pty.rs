@@ -373,10 +373,10 @@ impl LocalPty {
             Ok(mut child) => {
                 let pid = child.id();
                 *self.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = child.stdin.take();
-                let log = Arc::new(Mutex::new(HistoryLog::open(history_path)));
+                let log = HistoryLog::open(history_path);
                 let ingest = || {
                     let (shared, wake) = (Arc::clone(&self.shared), Arc::clone(&self.wake));
-                    Ingest::new(shared, Arc::clone(&clock), wake, Arc::clone(&log), Arc::clone(&self.watch))
+                    Ingest::new(shared, Arc::clone(&clock), wake, log.clone(), Arc::clone(&self.watch))
                 };
                 if let Some(stdout) = child.stdout.take() {
                     read_stream(stdout, ingest(), Arc::clone(&self.stdin), true);

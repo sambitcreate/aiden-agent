@@ -5,10 +5,50 @@
 //! working-tree edits, and window re-activation for edits made in other apps. The query cache and
 //! its safety-net intervals live in the renderer; this module decides what to invalidate.
 
+use std::collections::BTreeSet;
+
 use aiden_json::Value;
 
 /// Working-tree reads refreshed at most this often from agent tool results.
 pub const TOOL_RESULT_REFRESH_MS: i64 = 5_000;
+
+/// `READ_ONLY_BUILT_IN_TOOLS`: tools that never change a file of the workspace. The old short names,
+/// tools that write and unknown ones (connectors) are not here, so they refresh.
+const READ_ONLY_BUILT_IN_TOOLS: [&str; 33] = [
+    "read_file",
+    "list_dir",
+    "list_files",
+    "glob",
+    "grep",
+    "web_search",
+    "web_fetch",
+    "memory_search",
+    "tool_search",
+    "read_tool_output",
+    "vcc_recall",
+    "compact_context",
+    "ask_user_question",
+    "todo",
+    "list_operation_models",
+    "list_image_references",
+    "classify",
+    "share_image",
+    "display_image",
+    "follow_pull_request",
+    "check_back",
+    "submit_result",
+    "list_projects",
+    "list_mcp_servers",
+    "device_list",
+    "device_open",
+    "device_screenshot",
+    "device_close",
+    "look_at_aiden",
+    "catalog_snapshot",
+    "canvas_read",
+    "canvas_inspect",
+    "design_inspect",
+];
 
 /// Query roots refreshed for a working-tree change: the first element of `queryKeys.git`,
 /// `queryKeys.gitReview` and `queryKeys.gitComparisons` (`renderer/lib/queries.ts`).
@@ -135,13 +175,17 @@ pub struct GitQuerySync {
     tool_refresh_armed: bool,
     /// When the armed tool-result refresh fires (`setTimeout(…, wait)` armed at that moment).
     tool_refresh_due: Option<i64>,
+    /// The armed refresh is for every workspace (`pendingRefreshAll`): tool events name none.
+    refresh_all: bool,
+    /// The workspaces it is for otherwise (`pendingRefreshWorkspaces`).
+    refresh_workspaces: BTreeSet<String>,
     stopped: bool,
 }
 
 impl GitQuerySync {
     /// A fresh subscription (TS `subscribeGitQuerySync`).
     pub fn new() -> Self {
-        Self { last_tool_refresh: i64::MIN, tool_refresh_armed: false, tool_refresh_due: None, stopped: false }
+        Self { last_tool_refresh: i64::MIN, ..Self::default() }
     }
 
     /// A channel event at `now_ms` against the real query cache (`subscribe(channel, handler)` in
@@ -161,28 +205,43 @@ impl GitQuerySync {
                 cache.invalidate_queries(&|query| matches_roots(&REPOSITORY_ROOTS, Some(workspace_id), query));
                 refresh_pull_request_if_stale(cache, Some(workspace_id), now_ms);
             }
-            "chats:settled" | "workspace:files-touched" => {
+            "chats:settled" => {
                 if let Some(workspace_id) = workspace_of(payload) {
                     cache.invalidate_queries(&|query| matches_roots(&WORKING_TREE_ROOTS, Some(workspace_id), query));
                 }
             }
-            "chat:tool" => {
-                let phase = payload.get("phase").and_then(Value::as_str);
-                if phase != Some("result") && phase != Some("error") {
-                    return;
-                }
-                if self.tool_refresh_due.is_some() {
-                    return;
-                }
-                let due = if self.last_tool_refresh == i64::MIN {
-                    now_ms
+            "workspace:files-touched" => {
+                let Some(workspace_id) = workspace_of(payload) else { return };
+                if self.tool_refresh_due.is_none() && self.next_tool_refresh(now_ms) == now_ms {
+                    self.last_tool_refresh = now_ms;
+                    cache.invalidate_queries(&|query| matches_roots(&WORKING_TREE_ROOTS, Some(workspace_id), query));
                 } else {
-                    now_ms.max(self.last_tool_refresh + TOOL_RESULT_REFRESH_MS)
-                };
-                self.tool_refresh_due = Some(due);
+                    self.refresh_workspaces.insert(workspace_id.to_owned());
+                    self.arm_tool_refresh(now_ms);
+                }
+            }
+            "chat:tool" => {
+                let text = |key: &str| payload.get(key).and_then(Value::as_str);
+                if !matches!(text("phase"), Some("result" | "error"))
+                    || text("toolName").is_some_and(|name| READ_ONLY_BUILT_IN_TOOLS.contains(&name))
+                {
+                    return;
+                }
+                self.refresh_all = true;
+                self.arm_tool_refresh(now_ms);
             }
             _ => {}
         }
+    }
+
+    /// The first moment a refresh may follow the last one.
+    fn next_tool_refresh(&self, now_ms: i64) -> i64 {
+        now_ms.max(self.last_tool_refresh.saturating_add(TOOL_RESULT_REFRESH_MS))
+    }
+
+    fn arm_tool_refresh(&mut self, now_ms: i64) {
+        let due = self.next_tool_refresh(now_ms);
+        self.tool_refresh_due.get_or_insert(due);
     }
 
     /// When the armed tool-result refresh is due, if one is armed.
@@ -190,14 +249,19 @@ impl GitQuerySync {
         self.tool_refresh_due
     }
 
-    /// Fires the armed tool-result refresh when it is due at `now_ms`. Tool events carry no
-    /// workspace, so every mounted working-tree read refetches. Returns whether it fired.
+    /// Fires the armed refresh when it is due at `now_ms`. Tool events carry no workspace, so after
+    /// one every mounted working-tree read refetches. Returns whether it fired.
     pub fn fire_tool_refresh<Q: GitQueryCache + ?Sized>(&mut self, cache: &mut Q, now_ms: i64) -> bool {
         match self.tool_refresh_due {
             Some(due) if due <= now_ms && !self.stopped => {
                 self.tool_refresh_due = None;
                 self.last_tool_refresh = now_ms;
-                cache.invalidate_queries(&|query| matches_roots(&WORKING_TREE_ROOTS, None, query));
+                let workspaces = std::mem::take(&mut self.refresh_workspaces);
+                let all = std::mem::take(&mut self.refresh_all);
+                cache.invalidate_queries(&|query| {
+                    matches_roots(&WORKING_TREE_ROOTS, None, query)
+                        && (all || query.workspace_id.is_some_and(|id| workspaces.contains(id)))
+                });
                 true
             }
             _ => false,
@@ -222,6 +286,8 @@ impl GitQuerySync {
         self.stopped = true;
         self.tool_refresh_due = None;
         self.tool_refresh_armed = false;
+        self.refresh_all = false;
+        self.refresh_workspaces.clear();
     }
 
     /// One channel event; unknown channels are ignored.

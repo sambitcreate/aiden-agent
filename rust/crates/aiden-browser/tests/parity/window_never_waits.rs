@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_browser::core_helpers::BrowserActionSource;
 use aiden_browser::engine::{
-    BrowserEngine as _, BrowserEngineError, BrowserHistoryStep, BrowserService, SidecarBrowserEngine, UserAction,
+    BrowserEngine as _, BrowserEngineError, BrowserHistoryStep, BrowserService, NavigateOptions, NavigateReadiness,
+    SidecarBrowserEngine, UserAction,
 };
 use aiden_browser::residency::TabResidency;
 use aiden_browser::types::{BrowserCommandResult, BrowserTab, BrowserViewport, BrowserViewportMode};
@@ -208,6 +210,40 @@ fn an_engine_that_ends_while_a_page_opens_says_so_on_the_tab() {
     let state = stub.service.step_tab(WS, &id, BrowserHistoryStep::Reload { ignore_cache: false }).expect("reload");
     assert!(state.tabs[0].loading && state.tabs[0].error.is_none());
     until("the title", || stub.tab(&id).title == "Article");
+}
+
+/// The engine ended while a page was open, and nothing said so to its tab: Reload and an address typed
+/// into it open a page in a new engine. A tab of another engine than the running one has no page either.
+#[test]
+fn a_tab_whose_engine_ended_opens_its_page_again() {
+    let stub = Stub::new(&format!("{PAGE_AT_ONCE}\n    find) exit 3 ;;\n    navigate) reply \"$started\" ;;"));
+    let end_engine = |tab: &str| {
+        drop(stub.service.find_in_tab(tab, "word", true, false, false));
+        until("the end of the engine", || !stub.engine.is_running());
+    };
+    let pages = || stub.requests().iter().filter(|(method, _)| method == "create_page").count();
+    let (first, second) = (stub.opened(), stub.opened());
+    end_engine(&first);
+    for (tab, opened) in [(&first, 3), (&second, 4)] {
+        let step = BrowserHistoryStep::Reload { ignore_cache: false };
+        let state = stub.service.step_tab(WS, tab, step).expect("reload");
+        let tab_now = state.tabs.iter().find(|t| t.id == *tab).expect("the tab");
+        assert!(tab_now.loading && tab_now.error.is_none(), "{tab_now:?}");
+        until("the page", || !stub.tab(tab).loading && stub.service.tab_residency(tab) == TabResidency::Active);
+        assert_eq!((pages(), stub.tab(tab).title.as_str()), (opened, "Article"));
+    }
+
+    end_engine(&first);
+    let options = NavigateOptions {
+        source: BrowserActionSource::User,
+        readiness: NavigateReadiness::None,
+        timeout_ms: None,
+        signal: None,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    runtime.block_on(stub.service.navigate_command(WS, &second, PAGE, options)).expect("navigate");
+    assert_eq!(pages(), 5);
+    assert!(stub.asked("navigate"));
 }
 
 /// The engine never answers a key: a command that waited for one would take 20 seconds.

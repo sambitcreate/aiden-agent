@@ -347,6 +347,8 @@ pub struct TurnsState {
     pub legacy_chat_streams: HashMap<String, aiden_bot_runtime::bot_pause_steps::LegacyChatStream>,
     /// The chats whose files a rollback puts back now.
     pub(crate) rolling_back: std::collections::HashSet<String>,
+    /// Those rollbacks: what stops one that has not written yet, and what closes once it ended.
+    pub(crate) rollbacks: Vec<(aiden_git::CancelToken, std::sync::mpsc::Receiver<()>)>,
     /// In-flight manual compactions by chat, holding their live `compact_context` timeline.
     pub manual_compacting: BTreeMap<String, Option<GenerationTimeline>>,
     /// The runs behind [`Self::manual_compacting`], for the status line and its Cancel.
@@ -2284,10 +2286,10 @@ impl App {
                 }
             }
             // NOTE R-git2: `chat:tool` results arm the trailing working-tree refresh
-            // (`subscribeGitQuerySync`, at most every five seconds).
-            GenerationEventBody::Tool { phase: ToolPhase::Result | ToolPhase::Error, .. } => {
+            // (`subscribeGitQuerySync`, at most every five seconds), unless the tool only reads.
+            GenerationEventBody::Tool { phase: ToolPhase::Result | ToolPhase::Error, tool_name } => {
                 let now = self.env.clock.now_ms();
-                self.git_queries.on_event("chat:tool", None, now);
+                self.git_queries.tool_ended(&tool_name, now);
             }
             GenerationEventBody::Done(mut end) => {
                 if end.content.is_none() {

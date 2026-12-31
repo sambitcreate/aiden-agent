@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_core::{Clock as _, SystemClock};
+use aiden_feature_transcript::artifacts_panel::artifacts_panel_flush;
 use aiden_kernel::{
     Feature, KernelBuilder, KernelError, KernelHost as _, Slot, TeardownEvent, TeardownOutcome, TeardownStep,
     TeardownWork,
@@ -21,6 +22,7 @@ use crate::environment_ui::files::save::SAVE_WAIT;
 use crate::schedule_runtime::ScheduleUiEvent;
 use crate::subagents_core::STOPPED_HELPERS_BUDGET;
 use crate::subagents_ui::BACKGROUND_RUN_BUDGET;
+use crate::turns::rollback::ROLLBACK_WAIT;
 
 /// `TEARDOWN_ORDER`.
 mod order {
@@ -102,6 +104,11 @@ fn steps() -> Vec<TeardownStep<App>> {
             work(s.file_saves_on_their_way()?)
         })
         .in_group(FILES),
+        // Half of them put back would be neither the turn nor what was there before it.
+        Step::on_worker("files of a turn being put back", order::STORAGE_AND_VOICE, ROLLBACK_WAIT + ms(500), |s| {
+            work(s.rollbacks_on_their_way()?)
+        })
+        .in_group(FILES),
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),
@@ -167,6 +174,7 @@ fn steps() -> Vec<TeardownStep<App>> {
             work(move || design.close_canvas())
         }),
         Step::on_worker("saved pages' commands", order::SUBSYSTEMS, ms(4_000), |s| {
+            artifacts_panel_flush(s);
             let artifacts = Arc::clone(&s.services.artifacts);
             work(move || artifacts.stop_page_work(ms(3_500)))
         })

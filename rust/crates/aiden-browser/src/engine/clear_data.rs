@@ -2,7 +2,7 @@
 //! profile's data, and private sessions. While a profile is being deleted nothing else may open or
 //! change it.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
@@ -50,9 +50,15 @@ pub(super) fn of_profile(profile_id: &str, mut params: serde_json::Value) -> ser
     params
 }
 
-/// `deletingProfiles`: the profiles whose data is being erased.
+/// `deletingProfiles`: the profiles whose data is being erased, and those it began for before.
 #[derive(Default)]
-pub(super) struct DeletingProfiles(Mutex<HashSet<String>>);
+pub(super) struct DeletingProfiles(Mutex<HashMap<String, Deletions>>);
+
+#[derive(Default)]
+struct Deletions {
+    begun: u32,
+    now: bool,
+}
 
 /// The profile counts as being deleted until this goes, however the deletion ends.
 struct Deleting<'a> {
@@ -62,15 +68,25 @@ struct Deleting<'a> {
 
 impl DeletingProfiles {
     fn start<'a>(&'a self, profile_id: &'a str) -> Result<Deleting<'a>, BrowserEngineError> {
-        if self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(profile_id.to_owned()) {
-            return Ok(Deleting { profiles: self, profile_id });
+        let mut profiles = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let deletions = profiles.entry(profile_id.to_owned()).or_default();
+        if deletions.now {
+            return Err(Self::refusal(profile_id));
         }
-        Err(Self::refusal(profile_id))
+        *deletions = Deletions { begun: deletions.begun + 1, now: true };
+        Ok(Deleting { profiles: self, profile_id })
+    }
+
+    /// How many deletions of `profile_id` have begun: a page that finds another number once it is
+    /// open opened across one.
+    pub(super) fn begun(&self, profile_id: &str) -> u32 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(profile_id).map_or(0, |deletions| deletions.begun)
     }
 
     /// An error while `profile_id` is being deleted (`profile()` and `browserSession()`).
     pub(super) fn refuse(&self, profile_id: &str) -> Result<(), BrowserEngineError> {
-        let deleting = self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(profile_id);
+        let profiles = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let deleting = profiles.get(profile_id).is_some_and(|deletions| deletions.now);
         if deleting { Err(Self::refusal(profile_id)) } else { Ok(()) }
     }
 
@@ -86,7 +102,10 @@ impl DeletingProfiles {
 
 impl Drop for Deleting<'_> {
     fn drop(&mut self) {
-        self.profiles.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.profile_id);
+        let mut profiles = self.profiles.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(deletions) = profiles.get_mut(self.profile_id) {
+            deletions.now = false;
+        }
     }
 }
 
@@ -222,6 +241,17 @@ impl BrowserService {
         self.engine().clear_profile_data(&profile_id)?;
         crate::bot_workspaces::forget_bot_browser_workspace(bot_id);
         Ok(())
+    }
+
+    /// Closes a page whose tab went while it opened. What it kept meanwhile goes too: a private
+    /// session's when no other tab uses it, and a profile's whose deletion began after `begun` were
+    /// counted, for its erase may have come before the page's cookies.
+    pub(super) fn close_late_page(&self, tab_id: &str, profile_id: &str, begun: u32) {
+        drop(self.engine().close_page(tab_id));
+        self.clear_private_session_after(&crate::scheduling::lock(&self.inner), profile_id);
+        if self.deleting.begun(profile_id) != begun {
+            drop(self.engine().clear_profile_data(profile_id));
+        }
     }
 
     fn knows_profile(&self, profile_id: &str) -> bool {

@@ -154,20 +154,26 @@ fn a_folder_where_git_always_fails_is_left_alone() {
     app.wait_until("the other branch", |a| branch(a) == Some("other"));
 }
 
-/// The person looks at another workspace while the read after a checkout runs: its answer is
-/// dropped, so coming back within seconds asks again.
-#[test]
-fn a_checkout_seen_while_leaving_the_workspace_shows_on_return() {
+/// The app on a repository with the branches `fix/login` (checked out) and `other`, and a second workspace.
+fn two_workspaces() -> (AppHarness, std::path::PathBuf) {
     let mut app = AppHarness::launch(Options::default().with_workspace("Project").with_workspace("Second"));
     let folder = app.workspace_dir().to_path_buf();
     git(&folder, &["init", "-q", "-b", "fix/login"]);
     commit_file(&folder, "base.txt", "base\n");
     git(&folder, &["branch", "other"]);
     app.finish_lm_studio_onboarding();
-    let reads = Reads::install(&mut app);
     app.with_app(|s| s.enter_workspace(E2E_WORKSPACE_ID));
     git_changed(&mut app);
     app.wait_until("the first branch", |a| branch(a) == Some("fix/login"));
+    (app, folder)
+}
+
+/// The person looks at another workspace while the read after a checkout runs: its answer is
+/// dropped, so coming back within seconds asks again.
+#[test]
+fn a_checkout_seen_while_leaving_the_workspace_shows_on_return() {
+    let (mut app, folder) = two_workspaces();
+    let reads = Reads::install(&mut app);
     mute_watcher(&mut app);
 
     git(&folder, &["checkout", "-q", "other"]);
@@ -180,5 +186,31 @@ fn a_checkout_seen_while_leaving_the_workspace_shows_on_return() {
     app.wait_until("the dropped answer", |a| a.state().git_queries.reading().is_none());
     assert_eq!(branch(&app), None, "the second folder is no repository");
     app.with_app(|s| s.enter_workspace(E2E_WORKSPACE_ID));
+    app.wait_until("the other branch", |a| branch(a) == Some("other"));
+}
+
+/// Another branch is checked out in a terminal while the window shows another workspace for a moment:
+/// nobody watched the first one then, so the answer of seconds ago is no longer good.
+#[test]
+fn a_checkout_made_while_another_workspace_was_open_shows_on_return() {
+    let (mut app, folder) = two_workspaces();
+    mute_watcher(&mut app);
+    app.with_app(|s| s.enter_workspace(&format!("{E2E_WORKSPACE_ID}-2")));
+    app.pump();
+    git(&folder, &["checkout", "-q", "other"]);
+    app.with_app(|s| s.enter_workspace(E2E_WORKSPACE_ID));
+    app.wait_until("the other branch", |a| branch(a) == Some("other"));
+}
+
+/// The one event of a checkout never comes: the window looks again within a minute (`gitSafetyPoll`).
+#[test]
+fn a_checkout_nobody_reports_shows_within_a_minute() {
+    let (mut app, folder) = two_workspaces();
+    mute_watcher(&mut app);
+    git(&folder, &["checkout", "-q", "other"]);
+    app.advance_clock(30_000);
+    app.wait_until("no read under way", |a| a.state().git_queries.reading().is_none());
+    assert_eq!(branch(&app), Some("fix/login"));
+    app.advance_clock(31_000);
     app.wait_until("the other branch", |a| branch(a) == Some("other"));
 }

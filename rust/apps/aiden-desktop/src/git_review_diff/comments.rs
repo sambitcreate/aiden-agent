@@ -152,7 +152,15 @@ fn excerpt(lines: &[&Line]) -> Vec<String> {
 /// picked line again keeps it: Escape and Cancel let it go.
 pub(super) fn on_select(s: &mut App, range: Option<LineRange>, tx: &mut Tx) {
     let view = &mut s.git.diff_view;
-    let Some(range) = range.or(view.comments.lines.as_ref().map(|lines| lines.range)) else { return };
+    let shown = view.comments.lines.as_ref().map(|lines| lines.range);
+    let Some(mut range) = range.or(shown) else { return };
+    // `{ anchorIndex: current.anchorIndex, endIndex }`: every Shift-click goes from the first click.
+    // The list goes from the upper line once the picked lines went up.
+    if tx.mods().shift
+        && let Some(shown) = shown.filter(|shown| shown.file == range.file)
+    {
+        range.start = shown.start;
+    }
     if view.pick(range) {
         tx.focus_when_shown(CARD.note, false);
     }

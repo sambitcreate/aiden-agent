@@ -38,6 +38,10 @@ struct Pages {
     popups: Mutex<Vec<EnginePopup>>,
     /// Aborted the moment a tab's throttling is lifted.
     abort_on_lift: Mutex<Option<BrowserAbortSignal>>,
+    /// Happens while a new page is told how it is shown, and reaches the engine first.
+    before_the_look: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What the page heard last about its throttling.
+    throttled: Mutex<Option<bool>>,
 }
 
 impl Pages {
@@ -140,7 +144,12 @@ impl BrowserEngine for Pages {
             signal.abort("stopped");
         }
         if visible.is_some() {
+            let first = self.before_the_look.lock().unwrap().take();
+            first.into_iter().for_each(|first| first());
             self.note(format!("visible={visible:?}"));
+        }
+        if background_throttling.is_some() {
+            *self.throttled.lock().unwrap() = background_throttling;
         }
         Ok(())
     }
@@ -630,6 +639,25 @@ fn an_abort_while_a_lease_starts_still_gives_it_back() {
     assert!(signal.is_aborted());
     assert!(f.service.background_throttling(&tab), "the aborted lease must not keep the tab unthrottled");
     release();
+}
+
+/// Picture in picture opens while its tab gets a page: the page must not go to sleep behind it.
+#[test]
+fn a_lease_taken_while_a_page_opens_holds_for_that_page() {
+    let f = Fixture::new();
+    let tab = f.hibernated_tab();
+    let (service, id) = (Arc::clone(&f.service), tab.clone());
+    let release = Arc::new(Mutex::new(None));
+    let taken = Arc::clone(&release);
+    *f.engine.before_the_look.lock().unwrap() = Some(Box::new(move || {
+        *taken.lock().unwrap() = Some(service.acquire_background_lease(&id, None).into_release());
+    }));
+    f.service.wake_tab(&tab, false).unwrap();
+    assert!(!f.service.background_throttling(&tab));
+    assert_eq!(*f.engine.throttled.lock().unwrap(), Some(false));
+    let release = release.lock().unwrap().take().expect("the lease");
+    release();
+    assert_eq!(*f.engine.throttled.lock().unwrap(), Some(true));
 }
 
 #[test]
