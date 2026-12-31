@@ -149,7 +149,7 @@ fn device_controls_expose_all_reference_presets_dimensions_aspect_lock_and_rotat
 fn browser_settings_distinguish_global_agent_access_from_the_effective_workspace_override() {
     // Behavioural form of the TS source grep: the workspace select shows the override (not the
     // global default), choosing one sends `agent_access`, the line says what is in effect, and
-    // the global checkbox reflects `defaults.agentAccess === "allow"`.
+    // the global switch reflects `defaults.agentAccess === "allow"`.
     let mut host = with_tab();
     host.ui.settings_open = true;
     if let Some(state) = host.state.as_mut() {
@@ -161,7 +161,7 @@ fn browser_settings_distinguish_global_agent_access_from_the_effective_workspace
     let shown = h.elements().into_iter().filter(|e| e.path.starts_with(&format!("{}/", select.info.path)));
     assert!(shown.filter_map(|e| e.text).any(|t| t == "Off"), "the select shows the workspace override");
     assert!(h.by_label("Aiden browser access is off in this workspace.").is_some());
-    assert!(checkbox_checked(&h, "Allow Aiden to use browsers by default"), "defaults.agentAccess === \"allow\"");
+    assert!(switch_checked(&h, "Allow Aiden to use browsers by default"), "defaults.agentAccess === \"allow\"");
 
     h.click_node(&select);
     let allow = h.by_role("option", "Allow").expect("Allow option");
@@ -180,14 +180,14 @@ fn browser_settings_distinguish_global_agent_access_from_the_effective_workspace
         state.agent_access_allowed = true;
     }
     let h = Harness::mount(host, settings_view, (900.0, 760.0), false);
-    assert!(!checkbox_checked(&h, "Allow Aiden to use browsers by default"));
+    assert!(!switch_checked(&h, "Allow Aiden to use browsers by default"));
     assert!(h.by_label("Aiden browser access is allowed in this workspace.").is_some());
 }
 
 /// Whether the checkbox named `name` is exposed as checked.
-fn checkbox_checked(h: &Harness<PanelHarness>, name: &str) -> bool {
+fn switch_checked(h: &Harness<PanelHarness>, name: &str) -> bool {
     h.tree().as_array().into_iter().flatten().any(|n| {
-        n.get("role").and_then(|v| v.as_str()) == Some("checkbox")
+        n.get("role").and_then(|v| v.as_str()) == Some("switch")
             && n.get("name").and_then(|v| v.as_str()) == Some(name)
             && n.get("states")
                 .and_then(|v| v.as_array())

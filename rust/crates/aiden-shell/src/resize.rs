@@ -189,7 +189,8 @@ pub type DragLens<S> = fn(&mut S) -> &mut Option<ResizeDrag>;
 pub type ResizeHandler<S> = Rc<dyn Fn(&mut S, ResizeEvent, &mut Tx)>;
 
 /// A `role="separator"` divider with `aria-valuenow` (rounded), bounds, orientation, keys and
-/// drags. `child` draws it (a line, a hit area). It takes focus from Tab only.
+/// drags. `child` draws it ([`aiden_ui::components::shell::divider_line`]); the caller sizes and
+/// places the hit area. It takes focus from Tab only, and draws no ring.
 pub fn resize_divider<S: 'static>(
     key: &str,
     label: &str,

@@ -358,14 +358,13 @@ pub(crate) fn send_button<S: 'static>(key: &str) -> Button<S> {
 pub(crate) fn voice_button<S: 'static>(
     key: &str,
     state: BotVoiceInputState,
-    blocked: bool,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
     p: &Pal,
     t: &Type,
 ) -> El {
     let (label, variant, disabled) = match state {
-        BotVoiceInputState::Idle => ("Start voice input", Variant::Transparent, blocked),
-        BotVoiceInputState::Recording => ("Stop voice input", Variant::Accent, blocked),
+        BotVoiceInputState::Idle => ("Start voice input", Variant::Transparent, false),
+        BotVoiceInputState::Recording => ("Stop voice input", Variant::Accent, false),
         BotVoiceInputState::Transcribing => ("Transcribing voice…", Variant::Filled, true),
     };
     Button::<S>::new(key, label)
@@ -411,7 +410,6 @@ pub(crate) fn stop_row<S: 'static>(key: &str, on_press: impl Fn(&mut S, &mut Tx)
 /// The paperclip menu's place: a plain plus at the start of the message box's footer.
 pub(crate) fn attach_button<S: 'static>(
     key: &str,
-    disabled: bool,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
     p: &Pal,
     t: &Type,
@@ -421,7 +419,6 @@ pub(crate) fn attach_button<S: 'static>(
         .icon_only()
         .size(Size::Small)
         .variant(Variant::Transparent)
-        .disabled(disabled)
         .on_press(on_press)
         .build(p, t)
 }

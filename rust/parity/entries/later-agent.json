@@ -275,6 +275,22 @@
     ]
   },
   {
+    "ts": "main/services/agent-command-environment.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.2",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tools/tests/parity/agent_command_environment.rs"
+    ],
+    "reason": "aiden_shared::agent_command_environment. App path: run_command (aiden_tools::coding) and background_job add the defaults themselves; done-when checks, workspace pages, scheduled scripts and the design servers take agentShellCommandEnvironment. Terminals, Git, hooks and connectors get agent_program_env without them (launch_env, every_program_the_app_starts_gets_the_persons_environment).",
+    "portedAgainst": {
+      "commit": "652f186cf9",
+      "sha256": "bdcab487e98a055720f7dc7dbfdae15e06022573429f89404227264adf280de0"
+    }
+  },
+  {
     "ts": "main/services/agent-surface-hooks.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
@@ -1954,14 +1970,15 @@
     "kind": "integration",
     "milestone": "v0.2",
     "status": "ported",
-    "reason": "Every v0.2 case is ported and passes. App path: authorize_mcp_server, background_provider and McpOAuthAuthProvider over the production UreqHttp/fetch policy. The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "reason": "Every v0.2 case is ported and passes. App path: authorize_mcp_server, background_provider and McpOAuthAuthProvider over the production UreqHttp/fetch policy. The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). `aiden mcp login` accepts the same issuers (serve_parity/entra_sign_in.rs).",
     "rust": [
       "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_flow.rs",
-      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_flow/concurrent_sign_ins.rs"
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_flow/concurrent_sign_ins.rs",
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_flow/entra_sign_in.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "186b09ba351d8647bf8fb03cb1f469eebc93869f5635eb0a219f9dc52e733c81"
+      "commit": "652f186cf9",
+      "sha256": "c1cc727ff413fb5977f6526fdc138c823f43c65dc84397a822c3f1e6dcc989a4"
     }
   },
   {
@@ -2027,12 +2044,13 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_session.rs"
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_session.rs",
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_session/entra_issuer.rs"
     ],
-    "reason": "Every v0.2 case is ported and passes. App path: the background provider's refresh/step-up/sign-in-state model and the fetch policy's step-up scope recorder (hook::mcp_oauth_fetch_policy). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
+    "reason": "Every v0.2 case is ported and passes. App path: the background provider's refresh/step-up/sign-in-state model and the fetch policy's step-up scope recorder (hook::mcp_oauth_fetch_policy). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve renews with the same rule (serve_daemon_turns/connector_sign_ins.rs).",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "b466379ad97eeaf388bd0004330e5600b6b11a5d9650696cfa5bb71952a282cd"
+      "commit": "652f186cf9",
+      "sha256": "8747a5b79bab6bf81b34cd14804fde2a449850f0876c9f94ae4cf3fdc5cff8cf"
     }
   },
   {
@@ -3568,8 +3586,8 @@
     ],
     "reason": "Ported 1:1 against the production Rust code, with the two open-file probe cases of v0.75.0.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "f886a1469482ffe189eb4e288ba04449c495563deedb6a56481d3e80cc02791c"
+      "commit": "652f186cf9",
+      "sha256": "587ba1711fef8ec31eeff5cc4d6f340d58840a86c09d8d6ccd6a2a4d619dbb8c"
     }
   },
   {
@@ -4502,11 +4520,12 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs"
+      "rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs",
+      "rust/apps/aiden-desktop/tests/e2e/workspace_panel/divider_edge.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "d134fd3f63d1cf428bbd97d8747bd81f87d3d9c9d866552b208e533a8a447f69"
+      "commit": "652f186cf9",
+      "sha256": "89a7e8d8c3a66dca20264523e25e3c5a974af8b187c1534a02de13b138e89578"
     }
   },
   {

@@ -17,6 +17,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use aiden_fs::path_containment::is_path_inside;
+use aiden_shared::agent_command_environment::agent_shell_command_environment;
 
 use crate::store::SCRIPT_REVIEW_REQUIRED;
 use crate::trigger::validate_script_name;
@@ -520,31 +521,14 @@ fn script_command(script_path: &Path) -> (String, Vec<String>) {
     }
 }
 
-/// Build the sanitized agent command environment: strips `AIDEN_*` credentials
-/// and extends `PATH` on macOS so Homebrew/local interpreters resolve.
-pub fn agent_shell_command_environment(extra: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
-    let snap = aiden_core::EnvSnapshot::capture_all();
-    for (k, v) in snap.iter() {
-        if k.starts_with("AIDEN_") {
-            continue;
-        }
-        env.insert(k.to_string(), v.to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let current_path = env.get("PATH").cloned().unwrap_or_default();
-        let mut parts: Vec<String> = current_path.split(':').filter(|s| !s.is_empty()).map(str::to_string).collect();
-        for required in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin"] {
-            if !parts.iter().any(|p| p == required) {
-                parts.push(required.to_string());
-            }
-        }
-        env.insert("PATH".to_string(), parts.join(":"));
-    }
-    for (k, v) in extra {
-        env.insert(k.clone(), v.clone());
-    }
+/// The environment of a scheduled script (`agentShellCommandEnvironment`), with what the schedule
+/// sets for it on top.
+pub fn script_environment(
+    process: BTreeMap<String, String>,
+    extra: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env = agent_shell_command_environment(process, cfg!(target_os = "macos"));
+    env.extend(extra.iter().map(|(name, value)| (name.clone(), value.clone())));
     env
 }
 
@@ -667,7 +651,9 @@ pub async fn run_scheduled_script(
     }
 
     let (program, args) = script_command(script_path);
-    let env = agent_shell_command_environment(&options.env);
+    let process = aiden_core::EnvSnapshot::capture_all();
+    let process = process.iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+    let env = script_environment(process, &options.env);
 
     let mut cmd = Command::new(&program);
     cmd.args(&args)

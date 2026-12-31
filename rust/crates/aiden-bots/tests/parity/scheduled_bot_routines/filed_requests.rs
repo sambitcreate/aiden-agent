@@ -1,5 +1,6 @@
 //! rust-only: fires whose request Electron v0.75.0 sent in the routine's own conversation file.
 
+use aiden_bots::routine_recovery::RoutineClaimCheck;
 use aiden_bots::scheduled_routines::BotRoutineFiledRequest;
 
 use super::*;
@@ -30,7 +31,7 @@ fn claimed(h: &Harness, filed: BotRoutineFiled) -> (String, String) {
 }
 
 fn filed(outcome: BotRoutineSubmissionOutcome) -> BotRoutineFiled {
-    BotRoutineFiled::Request(BotRoutineFiledRequest { outcome, no_update: false })
+    BotRoutineFiled::Request(BotRoutineFiledRequest { outcome, no_update: false, claims: None })
 }
 
 fn completed(text: &str) -> BotRoutineSubmissionOutcome {
@@ -61,8 +62,10 @@ fn an_answer_in_the_routines_file_is_delivered_once_and_nothing_is_sent() {
 fn a_silent_answer_in_the_routines_file_stays_silent() {
     for (text, no_update) in [("[NO_UPDATE]", false), ("I looked, there is nothing.", true)] {
         let h = Harness::new(None, false, false);
-        let fire =
-            claimed(&h, BotRoutineFiled::Request(BotRoutineFiledRequest { outcome: completed(text), no_update }));
+        let fire = claimed(
+            &h,
+            BotRoutineFiled::Request(BotRoutineFiledRequest { outcome: completed(text), no_update, claims: None }),
+        );
         let (run, told) = recovered(&h, &fire);
         assert_eq!(run.result, "silent", "{text}");
         assert!(told.is_empty());
@@ -162,4 +165,41 @@ fn files_that_cannot_be_asked_now_leave_the_fire_for_later() {
 
     h.session.st.lock().unwrap().filed.insert(fire.1.clone(), known);
     assert_eq!(recovered(&h, &fire).1, ["One urgent message."]);
+}
+
+#[test]
+fn an_answer_in_the_routines_file_that_claims_a_failed_step_worked_says_so() {
+    for text in ["The tests passed.", "[NO_UPDATE]"] {
+        let h = Harness::new(None, false, false);
+        let claims = RoutineClaimCheck { step_ids: vec!["9".into()], tool_names: vec!["run_command".into()] };
+        let request =
+            BotRoutineFiledRequest { outcome: completed(text), no_update: false, claims: Some(claims.clone()) };
+        let fire = claimed(&h, BotRoutineFiled::Request(request));
+        let (run, told) = recovered(&h, &fire);
+        assert_eq!(run.result, "success", "{text}");
+        assert_eq!(told, [format!("{text}\n\nOne step didn't work: run_command. Check the chat.")]);
+        assert_eq!(run.failure.unwrap().code, "unverified_success");
+        assert_eq!(run.claim_check, Some(claims));
+    }
+}
+
+/// A version that sent routines in the Bot's own conversation was closed in the middle of a catch-up.
+#[test]
+fn a_catch_up_that_was_cut_off_in_the_main_conversation_is_answered_and_not_sent_again() {
+    let h = Harness::new(None, false, false);
+    let task = routine(&h);
+    let at = h.now.load(Ordering::SeqCst) - 60_000;
+    let trigger =
+        ScheduledRunTrigger::CatchUp { missed_run_id: "missed-1".into(), missed_at: at, routine_timing: None };
+    let request_id = bot_routine_request_id(&task.id, &trigger);
+    h.session.admit("bot-chef", "Anything new?", &request_id);
+    let run = h.run(&task, None, Some(trigger.clone()));
+    assert_eq!((run.result.as_str(), run.output.as_str()), ("success", "Done."));
+    assert_eq!(h.session.st.lock().unwrap().sends.len(), 1);
+    assert_eq!(h.notifications().len(), 1);
+    // It is written down now, so asking once more does nothing.
+    let again = h.run(&task, None, Some(trigger));
+    assert_eq!(again.reason.as_deref(), Some("duplicate"));
+    assert_eq!(h.session.st.lock().unwrap().sends.len(), 1);
+    assert_eq!(h.notifications().len(), 1);
 }

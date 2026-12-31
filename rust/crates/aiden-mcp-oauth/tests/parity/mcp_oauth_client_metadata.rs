@@ -75,7 +75,7 @@ fn api_key_header_values_accept_a_bearer_token_with_or_without_the_prefix() {
 fn a_registration_endpoint_that_answers_403_to_dynamic_registration_gets_a_readable_error() {
     let forbidden = ClosureHttp(|_: &aiden_mcp_oauth::http::HttpRequest| Ok(HttpResponse::json(403, "Forbidden")));
     let metadata = McpOAuthClientMetadata::new(None, &mcp_oauth_redirect_uri());
-    let raw = register_client(&forbidden, "https://figma.example.test", &metadata, timeout()).unwrap_err();
+    let raw = register_client(&forbidden, "https://figma.example.test", &metadata, None, timeout()).unwrap_err();
     let explained = explain_mcp_oauth_failure(&raw);
     assert!(
         explained.message.contains("only lets approved apps sign in, and it hasn’t approved Aiden"),
@@ -92,7 +92,8 @@ fn a_registration_endpoint_that_answers_403_to_dynamic_registration_gets_a_reada
     let not_found_body = format!("<html>{}</html>", "Not found\n".repeat(500));
     let not_found_http =
         ClosureHttp(move |_: &aiden_mcp_oauth::http::HttpRequest| Ok(HttpResponse::json(404, &not_found_body)));
-    let not_found = register_client(&not_found_http, "https://other.example.test", &metadata, timeout()).unwrap_err();
+    let not_found =
+        register_client(&not_found_http, "https://other.example.test", &metadata, None, timeout()).unwrap_err();
     let other = explain_mcp_oauth_failure(&not_found);
     assert_eq!(
         other.message, "This MCP server rejected OAuth client registration (HTTP 404).",
@@ -105,7 +106,8 @@ fn a_registration_endpoint_that_answers_403_to_dynamic_registration_gets_a_reada
             "{\"error\":\"invalid_client_metadata\",\"error_description\":\"redirect_uris\\nmust be https\"}",
         ))
     });
-    let described = register_client(&described_http, "https://other.example.test", &metadata, timeout()).unwrap_err();
+    let described =
+        register_client(&described_http, "https://other.example.test", &metadata, None, timeout()).unwrap_err();
     assert_eq!(
         explain_mcp_oauth_failure(&described).message,
         "This MCP server rejected OAuth client registration (HTTP 400): redirect_uris must be https"

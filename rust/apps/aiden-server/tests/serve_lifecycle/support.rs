@@ -84,6 +84,13 @@ impl Sandbox {
         Self { _root: root, root_path, agent_dir, socket, lock, wrapper, env, stop_on_drop: false }
     }
 
+    /// The same with these variables of the person.
+    pub fn with_env(mut self, theirs: &[(&str, &str)]) -> Self {
+        let own = self.env.iter().chain(theirs.iter().copied());
+        self.env = EnvSnapshot::from_pairs(own.map(|(name, value)| (name.to_owned(), value.to_owned())));
+        self
+    }
+
     pub fn stop_server_on_drop(&mut self) {
         self.stop_on_drop = true;
     }

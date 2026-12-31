@@ -71,6 +71,8 @@ pub struct SshHostEditorUi {
     pub menu_for: Option<String>,
     /// Host waiting for the Remove confirmation dialog.
     pub remove_confirm: Option<String>,
+    /// The host is being saved or removed: its dialog waits for the answer.
+    pub saving: bool,
     pub test_message: Option<String>,
     pub install_confirm: Option<String>,
     /// The last connection check per host id; an unsaved host's is under the empty id.
@@ -78,6 +80,12 @@ pub struct SshHostEditorUi {
 }
 
 impl SshHostEditorUi {
+    /// Saving or removing failed: the dialog that asked stays open and says why.
+    pub fn failed(&mut self, error: String) {
+        self.saving = false;
+        self.error = Some(error);
+    }
+
     /// What the add and edit dialog holds. A new host's id is made when it is saved; until then any
     /// valid id stands in for it.
     pub fn draft(&self) -> SshDeviceHostDraft {

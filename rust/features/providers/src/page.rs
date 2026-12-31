@@ -564,6 +564,7 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 .gap(12.0)
                 .child(
                     Button::new(manage_key, "Manage")
+                        .aria_label(format!("Manage {}", provider.label))
                         .size(Size::Small)
                         .on_press(move |s: &mut H, tx| dialogs::open_editor(s, edit.clone(), Some(&opener), tx))
                         .build(p, t),

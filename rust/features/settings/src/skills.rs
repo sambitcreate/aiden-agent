@@ -7,7 +7,8 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
 use aiden_ui::components::field::{Density, Focus, ListSearch, input, textarea};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, SubmitOnEnter, alert_dialog,
+    dialog_footer, dialog_footer_explained, dialog_submitting,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge};
@@ -35,6 +36,7 @@ pub const SKILLS_DISCOVERED_HINT_KEY: &str = "settings-skills-discovered-hint";
 pub const SKILLS_DISCOVERED_SEARCH_KEY: &str = "settings-skills-discovered-search";
 /// `LIST_SEARCH_THRESHOLD`: a list earns a search field once it holds more rows than this.
 pub const LIST_SEARCH_THRESHOLD: usize = 8;
+const INSTRUCTIONS_KEY: &str = "settings-skill-editor-instructions";
 const DISCOVERED_HINT: &str = "Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents, .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code plugins named plugin:name.";
 
 /// One configured skill shown in Settings → Skills (`Skill`).
@@ -118,6 +120,8 @@ pub struct SkillsUi {
     pub discovered_query_focused: bool,
     /// The control that opened the editor or the Delete confirmation, for focus return.
     pub opener: Option<String>,
+    /// Why the open dialog's Save or Delete failed; it stays open and says so.
+    pub error: Option<String>,
 }
 
 /// Closes the editor and the Delete confirmation, returning focus to the control that opened
@@ -126,6 +130,7 @@ fn close_dialogs(h: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = &mut h.settings_ui_mut().skills;
     ui.editing = None;
     ui.removing = None;
+    ui.error = None;
     if let Some(opener) = ui.opener.take() {
         tx.focus(opener, true);
     }
@@ -353,6 +358,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     )
                     .child(
                         Button::<H>::new(format!("settings-skill-edit-{}", skill.id), "Edit")
+                            .aria_label(format!(
+                                "Edit {}",
+                                if skill.name.is_empty() { "untitled skill" } else { &skill.name }
+                            ))
                             .variant(Variant::Filled)
                             .size(Size::Small)
                             .reduced(look.m.reduced)
@@ -495,18 +504,44 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     out
 }
 
+/// Save: a failure stays in the editor.
+fn save_editor<H: SettingsHost + 'static>(h: &mut H, tx: &mut Tx) {
+    let Some(ed) = h.settings_ui().skills.editing.clone() else { return };
+    let skill = ConfiguredSkillView {
+        id: ed.id,
+        name: ed.name.text.trim().to_owned(),
+        description: ed.description.text.trim().to_owned(),
+        instructions: ed.instructions.text.clone(),
+        enabled: ed.enabled,
+    };
+    h.settings_ui_mut().skills.error = None;
+    match h.save_skill(&skill) {
+        Ok(()) => close_dialogs(h, tx),
+        Err(err) => {
+            let why = if err.is_empty() { "Couldn’t save this skill." } else { &err };
+            h.settings_ui_mut().skills.error = Some(why.to_owned());
+        }
+    }
+}
+
 fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditorUi, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let title =
         if editor.original_name.is_empty() { "New skill".to_owned() } else { format!("Edit {}", editor.original_name) };
-    let can_save = !editor.name.text.trim().is_empty() && !editor.instructions.text.trim().is_empty();
+    let blocked = if editor.name.text.trim().is_empty() {
+        Some("Enter a skill name to save.")
+    } else if editor.instructions.text.trim().is_empty() {
+        Some("Enter instructions to save.")
+    } else {
+        None
+    };
     let form = dialog_fields(
         "settings-skill-editor-fields",
         vec![
             dialog_field(
                 "settings-skill-editor-name-row",
                 ("Name", None),
-                None,
+                Some("Required."),
                 input(
                     "settings-skill-editor-name",
                     "Name",
@@ -553,7 +588,7 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                 ("Instructions", None),
                 Some("Required. Loaded when the model invokes the skill."),
                 textarea(
-                    "settings-skill-editor-instructions",
+                    INSTRUCTIONS_KEY,
                     "Instructions",
                     &editor.instructions,
                     instr_access::<H>,
@@ -578,35 +613,26 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
     let mut state = DialogState::new();
     state.open = true;
     state.opener = host.settings_ui().skills.opener.clone();
-    let footer = dialog_footer(
+    state.error = host.settings_ui().skills.error.clone();
+    let footer = dialog_footer_explained(
         DialogActions::<H> {
             key: SKILLS_EDITOR_DIALOG_KEY,
             cancel_label: Some("Cancel"),
             confirm_label: Some("Save"),
             confirm_hidden: false,
-            confirm_disabled: !can_save,
+            confirm_disabled: blocked.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_dialogs(host, tx)),
-            on_confirm: Box::new(|h: &mut H, tx: &mut Tx| {
-                let Some(ed) = h.settings_ui().skills.editing.clone() else { return };
-                let skill = ConfiguredSkillView {
-                    id: ed.id,
-                    name: ed.name.text.trim().to_owned(),
-                    description: ed.description.text.trim().to_owned(),
-                    instructions: ed.instructions.text.clone(),
-                    enabled: ed.enabled,
-                };
-                match h.save_skill(&skill) {
-                    Ok(()) => close_dialogs(h, tx),
-                    Err(err) => h.toast_error(if err.is_empty() { "Couldn’t save skill." } else { &err }, None),
-                }
-            }),
+            on_confirm: Box::new(save_editor::<H>),
         },
+        blocked,
         &state,
         p,
         t,
     );
-    dialog(
+    dialog_submitting(
+        blocked.is_none().then(|| SubmitOnEnter::except(save_editor::<H>, |key| key == INSTRUCTIONS_KEY)),
+        None,
         DialogFrame {
             key: SKILLS_EDITOR_DIALOG_KEY,
             title: &title,
@@ -620,8 +646,8 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
         Some(footer),
         |h: &mut H, _tx: &mut Tx| {
             // The modal's own dismissal returns focus to `state.opener`.
-            h.settings_ui_mut().skills.editing = None;
-            h.settings_ui_mut().skills.opener = None;
+            let ui = &mut h.settings_ui_mut().skills;
+            (ui.editing, ui.opener, ui.error) = (None, None, None);
         },
         &look.m,
         p,
@@ -637,20 +663,26 @@ fn delete_skill_dialog<H: SettingsHost + 'static>(host: &H, skill: &ConfiguredSk
     let mut state = DialogState::new();
     state.open = true;
     state.opener = host.settings_ui().skills.opener.clone();
+    state.error = host.settings_ui().skills.error.clone();
+    let confirm_label = state.confirm_label("Delete", "Deleting…");
     let footer = dialog_footer(
         DialogActions::<H> {
             key: SKILLS_DELETE_DIALOG_KEY,
             cancel_label: Some("Cancel"),
-            confirm_label: Some("Delete"),
+            confirm_label: Some(confirm_label),
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
             on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_dialogs(host, tx)),
             on_confirm: Box::new(move |h: &mut H, tx: &mut Tx| {
-                if let Err(err) = h.remove_skill(&id) {
-                    h.toast_error(if err.is_empty() { "Couldn’t remove skill." } else { &err }, None);
+                h.settings_ui_mut().skills.error = None;
+                match h.remove_skill(&id) {
+                    Ok(()) => close_dialogs(h, tx),
+                    Err(err) => {
+                        let why = if err.is_empty() { "Please try again." } else { &err };
+                        h.settings_ui_mut().skills.error = Some(format!("Couldn’t delete this skill: {why}"));
+                    }
                 }
-                close_dialogs(h, tx);
             }),
         },
         &state,
@@ -669,8 +701,8 @@ fn delete_skill_dialog<H: SettingsHost + 'static>(host: &H, skill: &ConfiguredSk
         None,
         footer,
         |h: &mut H, _tx: &mut Tx| {
-            h.settings_ui_mut().skills.removing = None;
-            h.settings_ui_mut().skills.opener = None;
+            let ui = &mut h.settings_ui_mut().skills;
+            (ui.removing, ui.opener, ui.error) = (None, None, None);
         },
         &look.m,
         p,

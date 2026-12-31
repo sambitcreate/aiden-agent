@@ -107,6 +107,7 @@ Measurements captured serially (`--test-threads=1`) on the host machine (note: `
 | `aiden-feature-transcript` `open count=2000` (cold / warm) | Release | `9.54 ms` / `3.21 ms` (`676/676` elements, RSS `41,056 KiB`) | `< 200 ms` | PASS |
 | `aiden-feature-transcript` `stream_400_deltas` (500-msg base) | Debug | first visible `329.77 ms`, median `4.58 ms`, p95 `5.74 ms`, total `1,966.14 ms`, 0 idle wakeups, RSS `50,368 KiB` | first `< 1,000 ms`, p95 `< 40 ms` | PASS |
 | `aiden-feature-transcript` `stream_400_deltas` (500-msg base) | Release | first visible `146.58 ms`, median `1.78 ms`, p95 `2.15 ms`, total `775.02 ms`, 0 idle wakeups, RSS `44,720 KiB` | first `< 400 ms`, p95 `< 16 ms` | PASS |
+| `aiden-feature-transcript` `find_in_2000_messages_while_a_reply_streams` (2026-12-31) | Debug | new query over 2,000 messages `59`–`67 ms`; each streamed word with Find open `5.5 ms` (`3.3 ms` at the 1,000-match limit), before `48`–`49 ms` | no budget: a word costs a tenth of a new query | — |
 | `aiden-feature-composer` `slash_command_performance` (70 queries) | Debug (CI) | `2/2` passed in `1.85 s` total (`p95 < 100 ms` enforced) | `p95 < 100 ms` | PASS |
 
 ---

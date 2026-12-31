@@ -3,11 +3,13 @@
 //! The axe gate becomes the checks the accessibility tree can answer (every control, field and
 //! image has a name; landmarks are named), and each surface's tree is compared with the React
 //! `tree.json` w1-reference-shots captured for the `aiden-<scheme>-14-<size>` variants through
-//! `aiden_rune_test::golden::assert_tree`. When a React reference is missing the old Rust-owned
+//! `aiden_rune_test::golden::assert_scene_tree`. When a React reference is missing the old Rust-owned
 //! snapshot in `rust/parity/reference/desktop/a11y/` is the fallback. The confirm dialog runs
 //! through the kernel's `chat.delete` command (the command palette is not in v0.1). The command
 //! palette (8.2), browser grab chip (8.2 browser) and Settings Agent Slider editor (not an 8.1(5)
 //! page) steps are later surfaces, named in the desktop ledger entry's reason.
+
+mod focus_rings;
 
 use std::path::PathBuf;
 
@@ -122,7 +124,7 @@ fn stable_tree(app: &AppHarness) -> Value {
 }
 
 /// Compares the surface's tree with the React reference (or, when that has not been captured, the
-/// Rust-owned snapshot next to the test), collecting a failure so one wrong surface still reports
+/// Rust-owned snapshot next to the test) but for the rows its `accepted.json` names, collecting a failure so one wrong surface still reports
 /// the others (the TS test collects `problems` the same way).
 #[track_caller]
 fn assert_golden(app: &AppHarness, surface: &str, problems: &mut Vec<String>) {
@@ -136,7 +138,7 @@ fn assert_golden(app: &AppHarness, surface: &str, problems: &mut Vec<String>) {
         .unwrap_or_else(|| Value::Array(Vec::new()));
     let reference = react_reference(surface);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        aiden_rune_test::golden::assert_tree(&actual, &reference, &fallback);
+        aiden_rune_test::golden::assert_scene_tree(actual, surface, &reference, &fallback);
     }));
     if let Err(payload) = outcome {
         let message = payload

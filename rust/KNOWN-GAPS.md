@@ -22,7 +22,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A sign-in window opens in the middle of the screen, not where the page asks. `apps/aiden-browser-engine/src/mac_app.rs`
 - The browser stands still while a sign-in window is dragged, resized or shows a menu. `apps/aiden-browser-engine/src/mac_app.rs`
 - Right-click on a word that is not selected: the menu has no Copy or Quote until text is selected. `features/transcript/src/list.rs`
-- A right-click on a Bot opens the menu at its row, not at the pointer. `features/bots/src/bot_sidebar.rs`
 - Selected text has Rune's paler colour and round corners instead of the system's highlight. `crates/aiden-ui`
 - Text drawn as code outside code blocks, and inline code, stay in Menlo when another code font is chosen in Appearance. `crates/aiden-markdown`, `features/composer/src/views/follow_through_chips.rs`
 - Two prices or a formula with none of `\`, `^`, `_` next to a letter (`2$x$`) stay as typed; so does `$x$` over a line break. `crates/aiden-markdown/src/math.rs`
@@ -36,8 +35,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - An outside edit of `~/.aiden/config.json` shows only after a restart (no edit is lost). `crates/aiden-config/src/watch.rs`
 - Profile offers Save where Electron opens the Mac's share sheet. `D/profile_page.rs`
 - The Bot's message box shows no preview of the words while you dictate, and has no Live button. `features/bots-pages/src/composer_extras.rs`
-- Attach and the microphone are off while a plan or an approval waits in a Bot's chat; a recording that already runs has no Stop button until the card is answered. `features/bots-pages/src/chat_pane_view/composer.rs`
-- A model picked in a Bot's Settings, and "Use recommended", is saved at once; Revert does not take it back. `D/bots/ui.rs`
 - "What I've learned" and Open work open inside the Bot panel instead of in place of the chat. `D/bots/side_panel/views.rs`
 - A Bot has to sign in to its websites again: its browser sign-ins from Electron are not taken over (your own can be imported). `crates/aiden-browser/src/import/electron.rs`
 - On loudspeakers Live can hear itself when a microphone or speaker other than the system's is chosen. `D/live/audio_devices.rs`
@@ -158,14 +155,9 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A Bot with chosen connectors that gets its first message within seconds of a busy start may stop as interrupted; Resume works (as in Electron). `crates/aiden-bots/src/runtime_inventory_lease.rs`
 - A Bot's question with several parts: the part tabs can't be pressed, and an answered part has no check. `features/bots-pages/src/look/question.rs`
 - The recommended answer is not chosen beforehand. `features/bots-pages/src/look/question.rs`
-- With an empty note at a hand-off, Send is on and marks the step done. `features/bots-pages/src/chat_pane_view/composer.rs`
-- The approval buttons keep the keyboard focus from one card to the next. `features/bots-pages/src/chat_pane_view.rs`
-- A swapped "Pasted image.png" in a message sent again can count as the same message, only when the refused one had been recorded after all. `features/bots-pages/src/chat_pane.rs`
 - The Bot's message box gives no sign while files are dragged over it, and takes no quotes or review comments (the latter as in Electron). `features/bots-pages/src/composer_extras.rs`
 - The Connect card shows a plug instead of the app's logo; after one failed Keychain read it stays on Connect until the chat is opened again. `features/bots-pages/src/chat_pane_view/cards.rs`, `crates/aiden-bot-runtime/src/live_projection/cards.rs`
 - Several Connect cards are looked up one after another, so the chat opens later. `crates/aiden-bot-runtime/src/live_projection/cards.rs`
-- "Forget all" closes its question before the answer is there. `D/bots/ui.rs`
-- A memory longer than 500 characters can be typed and is refused on Save. `features/bots-pages/src/memory_page/view.rs`
 - Open work and Bot messaging stay usable while their list is read again, so a quick second press is refused. `D/bots/side_panel`
 - The "Clear" section of a Bot's Settings is empty. `features/bots-pages/src/advanced.rs`
 - A Custom Bot saved before v0.31 can't save its access; choose "Use everything" or make a new Bot (as in Electron). `crates/aiden-bots/src/capability/bindings.rs`
@@ -183,20 +175,15 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Look: the row menu does not show the bubble's shortcut, a working Bot's line has no shimmer, own messages are up to 512 px wide in a narrow column, the plan joins its count with a dot, Stop beside a routine is a filled button, and the box is not tinted while it has the keyboard. `features/bots/src/bot_sidebar.rs`, `features/bots-pages/src`
 - The page of a Bot whose chat is in a bubble was never compared with Electron's. `features/bots/src/bot_bubble_card.rs`
 - Bots on a paired computer: Find counts addresses behind links, and there is a Find button that Electron lacks. `features/bots-pages/src/remote_bot_chat_view.rs`
-- Leaving a paired Bot's chat while an old message is only looked at with the up arrow saves it as the draft. `D/bots/ui.rs`
-- The access card of a paired Bot is answered without its number, so a press in the frame in which it changes could reach the next one. `features/bots-pages/src/remote_bot_chat_view.rs`
 
 ## Routines and scheduled tasks
 
 - A failed or cut-off routine reads "The Bot was interrupted…" instead of the real cause. `crates/aiden-bot-runtime/src/bot_session_service/routine_sessions.rs`
 - While a routine's own file can't be read, its event runs, retries and catch-ups are refused and reported. `crates/aiden-bots/src/scheduled_routines.rs`
-- An answer found again after a crash is delivered without the check for unproven claims. `crates/aiden-bots/src/scheduled_routines/filed.rs`
-- A catch-up cut off by an update can run a second time. `crates/aiden-bots/src/scheduled_routines.rs`
-- A routine can still start just after its Bot was paused (as in Electron). `crates/aiden-bot-runtime/src/bot_session_service.rs`
 - After a crash while a routine is deleted, its folder stays until the Bot is deleted. `crates/aiden-bots/src/scheduled_routines.rs`
 - A blocked run's card is not linked to its routine and stays after a good run. `crates/aiden-bot-runtime/src/bot_execution.rs`
 - Phones and paired computers are not told which routines run now (nor does v0.75.0 tell them). `crates/aiden-remote-server`
-- Find sources for a task can't be stopped, hides the connector's own reason, and its answer lands in whatever editor is open. `D/scheduled_ext/view.rs`, `D/schedule_runtime/connectors.rs`
+- Find sources for a task can't be stopped and hides the connector's own reason. `D/schedule_runtime/connectors.rs`
 - A task that watches Mail does not ask for its source again after the sign-in changed. `D/schedule_runtime/connectors.rs`
 - Find sources asks a Composio connector whose address was changed and says "Restore the trusted Composio preset." `crates/aiden-schedule/src/connector_discovery.rs`
 - A code check runs its connector calls one after another, so many slow calls end at 30 s. `crates/aiden-schedule/src/script.rs`
@@ -208,8 +195,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A page shown by a run without a window in a design chat is still placed on the canvas. `D/turns/post_turn.rs`
 - A command of a run without a window still finds the device helper of an earlier turn. `D/turns/tools.rs`
 - A watch that finds nothing new rewrites `event-routines.json` each time. `crates/aiden-bot-routine-events/src/store.rs`
-- Running the Calendar check or the connection inspection in Settings replaces a record of a newer Aiden. `D/hosts/settings.rs`
-- A Pause in the same microseconds as a goal's next round is overwritten. `crates/aiden-goals/src/loop_engine.rs`
 
 ## Browser
 
@@ -245,6 +230,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The coloured preview of a file whose text changes underneath can stay old until the next frame; the same path in two workspaces keeps the preview and Review's comments. `D/environment_ui/files/preview.rs`, `D/git_review_diff/mod.rs`
 - A long Markdown file in Files is drawn as one piece (not measured). `D/environment_ui/files/markdown_preview.rs`
 - Terminal: its saved history is not written again after another program emptied the file, and on a very busy Mac a terminal ends at an update. `crates/aiden-terminal/src/history.rs`
+- Terminal: with many or long tab names the row of tabs does not scroll sideways; the last tabs run under the buttons. `features/terminal/src/view.rs`
 - A saved page: changes made just before switching to another workspace's chat are not on disk after a restart. `features/transcript/src/artifacts_panel.rs`
 - An older version of a saved page does not read its sources again until Refresh. `features/transcript/src/artifacts_panel.rs`
 - A saved page's Refresh does not turn, a result stands as a line instead of a toast, and a workspace file of more than 20,000 lines is refused (Electron: 50,000). `features/transcript/src/artifacts_panel/view.rs`, `crates/aiden-artifacts/src/file_policy.rs`

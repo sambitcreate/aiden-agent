@@ -353,8 +353,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "8d213e1db176ee478eda3e4125d597faae16540627552f6ca3ba9e60f30c0dc7"
+      "commit": "652f186cf9",
+      "sha256": "e5646775b57fe291fda993074d563e72e889c592536c01144cec0738df0be949"
     },
     "rust": [
       "rust/features/browser/tests/parity/browser_settings.rs"
@@ -676,8 +676,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "29a4befafadc648337aba6de719897b0745220a9419bc96d26b5fc27080e0f74"
+      "commit": "652f186cf9",
+      "sha256": "a79e931a50ccc84899599375f9084bd83f1700537bba3ee20b975029cda8a9fa"
     }
   },
   {
@@ -818,8 +818,8 @@
       "rust/features/settings/tests/parity/gemini_live_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "ca08e40b3fdd2581fa791a850a81f2a1c58cc8a22803583391840bfacb07620c"
+      "commit": "652f186cf9",
+      "sha256": "7798ccc6238d25a5d0ba48df7673121340482b49db2b3a28ee57f5a054ca3e7e"
     }
   },
   {
@@ -867,8 +867,8 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "fc6a151da29bc4c26f1c768d974b3ee1d76dfbc92ba793e48070692b43bb3d09"
+      "commit": "652f186cf9",
+      "sha256": "be9a85b2174b2df4d2490b0caae11013e843b86f7f47fdb9799855242eadc9c6"
     }
   },
   {
@@ -943,8 +943,8 @@
       "rust/features/voice/tests/parity/local_voice_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "164833b3eae37b48d64199fad7787dae6a4c76bdefb6f56064f22c3d01348066"
+      "commit": "652f186cf9",
+      "sha256": "ed625849a54b93c5bcb7ea10981cb04cdac6a51b653a56c00b112322749ebd69"
     },
     "reason": "Ported in aiden_feature_voice::local_voice and wired into aiden-desktop Settings -> Voice & Speech."
   },
@@ -1168,8 +1168,8 @@
       "rust/features/scheduled/tests/parity/scheduled_tasks_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "aa7ee8883b9c5e3aa9c2518178fa70949bdc9f3c93d9fb14c6400cb8c1a7613c"
+      "commit": "652f186cf9",
+      "sha256": "8b4b56ffc03f0d83627f8b3bc63fecb4730d5180ca24592348c8b28b86cdc7d8"
     }
   },
   {
@@ -1243,8 +1243,8 @@
     ],
     "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "d17b45c0997134529260a7962509dc57a560c0f7b2cf44e735a0e8746677a26a"
+      "commit": "652f186cf9",
+      "sha256": "7bce5947c58a88a04118863d73e7faca5c592c910bedf6612cbcbf2e0b622033"
     },
     "excludedCases": [
       {
@@ -1282,8 +1282,8 @@
     ],
     "reason": "Both TS cases ported (features/settings subagent_agent_detail_sheet) and pass. Desktop host is real end to end: custom-agent approve/revoke via agent_discovery + trust store (O-subui4), and since O-subui5 refinement view/suggest/apply/rollback/clear delegate to apps/aiden-desktop/src/subagent_refinements.rs over aiden_subagents::refinements (store + one tool-free model call with spending/usage recording).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "9dcd043641cd4979785d4f4d7113161f2f39d234d1804841d50239c8822fadcc"
+      "commit": "652f186cf9",
+      "sha256": "c343b5cfae41a03b8407c0af05e778304795728ff8054d36cc2ca8b233f4ea08"
     }
   },
   {
@@ -1297,8 +1297,8 @@
       "rust/features/settings/tests/parity/subagent_agents_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "eb0ff59d5ba5cf47c110824db5e589a7261810eacef8d0ffb5152e5c5994c44c"
+      "commit": "652f186cf9",
+      "sha256": "ac1e9d5f44d751d1a27e766def165fbfebefda9ef4a0c1a14c5999bc4b0dd93b"
     }
   },
   {
@@ -1329,8 +1329,8 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings::subagents, wired into desktop SettingsHost.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "f60ac5feb793f37cf5a5036d44b6f833e9b78263a75e15f50ba166c7ffb54452"
+      "commit": "652f186cf9",
+      "sha256": "3454513f0a6181d7b229b5f80bb415bc1659354bffdc75ffa3884558c93f7e96"
     },
     "excludedCases": [
       {
@@ -1399,8 +1399,8 @@
     ],
     "reason": "aiden_feature_settings::web_search::web_page::web_page_settings mounted in Settings -> Web Search overview and wired to desktop SettingsHost web_fetch_* methods; all 9 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "e8da33326af808216cec0ee5e230f4567b9845e043c8d654957f59239ee2aeee"
+      "commit": "652f186cf9",
+      "sha256": "4fd264119de5501562c512a4640a10830d99d63e4737c80a2d46aaff98bfe1db"
     }
   },
   {

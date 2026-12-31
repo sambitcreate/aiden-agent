@@ -57,6 +57,12 @@ The composer shows a **N in background** chip while jobs run. Its list shows eac
 
 On Aiden On The Go for iPhone and Android, a workspace chat shows the same **N in background** chip when the phone is paired with a Mac that runs background jobs. Its list shows each job's state and its addresses as text ("localhost:5173 on your Mac", since they are addresses on the Mac), and **Stop** ends one. A job stopped after its chat went quiet reads **Stopped after the chat went quiet** (revision 63); an older phone shows it as **Stopped**. See "Background jobs on phones, revision 49" and "Stopped after the chat went quiet, revision 63" in the [Aiden Remote API](aiden-remote-api-v1.md).
 
+### Commands have nobody to ask
+
+A command that the agent runs has no terminal, so nobody can leave a pager, close an editor or type a password for it. Aiden therefore sets `TERM=dumb`, `NO_COLOR=1`, an empty `COLORTERM`, `PAGER`, `GIT_PAGER` and `GH_PAGER` to `cat`, `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR` to `false`, `GIT_TERMINAL_PROMPT=0`, `DEBIAN_FRONTEND=noninteractive`, `CARGO_TERM_PROGRESS_WHEN=never`, `PIP_NO_INPUT=1` and `PIP_PROGRESS_BAR=off` for it (`NON_INTERACTIVE_SHELL_ENV`). They replace what your own shell says. A command can still set each of them for itself, as in `GIT_EDITOR=true git rebase --continue`.
+
+This holds for `run_command` in chats, for Bots and helpers with coding tools and under `aiden serve`, and for background jobs, the checks that say when work is done, scheduled scripts, page commands and the design preview's servers. A terminal in Aiden keeps your own settings.
+
 ## Following a pull request
 
 Type `/follow` in a chat whose pull request chip shows a pull request, or ask the agent: its `follow_pull_request` tool follows the chat's pull request or one it names by URL. When you ask the agent to finish, see through or merge work that lives in a pull request, it follows the pull request on its own after it opens or pushes to it, then ends its answer instead of waiting on GitHub.

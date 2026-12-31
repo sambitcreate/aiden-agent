@@ -72,6 +72,24 @@ fn a_memory_deleted_before_another_bot_opens_leaves_its_own_bot() {
     assert_eq!(saved(&app, "bot-reader"), ["Likes long books."]);
 }
 
+/// `erase` (renderer/main/bots/bot-memory-page.tsx:404): the question stays until the answer is there.
+#[test]
+fn forget_all_keeps_its_question_open_until_it_is_done() {
+    let mut app = planner();
+    remember(&app, "Prefers short answers.");
+    open_panel(&mut app);
+    app.click_key("bot-overview-memory");
+    app.wait_until("the entry", |a| a.has_text("Prefers short answers."));
+    app.click_key("bot-memory-forget-all");
+    app.wait_until("the question", |a| a.h.all_by_role("alertdialog").len() == 1);
+    let confirm =
+        app.h.all_by_role("button").into_iter().rfind(|b| b.name() == Some("Forget all")).expect("the button");
+    app.h.click_node(&confirm);
+    assert_eq!(app.h.all_by_role("alertdialog").len(), 1, "it waits for the answer");
+    app.wait_until("the answer", |a| a.h.all_by_role("alertdialog").is_empty() && a.has_text("Memory cleared"));
+    assert!(saved(&app, BOT_ID).is_empty());
+}
+
 fn entry_id(app: &AppHarness, words: &str) -> String {
     let entries = app.state().services.bots.runtime.memory.view(BOT_ID).unwrap().user.entries;
     entries.into_iter().find(|entry| entry.text == words).expect("the entry").id

@@ -4,15 +4,17 @@ use aiden_feature_scheduled::host::{
     KeepAwakeStatusView, ScheduledLook, ScheduledSaveError, ScheduledSettingChange, ScheduledSettingsHost,
     ScheduledSettingsPageState,
 };
-use aiden_feature_scheduled::settings_page::{NEW_TASK_DEFAULTS_KEY, TIMEZONE_KEY, keep_awake_status_line, page};
+use aiden_feature_scheduled::settings_page::{
+    NEW_TASK_DEFAULTS_KEY, TIMEZONE_KEY, keep_awake_status_line, overlays, page,
+};
 use aiden_rune_test::Harness;
-use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskSettings};
+use aiden_schedule::types::{ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskSettings};
 use aiden_ui::{Pal, Type};
 
 struct MockSettingsHost {
     state: ScheduledSettingsPageState,
     patches: Vec<String>,
-    /// Why the next Default timezone or Bot routine keep-awake save fails.
+    /// Why the next delete, Default timezone or Bot routine keep-awake save fails.
     refuses: Option<&'static str>,
 }
 
@@ -82,6 +84,13 @@ impl ScheduledSettingsHost for MockSettingsHost {
     }
     fn scheduled_settings_open_tasks_view(&mut self) {}
     fn scheduled_settings_retry(&mut self) {}
+    fn scheduled_settings_delete_task(&mut self, task_id: String) -> Result<(), String> {
+        if let Some(cause) = self.refuses.take() {
+            return Err(cause.to_owned());
+        }
+        self.state.tasks.retain(|task| task.id != task_id);
+        Ok(())
+    }
 }
 
 fn look() -> ScheduledLook {
@@ -301,4 +310,35 @@ fn a_bot_routine_keep_awake_change_that_does_not_save_can_be_retried() {
     assert_eq!(h.state().patches, ["keepAwakeForBotRoutines:true", "keepAwakeForBotRoutines:true"]);
     assert!(crate::support::is_checked(&h, "switch", ROUTINES));
     assert!(h.all_by_role("alert").is_empty());
+}
+
+/// ts: Delete scheduled task AlertDialog stays open while deleting and surfaces an inline alert on failure
+#[test]
+fn deleting_a_scheduled_task_stays_open_until_it_is_deleted_and_says_why_it_is_not() {
+    const QUESTION: &str = "Delete this scheduled task?";
+    let mut host = MockSettingsHost::new(KeepAwakeStatusView::default());
+    host.refuses = Some("Schedule locked");
+    host.state.tasks =
+        vec![ScheduledTask { id: "nightly".into(), name: "Nightly summary".into(), ..ScheduledTask::default() }];
+    let both = |s: &MockSettingsHost, _: &mut rune::Cx<MockSettingsHost>| {
+        let over = |el| rune::el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(el);
+        let questions = overlays(s, &look().with_viewport((720.0, 1600.0)));
+        rune::el().w_full().h_full().child(page(s, &look())).children(questions.into_iter().map(over))
+    };
+    let mut h = Harness::mount(host, both, (720.0, 1600.0), false);
+    crate::support::click_named(&mut h, "button", "Delete Nightly summary");
+
+    // While the delete runs the question can't be pressed again or left.
+    h.update(|s, _| s.state.remove_dialog.busy = true);
+    assert!(crate::support::is_disabled(&h, "button", "Deleting…"));
+    h.press("Escape");
+    assert!(h.by_role("alertdialog", QUESTION).is_some());
+    h.update(|s, _| s.state.remove_dialog.busy = false);
+
+    crate::support::click_named(&mut h, "button", "Delete");
+    assert!(h.by_role("alertdialog", QUESTION).is_some());
+    assert!(h.by_role("alert", "Couldn’t delete this scheduled task: Schedule locked").is_some());
+    crate::support::click_named(&mut h, "button", "Try again");
+    assert!(h.by_role("alertdialog", QUESTION).is_none());
+    assert!(h.state().state.tasks.is_empty());
 }
