@@ -171,7 +171,7 @@ rust/crates/aiden-git/tests/parity/git_mutations.rs 1973
 rust/crates/aiden-github/tests/parity/chat_pull_request_service.rs 1561
 rust/crates/aiden-github/tests/parity/pull_request_follows.rs 1682
 rust/crates/aiden-goals/tests/parity/goal_loop.rs 1831
-rust/crates/aiden-hooks/tests/parity/hook_service.rs 1800
+rust/crates/aiden-hooks/tests/parity/hook_service.rs 1762
 rust/crates/aiden-keymap/src/commands.rs 1688
 rust/crates/aiden-live/src/assistant_live_controller.rs 3421
 rust/crates/aiden-live/src/gemini_live/protocol.rs 2445

@@ -7,56 +7,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_hooks::{
-    HookChange, HookChangeReason, HookCommandHandler, HookDefinition, HookDispatchContext, HookDispatcher, HookDraft,
-    HookEvent, HookOrigin, HookPayload, HookPermissionDecision, HookProposalInput, HookRawRun, HookRunFn,
-    HookRunResultKind, HookScope, HookScriptCoverage, HookService, HookServiceDeps, HookSource, HookStatus,
-    HookTestTarget, hook_scopes_for, interpret_hook_run, recheck_scripts_before_run,
+    HookChange, HookChangeReason, HookCommandHandler, HookDefinition, HookDispatcher, HookDraft, HookEvent, HookOrigin,
+    HookPayload, HookPermissionDecision, HookProposalInput, HookRawRun, HookRunFn, HookRunResultKind, HookScope,
+    HookScriptCoverage, HookService, HookServiceDeps, HookSource, HookStatus, HookTestTarget, interpret_hook_run,
+    recheck_scripts_before_run,
 };
 use serde_json::{Value, json};
-use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-struct Fixture {
-    _dir: TempDir,
-    base: String,
-    root: String,
-    workspace: String,
-    scopes: Vec<HookScope>,
-    context: HookDispatchContext,
-}
+mod failed_writes;
+mod fixture;
 
-impl Fixture {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = fs::canonicalize(dir.path()).expect("realpath").to_string_lossy().into_owned();
-        let root = Path::new(&base).join("profile/hooks").to_string_lossy().into_owned();
-        let workspace = Path::new(&base).join("repo").to_string_lossy().into_owned();
-        fs::create_dir_all(&workspace).expect("mkdir");
-        let scopes = hook_scopes_for(Some(&workspace), None, Some("chat-1"));
-        let context = HookDispatchContext {
-            scopes: scopes.clone(),
-            cwd: workspace.clone(),
-            session_id: "chat-1".to_owned(),
-            idempotency_key: None,
-            signal: None,
-            report_async: None,
-        };
-        Self { _dir: dir, base, root, workspace, scopes, context }
-    }
-
-    async fn create(&self, run: Option<HookRunFn>, env: Option<BTreeMap<String, String>>) -> HookService {
-        let mut deps = HookServiceDeps::new(Path::new(&self.root).to_path_buf(), Path::new(&self.base).to_path_buf());
-        deps.env = env.unwrap_or_else(|| {
-            let mut m = BTreeMap::new();
-            m.insert("PATH".to_owned(), "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_owned());
-            m
-        });
-        deps.run = run;
-        let svc = HookService::new(deps);
-        svc.load().await.expect("load");
-        svc
-    }
-}
+use fixture::Fixture;
 
 fn raw_run() -> HookRawRun {
     HookRawRun {
@@ -467,27 +429,6 @@ async fn pause_all_and_env_disable_stop_every_hook() {
         .is_err()
     );
     assert_eq!(runs.load(Ordering::SeqCst), 1);
-}
-
-/// Rust only: main keeps the new state in memory when the write fails (`hook-trust-store.ts:159-162`).
-#[tokio::test]
-async fn a_pause_or_switch_that_cannot_be_stored_stays_as_it_was() {
-    let f = Fixture::new();
-    let service = f.create(None, None).await;
-    let hook = service
-        .save_hook(prop_input(HookScope::Global, "Stop", json!({ "type": "command", "command": "./check.sh" })))
-        .await
-        .expect("save")
-        .expect("the hook");
-    // A folder where the file belongs takes no write.
-    let file = Path::new(&f.root).join("hooks-trust.json");
-    fs::remove_file(&file).expect("the stored approvals");
-    fs::create_dir_all(file.join("in the way")).expect("folder");
-    assert!(service.set_paused(true).await.is_err());
-    assert!(service.set_enabled(&hook.id, false).await.is_err());
-    let list = service.list_hooks(None).await.expect("list");
-    assert!(!list.paused);
-    assert_eq!(list.hooks[0].status, HookStatus::Active);
 }
 
 /// ts: hooks, approvals, flags and pause survive a restart
