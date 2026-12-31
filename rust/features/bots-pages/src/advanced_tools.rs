@@ -50,6 +50,8 @@ pub struct BotToolsState {
     pub files: Vec<BotFilesRow>,
     /// "Disable a tool" is open.
     pub picking: bool,
+    /// They were not read yet.
+    pub loading: bool,
     /// They could not be read, and why.
     pub error: Option<String>,
 }

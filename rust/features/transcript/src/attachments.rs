@@ -650,9 +650,10 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
                 .key(format!("{IMAGE_FULL_VIEW_KEY}-status"))
                 .role("status")
                 .live_region(rune::LiveRegion::Polite)
-                .w(0.0)
-                .h(0.0)
-                .clip_x(),
+                .absolute(0.0, 0.0)
+                .w(1.0)
+                .h(1.0)
+                .clip_rounded(0.0),
         );
     }
     body = body.child(stage);
@@ -855,11 +856,12 @@ mod tests {
             ])),
         );
         host.reduced = true;
+        host.dark = true;
         host.images.insert("img-1".to_owned(), Some(solid_image(4, 4)));
         host.images.insert("img-2".to_owned(), Some(solid_image(6, 6)));
         crate::sync(&mut host);
 
-        let mut h = Harness::mount(host, |s, cx| crate::view(s, cx), (900.0, 600.0), false);
+        let mut h = Harness::mount(host, |s, cx| crate::view(s, cx), (900.0, 600.0), true);
         let first_preview = h.by_role("button", &crate::strings::open_preview("first.png")).expect("first preview");
         h.click_node(&first_preview);
         h.settle();
@@ -868,6 +870,15 @@ mod tests {
         let exp = h.state().ui.expanded_image.as_ref().expect("expanded image");
         assert_eq!(exp.gallery.len(), 2, "deduplicates repeated image id");
         assert_eq!(exp.active_index, 0);
+
+        // Its place among the images is told, not drawn.
+        let line = h.by_key(&format!("{}-status", super::IMAGE_FULL_VIEW_KEY)).expect("the live line");
+        assert_eq!(line.name().or(line.info.text.as_deref()), Some("1 of 2: first.png"));
+        let header = h.elements().into_iter().find(|e| e.text.as_deref() == Some("1 of 2 · 1 KB")).expect("its size");
+        let image = h.by_key(&format!("{}-image", super::IMAGE_FULL_VIEW_KEY)).expect("the image");
+        let top = header.rect[1] + header.rect[3] + 4.0;
+        let area = [200.0, top, 500.0, image.info.rect[1] - top - 40.0];
+        assert!(h.is_blank(area), "{area:?} {:?}", line.info.rect);
 
         // Next button advances to second image.
         let next = h.by_role("button", "Next image").expect("Next image button");

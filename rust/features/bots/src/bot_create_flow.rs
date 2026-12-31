@@ -885,6 +885,7 @@ fn default_color() -> BotAvatarColor {
 /// A held create-dialog step (`Option::None` from a host write).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreatePending {
+    ReadCatalog,
     Acknowledge,
     CreateBot { has_model: bool },
 }
@@ -956,8 +957,14 @@ pub trait BotCreateHost {
 
     /// `bots:list` (already in the host's cache).
     fn bots_list(&self) -> Vec<BotDefinition>;
-    /// `bots:getCapabilityCatalog`, or `None` while the query is loading.
+    /// The last answer of `bots:getCapabilityCatalog`, or `None` while the query is loading. The dialogs draw
+    /// from it, so it must not wait for anything.
     fn capability_catalog(&self) -> Option<BotCapabilityCatalog>;
+    /// `bots:getCapabilityCatalog` once more, for Create; `Some` when answered at once, `None` when held.
+    fn read_capability_catalog(&mut self) -> Option<Result<BotCapabilityCatalog, String>> {
+        let last = self.capability_catalog().or_else(|| self.create_ui().create_catalog.clone());
+        Some(last.ok_or_else(String::new))
+    }
     /// `bots:acknowledgeAccessNotice`; `Some` when answered at once, `None` when held.
     fn acknowledge_access_notice(&mut self, ack: NoticeAcknowledgement) -> Option<Result<(), String>>;
     /// `bots:create`; `Some` when answered at once, `None` when held.
@@ -1074,19 +1081,12 @@ pub fn user_facing_error_message(error: &str, fallback: &str) -> String {
 /// Confirm of New bot: Create, or Set up… when no model is configured.
 pub fn confirm_create_dialog<H: BotCreateHost + 'static>(host: &mut H, tx: &mut Tx) {
     let _ignored = tx;
-    let (busy, name, avatar, snapshot_catalog) = {
-        let ui = host.create_ui();
-        (
-            ui.create_busy,
-            truncate_bot_name(ui.create_name.text.as_str()),
-            ui.create_avatar.clone(),
-            ui.create_catalog.clone(),
-        )
-    };
-    if busy {
+    let ui = host.create_ui();
+    if ui.create_busy {
         return;
     }
-    let catalog = host.capability_catalog().or(snapshot_catalog);
+    let (name, last) = (truncate_bot_name(ui.create_name.text.as_str()), ui.create_catalog.clone());
+    let catalog = host.capability_catalog().or(last);
     let no_model = catalog.as_ref().is_some_and(|c| first_available_model(c).is_none());
     if no_model {
         host.create_ui_mut().create_open = false;
@@ -1098,9 +1098,18 @@ pub fn confirm_create_dialog<H: BotCreateHost + 'static>(host: &mut H, tx: &mut 
     }
     host.create_ui_mut().create_busy = true;
     host.create_ui_mut().create_error = None;
-    let Some(catalog) = catalog else {
-        finish_create_error(host, "Aiden couldn’t create this Bot.");
-        return;
+    match host.read_capability_catalog() {
+        Some(read) => complete_create_catalog(host, read),
+        None => host.create_ui_mut().create_pending = Some(CreatePending::ReadCatalog),
+    }
+}
+
+/// Settles a held `bots:getCapabilityCatalog` of Create: accepts the notice if it has to, then creates.
+pub fn complete_create_catalog<H: BotCreateHost + 'static>(host: &mut H, read: Result<BotCapabilityCatalog, String>) {
+    host.create_ui_mut().create_pending = None;
+    let catalog = match read {
+        Ok(catalog) => catalog,
+        Err(error) => return finish_create_error(host, &error),
     };
     if first_available_model(&catalog).is_none() {
         host.invalidate_capability_catalog();
@@ -1109,6 +1118,8 @@ pub fn confirm_create_dialog<H: BotCreateHost + 'static>(host: &mut H, tx: &mut 
         ui.create_error = Some(BOT_NO_MODEL_MESSAGE.to_owned());
         return;
     }
+    let ui = host.create_ui();
+    let (name, avatar) = (truncate_bot_name(ui.create_name.text.as_str()), ui.create_avatar.clone());
     if catalog.notice.requires_acknowledgement || catalog.notice.accepted_decision.as_deref() != Some("continue_full") {
         let ack = NoticeAcknowledgement {
             version: BOT_FULL_ACCESS_NOTICE_VERSION.to_owned(),
@@ -1117,7 +1128,7 @@ pub fn confirm_create_dialog<H: BotCreateHost + 'static>(host: &mut H, tx: &mut 
         };
         match host.acknowledge_access_notice(ack) {
             Some(Ok(())) => {
-                let refreshed = host.capability_catalog().unwrap_or_else(|| catalog.clone());
+                let refreshed = host.capability_catalog().unwrap_or(catalog);
                 host.create_ui_mut().create_catalog = Some(refreshed.clone());
                 create_bot_now(host, &refreshed, &name, &avatar);
             }

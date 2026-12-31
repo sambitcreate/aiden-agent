@@ -8,15 +8,20 @@ use crate::model_snapshot::validate_models_dev_snapshot;
 use super::audit::{
     DEFAULT_MAX_EH_FRAME_BYTES, audit_cargo_config_file, audit_macos_binary_otool, verify_binary_unwind_check,
 };
-use super::helpers::{bundle_macos_helpers, copy_speech_libraries, verify_elf_arch, verify_macho_arch};
+use super::helpers::{
+    MACOS_BROWSER_ENGINE_APP, MACOS_PINNED_VENDOR_APPS, MacHelperSources, bundle_macos_helpers,
+    copy_bot_computer_driver, copy_shared_resources, copy_speech_libraries, verify_macho_arch,
+};
+use super::links::audit_macos_bundle_links;
 use super::signing::{
-    LINUX_GUEST_DRIVER, VendorPins, assert_developer_id_signing_identity, check_macos_release_preflight,
-    notarize_and_staple_macos, sign_macos_bundle_with_pins,
+    VendorPins, assert_developer_id_signing_identity, check_macos_release_preflight, notarize_and_staple_macos,
+    sign_macos_bundle_with_pins,
 };
 use super::{
-    AIDEN_APP_NAME, AIDEN_BUNDLE_ID, AIDEN_SIGNING_TEAM_ID, CommandRunner, app_update_yml_contents,
-    audit_staged_tree_with_options, copy_dir_tree, copy_regular_file, is_stable_release_version, set_unix_mode,
-    sha512_base64_and_size, validate_package_version_reconciled, write_sha256sums,
+    AIDEN_APP_NAME, AIDEN_BUNDLE_ID, AIDEN_SIGNING_TEAM_ID, AIDEN_TRIAL_APP_NAME, AIDEN_TRIAL_BUNDLE_ID, CommandRunner,
+    TRIAL_MARKER_FILE, app_update_yml_contents, audit_staged_tree_with_options, copy_dir_tree, copy_regular_file,
+    is_stable_release_version, set_unix_mode, sha512_base64_and_size, validate_package_version_reconciled,
+    write_sha256sums,
 };
 
 const DITTO_BIN: &str = "/usr/bin/ditto";
@@ -41,8 +46,16 @@ pub struct MacPackageConfig {
     pub distribution: bool,
     /// Path to directory holding `@transcribe-cpp/*` and `sherpa-onnx-*` packages (defaults to `<repo_root>/node_modules`).
     pub speech_packages_dir: PathBuf,
-    /// Require `rust/target/Aiden Browser Engine.app` to exist.
+    /// The built browser engine app; `None` = `<repo_root>/rust/target/Aiden Browser Engine.app`.
+    pub browser_engine: Option<PathBuf>,
+    /// Require the browser engine to exist.
     pub require_browser_engine: bool,
+    /// Package without the vendored parts (`CuaDriver.app`, `lume.app`, the Bot computers' driver)
+    /// that are not on this Mac. Refused for a release.
+    pub allow_missing_vendor_apps: bool,
+    /// Make a trial copy: another name and bundle identifier, no `aiden://` links, and the marker
+    /// that gives it a profile of its own. Refused for a release.
+    pub trial: bool,
     /// Verify Mach-O headers on desktop, helper, and speech binaries (disable only for synthetic unit fixtures).
     pub verify_binary_format: bool,
     /// Verify `--version` matches `rust/Cargo.toml` and `<binary> --version` (disable only for synthetic fixtures).
@@ -74,10 +87,34 @@ pub struct MacPackageOutputs {
     pub sha256sums: Option<PathBuf>,
     /// Bundled helper paths recorded during staging.
     pub helpers: Vec<PathBuf>,
+    /// Vendored parts left out because of `allow_missing_vendor_apps`.
+    pub missing_vendor_apps: Vec<&'static str>,
 }
 
 /// Render `Contents/Info.plist` for `Aiden Agent.app` (`package.json` `build.mac.extendInfo`).
-pub fn render_macos_info_plist(version: &str) -> String {
+///
+/// A trial copy has another name and identifier, and leaves `aiden://` links to the installed app.
+pub fn render_macos_info_plist(version: &str, trial: bool) -> String {
+    let (name, identifier) =
+        if trial { (AIDEN_TRIAL_APP_NAME, AIDEN_TRIAL_BUNDLE_ID) } else { (AIDEN_APP_NAME, AIDEN_BUNDLE_ID) };
+    let links = if trial {
+        String::new()
+    } else {
+        format!(
+            r#"  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>{name}</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>aiden</string>
+      </array>
+    </dict>
+  </array>
+"#
+        )
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -86,17 +123,17 @@ pub fn render_macos_info_plist(version: &str) -> String {
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>{AIDEN_APP_NAME}</string>
+  <string>{name}</string>
   <key>CFBundleExecutable</key>
   <string>aiden-desktop</string>
   <key>CFBundleIconFile</key>
   <string>app-icon.icns</string>
   <key>CFBundleIdentifier</key>
-  <string>{AIDEN_BUNDLE_ID}</string>
+  <string>{identifier}</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>{AIDEN_APP_NAME}</string>
+  <string>{name}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -119,18 +156,7 @@ pub fn render_macos_info_plist(version: &str) -> String {
   <array>
     <string>_aiden-agent._tcp</string>
   </array>
-  <key>CFBundleURLTypes</key>
-  <array>
-    <dict>
-      <key>CFBundleURLName</key>
-      <string>{AIDEN_APP_NAME}</string>
-      <key>CFBundleURLSchemes</key>
-      <array>
-        <string>aiden</string>
-      </array>
-    </dict>
-  </array>
-</dict>
+{links}</dict>
 </plist>
 "#
     )
@@ -146,7 +172,8 @@ pub fn macos_dmg_filename(version: &str, arch: &str) -> String {
     format!("Aiden-Agent-Beta-{version}-{arch}.dmg")
 }
 
-fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Result<(), String> {
+/// `Ok(false)`: the Bot computers' driver is not on this Mac and was left out.
+fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(resources_dst).map_err(|e| format!("create {}: {e}", resources_dst.display()))?;
     set_unix_mode(resources_dst, 0o755)?;
     let resources_src = config.repo_root.join("resources");
@@ -186,6 +213,7 @@ fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Resu
     }
     copy_regular_file(&vad, &resources_dst.join("speech").join("silero_vad.onnx"), 0o644)?;
 
+    copy_shared_resources(&config.repo_root, resources_dst)?;
     copy_speech_libraries(
         &config.speech_packages_dir,
         resources_dst,
@@ -194,32 +222,32 @@ fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Resu
         config.verify_binary_format,
     )?;
 
-    // The Linux `cua-driver` Aiden puts into a Bot computer, with its provenance file.
-    for (from, rel) in [
-        ("computer-use/cua-driver-artifact.json", "computer-use/cua-driver-artifact.json"),
-        ("computer-use/LICENSE.cua-driver.md", "computer-use/LICENSE.cua-driver.md"),
-        ("bot-computers/lume-artifact.json", "bot-computers/lume-artifact.json"),
-        ("bot-computers/LICENSE.lume.md", "bot-computers/LICENSE.lume.md"),
-        ("computer-use/cua-driver-linux-arm64-artifact.json", "bot-computers/cua-driver-linux-arm64-artifact.json"),
+    for rel in [
+        "computer-use/cua-driver-artifact.json",
+        "computer-use/LICENSE.cua-driver.md",
+        "bot-computers/lume-artifact.json",
+        "bot-computers/LICENSE.lume.md",
     ] {
-        let src = resources_src.join(from);
+        let src = resources_src.join(rel);
         if !src.is_file() {
             return Err(format!("missing required macOS provenance/license resource: {}", src.display()));
         }
         copy_regular_file(&src, &resources_dst.join(rel), 0o644)?;
     }
 
-    let guest_src = config.repo_root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
-    if !guest_src.is_file() {
-        return Err(format!(
-            "missing vendored Linux guest cua-driver: {} (run existing vendor script first)",
-            guest_src.display()
-        ));
+    let bot_driver = copy_bot_computer_driver(
+        &config.repo_root,
+        resources_dst,
+        config.allow_missing_vendor_apps,
+        config.verify_binary_format,
+    )?;
+
+    if config.trial {
+        let marker = resources_dst.join(TRIAL_MARKER_FILE);
+        std::fs::write(&marker, "A trial copy of Aiden, with a profile of its own.\n")
+            .map_err(|e| format!("write {}: {e}", marker.display()))?;
+        set_unix_mode(&marker, 0o644)?;
     }
-    if config.verify_binary_format {
-        verify_elf_arch(&guest_src, "arm64")?;
-    }
-    copy_regular_file(&guest_src, &resources_dst.join(LINUX_GUEST_DRIVER), 0o755)?;
 
     if config.enable_auto_updates {
         let update_cfg = resources_dst.join("app-update.yml");
@@ -227,7 +255,7 @@ fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Resu
             .map_err(|e| format!("write {}: {e}", update_cfg.display()))?;
         set_unix_mode(&update_cfg, 0o644)?;
     }
-    Ok(())
+    Ok(bot_driver)
 }
 
 /// Stage a deterministic `Aiden Agent.app` bundle, bundle helpers, audit for forbidden files/perms,
@@ -261,6 +289,9 @@ pub fn package_macos_release(
     // Distribution and auto-update releases fail closed unless Developer ID signing + Apple
     // notarization credentials and preflight checks all pass (`scripts/check-macos-release.mjs`).
     let require_signed_notarized = config.distribution || config.enable_auto_updates;
+    if require_signed_notarized && (config.trial || config.allow_missing_vendor_apps) {
+        return Err("--trial and --allow-missing-vendor-apps are for a copy that nobody else gets: not with --distribution or --enable-auto-updates.".to_owned());
+    }
     if require_signed_notarized {
         let identity = config.signing_identity.as_deref().ok_or_else(|| {
             "macOS --distribution / --enable-auto-updates requires --sign-identity with a Developer ID Application certificate."
@@ -283,7 +314,8 @@ pub fn package_macos_release(
     }
 
     std::fs::create_dir_all(&config.output_dir).map_err(|e| format!("create {}: {e}", config.output_dir.display()))?;
-    let app_bundle = config.output_dir.join(format!("{AIDEN_APP_NAME}.app"));
+    let app_bundle =
+        config.output_dir.join(format!("{}.app", if config.trial { AIDEN_TRIAL_APP_NAME } else { AIDEN_APP_NAME }));
     if app_bundle.exists() {
         std::fs::remove_dir_all(&app_bundle).map_err(|e| format!("clean {}: {e}", app_bundle.display()))?;
     }
@@ -298,22 +330,36 @@ pub fn package_macos_release(
 
     copy_regular_file(&config.binary_path, &macos_dir.join("aiden-desktop"), 0o755)?;
     let info_plist = contents.join("Info.plist");
-    std::fs::write(&info_plist, render_macos_info_plist(&config.version))
+    std::fs::write(&info_plist, render_macos_info_plist(&config.version, config.trial))
         .map_err(|e| format!("write {}: {e}", info_plist.display()))?;
     set_unix_mode(&info_plist, 0o644)?;
 
-    copy_macos_resources(config, &resources_dir)?;
+    let bot_driver = copy_macos_resources(config, &resources_dir)?;
+    let default_engine = config.repo_root.join("rust/target").join(MACOS_BROWSER_ENGINE_APP);
     let helpers = bundle_macos_helpers(
-        &config.repo_root,
-        &config.binary_path,
+        MacHelperSources {
+            repo_root: &config.repo_root,
+            app_binary: &config.binary_path,
+            browser_engine: config.browser_engine.as_deref().unwrap_or(&default_engine),
+            require_browser_engine: config.require_browser_engine,
+            allow_missing_vendor_apps: config.allow_missing_vendor_apps,
+        },
         &app_bundle,
         &config.arch,
-        config.require_browser_engine,
         config.verify_binary_format,
     )?;
+    let missing_vendor_apps: Vec<&'static str> = MACOS_PINNED_VENDOR_APPS
+        .iter()
+        .map(|(_, name)| *name)
+        .filter(|name| !contents.join("Helpers").join(name).is_dir())
+        .chain((!bot_driver).then_some("cua-driver-linux-arm64"))
+        .collect();
 
     if let Err(problems) = audit_staged_tree_with_options(&app_bundle, false, config.distribution) {
         return Err(format!("macOS bundle audit failed:\n{}", problems.join("\n")));
+    }
+    if let Err(problems) = audit_macos_bundle_links(&app_bundle) {
+        return Err(format!("macOS bundle would not start on another Mac:\n{}", problems.join("\n")));
     }
 
     if let Some(identity) = config.signing_identity.as_deref() {
@@ -361,6 +407,7 @@ pub fn package_macos_release(
             update_feed: None,
             sha256sums: None,
             helpers,
+            missing_vendor_apps,
         });
     }
 
@@ -435,5 +482,6 @@ pub fn package_macos_release(
         update_feed,
         sha256sums,
         helpers,
+        missing_vendor_apps,
     })
 }

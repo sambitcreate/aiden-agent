@@ -1753,7 +1753,16 @@ impl DesktopBotRuntime {
         if let Some(earlier) = locked(&self.connection_listener).replace(listener) {
             earlier.unsubscribe();
         }
-        self.catalog.set_mcp_manager(manager);
+        self.catalog.set_mcp_manager(Arc::clone(&manager));
+        // After the catalog, which forgets that the connector failed before.
+        let changes = self.panel_changes.clone();
+        drop(manager.on_connected(Arc::new(move |_: &str| changes.add_connected())));
+    }
+
+    /// Goes up whenever something changed that decides what a Bot may be given.
+    pub(super) fn offers_revision(&self) -> u64 {
+        let listed = u64::from(self.providers.is_listed());
+        self.catalog.configuration_revision() + self.panel_changes.connected() + listed
     }
 
     /// End a running reply when `changes` or a connector's sign-in in `mcp` say that what it was

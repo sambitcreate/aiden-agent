@@ -295,7 +295,7 @@ fn build_row(
     colors: &TerminalColors,
 ) -> GridRow {
     let plan = plan_row(line, cursor_col, hovered_link, colors);
-    let mut row = GridRow::new(plan.text, plan.spans, code_style).wraps(line.wrapped);
+    let mut row = GridRow::new(plan.text, plan.spans, code_style).color(colors.foreground).wraps(line.wrapped);
     for (start, end, color) in plan.backgrounds {
         row = row.fill(start, end, color);
     }
@@ -409,6 +409,20 @@ mod tests {
             find_matches: Vec::new(),
             active_find_match: None,
             hovered_link: None,
+        }
+    }
+
+    /// rust-only: text without a colour of its own has the terminal's, so it can be read in light
+    /// colours too (Rune's own is white).
+    #[test]
+    fn plain_text_has_the_terminals_colour() {
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let colors = TerminalColors::from_cascade(Cascade::fallback(scheme));
+            let mut vt = VtScreen::new(20, 1);
+            vt.write_bytes(b"plain", 0);
+            let style = aiden_ui::Type::at(13.0, 12.0).code;
+            let rows = build_grid_rows(&vt.visible_rows(), 0, None, None, style, &colors);
+            assert_eq!(rows[0].default_color(), Some(colors.foreground));
         }
     }
 

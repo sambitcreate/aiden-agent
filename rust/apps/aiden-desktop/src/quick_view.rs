@@ -851,9 +851,10 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
     let status = text(s.quick_view.announcement.clone())
         .key(QUICK_VIEW_STATUS_KEY)
         .role("status")
-        .font(t.mini)
-        .color(p.text3)
-        .h(0.0);
+        .absolute(0.0, 0.0)
+        .w(1.0)
+        .h(1.0)
+        .clip_rounded(0.0);
 
     col().key("quick-view-cards-list").w_full().child(status).child(cards)
 }

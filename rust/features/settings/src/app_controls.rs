@@ -2,18 +2,16 @@
 
 use aiden_core::Platform;
 use aiden_json::json;
-use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
 use aiden_ui::components::settings::FieldLayout;
-use aiden_ui::focus::FocusExt;
-use rune::{El, col, row, text};
+use rune::{El, col, row};
 
 use crate::Look;
 use crate::host::SettingsHost;
-use crate::widgets::{field, field_with_hint, info_hint, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, select_popup, settings_group};
 
 /// Element key for the "Agent app actions" policy combobox.
 pub const POLICY_TRIGGER_KEY: &str = "app-controls-policy-trigger";
@@ -110,56 +108,34 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
+    let mut policy_select = row().w_full().min_w(0.0).child(trigger.grow(1.0).min_w(0.0));
+    if ui.policy_open && !disabled {
+        policy_select = policy_select.child(select_popup(
+            host,
+            ("app-controls-policy-opt", POLICY_TRIGGER_KEY),
+            POLICIES
+                .iter()
+                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned(), *value == policy))
+                .collect(),
+            |ui| Some(&mut ui.app_controls.policy_open),
+            move |s: &mut H, value: &str| {
+                if value != policy {
+                    save_patch(s, json!({ "appControlPolicy": value }));
+                }
+            },
+            look,
+        ));
+    }
 
-    let mut policy_col = col().w_full().child(field_with_hint(
+    let policy_col = col().w_full().child(field_with_hint(
         "app-controls-policy-row",
         "Agent app actions",
         Some("Controls which app settings agents may change. Workspace file access grants no app authority."),
 Some(info_hint(host, "app-controls-policy-hint", "agent app actions", "Safe controls permits reversible presentation changes and turning features off. Enabling features still requires your foreground choice.", look)),
-        trigger,
-        FieldLayout::Trailing,
+        policy_select,
+        FieldLayout::Split,
         look,
     ));
-
-    if ui.policy_open && !disabled {
-        let mut opts = col()
-            .key("app-controls-policy-listbox")
-            .role("listbox")
-            .label("Agent app actions")
-            .focus_group()
-            .gap(2.0)
-            .padding(4.0)
-            .mx(16.0)
-            .mb(8.0)
-            .radius(RADII.menu)
-            .fill(p.popover);
-        for (value, label) in POLICIES {
-            let selected = value == policy;
-            let mut opt = row()
-                .key(format!("app-controls-policy-opt-{value}"))
-                .role("option")
-                .label(label)
-                .focus_selected(selected)
-                .focusable(true)
-                .focus_default(p)
-                .px(10.0)
-                .py(6.0)
-                .radius(RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut H| {
-                    s.settings_ui_mut().app_controls.policy_open = false;
-                    if !selected {
-                        save_patch(s, json!({ "appControlPolicy": value }));
-                    }
-                })
-                .child(text(label).font(t.small).color(p.text));
-            if selected {
-                opt = opt.fill(p.list_selection);
-            }
-            opts = opts.child(opt);
-        }
-        policy_col = policy_col.child(opts);
-    }
 
     let remote_desc = format!(
         "Allow paired clients to request access to supported settings on this {computer} through chat. A phone's own appearance stays separate."

@@ -470,7 +470,10 @@ fn package_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
                 enable_auto_updates: flag(rest, "--enable-auto-updates"),
                 distribution,
                 speech_packages_dir,
+                browser_engine: value(rest, "--browser-engine").map(PathBuf::from),
                 require_browser_engine,
+                allow_missing_vendor_apps: flag(rest, "--allow-missing-vendor-apps"),
+                trial: flag(rest, "--trial"),
                 verify_binary_format: !flag(rest, "--skip-binary-format-check"),
                 verify_binary_version: true,
                 host_platform: std::env::consts::OS.to_owned(),
@@ -482,6 +485,9 @@ fn package_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
             let out =
                 packaging::macos::package_macos_release(&config, &packaging::SystemCommandRunner).map_err(fail)?;
             println!("packaged macOS bundle: {}", out.app_bundle.display());
+            for part in &out.missing_vendor_apps {
+                println!("  left out, not on this Mac: {part}");
+            }
             if let Some(zip) = out.zip_path {
                 println!("  zip: {}", zip.display());
             }
@@ -567,7 +573,10 @@ fn package_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
             let dir = value(rest, "--dir").ok_or_else(|| fail("package audit needs --dir <bundle-path>"))?;
             let is_linux = flag(rest, "--linux");
             let distribution = flag(rest, "--distribution");
-            match packaging::audit_staged_tree_with_options(&PathBuf::from(&dir), is_linux, distribution) {
+            let bundle = PathBuf::from(&dir);
+            let audited = packaging::audit_staged_tree_with_options(&bundle, is_linux, distribution)
+                .and_then(|()| if is_linux { Ok(()) } else { packaging::links::audit_macos_bundle_links(&bundle) });
+            match audited {
                 Ok(()) => {
                     println!("package audit passed: {dir}");
                     Ok(())

@@ -21,9 +21,8 @@ use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
-use crate::remote_access::{
-    format_countdown, format_pairing_match_code, local_computer_noun, pairing_request_seconds_left,
-};
+use crate::remote_access::request_sheet::match_code_text;
+use crate::remote_access::{format_countdown, local_computer_noun, pairing_request_seconds_left};
 use crate::subagents::error_message;
 use crate::widgets::{field, settings_group};
 use crate::{Look, SettingsHost};
@@ -880,17 +879,7 @@ fn add_device_sheet<H: SettingsHost + 'static>(host: &H, step: &PeerAddDeviceSte
                             .fill(p.well)
                             .padding(16.0)
                             .child(text("Match code").font(t.small).color(p.text2))
-                            .child(
-                                text(format_pairing_match_code(&prog.match_code))
-                                    .key("peer-pairing-match-code")
-                                    .role("img")
-                                    .label(format!(
-                                        "Match code {}",
-                                        prog.match_code.chars().map(String::from).collect::<Vec<_>>().join(" ")
-                                    ))
-                                    .font(t.heading1)
-                                    .color(p.text),
-                            ),
+                            .child(match_code_text("peer-pairing-match-code", &prog.match_code, look)),
                     )
                     .child(
                         text(format!(
@@ -1037,10 +1026,14 @@ fn add_device_sheet<H: SettingsHost + 'static>(host: &H, step: &PeerAddDeviceSte
     )
 }
 
-/// The body of Settings → Connections → Control other devices (`PeerHostsSettings`).
+/// The page with its dialogs in it, for a window that has no Settings shell.
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    body(host, look).children(overlays(host, look))
+}
+
+/// The body of Settings → Connections → Control other devices (`PeerHostsSettings`).
+pub fn body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    let ui = &host.settings_ui().remote.peers;
     let host_label = local_computer_noun(host.platform());
     let loading = host.peer_hosts_loading();
     let list_res = host.peer_hosts_list();
@@ -1058,7 +1051,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .on_press(|h: &mut H, _| open_add_sheet(h, None))
                 .build(p, t),
         ),
-        FieldLayout::Trailing,
+        FieldLayout::Split,
         look,
     );
 
@@ -1122,11 +1115,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     }
 
-    let mut page_col = col()
+    col()
         .key(PEER_HOSTS_PAGE_KEY)
         .w_full()
-        .gap(12.0)
-        .child(settings_group("peer-hosts-fieldset", "Paired computers", None, group_rows, look))
+        // The footnote sits 12 under the card (`-mt-4` against the group's `mb-7`).
+        .child(settings_group("peer-hosts-fieldset", "Paired computers", None, group_rows, look).mb(12.0))
         .child(
             text(format!(
                 "The other computer decides what this {host_label} may do, and can remove its access at any time. Nothing here changes who can control this {host_label}."
@@ -1134,24 +1127,31 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .font(t.small)
             .color(p.text2)
             .px(16.0)
+            .mb(28.0)
             .wrap(),
-        );
+        )
+}
 
+/// The page's dialogs. The Settings shell mounts them at its root, so they centre in the window
+/// and not in the scrolled content column.
+pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let ui = &host.settings_ui().remote.peers;
+    let mut open = Vec::new();
     if let Some(step) = &ui.add_sheet {
-        page_col = page_col.child(add_device_sheet(host, step, look));
+        open.push(add_device_sheet(host, step, look));
     }
 
     if let Some(target) = &ui.renaming {
-        page_col = page_col.child(rename_dialog(host, target, look));
+        open.push(rename_dialog(host, target, look));
     }
     if let Some(target) = &ui.forgetting {
-        page_col = page_col.child(forget_dialog(host, target, look));
+        open.push(forget_dialog(host, target, look));
     }
     if let Some((target, route_id)) = &ui.removing_route {
-        page_col = page_col.child(remove_route_dialog(host, target, route_id, look));
+        open.push(remove_route_dialog(host, target, route_id, look));
     }
 
-    page_col
+    open
 }
 
 fn close_rename(host: &mut dyn SettingsHost) {

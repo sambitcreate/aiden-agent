@@ -20,13 +20,15 @@ use aiden_ui::components::overlay::{
 use aiden_ui::components::text::{Ink, Step, styled};
 use aiden_ui::pal::Tone;
 use aiden_ui::toast::ToastKind;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, icon, row, text};
 
 use crate::app::App;
 use crate::hosts::kit;
 use crate::workspaces::NO_WORKSPACE_NAME;
 
+/// What the dialog's keys start with.
+const ATTACH_KEY: &str = "main-chat-attach";
 /// The dialog's key.
 pub const ATTACH_DIALOG_KEY: &str = "main-chat-attach-dialog";
 /// The filter field's key.
@@ -42,7 +44,7 @@ pub const ATTACH_ERROR_KEY: &str = "main-chat-attach-error";
 
 /// The key of a workspace's row.
 pub fn attach_row_key(workspace_id: &str) -> String {
-    format!("main-chat-attach-ws-{workspace_id}")
+    format!("{ATTACH_KEY}-ws-{workspace_id}")
 }
 
 /// A project workspace a chat can go to.
@@ -263,29 +265,26 @@ fn attach_folder(s: &mut App, folder: PathBuf) {
     }
 }
 
-fn error_line(s: &App, p: &Pal, t: &Type) -> Option<El> {
-    let message = s.attach_workspace.error.as_ref()?;
+fn error_line(key: String, message: &str, p: &Pal, t: &Type) -> El {
     let red = p.status(Tone::Red);
-    Some(
-        col()
-            .key(ATTACH_ERROR_KEY)
-            .role("alert")
-            .w_full()
-            .radius(RADII.control)
-            .fill(red.surface)
-            .px(12.0)
-            .py(8.0)
-            .child(text(message.clone()).font(t.small).color(red.ink).wrap()),
-    )
+    col()
+        .key(key)
+        .role("alert")
+        .w_full()
+        .radius(RADII.control)
+        .fill(red.surface)
+        .px(12.0)
+        .py(8.0)
+        .child(text(message.to_owned()).font(t.small).color(red.ink).wrap())
 }
 
 /// One destination: an icon, its name, and where it is.
-fn destination(
+fn destination<S: 'static>(
     key: &str,
     glyph: &'static rune::Icon,
     name: &str,
     detail: &str,
-    on_press: impl Fn(&mut App, &mut Tx) + 'static,
+    on_press: impl Fn(&mut S, &mut Tx) + 'static,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -326,32 +325,77 @@ fn open_state() -> DialogState {
 }
 
 fn destination_step(s: &App, chat_id: &str) -> El {
-    let (p, t, m) = kit(s);
     let (source_id, moving) = source(s, chat_id);
-    let query = s.attach_workspace.query.text.trim().to_lowercase();
-    let candidates: Vec<AttachableWorkspace> = attachable_project_workspaces(&records(s))
+    let targets =
+        attachable_project_workspaces(&records(s)).into_iter().filter(|w| Some(&w.id) != source_id.as_ref()).collect();
+    destination_dialog(
+        Destinations {
+            key: ATTACH_KEY,
+            targets,
+            query: &s.attach_workspace.query,
+            query_mut: |s: &mut App| &mut s.attach_workspace.query,
+            query_focus: Focus {
+                focused: s.attach_workspace.query_focused,
+                set: |s: &mut App, on| s.attach_workspace.query_focused = on,
+            },
+            error: s.attach_workspace.error.as_deref(),
+            pick: |s, target| pick(s, target),
+            no_workspace: moving.then_some((|s| commit(s, None, None)) as fn(&mut App)),
+            open_folder,
+            close,
+            viewport: s.viewport(),
+        },
+        &kit(s),
+    )
+}
+
+/// The dialog that asks for a destination, for the main window and for Quick Chat.
+pub(crate) struct Destinations<'a, S> {
+    /// Its controls' keys start with this; the dialog's own ends in `-dialog`.
+    pub key: &'a str,
+    /// The project workspaces offered.
+    pub targets: Vec<AttachableWorkspace>,
+    pub query: &'a TextEdit,
+    pub query_mut: fn(&mut S) -> &mut TextEdit,
+    pub query_focus: Focus<S>,
+    pub error: Option<&'a str>,
+    pub pick: fn(&mut S, AttachableWorkspace),
+    /// Moves a project chat to No workspace; the dialog then says "Move", not "Attach".
+    pub no_workspace: Option<fn(&mut S)>,
+    pub open_folder: fn(&mut S, &mut Tx),
+    pub close: fn(&mut S),
+    pub viewport: (f32, f32),
+}
+
+/// Draws [`Destinations`].
+pub(crate) fn destination_dialog<S: 'static>(ask: Destinations<'_, S>, (p, t, m): &(Pal, Type, Motion)) -> El {
+    let key = ask.key;
+    let query = ask.query.text.trim().to_lowercase();
+    let targets = ask.targets;
+    let candidates: Vec<AttachableWorkspace> = targets
         .into_iter()
-        .filter(|w| Some(&w.id) != source_id.as_ref())
         .filter(|w| w.name.to_lowercase().contains(&query) || w.folder.to_lowercase().contains(&query))
         .collect();
+    let moving = ask.no_workspace.is_some();
     let mut list = col().role("list").w_full().gap(2.0);
-    let offer_no_workspace = moving && NO_WORKSPACE_NAME.to_lowercase().contains(&query);
-    if offer_no_workspace {
+    let no_workspace = ask.no_workspace.filter(|_| NO_WORKSPACE_NAME.to_lowercase().contains(&query));
+    let empty = candidates.is_empty() && no_workspace.is_none();
+    if let Some(leave) = no_workspace {
         list = list.child(destination(
-            ATTACH_NO_WORKSPACE_KEY,
+            &format!("{key}-no-workspace"),
             &lucide::MESSAGE_CIRCLE,
             NO_WORKSPACE_NAME,
             "A new, empty folder of its own",
-            |s, _| commit(s, None, None),
-            &p,
-            &t,
+            move |s: &mut S, _| leave(s),
+            p,
+            t,
         ));
     }
-    let empty = candidates.is_empty() && !offer_no_workspace;
     for target in candidates {
-        let (key, name, folder) = (attach_row_key(&target.id), target.name.clone(), target.folder.clone());
-        let press = move |s: &mut App, _: &mut Tx| pick(s, target.clone());
-        list = list.child(destination(&key, &lucide::FOLDER, &name, &folder, press, &p, &t));
+        let (row, name, folder) = (format!("{key}-ws-{}", target.id), target.name.clone(), target.folder.clone());
+        let pick = ask.pick;
+        let press = move |s: &mut S, _: &mut Tx| pick(s, target.clone());
+        list = list.child(destination(&row, &lucide::FOLDER, &name, &folder, press, p, t));
     }
     if empty {
         let message = if moving {
@@ -361,20 +405,16 @@ fn destination_step(s: &App, chat_id: &str) -> El {
         };
         list = list.child(text(message).font(t.small).color(p.text2).wrap().px(12.0).py(16.0));
     }
-    let focus = Focus {
-        focused: s.attach_workspace.query_focused,
-        set: |s: &mut App, on| s.attach_workspace.query_focused = on,
-    };
     let filter = input(
-        ATTACH_FILTER_KEY,
+        &format!("{key}-filter"),
         "Filter workspaces",
-        &s.attach_workspace.query,
-        |s: &mut App| &mut s.attach_workspace.query,
+        ask.query,
+        ask.query_mut,
         "Filter workspaces…",
         (false, false),
-        focus,
-        &p,
-        &t,
+        ask.query_focus,
+        p,
+        t,
     );
     let well = col()
         .w_full()
@@ -385,8 +425,8 @@ fn destination_step(s: &App, chat_id: &str) -> El {
         .padding(6.0)
         .child(list);
     let mut body = col().w_full().gap(10.0).child(filter).child(well);
-    if let Some(error) = error_line(s, &p, &t) {
-        body = body.child(error);
+    if let Some(error) = ask.error {
+        body = body.child(error_line(format!("{key}-error"), error, p, t));
     }
     body = body.child(
         row()
@@ -396,31 +436,38 @@ fn destination_step(s: &App, chat_id: &str) -> El {
             .gap(8.0)
             .pt(4.0)
             .child(
-                Button::new(ATTACH_OPEN_FOLDER_KEY, "Open folder…")
+                Button::new(format!("{key}-open-folder"), "Open folder…")
                     .variant(Variant::Filled)
                     .size(Size::Small)
                     .icon(&lucide::FOLDER_OPEN)
                     .reduced(m.reduced)
-                    .on_press(open_folder)
-                    .build(&p, &t),
+                    .on_press(ask.open_folder)
+                    .build(p, t),
             )
-            .child(styled("History stays intact", Step::Mini, Ink::Tertiary, &p, &t)),
+            .child(row().items_center().gap(4.0).child(icon(&lucide::FOLDER_PLUS, 14.0).color(p.text3)).child(styled(
+                "History stays intact",
+                Step::Mini,
+                Ink::Tertiary,
+                p,
+                t,
+            ))),
     );
     let state = open_state();
+    let close = ask.close;
     let footer = dialog_footer(
-        DialogActions::<App> {
-            key: "main-chat-attach",
+        DialogActions::<S> {
+            key,
             cancel_label: Some("Cancel"),
             confirm_label: None,
             confirm_hidden: true,
             confirm_disabled: false,
             confirm_destructive: false,
-            on_cancel: Box::new(|s: &mut App, _| close(s)),
-            on_confirm: Box::new(|_: &mut App, _| {}),
+            on_cancel: Box::new(move |s: &mut S, _| close(s)),
+            on_confirm: Box::new(|_: &mut S, _| {}),
         },
         &state,
-        &p,
-        &t,
+        p,
+        t,
     );
     let (title, description) = if moving {
         (
@@ -435,25 +482,58 @@ fn destination_step(s: &App, chat_id: &str) -> El {
     };
     dialog(
         DialogFrame {
-            key: ATTACH_DIALOG_KEY,
+            key: &format!("{key}-dialog"),
             title,
             description: Some(description),
             size: DialogSize::Default,
             layer: DialogLayer::Modal,
-            viewport: s.viewport(),
+            viewport: ask.viewport,
         },
         &state,
         body,
         Some(footer),
-        |s: &mut App, _| close(s),
-        &m,
-        &p,
-        &t,
+        move |s: &mut S, _| close(s),
+        m,
+        p,
+        t,
     )
 }
 
 fn files_step(s: &App, target: &AttachableWorkspace, files: &InspectAttachFilesResult) -> El {
-    let (p, t, m) = kit(s);
+    files_dialog(
+        FilesQuestion {
+            key: ATTACH_KEY,
+            target,
+            files,
+            error: s.attach_workspace.error.as_deref(),
+            commit: |s: &mut App, target, action| commit(s, Some(target), Some(action)),
+            back: |s| {
+                s.attach_workspace.preflight = None;
+                s.attach_workspace.error = None;
+            },
+            close,
+            viewport: s.viewport(),
+        },
+        &kit(s),
+    )
+}
+
+/// The step that asks what to do with the files in a chat's temporary folder.
+pub(crate) struct FilesQuestion<'a, S> {
+    /// As [`Destinations::key`].
+    pub key: &'a str,
+    pub target: &'a AttachableWorkspace,
+    pub files: &'a InspectAttachFilesResult,
+    pub error: Option<&'a str>,
+    pub commit: fn(&mut S, &AttachableWorkspace, AttachFileAction),
+    pub back: fn(&mut S),
+    pub close: fn(&mut S),
+    pub viewport: (f32, f32),
+}
+
+/// Draws [`FilesQuestion`].
+pub(crate) fn files_dialog<S: 'static>(ask: FilesQuestion<'_, S>, (p, t, m): &(Pal, Type, Motion)) -> El {
+    let (key, target, files) = (ask.key, ask.target, ask.files);
     let mut list = col()
         .w_full()
         .max_h(176.0)
@@ -475,13 +555,13 @@ fn files_step(s: &App, target: &AttachableWorkspace, files: &InspectAttachFilesR
     }
     if files.truncated {
         let shown = format!("Showing first {} files ({} total).", files.entries.len(), format_bytes(files.total_bytes));
-        list = list.child(styled(shown, Step::Mini, Ink::Tertiary, &p, &t));
+        list = list.child(styled(shown, Step::Mini, Ink::Tertiary, p, t));
     }
     let mut body = col().w_full().gap(12.0).child(list);
-    if let Some(error) = error_line(s, &p, &t) {
-        body = body.child(error);
+    if let Some(error) = ask.error {
+        body = body.child(error_line(format!("{key}-error"), error, p, t));
     }
-    let left_behind = target.clone();
+    let (left_behind, commit) = (target.clone(), ask.commit);
     body = body.child(
         row()
             .w_full()
@@ -497,53 +577,50 @@ fn files_step(s: &App, target: &AttachableWorkspace, files: &InspectAttachFilesR
                     .shrink(),
             )
             .child(
-                Button::new(ATTACH_TRASH_KEY, "Leave behind (Trash)")
+                Button::new(format!("{key}-trash"), "Leave behind (Trash)")
                     .variant(Variant::Filled)
                     .size(Size::Small)
                     .reduced(m.reduced)
-                    .on_press(move |s: &mut App, _| commit(s, Some(&left_behind), Some(AttachFileAction::Trash)))
-                    .build(&p, &t)
+                    .on_press(move |s: &mut S, _| commit(s, &left_behind, AttachFileAction::Trash))
+                    .build(p, t)
                     .autofocus(),
             ),
     );
     let state = open_state();
     let copied = target.clone();
+    let (back, close) = (ask.back, ask.close);
     let footer = dialog_footer(
-        DialogActions::<App> {
-            key: "main-chat-attach-files",
+        DialogActions::<S> {
+            key: &format!("{key}-files"),
             cancel_label: Some("Back"),
             confirm_label: Some("Copy into workspace"),
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: false,
-            on_cancel: Box::new(|s: &mut App, _| {
-                s.attach_workspace.preflight = None;
-                s.attach_workspace.error = None;
-            }),
-            on_confirm: Box::new(move |s: &mut App, _| commit(s, Some(&copied), Some(AttachFileAction::Copy))),
+            on_cancel: Box::new(move |s: &mut S, _| back(s)),
+            on_confirm: Box::new(move |s: &mut S, _| commit(s, &copied, AttachFileAction::Copy)),
         },
         &state,
-        &p,
-        &t,
+        p,
+        t,
     );
-    let title = format!("Attach to {}", target.name);
     dialog(
         DialogFrame {
-            key: ATTACH_DIALOG_KEY,
-            title: &title,
+            key: &format!("{key}-dialog"),
+            title: &format!("Attach to {}", target.name),
             description: Some(
                 "This chat created files in its temporary folder. Choose what to do with them before attaching.",
             ),
             size: DialogSize::Default,
             layer: DialogLayer::Modal,
-            viewport: s.viewport(),
+            viewport: ask.viewport,
         },
         &state,
         body,
         Some(footer),
-        |s: &mut App, _| close(s),
-        &m,
-        &p,
-        &t,
+        move |s: &mut S, _| close(s),
+        m,
+        p,
+        t,
     )
 }

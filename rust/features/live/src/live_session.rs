@@ -11,14 +11,14 @@ use aiden_live::assistant_live_controller::{
 };
 use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
-use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::button::{self, Button, Size, Variant};
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer, hover_card,
 };
-use aiden_ui::components::text::{BadgeColor, badge, badge_icon, callout, glyph};
+use aiden_ui::components::text::{BadgeColor, badge, badge_icon, callout, callout_box, glyph};
 use aiden_ui::pal::{Tone, to_shadow};
 use aiden_ui::{Motion, Pal, ShapeExt, Type};
-use rune::{El, LiveRegion, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, LiveRegion, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text};
 
 use crate::live_ribbon::LiveRibbonMark;
 
@@ -566,6 +566,8 @@ pub const LIVE_HUD_TRANSCRIPT_KEY: &str = "live-hud-transcript";
 
 fn transcript(captions: &[AssistantLiveCaption], follow: &LiveTranscriptFollow, p: &Pal, t: &Type) -> El {
     let followed = Rc::clone(&follow.0);
+    // `.gemini-live-hud-transcript`: 13 over 20, between the two text sizes.
+    let words = TextStyle { size: 13.0, line_height: 20.0, ..t.regular };
     let mut log = col()
         .key(LIVE_HUD_TRANSCRIPT_KEY)
         .role("log")
@@ -580,16 +582,16 @@ fn transcript(captions: &[AssistantLiveCaption], follow: &LiveTranscriptFollow, 
             followed.set(assistant_live_transcript_follows_latest(height, at.offset[1], at.viewport[1]));
         });
     if captions.is_empty() {
-        return log.child(text("Start speaking when you’re ready.").font(t.regular).color(p.text2).wrap());
+        return log.child(text("Start speaking when you’re ready.").font(words).color(p.text2).wrap());
     }
     for turn in captions.iter().skip(captions.len().saturating_sub(4)) {
         let who = if turn.direction == LiveCaptionDirection::Input { "You" } else { "Aiden" };
         log = log.child(
-            row()
+            rich(format!("{who} {}", turn.text), vec![Span::new(0, who.len()).weight(600.0)])
                 .key(format!("live-hud-turn-{}", turn.id))
-                .gap(4.0)
-                .child(text(who).font(t.strong).color(p.text).nowrap())
-                .child(text(turn.text.clone()).font(t.regular).color(p.text).wrap().min_w(0.0).shrink()),
+                .font(words)
+                .color(p.text)
+                .wrap(),
         );
     }
     log
@@ -635,13 +637,16 @@ pub fn assistant_live_hud<S: 'static>(
         .child(col().grow(1.0).min_w(0.0).child(title).child(text(model).font(t.small).color(p.text3).truncate()))
         .child(
             Button::new("live-hud-stop", "Stop Live")
-                .icon(&lucide::SQUARE)
                 .icon_only()
                 .size(Size::Small)
                 .variant(Variant::Filled)
                 .disabled(live.busy)
                 .on_press(on_stop)
-                .build(p, t),
+                .build(p, t)
+                // `<Square className="size-3.5 fill-current" />`.
+                .child(
+                    el().size(12.0, 12.0).radius(1.5).fill(button::look(p, Variant::Filled, false).ink).a11y_hidden(),
+                ),
         );
     let mut hud = col()
         .key("live-hud")
@@ -649,7 +654,7 @@ pub fn assistant_live_hud<S: 'static>(
         .label("Aiden Live conversation")
         .w((viewport_w - 32.0).clamp(0.0, 352.0))
         .radius(16.0)
-        .fill(p.popover);
+        .fill(p.window_base);
     // The corners clip inside the surface: Rune clips an element's own shadow with it.
     let mut body = col()
         .w_full()
@@ -661,12 +666,9 @@ pub fn assistant_live_hud<S: 'static>(
         hud = hud.box_shadow(to_shadow(shadow));
     }
     if let Some(error) = &live.error {
-        body = body.child(
-            row()
-                .px(12.0)
-                .pb(12.0)
-                .child(callout(error.clone(), None, Some(Tone::Red), p, t).key("live-hud-error").w_full()),
-        );
+        let words = text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).min_w(0.0).wrap();
+        let failed = callout_box(Some(Tone::Red), p).role("alert").child(words);
+        body = body.child(failed.key("live-hud-error").w_full());
     }
     hud.child(body)
 }

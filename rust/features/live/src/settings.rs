@@ -2,7 +2,9 @@
 //! (`live-audio-settings.tsx`) and "Voice and look" (`aiden-live-voice-settings.tsx`).
 
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, field, field_rows, field_set, settings_disclosure,
+};
 use aiden_ui::{Pal, Type};
 use rune::{El, col, text};
 
@@ -333,7 +335,7 @@ pub fn aiden_live_voice_and_look_fields<S: 'static>(
         Some(&summary),
         None,
         open,
-        col().w_full().children(rows),
+        col().w_full().children(field_rows(rows, p)),
         move |s: &mut S| {
             access(s).fold.toggle(false, false);
         },
@@ -943,7 +945,7 @@ pub fn aiden_live_settings_page<S: 'static>(
         Some(&readiness.summary),
         Some(readiness.overall.badge()),
         state.readiness_fold.is_open(needs_attention, false),
-        col().w_full().children(readiness_rows),
+        col().w_full().children(field_rows(readiness_rows, p)),
         move |s: &mut S| {
             access(s).readiness_fold.toggle(needs_attention, false);
         },
@@ -985,7 +987,7 @@ pub fn aiden_live_settings_page<S: 'static>(
         Some(&audio_summary),
         audio_issue.then_some(("Needs attention", BadgeColor::Red)),
         state.audio_fold.is_open(audio_issue, false),
-        col().w_full().children(audio_rows),
+        col().w_full().children(field_rows(audio_rows, p)),
         move |s: &mut S| {
             access(s).audio_fold.toggle(audio_issue, false);
         },

@@ -59,7 +59,7 @@ export function variantName(variant, size) {
   return size ? `${variant.name}-${size.width}x${size.height}` : variant.name;
 }
 
-function parseSize(text) {
+export function parseSize(text) {
   const match = /^(\d+)x(\d+)$/u.exec(text);
   if (!match) throw new Error(`bad size ${text}`);
   return { width: Number(match[1]), height: Number(match[2]) };
@@ -87,7 +87,7 @@ export function readManifests(shard, story) {
  * zero instead of Playwright's `networkidle`, which a cold Vite transform could push past its
  * timeout on the first story of a run.
  */
-function trackRequests(page) {
+export function trackRequests(page) {
   let inflight = 0;
   page.on("request", () => (inflight += 1));
   page.on("requestfinished", () => (inflight = Math.max(0, inflight - 1)));
@@ -99,7 +99,7 @@ function trackRequests(page) {
  * Waits until no request is in flight, the stub has seen no new IPC call and the DOM has not
  * changed for a while.
  */
-async function settle(page, { quietMs = 300, maxMs = 8000 } = {}) {
+export async function settle(page, { quietMs = 300, maxMs = 8000 } = {}) {
   const started = Date.now();
   let last = "";
   let quietSince = Date.now();
@@ -119,7 +119,7 @@ async function settle(page, { quietMs = 300, maxMs = 8000 } = {}) {
 }
 
 /** One manifest step. */
-async function runStep(page, step, viewport) {
+export async function runStep(page, step, viewport) {
   if (step.when === "compact" && viewport.width >= 700) return;
   if (step.when === "wide" && viewport.width < 700) return;
   if (step.click) await page.locator(step.click).first().click(step.options ?? {});

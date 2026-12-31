@@ -4,13 +4,29 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{El, RetainedRegion, Tx, el};
+use rune::{El, RetainedRegion, Tx, canvas, el};
 
-use crate::live_ribbon::{LiveRibbonMotion, LiveRibbonState, LiveRibbonWaveProps, LiveRibbonWaveState};
-use crate::live_ribbon::{live_ribbon_wave, lock};
+use crate::live_ribbon::lock;
+use crate::live_ribbon::{
+    LiveRibbonMotion, LiveRibbonState, LiveRibbonWaveInfo, LiveRibbonWaveProps, LiveRibbonWaveState,
+};
 
 /// The wave's island in the pill.
 pub const LIVE_RIBBON_WAVE_ISLAND_KEY: &str = "live-ribbon-wave-island";
+
+/// Renders the wave (`LiveRibbonWave`) as it stands, both ends fading into the pill.
+pub fn live_ribbon_wave(wave: &LiveRibbonWaveState) -> El {
+    let LiveRibbonWaveProps { motion, colors, width, height, .. } = wave.props();
+    let fade = width * 0.22;
+    // Rune fades what is inside an element, not the shape the element itself draws.
+    el().size(width, height).a11y_hidden().clip_fade_linear(fade, 0.0, fade, 0.0).child(
+        canvas(wave.shape())
+            .key("live-ribbon-wave")
+            .size(width, height)
+            .a11y_hidden()
+            .data(LiveRibbonWaveInfo { motion, colors }),
+    )
+}
 
 /// The level the wave follows: Live's voice while it speaks, yours while it listens.
 fn wave_level(state: &LiveRibbonState, motion: LiveRibbonMotion) -> f64 {

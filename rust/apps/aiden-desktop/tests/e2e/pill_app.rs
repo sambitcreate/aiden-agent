@@ -38,7 +38,6 @@ fn pill(app: &AppHarness) -> Harness<Pill> {
     let view = |s: &Pill, _: &mut rune::Cx<Pill>| {
         dictation_pill_view(
             &s.state,
-            |p: &mut Pill| p.pressed = Some("stop"),
             |p: &mut Pill| p.pressed = Some("retry"),
             |p: &mut Pill| p.pressed = Some("dismiss"),
             &aiden_ui::Pal::fallback(aiden_theme::Scheme::Dark),

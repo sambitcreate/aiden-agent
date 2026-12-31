@@ -7,6 +7,7 @@
 
 pub mod audit;
 pub mod helpers;
+pub mod links;
 pub mod linux;
 pub mod macos;
 pub mod signing;
@@ -21,6 +22,15 @@ use walkdir::WalkDir;
 
 /// Product display name.
 pub const AIDEN_APP_NAME: &str = "Aiden Agent";
+/// Name of a trial copy (`package macos --trial`): it runs beside the installed app, on a profile of
+/// its own (`aiden-desktop`'s `launch::trial`).
+pub const AIDEN_TRIAL_APP_NAME: &str = "Aiden Agent Trial";
+/// macOS bundle identifier of a trial copy, so that macOS keeps its permissions and banners apart
+/// from the installed app's.
+pub const AIDEN_TRIAL_BUNDLE_ID: &str = "com.sambitcreate.aiden-agent.trial";
+/// File in `Contents/Resources` that makes a copy of the app a trial copy
+/// (`aiden-desktop`'s `launch::trial::TRIAL_MARKER`).
+pub const TRIAL_MARKER_FILE: &str = "trial-copy";
 /// macOS bundle identifier and Linux desktop entry stem (`package.json` `build.appId`).
 pub const AIDEN_BUNDLE_ID: &str = "com.sambitcreate.aiden-agent";
 /// Linux DEB/RPM package name (`aiden-updater::linux_package::LINUX_PACKAGE_NAME`).

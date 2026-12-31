@@ -1826,10 +1826,14 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
         .child(actions)
 }
 
+/// The page with its dialogs in it, for a window that has no Settings shell.
 pub fn agents_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
-    let (p, t, m) = (&look.p, &look.t, &look.m);
+    agents_body(host, look).children(agents_overlays(host, look))
+}
+
+pub fn agents_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
     let data = host.subagent_agents_list();
-    let ui = &host.settings_ui().subagents;
 
     let mut page = col().key("subagent-agents-page").w_full();
     if !data.enabled {
@@ -1917,6 +1921,20 @@ pub fn agents_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     }
 
+    page
+}
+
+/// The page's dialogs. The Settings shell mounts them at its root, so they centre in the window
+/// and not in the scrolled content column.
+pub fn agents_overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let (p, t, m) = (&look.p, &look.t, &look.m);
+    let ui = &host.settings_ui().subagents;
+    let mut open = Vec::new();
+    if ui.reviewing_agent_id.is_none() && ui.inspecting_agent_id.is_none() {
+        return open;
+    }
+    let data = host.subagent_agents_list();
+
     // Digest-pinned Review & Approve dialog
     if let Some(review_id) = &ui.reviewing_agent_id
         && let Some(item) = data.agents.iter().find(|a| &a.id == review_id)
@@ -1997,17 +2015,17 @@ pub fn agents_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             p,
             t,
         );
-        page = page.child(dlg);
+        open.push(dlg);
     }
 
     // Memory & Refinements detail sheet
     if let Some(inspect_id) = &ui.inspecting_agent_id
         && let Some(agent) = data.agents.iter().find(|a| &a.id == inspect_id)
     {
-        page = page.child(agent_detail_sheet(host, agent, look));
+        open.push(agent_detail_sheet(host, agent, look));
     }
 
-    page
+    open
 }
 
 fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &SubagentAgentItem, look: &Look) -> El {

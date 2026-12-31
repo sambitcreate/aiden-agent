@@ -372,6 +372,7 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root = root.children(crate::hooks::overlays(host, look));
     root = root.children(crate::mcp::view::overlays(host, look));
     root = root.children(crate::skills::overlays(host, look));
+    root = root.children(section_overlays(host, look));
     root = root.children(crate::image_generation::overlays(host, look, viewport));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
         root = root.child(sheet);
@@ -1012,7 +1013,7 @@ pub fn section_body<H: SettingsHost + 'static>(
         },
         SettingsPageId::Subagents => match section {
             SettingsSection::SubagentModels => crate::subagents::models_page(host, look),
-            SettingsSection::Subagents => crate::subagents::agents_page(host, look),
+            SettingsSection::Subagents => crate::subagents::agents_body(host, look),
             SettingsSection::SubagentWatchdog => crate::subagents::watchdog_page(host, look),
             _ => crate::subagents::models_page(host, look),
         },
@@ -1026,7 +1027,7 @@ pub fn section_body<H: SettingsHost + 'static>(
         },
         SettingsPageId::WebMedia => match section {
             SettingsSection::ImageGeneration => crate::image_generation::page(host, look),
-            _ => crate::web_search::page(host, look),
+            _ => crate::web_search::body(host, look),
         },
         SettingsPageId::VoiceSpeech => from_registry(SettingsPageId::VoiceSpeech).unwrap_or_else(el),
         SettingsPageId::Approvals => match section {
@@ -1037,14 +1038,14 @@ pub fn section_body<H: SettingsHost + 'static>(
         SettingsPageId::DevicesBots => match section {
             SettingsSection::ComputerUse => crate::computer_use::page(host, look),
             SettingsSection::Bots | SettingsSection::BotBubbles => crate::bot_bubbles::page(host, look),
-            SettingsSection::BotComputers => crate::bot_computers::page(host, look),
+            SettingsSection::BotComputers => crate::bot_computers::body(host, look),
             SettingsSection::Simulator => from_registry(SettingsPageId::DevicesBots).unwrap_or_else(el),
             _ => crate::computer_use::page(host, look),
         },
         SettingsPageId::Connections => match section {
-            SettingsSection::PeerHosts => crate::remote_access::peer_hosts_page(host, look),
+            SettingsSection::PeerHosts => crate::remote_access::peer_hosts_body(host, look),
             SettingsSection::OtherApps => from_registry(SettingsPageId::Connections).unwrap_or_else(el),
-            _ => crate::remote_access::page(host, look),
+            _ => crate::remote_access::body(host, look),
         },
         SettingsPageId::Preferences => match section {
             SettingsSection::Shortcut => crate::shortcuts::page(host, look),
@@ -1058,6 +1059,23 @@ pub fn section_body<H: SettingsHost + 'static>(
             SettingsSection::Storage => from_registry(SettingsPageId::StorageAbout).unwrap_or_else(el),
             _ => crate::about::page(host, look),
         },
+    }
+}
+
+/// The dialogs of the section on screen whose page leaves them to the shell.
+fn section_overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let pages = available_settings_pages(&host.settings_capabilities());
+    let section = host.settings_ui().section;
+    if active_page(&pages, section).is_none() {
+        return Vec::new();
+    }
+    match section {
+        SettingsSection::Subagents => crate::subagents::agents_overlays(host, look),
+        SettingsSection::Websearch => crate::web_search::overlays(host, look).into_iter().collect(),
+        SettingsSection::BotComputers => crate::bot_computers::overlays(host, look),
+        SettingsSection::PeerHosts => crate::remote_access::peer_hosts_overlays(host, look),
+        SettingsSection::RemoteAccess => crate::remote_access::overlays(host, look),
+        _ => Vec::new(),
     }
 }
 

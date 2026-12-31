@@ -210,3 +210,20 @@ fn the_connection_request_toggle_reflects_the_saved_choice_and_locks_while_savin
     assert!(saving_states.iter().any(|s| s == "disabled"), "expected disabled: {saving_states:?}");
     assert!(has_text(&saving, "ask to control this computer"));
 }
+
+/// Rust-only (`remote-pairing-request-sheet.tsx:82-88`, `font-mono … tracking-[0.18em]`): the code
+/// to compare is one even row of digits, wider than the same digits in the sheet's own type.
+#[test]
+fn the_match_code_is_set_wide_in_even_digits() {
+    let sheet = |code: &str| {
+        let shown = RemotePairingRequestPrompt { match_code: code.to_owned(), ..prompt("pairreq_wide") };
+        let view = |s: &RemotePairingRequestPrompt, _: &mut Cx<RemotePairingRequestPrompt>| {
+            col().w_full().child(pairing_request_sheet_body(s, 75, 0, &Look::fallback(false)))
+        };
+        let h = Harness::mount(shown, view, (600.0, 400.0), false);
+        h.by_key("pairing-request-match-code").expect("the code").info.rect
+    };
+    let (ones, eights) = (sheet("111111"), sheet("888888"));
+    assert!((ones[2] - eights[2]).abs() < 0.5, "every digit takes the same room: {ones:?} {eights:?}");
+    assert!(ones[2] > ones[3] * 4.0, "and stands apart from the next: {ones:?}");
+}

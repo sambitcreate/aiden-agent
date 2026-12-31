@@ -49,11 +49,6 @@ pub fn model_label(st: &ScheduledViewState, provider: &str, model: &str) -> Stri
     }
 }
 
-fn provider_logo_el(slug: &str, look: &ScheduledLook) -> Option<El> {
-    aiden_ui::components::marks::provider_icon(slug, 16.0, &look.p)
-        .map(|e| e.key(format!("provider-icon-{slug}")).a11y_hidden())
-}
-
 pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorState, look: &ScheduledLook) -> El {
     let (p, t) = (&look.p, &look.t);
     let st = host.scheduled_view_state();
@@ -67,9 +62,9 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
     let choices = scheduled_task_mcp_server_choices(&st.mcp_servers, &selected);
     let owned = ed.assistant_owned;
     let preview = preview_for(host, &d);
-    let mut body = col().key("sched-editor-form").w_full().gap(20.0);
+    let mut body = col().key("sched-editor-form").w_full();
     if let Some(err) = &ed.save_error {
-        body = body.child(red_callout(err, look).role("alert").label(err.clone()));
+        body = body.child(red_callout(err, look).role("alert").label(err.clone()).mb(20.0));
     }
 
     // What should Aiden do?
@@ -111,7 +106,7 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
             .radius(RADII.control)
             .fill(p.control)
             .padding(2.0)
-            .w(200.0)
+            .w_full()
             .child(mode_button("sched-editor-mode-llm", "Ask Aiden", ScheduledTaskMode::Llm))
             .child(mode_button("sched-editor-mode-script", "Run script", ScheduledTaskMode::Script))
     };
@@ -120,7 +115,7 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
         "Mode",
         Some("Ask Aiden with a prompt or run a local script without a model."),
         mode_control,
-        FieldLayout::Trailing,
+        FieldLayout::Split,
         look,
     ));
     if llm {
@@ -217,6 +212,7 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
             look,
         ));
     }
+    let mut folds = None;
     match &trigger {
         Some(t @ ScheduledTaskTrigger::Watch { .. }) => when.extend(watch_fields::<H>(ed, t, full, now_ms, look)),
         Some(t @ ScheduledTaskTrigger::Connector { .. }) => when.extend(connector_fields::<H>(ed, t, look)),
@@ -224,13 +220,24 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
         Some(t @ ScheduledTaskTrigger::McpEvent { .. }) => {
             when.extend(mcp_event_fields::<H>(ed, t, &st.mcp_servers, look));
         }
-        None => when.extend(schedule_fields(host, ed, &d, &schedule, &preview, look)),
+        None => {
+            let (rows, under) = schedule_fields(host, ed, &d, &schedule, &preview, look);
+            when.extend(rows);
+            folds = under;
+        }
     }
     // A one-shot needs no end, but one it already has still applies: show it so it can be cleared.
     let once = trigger.is_none() && schedule.cadence == ScheduleCadenceKind::Once;
     if !once || ed.expiry(now_ms) != Expiry::Unset {
-        when.extend(expiry_fields::<H>(ed, now_ms, look));
+        let mut rows = expiry_fields::<H>(ed, now_ms, look).into_iter();
+        let first = rows.next();
+        when.extend(match folds.take() {
+            Some(folds) => Some(folds.children(first)),
+            None => first,
+        });
+        when.extend(rows);
     }
+    when.extend(folds);
     body = body.child(field_set("sched-editor-when-set", "When should it run?", None, when, Chrome::Default, p, t));
 
     // Run context
@@ -242,15 +249,11 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
         for provider in &usable {
             let mut o = opt(provider.id.clone(), provider.label.clone());
             o.icon = aiden_icons::provider_logo(&provider.id).map(|l| &l.icon);
+            o.provider = Some((provider.id.clone(), provider.label.clone()));
             options.push(o);
         }
         let value = d.provider_id.clone().unwrap_or_else(|| APP_DEFAULT_PROVIDER.to_owned());
-        let mut control = row().w_full().min_w(0.0).items_center().gap(8.0);
-        if let Some(logo) = pinned.and_then(|pr| provider_logo_el(&pr.id, look)) {
-            control = control.child(logo);
-        }
-        control =
-            control.child(select_control::<H>(ed, EditorSelect::Provider, &value, "", &options, owned, look).grow(1.0));
+        let control = select_control::<H>(ed, EditorSelect::Provider, &value, "", &options, owned, look);
         let mut column = col().w_full().min_w(0.0).child(control);
         let last = st.last_provider_id.as_deref();
         if let Some(warning) = scheduled_task_provider_guardrail(
@@ -285,23 +288,22 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
         let opts: Vec<Opt> = options
             .models
             .iter()
-            .map(|m| Opt { value: m.clone(), label: model_label(st, &provider.id, m), icon: logo, disabled: false })
+            .map(|m| Opt {
+                value: m.clone(),
+                label: model_label(st, &provider.id, m),
+                icon: logo,
+                provider: Some((provider.id.clone(), provider.label.clone())),
+                disabled: false,
+            })
             .collect();
-        let mut control = row().w_full().min_w(0.0).items_center().gap(8.0);
-        if let Some(l) = provider_logo_el(&provider.id, look) {
-            control = control.child(l);
-        }
-        control = control.child(
-            select_control::<H>(
-                ed,
-                EditorSelect::Model,
-                options.model.as_deref().unwrap_or(""),
-                "",
-                &opts,
-                owned,
-                look,
-            )
-            .grow(1.0),
+        let control = select_control::<H>(
+            ed,
+            EditorSelect::Model,
+            options.model.as_deref().unwrap_or(""),
+            "",
+            &opts,
+            owned,
+            look,
         );
         context.push(row_field("sched-editor-model-field", "Model", None, control, FieldLayout::Split, look));
     }

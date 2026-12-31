@@ -17,7 +17,10 @@ pub(crate) mod hold_portal;
 pub(crate) mod leave_chat;
 mod paster;
 mod pill_window;
+mod quick_chat;
 mod speech_worker;
+use quick_chat::tell_speaker;
+pub use quick_chat::{drop_quick_chat, fills_composer, quick_chat_voice, toggle_quick_chat};
 
 pub use paster::{ACCESSIBILITY_SETTINGS_URL, DictationPaster, SystemPaster};
 pub use pill_window::{PillWindow, pill_window_spec};
@@ -837,8 +840,6 @@ struct PillShared {
 /// A pill button press, handled by the main app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillCommand {
-    /// Stop recording.
-    Stop,
     /// Retry the failed dictation.
     Retry,
     /// Dismiss / cancel.
@@ -1013,8 +1014,6 @@ struct HeldCapture {
 }
 
 pub use aiden_voice::gemini_recorded_retry::{GEMINI_RECORDED_RETRY_DESCRIPTION, GEMINI_RECORDED_RETRY_TITLE};
-/// The pill's `fallback-consent` line.
-const PILL_RECORDED_RETRY: &str = "Retry saved audio? May cost more.";
 
 type LiveInvalidationListener = Box<dyn FnOnce() + Send>;
 type LiveInvalidationEntry = (usize, LiveInvalidationListener);
@@ -1715,6 +1714,8 @@ pub struct DictationRuntime {
     pub gemini_recording_endpoint: String,
     /// The composer mic's `VoiceRecorderController` while a recording or its transcription runs.
     composer_voice: Option<Arc<crate::tts::voice_recorder::ComposerVoiceRecorder>>,
+    /// The composer that listens is Quick Chat's.
+    pub(crate) quick_chat: bool,
     slow_load: SlowModelLoad,
 }
 
@@ -1823,6 +1824,7 @@ impl DictationRuntime {
             gemini_live_transcription: GeminiLiveTranscriptionManager::default(),
             gemini_recording_endpoint: GEMINI_INTERACTIONS_ENDPOINT.to_owned(),
             composer_voice: None,
+            quick_chat: false,
             slow_load: SlowModelLoad::default(),
         };
         runtime.set_linux_portal(portal);
@@ -2276,7 +2278,7 @@ pub fn toggle_composer(s: &mut App) {
     let settings = settings_object(s);
     let voice = resolve_voice_now(s, &settings);
     if let VoiceProviderResolution::NeedsSetup { reason } = voice {
-        s.toast_error_now(aiden_voice::budget::voice_setup_message(reason), None);
+        tell_speaker(s, aiden_voice::budget::voice_setup_message(reason));
         return;
     }
     s.dictation.composer_sequence += 1;
@@ -2328,7 +2330,7 @@ pub fn toggle_composer(s: &mut App) {
             usage: VoiceUsage::for_voice(s, Some(&voice)),
         });
         if let Some(error) = recorder.last_error() {
-            s.toast_error_now(&error, None);
+            tell_speaker(s, &error);
             return;
         }
         s.dictation.composer_voice = Some(recorder);
@@ -2614,7 +2616,7 @@ fn stop_capture(s: &mut App) {
     if let CaptureTarget::Composer { .. } = &target {
         // Keep the last live words visible and read-only until the final decode returns.
         let preview = s.composer_dictation.stop_recording();
-        if !s.composer_dictation.live_preview.is_empty() && s.bots_ui.voice_bot.is_none() {
+        if !s.composer_dictation.live_preview.is_empty() && fills_composer(s) {
             s.composer.edit = rune::TextEdit::new(preview);
         }
     }
@@ -2672,7 +2674,7 @@ fn stop_capture(s: &mut App) {
                     crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
                 } else {
                     crate::hosts::voice::restore_composer_draft(s);
-                    s.toast_error_now(&format!("Couldn't record: {error}"), None);
+                    tell_speaker(s, &format!("Couldn't record: {error}"));
                 }
             }
         }
@@ -2895,24 +2897,6 @@ fn spawn_pill_transcription(
     });
 }
 
-fn pill_stage(payload: &DictationStatePayload) -> Option<DictationPillStage> {
-    Some(match payload.state.as_str() {
-        "recording" => DictationPillStage::Listening { preview: payload.message.clone().unwrap_or_default() },
-        "stopping" | "finalizing" | "fallback" => DictationPillStage::Transcribing,
-        // Retry sends the saved recording, the close button cancels.
-        "fallback-consent" => DictationPillStage::Error { message: PILL_RECORDED_RETRY.to_owned(), retryable: true },
-        "delivering" => DictationPillStage::Cleaning,
-        "pasted" => DictationPillStage::Done { label: "Pasted".to_owned() },
-        "copied" => DictationPillStage::Copied { reason: payload.reason, message: payload.message.clone() },
-        "error" => DictationPillStage::Error {
-            message: payload.message.clone().unwrap_or_else(|| "Dictation failed.".to_owned()),
-            retryable: payload.retryable,
-        },
-        "cancelled" => DictationPillStage::Idle,
-        _ => return None,
-    })
-}
-
 /// Applies the coordinator's broadcasts: recorder start/stop, pill state, pill visibility.
 fn apply_effects(s: &mut App) {
     loop {
@@ -2961,10 +2945,7 @@ fn apply_effects(s: &mut App) {
                 }
                 _ => {}
             }
-            if let Some(stage) = pill_stage(&payload) {
-                s.dictation_pill.saved_to_history = payload.saved_to_history;
-                s.dictation_pill.stage = stage;
-            }
+            pill_window::show_state(&mut s.dictation_pill, &payload);
         }
     }
     // Cancelled, timed out or replaced: the coordinator no longer waits for this transcription.
@@ -3019,7 +3000,6 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     for command in s.dictation.pill.drain() {
         changed = true;
         match command {
-            PillCommand::Stop => s.dictation.coordinator.stop_recording(),
             PillCommand::Retry => retry(s),
             PillCommand::Dismiss => cancel(s),
         }
@@ -3087,6 +3067,11 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             s.dictation_pill.level_percent = level;
             changed = true;
         }
+        let elapsed = recorder.elapsed() as u32;
+        if elapsed != s.dictation_pill.elapsed_seconds {
+            s.dictation_pill.elapsed_seconds = elapsed;
+            changed = true;
+        }
         if let rune::RecorderState::Failed(message) = recorder.state() {
             let message = format!("Couldn't record: {message}");
             if let Some(feed) = s.dictation.gemini_live_feed.take() {
@@ -3102,7 +3087,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
                     s.dictation.live_preview = None;
                     s.dictation.composer_voice = None;
                     s.composer_dictation = Default::default();
-                    s.toast_error_now(&message, None);
+                    tell_speaker(s, &message);
                 }
                 None => s.dictation.recorder = None,
             }
@@ -3280,7 +3265,7 @@ fn finish_job(s: &mut App, done: JobDone) {
                         crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
                     } else {
                         crate::hosts::voice::restore_composer_draft(s);
-                        s.toast_error_now("No speech detected.", None);
+                        tell_speaker(s, "No speech detected.");
                     }
                 }
                 Err(message) => {
@@ -3290,7 +3275,7 @@ fn finish_job(s: &mut App, done: JobDone) {
                         crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
                     } else {
                         crate::hosts::voice::restore_composer_draft(s);
-                        s.toast_error_now(&message, None);
+                        tell_speaker(s, &message);
                     }
                 }
             }

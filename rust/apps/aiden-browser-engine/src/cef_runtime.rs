@@ -66,6 +66,13 @@ impl CefRuntime {
         #[cfg(not(target_os = "linux"))]
         let no_sandbox = 0;
 
+        // Without these CEF takes the outermost app around this program for its own. In a packaged Aiden
+        // that is Aiden itself, which holds no Chromium, and Chromium ends at once.
+        #[cfg(target_os = "macos")]
+        let bundle = std::env::current_exe().and_then(std::fs::canonicalize).ok().and_then(|exe| own_bundle(&exe));
+        #[cfg(target_os = "macos")]
+        let path = |path: std::path::PathBuf| CefString::from(path.to_string_lossy().as_ref());
+
         let mut app = AidenCefApp::new(pump, host_resolver_rules(), test_hooks_enabled());
         let settings = Settings {
             browser_subprocess_path,
@@ -77,6 +84,13 @@ impl CefRuntime {
             persist_session_cookies: i32::from(!profile.temporary),
             log_severity: sys::cef_log_severity_t::LOGSEVERITY_ERROR.into(),
             log_file: CefString::from(profile.root.join("debug.log").to_string_lossy().as_ref()),
+            #[cfg(target_os = "macos")]
+            framework_dir_path: bundle
+                .as_ref()
+                .map(|bundle| path(bundle.join("Contents/Frameworks/Chromium Embedded Framework.framework")))
+                .unwrap_or_default(),
+            #[cfg(target_os = "macos")]
+            main_bundle_path: bundle.map(path).unwrap_or_default(),
             #[cfg(target_os = "macos")]
             keychain_service_name: CefString::from("Aiden Browser Safe Storage"),
             #[cfg(target_os = "macos")]
@@ -102,6 +116,13 @@ impl CefRuntime {
             _loader: loader,
         }
     }
+}
+
+/// The app `executable` is the program of; `None` for a bare binary, as cargo builds it.
+#[cfg(target_os = "macos")]
+fn own_bundle(executable: &std::path::Path) -> Option<std::path::PathBuf> {
+    let contents = executable.parent().filter(|folder| folder.ends_with("Contents/MacOS"))?.parent()?;
+    contents.parent().map(std::path::Path::to_path_buf)
 }
 
 impl Drop for CefRuntime {
@@ -184,10 +205,13 @@ const DISABLED_NET_FEATURES: [&str; 20] = [
 
 /// Merge Chromium's `disable-features` switch into one deduplicated comma-separated list.
 ///
-/// In `--test-hooks` runs, also disable `kMacAppCodeSignClone`, so short-lived test engines on
-/// macOS do not leave `code_sign_clone.*` app-bundle clones in the per-user temporary directory,
-/// and `LocalNetworkAccessChecks`, so a guest page can stand in for one whose origins are on the
-/// internet while its server is on loopback; shipped launches leave both at Chromium's default.
+/// On macOS, Chrome keeps a copy of its app in the per-user temporary folder while it runs, for an
+/// update that replaces the app under it. Aiden's update waits until the engine is gone, and the
+/// helper that removes the copy ends at once inside a packaged Aiden (it is started without the
+/// engine's bundle path), so every launch would leave one: `MacAppCodeSignClone` is off.
+///
+/// In `--test-hooks` runs, also disable `LocalNetworkAccessChecks`, so a guest page can stand in for
+/// one whose origins are on the internet while its server is on loopback.
 fn merge_disabled_features(existing: &str, is_browser: bool, test_hooks: bool) -> String {
     let mut features: Vec<&str> = existing.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let mut push_unique = |feat: &'static str| {
@@ -200,8 +224,8 @@ fn merge_disabled_features(existing: &str, is_browser: bool, test_hooks: bool) -
         // starts it again (Electron's `loadURL`, which TS's same-URL replacement relies on);
         // CEF 156 otherwise drops such a browser-initiated duplicate (`IgnoreDuplicateNavs`).
         push_unique("IgnoreDuplicateNavs");
+        push_unique("MacAppCodeSignClone");
         if test_hooks {
-            push_unique("kMacAppCodeSignClone");
             push_unique("LocalNetworkAccessChecks");
         }
     }
@@ -319,24 +343,25 @@ mod tests {
     use super::merge_disabled_features;
 
     #[test]
-    fn merge_disabled_features_disables_code_sign_clone_only_in_test_hooks_browser() {
+    fn merge_disabled_features_keeps_the_given_ones_and_leaves_browser_ones_out_of_helpers() {
         let shipped = merge_disabled_features("", true, false);
         let shipped_list: Vec<&str> = shipped.split(',').collect();
         assert!(shipped_list.contains(&"IgnoreDuplicateNavs"));
         assert!(shipped_list.contains(&"MediaRouter"));
-        assert!(!shipped_list.contains(&"kMacAppCodeSignClone"));
+        assert!(shipped_list.contains(&"MacAppCodeSignClone"));
+        assert!(!shipped_list.contains(&"LocalNetworkAccessChecks"));
 
         let test_run = merge_disabled_features("CustomFeat,MediaRouter", true, true);
         let test_list: Vec<&str> = test_run.split(',').collect();
         assert_eq!(test_list[0], "CustomFeat");
         assert!(test_list.contains(&"IgnoreDuplicateNavs"));
-        assert!(test_list.contains(&"kMacAppCodeSignClone"));
+        assert!(test_list.contains(&"LocalNetworkAccessChecks"));
         assert_eq!(test_list.iter().filter(|&&f| f == "MediaRouter").count(), 1);
 
         let helper = merge_disabled_features("", false, true);
         let helper_list: Vec<&str> = helper.split(',').collect();
         assert!(!helper_list.contains(&"IgnoreDuplicateNavs"));
-        assert!(!helper_list.contains(&"kMacAppCodeSignClone"));
+        assert!(!helper_list.contains(&"MacAppCodeSignClone"));
         assert!(helper_list.contains(&"MediaRouter"));
     }
 }

@@ -21,7 +21,11 @@ Packaging copies only allowlisted production artifacts from existing build outpu
    - macOS `x64`: `sherpa-onnx-darwin-x64/libsherpa-onnx-c-api.dylib`
    - Linux `x64`: `@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so` + `sherpa-onnx-linux-x64/libsherpa-onnx-c-api.so`
    - Linux `arm64`: `@transcribe-cpp/linux-arm64-cpu-vulkan/libtranscribe.so` + `sherpa-onnx-linux-arm64/libsherpa-onnx-c-api.so`
-4. Build `aiden-desktop` in release mode:
+   The phone's visual viewer (`build/renderer/visual-viewer/viewer.{js,css}`, from `npm run build`) and both `THIRD_PARTY_NOTICES.md` files (the repository's and `rust/`'s) are mandatory too.
+4. Build `aiden-desktop` in release mode, on macOS through `rust/tools/rustc-release-wrapper.sh`. It keeps the unwind tables within the budget (`package macos` refuses the binary otherwise) and the builder's folders out of the binary. Cargo does not notice when a wrapper is switched on, so it needs a target folder no other build uses. Put this in front of each `cargo build` below on macOS (not in front of the browser engine's, whose script wants the usual folder):
+   ```sh
+   RUSTC_WRAPPER="$PWD/tools/rustc-release-wrapper.sh" CARGO_TARGET_DIR="$PWD/target/shipped" cargo build …
+   ```
    - Non-distribution (zero PostHog key — `package audit` fails closed if any `phc_` key is present):
      ```sh
      cd rust && cargo build --release --locked -p aiden-desktop --bin aiden-desktop
@@ -33,10 +37,11 @@ Packaging copies only allowlisted production artifacts from existing build outpu
 
 ### macOS helper prerequisites
 Run the existing repo scripts on macOS to populate `build/native/`, `build/computer-use/`, and `build/bot-computers/`:
-- `npm run computer-use:vendor` → `build/computer-use/CuaDriver.app` (pinned upstream Developer ID signature; **never re-signed**) and `build/computer-use/cua-driver-linux-arm64/cua-driver` (the Linux driver for Bot computers, pinned by size and SHA-256)
+- `npm run computer-use:vendor` → `build/computer-use/CuaDriver.app` (pinned upstream Developer ID signature; **never re-signed**)
+- `npm run computer-use:vendor` for Linux arm64 → `build/computer-use/cua-driver-linux-arm64/cua-driver`, the driver a Bot computer (a Linux machine) gets; its SHA-256 must be the one in `resources/computer-use/cua-driver-linux-arm64-artifact.json`
 - `npm run bot-computers:vendor` → `build/bot-computers/lume.app` (pinned upstream Developer ID signature + `vm.networking` provisioning profile; **never re-signed**)
 - `npm run generative-ui:vendor` → `resources/generative-ui/`
-- `npm run build:native` → `build/native/` containing all 7 minimal-entitlement helpers + 2 Swift helper apps:
+- `npm run build:native`, again after every change in `native/` (packaging cannot see that a helper is older than the app) → `build/native/` containing all 7 minimal-entitlement helpers + 2 Swift helper apps:
   - `aiden-imcp-launcher` (installed to both `Contents/Helpers/aiden-imcp-launcher` and `Contents/MacOS/aiden-imcp-launcher` for Rust sibling lookup)
   - `aiden-lease-flock`
   - `aiden-subagent-run-store`
@@ -97,12 +102,17 @@ Aiden Agent.app/
       generative-ui/                             # mandatory
       design-app-template/                       # mandatory
       design-board-runner/                       # mandatory
+      visual-viewer/{viewer.js,viewer.css}       # mandatory (visuals on a paired phone)
+      THIRD_PARTY_NOTICES.md                     # mandatory
+      THIRD_PARTY_NOTICES.rust.md                # mandatory (rust/THIRD_PARTY_NOTICES.md)
+      trial-copy                                 # only with --trial
       speech/silero_vad.onnx                     # mandatory
       @transcribe-cpp/<platform>-<arch>/         # mandatory native speech library (Mach-O verified & signed)
       sherpa-onnx-<platform>-<arch>/             # mandatory native speech library (Mach-O verified & signed)
       computer-use/{cua-driver-artifact.json,LICENSE.cua-driver.md}
-      bot-computers/{lume-artifact.json,LICENSE.lume.md,cua-driver-linux-arm64-artifact.json}
-      bot-computers/cua-driver-linux-arm64/cua-driver  # mandatory, pinned; goes into Linux Bot computers
+      bot-computers/{lume-artifact.json,LICENSE.lume.md}
+      bot-computers/cua-driver-linux-arm64/cua-driver       # 0644, hash-checked against its artifact file
+      bot-computers/cua-driver-linux-arm64-artifact.json
 ```
 
 ### Linux (AppImage / DEB `/opt/Aiden Agent` / RPM `/opt/Aiden Agent`)
@@ -129,6 +139,9 @@ Aiden Agent.app/
     generative-ui/                               # mandatory
     design-app-template/                         # mandatory
     design-board-runner/                         # mandatory
+    visual-viewer/{viewer.js,viewer.css}         # mandatory
+    THIRD_PARTY_NOTICES.md                       # mandatory
+    THIRD_PARTY_NOTICES.rust.md                  # mandatory
     speech/silero_vad.onnx                       # mandatory
     @transcribe-cpp/linux-<arch>-cpu-vulkan/     # mandatory native speech library (ELF verified)
     sherpa-onnx-linux-<arch>/                    # mandatory native speech library (ELF verified)
@@ -144,12 +157,27 @@ Aiden Agent.app/
 
 ## 3. Release Invocations
 
+### macOS trial copy
+A copy to try beside an installed Aiden, signed ad hoc, for this Mac only (`rust/TRY-IT.md` is the page for the person who tries it):
+```sh
+cd rust && cargo xtask package macos \
+  --version 0.1.0 --arch arm64 \
+  --binary target/shipped/release/aiden-desktop \
+  --output ../build/try-package \
+  --sign-identity - --trial --allow-missing-vendor-apps
+```
+- `--trial` builds `Aiden Agent Trial.app` with its own bundle id (`com.sambitcreate.aiden-agent.trial`) and no `aiden://` registration, and writes `Resources/trial-copy`. The app sees that file and always uses `~/Library/Application Support/Aiden Agent Trial`, `~/.aiden-trial` and the Keychain item `Aiden Agent Trial Safe Storage`, as a development profile: no global shortcuts, no updates, the development Remote and MCP ports. Its two Bot access entries in the Keychain have the installed app's names and an account of their own, made from the folder's path; whoever deletes the folder has to delete them too (commands in `TRY-IT.md`), or the next trial copy keeps its Bots off.
+- `--allow-missing-vendor-apps` packages without `CuaDriver.app`, `lume.app` or the Linux driver if they were never vendored on this Mac, and prints which were left out.
+- `--browser-engine <app>` takes the browser engine from another place than `rust/target/Aiden Browser Engine.app`.
+- `--distribution` and `--enable-auto-updates` refuse `--trial` and `--allow-missing-vendor-apps`.
+- **Without `--trial` a release package is the real app:** opened by a double click it uses the installed Aiden's own profile (`docs/electron-cutover.md`).
+
 ### macOS signed & notarized release
 ```sh
 cd rust && cargo xtask package macos \
   --version 1.0.0 \
   --arch arm64 \
-  --binary target/release/aiden-desktop \
+  --binary target/shipped/release/aiden-desktop \
   --output ../release/rust-macos \
   --distribution \
   --enable-auto-updates \
@@ -166,6 +194,7 @@ Signing & notarization sequence (fixed absolute paths, no shell; `--distribution
 1. Reconcile `--version` against `rust/Cargo.toml` and `<binary> --version`, and run `check_macos_release_preflight` (verifying keychain Developer ID Application identity for `5WP229CBB8` and exactly one notarization credential strategy).
 2. Audit the staged `.app` tree for forbidden files (`.env`, `.p12`, `.pfx`, `.pem`, `.key`, `.p8`, `id_rsa`, `id_ed25519`, `*-test`, `*-fixture`, `*.stamp`, shared-writable modes), private key PEM headers, and `phc_` PostHog project keys outside the main `--distribution` binary.
 3. Verify pinned `CuaDriver.app/Contents/MacOS/cua-driver` (exact SHA-256 + upstream designated requirement) and `lume.app` (exact byte size + SHA-256 + upstream requirement + `com.apple.security.virtualization` & `com.apple.vm.networking` entitlements) **before** signing.
+   The load commands of every program and library in the bundle are read as well: each must name a system library or one inside the bundle, never a folder of the build Mac or Homebrew.
 4. When `Contents/Frameworks/Aiden Browser Engine.app` is bundled, sign its nested code strictly inside-out with `--options runtime --timestamp`: nested `.dylib`/`.so` and `.app`/`.xpc` inside `Chromium Embedded Framework.framework` → `Chromium Embedded Framework.framework` → all five `aiden-browser-engine Helper*.app` bundles (`entitlements.mac.inherit.plist`) → outer `Aiden Browser Engine.app` (`entitlements.mac.inherit.plist`). Then sign bundled speech `.dylib` files (`--options runtime --timestamp`) and both first-party Swift helper `.app` bundles (`Aiden Foundation Models Helper.app`, `Aiden CUA-S1 Forms Helper.app`) with `--options runtime --timestamp --entitlements resources/entitlements.mac.inherit.plist`.
 5. Sign all 8 minimal-entitlement CLI helpers (including `Contents/MacOS/aiden-imcp-launcher`), `CuaDriver.app/Contents/MacOS/aiden-cua-broker`, and `CuaDriver.app` itself with `--options runtime --timestamp --entitlements resources/entitlements.computer-use.plist` (never touching pinned `cua-driver` or `lume.app`). `aiden-pty` is signed with `--identifier aiden-pty`, and a `--distribution` build then verifies the requirement the app checks before it starts the helper (that identifier and Aiden's team); with any other signature terminals fall back to `script(1)` and end with the app.
 6. Sign `Aiden Agent.app` with `--options runtime --timestamp --entitlements resources/entitlements.mac.plist`.
@@ -178,7 +207,7 @@ Signing & notarization sequence (fixed absolute paths, no shell; `--distribution
 cd rust && cargo xtask package linux \
   --version 1.0.0 \
   --arch x64 \
-  --binary target/release/aiden-desktop \
+  --binary target/shipped/release/aiden-desktop \
   --output ../release/rust-linux-x64 \
   --distribution \
   --enable-auto-updates \
@@ -192,6 +221,7 @@ Omit `--build-packages` for stage-only layout + inventory generation (useful on 
 cd rust && cargo xtask package audit --dir ../release/rust-macos/"Aiden Agent.app"
 cd rust && cargo xtask package audit --dir ../release/rust-linux-x64/stage-deb-x64/opt/"Aiden Agent" --linux
 ```
+On macOS this covers the file tree and the libraries every program loads.
 
 ---
 

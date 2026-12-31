@@ -9,7 +9,7 @@ use crate::test_look;
 
 fn view(s: &DictationPillState, _: &mut Cx<DictationPillState>) -> El {
     let (p, t) = test_look();
-    dictation_pill_view(s, |_: &mut DictationPillState| {}, |_| {}, |_| {}, &p, &t)
+    dictation_pill_view(s, |_: &mut DictationPillState| {}, |_| {}, &p, &t)
 }
 
 fn mount(reason: Option<DictationCopiedReason>, message: Option<&str>) -> Harness<DictationPillState> {

@@ -15,7 +15,7 @@ const BOT: &str = "bot-linked";
 const ECHO: &str = "fixture__echo";
 const FIELD: &str = "bot-instructions";
 
-fn open_settings(app: &mut AppHarness) {
+pub(super) fn open_settings(app: &mut AppHarness) {
     if !app.state().bots_ui.panel_open {
         app.click_button("Show panel");
     }
@@ -23,12 +23,12 @@ fn open_settings(app: &mut AppHarness) {
     app.wait_until("the Bot's tools", |a| a.button("Disable a tool").is_some());
 }
 
-fn save(app: &mut AppHarness) {
+pub(super) fn save(app: &mut AppHarness) {
     app.click_button("Save");
     app.wait_until("Saved", |a| a.has_text("Saved") && a.role("region", "Unsaved changes").is_none());
 }
 
-fn disable(app: &mut AppHarness, tool: &str) {
+pub(super) fn disable(app: &mut AppHarness, tool: &str) {
     app.click_button("Disable a tool");
     app.wait_until("the picker", |a| a.role("dialog", "Disable a tool").is_some());
     super::snap(app, "bot-settings-tool-picker");

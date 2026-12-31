@@ -511,8 +511,10 @@ fn desktop_live_screen_picker_mounts_and_shares_the_chosen_source() {
     app.wait_until("setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
     app.click_button("Choose…");
     app.wait_until("screen picker", |a| a.role("dialog", "Choose what to share").is_some());
-    assert!(app.role("radiogroup", "Share your screen").is_some());
+    // `assistant-live.tsx:324` names the group; its cards only mark, and Share shares.
+    assert!(app.role("radiogroup", "Screens and windows").is_some());
     app.click_key("live-source-window-9-0");
+    app.click_button("Share");
     app.wait_until("source chosen", |a| {
         a.role("dialog", "Choose what to share").is_none()
             && a.state().live.controller.view().screen_source_label.as_deref() == Some("Aiden window")

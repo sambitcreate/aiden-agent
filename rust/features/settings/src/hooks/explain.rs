@@ -1,7 +1,7 @@
 //! "What hooks can see" (`WhatHooksSeeSheet` in `hooks-settings.tsx`).
 
 use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, DialogSize, dialog, dialog_footer};
-use rune::{El, Tx, col, text};
+use rune::{El, Span, Tx, col, text};
 
 use crate::host::computer_noun;
 use crate::{Look, SettingsHost};
@@ -10,6 +10,37 @@ pub const EXPLAIN_DIALOG_KEY: &str = "hooks-explain-dialog";
 
 fn close(host: &mut dyn SettingsHost) {
     host.settings_ui_mut().hooks.explain_dialog.open = false;
+}
+
+/// The names a hook reads (`hook_event_name`, `PATH`, …) in the monospaced face and primary ink
+/// (`<span className="font-mono text-small text-primary">`).
+fn names(copy: &str, ink: rune::Color) -> Vec<Span> {
+    let of_name = |word: &str| {
+        matches!(
+            word,
+            "cwd"
+                | "prompt"
+                | "source"
+                | "message"
+                | "trigger"
+                | "PATH"
+                | "HOME"
+                | "LANG"
+                | "USER"
+                | "SHELL"
+                | "TMPDIR"
+        ) || word.contains('_')
+    };
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for piece in copy.split_inclusive([' ', ',', ';', '.']) {
+        let word = piece.trim_end_matches([' ', ',', ';', '.']);
+        if of_name(word) {
+            spans.push(Span::new(start, start + word.len()).mono().color(ink));
+        }
+        start += piece.len();
+    }
+    spans
 }
 
 pub(super) fn overlay<H: SettingsHost + 'static>(host: &H, viewport: (f32, f32), look: &Look) -> Option<El> {
@@ -42,7 +73,7 @@ pub(super) fn overlay<H: SettingsHost + 'static>(host: &H, viewport: (f32, f32),
             .w_full()
             .gap(6.0)
             .child(text(title).role("heading").level(3).font(t.small_strong).color(p.text))
-            .child(text(copy.to_owned()).font(t.small).color(p.text2).wrap())
+            .child(text(copy.to_owned()).font(t.small).color(p.text2).spans(names(copy, p.text)).wrap())
     }));
     let footer = dialog_footer(
         DialogActions {

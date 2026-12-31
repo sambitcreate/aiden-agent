@@ -9,7 +9,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::{copy_dir_tree_preserving_internal_symlinks, copy_regular_file, set_unix_mode};
+use super::signing::LINUX_GUEST_DRIVER;
+use super::{copy_dir_tree_preserving_internal_symlinks, copy_regular_file, set_unix_mode, sha256_file_hex};
 
 /// Runs terminals (`crates/aiden-terminal/src/helper`). Cargo builds it beside the app, so it comes
 /// from there and not from `build/native`.
@@ -138,16 +139,94 @@ pub fn verify_elf_arch(path: &Path, arch: &str) -> Result<(), String> {
     }
 }
 
+/// The page phones show inline visuals with (`npm run build:visual-viewer`), as
+/// `aiden-browser`'s `visual_viewer_bundle_directory` looks for it in the app's resources.
+const VISUAL_VIEWER_FILES: [&str; 2] = ["viewer.js", "viewer.css"];
+
+/// Notices of the code Aiden contains: the app's own, then those only the Rust workspace adds.
+const NOTICES: [(&str, &str); 2] = [
+    ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+    ("rust/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.rust.md"),
+];
+
+/// Copies what every platform's resources folder holds and no other step does.
+pub fn copy_shared_resources(repo_root: &Path, resources_dst: &Path) -> Result<(), String> {
+    for file in VISUAL_VIEWER_FILES {
+        let src = repo_root.join("build/renderer/visual-viewer").join(file);
+        if !src.is_file() {
+            return Err(format!("missing built visual viewer: {} (run npm run build:visual-viewer)", src.display()));
+        }
+        copy_regular_file(&src, &resources_dst.join("visual-viewer").join(file), 0o644)?;
+    }
+    for (from, to) in NOTICES {
+        let src = repo_root.join(from);
+        if !src.is_file() {
+            return Err(format!("missing third-party notices: {}", src.display()));
+        }
+        copy_regular_file(&src, &resources_dst.join(to), 0o644)?;
+    }
+    Ok(())
+}
+
+/// Copies the pinned Linux `cua-driver` that runs inside Bot computers, stored as data without the
+/// executable bit (`aiden-computer-use`'s `resolve_vendored_linux_cua_driver_executable`).
+/// `Ok(false)`: it was never vendored, and `allow_missing` says that is fine.
+pub fn copy_bot_computer_driver(
+    repo_root: &Path,
+    resources_dst: &Path,
+    allow_missing: bool,
+    verify_binary_format: bool,
+) -> Result<bool, String> {
+    let artifact = repo_root.join("resources/computer-use/cua-driver-linux-arm64-artifact.json");
+    let text = std::fs::read_to_string(&artifact).map_err(|e| format!("read {}: {e}", artifact.display()))?;
+    let pinned: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", artifact.display()))?;
+    let bots = resources_dst.join("bot-computers");
+    copy_regular_file(&artifact, &bots.join("cua-driver-linux-arm64-artifact.json"), 0o644)?;
+
+    let src = repo_root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
+    if !src.is_file() {
+        return if allow_missing {
+            Ok(false)
+        } else {
+            Err(format!("missing Bot computers' cua-driver: {} (run npm run computer-use:vendor)", src.display()))
+        };
+    }
+    if verify_binary_format {
+        verify_elf_arch(&src, "arm64")?;
+    }
+    let actual = sha256_file_hex(&src)?;
+    if pinned["binarySha256"].as_str() != Some(actual.as_str()) {
+        return Err(format!("{} is not the pinned version: SHA-256 {actual}", src.display()));
+    }
+    copy_regular_file(&src, &resources_dst.join(LINUX_GUEST_DRIVER), 0o644)?;
+    Ok(true)
+}
+
+/// Where [`bundle_macos_helpers`] takes its parts from.
+#[derive(Debug, Clone, Copy)]
+pub struct MacHelperSources<'a> {
+    /// Repository root holding `build/`.
+    pub repo_root: &'a Path,
+    /// The built `aiden-desktop`; `aiden-pty` is beside it.
+    pub app_binary: &'a Path,
+    /// The built browser engine app.
+    pub browser_engine: &'a Path,
+    /// Fail without the browser engine.
+    pub require_browser_engine: bool,
+    /// Go on without a vendored app (`CuaDriver.app`, `lume.app`) that was never fetched.
+    pub allow_missing_vendor_apps: bool,
+}
+
 /// Copy and verify all required macOS helpers into `<app>/Contents/Helpers/` (and place
 /// `aiden-imcp-launcher` beside `Contents/MacOS/aiden-desktop` as well for Rust lookup parity).
 pub fn bundle_macos_helpers(
-    repo_root: &Path,
-    app_binary: &Path,
+    from: MacHelperSources<'_>,
     app_bundle: &Path,
     arch: &str,
-    require_browser_engine: bool,
     verify_binary_format: bool,
 ) -> Result<Vec<PathBuf>, String> {
+    let MacHelperSources { repo_root, app_binary, browser_engine: browser_src, .. } = from;
     let helpers_dir = app_bundle.join("Contents").join("Helpers");
     let macos_dir = app_bundle.join("Contents").join("MacOS");
     std::fs::create_dir_all(&helpers_dir).map_err(|e| format!("create {}: {e}", helpers_dir.display()))?;
@@ -190,6 +269,9 @@ pub fn bundle_macos_helpers(
     for (rel_src, bundle_name) in MACOS_PINNED_VENDOR_APPS {
         let src = repo_root.join(rel_src);
         if !src.is_dir() {
+            if from.allow_missing_vendor_apps {
+                continue;
+            }
             return Err(format!("missing vendored macOS bundle: {} (run existing vendor script first)", src.display()));
         }
         let dst = helpers_dir.join(bundle_name);
@@ -197,12 +279,11 @@ pub fn bundle_macos_helpers(
         bundled.push(dst);
     }
 
-    let browser_src = repo_root.join("rust").join("target").join(MACOS_BROWSER_ENGINE_APP);
     if browser_src.is_dir() {
         let dst = app_bundle.join("Contents").join("Frameworks").join(MACOS_BROWSER_ENGINE_APP);
-        copy_dir_tree_preserving_internal_symlinks(&browser_src, &dst, &[])?;
+        copy_dir_tree_preserving_internal_symlinks(browser_src, &dst, &[])?;
         bundled.push(dst);
-    } else if require_browser_engine {
+    } else if from.require_browser_engine {
         return Err(format!(
             "missing browser engine sidecar: {} (build with `cargo xtask build-browser-engine --release`)",
             browser_src.display()

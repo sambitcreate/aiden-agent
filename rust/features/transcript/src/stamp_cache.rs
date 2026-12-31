@@ -859,6 +859,17 @@ mod tests {
     }
 
     #[test]
+    fn find_marks_the_matches_of_a_reply_drawn_before_find_opened() {
+        let mut h = mount(conversation());
+        idle_frame(&mut h);
+        h.update(|s, tx| s.ui.find.open(tx));
+        h.focus(crate::chat_find_bar::CHAT_FIND_INPUT_KEY);
+        h.type_text("about the build");
+        h.settle();
+        assert_eq!(marks(&h), ["about the build"], "the kit's kept paragraph is marked too");
+    }
+
+    #[test]
     fn an_image_that_finishes_decoding_draws_without_any_other_change() {
         let mut host = conversation();
         host.images.clear();

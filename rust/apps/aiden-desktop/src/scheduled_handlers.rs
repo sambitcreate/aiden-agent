@@ -154,15 +154,6 @@ impl aiden_schedule::connector_trigger::ConnectorSaveHost for DesktopConnectorSa
     }
 }
 
-/// `schedule:trigger-connector:find-sources`: the foreground Find sources step, through
-/// connections that are already open.
-pub(crate) fn schedule_find_connector_sources(
-    app: &App,
-) -> Result<aiden_schedule::connector_trigger::ConnectorSourceList, String> {
-    let scheduler = scheduler(app)?;
-    Ok(crate::schedule_runtime::block_on(&scheduler.handle, scheduler.connectors.find_sources()))
-}
-
 /// `schedule:remove`.
 pub(crate) fn schedule_remove(app: &App, id: &str, updated_at: Option<i64>) -> Result<(), String> {
     let id = id.to_owned();

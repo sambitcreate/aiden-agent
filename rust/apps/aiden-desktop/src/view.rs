@@ -51,6 +51,21 @@ fn chat_column(s: &App, content: El, pane_width: f32) -> El {
     }
 }
 
+/// The same column for a chat of a paired computer, whose pane draws its own dock.
+pub(crate) fn dock_column(s: &App, cx: &Cx<App>) -> aiden_feature_peers::remote_chat_view::DockColumn {
+    use aiden_feature_transcript::list::column_gutter_for;
+    // The transcript's scrollport, or the whole pane before its first layout.
+    let pane = cx
+        .layout(aiden_feature_peers::remote_chat_view::REMOTE_CHAT_VIEW_KEY)
+        .or_else(|| cx.layout(aiden_feature_peers::remote_new_chat_view::REMOTE_NEW_CHAT_VIEW_KEY))
+        .map_or(1024.0, |r| r[2]);
+    let max_width = s.chat_column_max_width();
+    aiden_feature_peers::remote_chat_view::DockColumn {
+        gutter: column_gutter_for((pane - aiden_ui::components::shell::SCROLLBAR_GUTTER).max(0.0), max_width),
+        max_width,
+    }
+}
+
 /// `CONNECT_PROVIDER_ACTION` (`provider-setup-copy.ts`).
 pub const CONNECT_PROVIDER_ACTION: &str = "Connect a provider";
 /// `PROVIDER_SETTINGS_LABEL` (`provider-setup-copy.ts`).
@@ -229,6 +244,10 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
     };
     // NOTE O-peers4: the machine picker lives in the composer's workspace bar (chat-pane
     // `machinePicker`), drawn by `ComposerHost::context_bar_extra`.
+    let temporary = s.draft_is_temporary(&s.draft_id).then(|| {
+        let (p, t, _) = kit(s);
+        temporary_bar(&p, &t)
+    });
     // The scroll area keeps its scrollbar's room (`scrollbar-gutter: stable`), as a chat's does.
     col()
         .key("chat-body")
@@ -237,6 +256,7 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
         .h_full()
         .min_h(0.0)
         .pr(aiden_ui::components::shell::SCROLLBAR_GUTTER)
+        .children(temporary)
         .child(conv_slot)
         .child(composer_dock(s, cx))
 }
@@ -392,25 +412,18 @@ fn ephemeral_chat_bar(s: &App) -> Option<El> {
         })
         .build(&p, &t)
         .label("Attach to workspace");
-    Some(
-        row()
-            .key("main-chat-ephemeral-banner")
-            .w_full()
-            .items_center()
-            .justify_center()
-            .gap(8.0)
-            .py(6.0)
-            .px(12.0)
-            .child(
-                el().key("main-chat-ephemeral-badge")
-                    .radius(aiden_theme::generated::RADII.button)
-                    .fill(p.status[3].surface)
-                    .px(10.0)
-                    .py(3.0)
-                    .child(text("Temporary").font(t.small_strong).color(p.status[3].ink)),
-            )
-            .child(save_btn)
-            .child(attach_btn),
+    Some(temporary_bar(&p, &t).child(save_btn).child(attach_btn))
+}
+
+/// The bar that says a chat is Temporary.
+fn temporary_bar(p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    row().key("main-chat-ephemeral-banner").w_full().items_center().justify_center().gap(8.0).py(6.0).px(12.0).child(
+        el().key("main-chat-ephemeral-badge")
+            .radius(aiden_theme::generated::RADII.button)
+            .fill(p.status[3].surface)
+            .px(10.0)
+            .py(3.0)
+            .child(text("Temporary").font(t.small_strong).color(p.status[3].ink)),
     )
 }
 
@@ -1383,6 +1396,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     for overlay in crate::remote_chat::overlays(s) {
         root = root.child(layer(overlay));
+    }
+    // The open chat's own dialogs. A Bot's chat brings the ones it has below.
+    let shows_transcript = match s.route() {
+        Route::Home | Route::Chat { .. } => true,
+        Route::NotFound { pathname } => crate::peers::parse_peer_route(pathname).is_some(),
+        _ => false,
+    };
+    if shows_transcript {
+        let theme = aiden_feature_transcript::host::TranscriptHost::markdown_theme(s);
+        for dialog in aiden_feature_transcript::list::window_dialogs(s, &theme, s.viewport()) {
+            root = root.child(layer(dialog));
+        }
     }
     // NOTE H2H-desktop-bots-mount: Bot create dialog, window-level delete confirmation, and floating bubble heads.
     for overlay in crate::bots::ui::overlays(s, cx) {

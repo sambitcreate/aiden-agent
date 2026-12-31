@@ -215,7 +215,7 @@ impl<S: 'static> ChatMarkdown<S> {
         if self.streaming && !theme.reduced_motion {
             md = md.reveal(REVEAL_WORD_FADE);
         }
-        if self.searched {
+        if self.searched || theme.searched {
             // A hook that holds something and has no key is what keeps the kit from keeping blocks.
             let held = Rc::clone(&self.previews);
             md = md.on_inline_text(move |_, _| {

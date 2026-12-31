@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aiden_rune_test::Harness;
 use aiden_sink::SinkState;
@@ -26,6 +26,12 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
     ("bot_cards::suggestion_card", "a Bot's offer to add a routine or a skill, shown in Bot chats"),
     ("controls::radio_cards_with_icons", "the choice cards, with a glyph; the Gemini access dialogs show them"),
     ("controls::segmented_whole", "the segmented control, laid out for a scrolling strip"),
+    ("date_time::date_time_popover", "the month grid and the clock over a date field; Scheduled shows it"),
+    (
+        "date_time::time_input",
+        "the time field, a segment for each part; Scheduled and a Bot's Interruptions page show it",
+    ),
+    ("date_time::with_calendar_button", "the input, with the button that opens the month grid"),
     ("field::Focus", "wires focus onto a text entry; it draws nothing of its own"),
     ("field::input_centred", "the input, with its text in the middle; naming a new Bot shows it"),
     ("field::input_submitting", "the input, with a Return handler"),
@@ -34,9 +40,12 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
         "floating_player::floating_player",
         "the floating picture of a Simulator or a Bot's computer, with its owner's place and size",
     ),
+    ("field::select_trigger_with_mark", "the select's trigger, with a mark before its value; Design mode shows it"),
     ("field::text_entry_shell", "the box the input and the textarea already show"),
     ("marks::custom_provider_artwork", "a picture the person chose; it has no artwork of its own"),
     ("notice_card::notice_card", "a Bot chat's notice, shown in Bot chats"),
+    ("overlay::color_swatch", "the colour dot before a menu row; Design mode's Styles panel shows it"),
+    ("overlay::dialog_with_icon", "the dialog, with a service's mark before its title"),
     ("overlay::info_hint", "the hint's button and popover, which the sink shows apart, with their open state"),
     ("overlay::info_hint_trigger_for", "the hint's button, naming the popover that describes it"),
     ("overlay::popup_motion", "a wrapper that animates the overlays that are shown"),
@@ -50,6 +59,8 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
     ("shell::scroll_area_rows", "part of the chat scroller"),
     ("skeleton::page_skeleton", "a whole page's loading placeholder, shown in Settings and Bots"),
     ("skeleton::pulsing", "the breathing motion of a loading placeholder; it draws nothing of its own"),
+    ("text::callout_box", "the callout's box around other content, shown in Settings"),
+    ("text::callout_note", "the callout, with only a note in its body"),
     ("text::badge_icon", "the badge, with its icon inside; the sink draws the icon beside it"),
     ("theme_tile::theme_tile", "a theme's preview, shown in Appearance and first-run setup"),
     ("toast_view::toaster_at", "the toaster, offset for a window with a title bar"),
@@ -61,9 +72,16 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
 fn exported_components() -> BTreeSet<String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/aiden-ui/src/components");
     let mut names = BTreeSet::new();
-    for entry in std::fs::read_dir(dir).expect("the primitives") {
-        let path = entry.expect("entry").path();
-        let module = path.file_stem().expect("stem").to_string_lossy().into_owned();
+    let files = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).expect("the primitives").map(|entry| entry.expect("entry").path()).collect()
+    };
+    let stem = |path: &Path| path.file_stem().expect("stem").to_string_lossy().into_owned();
+    // A module's submodules count as the module itself, which re-exports them.
+    let sources = files(&dir).into_iter().flat_map(|path| {
+        let inside = if path.is_dir() { files(&path) } else { vec![path.clone()] };
+        inside.into_iter().map(move |file| (stem(&path), file))
+    });
+    for (module, path) in sources {
         let source = std::fs::read_to_string(&path).expect("source");
         let source = source.split("#[cfg(test)]").next().unwrap_or_default();
         let mut owner: Option<String> = None;

@@ -32,7 +32,8 @@ pub use live_ribbon::{
     LiveRibbonStateKind, LiveRibbonView, LiveRibbonWaveInfo, LiveRibbonWaveProps, LiveRibbonWaveState,
     apply_live_ribbon_action, live_corner_clearance, live_outline, live_ribbon, live_ribbon_amplitude,
     live_ribbon_layer, live_ribbon_menu, live_ribbon_menu_items, live_ribbon_offset_key, live_ribbon_state,
-    live_ribbon_wave, measure_live_ribbon_footprint, place_live_ribbon, ribbon_view,
+    measure_live_ribbon_footprint, place_live_ribbon, ribbon_view,
 };
 pub use live_screen_source_picker::{LiveScreenSource, live_screen_source_picker};
 pub use settings::AidenLiveSettings;
+pub use wave_island::live_ribbon_wave;

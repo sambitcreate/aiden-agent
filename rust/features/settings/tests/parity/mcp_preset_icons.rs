@@ -248,8 +248,10 @@ fn connectors_detail_resets_on_navigation_stale_id_clears_and_umami_shows_hostin
     let setup = button_named(&h, "Set Up Umami Analytics").unwrap();
     h.click(&setup);
     assert!(has_text(&h, "Hosting"));
-    assert!(button_named(&h, "Get a key from Umami Analytics").is_some());
-    assert!(button_named(&h, "Learn more in the Umami Analytics docs").is_some());
+    // Both are `<a>` in main (mcp-preset-setup.tsx:546-555, :632-643).
+    let links: Vec<_> = h.all_by_role("link").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert!(links.iter().any(|name| name == "Get a key from Umami Analytics"), "{links:?}");
+    assert!(links.iter().any(|name| name == "Umami Analytics docs"), "{links:?}");
 
     let self_hosted = h
         .all_by_role("radio")
@@ -259,7 +261,8 @@ fn connectors_detail_resets_on_navigation_stale_id_clears_and_umami_shows_hostin
         .key()
         .to_owned();
     h.click(&self_hosted);
-    assert!(button_named(&h, "How to create a self-hosted API key").is_some());
-    assert!(button_named(&h, "Learn more in the Umami Analytics docs").is_some());
+    let links: Vec<_> = h.all_by_role("link").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert!(links.iter().any(|name| name == "How to create a self-hosted API key"), "{links:?}");
+    assert!(links.iter().any(|name| name == "Umami Analytics docs"), "{links:?}");
     let _ = view::MCP_PAGE_KEY;
 }

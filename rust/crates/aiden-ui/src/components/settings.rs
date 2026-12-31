@@ -61,6 +61,7 @@ pub fn field_set_with(
         Chrome::Default => (t.large_plain, col().mb(12.0).px(16.0).gap(6.0)),
         Chrome::Settings => (t.settings_group, col().mx(4.0).mb(12.0).gap(6.0)),
     };
+    let headed = !title.is_empty() || description.is_some() || extras.hint.is_some() || extras.action.is_some();
     let mut title_row = row()
         .items_center()
         .gap(6.0)
@@ -76,7 +77,9 @@ pub fn field_set_with(
         head = head.child(text(d.to_owned()).font(t.small).color(p.text2).wrap());
     }
     let card = card_chrome(col().key(format!("{key}-card")), chrome, p).children(field_rows(rows, p));
-    col().key(key.to_owned()).mb(28.0).child(head).child(card)
+    let set = col().key(key.to_owned()).mb(28.0);
+    // A set without a title has no header row at all.
+    if headed { set.child(head).child(card) } else { set.child(card) }
 }
 
 /// The fields of one card, each but the last with its hairline.
@@ -145,8 +148,9 @@ pub fn field_with(
     let mut copy = col().min_w(0.0).child(label_row);
     let desc_key = description.map(|_| field_description_key(key));
     if let Some(d) = description {
-        copy =
-            copy.child(text(d.to_owned()).key(field_description_key(key)).font(t.small).color(p.text2).mt(2.0).wrap());
+        copy = copy.child(
+            text(d.to_owned()).key(field_description_key(key)).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap(),
+        );
     }
     let base = match (chrome, layout) {
         (_, FieldLayout::Trailing) => {
