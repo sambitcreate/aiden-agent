@@ -312,6 +312,38 @@ async fn a_pause_ends_the_routines_that_run() {
     service.shutdown().await.unwrap();
 }
 
+/// A routine's message on its way to its Bot as the person pauses it never starts a run beside the pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_message_on_its_way_never_runs_beside_a_pause() {
+    let profile = tempfile::tempdir().unwrap();
+    let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::UntilAborted);
+    let faux = Script::new(vec![say("No mail."), call_tool("hold", "hold")]);
+    let service = Setup::new(&faux).tools(vec![hold.tool.clone()]).open(profile.path());
+    let slot = SessionSlot::of(BOT, Some("r-1"));
+    let first = service.send(BOT, routine_input("r-1", "Check the mail.", "routine:r-1:1")).await.unwrap();
+    assert_eq!(reply_in(&service, &slot, &first.submission_id).await, completed("No mail."));
+
+    // Its file is busy, so the message waits at the very end of its way.
+    let file = Connection::open(routine_dir(profile.path(), BOT, "r-1").join(BOT_SESSION_FILE)).unwrap();
+    file.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let sending = tokio::spawn({
+        let service = service.clone();
+        async move { service.send(BOT, routine_input("r-1", "Check the mail.", "routine:r-1:2")).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let pausing = tokio::spawn({
+        let service = service.clone();
+        async move { service.pause(BOT, BotPauseOrigin::Mac).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    file.execute_batch("COMMIT").unwrap();
+    let _ = sending.await.unwrap();
+    pausing.await.unwrap().unwrap();
+    let state = service.routine_state_in(&slot).await.unwrap();
+    assert!(!matches!(state, BotSessionState::Running { .. }), "{state:?}");
+    service.shutdown().await.unwrap();
+}
+
 /// What a process that is killed now leaves of the Bots' conversations.
 fn killed_now(profile: &Path) -> tempfile::TempDir {
     fn copy(from: &Path, to: &Path) {

@@ -12,7 +12,7 @@ use aiden_feature_bots::bot_access_draft::{
     BotFileScopeKind, BotFileScopeOption, BotModelOption, BotModelSelection, BotProviderOption, BotToolRef,
     access_draft_from_state,
 };
-use aiden_feature_bots::bot_model_choice::BotModelChoice;
+use aiden_feature_bots::bot_model_choice::{BotModelChoice, same_bot_model_choice};
 use aiden_feature_bots::bot_tool_changes::{
     BotToolChange, BotToolStatus, bot_tool_list, switch_files, switch_tool, use_every_tool, with_tool_changes,
 };
@@ -41,6 +41,10 @@ pub struct BotToolAccess {
     /// `BotRuntime::offers_revision` at the last read of the open Bot.
     seen: u64,
     changes: Vec<BotToolChange>,
+    /// The models picked in the open Bot's Settings that wait for Save.
+    models: Option<BotModelChoice>,
+    /// How much the model that waits can think, once that was read.
+    levels: Option<ModelLevels>,
     /// What waits for Save in the Settings of the Bots that aren't open (`unsavedDrafts` and
     /// `lastDailyLimit`, `bot-advanced.tsx:545-613`).
     kept: HashMap<String, KeptSettings>,
@@ -48,10 +52,14 @@ pub struct BotToolAccess {
     pub(crate) new_bot: NewBotCatalog,
 }
 
+/// A model by its provider's id and its own, with its thinking levels.
+type ModelLevels = ((String, String), Option<Vec<BotRoutineThinkingLevel>>);
+
 #[derive(Default)]
 struct KeptSettings {
     draft: UnsavedBotSettingsDraft,
     changes: Vec<BotToolChange>,
+    models: Option<BotModelChoice>,
     remembered_daily_limit: u32,
 }
 
@@ -76,6 +84,7 @@ pub(super) fn change_bot(ui: &mut BotsUiState, last: &str, next: &str) {
     let left = KeptSettings {
         draft: std::mem::take(&mut advanced.draft),
         changes: std::mem::take(&mut access.changes),
+        models: access.models.take(),
         remembered_daily_limit: advanced.remembered_daily_limit,
     };
     if left.draft.is_dirty() || left.remembered_daily_limit > 0 {
@@ -85,6 +94,7 @@ pub(super) fn change_bot(ui: &mut BotsUiState, last: &str, next: &str) {
     advanced.draft = back.draft;
     advanced.remembered_daily_limit = back.remembered_daily_limit;
     access.changes = back.changes;
+    access.models = back.models;
     advanced.saving = access.saving.contains(next);
     advanced.tools = Default::default();
 }
@@ -95,6 +105,7 @@ pub(super) fn forget(ui: &mut BotsUiState, bot_id: &str) {
     ui.tool_access.kept.remove(bot_id);
     if ui.active_bot_id.as_deref() == Some(bot_id) {
         ui.tool_access.changes.clear();
+        ui.tool_access.models = None;
         ui.advanced.draft = UnsavedBotSettingsDraft::default();
         ui.advanced.remembered_daily_limit = 0;
     }
@@ -180,17 +191,21 @@ fn read_settings(bots: &DesktopBots, bot_id: &str) -> Result<SettingsRead, Strin
     let service = &runtime.app_service;
     let model = service.model_selection(DESKTOP_AUDIENCE_ID, bot_id).ok().flatten();
     let photo_model = runtime.capability_store.get_bot_vision_model_authority(bot_id).ok().flatten();
-    let levels = model.as_ref().and_then(|(provider_id, model_id)| {
-        service.model_thinking_levels(DESKTOP_AUDIENCE_ID, Some(bot_id), provider_id, model_id).ok().flatten()
-    });
-    let levels: Option<Vec<BotRoutineThinkingLevel>> =
-        levels.and_then(|levels| serde_json::from_value(serde_json::json!(levels)).ok());
+    let thinking_levels = model.as_ref().and_then(|model| read_levels(bots, bot_id, model));
     Ok(SettingsRead {
         saved,
         model,
         photo_model: photo_model.map(|stored| (stored.selection.provider_id, stored.selection.model_id)),
-        thinking_levels: levels.filter(|levels| !levels.is_empty()),
+        thinking_levels,
     })
+}
+
+/// How much `model` can think, when that is known. Waits for connectors.
+fn read_levels(bots: &DesktopBots, bot_id: &str, model: &(String, String)) -> Option<Vec<BotRoutineThinkingLevel>> {
+    let service = &bots.runtime.app_service;
+    let levels = service.model_thinking_levels(DESKTOP_AUDIENCE_ID, Some(bot_id), &model.0, &model.1).ok()??;
+    let levels: Vec<BotRoutineThinkingLevel> = serde_json::from_value(serde_json::json!(levels)).ok()?;
+    Some(levels).filter(|levels| !levels.is_empty())
 }
 
 fn read(bots: &DesktopBots, bot_id: &str) -> Result<SavedAccess, String> {
@@ -279,16 +294,71 @@ fn show(app: &mut App) {
     advanced.draft.tools_changed = changed;
 }
 
-/// Shows the open Bot's models as they were read, or that they aren't yet.
+/// Lets `choice` wait for Save as the open Bot's model and its model for photos
+/// (`onChange` at renderer/main/bots/bot-advanced.tsx:222 and :267).
+pub(super) fn pick_models(app: &mut App, choice: BotModelChoice) {
+    if app.bots_ui.advanced.saving || choice.model_id.is_none() {
+        return;
+    }
+    app.bots_ui.tool_access.models = Some(choice);
+    show_models(app);
+}
+
+/// Shows the open Bot's models as they were read, or as picked since then, or that they aren't known yet.
 fn show_models(app: &mut App) {
-    if app.bots_ui.advanced.saving && app.bots_ui.model_choice.is_some() {
-        // What was read may be from before the choice that is being saved.
+    let saved = open_read(app).map(|read| choice_of(read.model.clone(), read.photo_model.clone()));
+    let models = &mut app.bots_ui.tool_access.models;
+    if models.as_ref().zip(saved.as_ref()).is_some_and(|(picked, saved)| same_bot_model_choice(picked, saved)) {
+        *models = None;
+    }
+    let picked = models.clone();
+    app.bots_ui.advanced.draft.model_id = picked.as_ref().and_then(|picked| picked.model_id.clone());
+    if let Some(BotModelChoice { provider_id, model_id, vision_provider_id, vision_model_id }) = picked
+        && saved.is_some()
+    {
+        let model = provider_id.zip(model_id);
+        app.bots_ui.advanced.supported_thinking_levels = model.clone().and_then(|model| levels_of(app, model));
+        show_choice(app, model, vision_provider_id.zip(vision_model_id));
         return;
     }
     let read = open_read(app).map(|read| (read.model.clone(), read.photo_model.clone(), read.thinking_levels.clone()));
     let (model, photo_model, levels) = read.unwrap_or_default();
     app.bots_ui.advanced.supported_thinking_levels = levels;
     show_choice(app, model, photo_model);
+}
+
+fn choice_of(model: Option<(String, String)>, photo_model: Option<(String, String)>) -> BotModelChoice {
+    let ((provider_id, model_id), (vision_provider_id, vision_model_id)) = (model.unzip(), photo_model.unzip());
+    BotModelChoice { provider_id, model_id, vision_provider_id, vision_model_id }
+}
+
+/// How much a picked model can think; asked apart from the window when it is not known.
+fn levels_of(app: &mut App, model: (String, String)) -> Option<Vec<BotRoutineThinkingLevel>> {
+    if let Some(read) = open_read(app).filter(|read| read.model.as_ref() == Some(&model)) {
+        return read.thinking_levels.clone();
+    }
+    if let Some((_, levels)) = app.bots_ui.tool_access.levels.as_ref().filter(|(of, _)| *of == model) {
+        return levels.clone();
+    }
+    app.bots_ui.tool_access.levels = Some((model.clone(), None));
+    let bot_id = app.bots_ui.active_bot_id.clone()?;
+    let bots = Arc::clone(&app.services.bots);
+    let asked = model.clone();
+    let started = app.run_apart(
+        move || Ok(read_levels(&bots, &bot_id, &asked)),
+        move |app, levels| {
+            let known = &mut app.bots_ui.tool_access.levels;
+            if known.as_ref().is_some_and(|(of, _)| *of == model) {
+                *known = Some((model, levels.ok().flatten()));
+                show_models(app);
+                app.sync();
+            }
+        },
+    );
+    if started.is_err() {
+        app.bots_ui.tool_access.levels = None;
+    }
+    None
 }
 
 /// Shows these as the open Bot's model and its model for photos.
@@ -353,6 +423,7 @@ fn keep(app: &mut App, bot_id: &str, read: Result<SettingsRead, String>) {
     }
     if ui.active_bot_id.as_deref() == Some(bot_id) {
         ui.advanced.tools.error = error;
+        ui.tool_access.levels = None;
         show(app);
         show_models(app);
     }
@@ -366,10 +437,12 @@ pub(super) fn follow(app: &mut App) {
     }
 }
 
-/// Drops the switches that wait for Save.
+/// Drops the switches and the models that wait for Save.
 pub(super) fn revert(app: &mut App) {
     app.bots_ui.tool_access.changes.clear();
+    app.bots_ui.tool_access.models = None;
     show(app);
+    show_models(app);
 }
 
 /// Opens or closes "Disable a tool", with the apps and skills that are here now.
@@ -416,45 +489,37 @@ struct AccessChange {
     tools: Vec<BotToolChange>,
 }
 
-/// Saves the switches of the open Bot that wait, made to the access it has now, then runs `done` for that Bot.
+/// Saves the models and the switches of the open Bot that wait, made to the access it has now, then runs `done` for that Bot.
 pub(super) fn save_changes(app: &mut App, done: fn(&mut App, &str, Result<(), String>)) {
     let tools = app.bots_ui.tool_access.changes.clone();
-    if tools.is_empty() {
+    let picked = app.bots_ui.tool_access.models.clone();
+    if tools.is_empty() && picked.is_none() {
         if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
             done(app, &bot_id, Ok(()));
         }
         return;
     }
-    let change = AccessChange { tools, ..Default::default() };
+    let mut change = AccessChange { tools, ..Default::default() };
+    if let Some(picked) = picked {
+        change.model = picked.provider_id.zip(picked.model_id);
+        // A choice without a model for photos takes the saved one away.
+        change.photo_model = Some(picked.vision_provider_id.zip(picked.vision_model_id));
+    }
     save(app, change, move |app, bot_id, saved| {
         if saved.is_ok() {
             let ui = &mut app.bots_ui;
             if ui.active_bot_id.as_deref() == Some(bot_id) {
                 ui.tool_access.changes.clear();
+                ui.tool_access.models = None;
+                ui.advanced.draft.model_id = None;
             } else if let Some(kept) = ui.tool_access.kept.get_mut(bot_id) {
                 kept.changes.clear();
+                kept.models = None;
                 kept.draft.tools_changed = false;
+                kept.draft.model_id = None;
             }
         }
         done(app, bot_id, saved);
-    });
-}
-
-/// Saves the Bot's model and its model for photos; a choice without one for photos takes the saved one
-/// away. Switches that wait for Save stay waiting.
-pub(super) fn save_model(app: &mut App, choice: &BotModelChoice) {
-    let choice = choice.clone();
-    let model = choice.provider_id.zip(choice.model_id);
-    let photo_model = choice.vision_provider_id.zip(choice.vision_model_id);
-    show_choice(app, model.clone(), photo_model.clone());
-    let change = AccessChange { model, photo_model: Some(photo_model), ..Default::default() };
-    save(app, change, |app, bot_id, saved| {
-        if let Err(error) = saved {
-            app.toast_error_now(&error, None);
-            if app.bots_ui.active_bot_id.as_deref() == Some(bot_id) {
-                show_models(app);
-            }
-        }
     });
 }
 

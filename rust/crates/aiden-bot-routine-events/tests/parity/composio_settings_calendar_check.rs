@@ -299,3 +299,21 @@ async fn calendar_proof_publication_rechecks_owner_after_the_final_filesystem_aw
         .collect();
     assert_eq!(entries, vec![COMPOSIO_CALENDAR_READ_CHECK_FILE.to_owned()]);
 }
+
+/// `ALLOWED_KEYS` in main/services/bot-routine-events/composio-diagnostic-storage.ts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_calendar_record_of_a_newer_version_is_left_as_it_is() {
+    let f = fixture();
+    let _ = f.check.run(lifetime()).await.unwrap();
+    let file = std::path::Path::new(&f.directory).join(COMPOSIO_CALENDAR_READ_CHECK_FILE);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut later = f.published.lock().unwrap().clone().unwrap();
+    later.checked_at += 1;
+    for (key, value) in [("account", serde_json::json!("a")), ("privateProof", serde_json::json!([]))] {
+        let mut newer = saved.clone();
+        newer[key] = value;
+        std::fs::write(&file, newer.to_string()).unwrap();
+        assert!(save_composio_calendar_read_check(&f.directory, &later, &check_ok()).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer.to_string());
+    }
+}

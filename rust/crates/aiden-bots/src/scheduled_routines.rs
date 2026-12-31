@@ -1606,37 +1606,7 @@ impl BotRoutineExecutor {
                     }
                     return Ok(ExecOutcome::quiet("silent", None));
                 }
-                if let Some(claim) = claim
-                    && !claim.tool_names.is_empty()
-                {
-                    let first_tool = claim.tool_names[0].clone();
-                    let note_line = unverified_routine_line(&claim.tool_names);
-                    return Ok(ExecOutcome {
-                        result: "success".into(),
-                        reason: None,
-                        output: format!("{text}\n\n{note_line}"),
-                        error: None,
-                        surface: true,
-                        uncertain: false,
-                        failure: Some(BotRoutineFailure {
-                            kind: BotRoutineFailureKind::ToolError,
-                            code: "unverified_success".into(),
-                            detail: None,
-                            tool_name: Some(first_tool),
-                        }),
-                        claim_check: Some(claim),
-                    });
-                }
-                Ok(ExecOutcome {
-                    result: "success".into(),
-                    reason: None,
-                    output: text,
-                    error: None,
-                    surface: true,
-                    uncertain: false,
-                    failure: None,
-                    claim_check: None,
-                })
+                Ok(filed::answered(text, claim))
             }
         }
     }
@@ -1713,14 +1683,17 @@ impl BotRoutineExecutor {
             };
             // An earlier version sent every routine in the Bot's own conversation: what is there goes on there.
             let main = BotRoutineSession::main(bot_id);
-            let mut existing_submission_id = if recovering {
+            let catching_up = matches!(trigger, ScheduledRunTrigger::CatchUp { .. });
+            let mut existing_submission_id = if recovering || catching_up {
                 ports.submission_for_request(main, &request_id).map_err(ExecError::Uncertain)?
             } else {
                 None
             };
+            // A catch-up that is there and was never written down was cut off; its answer still counts.
+            let cut_off_catch_up = catching_up && previous.is_none() && existing_submission_id.is_some();
             if existing_submission_id.is_some() {
                 session = main;
-            } else if recovering || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
+            } else if recovering || catching_up {
                 match filed::look_up(ports.as_ref(), bot_id, &request_id, &trigger)? {
                     FiledRun::Nowhere => {}
                     FiledRun::Running { submission_id } => existing_submission_id = Some(submission_id),
@@ -1750,6 +1723,7 @@ impl BotRoutineExecutor {
                 });
             }
             let effective_recovering = recovering
+                || cut_off_catch_up
                 || previous
                     .as_ref()
                     .is_some_and(|p| p.result == "skipped" && p.reason.as_deref() == Some("bot_paused"));

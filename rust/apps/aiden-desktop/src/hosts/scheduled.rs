@@ -654,8 +654,8 @@ impl ScheduledViewHost for App {
         crate::scheduled::rotate_task_trigger_link(self, task_id)
     }
 
-    fn scheduled_start_find_connector_sources(&mut self) {
-        crate::scheduled_ext::view::start_find_sources(self);
+    fn scheduled_start_find_connector_sources(&mut self, run: u64) {
+        crate::scheduled_ext::view::start_find_sources(self, run);
     }
 
     fn scheduled_start_codemode_test(&mut self, target: CodemodeTarget, run: u64, input: AppTestCodemodeInput) {
