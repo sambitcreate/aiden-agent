@@ -102,7 +102,8 @@ impl VisibleWithoutSkills {
     async fn combined(&self) -> Result<Vec<SessionEntry>, SessionError> {
         let durable = self.inner.branch().await?;
         let suffix = match &self.original_leaf {
-            None => Vec::new(),
+            // The journal was empty: all it holds now belongs to this turn.
+            None => durable,
             Some(leaf) => match durable.iter().position(|entry| &entry.id == leaf) {
                 Some(index) => durable[index + 1..].to_vec(),
                 // The journal moved away from the projection's leaf: never resurrect unrelated

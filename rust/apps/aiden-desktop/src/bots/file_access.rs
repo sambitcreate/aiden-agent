@@ -22,26 +22,29 @@ use aiden_bots::plans::{BotRunAccessPort, PlanError};
 use aiden_bots::runtime_authority::BotRuntimeEffectiveAuthority;
 use aiden_json::Object;
 use aiden_remote_host::handles::{ApprovedRootView, SystemFilesystem, verify_approved_root_identity};
-use aiden_remote_host::state::{STATE_FILE, parse_state_document};
+use aiden_remote_host::state::{STATE_FILE, STATE_MAX_BYTES, parse_state_document};
 use serde_json::json;
 
 /// `BOT_HOME_LOCATION_ID`.
 pub const BOT_HOME_LOCATION_ID: &str = "builtin.bot_home.v1";
 
 /// The folders the person approved, as the Remote state document stores them. No document yet means
-/// none are approved; one that cannot be read is an error, never an empty list.
+/// none are approved; one that cannot be read, a link in its place included, is an error, never an empty
+/// list.
 pub fn stored_approved_roots(user_data: &Path) -> Result<Vec<ApprovedRootView>, String> {
     Ok(stored_root_objects(user_data)?.into_iter().map(|(root, _)| root).collect())
 }
 
 /// [`stored_approved_roots`], each with the saved object it was read from.
 pub(super) fn stored_root_objects(user_data: &Path) -> Result<Vec<(ApprovedRootView, Object)>, String> {
-    let text = match std::fs::read_to_string(user_data.join(STATE_FILE)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let path = user_data.join(STATE_FILE);
+    let bytes = match aiden_fs::read::read_regular_file(&path, Some(STATE_MAX_BYTES), None) {
+        Ok(bytes) => bytes,
+        Err(error) if error.is_not_found() => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
     };
-    let value = aiden_json::parse(&text).map_err(|error| error.to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    let value = aiden_json::parse(text).map_err(|error| error.to_string())?;
     let document = parse_state_document(&value, Some("")).map_err(|error| error.to_string())?;
     Ok(document
         .approved_roots
@@ -248,5 +251,33 @@ impl BotRunAccessPort for SharedPlanRunAccess {
 
     fn clear_all(&self) {
         self.0.clear_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `aiden-remote-state.ts` reads the state only as a regular file of at most 512 KiB, so a Bot is
+    /// offered no folders from another file.
+    #[test]
+    fn a_link_or_an_oversized_file_in_place_of_the_remote_state_offers_no_folders() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(stored_approved_roots(folder.path()).map(|roots| roots.len()), Ok(0), "no state yet");
+        let (state, elsewhere) = (folder.path().join(STATE_FILE), folder.path().join("elsewhere.json"));
+        std::fs::write(
+            &elsewhere,
+            r#"{"version":1,"instanceId":"this-computer","enabled":false,"displayName":"Mac","connectionMode":"lan",
+                "lanPort":8788,"lanPortCommitted":false,"devices":[],"approvedRoots":[]}"#,
+        )
+        .unwrap();
+        std::fs::copy(&elsewhere, &state).unwrap();
+        assert_eq!(stored_approved_roots(folder.path()).map(|roots| roots.len()), Ok(0), "a state without folders");
+        std::fs::remove_file(&state).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &state).unwrap();
+        stored_approved_roots(folder.path()).expect_err("a link");
+        std::fs::remove_file(&state).unwrap();
+        std::fs::write(&state, " ".repeat(600 * 1024)).unwrap();
+        stored_approved_roots(folder.path()).expect_err("600 KB");
     }
 }

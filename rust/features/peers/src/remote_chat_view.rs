@@ -20,7 +20,8 @@ use crate::host_recovery::host_recovery_notice;
 use crate::sidebar_remote::remote_host_chip;
 
 mod prompts;
-use prompts::{interactive_approval_card, interactive_question_card, read_only_approval_card, read_only_question_card};
+pub use prompts::present_remote_approvals;
+use prompts::{interactive_question_card, read_only_approval_card, read_only_question_card};
 
 pub const REMOTE_CHAT_VIEW_KEY: &str = "remote-chat-view";
 pub const REMOTE_CHAT_HEADER_KEY: &str = "remote-chat-header";
@@ -82,13 +83,10 @@ pub struct RemoteChatViewSnapshot {
     pub approval_refusal: Option<String>,
     /// `refusal(unresolved.kind)` for the unresolved banner's Retry.
     pub retry_refusal: Option<String>,
-    /// The approval whose decision is on its way (`state.decidingApprovalId`).
-    pub deciding_approval_id: Option<String>,
 }
 
 pub type RemoteChatActionFn<S> = Box<dyn Fn(&mut S, &mut Tx)>;
 pub type RemoteChatStrActionFn<S> = Box<dyn Fn(&mut S, &str, &mut Tx)>;
-pub type RemoteChatApproveFn<S> = Box<dyn Fn(&mut S, &str, bool, &mut Tx)>;
 
 /// Action handlers wired into `remote_chat_view`.
 pub struct RemoteChatViewHandlers<S: 'static> {
@@ -99,7 +97,9 @@ pub struct RemoteChatViewHandlers<S: 'static> {
     pub on_dismiss_unresolved: RemoteChatActionFn<S>,
     pub on_dismiss_elsewhere: RemoteChatActionFn<S>,
     pub on_retry_recovery: RemoteChatActionFn<S>,
-    pub on_approve: RemoteChatApproveFn<S>,
+    /// The shared approval card with the first waiting approval ([`present_remote_approvals`]), drawn by
+    /// the app that holds its state.
+    pub approval_card: Option<El>,
     /// "I checked <host>" on the unconfirmed-fork notice (`control.dismissFork()`).
     pub on_dismiss_fork: RemoteChatActionFn<S>,
 }
@@ -321,7 +321,7 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
         on_dismiss_unresolved,
         on_dismiss_elsewhere,
         on_retry_recovery,
-        on_approve,
+        mut approval_card,
         on_dismiss_fork,
         on_load_older: _,
     } = handlers;
@@ -465,16 +465,10 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
     }
 
     // Attention group (bottom, closest to composer): active approvals and queued questions.
-    let approve_rc = std::rc::Rc::new(on_approve);
     for (idx, approval) in approvals.iter().enumerate() {
-        let card = if idx == 0 && snap.can_respond_approval {
-            let deciding = snap.deciding_approval_id.as_deref() == Some(approval.approval_id.as_str());
-            let refused = snap
-                .approval_refusal
-                .as_deref()
-                .or_else(|| run_id.is_none().then_some("Waiting for the run on that computer."));
-            let approve = std::rc::Rc::clone(&approve_rc);
-            interactive_approval_card(approval, approvals.len(), deciding, refused, approve, p, t)
+        let shared = if idx == 0 && snap.can_respond_approval { approval_card.take() } else { None };
+        let card = if let Some(card) = shared {
+            card
         } else {
             let reason = if snap.can_respond_approval {
                 "Answer the approval above first.".to_owned()

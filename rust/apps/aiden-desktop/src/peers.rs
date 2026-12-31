@@ -390,7 +390,7 @@ impl DesktopPeersHost {
         let remote_id_reg = Arc::clone(&remote);
         let local_instance_id: aiden_peer::registry::LocalInstanceIdFn = Arc::new(move || {
             let remote = Arc::clone(&remote_id_reg);
-            Box::pin(async move { Ok(remote.snapshot().instance_id) })
+            Box::pin(async move { Ok(remote.instance_id()) })
         });
         let wake_reg = Arc::clone(&ui_wake);
         let registry = Arc::new(PeerHostRegistry::new(PeerHostRegistryOptions {
@@ -1477,7 +1477,6 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                 question_refusal: None,
                 approval_refusal: None,
                 retry_refusal: None,
-                deciding_approval_id: None,
             });
             // NOTE R-peers: render the open session as it is now (saved window, live run,
             // reconciliation notices), not the snapshot taken when the route opened.

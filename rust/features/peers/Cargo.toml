@@ -22,6 +22,7 @@ aiden-composer-core.workspace = true
 aiden-generation-core.workspace = true
 aiden-slash.workspace = true
 aiden-approvals.workspace = true
+aiden-feature-approvals.workspace = true
 aiden-peer.workspace = true
 aiden-remote-proto.workspace = true
 aiden-json.workspace = true

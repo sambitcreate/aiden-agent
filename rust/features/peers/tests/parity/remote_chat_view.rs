@@ -1,7 +1,10 @@
 //! port-of: renderer/main/remote-chat-view.test.tsx
 
+use aiden_feature_approvals::ApprovalsState;
+use aiden_feature_approvals::fake::FakeApprovalsHost;
 use aiden_feature_peers::remote_chat_view::{
-    RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_view, remote_fork_error_message,
+    RemoteChatViewHandlers, RemoteChatViewSnapshot, present_remote_approvals, remote_chat_view,
+    remote_fork_error_message,
 };
 use aiden_json::{Value, json};
 use aiden_peer::hosts::chat_intent_ledger::ChatIntentKind;
@@ -21,6 +24,7 @@ use aiden_peer::types::{
 };
 use aiden_protocol::{ChatMessage, ChatRole};
 use aiden_rune_test::Harness;
+use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use rune::{Cx, El};
 
 use super::{kit, states};
@@ -135,7 +139,6 @@ fn base_snap(host: SidebarHost) -> RemoteChatViewSnapshot {
         question_refusal: None,
         approval_refusal: None,
         retry_refusal: None,
-        deciding_approval_id: None,
     }
 }
 
@@ -173,10 +176,19 @@ fn waiting_run() -> RemoteRunView {
     ])
 }
 
-fn chat_view(s: &RemoteChatViewSnapshot, _: &mut Cx<RemoteChatViewSnapshot>) -> El {
+/// The state is the host of the shared approval card; the chat of the window mounted last is `SHOWN`.
+type Shown = Harness<FakeApprovalsHost>;
+
+thread_local! {
+    static SHOWN: std::cell::RefCell<Option<RemoteChatViewSnapshot>> = const { std::cell::RefCell::new(None) };
+}
+
+fn chat_view(host: &FakeApprovalsHost, _: &mut Cx<FakeApprovalsHost>) -> El {
     let (p, t, _) = kit();
-    remote_chat_view::<RemoteChatViewSnapshot>(
-        s,
+    let snap = SHOWN.with_borrow(Clone::clone).expect("a mounted chat");
+    let card = host.state.pending.is_some().then(|| aiden_feature_approvals::view_with(host, &p, &t));
+    remote_chat_view::<FakeApprovalsHost>(
+        &snap,
         None,
         RemoteChatViewHandlers {
             on_load_older: Box::new(|_, _| {}),
@@ -186,7 +198,7 @@ fn chat_view(s: &RemoteChatViewSnapshot, _: &mut Cx<RemoteChatViewSnapshot>) -> 
             on_dismiss_unresolved: Box::new(|_, _| {}),
             on_dismiss_elsewhere: Box::new(|_, _| {}),
             on_retry_recovery: Box::new(|_, _| {}),
-            on_approve: Box::new(|_, _, _, _| {}),
+            approval_card: card,
             on_dismiss_fork: Box::new(|_, _| {}),
         },
         &p,
@@ -194,13 +206,24 @@ fn chat_view(s: &RemoteChatViewSnapshot, _: &mut Cx<RemoteChatViewSnapshot>) -> 
     )
 }
 
-fn mount_chat(snap: RemoteChatViewSnapshot) -> Harness<RemoteChatViewSnapshot> {
-    let mut h = Harness::mount(snap, chat_view, (800.0, 700.0), false);
+fn mount_chat(snap: RemoteChatViewSnapshot) -> Shown {
+    mount_chat_at(snap, (800.0, 700.0))
+}
+
+fn mount_chat_at(snap: RemoteChatViewSnapshot, viewport: (f32, f32)) -> Shown {
+    let mut approvals = ApprovalsState::default();
+    present_remote_approvals(&mut approvals, &snap);
+    let mut host = FakeApprovalsHost::new(approvals);
+    // `disabledReason` of the card, as the app gives it.
+    let waits = snap.run.run_id.is_none().then_some("Waiting for the run on that computer.");
+    host.disabled_reason = snap.approval_refusal.clone().or_else(|| waits.map(str::to_owned));
+    SHOWN.set(Some(snap));
+    let mut h = Harness::mount(host, chat_view, viewport, false);
     h.settle();
     h
 }
 
-fn all_text(h: &Harness<RemoteChatViewSnapshot>) -> String {
+fn all_text(h: &Shown) -> String {
     let mut out = Vec::new();
     for el in h.elements() {
         if let Some(t) = el.text {
@@ -465,20 +488,23 @@ fn a_host_that_does_not_grant_run_control_shows_its_prompts_read_only_to_be_answ
 }
 
 /// rust-only: the waiting cards are the shared approval card's shape (`remote-chat-view.tsx:263-324`):
-/// a tile over a centred headline, the request in its well, and two answers of one width.
+/// a tile over a centred headline, the request in its well, and two answers in one row that fill the card
+/// (`chat-approval-card.tsx` draws both sides' cards; its goldens have their widths).
 #[test]
 fn an_approval_on_a_paired_computer_has_the_approval_cards_layout() {
     let mut snap = base_snap(online());
     snap.run = waiting_run();
     let mut h = mount_chat(snap);
     picture(&mut h, "peers-approval-light.png");
-    let card = h.by_role("region", "Approval needed for run_shell").expect("the card").info.rect;
+    let mut card = h.by_role("region", "Review before Run shell").expect("the card").info.rect;
+    // The card scrolls when it is tall, and keeps its scrollbar's width free (`scrollbar-gutter`).
+    card[2] -= aiden_ui::components::shell::SCROLLBAR_GUTTER;
     let centre = card[0] + card[2] / 2.0;
     let says = |e: &rune::ElementInfo| e.text.as_deref() == Some("Review before Run shell");
     let headline = h.elements().into_iter().find(says).expect("the headline").rect;
     assert!((headline[0] + headline[2] / 2.0 - centre).abs() < 1.0, "{headline:?} in {card:?}");
     let [deny, allow] = ["Deny", "Allow once"].map(|name| h.by_role("button", name).expect(name).info.rect);
-    assert!((deny[2] - allow[2]).abs() < 1.0 && deny[1] == allow[1], "{deny:?} {allow:?}");
+    assert!(deny[1] == allow[1] && (deny[0] + deny[2] + 8.0 - allow[0]).abs() < 1.0, "{deny:?} {allow:?}");
     assert!((deny[0] - card[0] - 16.0).abs() < 1.0 && (card[0] + card[2] - allow[0] - allow[2] - 16.0).abs() < 1.0);
 
     let mut snap = base_snap(online());
@@ -489,7 +515,7 @@ fn an_approval_on_a_paired_computer_has_the_approval_cards_layout() {
 }
 
 /// Writes what is on screen into `AIDEN_SNAP_DIR`, where one is given.
-fn picture(h: &mut Harness<RemoteChatViewSnapshot>, name: &str) {
+fn picture(h: &mut Shown, name: &str) {
     if let Some(dir) = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]).get("AIDEN_SNAP_DIR") {
         let _ = h.snap_to(std::path::Path::new(dir).join(name));
     }
@@ -534,6 +560,39 @@ fn several_approvals_are_answered_one_at_a_time_the_first_with_a_count_and_the_r
     assert!(txt.contains("1 of 2"));
     assert!(txt.contains("Push the tag"));
     assert!(txt.contains("Answer the approval above first."));
+}
+
+/// rust-only: the card has what the shared one takes (`remote-chat-view.tsx:1112-1127`): the ways to
+/// allow for longer that the other computer offers, and the details of the request.
+#[test]
+fn an_approval_offers_the_scopes_and_details_of_the_other_computer() {
+    let mut snap = base_snap(online());
+    let asked = |id: &str| {
+        json!({ "approvalId": id, "summary": "Push the tag", "toolCallId": "c1", "toolName": "run_shell",
+            "scopes": ["once", "chat", "always"], "details": { "kind": "note" } })
+    };
+    snap.run = run_from(&[
+        ev(1, "run.started", json!({ "runId": "run-1", "chatId": "chat-1" })),
+        ev(2, "approval_required", asked("ap-1")),
+        ev(3, "approval_required", asked("ap-2")),
+    ]);
+    let mut state = ApprovalsState::default();
+    present_remote_approvals(&mut state, &snap);
+    let card = state.pending.clone().expect("the first one is on the card");
+    assert_eq!((card.approval_id.as_str(), state.pending_count), ("ap-1", 2));
+    assert_eq!(card.remember_scopes(), [ToolApprovalScope::Chat, ToolApprovalScope::Always]);
+    assert_eq!(card.details, Some(aiden_json::json!({ "kind": "note" })));
+    assert!(mount_chat(snap.clone()).by_role("button", "More ways to allow").is_some());
+
+    // Answered here: the next one starts afresh, and nothing stays once the run is over.
+    assert!(state.reply.decide("ap-1", aiden_feature_approvals::Decision::Allow, None).is_some());
+    snap.run.approvals.remove(0);
+    present_remote_approvals(&mut state, &snap);
+    assert_eq!(state.pending.as_ref().map(|next| next.approval_id.as_str()), Some("ap-2"));
+    assert!(!state.reply.is_deciding());
+    snap.run.ended = true;
+    present_remote_approvals(&mut state, &snap);
+    assert!(state.pending.is_none() && state.answered.is_none());
 }
 
 /// ts: an approval whose details the host left out can only be denied
@@ -828,7 +887,7 @@ fn remote_open_question_preserves_remote_warnings_and_retry_actions() {
         Some(ChatSessionElsewhereNotice { kind: "question".into(), id: "q-elsewhere".into(), decision: None });
     snap.unresolved_fork = true;
     snap.recovery_error = Some("Reconnect failed".into());
-    let h = Harness::mount(snap, chat_view, (960.0, 720.0), false);
+    let h = mount_chat_at(snap, (960.0, 720.0));
     assert!(h.by_key("remote-elsewhere-notice").is_some(), "elsewhere warning stays visible");
     assert!(h.by_key("remote-unresolved-fork").is_some(), "unresolved fork warning stays visible");
     assert!(h.by_key("remote-recovery-error").is_some(), "recovery error stays visible");

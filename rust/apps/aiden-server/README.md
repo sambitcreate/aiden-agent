@@ -115,9 +115,11 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 
 - With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
 - The version in the `--json` session header is that of the Rust journal, 4.
-- An `apiKey` or a header in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
-  (`!command`). `headers`, `authHeader` and `compat` count for a provider and for a model; of
-  `modelOverrides`, only `headers` and `compat` do.
+- `models.json` may have comments and trailing commas. A model without limits gets 128,000 tokens of context
+  and 16,384 of output. An `apiKey` or a header can name a variable (`$NAME` or `${NAME}`), but not a command:
+  `!command` as a key is refused, never sent. `modelOverrides` count in full.
+- `SYSTEM.md` in the agent folder takes the place of the short system prompt and `APPEND_SYSTEM.md` is added to
+  it, for chats and tasks, not for Bots. A `~` at the start of `AIDEN_CODING_AGENT_DIR` is the home folder.
 - `compaction_end` carries the summary, the token counts and what the summary cost, but no
   `firstKeptEntryId`.
 

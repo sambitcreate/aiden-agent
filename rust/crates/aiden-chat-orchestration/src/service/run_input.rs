@@ -10,30 +10,42 @@ use aiden_json::JsString;
 use super::{GenerationService, INPUT_REFUSED, lock};
 use crate::admission::{ChatRunInputAdmissionRequest, ChatRunInputMode};
 
-/// How long input waits for its run to begin. A phone gives its request 30 seconds.
-const START_WAIT: Duration = Duration::from_secs(20);
+/// How long a phone's input waits for its run to begin. A phone gives its request 30 seconds.
+pub const RUN_START_WAIT: Duration = Duration::from_secs(20);
 /// How often that is looked at.
 const START_POLL: Duration = Duration::from_millis(25);
 
-/// The place of input that waited for its run to begin: the next one goes in when it is dropped.
+/// The place of input in the line for its run: the next one goes in when it is dropped.
 pub type InputTurn = tokio::sync::OwnedMutexGuard<()>;
+
+/// Whether a run takes a phone's input ([`GenerationService::wait_for_run_start`]).
+#[derive(Debug)]
+pub enum RunInputStart {
+    /// It does, or it is over and says so itself. Input that is sent holds its place meanwhile.
+    Asked(Option<InputTurn>),
+    /// It is still starting. Nothing may be answered for the input: a refusal is kept for its request,
+    /// and the same words would get it again.
+    StillStarting,
+}
 
 impl GenerationService {
     /// Waits until `stream_id` takes input, when it is still starting: its folder is being
     /// recorded, its hooks run or its context is being compacted. Until then it answers
-    /// `run_not_active`, which reads as "already finished" on a phone, and the phone's next try with
-    /// the same words gets the recorded answer again. The window has `admitRunInputOnceStarted` for
-    /// this. Returns at once for a run that takes input, was stopped or is over.
-    pub async fn wait_for_run_start(&self, stream_id: &str) -> Option<InputTurn> {
-        let line = self.input_line(stream_id)?;
-        let begun = async {
-            let turn = line.lock_owned().await;
-            while self.input_line(stream_id).is_some() {
-                tokio::time::sleep(START_POLL).await;
+    /// `run_not_active`, which reads as "already finished" on a phone. The window has
+    /// `admitRunInputOnceStarted` for this. What comes while earlier input still waits, or is being
+    /// saved, goes in after it. Waits `at_most` that long, and not at all for a run that was stopped or
+    /// is over.
+    pub async fn wait_for_run_start(&self, stream_id: &str, at_most: Duration) -> RunInputStart {
+        let Some(line) = self.input_line(stream_id) else { return RunInputStart::Asked(None) };
+        let deadline = tokio::time::Instant::now() + at_most;
+        let turn = tokio::time::timeout_at(deadline, line.lock_owned()).await.ok();
+        while self.is_run_starting(stream_id) {
+            if tokio::time::Instant::now() >= deadline {
+                return RunInputStart::StillStarting;
             }
-            turn
-        };
-        tokio::time::timeout(START_WAIT, begun).await.ok()
+            tokio::time::sleep(START_POLL).await;
+        }
+        RunInputStart::Asked(turn)
     }
 
     /// Handles one [`AgentCommand::RunInput`](aiden_generation_core::contracts::AgentCommand::RunInput).

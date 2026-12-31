@@ -56,13 +56,45 @@ fn core_prompt(access: Option<WorkspaceAccess>) -> String {
     )
 }
 
-/// The start of a chat's instructions, up to what is the person's own. `model` and `cwd` follow as Pi
+/// What the person wrote in the agent folder to tell every chat: `SYSTEM.md` in place of Aiden's own
+/// start, and `APPEND_SYSTEM.md` behind it (`DefaultResourceLoader`). The same files in a workspace are
+/// not trusted, and not read.
+#[derive(Default)]
+pub(super) struct OwnPrompt {
+    start: Option<String>,
+    addition: Option<String>,
+}
+
+impl OwnPrompt {
+    /// # Errors
+    /// A file is there but cannot be read as text.
+    pub(super) fn read(agent_dir: &Path) -> Result<Self, String> {
+        let read = |name: &str| match std::fs::read_to_string(agent_dir.join(name)) {
+            Ok(text) => Ok(Some(text.trim_start_matches('\u{feff}').to_owned())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{name} in Aiden's agent folder can't be read: {error}")),
+        };
+        let start = read("SYSTEM.md")?.filter(|text| !text.trim().is_empty());
+        let addition = read("APPEND_SYSTEM.md")?.filter(|text| !text.is_empty());
+        Ok(Self { start, addition })
+    }
+}
+
+/// The start of a chat's instructions, up to the person's `AGENTS.md`. `model` and `cwd` follow as Pi
 /// appends them (`buildSystemPromptSections`).
-pub(super) fn chat_prompt(access: Option<WorkspaceAccess>, model: &Model, cwd: Option<&Path>) -> String {
+pub(super) fn chat_prompt(
+    own: OwnPrompt,
+    access: Option<WorkspaceAccess>,
+    model: &Model,
+    cwd: Option<&Path>,
+) -> String {
     let (id, provider) = (&model.id, &model.provider);
     let name = if model.name.is_empty() { id } else { &model.name };
     let details = if name == id { format!("provider: {provider}") } else { format!("id: {id}, provider: {provider}") };
-    let mut prompt = core_prompt(access);
+    let mut prompt = own.start.unwrap_or_else(|| core_prompt(access));
+    if let Some(addition) = own.addition {
+        prompt.push_str(&format!("\n\n<addendum>\n{addition}\n</addendum>"));
+    }
     prompt.push_str(&format!("\n\n<model>\nYou are powered by the model {name} ({details}).\n</model>"));
     if let Some(cwd) = cwd {
         prompt.push_str(&format!("\n\n<cwd>\n{}\n</cwd>", cwd.to_string_lossy()));
@@ -114,7 +146,7 @@ mod tests {
     fn the_head_is_the_same_in_every_folder_and_names_the_model_once_before_the_folder() {
         let model = model("deepseek-v4.1-flash", "DeepSeek V4.1");
         let full = Some(WorkspaceAccess::Full);
-        let prompt = chat_prompt(full, &model, Some(Path::new("/tmp/ws-a")));
+        let prompt = chat_prompt(OwnPrompt::default(), full, &model, Some(Path::new("/tmp/ws-a")));
         let head = core_prompt(full);
         assert!(head.len() > 400 && head.contains("Final reply: 1-3 short sentences") && !head.contains("<model>"));
         assert_eq!(
@@ -123,7 +155,7 @@ mod tests {
                 "{head}\n\n<model>\nYou are powered by the model DeepSeek V4.1 (id: deepseek-v4.1-flash, provider: p).\n</model>\n\n<cwd>\n/tmp/ws-a\n</cwd>"
             )
         );
-        assert!(chat_prompt(full, &model, Some(Path::new("/tmp/ws-b"))).starts_with(&head));
+        assert!(chat_prompt(OwnPrompt::default(), full, &model, Some(Path::new("/tmp/ws-b"))).starts_with(&head));
     }
 
     #[test]
@@ -131,9 +163,28 @@ mod tests {
         let model = model("m", "m");
         for access in [None, Some(WorkspaceAccess::None)] {
             assert_eq!(
-                chat_prompt(access, &model, None),
+                chat_prompt(OwnPrompt::default(), access, &model, None),
                 "You are a helpful assistant running inside Aiden. Be concise and accurate.\n\n<model>\nYou are powered by the model m (provider: p).\n</model>"
             );
         }
+    }
+
+    #[test]
+    fn the_persons_own_files_take_the_place_of_the_start_and_follow_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let prompt = || {
+            let own = OwnPrompt::read(folder.path())?;
+            Ok::<_, String>(chat_prompt(own, Some(WorkspaceAccess::Full), &model("m", "m"), None))
+        };
+        std::fs::write(folder.path().join("SYSTEM.md"), "\u{feff}Answer in rhymes.").unwrap();
+        std::fs::write(folder.path().join("APPEND_SYSTEM.md"), "Never swear.").unwrap();
+        assert_eq!(
+            prompt().unwrap(),
+            "Answer in rhymes.\n\n<addendum>\nNever swear.\n</addendum>\n\n<model>\nYou are powered by the model m (provider: p).\n</model>"
+        );
+        std::fs::write(folder.path().join("SYSTEM.md"), " \n").unwrap();
+        assert!(prompt().unwrap().starts_with("You are a coding assistant in Aiden."));
+        std::fs::write(folder.path().join("SYSTEM.md"), [0xff, 0xfe]).unwrap();
+        assert!(prompt().unwrap_err().starts_with("SYSTEM.md"));
     }
 }
