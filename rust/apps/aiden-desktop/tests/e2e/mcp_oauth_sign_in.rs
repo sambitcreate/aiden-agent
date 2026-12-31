@@ -180,6 +180,32 @@ fn settings_authorize_signs_a_remote_connector_in_and_sign_out_clears_it() {
     assert_eq!(fake.seen.requests_to("/mcp").len(), before, "a signed-out server is not contacted");
 }
 
+/// Main #1268: Settings signs in to a connector of Microsoft Entra, whose document names every tenant
+/// at once, and a turn renews that sign-in.
+#[test]
+fn settings_authorize_signs_in_with_entra_and_a_connection_renews_it() {
+    let fake = FakeOAuthServer::start(FakeOAuthServerOptions {
+        authorization_server_path: "/organizations/v2.0",
+        metadata_issuer: Some("/{tenantid}/v2.0"),
+        callback_issuer: Some("/11111111-2222-3333-4444-555555555555/v2.0"),
+        issuer_parameter_supported: true,
+        ..FakeOAuthServerOptions::default()
+    });
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let server = sign_in(&mut app, &fake);
+    let mcp = Arc::clone(&app.state().services.mcp);
+    let token = || {
+        let session = mcp.oauth().expect("installed").store().get(&server.id, &|| true).expect("stored session");
+        session.tokens.expect("tokens").access_token
+    };
+    let first = token();
+    fake.expire_access_tokens();
+    mcp.disconnect(&server.id);
+    assert_eq!(mcp.turn_tools(None, None, false).tools.len(), 1, "{:?}", mcp.status(&server.id).error);
+    assert_ne!(token(), first, "the sign-in was renewed");
+}
+
 #[test]
 fn cancel_sign_in_stops_the_waiting_browser_sign_in_and_stores_nothing() {
     let fake = FakeOAuthServer::start(FakeOAuthServerOptions::default());

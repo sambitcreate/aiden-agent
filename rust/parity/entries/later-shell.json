@@ -1,5 +1,15 @@
 [
   {
+    "ts": "main/compile-cache.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Turns on V8's compile cache so that Electron need not compile its JavaScript again at each start. The Rust app is machine code and has nothing to compile at start; its process keeps no such cache."
+  },
+  {
     "ts": "main/handlers/app-proposals.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",

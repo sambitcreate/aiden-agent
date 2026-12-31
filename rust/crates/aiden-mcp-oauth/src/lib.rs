@@ -9,6 +9,8 @@
 //!   readable failure lines (`mcp-oauth-client-metadata.ts`).
 //! - [`session`]: the stored session model, bindings, grant identity, step-up scopes, the
 //!   authorization flow state machine and the sign-in state (`mcp-oauth-session.ts`).
+//! - [`issuer`]: which issuer may answer for the selected authorization server, and the
+//!   `{tenantid}` template of Microsoft Entra (`matchesMcpOAuthTenantTemplate`).
 //! - [`store`]: `commitOwnedMutation`, the read cache and the encrypted file store
 //!   (`mcp-oauth-store-core.ts`, `mcp-oauth-session-cache.ts`, `mcp-oauth-store.ts`).
 //! - [`operation`]: OAuth generations per server (`mcp-oauth-operation.ts`).
@@ -39,6 +41,7 @@ pub mod handlers;
 pub mod hook;
 pub mod http;
 pub mod identity;
+pub mod issuer;
 pub mod journal;
 pub mod loopback;
 pub mod metadata;

@@ -190,6 +190,22 @@ impl LoopbackServer {
         F: Fn(String, String, Vec<(String, String)>, String) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = (u16, String, ServedBody)> + Send + 'static,
     {
+        Self::start_with_headers(move |method, uri, headers, body| {
+            let answer = handler(method, uri, headers, body);
+            async move {
+                let (status, content_type, body) = answer.await;
+                (status, vec![("content-type".to_owned(), content_type)], body)
+            }
+        })
+        .await
+    }
+
+    /// [`Self::start_streaming`] for answers with headers of their own.
+    pub async fn start_with_headers<F, Fut>(handler: F) -> Self
+    where
+        F: Fn(String, String, Vec<(String, String)>, String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = (u16, Vec<(String, String)>, ServedBody)> + Send + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let cancel = CancellationToken::new();
@@ -219,13 +235,14 @@ impl LoopbackServer {
                                 .collect();
                             let body_bytes = req.into_body().collect().await.map(|c| c.to_bytes()).unwrap_or_default();
                             let body = String::from_utf8_lossy(&body_bytes).into_owned();
-                            let (status, ct, resp_body) = h(method, uri, headers, body).await;
+                            let (status, answered, resp_body) = h(method, uri, headers, body).await;
+                            let response = answered
+                                .into_iter()
+                                .fold(hyper::Response::builder().status(status), |response, (name, value)| {
+                                    response.header(name, value)
+                                });
                             Ok::<_, std::convert::Infallible>(
-                                hyper::Response::builder()
-                                    .status(status)
-                                    .header("content-type", ct)
-                                    .body(StreamBody::new(Box::pin(resp_body.stream())))
-                                    .unwrap(),
+                                response.body(StreamBody::new(Box::pin(resp_body.stream()))).unwrap(),
                             )
                         }
                     });

@@ -256,7 +256,8 @@ fn every_program_the_app_starts_gets_the_persons_environment() {
     let report = |name: &str| {
         let file = bin.path().join(name);
         // Cargo sets the last one for this process: nothing may pass that on by default.
-        let values = "${SSH_AUTH_SOCK-none} ${GH_TOKEN-none} ${AIDEN_TEST_THEIR_TOKEN-none} ${CARGO_PKG_NAME-none}";
+        let values = "${SSH_AUTH_SOCK-none} ${GH_TOKEN-none} ${AIDEN_TEST_THEIR_TOKEN-none} ${CARGO_PKG_NAME-none} \
+                      ${PAGER-none}";
         (file.clone(), format!("echo \"{values}\" > '{0}.part' && mv '{0}.part' '{0}'", file.display()))
     };
     // Aiden's Git, by way of one that says what it was given.
@@ -272,13 +273,14 @@ fn every_program_the_app_starts_gets_the_persons_environment() {
             .with_person_env("PATH", &format!("{}:/usr/bin:/bin", bin.path().display()))
             .with_person_env("SSH_AUTH_SOCK", "/private/tmp/agent.sock")
             .with_person_env("GH_TOKEN", "their-own")
+            .with_person_env("PAGER", "less")
             .with_person_env("AIDEN_TEST_THEIR_TOKEN", "never"),
     );
     app.finish_lm_studio_onboarding();
 
     let (hook_file, hook) = report("hook-env");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-    let allow = ["SSH_AUTH_SOCK", "GH_TOKEN", "AIDEN_TEST_THEIR_TOKEN"];
+    let allow = ["SSH_AUTH_SOCK", "GH_TOKEN", "AIDEN_TEST_THEIR_TOKEN", "PAGER"];
     let saved = rt.block_on(app.state().hooks.save_hook(aiden_hooks::HookProposalInput {
         scope: aiden_hooks::HookScope::Global,
         event: "PreToolUse".to_owned(),
@@ -315,11 +317,13 @@ fn every_program_the_app_starts_gets_the_persons_environment() {
     // The folder is no repository, so Git only has to have run.
     drop(aiden_desktop::workspace_folder::shared_git_service(app.state()).branch_exists(app.workspace_dir(), "main"));
 
-    let files = [command_file, job_file, hook_file, terminal_file, git_file];
-    app.wait_until("all of them", |_| files.iter().all(|file| file.exists()));
-    for file in files {
+    // Only what the agent runs is told that nobody pages through its output.
+    let files =
+        [(command_file, "cat"), (job_file, "cat"), (hook_file, "less"), (terminal_file, "less"), (git_file, "less")];
+    app.wait_until("all of them", |_| files.iter().all(|(file, _)| file.exists()));
+    for (file, pager) in files {
         let got = std::fs::read_to_string(&file).expect("what it was given");
-        assert_eq!(got.trim(), "/private/tmp/agent.sock their-own none none", "{}", file.display());
+        assert_eq!(got.trim(), format!("/private/tmp/agent.sock their-own none none {pager}"), "{}", file.display());
     }
     // The app reads its own names only.
     assert_eq!(app.state().env.env_snapshot.get("SSH_AUTH_SOCK"), None);

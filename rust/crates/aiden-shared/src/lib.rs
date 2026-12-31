@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_command_environment;
 pub mod app_controls;
 pub mod app_destinations;
 pub mod assistant_turn_stats;
