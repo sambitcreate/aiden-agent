@@ -568,7 +568,7 @@ test("a local-only service with Tailscale signed out explains what is ready and 
   assert.ok(screen.getByText("Local service ready"));
   assert.ok(screen.getByText("Open Tailscale and sign in before connecting Aiden’s mobile route."));
   assert.ok(screen.getByText(/never enables Funnel, and never resets unrelated routes/u));
-  assert.equal(disclosureFor("Technical details").open, false);
+  assert.equal(disclosureOpen("Technical details"), false);
 });
 
 test("an HTTPS-less Tailscale name and a missing install each name their fix", async () => {
@@ -625,6 +625,8 @@ test("a stale Aiden route is taken over only after an explicit, bounded review",
     [["takeover-token"]],
   );
   await waitFor(() => assert.ok(absent(screen.queryByRole("alertdialog"))));
+  const techTrigger = disclosureTriggerFor("Technical details");
+  if (techTrigger.getAttribute("aria-expanded") !== "true") fireEvent.click(techTrigger);
   assert.ok(screen.getByRole("button", { name: "Disconnect" }));
 });
 
@@ -724,6 +726,7 @@ test("the enable switch and computer name write through to main", async () => {
   );
 
   assert.ok(screen.getByText(/Identity remains 4a1b2c\./u));
+  fireEvent.click(disclosureTriggerFor("Computer identity"));
   const name = screen.getByRole("textbox", { name: "Computer display name" }) as HTMLInputElement;
   assert.equal(name.maxLength, 80);
   const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
@@ -756,16 +759,15 @@ test("removing a device asks first and moves it to previous connections", async 
     return element;
   });
   assert.match(row.textContent ?? "", /Active/u);
-  const previousSummary = screen.getByText("Previous connections").closest("summary");
-  assert.ok(previousSummary);
-  assert.equal(previousSummary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
-  assert.ok(within(previousSummary).getByText("1"));
+  const previousTrigger = screen.getByRole("button", { name: /^Previous connections/u });
+  assert.equal(previousTrigger.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  assert.ok(within(previousTrigger).getByText("1"));
   // With a saved device, Phone setup is replaced by a single Add device header action.
   assert.equal(screen.getAllByRole("button", { name: "Add device" }).length, 1);
   assert.ok(absent(screen.queryByRole("button", { name: "Connect a device" })));
   assert.ok(absent(screen.queryByText("Phone setup")));
 
-  fireEvent.click(within(row).getByRole("button", { name: "Remove access" }));
+  fireEvent.click(within(row).getByRole("button", { name: "Remove access for Sam's iPhone" }));
   const review = await screen.findByRole("alertdialog", { name: "Remove this device’s access?" });
   assert.match(review.textContent ?? "", /“Sam's iPhone” will immediately lose Remote Access/u);
   fireEvent.click(within(review).getByRole("button", { name: "Remove access" }));
@@ -775,7 +777,9 @@ test("removing a device asks first and moves it to previous connections", async 
       [["device-1"]],
     ),
   );
-  await waitFor(() => assert.ok(absent(screen.queryByRole("button", { name: "Remove access" }))));
+  await waitFor(() =>
+    assert.ok(absent(screen.queryByRole("button", { name: "Remove access for Sam's iPhone" }))),
+  );
   // Removing the last live device restores Phone setup instead of hiding it permanently.
   assert.ok(await screen.findByText("Phone setup"));
   assert.ok(await screen.findByRole("button", { name: "Connect a device" }));
@@ -795,6 +799,7 @@ test("approved folders are added and removed through main without touching works
   mount();
 
   assert.ok(await screen.findByText(/Paired devices can explore only these roots/u));
+  fireEvent.click(disclosureTriggerFor("Workspace access"));
   fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
   assert.ok(await screen.findByText("Notes"));
   assert.equal(server.calls("remote:addApprovedRoot").length, 1);
@@ -884,12 +889,26 @@ test("Add device in both mode with a stopped service defaults to Local Network",
   );
 });
 
-function disclosureFor(title: string): HTMLDetailsElement {
-  for (const details of document.querySelectorAll("details")) {
-    const summary = details.querySelector(":scope > summary");
-    if (summary?.textContent?.includes(title)) return details;
+function disclosureTriggerFor(title: string): HTMLButtonElement {
+  for (const button of document.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")) {
+    if (button.textContent?.includes(title)) return button;
   }
   throw new Error(`Expected disclosure titled "${title}"`);
+}
+
+function disclosureOpen(title: string): boolean {
+  return disclosureTriggerFor(title).getAttribute("aria-expanded") === "true";
+}
+
+function isInsideDisclosure(element: Element): boolean {
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    "button[aria-expanded][aria-controls]",
+  )) {
+    const panelId = button.getAttribute("aria-controls");
+    const panel = panelId ? document.getElementById(panelId) : null;
+    if (panel?.contains(element)) return true;
+  }
+  return false;
 }
 
 test("the master switch, connection method, and service error are visible without opening a disclosure", async () => {
@@ -909,16 +928,16 @@ test("the master switch, connection method, and service error are visible withou
   const modePicker = screen.getByRole("combobox", { name: "Remote Access connection mode" });
   const alert = screen.getByRole("alert");
 
-  assert.equal(toggle.closest("details"), null);
-  assert.equal(modePicker.closest("details"), null);
-  assert.equal(alert.closest("details"), null);
+  assert.equal(isInsideDisclosure(toggle), false);
+  assert.equal(isInsideDisclosure(modePicker), false);
+  assert.equal(isInsideDisclosure(alert), false);
   assert.match(alert.textContent ?? "", /Remote Access could not bind to its port\./u);
   assert.equal(screen.getAllByText("Remote Access could not bind to its port.").length, 1);
 
   // Computer identity is folded behind its own disclosure summarizing the computer name.
-  const identity = disclosureFor("Computer identity");
-  assert.equal(identity.open, false);
-  assert.match(identity.querySelector("summary")?.textContent ?? "", /Studio Mac/u);
+  const identity = disclosureTriggerFor("Computer identity");
+  assert.equal(identity.getAttribute("aria-expanded"), "false");
+  assert.match(identity.textContent ?? "", /Studio Mac/u);
 });
 
 test("Phone setup uses standardized transport labels before first pairing and disappears once a device is saved", async () => {
@@ -990,7 +1009,7 @@ test("Technical details stays collapsed when healthy and auto-opens with a badge
   );
   mount();
   await screen.findByText("Technical details");
-  assert.equal(disclosureFor("Technical details").open, false);
+  assert.equal(disclosureOpen("Technical details"), false);
   cleanup();
 
   remoteServer(
@@ -1004,9 +1023,9 @@ test("Technical details stays collapsed when healthy and auto-opens with a badge
   );
   mount();
   await screen.findByText("Technical details");
-  const portDisclosure = disclosureFor("Technical details");
-  assert.equal(portDisclosure.open, true);
-  assert.match(portDisclosure.querySelector("summary")?.textContent ?? "", /Port in use/u);
+  const portDisclosure = disclosureTriggerFor("Technical details");
+  assert.equal(portDisclosure.getAttribute("aria-expanded"), "true");
+  assert.match(portDisclosure.textContent ?? "", /Port in use/u);
   cleanup();
 
   for (const tailscaleRouteState of [
@@ -1027,13 +1046,13 @@ test("Technical details stays collapsed when healthy and auto-opens with a badge
     );
     mount();
     await screen.findByText("Technical details");
-    const details = disclosureFor("Technical details");
+    const trigger = disclosureTriggerFor("Technical details");
     assert.equal(
-      details.open,
-      true,
+      trigger.getAttribute("aria-expanded"),
+      "true",
       `Technical details should auto-open for tailscaleRouteState=${tailscaleRouteState}`,
     );
-    assert.match(details.querySelector("summary")?.textContent ?? "", /Needs attention/u);
+    assert.match(trigger.textContent ?? "", /Needs attention/u);
     cleanup();
   }
 });
@@ -1053,11 +1072,11 @@ test("Technical details avoids false attention for both-without-Tailscale and an
   );
   mount();
   await screen.findByText("Technical details");
-  const bothDetails = disclosureFor("Technical details");
-  assert.equal(bothDetails.open, false);
-  assert.doesNotMatch(bothDetails.querySelector("summary")?.textContent ?? "", /Needs attention/u);
+  const bothTrigger = disclosureTriggerFor("Technical details");
+  assert.equal(bothTrigger.getAttribute("aria-expanded"), "false");
+  assert.doesNotMatch(bothTrigger.textContent ?? "", /Needs attention/u);
   assert.match(
-    bothDetails.querySelector("summary")?.textContent ?? "",
+    bothTrigger.textContent ?? "",
     /Local Network \+ Tailscale · Local ready · Tailscale not found/u,
   );
   assert.ok(screen.getByText("Ready for a device"));
@@ -1075,9 +1094,9 @@ test("Technical details avoids false attention for both-without-Tailscale and an
   );
   mount();
   await screen.findByText("Technical details");
-  const offDetails = disclosureFor("Technical details");
-  assert.equal(offDetails.open, false);
-  assert.doesNotMatch(offDetails.querySelector("summary")?.textContent ?? "", /Needs attention/u);
+  const offTrigger = disclosureTriggerFor("Technical details");
+  assert.equal(offTrigger.getAttribute("aria-expanded"), "false");
+  assert.doesNotMatch(offTrigger.textContent ?? "", /Needs attention/u);
   cleanup();
 
   const server = remoteServer(
@@ -1090,10 +1109,10 @@ test("Technical details avoids false attention for both-without-Tailscale and an
   );
   mount();
   await screen.findByText("Technical details");
-  assert.equal(disclosureFor("Technical details").open, true);
+  assert.equal(disclosureOpen("Technical details"), true);
   await server.push((current) => ({
     ...current,
     status: { ...current.status, tailscaleRouteState: "owned", tailscaleConnected: true },
   }));
-  await waitFor(() => assert.equal(disclosureFor("Technical details").open, false));
+  await waitFor(() => assert.equal(disclosureOpen("Technical details"), false));
 });

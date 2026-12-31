@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Connection recovery (ContentView.kt, AidenRemoteCoordinator.kt) -->
+    <string name="connection_last_connected">Last connected %1$s</string>
+    <string name="connection_retry">Retry connection</string>
+    <string name="connection_issue_pairing_required_title">Pairing required</string>
+    <string name="connection_issue_pairing_required_message">Open Connections on the computer and pair this device again.</string>
+    <string name="connection_issue_verify_title">Verify this computer</string>
+    <string name="connection_issue_verify_message">The computer\'s secure identity could not be verified. Check it on the desktop and pair again if its identity changed.</string>
+    <string name="connection_issue_update_title">Update required</string>
+    <string name="connection_issue_update_message">The computer returned data this app cannot use. Update Aiden on both devices, then retry.</string>
+    <string name="connection_issue_timeout_title">Computer did not answer</string>
+    <string name="connection_issue_timeout_message">Check that Aiden is running on the computer and try again.</string>
+    <string name="connection_issue_network_title">Check the network</string>
+    <string name="connection_issue_network_message">Check Wi-Fi or cellular data and Tailscale if you use it. Saved conversations remain available.</string>
+    <string name="connection_issue_unavailable_title">Computer unavailable</string>
+    <string name="connection_issue_unavailable_message">Check that Aiden is running and both devices can reach the same network or Tailscale, then retry.</string>
+
+    <!-- Appearance: contrast, haptics, ambient background and diff markers -->
+    <string name="appearance_group_contrast">Contrast</string>
+    <string name="appearance_contrast">Contrast</string>
+    <string name="appearance_contrast_value">%1$d%%</string>
+    <string name="appearance_contrast_description">Contrast %1$d%%</string>
+    <string name="appearance_contrast_footer">Adjusts secondary text contrast. Higher values are easier to read.</string>
+    <string name="appearance_haptics">Haptic feedback</string>
+    <string name="appearance_haptics_supporting">A light tap for selections and actions in Aiden.</string>
+    <string name="appearance_group_ambient">Ambient background</string>
+    <string name="appearance_aurora">Ambient background</string>
+    <string name="appearance_aurora_supporting">A soft light behind Home that shows when work runs, finishes or needs you. Still with Reduce Motion, Reduce Transparency or VoiceOver.</string>
+    <string name="appearance_group_diff_markers">Diff markers</string>
+    <string name="appearance_diff_markers_symbols">Symbols and color</string>
+    <string name="appearance_diff_markers_symbols_supporting">Shows + and - symbols as well as color. Off, diffs rely on color alone.</string>
+</resources>

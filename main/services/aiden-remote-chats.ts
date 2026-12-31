@@ -2046,7 +2046,7 @@ export class AidenRemoteChatService {
         ChatApplicationService,
         "list" | "listRegular" | "get" | "create" | "rename" | "moveEmptyToWorkspace" | "remove"
       > &
-        Partial<Pick<ChatApplicationService, "listSummaryMetadata">>;
+        Partial<Pick<ChatApplicationService, "listSummaryMetadata" | "getSummaryMetadata">>;
       chatStore: {
         get(id: string): Promise<Chat | null>;
         /** Evict cached projections when any surface deletes a chat. */
@@ -3042,6 +3042,24 @@ export class AidenRemoteChatService {
       summaries: await this.freezeSummaryPage(entries),
       botChatIds,
     };
+  }
+
+  /**
+   * Single-chat equivalent of `hostFeedChats()` for push isolation and title
+   * lookup: returns `{ id, title }` iff this chat would appear in the non-Bot
+   * host feed (ordinary regular chat with a safe id, workspace, and timestamps;
+   * never a Bot, assistant, feature-owned, or ephemeral chat), or `null`.
+   * Transcript-free and O(1) when the application provides `getSummaryMetadata`.
+   */
+  async hostFeedChat(chatId: string): Promise<{ id: string; title: string } | null> {
+    if (!SAFE_ID.test(chatId)) return null;
+    const meta = this.options.application.getSummaryMetadata
+      ? await this.options.application.getSummaryMetadata(chatId)
+      : ((await this.requireSummaryMetadata()()).find((entry) => entry.id === chatId) ?? null);
+    if (!meta) return null;
+    const row = safeSummaryMetadata(meta);
+    if (!row) return null;
+    return { id: row.id, title: row.title };
   }
 
   /**

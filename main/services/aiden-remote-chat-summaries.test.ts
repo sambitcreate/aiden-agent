@@ -1198,6 +1198,180 @@ test("feature-owned chats never reach summaries or the host feed", async () => {
   // out of the Bot id set too, while genuine Bot chats stay announced.
   assert.equal(feed.botChatIds.has("owned-bot-chat"), false);
   assert.equal(feed.botChatIds.has("bot-chat"), true);
+
+  // hostFeedChat must enforce exact parity with hostFeedChats for every surface.
+  assert.deepEqual(await fixture.service.hostFeedChat("chat-a"), {
+    id: "chat-a",
+    title: "Title chat-a",
+  });
+  assert.equal(await fixture.service.hostFeedChat("design-chat"), null);
+  assert.equal(await fixture.service.hostFeedChat("owned-bot-chat"), null);
+  assert.equal(await fixture.service.hostFeedChat("bot-chat"), null);
+  assert.equal(await fixture.service.hostFeedChat("assistant-chat"), null);
+  assert.equal(await fixture.service.hostFeedChat("missing-chat"), null);
+  assert.equal(await fixture.service.hostFeedChat("bad/id with spaces"), null);
+});
+
+test("hostFeedChat uses O(1) getSummaryMetadata over 2,000 chats and preserves Bot, hidden-workspace, and ephemeral push isolation", async () => {
+  const { randomBytes } = await import("node:crypto");
+  const { createPushService } = await import("./push/push-service.js");
+  const { openPushPreview } = await import("./push/push-seal.js");
+  const rows: ChatMeta[] = [];
+  for (let i = 0; i < 2_000; i += 1) {
+    rows.push(metadata(`chat-${i}`, 10_000 + i));
+  }
+  rows.push(
+    metadata("bot-secret", 20_001, { botId: "bot-1", title: "Secret Bot Chat" }),
+    metadata("assistant-hidden", 20_002, { workspaceId: "assistant", title: "Hidden Assistant" }),
+    metadata("design-hidden", 20_003, {
+      workspaceId: "default",
+      title: "Hidden Feature",
+      owner: { kind: "design-project", projectId: "proj-1" },
+    }),
+    metadata("ephemeral-hidden", 20_004, { ephemeral: true, title: "Ephemeral Draft" }),
+    metadata("bad-timestamps", 500, { createdAt: 2_000, updatedAt: 500, title: "Corrupt" }),
+  );
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  let listCalls = 0;
+  let getCalls = 0;
+
+  const streams = new AidenRemoteStreamService({
+    now: () => 30_000,
+    cancel: () => false,
+    approve: () => false,
+  });
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => rows,
+      listRegular: async () => rows,
+      listSummaryMetadata: async () => {
+        listCalls += 1;
+        return rows;
+      },
+      getSummaryMetadata: async (id: string) => {
+        getCalls += 1;
+        const hit = byId.get(id);
+        return hit ? structuredClone(hit) : null;
+      },
+      get: async () => ({
+        chat: null,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async () => {
+        throw new Error("unused");
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async () => undefined,
+    },
+    chatStore: {
+      get: async () => null,
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: { beginChatTurn: () => null, start: async () => false },
+    streams,
+    models: {
+      resolve: async () => {
+        throw new Error("unused");
+      },
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    summaryCursorSecret: Buffer.alloc(32, 9),
+  });
+
+  // Wire pushService exactly like aiden-remote-service-main.ts and packages/cli/src/remote.ts.
+  const key = randomBytes(32);
+  const sent: Array<{ kind: string; sealed?: string }> = [];
+  const pushService = createPushService({
+    registry: {
+      listPushDevices: () => [
+        {
+          deviceId: "dev-ios",
+          capabilities: ["push:alerts", "chat:read", "runs:observe"],
+          push: {
+            platform: "ios",
+            token: "a".repeat(64),
+            apnsEnvironment: "production",
+            previewKey: key.toString("base64"),
+            preferences: {
+              needsAnswer: true,
+              responseReady: true,
+              runFailed: true,
+              botNeedsMe: true,
+              scheduledTasks: true,
+              showMessageText: true,
+            },
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      ],
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async (req) => {
+        sent.push(req);
+        return "sent";
+      },
+    },
+    now: () => 1_795_327_700_000,
+  });
+
+  const emitDone = async (runId: string, chatId: string) => {
+    let cachedId: string | undefined;
+    let cached: Promise<{ id: string; title: string } | null> | undefined;
+    const loadChat = (id: string) => {
+      if (cachedId !== id || cached === undefined) {
+        cachedId = id;
+        cached = service.hostFeedChat(id);
+      }
+      return cached;
+    };
+    await pushService.noteRunChange(
+      {
+        runId,
+        chatId,
+        origin: "renderer",
+        state: "done",
+        startedAt: "2026-12-01T12:00:00.000Z",
+        updatedAt: "2026-12-01T12:00:05.000Z",
+        lastSequence: 1,
+        pendingApprovalIds: [],
+        pendingQuestionIds: [],
+      },
+      false,
+      {
+        instanceId: "inst-1",
+        chatAllowed: async (id) => (await loadChat(id)) !== null,
+        chatTitle: async (id) => (await loadChat(id))?.title ?? "Aiden",
+        prompt: () => undefined,
+      },
+    );
+  };
+
+  // Hidden/non-regular surfaces must never emit push alerts or leak titles.
+  await emitDone("run-bot", "bot-secret");
+  await emitDone("run-assistant", "assistant-hidden");
+  await emitDone("run-design", "design-hidden");
+  await emitDone("run-ephemeral", "ephemeral-hidden");
+  await emitDone("run-corrupt", "bad-timestamps");
+  await emitDone("run-missing", "does-not-exist");
+  assert.equal(sent.length, 0, "no push may be sent for Bot, hidden, ephemeral, or invalid chats");
+
+  // Regular chat in a 2,000-chat account emits with exact title via O(1) lookup.
+  await emitDone("run-regular", "chat-1999");
+  assert.equal(sent.length, 1);
+  assert.equal(listCalls, 0, "hostFeedChat must never scan all N chats via listSummaryMetadata");
+  assert.equal(getCalls, 7, "each allowed/blocked check performed exactly one O(1) lookup");
+  assert.equal(openPushPreview(key, "completed", sent[0]!.sealed!)?.title, "Title chat-1999");
 });
 
 test("hostFeedChats memoizes 5,000 cloned rows and invalidates only affected chats across snooze, read-marker, triage, run-state, and metadata changes", async () => {

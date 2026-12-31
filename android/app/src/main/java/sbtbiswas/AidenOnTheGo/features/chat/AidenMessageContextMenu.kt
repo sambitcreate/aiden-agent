@@ -10,13 +10,12 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 
 /**
  * The fork actions a message offers. Each is null when it does not apply:
@@ -49,10 +48,12 @@ fun AidenMessageActionContainer(
     onAskAbout: (() -> Unit)?,
     modifier: Modifier = Modifier,
     forkActions: AidenMessageForkActions? = null,
+    onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalAidenHaptics.current
+    val showDetailsLabel = stringResource(R.string.chat_message_show_details)
     val messageActionsLabel = stringResource(R.string.chat_message_actions)
     val selectTextLabel = stringResource(R.string.chat_message_select_text_action)
     val askAboutLabel = stringResource(R.string.chat_message_ask_about)
@@ -63,12 +64,13 @@ fun AidenMessageActionContainer(
     Box(
         modifier = modifier
             .combinedClickable(
+                onClickLabel = if (onClick != null) showDetailsLabel else null,
                 onLongClickLabel = messageActionsLabel,
                 onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    haptics.impactMedium()
                     menuExpanded = true
                 },
-                onClick = {}
+                onClick = { onClick?.invoke() }
             )
             .semantics {
                 customActions = listOfNotNull(

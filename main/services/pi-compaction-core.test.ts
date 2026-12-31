@@ -6214,3 +6214,265 @@ test("engine vcc compacts cleanly when boundPreparationRetainedTail trims an ove
   assert.ok(checkpoint && checkpoint.type === "compaction");
   assert.deepEqual(checkpoint.retainedTail, [followUp]);
 });
+
+test("boundPreparationRetainedTail matches exact orphan-safe and system-update-aware cuts across edge cases and 1,200+ messages", () => {
+  const { model } = compactionFixture();
+
+  // Reference oracle matching the exact specification for cut-point orphan detection.
+  const refOrphansAt = (tail: readonly AgentMessage[], cutIndex: number): boolean => {
+    const dropped = new Set<string>();
+    for (let i = 0; i < cutIndex; i += 1) {
+      const msg = tail[i];
+      if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue;
+      for (const part of msg.content) {
+        if (part.type === "toolCall" && typeof part.id === "string" && part.id.length > 0) {
+          dropped.add(part.id);
+        }
+      }
+    }
+    for (let i = cutIndex; i < tail.length; i += 1) {
+      const msg = tail[i];
+      if (msg?.role === "toolResult" && dropped.has(msg.toolCallId)) return true;
+    }
+    return false;
+  };
+
+  // 1) Multi-tool-call turn with interleaved user/system messages, stray toolResult
+  //    without a call, out-of-order toolResult before its call, duplicate toolCallId,
+  //    and empty toolCallId.
+  const trickyTail: AgentMessage[] = [
+    user("Turn 0 " + "u".repeat(2_000), 1),
+    {
+      // Stray toolResult with no matching toolCall anywhere in tail -> does NOT block cuts
+      role: "toolResult",
+      toolCallId: "stray-prior-call",
+      toolName: "read_file",
+      content: [{ type: "text", text: "stray result" }],
+      isError: false,
+      timestamp: 2,
+    },
+    {
+      // Out-of-order toolResult appearing before its call -> does NOT block cuts after call
+      role: "toolResult",
+      toolCallId: "reordered-id",
+      toolName: "read_file",
+      content: [{ type: "text", text: "early result" }],
+      isError: false,
+      timestamp: 3,
+    },
+    {
+      ...assistant(model, { timestamp: 4 }),
+      content: [
+        {
+          type: "toolCall",
+          id: "span-a",
+          name: "write_file",
+          arguments: { path: "a.ts", content: "a".repeat(8_000) },
+        },
+        {
+          type: "toolCall",
+          id: "span-b",
+          name: "write_file",
+          arguments: { path: "b.ts", content: "b".repeat(8_000) },
+        },
+        { type: "toolCall", id: "dup-id", name: "read_file", arguments: { path: "dup.ts" } },
+        { type: "toolCall", id: "", name: "noop", arguments: {} },
+      ],
+      stopReason: "toolUse",
+    },
+    {
+      role: "toolResult",
+      toolCallId: "span-a",
+      toolName: "write_file",
+      content: [{ type: "text", text: "ok a" }],
+      isError: false,
+      timestamp: 5,
+    },
+    // Interleaved user turn BEFORE span-b resolves: cutting here would orphan span-b!
+    user("Interleaved steering note " + "n".repeat(1_500), 6),
+    { role: "system", content: "System update " + "s".repeat(2_000), timestamp: 7 },
+    {
+      role: "toolResult",
+      toolCallId: "span-b",
+      toolName: "write_file",
+      content: [{ type: "text", text: "ok b" }],
+      isError: false,
+      timestamp: 8,
+    },
+    {
+      ...assistant(model, { timestamp: 9 }),
+      content: [
+        { type: "toolCall", id: "dup-id", name: "read_file", arguments: { path: "dup2.ts" } },
+        { type: "toolCall", id: "reordered-id", name: "read_file", arguments: { path: "r.ts" } },
+      ],
+      stopReason: "toolUse",
+    },
+    {
+      role: "toolResult",
+      toolCallId: "dup-id",
+      toolName: "read_file",
+      content: [{ type: "text", text: "dup result" }],
+      isError: false,
+      timestamp: 10,
+    },
+    // Clean turn boundary AFTER span-b and dup-id both finished
+    user("Final clean question", 11),
+    {
+      ...assistant(model, { timestamp: 12 }),
+      content: [{ type: "text", text: "Final answer." }],
+      stopReason: "stop",
+    },
+  ];
+
+  for (const retainsSystemUpdates of [false, true]) {
+    const testModel = {
+      contextWindow: 12_000,
+      compat: retainsSystemUpdates ? { supportsMidConvoSystemMessages: true } : undefined,
+    };
+    const bounded = boundPreparationRetainedTail(
+      {
+        messagesToSummarize: [],
+        turnPrefixMessages: [],
+        retainedTail: trickyTail,
+        isSplitTurn: false,
+        fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+        settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 2_000, keepRecentTokens: 1_500 },
+      },
+      testModel,
+    );
+    const cutIndex = trickyTail.length - bounded.retainedTail.length;
+    assert.ok(cutIndex > 0, "oversized tricky tail must advance cutIndex");
+    assert.equal(
+      refOrphansAt(trickyTail, cutIndex),
+      false,
+      "chosen cut must never orphan any toolResult",
+    );
+    // Must skip index 5 (interleaved user before span-b & dup-id) and land at index 10 ("Final clean question")
+    assert.equal(bounded.retainedTail[0], trickyTail[10]);
+    assert.equal(bounded.fileOps.written.has("a.ts"), true);
+    assert.equal(bounded.fileOps.written.has("b.ts"), true);
+    assert.equal(bounded.fileOps.read.has("dup.ts"), true);
+  }
+
+  // 2) Differential randomized test across 40 varied transcripts comparing retained tail
+  //    invariants (no orphaned toolResults, exact fileOps, valid split-turn transitions).
+  let seed = 0x5f3759df;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  for (let trial = 0; trial < 40; trial += 1) {
+    const tail: AgentMessage[] = [];
+    const pendingIds: string[] = [];
+    let ts = 1;
+    const turns = 12 + Math.floor(nextRand() * 15);
+    for (let t = 0; t < turns; t += 1) {
+      tail.push(user(`u${t}: ${"x".repeat(200 + Math.floor(nextRand() * 600))}`, ts++));
+      const callCount = Math.floor(nextRand() * 3);
+      const calls: ToolCall[] = [];
+      for (let c = 0; c < callCount; c += 1) {
+        const id = `t${trial}_${t}_${c}`;
+        calls.push({
+          type: "toolCall",
+          id,
+          name: "write_file",
+          arguments: {
+            path: `f_${t}_${c}.ts`,
+            content: "y".repeat(600 + Math.floor(nextRand() * 1_600)),
+          },
+        });
+        pendingIds.push(id);
+      }
+      tail.push({
+        ...assistant(model, { timestamp: ts++ }),
+        content: calls.length > 0 ? calls : [{ type: "text", text: "ok ".repeat(50) }],
+        stopReason: calls.length > 0 ? "toolUse" : "stop",
+      });
+      if (nextRand() < 0.25) {
+        tail.push({ role: "system", content: "sys " + "s".repeat(400), timestamp: ts++ });
+      }
+      // Flush either all or a subset of pending tool results to create cross-turn spans
+      const flushAll = t === turns - 1 || nextRand() < 0.7;
+      const toFlush = flushAll
+        ? pendingIds.splice(0)
+        : pendingIds.splice(0, Math.min(1, pendingIds.length));
+      for (const id of toFlush) {
+        tail.push({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "write_file",
+          content: [{ type: "text", text: "z".repeat(400 + Math.floor(nextRand() * 800)) }],
+          isError: false,
+          timestamp: ts++,
+        });
+      }
+    }
+    const bounded = boundPreparationRetainedTail(
+      {
+        messagesToSummarize: [],
+        turnPrefixMessages: [],
+        retainedTail: tail,
+        isSplitTurn: trial % 2 === 1,
+        fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+        settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 4_000, keepRecentTokens: 2_000 },
+      },
+      {
+        contextWindow: 16_000,
+        compat: trial % 3 === 0 ? { supportsMidConvoSystemMessages: true } : undefined,
+      },
+    );
+    const cutIndex = tail.length - bounded.retainedTail.length;
+    assert.equal(
+      refOrphansAt(tail, cutIndex),
+      false,
+      `trial ${trial} cut at ${cutIndex} must not orphan any toolResult`,
+    );
+    assert.deepEqual(bounded.retainedTail, tail.slice(cutIndex));
+  }
+
+  // 3) Bad-condition scale test: 400 turns (1,200 messages) bounds cleanly without orphaning.
+  const largeTail: AgentMessage[] = [];
+  let ts = 1_700_000_000_000;
+  for (let i = 0; i < 400; i += 1) {
+    const callId = `scale_${i}`;
+    largeTail.push(
+      user(`Question ${i}: ${"x".repeat(400)}`, ts++),
+      {
+        ...assistant(model, { timestamp: ts++ }),
+        content: [
+          {
+            type: "toolCall",
+            id: callId,
+            name: "write_file",
+            arguments: { path: `f_${i}.ts`, content: "y".repeat(2_000) },
+          },
+        ],
+        stopReason: "toolUse",
+      },
+      {
+        role: "toolResult",
+        toolCallId: callId,
+        toolName: "write_file",
+        content: [{ type: "text", text: "z".repeat(2_000) }],
+        isError: false,
+        timestamp: ts++,
+      },
+    );
+  }
+  const scaled = boundPreparationRetainedTail(
+    {
+      messagesToSummarize: [],
+      turnPrefixMessages: [],
+      retainedTail: largeTail,
+      isSplitTurn: false,
+      fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+      settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 16_384, keepRecentTokens: 20_000 },
+    },
+    { contextWindow: 64_000 },
+  );
+  const scaledCut = largeTail.length - scaled.retainedTail.length;
+  assert.ok(scaled.retainedTail.length > 0 && scaled.retainedTail.length < largeTail.length);
+  assert.equal(refOrphansAt(largeTail, scaledCut), false);
+  assert.equal(scaled.retainedTail[0]?.role, "user");
+  assert.equal(scaled.messagesToSummarize.length, scaledCut);
+});

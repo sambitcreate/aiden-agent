@@ -654,3 +654,259 @@ test("harness-host triggers throttled background compaction on idle close and ab
     await host.shutdown();
   }
 });
+
+test("compactSessionBatch prunes terminal tasks per conversation while protecting conversation, document, and child-task owners", async () => {
+  const dir = tempDir("aiden-session-tasks-");
+  const sessionPath = path.join(dir, "session.sqlite");
+  await createSeededSession(sessionPath);
+
+  const db = new DatabaseSync(sessionPath);
+  try {
+    // Drain any superseded revisions first so the batch budget goes solely to terminal tasks.
+    compactSessionBatch(db, { batchSize: 1000, retainTerminalTasks: 1000 });
+
+    // Create two conversations to verify per-conversation retention windows.
+    db.prepare(
+      `INSERT INTO conversations (id, owner_conversation_id, owner_task_id, record)
+       VALUES (101, NULL, NULL, '{"id":101}')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO conversations (id, owner_conversation_id, owner_task_id, record)
+       VALUES (102, 101, 5002, '{"id":102}')`,
+    ).run();
+
+    const insertTask = db.prepare(
+      `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
+       VALUES (?, ?, 'pi.generation', ?, 0, 0, ?)`,
+    );
+
+    // Conversation 101 tasks (oldest -> newest):
+    // 5001: unreferenced, no owner.taskId -> prunable
+    // 5002: referenced by conversations.owner_task_id -> protected
+    // 5003: referenced by task-scoped document -> protected
+    // 5004: referenced only by conversation-scoped document -> prunable
+    // 5005: referenced by terminal child task 5008's owner.taskId -> protected
+    // 5006: unreferenced, no owner.taskId -> prunable
+    // 5007: retained (rn = 2 with retainTerminalTasks = 2)
+    // 5008: retained (rn = 1) and references 5005 via $.owner.taskId
+    insertTask.run(5001, 101, "terminal", JSON.stringify({ id: 5001 }));
+    insertTask.run(5002, 101, "terminal", JSON.stringify({ id: 5002 }));
+    insertTask.run(5003, 101, "terminal", JSON.stringify({ id: 5003 }));
+    insertTask.run(5004, 101, "terminal", JSON.stringify({ id: 5004 }));
+    insertTask.run(5005, 101, "terminal", JSON.stringify({ id: 5005 }));
+    insertTask.run(5006, 101, "terminal", JSON.stringify({ id: 5006 }));
+    insertTask.run(5007, 101, "terminal", JSON.stringify({ id: 5007 }));
+    insertTask.run(5008, 101, "terminal", JSON.stringify({ id: 5008, owner: { taskId: 5005 } }));
+
+    // Conversation 102 tasks: 6001 prunable, 6002 and 6003 retained.
+    insertTask.run(6001, 102, "terminal", JSON.stringify({ id: 6001 }));
+    insertTask.run(6002, 102, "terminal", JSON.stringify({ id: 6002 }));
+    insertTask.run(6003, 102, "terminal", JSON.stringify({ id: 6003 }));
+
+    // Task-scoped document protecting 5003.
+    db.prepare(
+      `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+       VALUES (9501, 'test.task-doc', 0, '', 'task', 5003, 1, NULL, '{"id":9501}')`,
+    ).run();
+    // Conversation-scoped document sharing owner_id 5004 must NOT protect task 5004.
+    db.prepare(
+      `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+       VALUES (9502, 'test.conv-doc', 0, '', 'conversation', 5004, 1, NULL, '{"id":9502}')`,
+    ).run();
+
+    // Capture the candidate query SQL via dry-run so we can also verify non-terminal child rows protect parents.
+    let candidateSql: string | undefined;
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      if (sql.includes("child_owners")) candidateSql = sql;
+      return origPrepare(sql);
+    }) as typeof db.prepare;
+    const dry = compactSessionBatch(db, {
+      batchSize: 100,
+      retainTerminalTasks: 2,
+      dryRun: true,
+    });
+    db.prepare = origPrepare;
+
+    assert.equal(dry.deletedTasks, 0);
+    assert.ok(candidateSql, "expected candidate task query to be prepared");
+
+    // Verify a non-terminal child row in `tasks` still protects its parent in the candidate query
+    // (and blocks `compactSessionBatch` via the idle check).
+    insertTask.run(7001, 101, "running", JSON.stringify({ id: 7001, owner: { taskId: 5006 } }));
+    const blocked = compactSessionBatch(db, { batchSize: 100, retainTerminalTasks: 2 });
+    assert.equal(blocked.skippedReason, "active_tasks");
+    const candidatesWithRunningChild = (
+      db.prepare(candidateSql).all(2, 100) as Array<{ id: number }>
+    ).map((r) => r.id);
+    assert.ok(
+      !candidatesWithRunningChild.includes(5006),
+      "non-terminal child row must still protect its parent task ID",
+    );
+    db.prepare("DELETE FROM tasks WHERE id = 7001").run();
+
+    // Execute compaction and verify exact surviving task IDs in conversations 101 and 102.
+    const batch = compactSessionBatch(db, { batchSize: 100, retainTerminalTasks: 2 });
+    assert.equal(batch.skippedReason, undefined);
+    assert.equal(batch.deletedTasks, dry.candidateTasks);
+
+    const remaining101 = (
+      db
+        .prepare("SELECT id FROM tasks WHERE conversation_id = 101 ORDER BY id ASC")
+        .all() as Array<{
+        id: number;
+      }>
+    ).map((r) => r.id);
+    assert.deepEqual(remaining101, [5002, 5003, 5005, 5007, 5008]);
+
+    const remaining102 = (
+      db
+        .prepare("SELECT id FROM tasks WHERE conversation_id = 102 ORDER BY id ASC")
+        .all() as Array<{
+        id: number;
+      }>
+    ).map((r) => r.id);
+    assert.deepEqual(remaining102, [6002, 6003]);
+  } finally {
+    db.close();
+  }
+});
+
+test("compactSessionBatch prunes terminal tasks when no task has owner.taskId (empty child_owners CTE)", async () => {
+  const dir = tempDir("aiden-session-empty-owners-");
+  const sessionPath = path.join(dir, "session.sqlite");
+  await createSeededSession(sessionPath);
+
+  const db = new DatabaseSync(sessionPath);
+  try {
+    // Remove owner.taskId from any seeded tasks so child_owners is guaranteed empty.
+    db.prepare("UPDATE tasks SET record = json_remove(record, '$.owner')").run();
+    compactSessionBatch(db, { batchSize: 1000, retainTerminalTasks: 1000 });
+
+    db.prepare(
+      `INSERT INTO conversations (id, owner_conversation_id, owner_task_id, record)
+       VALUES (201, NULL, NULL, '{"id":201}')`,
+    ).run();
+    const insertTask = db.prepare(
+      `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
+       VALUES (?, 201, 'pi.generation', 'terminal', 0, 0, ?)`,
+    );
+    for (let id = 8001; id <= 8005; id += 1) {
+      insertTask.run(id, JSON.stringify({ id }));
+    }
+
+    const batch = compactSessionBatch(db, { batchSize: 100, retainTerminalTasks: 2 });
+    assert.equal(batch.skippedReason, undefined);
+    assert.ok(batch.deletedTasks >= 3);
+
+    const remaining = (
+      db
+        .prepare("SELECT id FROM tasks WHERE conversation_id = 201 ORDER BY id ASC")
+        .all() as Array<{
+        id: number;
+      }>
+    ).map((r) => r.id);
+    assert.deepEqual(remaining, [8004, 8005]);
+  } finally {
+    db.close();
+  }
+});
+
+test("compactSessionBatch prunes 1,000+ terminal tasks in sub-second time using a materialized child_owners CTE without a correlated tasks scan", async () => {
+  const dir = tempDir("aiden-session-scale-");
+  const sessionPath = path.join(dir, "session.sqlite");
+  await createSeededSession(sessionPath);
+
+  const db = new DatabaseSync(sessionPath);
+  try {
+    compactSessionBatch(db, { batchSize: 1000, retainTerminalTasks: 1000 });
+
+    db.prepare(
+      `INSERT INTO conversations (id, owner_conversation_id, owner_task_id, record)
+       VALUES (301, NULL, NULL, '{"id":301}')`,
+    ).run();
+
+    const totalTasks = 1200;
+    const baseId = 10_000;
+    const protectedParentIds = new Set<number>();
+    const payloadPad = "p".repeat(512);
+
+    db.exec("BEGIN;");
+    const insertTask = db.prepare(
+      `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
+       VALUES (?, 301, 'pi.generation', 'terminal', 0, 0, ?)`,
+    );
+    for (let i = 0; i < totalTasks; i += 1) {
+      const id = baseId + i;
+      if (i > 0 && i % 25 === 0) {
+        const parentId = id - 1;
+        protectedParentIds.add(parentId);
+        insertTask.run(id, JSON.stringify({ id, owner: { taskId: parentId }, pad: payloadPad }));
+      } else {
+        insertTask.run(id, JSON.stringify({ id, pad: payloadPad }));
+      }
+    }
+    db.exec("COMMIT;");
+
+    // Capture the exact SQL prepared by compactSessionBatch and inspect its query plan.
+    let candidateSql: string | undefined;
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      if (sql.includes("ROW_NUMBER()")) candidateSql = sql;
+      return origPrepare(sql);
+    }) as typeof db.prepare;
+    const dry = compactSessionBatch(db, { batchSize: 100, retainTerminalTasks: 50, dryRun: true });
+    db.prepare = origPrepare;
+
+    assert.equal(dry.candidateTasks, 100);
+    assert.ok(candidateSql, "expected ranked terminal task query to be prepared");
+
+    const planRows = db.prepare(`EXPLAIN QUERY PLAN ${candidateSql}`).all(50, 100) as Array<{
+      id: number;
+      parent: number;
+      detail: string;
+    }>;
+    assert.ok(
+      planRows.some((row) => row.detail.includes("MATERIALIZE child_owners")),
+      `expected MATERIALIZE child_owners in query plan, got:\n${planRows.map((r) => r.detail).join("\n")}`,
+    );
+
+    const byId = new Map(planRows.map((row) => [row.id, row]));
+    for (const row of planRows) {
+      if (!row.detail.includes("SCAN child")) continue;
+      let cursor = byId.get(row.parent);
+      while (cursor) {
+        assert.ok(
+          !cursor.detail.includes("CORRELATED"),
+          `unexpected correlated SCAN child under "${cursor.detail}" in query plan:\n${planRows.map((r) => r.detail).join("\n")}`,
+        );
+        cursor = byId.get(cursor.parent);
+      }
+    }
+
+    // Measure a single compaction batch on 1,200 terminal tasks: must complete well under 1 second.
+    const startedAt = performance.now();
+    const batch = compactSessionBatch(db, { batchSize: 100, retainTerminalTasks: 50 });
+    const elapsedMs = performance.now() - startedAt;
+
+    assert.equal(batch.skippedReason, undefined);
+    assert.equal(batch.deletedTasks, 100);
+    assert.equal(batch.hasMore, true);
+    assert.ok(
+      elapsedMs < 1000,
+      `expected sub-second compaction batch on ${totalTasks} tasks, took ${elapsedMs.toFixed(1)} ms`,
+    );
+
+    // Every protected parent task must still exist after pruning.
+    const remainingProtected = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM tasks WHERE id IN (${Array.from(protectedParentIds).join(",")})`,
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    assert.equal(remainingProtected, protectedParentIds.size);
+  } finally {
+    db.close();
+  }
+});

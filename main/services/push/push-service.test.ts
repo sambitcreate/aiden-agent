@@ -390,3 +390,210 @@ test("noteRunChange serializes per run and rejects out-of-order stale lastSequen
     "stale lower-sequence summary must not emit approval or overwrite terminal state",
   );
 });
+
+test("noteRunChange skips chatAllowed/chatTitle with 0 push devices while keeping lastRunSummaries accurate for mid-run pairing", async () => {
+  const key = randomBytes(32);
+  const devices: RegisteredPushDevice[] = [];
+  const sent: RelaySendRequest[] = [];
+  let chatAllowedCalls = 0;
+  let chatTitleCalls = 0;
+  let listDevicesCalls = 0;
+
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => {
+        listDevicesCalls += 1;
+        return [...devices];
+      },
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async (req) => {
+        sent.push(req);
+        return "sent";
+      },
+    },
+    now: () => 1_795_327_700_000,
+  });
+
+  const lookup = {
+    instanceId: "mac-1",
+    chatAllowed: () => {
+      chatAllowedCalls += 1;
+      return true;
+    },
+    chatTitle: () => {
+      chatTitleCalls += 1;
+      return "Deploy pipeline";
+    },
+    prompt: () => undefined,
+  };
+  const base: HostRunSummary = {
+    runId: "run-mid-pair",
+    chatId: "chat-deploy",
+    origin: "renderer",
+    state: "working",
+    startedAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:05.000Z",
+    lastSequence: 1,
+    pendingApprovalIds: [],
+    pendingQuestionIds: [],
+  };
+
+  // Phase 1: 0 push devices paired across working -> needs_approval -> working ticks.
+  await service.noteRunChange(base, false, lookup);
+  await service.noteRunChange(
+    { ...base, lastSequence: 2, state: "needs_approval", pendingApprovalIds: ["ap-1"] },
+    false,
+    lookup,
+  );
+  await service.noteRunChange(
+    { ...base, lastSequence: 3, state: "working", pendingApprovalIds: [] },
+    false,
+    lookup,
+  );
+
+  assert.equal(chatAllowedCalls, 0, "0 push devices must never invoke chatAllowed");
+  assert.equal(chatTitleCalls, 0, "0 push devices must never invoke chatTitle");
+  assert.equal(
+    listDevicesCalls,
+    1,
+    "non-push working ticks must not even query listPushDevices; only needs_approval checks",
+  );
+  assert.equal(sent.length, 0);
+
+  // Phase 2: phone pairs mid-run before another approval and terminal completion.
+  devices.push(makeDevice("dev-mid", "ios", key));
+  // Repeated working progress tick still skips chatAllowed/chatTitle.
+  await service.noteRunChange({ ...base, lastSequence: 4, state: "working" }, false, lookup);
+  assert.equal(chatAllowedCalls, 0, "working->working progress tick must not query chatAllowed");
+
+  // Re-emitting a stale seq 2 after mid-run pairing must still be rejected via lastRunSummaries.
+  await service.noteRunChange(
+    { ...base, lastSequence: 2, state: "needs_approval", pendingApprovalIds: ["ap-1"] },
+    false,
+    lookup,
+  );
+  assert.equal(chatAllowedCalls, 0, "stale sequence must be dropped even after pairing");
+  assert.equal(sent.length, 0);
+
+  // Terminal done after mid-run pairing fires accurately with the chat title.
+  await service.noteRunChange({ ...base, lastSequence: 5, state: "done" }, false, lookup);
+  assert.equal(chatAllowedCalls, 1);
+  assert.equal(chatTitleCalls, 1);
+  assert.deepEqual(
+    sent.map((r) => r.kind),
+    ["completed"],
+  );
+  const completedReq = sent[0];
+  assert.ok(completedReq && completedReq.kind === "completed");
+  assert.equal(openPushPreview(key, "completed", completedReq.sealed)?.title, "Deploy pipeline");
+});
+
+test("noteRunChange skips chatAllowed when paired devices are ineligible and handles rapid transitions and failing relay cleanly", async () => {
+  const key = randomBytes(32);
+  let failListDevices = false;
+  const logged: string[] = [];
+  let chatAllowedCalls = 0;
+  let sendAttempts = 0;
+  let currentDevices: RegisteredPushDevice[] = [
+    makeDevice("dev-muted", "ios", key, {
+      push: {
+        ...makeDevice("dev-muted", "ios", key).push,
+        preferences: {
+          needsAnswer: false,
+          responseReady: false,
+          runFailed: false,
+          botNeedsMe: false,
+          scheduledTasks: false,
+          showMessageText: false,
+        },
+      },
+    }),
+  ];
+
+  const service = createPushService({
+    registry: {
+      listPushDevices: async () => {
+        if (failListDevices) throw new Error("registry read failed");
+        return currentDevices;
+      },
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async () => {
+        sendAttempts += 1;
+        return sendAttempts % 2 === 0 ? "dropped" : Promise.reject(new Error("relay down"));
+      },
+    },
+    now: () => 1_795_327_700_000,
+    onLog: (phase) => logged.push(phase),
+  });
+
+  const base: HostRunSummary = {
+    runId: "run-muted",
+    chatId: "chat-1",
+    origin: "renderer",
+    state: "done",
+    startedAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:05.000Z",
+    lastSequence: 1,
+    pendingApprovalIds: [],
+    pendingQuestionIds: [],
+  };
+
+  // Muted device with no Live Activity: chatAllowed must not be called.
+  await service.noteRunChange(base, false, {
+    instanceId: "mac-1",
+    chatAllowed: () => {
+      chatAllowedCalls += 1;
+      return true;
+    },
+    chatTitle: () => "Muted",
+    prompt: () => undefined,
+  });
+  assert.equal(chatAllowedCalls, 0);
+  assert.equal(sendAttempts, 0);
+
+  // Registry failure logs push_list_devices_failed and does not throw or call chatAllowed.
+  failListDevices = true;
+  await service.noteRunChange({ ...base, runId: "run-reg-fail", lastSequence: 1 }, false, {
+    instanceId: "mac-1",
+    chatAllowed: () => {
+      chatAllowedCalls += 1;
+      return true;
+    },
+    chatTitle: () => "RegFail",
+    prompt: () => undefined,
+  });
+  assert.equal(chatAllowedCalls, 0);
+  assert.deepEqual(logged, ["push_list_devices_failed"]);
+
+  // Rapid transitions across 200 runs with a failing/dropping push relay never reject.
+  failListDevices = false;
+  currentDevices = [makeDevice("dev-active", "ios", key)];
+  const rapidRuns: Promise<void>[] = [];
+  for (let i = 0; i < 200; i += 1) {
+    const runId = `run-rapid-${i}`;
+    const chatId = `chat-rapid-${i}`;
+    const runBase: HostRunSummary = { ...base, runId, chatId, state: "working", lastSequence: 1 };
+    const lookup = {
+      instanceId: "mac-1",
+      chatAllowed: () => true,
+      chatTitle: () => `Rapid ${i}`,
+      prompt: () => undefined,
+    };
+    rapidRuns.push(
+      service.noteRunChange(runBase, false, lookup),
+      service.noteRunChange(
+        { ...runBase, lastSequence: 2, state: "needs_approval", pendingApprovalIds: [`ap-${i}`] },
+        false,
+        lookup,
+      ),
+      service.noteRunChange({ ...runBase, lastSequence: 3, state: "done" }, false, lookup),
+      service.noteRunChange({ ...runBase, lastSequence: 4, state: "done" }, true, lookup),
+    );
+  }
+  await Promise.all(rapidRuns);
+  assert.equal(sendAttempts, 400, "each of 200 runs attempted 1 approval + 1 terminal push");
+});

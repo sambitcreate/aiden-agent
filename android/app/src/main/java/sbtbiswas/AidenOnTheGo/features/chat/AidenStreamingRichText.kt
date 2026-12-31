@@ -14,11 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
@@ -39,7 +36,8 @@ internal fun AidenStreamingRichText(
     showCursor: Boolean,
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectable: Boolean = false
 ) {
     val splitter = remember { AidenStreamingMarkdownSplitter.Session() }
     val segments = remember(text) { splitter.split(text) }
@@ -49,18 +47,6 @@ internal fun AidenStreamingRichText(
     val previouslyShown = remember { intArrayOf(-1) }
     val shownBefore = previouslyShown[0]
     SideEffect { previouslyShown[0] = text.length }
-    val bodyStyle = aidenMessageBodyStyle(palette)
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    // In one text a blank line adds a full line, but each separate text trims
-    // the space above its first line and below its last, so the gap between
-    // two chunks gives that trimmed space back as well.
-    val blankLineGap = remember(bodyStyle, density) {
-        with(density) {
-            val oneLine = measurer.measure("A", bodyStyle).size.height
-            (MESSAGE_LINE_HEIGHT.toPx() * 2 - oneLine).toDp()
-        }
-    }
     val chunks = segments.stableChunks
     val tail = segments.activeMarkdown
 
@@ -78,10 +64,18 @@ internal fun AidenStreamingRichText(
                     if (previous != null && AidenStreamingSeams.joinsCode(previous.text, chunk.text)) trimmed.trimStart() else trimmed
                 }
                 Box(Modifier.graphicsLayer { this.alpha = alpha.value }) {
-                    RichFormattedMessage(body, palette, onCopy, onOpenUrl)
+                    AidenMarkdownView(
+                        content = body,
+                        palette = palette,
+                        onOpenUrl = onOpenUrl,
+                        onCopy = onCopy,
+                        selectable = selectable
+                    )
                 }
                 val next = chunks.getOrNull(index + 1)?.text ?: tail
-                Spacer(Modifier.height(AidenStreamingSeams.gap(chunk, next, blankLineGap)))
+                if (next.isNotBlank()) {
+                    Spacer(Modifier.height(AidenStreamingSeams.gap(chunk, next)))
+                }
             }
         }
         val shownTail = chunks.lastOrNull()
@@ -91,7 +85,14 @@ internal fun AidenStreamingRichText(
         if (shownTail.isNotEmpty() || showCursor) {
             Row(verticalAlignment = Alignment.Bottom) {
                 if (shownTail.isNotEmpty()) {
-                    RichFormattedMessage(shownTail, palette, onCopy, onOpenUrl, Modifier.weight(1f, fill = false))
+                    AidenMarkdownView(
+                        content = shownTail,
+                        palette = palette,
+                        onOpenUrl = onOpenUrl,
+                        onCopy = onCopy,
+                        modifier = Modifier.weight(1f, fill = false),
+                        selectable = selectable
+                    )
                 }
                 if (showCursor) AidenStreamingCursor(palette = palette)
             }
@@ -101,28 +102,20 @@ internal fun AidenStreamingRichText(
 
 /**
  * The gap between two pieces of a split reply, matching what the finished
- * message shows there. The renderer trims prose next to a code block and sets
- * the two 8dp apart; anywhere else a blank line keeps its own line height.
+ * message shows there. [AidenMarkdownView] spaces every consecutive block
+ * 8dp apart, so every seam between sealed chunks or the active tail is 8dp.
  */
 internal object AidenStreamingSeams {
-    val CODE_GAP = 8.dp
+    val BLOCK_GAP = 8.dp
+    val CODE_GAP = BLOCK_GAP
 
     /** Whether a code block sits on either side of the seam between [before] and [after]. */
     fun joinsCode(before: String, after: String): Boolean =
         endsWithCodeBlock(before.trimEnd()) || startsWithCodeBlock(after.trimStart())
 
-    fun gap(chunk: AidenStreamingMarkdownSplitter.Chunk, next: String, blankLineGap: Dp): Dp = when {
-        joinsCode(chunk.text, next) -> CODE_GAP
-        chunk.seam == AidenStreamingMarkdownSplitter.Seam.BLANK_LINE -> blankLineGap
-        else -> 0.dp
-    }
+    fun gap(chunk: AidenStreamingMarkdownSplitter.Chunk, next: String): Dp = BLOCK_GAP
 
-    private fun startsWithCodeBlock(text: String): Boolean =
-        text.startsWith("```") && CODE_BLOCK_REGEX.find(text)?.range?.first == 0
+    private fun startsWithCodeBlock(text: String): Boolean = AidenMarkdownParser.startsWithCodeBlock(text)
 
-    private fun endsWithCodeBlock(text: String): Boolean =
-        text.endsWith("```") && CODE_BLOCK_REGEX.findAll(text).lastOrNull()?.range?.last == text.lastIndex
+    private fun endsWithCodeBlock(text: String): Boolean = AidenMarkdownParser.endsWithCodeBlock(text)
 }
-
-/** The reply body's line height, shared with [RichFormattedMessage]. */
-internal val MESSAGE_LINE_HEIGHT = 22.sp

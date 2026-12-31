@@ -42,7 +42,7 @@ export const contextLifecycleService = new ContextLifecycleService({
   listChatsByBot: (botId) => chatStore.listByBot(botId),
   beginChatTurn: (chatId, turnId, ownerId) => llmClient.beginChatTurn(chatId, turnId, ownerId),
   openSession: async (chatId) => {
-    const chat = await chatStore.get(chatId);
+    const chat = await chatStore.getMeta(chatId);
     if (!chat) throw new Error("Chat is unavailable.");
     const opened = await piCompactionSessionStore.openChatIfEligible(chatId, chat);
     // Rollout-ineligible chats (pre-activation or deferred v3 migration) resolve
@@ -62,7 +62,7 @@ export const contextLifecycleService = new ContextLifecycleService({
     // A compaction summary is the chat's spending too.
     const cost = responseCostUsd(message);
     if (cost > 0) {
-      const chat = await chatStore.get(chatId).catch(() => undefined);
+      const chat = await chatStore.getMeta(chatId).catch(() => undefined);
       const owner = chat?.botId
         ? { kind: "bot" as const, id: chat.botId }
         : { kind: "chat" as const, id: chatId };

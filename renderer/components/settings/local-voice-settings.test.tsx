@@ -14,12 +14,11 @@ afterEach(cleanup);
 const catalog = localModelsTestCatalog(["parakeet-v3", "whisper-turbo"]);
 
 async function openEnginePerformance() {
-  const summary = await screen.findByText(/^Preload (?:on|off) · .* · Trim silence (?:on|off)$/u);
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  fireEvent.click(summary);
-  assert.equal(details.open, true);
-  return details;
+  await screen.findByText(/^Preload (?:on|off) · .* · Trim silence (?:on|off)$/u);
+  const trigger = screen.getByRole("button", { name: /^Engine performance/u });
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  return trigger;
 }
 
 function mount(
@@ -60,8 +59,7 @@ test("an explicitly chosen installed model is shown as-is", async () => {
 test("choosing a model in the manager keeps the provider choice untouched", async () => {
   const calls = mount({});
   fireEvent.click(await screen.findByRole("button", { name: /Manage Models/ }));
-  const use = await screen.findAllByRole("button", { name: "Use" });
-  fireEvent.click(use[1]!);
+  fireEvent.click(await screen.findByRole("button", { name: "Use Whisper Large v3 Turbo" }));
   await waitFor(() => assert.ok(calls.some((call) => call.channel === "settings:set")));
   const patches = calls
     .filter((call) => call.channel === "settings:set")
@@ -185,13 +183,12 @@ test("Download and Use keeps the faster build chosen when the model list answers
 
 test("Engine performance folds preload, idle unload, and trim silence behind a live summary", async () => {
   mount({});
-  const summary = await screen.findByText("Preload on · Unload after 10m · Trim silence on");
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details, "Engine performance renders a <details> disclosure");
-  assert.equal(details.open, false);
+  await screen.findByText("Preload on · Unload after 10m · Trim silence on");
+  const trigger = screen.getByRole("button", { name: /^Engine performance/u });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
-  fireEvent.click(summary);
-  assert.equal(details.open, true);
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
 
   fireEvent.click(screen.getByRole("switch", { name: "Load in advance" }));
   await screen.findByText("Preload off · Unload after 10m · Trim silence on");

@@ -1,5 +1,6 @@
-import { parseVccFailureCode, VccError, vccErrorMessage, type VccOperation } from "./errors.js";
 import { Worker } from "node:worker_threads";
+import { getActiveCompileCacheDir, withCompileCacheEnv } from "../../compile-cache.js";
+import { parseVccFailureCode, VccError, vccErrorMessage, type VccOperation } from "./errors.js";
 import type { VccRecallInput } from "./recall-core.js";
 import type { compileVcc, VccCompileInput } from "./compiler.js";
 
@@ -67,6 +68,7 @@ function executeWorker(
   return new Promise((resolve, reject) => {
     let worker: Worker;
     try {
+      const compileCacheDir = getActiveCompileCacheDir();
       worker = new Worker(
         new URL(
           import.meta.url.endsWith(".ts")
@@ -77,6 +79,7 @@ function executeWorker(
         {
           workerData: input,
           resourceLimits: { maxOldGenerationSizeMb: 128 },
+          ...(compileCacheDir ? { env: withCompileCacheEnv(process.env, compileCacheDir) } : {}),
         },
       );
     } catch {
