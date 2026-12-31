@@ -140,11 +140,13 @@ fn a_chosen_approval_mode_is_counted_once_wherever_it_is_chosen() {
         for mode in ["never", "never", "ask"] {
             s.services.settings.set(&json!({ "approvalMode": mode })).expect("the mode is saved");
         }
-        for mode in [Some(ApprovalMode::Never), Some(ApprovalMode::Never), None] {
-            let patch = ComposerApprovalsPatch { approval_mode: Some(mode), permission: None };
-            s.change_workspace_approvals(patch).expect("the workspace's mode is saved");
-        }
     });
+    for mode in [Some(ApprovalMode::Never), Some(ApprovalMode::Never), None] {
+        let patch = ComposerApprovalsPatch { approval_mode: Some(mode), permission: None };
+        app.with_app(|s| s.change_workspace_approvals(patch)).expect("the workspace's mode is saved");
+        // The first one ends the workspace's full access, so what works there stops first.
+        app.wait_until("the mode to be saved", |a| !a.state().approvals_saving());
+    }
     app.wait_until("the last choice", |a| reported(a, "approval_mode_changed").len() >= before + 4);
     let lines = reported(&app, "approval_mode_changed").split_off(before);
     let counted: Vec<(bool, bool)> = lines

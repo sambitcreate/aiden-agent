@@ -257,6 +257,8 @@ pub trait WorkspaceMemoryHost: 'static {
     fn workspace_memory_enabled(&self) -> bool;
     /// Updates this workspace's `memoryEnabled` flag.
     fn set_workspace_memory_enabled(&mut self, enabled: bool);
+    /// This workspace's access or memory is being changed: what works there stops first.
+    fn workspace_changing(&self) -> bool;
     /// Closes the Workspace settings dialog and navigates to Settings → Memory.
     fn open_memory_settings(&mut self, tx: &mut Tx);
 }
@@ -271,13 +273,13 @@ pub fn workspace_memory_field<H: WorkspaceMemoryHost>(host: &H, look: &Look) -> 
         "Use memory in this workspace",
         ws_on,
         move |s: &mut H| {
-            if global_on {
+            if global_on && !s.workspace_changing() {
                 s.set_workspace_memory_enabled(!ws_on);
             }
         },
         p,
     );
-    if !global_on {
+    if !global_on || host.workspace_changing() {
         sw = sw.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
     }
     let description = if global_on {
@@ -590,7 +592,7 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         "Folder access",
         access_label,
         ui.access_open,
-        (SelectSize::Default, false),
+        (SelectSize::Default, host.workspace_changing()),
         |s: &mut H| {
             let ui = s.ws_ui_mut();
             ui.access_open = !ui.access_open;

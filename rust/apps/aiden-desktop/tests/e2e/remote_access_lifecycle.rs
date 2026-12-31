@@ -76,8 +76,7 @@ fn guided_phone_setup_asks_once_enables_access_and_survives_closing_the_main_win
         "CTA width must be less than choices width: choices={choices_rect:?} connect={connect_rect:?}"
     );
 
-    let initial =
-        app.h.state().services.remote.snapshot(app.h.state().services.background.as_ref().map(|b| &b.runtime));
+    let initial = app.h.state().services.remote.snapshot();
     assert!(!initial.status.enabled);
     assert!(!initial.status.running);
 
@@ -88,15 +87,13 @@ fn guided_phone_setup_asks_once_enables_access_and_survives_closing_the_main_win
         "Connect your phone to this computer?"
     };
     app.wait_until("guided setup review dialog", |a| a.role("dialog", expected_title).is_some());
-    let before_confirm =
-        app.h.state().services.remote.snapshot(app.h.state().services.background.as_ref().map(|b| &b.runtime));
+    let before_confirm = app.h.state().services.remote.snapshot();
     assert!(!before_confirm.status.enabled);
     assert!(!before_confirm.status.running);
 
     app.click_button("Cancel");
     app.wait_until("review dialog closed", |a| a.role("dialog", expected_title).is_none());
-    let after_cancel =
-        app.h.state().services.remote.snapshot(app.h.state().services.background.as_ref().map(|b| &b.runtime));
+    let after_cancel = app.h.state().services.remote.snapshot();
     assert!(!after_cancel.status.enabled);
     assert!(!after_cancel.status.running);
 
@@ -105,8 +102,7 @@ fn guided_phone_setup_asks_once_enables_access_and_survives_closing_the_main_win
     app.click_button("Enable and show code");
     app.wait_until("One-time Aiden pairing QR code", |a| a.role("img", "One-time Aiden pairing QR code").is_some());
 
-    let running =
-        app.h.state().services.remote.snapshot(app.h.state().services.background.as_ref().map(|b| &b.runtime));
+    let running = app.h.state().services.remote.snapshot();
     assert!(running.status.enabled);
     assert!(running.status.running);
     let lan_port = running.status.lan_port;
@@ -214,7 +210,7 @@ fn a_connection_request_that_replaces_the_one_on_screen_starts_back_on_deny() {
     let lan_port = {
         let rt = &app.h.state().services.background.as_ref().expect("bg").runtime;
         let _ = app.h.state().services.remote.set_enabled(rt, true).expect("enable remote");
-        app.h.state().services.remote.snapshot(Some(rt)).status.lan_port
+        app.h.state().services.remote.snapshot().status.lan_port
     };
     assert_health(lan_port);
 

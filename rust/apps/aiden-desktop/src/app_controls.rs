@@ -108,6 +108,9 @@ pub struct AppControlsUi {
     /// A change waiting for "Apply change".
     confirmation: Option<CardChange>,
     confirmation_dialog: DialogState,
+    /// The change being saved, with its control: what works in a workspace stops before its memory
+    /// changes, and that happens away from the window.
+    saving: Option<(CardKey, String)>,
     /// Changes that were not confirmed ("Check change").
     retry: HashMap<CardKey, CardChange>,
     /// Raised when a card should read its settings again.
@@ -594,6 +597,9 @@ impl App {
     /// `change`: a click on a card. Turning a capability on, and everything under Ask, asks first; a
     /// look can be changed back, so it does not.
     fn change_card_control(&mut self, card: &Card, control: &str, value: Value) {
+        if self.app_controls.saving.is_some() {
+            return;
+        }
         let Ok(snapshot) = self.card_snapshot(card) else { return };
         let Some(row) = snapshot.rows.iter().find(|row| row.id == control) else { return };
         if row.value == value || row.disabled_reason.is_some() {
@@ -619,35 +625,50 @@ impl App {
         }
     }
 
-    /// Runs a click's change if the open chat still shows its card and has the card's workspace
-    /// (`handlers/app-controls.ts`).
-    fn run_card_change(&self, change: &CardChange) -> Result<AppControlReceipt, String> {
+    /// A click's change, if the open chat still shows its card (`handlers/app-controls.ts`).
+    fn card_change(
+        &self,
+        change: &CardChange,
+    ) -> Result<impl FnOnce() -> Result<AppControlReceipt, String> + Send + 'static, String> {
         let card = &change.card;
         let shown = self.transcript.chat_id == card.chat_id
             && self.transcript.messages.iter().any(|message| Card::of(&card.chat_id, message).contains(card));
         if !shown {
             return Err(GONE.to_owned());
         }
-        let chats = &self.services.chats;
-        card_chat_unchanged(chats, card)?;
-        let controls = self.app_controls_service();
+        let (controls, chats) = (self.app_controls_service(), Arc::clone(&self.services.chats));
         let pending = self.settings_ui.appearance.pending_save.is_some();
         controls.service.host().appearance_pending.store(pending, Ordering::Relaxed);
-        let context = card_context(&controls, card);
-        let offered = controls.service.snapshot(&card.topic, &context)?;
-        let offered: Vec<&str> = offered.rows.iter().map(|row| row.id).collect();
-        let authorize = || {
-            card_chat_unchanged(chats, card)
-                .map_err(|_| "This panel's chat target changed. Ask for fresh controls.".to_owned())
-        };
-        let context = AppControlContext { allowed_controls: Some(&offered), authorize: Some(&authorize), ..context };
-        controls.service.apply(&change.operation, &context)
+        let change = change.clone();
+        Ok(move || run_card_change(&controls, &chats, &change))
     }
 
     /// `apply`: the same operation may be checked again; it never runs twice.
     fn apply_card_change(&mut self, change: CardChange) {
+        let control = change.operation.get("control").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let run = match self.card_change(&change) {
+            Ok(run) => run,
+            Err(error) => return self.card_change_answered(change, Err(error)),
+        };
+        if control != "memory.workspace" {
+            let result = run();
+            return self.card_change_answered(change, result);
+        }
         let key = change.card.key();
-        let result = self.run_card_change(&change);
+        let landed = change.clone();
+        match self.run_apart(run, move |s, result| s.card_change_answered(landed, result)) {
+            Ok(()) => {
+                self.app_controls.status.remove(&key);
+                self.app_controls.saving = Some((key, control));
+                self.sync();
+            }
+            Err(error) => self.card_change_answered(change, Err(error)),
+        }
+    }
+
+    fn card_change_answered(&mut self, change: CardChange, result: Result<AppControlReceipt, String>) {
+        let key = change.card.key();
+        self.app_controls.saving = None;
         if result.as_ref().is_ok_and(|receipt| receipt.status == ReceiptStatus::Applied) {
             let field = |key: &str| change.operation.get(key).cloned().unwrap_or(Value::Null);
             self.apply_app_control_change(field("control").as_str().unwrap_or_default(), &field("value"));
@@ -667,6 +688,25 @@ impl App {
         self.app_controls.confirmation_dialog.close(&mut self.shell.layers);
         self.app_controls.confirmation.take()
     }
+}
+
+/// Saves a click's change if the chat still has the card's workspace.
+fn run_card_change(
+    controls: &DesktopAppControls,
+    chats: &aiden_chats::ChatStore,
+    change: &CardChange,
+) -> Result<AppControlReceipt, String> {
+    let card = &change.card;
+    card_chat_unchanged(chats, card)?;
+    let context = card_context(controls, card);
+    let offered = controls.service.snapshot(&card.topic, &context)?;
+    let offered: Vec<&str> = offered.rows.iter().map(|row| row.id).collect();
+    let authorize = || {
+        card_chat_unchanged(chats, card)
+            .map_err(|_| "This panel's chat target changed. Ask for fresh controls.".to_owned())
+    };
+    let context = AppControlContext { allowed_controls: Some(&offered), authorize: Some(&authorize), ..context };
+    controls.service.apply(&change.operation, &context)
 }
 
 /// The card's chat is there, is no Bot's, and is still in the workspace the card was shown for.
@@ -752,6 +792,16 @@ impl ColorDraft {
     }
 }
 
+/// What the rows of a card show beside their settings.
+pub struct AppControlsShown<'a> {
+    /// The row whose choices are open.
+    pub open_select: Option<&'a str>,
+    /// The row being saved; no other can change meanwhile.
+    pub saving: Option<&'a str>,
+    /// The color being typed.
+    pub draft: &'a ColorDraft,
+}
+
 /// What the rows of a card do.
 pub struct AppControlsHandlers<S> {
     /// A row's id and its new value.
@@ -777,13 +827,13 @@ fn color_control<S: 'static>(
     key: &str,
     name: &str,
     item: &AppControlRow,
-    drafts: &ColorDraft,
+    rows: &AppControlsShown<'_>,
     handlers: &AppControlsHandlers<S>,
     p: &Pal,
     t: &Type,
 ) -> El {
     let saved = item.value.as_str().unwrap_or_default().to_owned();
-    let draft = drafts.typed(key, &saved);
+    let draft = rows.draft.typed(key, &saved);
     let shown = draft.map_or(saved.as_str(), |edit| edit.text.as_str());
     let color = whole_hex(shown).and_then(|hex| rune::hex(&hex)).unwrap_or(p.control);
     let (id, access) = (item.id, handlers.color_draft);
@@ -805,7 +855,7 @@ fn color_control<S: 'static>(
         draft.unwrap_or(&TextEdit::new(saved.as_str())),
         "",
         draft.is_some(),
-        item.disabled_reason.is_some(),
+        item.disabled_reason.is_some() || rows.saving.is_some(),
         move |s: &mut S| access(s).start(&edit_key, &edit_from),
         move |s: &mut S, on, _| {
             if on {
@@ -836,8 +886,7 @@ fn color_control<S: 'static>(
 pub fn app_controls_view<S: 'static>(
     key: &str,
     snapshot: &AppControlSnapshot,
-    open_select: Option<&str>,
-    drafts: &ColorDraft,
+    shown: &AppControlsShown<'_>,
     handlers: &AppControlsHandlers<S>,
     p: &Pal,
     t: &Type,
@@ -858,12 +907,12 @@ pub fn app_controls_view<S: 'static>(
             words = words.child(text(reason).font(t.mini).color(p.text2));
         }
         let name = format!("{} \u{2014} {}", item.label, item.scope);
-        let disabled = item.disabled_reason.is_some();
+        let disabled = item.disabled_reason.is_some() || shown.saving.is_some();
         let id = item.id;
-        let open = open_select == Some(id) && !disabled;
+        let open = shown.open_select == Some(id) && !disabled;
         let (toggle, change) = (Rc::clone(&handlers.toggle_select), Rc::clone(&handlers.change));
         let control = if item.color {
-            color_control(&row_key, &name, item, drafts, handlers, p, t)
+            color_control(&row_key, &name, item, shown, handlers, p, t)
         } else if let Some(options) = &item.options {
             let current = item.value.as_str().unwrap_or_default();
             let shown = options.iter().find(|option| option.value == current).map_or("", |option| &option.label);
@@ -953,6 +1002,7 @@ fn app_control_card(s: &App, panel: &Card, p: &Pal, t: &Type) -> El {
         .pb(12.0)
         .child(heading);
     let failed = snapshot.is_none();
+    let saving = s.app_controls.saving.as_ref().filter(|(card, _)| *card == this);
     if let Some(snapshot) = &snapshot {
         let (changed, toggled) = (panel.clone(), this.clone());
         let handlers = AppControlsHandlers {
@@ -967,13 +1017,18 @@ fn app_control_card(s: &App, panel: &Card, p: &Pal, t: &Type) -> El {
             color_draft: |s: &mut App| &mut s.app_controls.color_draft,
         };
         let open = s.app_controls.open_select.as_ref().filter(|(card, _)| *card == this);
-        let open = open.map(|(_, control)| control.as_str());
-        card = card.child(app_controls_view(&key, snapshot, open, &s.app_controls.color_draft, &handlers, p, t));
+        let shown = AppControlsShown {
+            open_select: open.map(|(_, control)| control.as_str()),
+            saving: saving.map(|(_, control)| control.as_str()),
+            draft: &s.app_controls.color_draft,
+        };
+        card = card.child(app_controls_view(&key, snapshot, &shown, &handlers, p, t));
     } else {
         card = card.child(el().py(12.0).child(text(panel.fallback.clone()).font(t.small).color(p.text2).wrap()));
     }
     let status = match s.app_controls.status.get(&this) {
         Some(status) => status.clone(),
+        None if saving.is_some() => "Saving…".to_owned(),
         None if failed => s.unavailable_card(panel),
         None => String::new(),
     };
@@ -982,7 +1037,7 @@ fn app_control_card(s: &App, panel: &Card, p: &Pal, t: &Type) -> El {
         .items_center()
         .gap(8.0)
         .child(text(status).role("status").font(t.mini).color(p.text2).wrap().grow(1.0).min_w(0.0));
-    if let Some(change) = s.app_controls.retry.get(&this).cloned() {
+    if let Some(change) = s.app_controls.retry.get(&this).filter(|_| saving.is_none()).cloned() {
         foot = foot.child(
             Button::<App>::new(format!("{key}-check"), "Check change")
                 .variant(Variant::Muted)
@@ -995,6 +1050,7 @@ fn app_control_card(s: &App, panel: &Card, p: &Pal, t: &Type) -> El {
         Button::<App>::new(format!("{key}-refresh"), "Refresh")
             .variant(Variant::Transparent)
             .size(Size::Small)
+            .disabled(saving.is_some())
             .on_press(|s: &mut App, _| s.app_controls.generation += 1)
             .build(p, t),
     );
@@ -1176,10 +1232,10 @@ mod tests {
             }),
         };
         let messages = std::mem::take(&mut s.transcript.messages);
-        assert_eq!(s.run_card_change(&change("one")).unwrap_err(), super::GONE);
+        assert_eq!(s.card_change(&change("one")).map(drop).unwrap_err(), super::GONE);
         s.transcript.messages = messages;
         s.services.chats.move_to_workspace(&chat_id, "elsewhere").unwrap();
-        assert_eq!(s.run_card_change(&change("two")).unwrap_err(), super::GONE);
+        assert_eq!(s.card_change(&change("two")).map(drop).unwrap_err(), super::GONE);
         s.reload_chats();
         assert_eq!(s.card_snapshot(&card).map(|_| ()).unwrap_err(), super::GONE, "the card asks again after a move");
     }

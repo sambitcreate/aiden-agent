@@ -9,7 +9,8 @@ use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, Dia
 use aiden_ui::pal::Tone;
 use rune::{El, Tx, col, text};
 
-use super::view::{SETUP_REVIEW_DIALOG_KEY, begin_pairing, pairing_transport_choices};
+use super::view::{SETUP_REVIEW_DIALOG_KEY, pairing_transport_choices};
+use super::work::{RemoteWork, start, while_busy};
 use super::{
     RemoteConnectionMode, RemotePairingTransport, RemoteSettingsSnapshot, RemoteSetupReview, local_computer_noun,
 };
@@ -39,7 +40,7 @@ pub(super) fn open(host: &mut dyn SettingsHost, review: RemoteSetupReview) {
     ui.folder_review_open = false;
 }
 
-fn close(host: &mut dyn SettingsHost) {
+pub(super) fn close(host: &mut dyn SettingsHost) {
     let ui = &mut host.settings_ui_mut().remote;
     if ui.busy.is_none() {
         ui.setup_review = None;
@@ -49,7 +50,7 @@ fn close(host: &mut dyn SettingsHost) {
 
 /// `refreshSetupReview`: after a failed setup the open review is of the settings as they are now, so
 /// the next confirm is not refused for the same drift. The method stays while the mode allows it.
-fn refresh(host: &mut dyn SettingsHost) {
+pub(super) fn refresh(host: &mut dyn SettingsHost) {
     let Some(Ok(snapshot)) = host.remote_access_snapshot() else { return };
     let Some(current) = host.settings_ui().remote.setup_review.as_ref().map(|review| review.transport) else { return };
     let transport = match (snapshot.status.connection_mode, current) {
@@ -58,15 +59,6 @@ fn refresh(host: &mut dyn SettingsHost) {
         (RemoteConnectionMode::Both, current) => current,
     };
     host.settings_ui_mut().remote.setup_review = Some(review_of(&snapshot, transport));
-}
-
-fn confirm(host: &mut dyn SettingsHost, review: RemoteSetupReview) {
-    if begin_pairing(host, review.transport, Some(review)) {
-        close(host);
-    } else {
-        host.remote_refresh();
-        refresh(host);
-    }
 }
 
 /// The open review, or nothing.
@@ -160,6 +152,7 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
         );
     }
     let reviewed = review.clone();
+    let state = while_busy(&ui.setup_review_dialog, busy.is_some());
     let footer = dialog_footer(
         DialogActions {
             key: SETUP_REVIEW_DIALOG_KEY,
@@ -173,9 +166,11 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
             confirm_disabled: busy.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| close(s)),
-            on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| confirm(s, reviewed.clone())),
+            on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
+                start(s, RemoteWork::Pair { transport: reviewed.transport, review: Some(reviewed.clone()) });
+            }),
         },
-        &ui.setup_review_dialog,
+        &state,
         p,
         t,
     );
@@ -188,7 +183,7 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
             layer: DialogLayer::Modal,
             viewport,
         },
-        &ui.setup_review_dialog,
+        &state,
         body,
         Some(footer),
         |s: &mut H, _tx: &mut Tx| close(s),

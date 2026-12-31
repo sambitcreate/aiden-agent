@@ -15,12 +15,14 @@
 
 pub(crate) mod hold_portal;
 pub(crate) mod leave_chat;
+mod paster;
 mod pill_window;
 mod quick_chat;
 mod speech_worker;
 use quick_chat::tell_speaker;
 pub use quick_chat::{drop_quick_chat, fills_composer, quick_chat_voice, toggle_quick_chat};
 
+pub use paster::{ACCESSIBILITY_SETTINGS_URL, DictationPaster, SystemPaster};
 pub use pill_window::{PillWindow, pill_window_spec};
 pub(crate) use speech_worker::delete_local_speech_model;
 
@@ -28,7 +30,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aiden_analytics::diagnostic_journal::Journal;
-use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::local_speech::catalog::SpeechModelFamily;
 use aiden_voice::local_speech::downloads::{SpeechModelManager, SpeechModelManagerOptions};
 use aiden_voice::local_speech::live::{
@@ -66,7 +67,7 @@ use aiden_voice::history_store::{
     parse_dictation_capture,
 };
 use aiden_voice::history_store::{DictationHistoryRetryDeps, RetryVoice, retry_dictation_history};
-use aiden_voice::paste::{self, PasteDeliveryResult};
+use aiden_voice::paste::PasteDeliveryResult;
 use aiden_voice::preferences::{DictationActivationMode, resolve_dictation_activation_mode};
 use aiden_voice::transcription::{CloudTranscriptionInput, GEMINI_INTERACTIONS_ENDPOINT, OPENAI_DEFAULT_BASE_URL};
 use aiden_voice::vocabulary::parse_dictation_vocabulary;
@@ -537,106 +538,6 @@ fn local_request(local: &LocalVoice, settings: &Object, model_id: &str) -> Optio
     })
 }
 
-/// The OS boundary dictation drives: paste delivery into the focused app (`deliverTranscript`)
-/// and the hold-to-talk key watcher (`watchMacKeyUntilUp`). Production runs `osascript`; tests
-/// install a system that stands in for the OS boundary only.
-pub trait DictationPaster: Send {
-    /// Deliver `text` (paste, or copy with a reason).
-    fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult;
-    /// `deliverTranscript` with the saved settings (Linux reads `dictationLinuxPasteMethod`).
-    ///
-    /// # Errors
-    /// The text reached neither the focused app nor the clipboard; the pill shows the message.
-    fn deliver_with_settings(
-        &mut self,
-        text: &str,
-        clipboard: &mut Vec<String>,
-        _settings: &Object,
-    ) -> Result<PasteDeliveryResult, String> {
-        Ok(self.deliver(text, clipboard))
-    }
-    /// Spawns the key-release watcher `watch_mac_key_until_up` asked for.
-    ///
-    /// # Errors
-    /// The spawn failure.
-    fn spawn_key_watch(
-        &mut self,
-        program: &str,
-        args: &[String],
-        sink: aiden_voice::key_state::KeyWatchSink,
-    ) -> Result<Box<dyn aiden_voice::key_state::KeyWatchChild>, String> {
-        spawn_watch_process(program, args, sink)
-    }
-    /// `accessibility.isTrusted` (`isTrustedAccessibilityClient(false)`): never prompts.
-    ///
-    /// # Errors
-    /// The probe failed.
-    fn accessibility_trusted(&self) -> Result<bool, String> {
-        Ok(false)
-    }
-    /// `accessibility.request`: shows macOS's prompt when Aiden isn't trusted yet.
-    ///
-    /// # Errors
-    /// The request failed.
-    fn request_accessibility(&mut self) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-
-/// An `osascript` key watcher: a thread waits for its exit and reports it to the sink.
-struct WatchProcess {
-    child: Arc<Mutex<std::process::Child>>,
-    done: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl aiden_voice::key_state::KeyWatchChild for WatchProcess {
-    fn kill(&mut self) {
-        // Already exited is fine: the watcher only needs it gone.
-        self.child.lock().unwrap_or_else(PoisonError::into_inner).kill().ok();
-    }
-    fn is_done(&self) -> bool {
-        self.done.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-fn spawn_watch_process(
-    program: &str,
-    args: &[String],
-    sink: aiden_voice::key_state::KeyWatchSink,
-) -> Result<Box<dyn aiden_voice::key_state::KeyWatchChild>, String> {
-    let child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn_locked()
-        .map_err(|e| e.to_string())?;
-    let child = Arc::new(Mutex::new(child));
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (waiting, finished) = (Arc::clone(&child), Arc::clone(&done));
-    // An OS-process watcher, not app timing: it polls `try_wait` so `kill` can take the lock.
-    #[allow(clippy::disallowed_methods, reason = "polls an OS child process off the main thread")]
-    std::thread::spawn(move || {
-        loop {
-            let status = waiting.lock().unwrap_or_else(PoisonError::into_inner).try_wait();
-            match status {
-                Ok(Some(status)) => {
-                    finished.store(true, std::sync::atomic::Ordering::SeqCst);
-                    sink.emit_exit(status.code());
-                    return;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(_) => {
-                    finished.store(true, std::sync::atomic::Ordering::SeqCst);
-                    sink.emit_error();
-                    return;
-                }
-            }
-        }
-    });
-    Ok(Box::new(WatchProcess { child, done }))
-}
-
 /// A hold-to-talk watcher's answer, applied on the main thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum HoldEvent {
@@ -646,107 +547,12 @@ enum HoldEvent {
     DesktopReleased(String),
 }
 
-/// The platform paster: macOS Accessibility paste with the Secure Input probe, Linux keystroke
-/// paste (`linuxPaster()`), else copy.
-#[derive(Default)]
-pub struct SystemPaster {
-    /// `linuxPaster()`: made on the first Linux delivery, then kept for its tool caches.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only Linux pastes with keystroke tools"))]
-    linux: Option<crate::dictation_linux::SharedLinuxPaster>,
-}
-
-#[cfg(target_os = "macos")]
-struct MacPasteDeps<'a> {
-    clipboard: &'a mut Vec<String>,
-}
-
-#[cfg(target_os = "macos")]
-impl paste::PasteDeps for MacPasteDeps<'_> {
-    fn write_clipboard(&mut self, text: &str) {
-        self.clipboard.push(text.to_owned());
-    }
-    fn is_accessibility_trusted(&self) -> bool {
-        // `systemPreferences.isTrustedAccessibilityClient(false)`: never prompts. The probe runs
-        // as Aiden's child, so TCC answers for Aiden.
-        aiden_voice::paste::run_jxa(
-            "ObjC.import('ApplicationServices'); ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.AXIsProcessTrusted() ? 'yes' : 'no';",
-        )
-        .is_ok_and(|out| out.trim() == "yes")
-    }
-    fn is_secure_input_active(&mut self) -> Result<bool, String> {
-        aiden_voice::paste::detect_mac_secure_input(aiden_voice::paste::run_jxa)
-    }
-    fn paste_with_preserved_clipboard(&mut self, text: &str) -> Result<bool, paste::PasteTransactionError> {
-        aiden_voice::paste::run_atomic_mac_paste(text, |script, args| {
-            let mut osascript = std::process::Command::new("/usr/bin/osascript");
-            osascript.arg("-e").arg(script).arg("--").args(args);
-            // One stopped after it pressed the keys has said so on its errors, which are kept.
-            let out = aiden_core::bounded_output(&mut osascript, Duration::from_secs(5), 1024 * 1024)
-                .map_err(|e| aiden_voice::paste::OsascriptError { message: e.to_string(), stderr: String::new() })?;
-            if out.success() {
-                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-            } else {
-                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-                Err(aiden_voice::paste::OsascriptError { message: stderr.trim().to_owned(), stderr })
-            }
-        })
-    }
-}
-
-/// `ACCESSIBILITY_SETTINGS_URL` (`main/platform.ts`).
-pub const ACCESSIBILITY_SETTINGS_URL: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-
-impl DictationPaster for SystemPaster {
-    #[cfg(target_os = "macos")]
-    fn accessibility_trusted(&self) -> Result<bool, String> {
-        aiden_voice::paste::run_jxa(
-            "ObjC.import('ApplicationServices'); ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.AXIsProcessTrusted() ? 'yes' : 'no';",
-        )
-        .map(|out| out.trim() == "yes")
-    }
-    #[cfg(target_os = "macos")]
-    fn request_accessibility(&mut self) -> Result<bool, String> {
-        if self.accessibility_trusted()? {
-            return Ok(true);
-        }
-        // `isTrustedAccessibilityClient(true)`: macOS shows its prompt and answers at once; the
-        // row re-checks when the user comes back (`Check again`).
-        aiden_voice::paste::run_jxa(
-            "ObjC.import('ApplicationServices'); ObjC.import('Foundation'); ObjC.bindFunction('AXIsProcessTrustedWithOptions', ['bool', ['id']]); $.AXIsProcessTrustedWithOptions($.NSDictionary.dictionaryWithObjectForKey($.kCFBooleanTrue, 'AXTrustedCheckOptionPrompt')) ? 'yes' : 'no';",
-        )
-        .map(|out| out.trim() == "yes")
-    }
-    #[cfg(target_os = "macos")]
-    fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult {
-        paste::paste_transcript(text, &mut MacPasteDeps { clipboard })
-    }
-    #[cfg(target_os = "linux")]
-    fn deliver_with_settings(
-        &mut self,
-        text: &str,
-        _clipboard: &mut Vec<String>,
-        settings: &Object,
-    ) -> Result<PasteDeliveryResult, String> {
-        let method =
-            aiden_voice::preferences::resolve_dictation_linux_paste_method(settings.get("dictationLinuxPasteMethod"));
-        self.linux
-            .get_or_insert_with(|| {
-                crate::dictation_linux::SharedLinuxPaster::new(Arc::new(aiden_core::SystemClock::new()))
-            })
-            .deliver(text, method)
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult {
-        // Linux pastes through `deliver_with_settings`; every other platform copies, as
-        // `deliverTranscript` does without accessibility paste.
-        clipboard.push(text.to_owned());
-        PasteDeliveryResult {
-            outcome: paste::PasteOutcome::Copied,
-            reason: Some(paste::DictationCopiedReason::PasteUnavailable),
-            message: Some("Copied — automatic paste is not available on this system.".to_owned()),
-        }
-    }
+/// A transcript that reached the focused app, the clipboard or neither.
+struct Pasted {
+    operation_id: String,
+    /// What to put on the clipboard.
+    clipboard: Vec<String>,
+    answer: Result<PasteDeliveryResult, String>,
 }
 
 /// The coordinator's ports over the app (`new DictationCoordinator({...})` in `dictation.ts`).
@@ -764,7 +570,9 @@ pub struct DesktopDictationDeps {
     /// (`createPressVoiceCheck`); `toggle` prepares it from the live settings.
     voice: PressVoiceCheck<PreparedVoice>,
     history_dir: PathBuf,
-    paster: Box<dyn DictationPaster>,
+    paster: Arc<dyn DictationPaster>,
+    /// The answers of [`DictationPaster`] land here ([`Pasted`]).
+    pasted_tx: Sender<Pasted>,
     /// `dictationPlatformBehavior()`.
     platform: aiden_voice::platform::DictationPlatformBehavior,
     /// The bound `dictation.toggle` accelerator, read at press.
@@ -881,8 +689,20 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
     fn broadcast(&mut self, payload: DictationStatePayload) {
         self.outbox.push(payload);
     }
-    fn paste(&mut self, text: &str) -> Result<PasteDeliveryResult, String> {
-        self.paster.deliver_with_settings(text, &mut self.clipboard, &self.settings)
+    /// `deliverTranscript` starts programs that take up to seven seconds, so it runs on a thread of
+    /// its own and [`land_paste`] takes its answer.
+    fn paste(&mut self, operation_id: &str, text: &str) -> Option<Result<PasteDeliveryResult, String>> {
+        let (paster, settings) = (Arc::clone(&self.paster), self.settings.clone());
+        let (operation_id, text, landed) = (operation_id.to_owned(), text.to_owned(), self.pasted_tx.clone());
+        let deliver = move || {
+            let mut clipboard = Vec::new();
+            let deliver =
+                std::panic::AssertUnwindSafe(|| paster.deliver_with_settings(&text, &mut clipboard, &settings));
+            let answer = std::panic::catch_unwind(deliver).unwrap_or_else(|_| Err("Dictation failed.".to_owned()));
+            drop(landed.send(Pasted { operation_id, clipboard, answer }));
+        };
+        let started = std::thread::Builder::new().name("aiden-dictation-paste".to_owned()).spawn(deliver);
+        started.err().map(|error| Err(error.to_string()))
     }
     fn set_timer(&mut self, _kind: CoordinatorTimerKind, delay_ms: u64) -> TimerId {
         self.next_timer += 1;
@@ -940,7 +760,7 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
             previous.stop();
         }
         let (release, failed) = (self.hold_tx.clone(), self.hold_tx.clone());
-        let paster = &mut self.paster;
+        let paster = &self.paster;
         let handle = aiden_voice::key_state::watch_mac_key_until_up(
             u16::from(key_code),
             move || {
@@ -1854,6 +1674,7 @@ pub struct DictationRuntime {
     jobs_tx: Sender<JobDone>,
     jobs_rx: Receiver<JobDone>,
     hold_rx: Receiver<HoldEvent>,
+    pasted_rx: Receiver<Pasted>,
     silence: Option<aiden_voice::vad::SilenceStopDetector>,
     pending_jobs: usize,
     last_press_at: u64,
@@ -1933,6 +1754,7 @@ impl DictationRuntime {
         local.log_to(&journal);
         let (jobs_tx, jobs_rx) = channel();
         let (hold_tx, hold_rx) = channel();
+        let (pasted_tx, pasted_rx) = channel();
         let (history_retry_tx, history_retry_rx) = channel();
         let (hold_bind_tx, hold_bind_rx) = channel();
         let portal = Arc::new(LinuxPortalHost::new(env, hold_portal::packaged_helper()));
@@ -1945,7 +1767,8 @@ impl DictationRuntime {
             settings: Object::new(),
             voice: PressVoiceCheck::new(PreparedVoice(None, None)),
             history_dir: user_data.join("dictation-history"),
-            paster: Box::new(SystemPaster::default()),
+            paster: Arc::new(SystemPaster::default()),
+            pasted_tx,
             platform: aiden_voice::platform::dictation_platform_behavior(platform),
             binding: None,
             hold_watch: None,
@@ -1973,6 +1796,7 @@ impl DictationRuntime {
             jobs_tx,
             jobs_rx,
             hold_rx,
+            pasted_rx,
             silence: None,
             pending_jobs: 0,
             last_press_at: 0,
@@ -2033,17 +1857,12 @@ impl DictationRuntime {
 
     /// Replaces the paste delivery (tests stand in for `osascript` here).
     pub fn set_paster(&mut self, paster: Box<dyn DictationPaster>) {
-        self.coordinator.deps_mut().paster = paster;
+        self.coordinator.deps_mut().paster = Arc::from(paster);
     }
 
-    /// The paste delivery (the Accessibility check).
+    /// The paste delivery (the Accessibility check and request).
     pub fn paster(&self) -> &dyn DictationPaster {
         self.coordinator.deps().paster.as_ref()
-    }
-
-    /// The paste delivery (Accessibility request and settings).
-    pub fn paster_mut(&mut self) -> &mut dyn DictationPaster {
-        self.coordinator.deps_mut().paster.as_mut()
     }
 
     /// Puts `text` on the clipboard on the next poll (`navigator.clipboard.writeText`).
@@ -3312,6 +3131,10 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         changed = true;
         finish_job(s, done);
     }
+    while let Ok(pasted) = s.dictation.pasted_rx.try_recv() {
+        land_paste(s, pasted);
+        changed = true;
+    }
     while let Ok((id, result)) = s.dictation.history_retry_rx.try_recv() {
         s.dictation.pending_history_retries = s.dictation.pending_history_retries.saturating_sub(1);
         finish_history_retry(s, &id, result);
@@ -3412,6 +3235,15 @@ pub fn retry(s: &mut App) {
         }
         None => apply_effects(s),
     }
+}
+
+fn land_paste(s: &mut App, pasted: Pasted) {
+    // The policy and settings of now: a queued press starts the next dictation with them.
+    let settings = settings_object(s);
+    let deps = s.dictation.coordinator.deps_mut();
+    deps.settings = settings;
+    deps.clipboard.extend(pasted.clipboard);
+    s.dictation.coordinator.pasted(&pasted.operation_id, pasted.answer);
 }
 
 fn finish_job(s: &mut App, done: JobDone) {

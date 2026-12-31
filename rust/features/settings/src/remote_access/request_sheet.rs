@@ -11,6 +11,7 @@ use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, dialog
 use aiden_ui::components::settings::FieldLayout;
 use rune::{El, Key, KeyEvent, Tx, col, icon, row, text};
 
+use super::work::{RemoteWork, start, while_busy};
 use crate::widgets::field;
 use crate::{Look, SettingsHost};
 
@@ -285,21 +286,21 @@ pub fn sync_pairing_request_sheet(host: &mut dyn SettingsHost, tx: &mut Tx) {
     }
 }
 
+/// `respond`: the sheet stays on this request until its answer has settled.
+fn respond_pairing_request(s: &mut dyn SettingsHost, request: &RemotePairingRequestPrompt, allow: bool) {
+    let ui = &mut s.settings_ui_mut().remote;
+    if ui.pairing_request_pending.is_some() {
+        return;
+    }
+    ui.pairing_request_pending = Some(request.request_id.clone());
+    ui.pairing_request_allowing = allow;
+    let (id, device) = (request.request_id.clone(), request.device_name.clone());
+    start(s, RemoteWork::AnswerRequest { id, device, allow });
+}
+
 /// `PairingRequestSheet`: the app-wide approval sheet for connection requests from other
 /// computers. Deny is the safe default: it takes focus when the sheet opens, and dismissing the
 /// sheet denies the request.
-fn respond_pairing_request(s: &mut dyn SettingsHost, tx: &mut Tx, request_id: &str, allow: bool) {
-    if let Err(err) = s.remote_respond_pairing_request(request_id, allow) {
-        s.toast_error(&err, None);
-    }
-    let ui = &mut s.settings_ui_mut().remote;
-    if !ui.pairing_request_answered.iter().any(|id| id == request_id) {
-        ui.pairing_request_answered.push(request_id.to_owned());
-    }
-    ui.pairing_request_pending = None;
-    sync_pairing_request_sheet(s, tx);
-}
-
 pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) -> Option<El> {
     let prompts = s.remote_pairing_requests();
     if prompts.is_empty() {
@@ -313,10 +314,8 @@ pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) ->
     let armed = ui.pairing_request_armed.iter().any(|id| id == &current.request_id);
     let seconds = pairing_request_seconds_left(&current.expires_at, now);
     let body = pairing_request_sheet_body(&current, seconds, next.waiting, look);
-    let deny_id = current.request_id.clone();
-    let deny_id_key = current.request_id.clone();
-    let allow_id = current.request_id.clone();
-    let allow_id_key = current.request_id.clone();
+    let (deny, deny_by_key) = (current.clone(), current.clone());
+    let (allow, allow_by_key, dismissed) = (current.clone(), current.clone(), current.clone());
     let can_allow = armed && !next.busy;
     let host_noun = crate::remote_access::local_computer_noun(s.platform());
     let sheet_title = format!("{} wants to control this {host_noun}", current.device_name);
@@ -325,32 +324,35 @@ pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) ->
     );
     let footer_key = format!("remote-pairing-request-sheet-{}", current.request_id);
     let dialog_key = format!("remote-pairing-request-dialog-{}", current.request_id);
-    let dismiss_blocked = ui.pairing_request_dialog.dismiss_blocked();
-    let allow_disabled = !can_allow || ui.pairing_request_dialog.busy;
+    let state = while_busy(&ui.pairing_request_dialog, next.busy);
+    let dismiss_blocked = state.dismiss_blocked();
+    let allow_disabled = !can_allow;
+    // A denied request does not read as being allowed.
+    let allowing = next.busy && (ui.pairing_request_pending.is_none() || ui.pairing_request_allowing);
     let deny_btn = Button::new(format!("{footer_key}-cancel"), "Deny")
         .variant(ButtonVariant::Filled)
         .disabled(dismiss_blocked)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            respond_pairing_request(s, tx, &deny_id, false);
+        .on_press(move |s: &mut H, _tx: &mut Tx| {
+            respond_pairing_request(s, &deny, false);
         })
         .build(&look.p, &look.t)
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+        .on_key(move |s: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
             if !dismiss_blocked && ev.key == Key::Enter && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl {
-                respond_pairing_request(s, tx, &deny_id_key, false);
+                respond_pairing_request(s, &deny_by_key, false);
                 return true;
             }
             false
         });
-    let allow_btn = Button::new(format!("{footer_key}-confirm"), if next.busy { "Allowing…" } else { "Allow" })
+    let allow_btn = Button::new(format!("{footer_key}-confirm"), if allowing { "Allowing…" } else { "Allow" })
         .variant(ButtonVariant::Accent)
         .disabled(allow_disabled)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            respond_pairing_request(s, tx, &allow_id, true);
+        .on_press(move |s: &mut H, _tx: &mut Tx| {
+            respond_pairing_request(s, &allow, true);
         })
         .build(&look.p, &look.t)
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+        .on_key(move |s: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
             if !allow_disabled && ev.key == Key::Enter && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl {
-                respond_pairing_request(s, tx, &allow_id_key, true);
+                respond_pairing_request(s, &allow_by_key, true);
                 return true;
             }
             false
@@ -365,22 +367,10 @@ pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) ->
             layer: DialogLayer::Modal,
             viewport: (s.viewport_width().max(600.0), s.settings_viewport_height()),
         },
-        &ui.pairing_request_dialog,
+        &state,
         body,
         Some(footer),
-        |s: &mut H, _tx: &mut Tx| {
-            let current = s.remote_pairing_requests().into_iter().find(|prompt| {
-                !s.settings_ui().remote.pairing_request_answered.iter().any(|id| id == &prompt.request_id)
-            });
-            if let Some(prompt) = current {
-                if let Err(err) = s.remote_respond_pairing_request(&prompt.request_id, false) {
-                    s.toast_error(&err, None);
-                }
-                let ui = &mut s.settings_ui_mut().remote;
-                ui.pairing_request_answered.push(prompt.request_id);
-                ui.pairing_request_pending = None;
-            }
-        },
+        move |s: &mut H, _tx: &mut Tx| respond_pairing_request(s, &dismissed, false),
         &look.m,
         &look.p,
         &look.t,

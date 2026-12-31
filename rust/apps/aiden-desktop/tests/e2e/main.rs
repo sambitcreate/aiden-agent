@@ -216,6 +216,7 @@ mod usage_limit_wait;
 mod voice_dictation;
 mod voice_settings_gemini_setup;
 mod web_search_settings;
+mod window_waits;
 mod workspace_approvals;
 mod workspace_artifacts_e2e;
 mod workspace_folder_missing;

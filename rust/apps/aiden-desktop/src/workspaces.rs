@@ -1,6 +1,8 @@
 //! Workspaces in `<userData>/config.json` through the config store's own operations
 //! (`workspaceApplicationService` and `noWorkspace`).
 
+pub(crate) mod update;
+
 use std::collections::HashSet;
 use std::fs::DirBuilder;
 use std::io::ErrorKind;

@@ -4,9 +4,9 @@
 use super::setup_review;
 use super::view::{
     COPY_ADDRESS_KEY, COPY_CODE_KEY, MOVE_PORT_DIALOG_KEY, PAIRING_DIALOG_KEY, PAIRING_QR_KEY, REMOVE_ROOT_DIALOG_KEY,
-    REVOKE_DIALOG_KEY, TAKEOVER_DIALOG_KEY, begin_pairing, dismiss_pairing, friendly_tailscale_error,
-    pairing_verification_code,
+    REVOKE_DIALOG_KEY, TAKEOVER_DIALOG_KEY, begin_pairing, dismiss_pairing, pairing_verification_code,
 };
+use super::work::{RemoteWork, start, while_busy};
 use crate::remote_access::{
     PairingBadgeTone, RemotePairingLifecycle, RemotePairingTransport, effective_remote_pairing_lifecycle,
     evaluate_remote_pairing_lifecycle, local_computer_noun, pairing_request_seconds_left, remote_pairing_presentation,
@@ -178,6 +178,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
             .child(code_card)
             .child(text(cert_line).key("remote-pairing-cert-status").role("status").font(t.small).color(p.text2));
         let can_retry = matches!(effective, RemotePairingLifecycle::Expired | RemotePairingLifecycle::Failed);
+        let state = while_busy(&ui.pairing_dialog, busy == Some("closingPairing"));
         let footer = dialog_footer(
             DialogActions {
                 key: PAIRING_DIALOG_KEY,
@@ -190,10 +191,10 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
                     dismiss_pairing(s);
                 }),
                 on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    let _ = begin_pairing(s, pairing_transport, None);
+                    begin_pairing(s, pairing_transport);
                 }),
             },
-            &ui.pairing_dialog,
+            &state,
             p,
             t,
         );
@@ -206,7 +207,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.pairing_dialog,
+            &state,
             body,
             Some(footer),
             |s: &mut H, _tx: &mut Tx| dismiss_pairing(s),
@@ -218,29 +219,23 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
 
     // Modal 3: Move port AlertDialog
     if ui.move_port_review {
+        let state = while_busy(&ui.move_port_dialog, busy == Some("movePort"));
         let footer = dialog_footer(
             DialogActions {
                 key: MOVE_PORT_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Use Another Port"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("movePort"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: false,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.move_port_review = false;
                     ui.move_port_dialog.open = false;
                 }),
-                on_confirm: Box::new(|s: &mut H, _tx: &mut Tx| match s.remote_move_to_available_port() {
-                    Ok(_) => {
-                        let ui = &mut s.settings_ui_mut().remote;
-                        ui.move_port_review = false;
-                        ui.move_port_dialog.open = false;
-                    }
-                    Err(err) => s.toast_error(&err, None),
-                }),
+                on_confirm: Box::new(|s: &mut H, _tx: &mut Tx| start(s, RemoteWork::MovePort)),
             },
-            &ui.move_port_dialog,
+            &state,
             p,
             t,
         );
@@ -255,7 +250,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.move_port_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {
@@ -272,38 +267,23 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     // Modal 4: Tailscale takeover AlertDialog
     if let Some(ref review) = ui.takeover_review {
         let token = review.token.clone();
+        let state = while_busy(&ui.takeover_dialog, busy == Some("tailscaleTakeover"));
         let footer = dialog_footer(
             DialogActions {
                 key: TAKEOVER_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Take Over"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("tailscaleTakeover"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: false,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.takeover_review = None;
                     ui.takeover_dialog.open = false;
                 }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    let label = local_computer_noun(s.platform());
-                    match s.remote_take_over_tailscale(&token) {
-                        Ok(_) => {
-                            let ui = &mut s.settings_ui_mut().remote;
-                            ui.takeover_review = None;
-                            ui.takeover_dialog.open = false;
-                            s.toast_success("This Aiden profile now owns the mobile route.", None);
-                        }
-                        Err(err) => {
-                            let ui = &mut s.settings_ui_mut().remote;
-                            ui.takeover_review = None;
-                            ui.takeover_dialog.open = false;
-                            s.toast_error(&friendly_tailscale_error(&err, label), None);
-                        }
-                    }
-                }),
+                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| start(s, RemoteWork::TakeOver(token.clone()))),
             },
-            &ui.takeover_dialog,
+            &state,
             p,
             t,
         );
@@ -315,7 +295,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.takeover_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {
@@ -333,29 +313,23 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     if let Some(ref dev) = ui.revoke_device {
         let dev_id = dev.id.clone();
         let desc = format!("“{}” will immediately lose Remote Access. Pair it again to restore access.", dev.name);
+        let state = while_busy(&ui.revoke_dialog, busy == Some("revoke"));
         let footer = dialog_footer(
             DialogActions {
                 key: REVOKE_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Remove access"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("revoke"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: true,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.revoke_device = None;
                     ui.revoke_dialog.open = false;
                 }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    if let Err(err) = s.remote_revoke_device(&dev_id) {
-                        s.toast_error(&err, None);
-                    }
-                    let ui = &mut s.settings_ui_mut().remote;
-                    ui.revoke_device = None;
-                    ui.revoke_dialog.open = false;
-                }),
+                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| start(s, RemoteWork::RevokeDevice(dev_id.clone()))),
             },
-            &ui.revoke_dialog,
+            &state,
             p,
             t,
         );
@@ -367,7 +341,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.revoke_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {
@@ -384,29 +358,23 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     // Modal 6: Remove approved root AlertDialog
     if let Some(ref root_id) = ui.remove_root_id {
         let id = root_id.clone();
+        let state = while_busy(&ui.remove_root_dialog, busy == Some("removeRoot"));
         let footer = dialog_footer(
             DialogActions {
                 key: REMOVE_ROOT_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Remove"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("removeRoot"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: true,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.remove_root_id = None;
                     ui.remove_root_dialog.open = false;
                 }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    if let Err(err) = s.remote_remove_approved_root(&id) {
-                        s.toast_error(&err, None);
-                    }
-                    let ui = &mut s.settings_ui_mut().remote;
-                    ui.remove_root_id = None;
-                    ui.remove_root_dialog.open = false;
-                }),
+                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| start(s, RemoteWork::RemoveRoot(id.clone()))),
             },
-            &ui.remove_root_dialog,
+            &state,
             p,
             t,
         );
@@ -420,7 +388,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.remove_root_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {

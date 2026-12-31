@@ -346,7 +346,8 @@ impl SidebarHost for App {
         }
 
         // 3. Remote connection popover accessory (`remote_connection_accessory`).
-        let remote = self.services.remote.snapshot(None);
+        let remote = self.services.remote.snapshot();
+        self.services.remote.loading().hash(&mut h);
         hash_remote_connection_accessory(
             &mut h,
             &remote.status,

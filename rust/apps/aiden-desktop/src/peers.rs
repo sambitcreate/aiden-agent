@@ -390,7 +390,7 @@ impl DesktopPeersHost {
         let remote_id_reg = Arc::clone(&remote);
         let local_instance_id: aiden_peer::registry::LocalInstanceIdFn = Arc::new(move || {
             let remote = Arc::clone(&remote_id_reg);
-            Box::pin(async move { Ok(remote.snapshot(None).instance_id) })
+            Box::pin(async move { Ok(remote.snapshot().instance_id) })
         });
         let wake_reg = Arc::clone(&ui_wake);
         let registry = Arc::new(PeerHostRegistry::new(PeerHostRegistryOptions {
@@ -1674,7 +1674,7 @@ pub fn sidebar_host_status(app: &App) -> Option<El> {
 /// Renders the sidebar footer `RemoteConnectionPopover` beside Settings (always shown, matching
 /// React `chat-sidebar.tsx`: shows `Device connections · Off` when Remote Access is off).
 pub fn sidebar_connection_popover(app: &App) -> Option<El> {
-    let snap_raw = app.services.remote.snapshot(None);
+    let snap_raw = app.services.remote.snapshot();
     let (p, t, _) = crate::hosts::kit(app);
     let now_ms = app.env.clock.now_ms();
     // NOTE O-peers4: TS `groupRemoteDevices(devices, { serviceRunning })` (pending before first
@@ -1701,7 +1701,7 @@ pub fn sidebar_connection_popover(app: &App) -> Option<El> {
     };
     let total_device_count = snap_raw.devices.len();
     let popover_snap = RemoteConnectionPopoverSnapshot {
-        loading: false,
+        loading: app.services.remote.loading(),
         available: true,
         enabled: snap_raw.status.enabled,
         running: snap_raw.status.running,

@@ -10,6 +10,7 @@ pub mod polling;
 pub mod request_sheet;
 pub mod setup_review;
 pub mod view;
+pub mod work;
 
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ pub use request_sheet::{
     pairing_request_seconds_left, pairing_request_sheet_body, parse_iso_timestamp_ms, sync_pairing_request_sheet,
 };
 pub use view::{body, close_open_pairing, page, sync_remote_snapshot};
+pub use work::{PairingClose, RemoteAnswer, RemoteWork};
 
 /// Approved folder root (`AidenRemoteApprovedRootView`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,7 +186,10 @@ pub struct RemoteAccessUi {
     pub setup_review: Option<RemoteSetupReview>,
     pub setup_review_dialog: DialogState,
     pub setup_error: Option<String>,
+    /// What is under way ([`RemoteWork`]); the page starts nothing else meanwhile.
     pub busy: Option<String>,
+    /// The page was left while its pairing code was made.
+    pub pairing_left: bool,
     pub pairing: Option<RemotePairingBootstrapView>,
     pub pairing_dialog: DialogState,
     pub pairing_qr: Option<rune::Image>,
@@ -223,6 +228,8 @@ pub struct RemoteAccessUi {
     pub pairing_request_answered: Vec<String>,
     /// The answer still being applied.
     pub pairing_request_pending: Option<String>,
+    /// That answer is Allow.
+    pub pairing_request_allowing: bool,
     /// When each shown request first appeared (Allow arms after one second).
     pub pairing_request_seen: Vec<(String, i64)>,
     /// Requests whose Allow is live.
@@ -241,6 +248,7 @@ impl Default for RemoteAccessUi {
             setup_review_dialog: DialogState::default(),
             setup_error: None,
             busy: None,
+            pairing_left: false,
             pairing: None,
             pairing_dialog: DialogState::default(),
             pairing_qr: None,
@@ -272,6 +280,7 @@ impl Default for RemoteAccessUi {
             pairing_request_dialog: DialogState::default(),
             pairing_request_answered: Vec::new(),
             pairing_request_pending: None,
+            pairing_request_allowing: false,
             pairing_request_seen: Vec::new(),
             pairing_request_armed: Vec::new(),
             pairing_request_active_id: None,
@@ -288,8 +297,5 @@ fn save_display_name<H: crate::SettingsHost>(host: &mut H, _tx: &mut rune::Tx) {
     if ui.busy.is_some() || name.trim().is_empty() || current.as_deref() == Some(name.trim()) {
         return;
     }
-    match host.remote_set_display_name(&name) {
-        Ok(_) => host.settings_ui_mut().remote.display_name_synced_from = Some(name),
-        Err(err) => host.toast_error(&err, None),
-    }
+    work::start(host, RemoteWork::SetDisplayName(name));
 }

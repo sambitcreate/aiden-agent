@@ -26,6 +26,10 @@ pub enum FakeToast {
     Error(String),
 }
 
+/// Something asked of the Computer Use helper, and the answer it still keeps back.
+pub type HeldComputerUseAnswer =
+    (crate::computer_use::ComputerUseWork, Result<aiden_computer_use::platform::ComputerUseStatus, String>);
+
 /// An in-memory Settings host.
 #[derive(Debug)]
 pub struct FakeSettingsHost {
@@ -184,6 +188,8 @@ pub struct FakeSettingsHost {
     pub computer_use_status: Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>>,
     /// Recorded Computer Use calls (`"setEnabled true"`, `"refresh"`, `"requestPermissions"`, `"resetChatGrants"`, `"formFillRemove"`).
     pub computer_use_calls: Vec<String>,
+    /// While set, the helper keeps its answers back ([`Self::computer_use_let_go`]).
+    pub computer_use_held: Option<Vec<HeldComputerUseAnswer>>,
     /// Number of chats reported cleared by `computer_use_reset_chat_grants`.
     pub computer_use_reset_cleared: usize,
     /// Optional Form Fill model state string (`"not-downloaded"`, `"ready"`, etc.).
@@ -341,6 +347,7 @@ impl FakeSettingsHost {
             hooks_saved: Vec::new(),
             computer_use_status: None,
             computer_use_calls: Vec::new(),
+            computer_use_held: None,
             computer_use_reset_cleared: 2,
             form_fill_model_state: None,
             subagent_models_saves: Vec::new(),
@@ -1034,44 +1041,18 @@ impl SettingsHost for FakeSettingsHost {
         self.computer_use_status.clone()
     }
 
-    fn computer_use_set_enabled(
-        &mut self,
-        enabled: bool,
-    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        self.computer_use_calls.push(format!("setEnabled {enabled}"));
-        let patch = aiden_json::json!({ "computerUseEnabled": enabled });
-        self.save_settings(&patch)?;
-        let next = aiden_computer_use::platform::ComputerUseStatus {
-            enabled,
-            beta: true,
-            state: if enabled {
-                aiden_computer_use::platform::ComputerUseState::Ready
-            } else {
-                aiden_computer_use::platform::ComputerUseState::Disabled
-            },
-            detail: if enabled { "Computer Use is ready.".to_owned() } else { "Computer Use is off.".to_owned() },
-            ready: enabled,
-            available: true,
-            retryable: false,
-            can_request_permissions: false,
-            driver_version: None,
-            permissions: aiden_computer_use::platform::ComputerUsePermissions {
-                accessibility: Some(enabled),
-                screen_recording: Some(enabled),
-            },
+    fn computer_use_start(&mut self, work: crate::computer_use::ComputerUseWork) -> Result<(), String> {
+        use crate::computer_use::{ComputerUseWork, finish};
+        let answer = match work {
+            ComputerUseWork::SetEnabled(enabled) => self.computer_use_set_enabled(enabled),
+            ComputerUseWork::Refresh(_) => self.computer_use_ask("refresh"),
+            ComputerUseWork::RequestPermissions(_) => self.computer_use_ask("requestPermissions"),
         };
-        self.computer_use_status = Some(Ok(next.clone()));
-        Ok(next)
-    }
-
-    fn computer_use_refresh_status(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        self.computer_use_calls.push("refresh".to_owned());
-        self.computer_use_status.clone().unwrap_or_else(|| Err("Computer Use is unavailable.".to_owned()))
-    }
-
-    fn computer_use_request_permissions(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        self.computer_use_calls.push("requestPermissions".to_owned());
-        self.computer_use_status.clone().unwrap_or_else(|| Err("Computer Use is unavailable.".to_owned()))
+        match &mut self.computer_use_held {
+            Some(held) => held.push((work, answer)),
+            None => finish(self, work, answer),
+        }
+        Ok(())
     }
 
     fn computer_use_reset_chat_grants(&mut self) -> Result<usize, String> {
@@ -1378,5 +1359,49 @@ impl SettingsHost for FakeSettingsHost {
 
     fn bot_bubbles_float_over_apps_available(&self) -> bool {
         self.bot_bubbles_float_over_apps_available
+    }
+}
+
+impl FakeSettingsHost {
+    fn computer_use_set_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.computer_use_calls.push(format!("setEnabled {enabled}"));
+        let patch = aiden_json::json!({ "computerUseEnabled": enabled });
+        self.save_settings(&patch)?;
+        let next = aiden_computer_use::platform::ComputerUseStatus {
+            enabled,
+            beta: true,
+            state: if enabled {
+                aiden_computer_use::platform::ComputerUseState::Ready
+            } else {
+                aiden_computer_use::platform::ComputerUseState::Disabled
+            },
+            detail: if enabled { "Computer Use is ready.".to_owned() } else { "Computer Use is off.".to_owned() },
+            ready: enabled,
+            available: true,
+            retryable: false,
+            can_request_permissions: false,
+            driver_version: None,
+            permissions: aiden_computer_use::platform::ComputerUsePermissions {
+                accessibility: Some(enabled),
+                screen_recording: Some(enabled),
+            },
+        };
+        self.computer_use_status = Some(Ok(next.clone()));
+        Ok(next)
+    }
+
+    fn computer_use_ask(&mut self, call: &str) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.computer_use_calls.push(call.to_owned());
+        self.computer_use_status.clone().unwrap_or_else(|| Err("Computer Use is unavailable.".to_owned()))
+    }
+
+    /// The helper answers what it was asked while [`Self::computer_use_held`] was set.
+    pub fn computer_use_let_go(&mut self) {
+        for (work, answer) in self.computer_use_held.take().unwrap_or_default() {
+            crate::computer_use::finish(self, work, answer);
+        }
     }
 }

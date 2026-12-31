@@ -189,10 +189,12 @@ pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     let waiting = |s: &App, id: &str| s.terminal.hosting.workspaces().any(|workspace| workspace == id);
-    let Some(ctx) = active.filter(|id| waiting(s, id) && s.workspace_permission_for(id) != "none").and_then(|id| {
-        // A chat whose workspace is gone keeps the last one active but has no folder.
-        super::spawn_ctx(s).filter(|ctx| ctx.workspace_id == id)
-    }) else {
+    let Some(ctx) =
+        active.filter(|id| waiting(s, id) && super::workspaces::admit_workspace(s, id).is_ok()).and_then(|id| {
+            // A chat whose workspace is gone keeps the last one active but has no folder.
+            super::spawn_ctx(s).filter(|ctx| ctx.workspace_id == id)
+        })
+    else {
         return changed;
     };
     s.terminal.enter_workspace(&ctx.workspace_id);

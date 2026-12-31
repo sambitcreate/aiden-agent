@@ -105,6 +105,39 @@ fn the_form_fill_row_appears_only_when_there_is_a_downloaded_model_to_remove() {
     assert!(h2.by_role("button", "Remove model").is_none());
 }
 
+/// Rust-only: the helper takes seconds to answer. The page draws what is under way and one press
+/// asks once.
+#[test]
+fn the_page_shows_what_the_helper_was_asked_until_it_answers() {
+    let disabled = |h: &Harness<FakeSettingsHost>, role: &str, name: &str| {
+        let node = h.by_role(role, name).unwrap_or_else(|| panic!("{role} {name}"));
+        states(h, node.key()).iter().any(|s| s == "disabled")
+    };
+    let mut h = mount_cu(json!({ "computerUseEnabled": true }), "not-downloaded");
+    let mut asking = cu_status(true);
+    (asking.ready, asking.can_request_permissions, asking.state) = (false, true, ComputerUseState::PermissionRequired);
+    h.update(|s, _| s.computer_use_status = Some(Ok(asking)));
+    h.settle();
+
+    h.update(|s, _| s.computer_use_held = Some(Vec::new()));
+    let request = h.by_role("button", "Open Mac permissions").expect("the button").key().to_owned();
+    h.click(&request);
+    assert!(disabled(&h, "button", "Requesting…"));
+    h.click(&request);
+    assert_eq!(h.state().computer_use_calls, ["requestPermissions"]);
+    h.update(|s, _| s.computer_use_let_go());
+    h.settle();
+    assert!(!disabled(&h, "button", "Open Mac permissions"));
+
+    h.update(|s, _| s.computer_use_held = Some(Vec::new()));
+    h.click(ENABLE_SWITCH_KEY);
+    assert!(states(&h, ENABLE_SWITCH_KEY).iter().any(|s| s == "disabled"));
+    h.update(|s, _| s.computer_use_let_go());
+    h.settle();
+    assert!(!states(&h, ENABLE_SWITCH_KEY).iter().any(|s| s == "disabled"));
+    assert_eq!(h.state().computer_use_calls, ["requestPermissions", "setEnabled false"]);
+}
+
 #[test]
 fn snap_computer_use_settings_surfaces() {
     let env = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]);

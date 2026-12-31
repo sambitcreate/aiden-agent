@@ -4,14 +4,38 @@
 //! (`clearSessions` in `workspace-terminal-provider.tsx`), so they run on in the helper or end. It
 //! does not know of those a chat opened: they stay the window's, and count towards its limit.
 
+use aiden_skills::workspace_gate::WORKSPACE_CHANGING;
 use aiden_terminal::{LocalPty, TerminalPhase, admit_terminal_session};
 
 use super::{SpawnCtx, SplitDirection, TerminalState, panes};
 use crate::app::App;
 
+/// Whether a shell may run in the workspace now (`workspaceMutationGate.admit`, and `create` in
+/// `workspace-terminal-provider.tsx`): not while its access or record is changing, for the change
+/// has closed its terminals already, and not without access.
+pub(super) fn admit_workspace(s: &App, workspace_id: &str) -> Result<(), String> {
+    if s.workspace_is_changing(workspace_id) || s.workspace_changes.mutations.is_changing(Some(workspace_id)) {
+        return Err(WORKSPACE_CHANGING.to_owned());
+    }
+    if s.workspace_permission_for(workspace_id) == "none" {
+        return Err("Choose a folder workspace and enable workspace access before opening a terminal.".to_owned());
+    }
+    Ok(())
+}
+
+/// Whether one more shell may start in the workspace.
+pub(super) fn admit_shell(s: &App, workspace_id: &str) -> Result<(), String> {
+    admit_workspace(s, workspace_id)?;
+    s.terminal.admit_session()
+}
+
 /// Shows the workspace's terminals, starting its first one. `false`, and a message, when as many
-/// as may run are open already.
+/// as may run are open already or the workspace takes none now.
 pub(super) fn show_pane(s: &mut App, ctx: &SpawnCtx) -> bool {
+    if let Err(error) = admit_workspace(s, &ctx.workspace_id) {
+        s.toast_error_now(&error, None);
+        return false;
+    }
     s.terminal.enter_workspace(&ctx.workspace_id);
     // Shells still running out of sight come back first.
     drop(s.terminal.resume_detached(ctx).1);
@@ -38,7 +62,7 @@ impl TerminalState {
     }
 
     /// Whether one more shell may start beside the ones still running.
-    pub(super) fn admit_session(&self) -> Result<(), String> {
+    fn admit_session(&self) -> Result<(), String> {
         admit_terminal_session(self.open_sessions())
     }
 
