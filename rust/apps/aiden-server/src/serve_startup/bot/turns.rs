@@ -544,8 +544,12 @@ impl CliBots {
         }
     }
 
-    /// The name of the turn `bot_id` was cut off from, if one waits for Resume.
+    /// The name of the turn `bot_id` was cut off from, if one waits for Resume. None while that turn still
+    /// ends: main's answer to a pause has no turn in it and never waits for one.
     pub(in crate::serve_startup) async fn interrupted_turn(&self, bot_id: &str) -> Option<String> {
+        if self.bot_service.is_suspending(bot_id) {
+            return None;
+        }
         let conversation = self.bot_service.conversation(bot_id).await.ok()?;
         if !conversation.running_inputs().is_empty() {
             return None;

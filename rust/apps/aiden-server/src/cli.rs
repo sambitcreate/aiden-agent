@@ -1175,8 +1175,8 @@ fn run_legacy(argv: &[String], env: &EnvSnapshot) -> ExitCode {
         print!("{}", status_text(&paths, &RealHost));
         return ExitCode::SUCCESS;
     }
-    let runtime = aiden_remote_server::server::RemoteRuntime::default();
-    let runtime = match runtime.get() {
+    let started = aiden_remote_server::server::RemoteRuntime::default();
+    let runtime = match started.get() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("Aiden could not start: {error}");
@@ -1191,13 +1191,18 @@ fn run_legacy(argv: &[String], env: &EnvSnapshot) -> ExitCode {
         }
     });
     finish_renewals();
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    drop(runtime);
+    let code = match result {
+        Ok(()) => 0,
         Err(message) => {
             eprintln!("{message}");
-            ExitCode::FAILURE
+            1
         }
+    };
+    if args.command == "serve" {
+        crate::stopping::end_runtime(started, || std::process::exit(code));
     }
+    ExitCode::from(u8::from(code != 0))
 }
 
 /// The process entry point.
@@ -1250,8 +1255,8 @@ pub fn main() -> ExitCode {
         Err(error) => eprintln!("aiden: MCP migration deferred ({error})"),
     }
 
-    let runtime = aiden_remote_server::server::RemoteRuntime::default();
-    let runtime = match runtime.get() {
+    let started = aiden_remote_server::server::RemoteRuntime::default();
+    let runtime = match started.get() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("Aiden could not start: {error}");
@@ -1273,6 +1278,10 @@ pub fn main() -> ExitCode {
         // Its result is out, and everything it started was stopped. Dropping the runtime would still wait
         // for blocking work the run gave up on, such as a connector that never answered.
         std::process::exit(i32::from(code));
+    }
+    drop(runtime);
+    if first == Some("serve") {
+        crate::stopping::end_runtime(started, || std::process::exit(i32::from(code)));
     }
     ExitCode::from(code)
 }

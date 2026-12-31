@@ -416,6 +416,10 @@ async fn a_pause_whose_close_outlives_its_bound_returns_in_time_and_reports_the_
     assert_eq!(state_now, paused_at(None), "paused at once; the turn is not known yet");
     assert!(!reports.unwrap().lock().unwrap().is_empty(), "the slow close is reported");
     assert_eq!(state(&service).await, paused_at(None), "state reads do not wait for the close");
+    // Whoever would open the conversation can tell that this waits for the tool.
+    assert!(service.is_suspending(BOT));
+    let opening = tokio::time::timeout(Duration::from_millis(100), service.conversation(BOT)).await;
+    assert!(opening.is_err(), "it opens only once the close ended");
 
     release.add_permits(1);
     let published = published.unwrap();
@@ -423,6 +427,7 @@ async fn a_pause_whose_close_outlives_its_bound_returns_in_time_and_reports_the_
         published.lock().unwrap().contains(&paused_at(Some(&sent)))
     })
     .await;
+    assert!(!service.is_suspending(BOT));
     assert_eq!(state(&service).await, paused_at(Some(&sent)));
     assert_eq!(models.calls(), 1);
     service.shutdown().await.unwrap();

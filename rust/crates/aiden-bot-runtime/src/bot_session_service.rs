@@ -1692,6 +1692,8 @@ impl BotSessionService {
         let _lane = inner.lane(&main).await;
         inner.assert_open(bot_id)?;
         inner.pause_store.pause(bot_id, by).map_err(BotSessionFailure::plain)?;
+        // Once more: a routine's message that came in just before the pause was saved would run beside it.
+        inner.stop_all_sending(bot_id);
         if let Some(on_paused) = &inner.hooks.on_paused {
             on_paused(bot_id);
         }
@@ -1722,6 +1724,12 @@ impl BotSessionService {
         run_bot_pause_steps(bot_id, &inner.after_paused, on_error).await;
         inner.publish_current(bot_id).await?;
         Ok(())
+    }
+
+    /// Whether a pause of `bot_id` still waits for what it was doing to end. Opening its conversation
+    /// waits for that too, for as long as it takes.
+    pub fn is_suspending(&self, bot_id: &str) -> bool {
+        lock(&self.inner.suspending).contains(bot_id)
     }
 
     /// A pause whose close outlived its bound: reopen once the close finishes (the host queues the open

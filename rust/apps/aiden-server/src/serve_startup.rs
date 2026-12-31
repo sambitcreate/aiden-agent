@@ -246,7 +246,7 @@ use aiden_bot_runtime::bot_approvals::BotApprovals;
 use aiden_bot_runtime::bot_starter::BotStarter;
 use bot::authority::ServeBotAuthority;
 use bot::host::{BotHost, open_bot_service};
-use bot::inventory::{CliBotCatalog, CliBotSkills};
+use bot::inventory::{CliBotCatalog, CliBotSkills, blocking_here};
 use bot::signals::CliBotSignals;
 use routine_host::CliRoutineHost;
 use workspace_services::WorkspaceServicesDeps;
@@ -2661,18 +2661,21 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
             all_clean = false;
             (self.stderr)(&format!("aiden: failed to record chat deletion tombstone: {err}\n"));
         }
-        std::thread::scope(|scope| {
-            drop(
-                scope
-                    .spawn(|| {
-                        self.rt_handle.block_on(async {
-                            self.daemon_chats.cancel_chat(chat_id, "chat_deletion").await;
-                            let _ = self.daemon_chats.wait_for_chat_idle(chat_id).await;
-                        });
-                    })
-                    .join(),
-            );
-        });
+        let settle = || {
+            std::thread::scope(|scope| {
+                drop(
+                    scope
+                        .spawn(|| {
+                            self.rt_handle.block_on(async {
+                                self.daemon_chats.cancel_chat(chat_id, "chat_deletion").await;
+                                let _ = self.daemon_chats.wait_for_chat_idle(chat_id).await;
+                            });
+                        })
+                        .join(),
+                );
+            });
+        };
+        blocking_here(settle);
 
         // 2. Remove the chat record atomically once idle (refreshing revision in case the
         //    cancelled turn itself flushed its terminal state while winding down under our gate).
@@ -2685,37 +2688,40 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
 
         // 3. Clean up journals, memory, effects, and Bot/background subagents (or clear tombstone on failed remove).
         if removed.is_ok() {
-            std::thread::scope(|scope| {
-                let clean = scope
-                    .spawn(|| {
-                        let mut clean = all_clean;
-                        self.rt_handle.block_on(async {
-                            if let Err(err) = self.daemon_chats.remove_session_journal(chat_id) {
-                                clean = false;
-                                (self.stderr)(&format!("aiden: failed to delete chat journal: {err}\n"));
-                            }
-                            self.daemon_chats.forget_memory_facts_told(chat_id);
-                            if let Err(err) = self.effects.delete_chat(chat_id) {
-                                clean = false;
-                                (self.stderr)(&format!("aiden: failed to delete chat effects: {err}\n"));
-                            }
-                            if let Err(err) = delete_cli_bot_subagent_history(&self.agent_dir, chat_id) {
-                                clean = false;
-                                (self.stderr)(&format!("aiden: failed to delete Bot subagent history: {err}\n"));
-                            }
-                            if let Err(err) = self.background_subagents.delete_chat(chat_id).await {
-                                clean = false;
-                                (self.stderr)(&format!("aiden: failed to purge background subagents: {err}\n"));
-                            }
-                        });
-                        clean
-                    })
-                    .join()
-                    .unwrap_or(false);
-                if clean && let Err(err) = self.daemon_chats.clear_chat_deletion_tombstone(chat_id) {
-                    (self.stderr)(&format!("aiden: failed to clear chat deletion tombstone: {err}\n"));
-                }
-            });
+            let clean_up = || {
+                std::thread::scope(|scope| {
+                    let clean = scope
+                        .spawn(|| {
+                            let mut clean = all_clean;
+                            self.rt_handle.block_on(async {
+                                if let Err(err) = self.daemon_chats.remove_session_journal(chat_id) {
+                                    clean = false;
+                                    (self.stderr)(&format!("aiden: failed to delete chat journal: {err}\n"));
+                                }
+                                self.daemon_chats.forget_memory_facts_told(chat_id);
+                                if let Err(err) = self.effects.delete_chat(chat_id) {
+                                    clean = false;
+                                    (self.stderr)(&format!("aiden: failed to delete chat effects: {err}\n"));
+                                }
+                                if let Err(err) = delete_cli_bot_subagent_history(&self.agent_dir, chat_id) {
+                                    clean = false;
+                                    (self.stderr)(&format!("aiden: failed to delete Bot subagent history: {err}\n"));
+                                }
+                                if let Err(err) = self.background_subagents.delete_chat(chat_id).await {
+                                    clean = false;
+                                    (self.stderr)(&format!("aiden: failed to purge background subagents: {err}\n"));
+                                }
+                            });
+                            clean
+                        })
+                        .join()
+                        .unwrap_or(false);
+                    if clean && let Err(err) = self.daemon_chats.clear_chat_deletion_tombstone(chat_id) {
+                        (self.stderr)(&format!("aiden: failed to clear chat deletion tombstone: {err}\n"));
+                    }
+                })
+            };
+            blocking_here(clean_up);
         } else {
             let _ignored = self.daemon_chats.clear_chat_deletion_tombstone(chat_id);
         }
@@ -6330,22 +6336,28 @@ async fn serve_owned(
     }
     .await;
 
-    // Refuse new commands and connections, then stop every surface ([`crate::stopping`]).
+    // Refuse new commands and connections, then stop every surface ([`crate::stopping`]). A server that
+    // could not start stops like one that was told to.
+    shutdown.cancel();
     lifetime.begin_drain();
     accept_cancel.cancel();
     let surfaces = Surfaces { chats: &chats, bots: &bots, remote: remote.as_deref(), scheduler: &scheduler };
     surfaces.stop(&options.stderr).await;
     stopping::settle_commands(lifetime.settle_commands(), &options.stderr).await;
     idle_cancel.cancel();
-    if let Some(handle) = accept_handle {
-        drop(handle.await);
-    }
+    let control_socket = async {
+        if let Some(handle) = accept_handle {
+            drop(handle.await);
+        }
+    };
+    let usage_data = async {
+        if let Some(analytics) = analytics_run {
+            analytics.finish().await;
+        }
+    };
+    stopping::finish(control_socket, stop_cli_hooks(hooks.as_ref()), usage_data, &options.stderr).await;
     if socket_bound {
         drop(fs::remove_file(&socket_path));
-    }
-    stop_cli_hooks(hooks.as_ref()).await;
-    if let Some(analytics) = analytics_run {
-        analytics.finish().await;
     }
 
     run_result
@@ -6627,10 +6639,12 @@ pub async fn serve_command(
 
     shutdown.cancel();
     let pending_pairing = pairing_handle.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(handle) = pending_pairing {
-        drop(handle.await);
-    }
-    analytics.finish().await;
+    let pairing_code = async {
+        if let Some(handle) = pending_pairing {
+            drop(handle.await);
+        }
+    };
+    stopping::finish_command(pairing_code, analytics.finish(), &ctx.stderr).await;
     if let Some(task) = signal_task {
         task.abort();
     }

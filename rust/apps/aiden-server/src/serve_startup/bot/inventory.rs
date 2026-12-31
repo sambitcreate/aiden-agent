@@ -1,6 +1,7 @@
 //! What this computer can offer a Bot on `aiden serve`, and the catalog the person chooses from
 //! (the inventory of `createCliBots` in `packages/cli/src/bots.ts:233-393`).
 
+pub(in crate::serve_startup) use aiden_bots::blocking::blocking_here;
 use aiden_bots::capability::bindings::BoundBotCustomSelection;
 use aiden_bots::capability::catalog_core::BotCapabilityCatalogSnapshot;
 use aiden_bots::capability::catalog_main::{BotRuntimeSnapshotReuse, RuntimeSnapshotInput};
@@ -24,19 +25,6 @@ use crate::serve_parity::mcp_and_oauth::{mcp_credential_signature, report_mcp_un
 
 /// How long one reading of the inventory serves a turn's checks (`runtimeReuse`, `bots.ts:392`).
 const SNAPSHOT_REUSE_MS: i64 = 3_000;
-
-/// Runs blocking `work` from async code without holding up the other tasks of this thread.
-pub(in crate::serve_startup) fn blocking_here<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
-        Err(_) => work(),
-        Ok(RuntimeFlavor::CurrentThread) => std::thread::scope(|scope| match scope.spawn(work).join() {
-            Ok(done) => done,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }),
-        Ok(_) => tokio::task::block_in_place(work),
-    }
-}
 
 fn unavailable(error: impl ToString) -> CapabilityError {
     CapabilityError::Message(error.to_string())
