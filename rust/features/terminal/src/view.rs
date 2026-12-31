@@ -14,6 +14,7 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
     dialog_footer, menu as menu_view,
 };
+use aiden_ui::components::shell::divider_line;
 use aiden_ui::motion::Motion;
 use aiden_ui::pal::{CLEAR, Pal};
 use rune::{
@@ -782,7 +783,7 @@ pub fn terminal_drawer_with<H: TerminalHost>(
                 collapsible: true,
                 rtl: false,
             };
-            let line = el().w_full().h(1.0).fill(p.separator).a11y_hidden();
+            let line = divider_line(rune::Orientation::Horizontal, 0.0, 0.0, p);
             let handle = resize_divider::<H>(
                 TERMINAL_RESIZE_HANDLE_KEY,
                 "Resize terminal drawer",
@@ -793,8 +794,7 @@ pub fn terminal_drawer_with<H: TerminalHost>(
             )
             .absolute(0.0, 0.0)
             .w_full()
-            .h(8.0)
-            .focus_default(p);
+            .h(8.0);
             drawer_el
                 .h(props.height)
                 .shrink()

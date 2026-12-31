@@ -24,6 +24,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem, MenuTone};
 use aiden_ui::components::shell::edge_faded;
+use aiden_ui::focus::RING_REACH;
 use aiden_ui::pal::CLEAR;
 use aiden_ui::shape::ShapeExt;
 use rune::{
@@ -2169,6 +2170,9 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         })
         .child(
             edge_faded(&look.p, col().key(format!("{LIST_KEY}-scroll")).grow(1.0).min_h(0.0).w_full())
+                // `-mt-1 pt-1`: room for the first row's focus ring.
+                .mt(-RING_REACH)
+                .pt(RING_REACH)
                 .scroll(ScrollSpec { stick_bottom: false })
                 .on_scroll_offset(crate::hover_preview::scroll_suppressor(&ui.hover_preview))
                 .child(

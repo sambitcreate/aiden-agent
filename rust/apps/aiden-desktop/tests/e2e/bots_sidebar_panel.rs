@@ -15,6 +15,8 @@ use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE;
 use aiden_bots::types::BotCreateInput;
 use aiden_composer_core::ask_user_question::{AskUserQuestion, AskUserQuestionOption};
+use aiden_desktop::bots::side_panel::PANEL_KEY as BOT_PANEL_KEY;
+use aiden_desktop::bots::ui::BOT_PANEL_RESIZE_KEY;
 use aiden_desktop::environment_ui::{ENVIRONMENT_TABS_STORAGE_KEY, EnvironmentTab};
 use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_bots::bot_sidebar::row_key;
@@ -23,6 +25,8 @@ use aiden_keymap::CommandId;
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 use aiden_shell_core::route::Route;
 use serde_json::json;
+
+use crate::panel_divider_edge::probe_divider_edge;
 
 const PLANNER_AT: i64 = 9_000_000_000_000;
 const INBOX_WAIT_ID: &str = "2a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d";
@@ -253,6 +257,10 @@ fn the_bots_page_lists_only_bots_opens_the_latest_one_and_its_panel_shows_a_file
     assert!(app.role("complementary", "Bot panel").is_none());
     toggle_environment_command(&mut app);
     assert!(app.role("complementary", "Bot panel").is_some());
+    // Its divider takes a press down its whole height, beside the header too.
+    app.h.settle();
+    let edge = probe_divider_edge(&app, BOT_PANEL_KEY, BOT_PANEL_RESIZE_KEY);
+    assert!(edge.misses.is_empty() && edge.narrowest_row >= 4, "{edge:?}");
     assert!(app.state().environment_ui.tools_open, "the workspace panel stays as it was");
     assert_eq!(workspace_tabs(&app), open_tabs_before);
 
