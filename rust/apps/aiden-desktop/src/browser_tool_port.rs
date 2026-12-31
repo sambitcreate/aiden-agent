@@ -374,6 +374,7 @@ impl DesktopBrowserToolPort {
                             readiness,
                             timeout_ms: Some(timeout_ms.unwrap_or(BROWSER_LOAD_TIMEOUT_MS)),
                             signal: Some(signal.clone()),
+                            before_effect: Some(Arc::clone(&allowed)),
                         },
                     )
                     .await?;

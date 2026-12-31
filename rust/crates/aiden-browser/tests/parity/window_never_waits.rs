@@ -239,11 +239,30 @@ fn a_tab_whose_engine_ended_opens_its_page_again() {
         readiness: NavigateReadiness::None,
         timeout_ms: None,
         signal: None,
+        before_effect: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     runtime.block_on(stub.service.navigate_command(WS, &second, PAGE, options)).expect("navigate");
     assert_eq!(pages(), 5);
     assert!(stub.asked("navigate"));
+}
+
+/// `context.beforeEffect` in the tab's queue: an address whose approval ended while it waited for its
+/// turn is not opened.
+#[test]
+fn an_address_that_is_no_longer_allowed_is_not_opened() {
+    let stub = Stub::new(PAGE_AT_ONCE);
+    let id = stub.opened();
+    let options = NavigateOptions {
+        source: BrowserActionSource::Agent,
+        readiness: NavigateReadiness::None,
+        before_effect: Some(Arc::new(|| Err("The page changed.".to_owned()))),
+        ..NavigateOptions::user()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let opened = runtime.block_on(stub.service.navigate_command(WS, &id, PAGE, options));
+    assert_eq!(opened.err().as_deref(), Some("The page changed."));
+    assert!(!stub.asked("navigate"));
 }
 
 /// The engine never answers a key: a command that waited for one would take 20 seconds.

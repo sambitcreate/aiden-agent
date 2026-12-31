@@ -1961,6 +1961,8 @@ pub struct NavigateOptions {
     pub timeout_ms: Option<u64>,
     /// The call's abort signal.
     pub signal: Option<crate::tools::BrowserAbortSignal>,
+    /// `context.beforeEffect`: whether the call is still allowed once its turn in the queue comes.
+    pub before_effect: Option<crate::core_helpers::BrowserActionCheck>,
 }
 
 impl NavigateOptions {
@@ -1971,6 +1973,7 @@ impl NavigateOptions {
             readiness: NavigateReadiness::Load,
             timeout_ms: None,
             signal: None,
+            before_effect: None,
         }
     }
 }
@@ -4383,7 +4386,7 @@ impl BrowserService {
         url: &str,
         options: NavigateOptions,
     ) -> Result<BrowserCommandResult, String> {
-        let NavigateOptions { source, readiness, timeout_ms, signal } = options;
+        let NavigateOptions { source, readiness, timeout_ms, signal, before_effect } = options;
         if !self.get_state(workspace_id).tabs.iter().any(|t| t.id == tab_id) {
             return Err(format!("Browser tab {tab_id} not found."));
         }
@@ -4399,6 +4402,7 @@ impl BrowserService {
                 check()?;
                 let url = crate::core_helpers::browser_url(&url)?;
                 service.wake_tab_off_thread(&tab).await?;
+                before_effect.as_ref().map_or(Ok(()), |allowed| allowed())?;
                 let events = service.engine().reports_navigation_events();
                 let preview = service.begin_preview_navigation(&ws, Some(&url)).map_err(|e| e.to_string())?;
                 if events {

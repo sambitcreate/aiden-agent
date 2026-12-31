@@ -199,7 +199,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 ## Browser
 
-- An address the assistant opens waits in the tab's queue without asking for the approval again. `crates/aiden-browser/src/engine.rs`
 - One more page than in Electron can stay awake in the background. `crates/aiden-browser/src/engine/tab_residency.rs`
 - A tab without a page leaves the strip when another tool is chosen. `D/environment_ui.rs`
 - Colour fields of an annotation open no colour picker. `features/browser/src/annotation.rs`

@@ -477,7 +477,7 @@ fn an_answer_that_stalls_half_way_is_a_timeout() {
         let (mut stream, _) = server.accept().unwrap();
         assert!(stream.read(&mut [0; 4_096]).unwrap() > 0);
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"half\":").unwrap();
-        drop(wait.recv_timeout(Duration::from_secs(20)));
+        let _ = wait.recv_timeout(Duration::from_secs(20));
     });
     let request = HttpRequest {
         url,

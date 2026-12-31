@@ -9,14 +9,14 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aiden_chats::ChatStore;
 use aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate;
 use aiden_chats::checkpoint_restore_safety::{RollbackRefusal, RollbackSafetySource, check_turn_rollback_safety};
 use aiden_chats::deletion::ChatDeletionGate;
 use aiden_config::PortableConfigStores;
-use aiden_core::Clock;
+use aiden_core::{Clock, SystemClock};
 use aiden_feature_transcript::TranscriptUi;
 use aiden_feature_transcript::turn_checkpoint::RollbackStep;
 use aiden_git::{
@@ -39,7 +39,7 @@ const FAILED: &str = "Aiden could not roll back this turn.";
 /// The window starts no reply in a chat whose files are being put back.
 pub(crate) const ROLLING_BACK: &str = "Aiden is restoring files for this chat. Try again in a moment.";
 /// How long quitting waits for files that are being put back.
-pub(crate) const ROLLBACK_WAIT: Duration = Duration::from_secs(20);
+pub(crate) const ROLLBACK_WAIT: Duration = Duration::from_secs(11);
 const NOT_SAVED: &str = "The files are back as they were before this turn, but Aiden could not save that in this chat.";
 
 /// Where an action on a turn was pressed; its answer shows there.
@@ -317,13 +317,14 @@ impl App {
     pub(crate) fn rollbacks_on_their_way(&mut self) -> Option<impl FnOnce() + Send + 'static> {
         let running = std::mem::take(&mut self.turns.rollbacks);
         (!running.is_empty()).then_some(move || {
-            let until = Instant::now() + ROLLBACK_WAIT;
+            let clock = SystemClock::new();
+            let until = clock.monotonic() + ROLLBACK_WAIT;
             for (cancel, _) in &running {
                 cancel.cancel();
             }
             for (_, ended) in running {
                 // It ends as the work lets go.
-                _ = ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+                _ = ended.recv_timeout(until.saturating_sub(clock.monotonic()));
             }
         })
     }

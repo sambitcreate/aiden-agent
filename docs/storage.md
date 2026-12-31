@@ -45,7 +45,7 @@ A rollback overwrites files, so it is refused, with the reason in the footer, un
 - no file and not `HEAD` changed since the turn ended;
 - no file would be lost that neither state holds: where a file has to come back, there is no folder with an ignored file or a repository in it, and no ignored file stands where one of its folders has to be.
 
-Everything is checked twice: first in that order, then again right before the write, under the lock every change Aiden makes to the repository takes. A file saved in between is seen and kept. A turn that starts meanwhile waits. Quitting stops a rollback that has not written yet and waits up to 20 seconds for one that has, so it never ends halfway.
+Everything is checked twice: first in that order, then again right before the write, under the lock every change Aiden makes to the repository takes. A file saved in between is seen and kept. A turn that starts meanwhile waits. Quitting stops a rollback that has not written yet and waits up to 11 seconds for one that has, so it never ends halfway.
 
 Where it is refused, **View turn diff** and **Copy reverse patch** are offered instead; they change nothing. A patch holds binary files as well. One over 256 KB, or with text that is not UTF-8, is not copied, and the footer says so.
 

@@ -104,11 +104,6 @@ fn steps() -> Vec<TeardownStep<App>> {
             work(s.file_saves_on_their_way()?)
         })
         .in_group(FILES),
-        // Half of them put back would be neither the turn nor what was there before it.
-        Step::on_worker("files of a turn being put back", order::STORAGE_AND_VOICE, ROLLBACK_WAIT + ms(500), |s| {
-            work(s.rollbacks_on_their_way()?)
-        })
-        .in_group(FILES),
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),
@@ -173,6 +168,11 @@ fn steps() -> Vec<TeardownStep<App>> {
             let design = Arc::clone(&s.services.design);
             work(move || design.close_canvas())
         }),
+        // Half of them put back would be neither the turn nor what was there before it.
+        Step::on_worker("files of a turn being put back", order::SUBSYSTEMS, ROLLBACK_WAIT + ms(500), |s| {
+            work(s.rollbacks_on_their_way()?)
+        })
+        .in_group(SUBSYSTEMS),
         Step::on_worker("saved pages' commands", order::SUBSYSTEMS, ms(4_000), |s| {
             artifacts_panel_flush(s);
             let artifacts = Arc::clone(&s.services.artifacts);
