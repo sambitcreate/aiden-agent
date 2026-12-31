@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::engine_partitions::cookie_site;
 use crate::generative_ui_containment::bundled_browser_engine;
 
-struct Engine {
+pub(crate) struct Engine {
     process: Child,
     requests: ChildStdin,
     answers: Lines<BufReader<ChildStdout>>,
@@ -28,7 +28,7 @@ struct Engine {
 
 impl Engine {
     /// Starts the engine with its profile in `profile`; `flag` is one of the two only tests pass.
-    fn start(profile: &Path, flag: &str) -> Self {
+    pub(crate) fn start(profile: &Path, flag: &str) -> Self {
         let mut process = Command::new(bundled_browser_engine())
             .arg(flag)
             .env("AIDEN_BROWSER_PROFILE", profile)
@@ -57,7 +57,7 @@ impl Engine {
         writeln!(self.requests, "{}", json!({ "id": self.last_id, "method": method, "params": params })).expect("send");
     }
 
-    fn call(&mut self, method: &str, params: &Value) -> Value {
+    pub(crate) fn call(&mut self, method: &str, params: &Value) -> Value {
         self.send(method, params);
         for line in self.answers.by_ref() {
             let mut answer: Value = serde_json::from_str(&line.expect("a line")).expect("JSON");
@@ -69,16 +69,16 @@ impl Engine {
         panic!("the engine ended before it answered {method}");
     }
 
-    fn open_page(&mut self, tab: &str, url: &str) {
+    pub(crate) fn open_page(&mut self, tab: &str, url: &str) {
         self.call(
             "create_page",
             &json!({
-                "tabId": tab, "workspaceId": "ws", "profileId": "work", "partition": "persist:work", "url": url, "width": 400, "height": 300, "wait": true,
+                "tabId": tab, "workspaceId": "ws", "profileId": "work", "partition": "persist:work", "url": url, "width": 400, "height": 300, "wait": true, "popupWindows": true,
             }),
         );
     }
 
-    fn eval(&mut self, tab: &str, expression: &str) -> Value {
+    pub(crate) fn eval(&mut self, tab: &str, expression: &str) -> Value {
         let params = json!({ "tabId": tab, "action": "evaluate", "params": { "expression": expression } });
         self.call("interact", &params)["value"].take()
     }
@@ -116,7 +116,7 @@ impl Engine {
 /// a busy Mac it hung in 3 of 90 quits, with DevTools and without. The app does not wait for it: it
 /// ends the engine after 3 s, when the cookies are saved. A teardown that always hangs still fails.
 #[track_caller]
-fn quits_cleanly(what: &str, start: impl Fn() -> Engine) {
+pub(crate) fn quits_cleanly(what: &str, start: impl Fn() -> Engine) {
     for attempt in 1..=3 {
         if start().quit(what) {
             return;

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use aiden_core::IdSource;
 pub use aiden_schedule::bot_routine::{
@@ -50,6 +50,7 @@ use crate::types::is_path_safe_bot_capability_id;
 mod filed;
 mod host;
 mod replay;
+mod schedule_bridge;
 mod sending;
 mod session;
 
@@ -57,6 +58,7 @@ use filed::FiledRun;
 pub use filed::{BotRoutineFiled, BotRoutineFiledRequest};
 pub use replay::PendingFireReplays;
 use replay::{from_real_trigger, replayed_fire};
+use schedule_bridge::run_schedule_future;
 use sending::send_failure;
 pub use sending::{BotRoutineSendError, BotRoutineSendResult, BotRoutineSent};
 pub use session::{BOT_ROUTINE_REPORT_MAX_CHARS, BotRoutineReport, BotRoutineSession, bound_routine_report_text};
@@ -539,26 +541,6 @@ pub fn bot_routine_execution_input(
 // ---------------------------------------------------------------------------
 // ScheduleStore (real `aiden-schedule` store binding)
 // ---------------------------------------------------------------------------
-
-#[allow(clippy::expect_used, reason = "initializing and joining sync-to-async schedule bridge runtime")]
-fn run_schedule_future<F: std::future::Future + Send>(fut: F) -> F::Output
-where
-    F::Output: Send,
-{
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    let rt = RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("aiden-bots schedule bridge runtime")
-    });
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|s| s.spawn(move || rt.block_on(fut)).join().expect("schedule bridge thread"))
-    } else {
-        rt.block_on(fut)
-    }
-}
 
 /// The fields of a stored run that `aiden-schedule` keeps but does not read.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -2136,6 +2118,11 @@ impl ScheduleServiceCore {
         run_schedule_future(async move {
             inner.stop().await;
         });
+        self.adapter.cancel_all();
+    }
+
+    /// Cancel every run that goes on now. Each one still records how it ended.
+    pub fn cancel_running(&self) {
         self.adapter.cancel_all();
     }
 

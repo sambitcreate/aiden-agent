@@ -1122,7 +1122,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                 host,
                 "mcp-provider-auth-hint",
                 "sharing a provider API key",
-                "Sends a built-in provider’s saved API key to this server as a bearer token. Sign-in and subscription credentials are never shared. Turn on “Let custom connectors use this key” for the provider in Settings → Providers first.",
+                "Sends a built-in provider’s saved API key to this server as a bearer token. Sign-in and subscription credentials are never shared. Turn on “Let custom connectors use this key” for the provider in Settings → Models & Providers → Providers first.",
                 look,
             )),
             (&editor.auth_provider, editor.url.text.trim()),

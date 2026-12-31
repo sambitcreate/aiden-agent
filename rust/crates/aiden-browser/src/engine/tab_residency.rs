@@ -230,6 +230,7 @@ impl BrowserService {
             (B::Loading, lock(&self.preview_navigations).contains_key(&tab.id)),
             (B::Audio, tab.audible),
             (B::SignIn, self.residency.in_sign_in(tab)),
+            (B::PopupWindow, self.has_popup_window(&tab.id)),
             (B::PageTool, tab.grabbing == Some(true)),
             (B::CredentialHold, tab.held_for_person.is_some() || guards_credentials),
             (B::Recording, tab.recording || lock(&self.recording_leases).contains_key(&tab.id)),
@@ -268,7 +269,7 @@ impl BrowserService {
             .collect()
     }
 
-    fn find_tab(&self, tab_id: &str) -> Option<(String, BrowserTab)> {
+    pub(super) fn find_tab(&self, tab_id: &str) -> Option<(String, BrowserTab)> {
         self.all_tabs().into_iter().find(|(_, tab)| tab.id == tab_id)
     }
 

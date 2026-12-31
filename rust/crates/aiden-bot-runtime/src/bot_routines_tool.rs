@@ -11,6 +11,7 @@ use std::sync::Arc;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_routine_events::store::{BotEventRoutine, BotEventRoutineCreateInput, BotEventRoutineStore};
+use aiden_bots::blocking::blocking_here;
 use aiden_bots::open_work::provenance::{
     BOT_ANSWER_HOOK_INPUT_KEY, BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND,
     BOT_ROUTINE_REPAIR_INPUT_KEY,
@@ -133,14 +134,17 @@ impl BotEventRoutinesPort {
     }
 
     /// The proposal service is synchronous and the store is not. The wait runs on its own thread,
-    /// so a caller that is itself on the runtime does not panic.
+    /// so a caller that is itself on the runtime does not panic, and the caller's other tasks go on.
     fn wait<T: Send>(&self, work: impl Future<Output = Result<T, String>> + Send) -> Result<T, String> {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| self.runtime.block_on(work))
-                .join()
-                .unwrap_or_else(|_| Err("The Bot's event routines could not be read.".to_owned()))
-        })
+        let on_its_own = || {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| self.runtime.block_on(work))
+                    .join()
+                    .unwrap_or_else(|_| Err("The Bot's event routines could not be read.".to_owned()))
+            })
+        };
+        blocking_here(on_its_own)
     }
 
     async fn visible(&self, bot_id: &str) -> Result<Vec<BotEventRoutine>, String> {

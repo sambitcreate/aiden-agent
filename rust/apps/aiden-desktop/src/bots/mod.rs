@@ -309,18 +309,18 @@ impl DesktopBots {
     /// safe when that caller is already inside a runtime.
     pub(crate) fn wait<T: Send>(&self, work: impl Future<Output = Result<T, String>> + Send) -> Result<T, String> {
         let handle = locked(&self.tokio_handle).clone();
-        std::thread::scope(|scope| {
-            scope
-                .spawn(move || match handle {
-                    Some(handle) => handle.block_on(work),
-                    None => tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|error| error.to_string())?
-                        .block_on(work),
-                })
-                .join()
-                .unwrap_or_else(|_| Err("The Bot runtime stopped unexpectedly.".to_owned()))
+        let run = move || match handle {
+            Some(handle) => handle.block_on(work),
+            None => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?
+                .block_on(work),
+        };
+        aiden_bots::blocking::blocking_here(|| {
+            std::thread::scope(|scope| {
+                scope.spawn(run).join().unwrap_or_else(|_| Err("The Bot runtime stopped unexpectedly.".to_owned()))
+            })
         })
     }
 

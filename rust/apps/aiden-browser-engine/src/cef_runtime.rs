@@ -118,6 +118,25 @@ impl CefRuntime {
     }
 }
 
+/// `work` with an autorelease pool of its own, as `-[NSApplication run]` gives each of its turns.
+/// Without one an object AppKit hands out stays for good, and a window that is never freed never
+/// closes for Chromium.
+#[cfg(target_os = "macos")]
+pub fn with_pool<T>(work: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| work())
+}
+
+/// Only macOS has autorelease pools.
+#[cfg(not(target_os = "macos"))]
+pub fn with_pool<T>(work: impl FnOnce() -> T) -> T {
+    work()
+}
+
+/// Lets Chromium do what is waiting on its UI thread.
+pub fn pump_chromium() {
+    with_pool(cef::do_message_loop_work);
+}
+
 /// The app `executable` is the program of; `None` for a bare binary, as cargo builds it.
 #[cfg(target_os = "macos")]
 fn own_bundle(executable: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -139,7 +158,7 @@ impl Drop for CefRuntime {
             std::fs::remove_dir_all(&self.profile.root).ok();
         }
         if !clean {
-            eprintln!("aiden-browser-engine: DevTools did not close in time, leaving without cef::shutdown");
+            eprintln!("aiden-browser-engine: a window did not close in time, leaving without cef::shutdown");
             // A panic drops the runtime too, and keeps the code a Rust panic ends with.
             leave_now(if std::thread::panicking() { 101 } else { LEFT_WITHOUT_SHUTDOWN });
         }
@@ -272,6 +291,10 @@ wrap_app! {
                 // The map only governs hosts Chromium resolves itself: a system proxy (or PAC)
                 // would resolve the real host on its side, so a mapped engine never uses one.
                 cmd.append_switch(Some(&"no-proxy-server".into()));
+                // The loopback server a test maps such a host onto has only a certificate of its own.
+                if self.test_hooks && std::env::args().any(|arg| arg == "--ignore-certificate-errors") {
+                    cmd.append_switch(Some(&"ignore-certificate-errors".into()));
+                }
             }
             cmd.append_switch(Some(&"disable-extensions".into()));
             cmd.append_switch(Some(&"disable-component-extensions-with-background-pages".into()));

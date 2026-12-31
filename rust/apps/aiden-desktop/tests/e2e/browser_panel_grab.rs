@@ -7,7 +7,8 @@
 //! is the unregistered one, and Shift+Cmd+G is a window key press with focus on the window root
 //! (React's window `keydown` listener): once as an auto-repeat (`tx.key_repeat()`, the event's
 //! `repeat`) and once as a fresh press.
-//! Two cases have no TS counterpart: keys pressed in the page, and closing DevTools.
+//! Three cases have no TS counterpart: keys pressed in the page, closing DevTools, and a page's own
+//! sign-in window.
 
 #![cfg(target_os = "macos")]
 
@@ -111,7 +112,7 @@ fn chip_count(app: &AppHarness) -> usize {
         .count()
 }
 
-/// The bundled engine, for a test that opens DevTools. An older bundle shows that window on the screen;
+/// The bundled engine, for a test that opens DevTools or a page's own window. An older bundle shows that window on the screen;
 /// it does not know `test_windows`, so the test fails here, before it opens one.
 pub(crate) fn engine_that_hides_dev_tools() -> std::sync::Arc<SidecarBrowserEngine> {
     let engine = SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral().with_test_hooks();
@@ -301,4 +302,57 @@ fn closing_dev_tools_leaves_every_page_running() {
     assert!(tab(&app, &second).is_none());
     gone(&mut app);
     assert_eq!(answers(&first), Ok(Some(2)), "the page left after its neighbour closed");
+}
+
+/// A page's own sign-in window (`setWindowOpenHandler`) in the app: `aiden-browser`'s `popup_windows`
+/// tests cover the window itself; here the app follows it, shows no tab for it, and quits with one open.
+#[test]
+fn a_sign_in_window_answers_its_tab_in_the_app_and_quitting_with_one_open_ends_the_engine() {
+    let real_engine = engine_that_hides_dev_tools();
+    let (mut app, tab_id) = app_on_the_page_with(std::sync::Arc::clone(&real_engine));
+    let engine = app.h.state().services.browser.engine();
+    let page = |expression: &str| {
+        aiden_browser::grab_runtime::grab_eval(engine.as_ref(), &tab_id, expression, None).expect("the page answers")
+    };
+    let windows = || {
+        let windows = real_engine.test_hook("test_popups", serde_json::json!({})).expect("the windows");
+        windows.as_array().map_or(0, Vec::len)
+    };
+    let tabs = |app: &AppHarness| {
+        let ws = app.h.state().active_browser_workspace_id();
+        app.h.state().services.browser.get_state(&ws).tabs.len()
+    };
+
+    let sign_in = "window.popup = window.open('/sign-in', 'signin', 'width=500,height=600'); !!window.popup";
+    page("addEventListener('message', (event) => { window.answer = event.data; }); 0");
+    assert_eq!(page(sign_in), serde_json::json!(true));
+    app.wait_until("the app knows of the window", |a| a.h.state().services.browser.has_popup_window(&tab_id));
+    app.wait_until("its page loads", |_| page("popup.document.title") == serde_json::json!("Grab panel fixture"));
+    page("popup.eval(\"opener.postMessage('signed in', location.origin)\"); 0");
+    app.wait_until("the tab hears it", |_| page("window.answer ?? null") == serde_json::json!("signed in"));
+    assert_eq!((windows(), tabs(&app)), (1, 1), "a window and no second tab");
+    assert_eq!(tab(&app, &tab_id).expect("the tab").title, "Grab panel fixture");
+
+    page("popup.close(); 0");
+    app.wait_until("the app knows it is gone", |a| !a.h.state().services.browser.has_popup_window(&tab_id));
+    assert_eq!(windows(), 0);
+    assert_ne!(page("1 + 1"), serde_json::Value::Null, "the page runs on");
+
+    // The tab takes its window with it.
+    page(sign_in);
+    app.wait_until("a second one opens", |a| a.h.state().services.browser.has_popup_window(&tab_id));
+    let url = tab(&app, &tab_id).expect("the tab").url;
+    app.h.update(|s, tx| s.on_browser_command(BrowserPanelCommand::Close { tab_id: tab_id.clone() }, tx));
+    app.wait_until("both are gone", |_| windows() == 0);
+    assert_eq!(tabs(&app), 0);
+
+    // And the app ends with one open.
+    app.h.update(|s, tx| s.on_browser_command(BrowserPanelCommand::Create { url: Some(url), profile_id: None }, tx));
+    app.pump();
+    let last = app.h.state().visible_browser_state().active_tab_id.expect("a new tab");
+    app.wait_until("it loads", |a| tab(a, &last).is_some_and(|t| t.title == "Grab panel fixture"));
+    aiden_browser::grab_runtime::grab_eval(engine.as_ref(), &last, sign_in, None).expect("a third one opens");
+    app.wait_until("the app knows", |a| a.h.state().services.browser.has_popup_window(&last));
+    drop(app);
+    assert!(!engine.is_running(), "no engine and no window outlives the app");
 }

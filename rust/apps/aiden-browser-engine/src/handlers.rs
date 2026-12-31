@@ -35,118 +35,9 @@ use cef::{ImplResponse, Response, UrlrequestStatus};
 use serde_json::{Value, json};
 
 use crate::page_reach::PageReach;
+use crate::popups::PopupSource;
+use crate::preview_headers::{PreviewGrants, rewrite_preview_headers};
 use crate::protocol::{DownloadInfo, SidecarEvent};
-
-/// `X-Aiden-Preview-Authorization` (`BROWSER_PREVIEW_AUTH_HEADER` in files.ts).
-const PREVIEW_AUTH_HEADER: &str = "X-Aiden-Preview-Authorization";
-
-/// One live file-preview listener the host serves (`BrowserFileService` lease): its workspace,
-/// loopback origin, bearer token, and the exact `/`-joined decoded routes it serves.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewGrant {
-    pub workspace_id: String,
-    pub origin: String,
-    pub token: String,
-    #[serde(default)]
-    pub routes: Vec<String>,
-}
-
-/// The engine's grant table, replaced whole by `preview_grants_set`.
-pub type PreviewGrants = Arc<Mutex<Vec<PreviewGrant>>>;
-
-/// `request_segments` (files.ts `requestSegments`): the decoded path segments of a preview URL, or
-/// `None` for a path a preview never serves.
-fn preview_route(path: &str) -> Option<String> {
-    if !path.starts_with('/') || path.starts_with("//") || path.len() > 8192 {
-        return None;
-    }
-    let mut segments = Vec::new();
-    for part in path[1..].split('/') {
-        let bytes = part.as_bytes();
-        let mut decoded = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-                decoded.push(u8::from_str_radix(hex, 16).ok()?);
-                i += 3;
-            } else {
-                decoded.push(bytes[i]);
-                i += 1;
-            }
-        }
-        let segment = String::from_utf8(decoded).ok()?;
-        if segment.is_empty() || segment == "." || segment == ".." || segment.contains(['/', '\\', '\0']) {
-            return None;
-        }
-        segments.push(segment);
-    }
-    Some(segments.join("/"))
-}
-
-/// `browserFileService.authorizationForRequest(workspaceId, url, frame.origin)`: a token only for
-/// a same-origin request, without credentials, to a route the workspace's grant serves.
-fn preview_authorization(grants: &[PreviewGrant], workspace_id: &str, url: &str, frame_origin: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok()?;
-    let origin = parsed.origin().ascii_serialization();
-    if origin != frame_origin || !parsed.username().is_empty() || parsed.password().is_some() {
-        return None;
-    }
-    let route = preview_route(parsed.path())?;
-    grants
-        .iter()
-        .find(|g| g.workspace_id == workspace_id && g.origin == origin && g.routes.contains(&route))
-        .map(|g| g.token.clone())
-}
-
-/// `browserPreviewRequestHeaders(details.requestHeaders, authorization)`: no page can send or
-/// replay the preview header or the `aiden_preview_` cookies; only a granted request carries it.
-fn rewrite_preview_headers(request: &mut Request, frame: Option<&Frame>, workspace_id: &str, grants: &PreviewGrants) {
-    let url = CefString::from(&request.url()).to_string();
-    let frame_origin = frame
-        .map(|f| CefString::from(&f.url()).to_string())
-        .and_then(|u| url::Url::parse(&u).ok())
-        .map(|u| u.origin().ascii_serialization())
-        .unwrap_or_default();
-    let authorization = if workspace_id.is_empty() {
-        None
-    } else {
-        let grants = grants.lock().unwrap_or_else(|e| e.into_inner());
-        preview_authorization(&grants, workspace_id, &url, &frame_origin)
-    };
-    let mut headers = cef::CefStringMultimap::new();
-    request.header_map(Some(&mut headers));
-    let mut rewritten = cef::CefStringMultimap::new();
-    let mut changed = authorization.is_some();
-    for (name, values) in headers {
-        for value in values {
-            if name.eq_ignore_ascii_case(PREVIEW_AUTH_HEADER) {
-                changed = true;
-                continue;
-            }
-            if name.eq_ignore_ascii_case("cookie") {
-                let retained: Vec<&str> =
-                    value.split(';').map(str::trim).filter(|p| !p.starts_with("aiden_preview_")).collect();
-                let retained = retained.join("; ");
-                if retained != value {
-                    changed = true;
-                }
-                if !retained.is_empty() {
-                    rewritten.append(&name, &retained);
-                }
-                continue;
-            }
-            rewritten.append(&name, &value);
-        }
-    }
-    if let Some(token) = authorization {
-        rewritten.append(PREVIEW_AUTH_HEADER, &token);
-    }
-    if changed {
-        request.set_header_map(Some(&mut rewritten));
-    }
-}
 
 /// NOTE O-browser13: the guest identity's request headers (`applyBrowserGuestIdentityHeaders`).
 #[derive(Clone, Debug)]
@@ -367,6 +258,9 @@ pub struct TabMeta {
     /// not committed, failed or stopped. An address change without one is a same-document
     /// navigation (fragment, `pushState`), which CEF reports only through `OnAddressChange`.
     pub cross_document_pending: bool,
+    /// In a window a page opened (`popups.rs`), its opener's origin, until the window shows a page
+    /// of its own.
+    pub inherited_origin: Option<String>,
 }
 
 /// NOTE O-browser14 (test hooks only): what the host asked of one page, and where each native
@@ -575,6 +469,11 @@ impl EventSink {
     }
 
     pub fn emit(&self, event: &str, params: Value) {
+        // A page's own window is no tab of the host's.
+        let of = params.get("tabId").and_then(Value::as_str).unwrap_or_default();
+        if event == "tab_update" && of.starts_with(crate::popups::ID_PREFIX) {
+            return;
+        }
         if event == "nav"
             && let (Some(tab_id), Some(kind)) =
                 (params.get("tabId").and_then(Value::as_str), params.get("kind").and_then(Value::as_str))
@@ -825,6 +724,9 @@ wrap_load_handler! {
                 if !url.is_empty() {
                     m.url = url.clone();
                 }
+                if !url.is_empty() && url != "about:blank" {
+                    m.inherited_origin = None;
+                }
                 emit_tab_update(&self.sink, &self.tab_id, &m);
                 // NOTE O-browser14: `did-navigate`.
                 emit_nav(&self.sink, &self.tab_id, &m, "commit", json!({ "url": url }));
@@ -961,7 +863,11 @@ wrap_resource_request_handler! {
             let Some(request) = request else { return ReturnValue::CONTINUE };
             // Every request (redirects included) loses the preview header and cookies; a granted
             // same-origin preview request gets its token (`onBeforeSendHeaders` in service.ts).
-            rewrite_preview_headers(request, frame.as_deref(), &self.workspace_id, &self.grants);
+            let inherited_origin = frame
+                .as_deref()
+                .filter(|frame| frame.is_main() == 1)
+                .and_then(|_| self.meta.lock().unwrap_or_else(|e| e.into_inner()).inherited_origin.clone());
+            rewrite_preview_headers(request, frame.as_deref(), inherited_origin, &self.workspace_id, &self.grants);
             if let Some(identity) = &self.guest_headers {
                 apply_guest_identity_headers(request, identity);
             }
@@ -1191,35 +1097,47 @@ wrap_life_span_handler! {
     pub struct TabLifeSpanHandler {
         tab_id: String,
         sink: Option<EventSink>,
+        // What this tab's sign-in windows take over from it, if it may open any.
+        popups: Option<Arc<PopupSource>>,
     }
 
     impl LifeSpanHandler {
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition,
+            target_disposition: WindowOpenDisposition,
             user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&cef::PopupFeatures>,
-            _window_info: Option<&mut cef::WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut cef::BrowserSettings>,
-            _extra_info: Option<&mut Option<cef::DictionaryValue>>,
+            window_info: Option<&mut cef::WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut cef::BrowserSettings>,
+            extra_info: Option<&mut Option<cef::DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            // Never open unmanaged OS browser windows. The client decides where the page goes
-            // (`setWindowOpenHandler`: a new Aiden tab, or the system browser).
-            if let Some(sink) = &self.sink {
-                let url = target_url.map(CefString::to_string).unwrap_or_default();
-                if !url.is_empty() {
-                    sink.emit(
-                        "popup",
-                        serde_json::json!({ "tabId": self.tab_id, "url": url, "userGesture": user_gesture != 0 }),
-                    );
-                }
+            let url = target_url.map(CefString::to_string).unwrap_or_default();
+            // "Feature-bearing windows are OAuth/popups: retain Chromium's opener and session"
+            // (`setWindowOpenHandler`), whatever the host does with links.
+            if let Some(source) = &self.popups
+                && crate::popups::opens_window(target_disposition, &url)
+            {
+                let gesture = user_gesture != 0;
+                let opened = crate::popups::prepare(
+                    source, frame.as_deref(), gesture, window_info, client, settings, extra_info,
+                );
+                return i32::from(!opened);
+            }
+            // The client decides where any other page goes (a new Aiden tab, or the system browser).
+            if let Some(sink) = &self.sink
+                && !url.is_empty()
+            {
+                sink.emit(
+                    "popup",
+                    serde_json::json!({ "tabId": self.tab_id, "url": url, "userGesture": user_gesture != 0 }),
+                );
             }
             1
         }

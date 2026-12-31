@@ -69,6 +69,8 @@ pub enum ResidencyBlocker {
     Audio,
     /// The page is a sign-in, or waits for one it opened.
     SignIn,
+    /// A window the page opened is still there, and the page waits for it.
+    PopupWindow,
     /// Element Grab or an annotation is at work on the page.
     PageTool,
     /// A live frame of a design canvas.
@@ -120,6 +122,7 @@ impl ResidencyBlocker {
             "download" => Self::Download,
             "recording" => Self::Recording,
             "dev_tools" => Self::DevTools,
+            "popup" => Self::PopupWindow,
             "typed_text" => Self::TypedText,
             "design_canvas" => Self::DesignCanvas,
             _ => Self::Unknown,

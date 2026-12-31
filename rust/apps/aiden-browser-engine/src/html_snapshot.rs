@@ -202,12 +202,12 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
         Arc::clone(&meta),
         sink.clone(),
         String::new(),
-        crate::handlers::PreviewGrants::default(),
+        crate::preview_headers::PreviewGrants::default(),
         None,
     );
     let permission = TabPermissionHandler::new();
     let jsdialog = TabDialogHandler::new();
-    let life_span = TabLifeSpanHandler::new("html-snapshot".to_owned(), None);
+    let life_span = TabLifeSpanHandler::new("html-snapshot".to_owned(), None, None);
     let download = TabDownloadHandler::new(
         "html-snapshot".to_owned(),
         downloads_dir,

@@ -8,8 +8,8 @@
 //!   (`create_page`).
 //!
 //! The host decides when; the engine has the last word on whether, because it alone hears a page
-//! play sound, download or sit under DevTools. A refused step names what is in the way
-//! (`blockers`) and changes nothing. `thaw_page`, and any other request that reaches into a frozen
+//! play sound, download, sit under DevTools or wait for a window it opened. A refused step names what is
+//! in the way (`blockers`) and changes nothing. `thaw_page`, and any other request that reaches into a frozen
 //! page, sets it running first, so no caller can end up waiting on a page that cannot run.
 
 use std::collections::HashMap;
@@ -22,8 +22,18 @@ use cef::{
 };
 use serde_json::{Value, json};
 
-use super::EngineManager;
+use super::{EngineManager, ManagedTab};
 use crate::handlers::{TabMeta, send_observer_message};
+
+impl ManagedTab {
+    /// Closes the page, and the windows it opened first (`wc.once("destroyed", destroyPopup)`).
+    pub(super) fn close(&self) {
+        if let Some(popups) = &self.popups {
+            crate::popups::close_now(popups);
+        }
+        self.host.close_browser(1);
+    }
+}
 
 /// What the engine remembers for these steps, by tab.
 #[derive(Default)]
@@ -147,6 +157,8 @@ impl EngineManager {
             ("download", downloading),
             ("recording", self.recordings.contains_key(tab_id)),
             ("dev_tools", tab.host.has_dev_tools() == 1),
+            // Its page waits for what the window has to say (`openPopupCount`).
+            ("popup", crate::popups::open_for(tab_id) > 0),
             ("typed_text", closing && self.lifecycle.typed.get(tab_id) == Some(&document)),
         ]
         .into_iter()

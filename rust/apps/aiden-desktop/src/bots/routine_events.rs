@@ -141,8 +141,10 @@ use crate::bots::panel::BotPanelPart;
 use crate::bots::runtime::DesktopBotRuntime;
 use crate::quit::LateSlot;
 
+mod app_runtime;
 mod connector_clients;
 mod session_port;
+use app_runtime::{RoutineDriver, app_handle, run_on_handle};
 pub(crate) use connector_clients::trusted_calendar_server;
 pub use connector_clients::{
     ConnectionFingerprint, DesktopWithConnectorClient, OpenConnectors, production_with_connector_client,
@@ -153,37 +155,14 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) type SchedulesEnabled = Arc<dyn Fn() -> BoxFuture<'static, Result<bool, String>> + Send + Sync>;
-
-/// Whether Settings → Scheduled tasks is on.
-pub(crate) fn schedules_enabled(stores: &Arc<aiden_config::PortableConfigStores>) -> SchedulesEnabled {
-    let stores = Arc::clone(stores);
-    Arc::new(move || {
-        let document = stores.settings.load().ok();
-        let saved = document.as_ref().and_then(|document| document.get("settings")?.get("scheduledTasksEnabled"));
-        let enabled = saved.and_then(JsonValue::as_bool) != Some(false);
-        Box::pin(std::future::ready(Ok(enabled)))
-    })
-}
-
-/// Runs `future` to completion on the app's own tokio runtime, off any runtime worker.
-fn run_on_handle<T>(handle: &tokio::runtime::Handle, future: impl std::future::Future<Output = T> + Send) -> T
-where
-    T: Send + 'static,
-{
-    let handle = handle.clone();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(move || handle.block_on(future))
-            .join()
-            .unwrap_or_else(|_| panic!("the desktop Bot routine worker stopped unexpectedly"))
-    })
-}
-
-fn app_handle(app: &App) -> Option<tokio::runtime::Handle> {
-    app.scheduled.runtime_handle.clone().or_else(|| tokio::runtime::Handle::try_current().ok())
-}
-
+mod app_runtime;
+mod connector_clients;
+mod session_port;
+use app_runtime::{RoutineDriver, app_handle, run_on_handle};
+pub(crate) use connector_clients::trusted_calendar_server;
+pub use connector_clients::{
+    ConnectionFingerprint, DesktopWithConnectorClient, OpenConnectors, production_with_connector_client,
+};
 // ---------------------------------------------------------------------------
 // Explicit Settings Composio metadata / Calendar read probe
 // ---------------------------------------------------------------------------
@@ -497,7 +476,7 @@ impl DesktopRoutineExecutorPorts {
 impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
     fn state(&self, session: BotRoutineSession<'_>) -> Result<RoutineSessionState, String> {
         let (sessions, slot) = (Arc::clone(&self.sessions), SessionSlot::from(session));
-        run_on_handle(&self.handle, async move { sessions.routine_state(&slot).await }).map(routine_state_of)
+        run_on_handle(&self.handle, async move { sessions.routine_state(&slot).await })?.map(routine_state_of)
     }
 
     fn submission_for_request(
@@ -507,13 +486,13 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
     ) -> Result<Option<String>, String> {
         let sessions = Arc::clone(&self.sessions);
         let (slot, request_id) = (SessionSlot::from(session), request_id.to_owned());
-        run_on_handle(&self.handle, async move { sessions.submission_for_request(&slot, &request_id).await })
+        run_on_handle(&self.handle, async move { sessions.submission_for_request(&slot, &request_id).await })?
     }
 
     fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
         let sessions = Arc::clone(&self.sessions);
         let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
-        run_on_handle(&self.handle, async move { sessions.filed_routine_request(&bot_id, &request_id).await })
+        run_on_handle(&self.handle, async move { sessions.filed_routine_request(&bot_id, &request_id).await })?
     }
 
     fn send(&self, bot_id: &str, request: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent {
@@ -539,6 +518,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
             stopped_with_run(&run, send).await
         });
         result
+            .map_err(BotRoutineSendError::plain)?
             .map(|sent| RoutineSendResult { submission_id: sent.submission_id, deduped: sent.deduped })
             .map_err(routine_send_error)
     }
@@ -569,7 +549,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
                 }
             }
         });
-        match outcome {
+        match outcome? {
             Ok(BotReplyOutcome::Completed { text }) => Ok(BotRoutineSubmissionOutcome::Completed { text }),
             Ok(BotReplyOutcome::Failed { error, reason, detail }) => {
                 Ok(BotRoutineSubmissionOutcome::Failed { error, reason, detail })
@@ -582,12 +562,12 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
     fn mark_silent(&self, session: BotRoutineSession<'_>, submission_id: &str) -> Result<(), String> {
         let sessions = Arc::clone(&self.sessions);
         let (slot, submission_id) = (SessionSlot::from(session), submission_id.to_owned());
-        run_on_handle(&self.handle, async move { sessions.mark_silent(&slot, &submission_id).await })
+        run_on_handle(&self.handle, async move { sessions.mark_silent(&slot, &submission_id).await })?
     }
 
     fn append_routine_report(&self, bot_id: &str, report: BotRoutineReport) -> Result<(), String> {
         let (sessions, bot_id) = (Arc::clone(&self.sessions), bot_id.to_owned());
-        run_on_handle(&self.handle, async move { sessions.append_routine_report(&bot_id, report).await })
+        run_on_handle(&self.handle, async move { sessions.append_routine_report(&bot_id, report).await })?
     }
 
     fn prepare_execution(
@@ -607,7 +587,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         let prepared = run_on_handle(&self.handle, async move {
             stopped_with_run(&run, |stop| sessions.prepare_claim(&slot, connector, stop)).await
         });
-        prepared.map_err(routine_send_error)
+        prepared.map_err(BotRoutineSendError::plain)?.map_err(routine_send_error)
     }
 
     fn claim_execution(&self, bot_id: &str, input: &BotRoutineExecutionClaimInput) -> Option<Result<String, String>> {
@@ -658,6 +638,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         let (slot, request_id) = (SessionSlot::from(session), request_id.to_owned());
         let persisted =
             run_on_handle(&self.handle, async move { sessions.consume_routine_no_update(&slot, &request_id).await })
+                .flatten()
                 .unwrap_or(false);
         in_memory || persisted
     }
@@ -665,7 +646,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
     fn consume_stall(&self, session: BotRoutineSession<'_>, submission_id: &str) -> bool {
         let Some(stalls) = self.bots.as_ref().map(|bots| bots.services.run_stalls.clone()) else { return false };
         let (run, submission_id) = (SessionSlot::from(session).run_key(), submission_id.to_owned());
-        run_on_handle(&self.handle, async move { stalls.consume(&run, &submission_id).await })
+        run_on_handle(&self.handle, async move { stalls.consume(&run, &submission_id).await }).unwrap_or(false)
     }
 
     fn spending_stop(&self, _bot_id: &str, request_id: &str) -> Option<String> {
@@ -674,7 +655,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
 
     fn check_claims(&self, session: BotRoutineSession<'_>) -> Option<RoutineClaimCheck> {
         let (bots, slot) = (Arc::clone(self.bots.as_ref()?), SessionSlot::from(session));
-        run_on_handle(&self.handle, async move { bots.turn_claims(&slot).await })
+        run_on_handle(&self.handle, async move { bots.turn_claims(&slot).await }).ok()?
     }
 
     fn wake_up_allowed(&self, bot_id: &str, generation: Option<&str>, signal: &BotAbortSignal) -> Result<bool, String> {
@@ -689,7 +670,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
     fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
         let sessions = Arc::clone(&self.sessions);
         let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
-        Ok(run_on_handle(&self.handle, async move { sessions.can_retry_routine_request(&bot_id, &request_id).await }))
+        run_on_handle(&self.handle, async move { sessions.can_retry_routine_request(&bot_id, &request_id).await })
     }
 
     fn hook_cwd(&self, bot_id: &str) -> Option<String> {
@@ -1340,7 +1321,7 @@ pub struct DesktopBotEventRoutinesHost {
     /// shutdown, or the three would keep each other.
     folders_slot: Arc<LateSlot<BotFolderWatches>>,
     connector_service_slot: Arc<LateSlot<Arc<BotConnectorWatchService>>>,
-    driver: Mutex<Option<std::thread::JoinHandle<()>>>,
+    driver: Mutex<Option<RoutineDriver>>,
     stopped: Arc<AtomicBool>,
     enabled: bool,
     started: Arc<AtomicBool>,
@@ -1535,6 +1516,7 @@ impl DesktopBotEventRoutinesHost {
                             },
                         };
                         return Ok(run_on_handle(&handle, event_routine_after_run(task, run, &ports))
+                            .flatten()
                             .map(|_| false)
                             .unwrap_or(false));
                     }
@@ -1919,7 +1901,7 @@ impl DesktopBotEventRoutinesHost {
                 Arc::new(move |bot_id: &str| {
                     let is_paused = Arc::clone(&is_paused);
                     let handle = handle.clone();
-                    Ok(run_on_handle(&handle, async move { is_paused(bot_id.to_owned()).await.unwrap_or(false) }))
+                    run_on_handle(&handle, async move { is_paused(bot_id.to_owned()).await.unwrap_or(false) })
                 })
             }),
             default_timezone: Arc::new(aiden_schedule::system_timezone),
@@ -1951,8 +1933,8 @@ impl DesktopBotEventRoutinesHost {
                     let routine_id_owned = routine_id.to_owned();
                     run_on_handle(&handle, async move {
                         drop(authority.revoke(&bot_id_owned, &routine_id_owned).await);
-                    });
-                    run_on_handle(&handle, session_port::remove_conversation(bots.as_ref(), bot_id, routine_id));
+                    })?;
+                    run_on_handle(&handle, session_port::remove_conversation(bots.as_ref(), bot_id, routine_id))?;
                     for key in [
                         format!("event_claim:{routine_id}"),
                         format!("event_folder:{routine_id}"),
@@ -2655,7 +2637,8 @@ impl DesktopBotEventRoutinesHost {
             let (store, handle) = (Arc::clone(&app.scheduled.schedule_store), handle.clone());
             Arc::new(move |task_id: &str| {
                 let (store, task_id) = (Arc::clone(&store), task_id.to_owned());
-                run_on_handle(&handle, async move { store.get(&task_id).await }).is_none_or(|task| task.notify)
+                let task = run_on_handle(&handle, async move { store.get(&task_id).await });
+                task.ok().flatten().is_none_or(|task| task.notify)
             }) as Arc<dyn Fn(&str) -> bool + Send + Sync>
         };
         let issue_service = runtime.services.issues.clone();
@@ -2861,23 +2844,20 @@ impl DesktopBotEventRoutinesHost {
             return;
         }
         let host = Arc::clone(self);
-        let join = std::thread::Builder::new().name("aiden-bots-routines".to_owned()).spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-                return;
-            };
-            runtime.block_on(async move { host.drive().await });
-        });
-        match join {
-            Ok(join) => *locked(&self.driver) = Some(join),
+        match RoutineDriver::start(async move { host.drive().await }) {
+            Ok(driver) => *locked(&self.driver) = Some(driver),
             Err(error) => eprintln!("bots: The Bot routine driver could not start: {error}"),
         }
     }
 
+    /// Ends the routines. One that runs is cancelled and its end is recorded, before the Bots it runs on
+    /// close (`scheduleService.stopAndSettle()`, then `shutdownBotSessionRuntime()`).
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.signals.rearm.notify_one();
-        if let Some(driver) = locked(&self.driver).take() {
-            drop(driver.join());
+        let driver = locked(&self.driver).take();
+        if let Some(driver) = driver {
+            driver.end(|| self.routine_core.cancel_running());
         }
         self.connector_service.suspend();
         self.folders.dispose();
@@ -2924,6 +2904,9 @@ impl DesktopBotEventRoutinesHost {
         let now = self.clock.now_ms();
         let tasks = self.schedule_store.list();
         for task in tasks {
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
             if task.bot_id.is_none() {
                 continue;
             }
@@ -2949,7 +2932,7 @@ impl DesktopBotEventRoutinesHost {
 
     /// Queued retries that came due, and fires whose outcome is still unknown.
     async fn replay_claimed_fires(&self, replays: &Arc<Mutex<PendingFireReplays>>) {
-        if !self.enabled {
+        if !self.enabled || self.stopped.load(Ordering::SeqCst) {
             return;
         }
         let (core, replays) = (self.routine_core.clone(), Arc::clone(replays));
@@ -3191,6 +3174,7 @@ impl RoutineNotificationsPort for DesktopRoutineNotificationsPort {
 #[cfg(test)]
 mod tests {
     mod connector_discovery;
+    mod stopping;
 
     use aiden_bot_runtime::bot_session_service::BotSendResult;
 
@@ -3230,6 +3214,8 @@ mod tests {
         sent: Mutex<Vec<String>>,
         submissions: Mutex<HashMap<(SessionSlot, String), String>>,
         counter: AtomicUsize,
+        /// The model does not answer: a reply ends only when whoever waits for it gives up.
+        silent: AtomicBool,
     }
 
     impl TestSession {
@@ -3241,6 +3227,7 @@ mod tests {
                 sent: Mutex::new(Vec::new()),
                 submissions: Mutex::new(HashMap::new()),
                 counter: AtomicUsize::new(0),
+                silent: AtomicBool::new(false),
             })
         }
 
@@ -3270,8 +3257,12 @@ mod tests {
             &self,
             _slot: &SessionSlot,
             _submission_id: &str,
-            _signal: BotSignal,
+            signal: BotSignal,
         ) -> Result<BotReplyOutcome, String> {
+            if self.silent.load(Ordering::SeqCst) {
+                signal.cancelled().await;
+                return Err("aborted".to_owned());
+            }
             Ok(BotReplyOutcome::Completed { text: locked(&self.reply).clone() })
         }
 

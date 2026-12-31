@@ -306,13 +306,13 @@ impl BrowserService {
         ws.history.truncate(HISTORY);
     }
 
-    /// The engine's popups, as `setWindowOpenHandler` routes them: an address `browserUrl` refuses
+    /// The pages other pages asked to open, as `setWindowOpenHandler` routes them: an address `browserUrl` refuses
     /// is dropped; with links set to open externally the host gets the URL for the system
     /// browser; otherwise it opens as a new shown tab in the source tab's workspace and profile,
     /// owned per `resolveBrowserPopupPresentation` (the source tab's owner, else the chat that
-    /// presented it). At the tab limit it loads in place. Deviation: Electron allows a
-    /// feature-bearing `new-window` (OAuth) as its own child window; the sidecar has no OS
-    /// windows, so it opens as a tab.
+    /// presented it). At the tab limit it loads in place. A window with a size of its own (a
+    /// sign-in) never comes here on macOS: the engine opens it with its opener
+    /// ([`Self::follow_popup_windows`]). On Linux it is a tab too.
     pub fn open_engine_popups(self: &Arc<Self>) -> Vec<BrowserPopupOutcome> {
         let mut out = Vec::new();
         for popup in self.engine().take_popups() {

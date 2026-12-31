@@ -116,6 +116,8 @@ impl SidecarBrowserEngine {
                         aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
                     ),
                     "guestIdentity": guest_identity,
+                    // A sign-in's window keeps the page that opened it. On Linux it is a tab.
+                    "popupWindows": cfg!(target_os = "macos"),
                 }),
             )
             .inspect_err(|_| loads.iter().for_each(|loads| loads.forget(tab_id)))?;

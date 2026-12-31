@@ -73,10 +73,7 @@ pub(crate) fn runtime_handle() -> tokio::runtime::Handle {
 /// Run a session future from a synchronous peer port, off the caller's async context.
 pub(crate) fn run_sync<T: Send>(work: impl Future<Output = T> + Send) -> T {
     let runtime = peer_runtime();
-    std::thread::scope(|scope| match scope.spawn(move || runtime.block_on(work)).join() {
-        Ok(value) => value,
-        Err(payload) => std::panic::resume_unwind(payload),
-    })
+    aiden_bots::blocking::blocking_here(|| runtime.block_on(work))
 }
 
 fn wire<T: Serialize>(value: &T) -> Result<Value, String> {

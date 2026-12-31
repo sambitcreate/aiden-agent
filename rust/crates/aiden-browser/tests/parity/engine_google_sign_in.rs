@@ -193,3 +193,47 @@ fn a_google_sign_in_frame_inside_another_site_gets_the_firefox_identity_for_its_
     assert_eq!(urls, vec!["https://www.example.test/embed", "https://accounts.google.com/frame"], "{frames}");
     engine.shutdown();
 }
+
+/// Rust-only: a page's own sign-in window (`popup_windows.rs`) is a page of the same session, so its
+/// very first request already has the Firefox identity, and one for another host keeps the guest one.
+#[test]
+fn a_sign_in_window_asks_google_as_firefox_from_its_first_request() {
+    let (port, seen) = tls_site();
+    let rules = format!(
+        "--host-resolver-rules=MAP accounts.google.com 127.0.0.1:{port}, MAP www.example.test 127.0.0.1:{port}, MAP * ~NOTFOUND"
+    );
+    // A window has asked before anybody could tell it to accept the certificate, as the tab above is.
+    let engine = SidecarBrowserEngine::with_binary(bundled_browser_engine())
+        .ephemeral()
+        .with_engine_args(vec![rules, "--ignore-certificate-errors".to_owned()])
+        .with_test_hooks();
+    engine.create_page(UserAction::explicit(), "ws", "tab", "default", None).expect("open a tab");
+    engine.test_hook("test_windows", json!({})).expect("the engine keeps its windows off the screen");
+    // The map must hold before any Google URL is opened (never the real network).
+    engine.navigate("tab", "https://www.example.test/page").expect("open another https host");
+    let tab = headers_for(&seen, "www.example.test/page");
+
+    let open = |url: &str| {
+        let open = format!("!!window.open('{url}', '_blank', 'width=500,height=600')");
+        let opened = engine.interact("tab", "evaluate", json!({ "expression": open })).expect("window.open");
+        assert_eq!(opened["value"], json!(true), "{url}");
+    };
+    open("https://www.example.test/window");
+    let other = headers_for(&seen, "www.example.test/window");
+    for name in ["user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"] {
+        assert!(other.contains_key(name), "{name}: {other:?}");
+        assert_eq!(other.get(name), tab.get(name), "{name} is the tab's");
+    }
+
+    open("https://accounts.google.com/o/oauth2");
+    let google = headers_for(&seen, "accounts.google.com/o/oauth2");
+    let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+    assert_eq!(
+        google.get("user-agent").map(String::as_str),
+        Some(browser_google_sign_in_user_agent("darwin", now).as_str()),
+        "{google:?}"
+    );
+    let hints: Vec<&String> = google.keys().filter(|k| k.starts_with("sec-ch-ua")).collect();
+    assert!(hints.is_empty(), "Firefox sends no UA Client Hints: {hints:?}");
+    engine.shutdown();
+}

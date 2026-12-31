@@ -183,16 +183,10 @@
       "sha256": "835c3091a959db8e1e94594d30b3aa34f8ec9b7be93356a0bdb2da0d2b036d61"
     },
     "rust": [
-      "rust/crates/aiden-browser/tests/parity/browser_chat_presentation.rs"
+      "rust/crates/aiden-browser/tests/parity/browser_chat_presentation.rs",
+      "rust/crates/aiden-browser/tests/parity/popup_windows.rs"
     ],
-    "reason": "All 8 cases pass. BrowserService routes find_reusable_browser_tab, plan_browser_tab_activation, can_admit_restore_selection/advance_browser_presentation_intent and prune_remembered_browser_tab; resolve_browser_show_chat_id runs on the agent show path (DesktopBrowserToolPort::emit_show -> BrowserService::take_show_events in browser_live_tick) and resolve_browser_popup_presentation on engine popups (window.open/target=_blank -> BrowserService::open_engine_popups in browser_live_tick).",
-    "excludedCases": [
-      {
-        "title": "a popup's document title never replaces its fixed native title",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
-    ]
+    "reason": "All 9 cases pass. BrowserService routes find_reusable_browser_tab, plan_browser_tab_activation, can_admit_restore_selection/advance_browser_presentation_intent and prune_remembered_browser_tab; resolve_browser_show_chat_id runs on the agent show path (DesktopBrowserToolPort::emit_show -> BrowserService::take_show_events in browser_live_tick) and resolve_browser_popup_presentation on pages a page opens in a new tab (target=_blank, or window.open without a size -> BrowserService::open_engine_popups in browser_live_tick). The popup case runs the real engine: a window.open with a size keeps its opener in a window of the engine whose title, set once, the page's title never replaces (aiden-browser-engine popups.rs)."
   },
   {
     "ts": "main/services/browser/core.test.ts",

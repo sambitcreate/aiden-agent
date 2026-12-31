@@ -25,6 +25,7 @@ mod html_snapshot;
 mod input;
 mod opening;
 mod page_loads;
+mod popup_windows;
 mod requests;
 mod snapshot_worker;
 mod tab_residency;
@@ -34,6 +35,7 @@ pub use favicons::PageIcon;
 pub use html_snapshot::{HtmlSnapshotOutput, HtmlSnapshotRequest};
 pub use input::EngineInput;
 pub use opening::HistoryAnswer;
+pub use popup_windows::PopupWindowEvent;
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -570,10 +572,22 @@ pub trait BrowserEngine: Send + Sync {
     }
 
     /// Pages the engine was asked to open from a page (`window.open`, `target=_blank`) since the
-    /// last call. The engine never opens an OS window for them; the service decides.
+    /// last call; the service decides where. A window a page opened with a size of its own is not
+    /// among them: that one keeps its opener ([`Self::take_popup_window_events`]).
     fn take_popups(&self) -> Vec<EnginePopup> {
         Vec::new()
     }
+
+    /// What the windows pages opened with a size of their own did since the last call.
+    fn take_popup_window_events(&self) -> Vec<PopupWindowEvent> {
+        Vec::new()
+    }
+
+    /// Close such a window.
+    fn close_popup_window(&self, _popup_id: &str) {}
+
+    /// Stop the load of such a window.
+    fn stop_popup_window(&self, _popup_id: &str) {}
 
     /// Erase a deleted profile's storage and cache (`session.clearStorageData()` +
     /// `session.clearCache()` in `profile_delete`). An error keeps the profile.
@@ -762,6 +776,7 @@ struct SidecarProcess {
 /// [`BrowserEngine::capture_html_snapshot`].
 pub struct SidecarBrowserEngine {
     popups: Arc<Mutex<Vec<EnginePopup>>>,
+    popup_windows: Arc<Mutex<Vec<PopupWindowEvent>>>,
     guest_events: Arc<Mutex<HashMap<String, Vec<crate::guest_page::GuestPageEvent>>>>,
     /// Answers and hears the design pages ([`BrowserEngine::set_design_page_handler`]).
     design_handler: Arc<Mutex<Option<crate::design_page::DesignPageHandler>>>,
@@ -821,6 +836,7 @@ impl SidecarBrowserEngine {
             page_updates: Arc::new(Mutex::new(HashMap::new())),
             favicons: Arc::new(Mutex::new(HashMap::new())),
             popups: Arc::new(Mutex::new(Vec::new())),
+            popup_windows: Arc::default(),
             guest_events: Arc::new(Mutex::new(HashMap::new())),
             design_handler: Arc::default(),
             nav_events: Arc::new(Mutex::new(HashMap::new())),
@@ -846,6 +862,7 @@ impl SidecarBrowserEngine {
             page_updates: Arc::new(Mutex::new(HashMap::new())),
             favicons: Arc::new(Mutex::new(HashMap::new())),
             popups: Arc::new(Mutex::new(Vec::new())),
+            popup_windows: Arc::default(),
             guest_events: Arc::new(Mutex::new(HashMap::new())),
             design_handler: Arc::default(),
             nav_events: Arc::new(Mutex::new(HashMap::new())),
@@ -989,6 +1006,7 @@ impl SidecarBrowserEngine {
             let pages_bg = Arc::clone(&self.page_updates);
             let favicons_bg = Arc::clone(&self.favicons);
             let popups_bg = Arc::clone(&self.popups);
+            let popup_windows_bg = Arc::clone(&self.popup_windows);
             let guests_bg = Arc::clone(&self.guest_events);
             let navs_bg = Arc::clone(&self.nav_events);
             let loads = Arc::<page_loads::PageLoads>::default();
@@ -1113,9 +1131,19 @@ impl SidecarBrowserEngine {
                                                 handler(event);
                                             }
                                         }
+                                        "popup_window" => {
+                                            if let Some(event) = PopupWindowEvent::parse(event, &val) {
+                                                popup_windows::queue(&popup_windows_bg, event);
+                                            }
+                                        }
                                         // NOTE O-browser14: ordered navigation notifications.
                                         "nav" => {
-                                            if let Some((tab_id, event)) = EngineNavEvent::from_params(&val) {
+                                            if let Some(event) = PopupWindowEvent::parse(event, &val) {
+                                                popup_windows::queue(&popup_windows_bg, event);
+                                            }
+                                            if let Some((tab_id, event)) = EngineNavEvent::from_params(&val)
+                                                .filter(|(id, _)| !popup_windows::is_popup_window(id))
+                                            {
                                                 loads_bg.heard(&tab_id, &event);
                                                 let mut navs = navs_bg.lock().unwrap_or_else(|e| e.into_inner());
                                                 let queue = navs.entry(tab_id).or_default();
@@ -1169,6 +1197,7 @@ impl SidecarBrowserEngine {
                 .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
             // They were the old process's pages'.
             self.favicons.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.popup_windows.lock().unwrap_or_else(|e| e.into_inner()).clear();
             *guard = Some(SidecarProcess { child, stdin, waiters, loads });
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -1573,6 +1602,18 @@ impl BrowserEngine for SidecarBrowserEngine {
         std::mem::take(&mut *self.popups.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    fn take_popup_window_events(&self) -> Vec<PopupWindowEvent> {
+        std::mem::take(&mut *self.popup_windows.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn close_popup_window(&self, popup_id: &str) {
+        self.popup_window_command("close_popup", popup_id);
+    }
+
+    fn stop_popup_window(&self, popup_id: &str) {
+        self.popup_window_command("stop_popup", popup_id);
+    }
+
     fn latest_page_update(&self, tab_id: &str) -> Option<EnginePageUpdate> {
         self.page_updates.lock().ok()?.get(tab_id).cloned()
     }
@@ -1871,6 +1912,8 @@ pub struct BrowserService {
     bot_tabs: Mutex<HashMap<String, crate::bot_boundary::BotTabState>>,
     /// How much of each tab nobody looks at stays in memory.
     residency: tab_residency::TabResidencies,
+    /// The windows pages opened with a size of their own.
+    popup_windows: Mutex<popup_windows::PopupWindows>,
 }
 
 /// NOTE O-browser14 (test seam): a held navigate command deadline
@@ -2074,6 +2117,7 @@ impl BrowserService {
             load_waiters: Mutex::new(HashMap::new()),
             bot_tabs: Mutex::new(HashMap::new()),
             residency: tab_residency::TabResidencies::default(),
+            popup_windows: Mutex::default(),
             throttling: Mutex::new(HashMap::new()),
             recording_leases: Mutex::new(HashMap::new()),
             recording_deadlines: Mutex::new(HashMap::new()),
@@ -3212,6 +3256,7 @@ impl BrowserService {
         if let Some(preview) = self.preview_navigations.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id) {
             preview.release();
         }
+        self.forget_popup_windows(tab_id);
         if !opening {
             drop(self.engine().close_page(tab_id));
         }
