@@ -141,7 +141,17 @@ class AidenBotRoutineNotificationDelivery(
  * while the app is foregrounded (scheduled-list refreshes). The persisted
  * cursor + delivered-id set make duplicate and replayed runs idempotent.
  */
-class AidenScheduledRunNotifier(context: Context) {
+class AidenScheduledRunNotifier(
+    context: Context,
+    private val preferencesProvider: () -> AidenNotificationPreferences = {
+        (context.applicationContext as? AidenOnTheGoApp)
+            ?.container
+            ?.notificationPreferencesStore
+            ?.preferences
+            ?.value
+            ?: AidenNotificationPreferences()
+    }
+) {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val notificationManager =
@@ -156,6 +166,7 @@ class AidenScheduledRunNotifier(context: Context) {
     }
 
     suspend fun deliver(instanceId: String, client: AidenRemoteClient) {
+        if (!preferencesProvider().finishedRunsEnabled) return
         if (!notificationsEnabled()) return
         val cursorKey = "cursor_$instanceId"
         val deliveredKey = "delivered_$instanceId"
@@ -233,6 +244,7 @@ class AidenScheduledRunNotifier(context: Context) {
      * foreground and when Bots home refreshes; a Mac without `bot-proactive-v1` is never asked.
      */
     suspend fun deliverBotRoutines(coordinator: AidenRemoteCoordinator) {
+        if (!botRoutineNotificationsAllowed(preferencesProvider())) return
         if (coordinator.serverInfo.value?.supportsBotProactive != true) return
         val client = coordinator.client.value ?: return
         val instanceId = coordinator.activeInstanceId ?: return
@@ -249,6 +261,7 @@ class AidenScheduledRunNotifier(context: Context) {
     }
 
     private fun postBotRoutine(instanceId: String, item: AidenBotRoutineNotification): Boolean {
+        if (!botRoutineNotificationsAllowed(preferencesProvider())) return false
         val routineName = displaySafe(item.routineName, 120)
         val preview = displaySafe(item.preview, 200)
         val body = if (preview.isEmpty()) routineName
@@ -270,6 +283,7 @@ class AidenScheduledRunNotifier(context: Context) {
      * opens the Bot's chat.
      */
     fun postBotHandoff(instanceId: String, botId: String, botName: String, handoff: AidenBotHandoff): Boolean {
+        if (!preferencesProvider().approvalsAndQuestionsEnabled) return false
         if (!notificationsEnabled()) return false
         val link = AidenDeepLink.botChatUrl(botId, instanceId) ?: return false
         val body = appContext.getString(
@@ -284,7 +298,8 @@ class AidenScheduledRunNotifier(context: Context) {
             link = link,
             setViewAction = true,
             bigText = false,
-            onlyAlertOnce = true
+            onlyAlertOnce = true,
+            lockScreenStatus = AgentRunActivityStatus.WAITING_FOR_ANSWER
         )
     }
 
@@ -314,8 +329,10 @@ class AidenScheduledRunNotifier(context: Context) {
         link: String? = null,
         setViewAction: Boolean = false,
         bigText: Boolean = true,
-        onlyAlertOnce: Boolean = false
+        onlyAlertOnce: Boolean = false,
+        lockScreenStatus: AgentRunActivityStatus = AgentRunActivityStatus.COMPLETE
     ): Boolean {
+        val preferences = preferencesProvider()
         val intent = Intent(appContext, MainActivity::class.java).apply {
             if (setViewAction) action = Intent.ACTION_VIEW
             link?.let { data = it.toUri() }
@@ -335,6 +352,29 @@ class AidenScheduledRunNotifier(context: Context) {
             .setAutoCancel(true)
         if (bigText) builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
         if (onlyAlertOnce) builder.setOnlyAlertOnce(true)
+        if (preferences.hideSensitiveOnLockScreen) {
+            val summary = lockScreenNotificationSummary(
+                preferences = preferences,
+                title = title,
+                body = body,
+                status = lockScreenStatus,
+                resolve = { appContext.getString(it) }
+            )
+            val publicVersion = NotificationCompat.Builder(appContext, AidenOnTheGoApp.SCHEDULED_RUNS_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(summary.title)
+                .setContentText(summary.text)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(onlyAlertOnce)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build()
+            builder
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+        } else {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        }
         val notification = builder.build()
         return try {
             if (tag != null) notificationManager.notify(tag, id, notification)
@@ -356,6 +396,32 @@ class AidenScheduledRunNotifier(context: Context) {
 
         fun botHandoffTag(instanceId: String, botId: String, waitId: String): String =
             "aiden.bot-handoff.$instanceId.$botId.$waitId"
+
+        /** Bot routine notifications are suppressed when the person turned that category off. */
+        internal fun botRoutineNotificationsAllowed(preferences: AidenNotificationPreferences): Boolean =
+            preferences.botRoutinesEnabled
+
+        /**
+         * Lock-screen content for scheduled, Bot routine and Bot hand-off notifications.
+         * With hiding enabled the public version never carries Bot, routine, task or preview text.
+         */
+        internal fun lockScreenNotificationSummary(
+            preferences: AidenNotificationPreferences,
+            title: String,
+            body: String,
+            status: AgentRunActivityStatus,
+            resolve: (Int) -> String
+        ): AidenPublicNotificationSummary =
+            if (preferences.hideSensitiveOnLockScreen) {
+                aidenRedactedPublicSummary(
+                    status = status,
+                    sessionTitle = title,
+                    responseExcerpt = body,
+                    resolve = resolve
+                )
+            } else {
+                AidenPublicNotificationSummary(title = title, text = body)
+            }
 
         /** Lock-screen display text: bounded and free of control/bidi characters. */
         fun displaySafe(value: String, limit: Int): String = buildString {

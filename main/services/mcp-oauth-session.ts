@@ -447,6 +447,85 @@ export function sameMcpOAuthIssuer(left: string | undefined, right: string | und
 }
 
 /**
+ * Directional Microsoft Entra multi-tenant issuer template match.
+ * Accepts `templateIssuer` (e.g. `https://login.microsoftonline.com/{tenantid}/v2.0`)
+ * against `concreteIssuer` (e.g. `https://login.microsoftonline.com/organizations/v2.0`
+ * or a resolved tenant GUID) only when both share the same origin, have no credentials,
+ * query, or hash, match trailing-slash form, have literal `{tenantid}` as the template's
+ * first path segment, have a valid non-empty concrete first segment, and match all
+ * remaining path segments exactly.
+ */
+export function matchesMcpOAuthTenantTemplate(
+  templateIssuer: string | undefined,
+  concreteIssuer: string | undefined,
+): boolean {
+  if (templateIssuer === undefined || concreteIssuer === undefined) return false;
+  if (
+    templateIssuer.includes("?") ||
+    templateIssuer.includes("#") ||
+    concreteIssuer.includes("?") ||
+    concreteIssuer.includes("#")
+  ) {
+    return false;
+  }
+  let templateUrl: URL;
+  let concreteUrl: URL;
+  try {
+    templateUrl = new URL(templateIssuer);
+    concreteUrl = new URL(concreteIssuer);
+  } catch {
+    return false;
+  }
+  if (
+    templateUrl.origin !== concreteUrl.origin ||
+    templateUrl.username ||
+    templateUrl.password ||
+    concreteUrl.username ||
+    concreteUrl.password ||
+    templateUrl.search ||
+    templateUrl.hash ||
+    concreteUrl.search ||
+    concreteUrl.hash
+  ) {
+    return false;
+  }
+  const templateTrailingSlash = templateUrl.pathname.endsWith("/");
+  const concreteTrailingSlash = concreteUrl.pathname.endsWith("/");
+  if (templateTrailingSlash !== concreteTrailingSlash) return false;
+  const templatePath = templateTrailingSlash
+    ? templateUrl.pathname.slice(1, -1)
+    : templateUrl.pathname.slice(1);
+  const concretePath = concreteTrailingSlash
+    ? concreteUrl.pathname.slice(1, -1)
+    : concreteUrl.pathname.slice(1);
+  const templateSegments = templatePath.split("/");
+  const concreteSegments = concretePath.split("/");
+  if (templateSegments.length !== concreteSegments.length) return false;
+  let decodedTemplateFirst: string;
+  let decodedConcreteFirst: string;
+  try {
+    decodedTemplateFirst = decodeURIComponent(templateSegments[0]);
+    decodedConcreteFirst = decodeURIComponent(concreteSegments[0]);
+  } catch {
+    return false;
+  }
+  if (decodedTemplateFirst !== "{tenantid}") return false;
+  if (
+    !decodedConcreteFirst ||
+    decodedConcreteFirst === "{tenantid}" ||
+    decodedConcreteFirst === "." ||
+    decodedConcreteFirst === ".." ||
+    /[\\/{}%]/u.test(decodedConcreteFirst)
+  ) {
+    return false;
+  }
+  for (let i = 1; i < templateSegments.length; i += 1) {
+    if (templateSegments[i] !== concreteSegments[i]) return false;
+  }
+  return true;
+}
+
+/**
  * Step-up scopes a server demanded with `403 insufficient_scope`. Background
  * connections cannot open a browser, and the SDK keeps the challenge only on
  * the transport, so the next interactive Settings authorization would start
@@ -566,7 +645,10 @@ export class McpOAuthAuthorizationFlow {
       ]) {
         if (endpoint !== undefined) parseMcpOAuthEndpointUrl(endpoint, this.serviceUrl);
       }
-      if (!sameMcpOAuthIssuer(metadata.issuer, state.authorizationServerUrl)) {
+      if (
+        !sameMcpOAuthIssuer(metadata.issuer, state.authorizationServerUrl) &&
+        !matchesMcpOAuthTenantTemplate(metadata.issuer, state.authorizationServerUrl)
+      ) {
         throw new Error("OAuth metadata issuer does not match the selected authorization server.");
       }
     }
@@ -632,7 +714,9 @@ export class McpOAuthAuthorizationFlow {
     if (
       issuers.length > 1 ||
       (this.issuerRequired && issuers.length !== 1) ||
-      (issuers.length === 1 && !sameMcpOAuthIssuer(issuers[0], this.expectedIssuer))
+      (issuers.length === 1 &&
+        !sameMcpOAuthIssuer(issuers[0], this.expectedIssuer) &&
+        !matchesMcpOAuthTenantTemplate(this.expectedIssuer, issuers[0]))
     ) {
       throw new Error("Invalid OAuth callback issuer.");
     }

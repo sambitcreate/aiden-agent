@@ -25,7 +25,10 @@ test("shows the saved preference and saves a new one", async () => {
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("option", { name: "Ask each time" }));
   await flush();
-  assert.deepEqual(last(calls), { channel: "browser:set-link-preference", args: ["ask"] });
+  assert.deepEqual(last(calls), {
+    channel: "browser:set-link-preference",
+    args: ["ask"],
+  });
   assert.match(
     screen.getByRole("combobox", { name: "Open links in" }).textContent ?? "",
     /Ask each time/,
@@ -39,7 +42,10 @@ test("a link-preference broadcast updates the shown choice without a reload", as
   });
   render(<LinksSettings />);
   await flush();
-  emitBotTestNotification("browser:event", { type: "link-preference", linkOpening: "external" });
+  emitBotTestNotification("browser:event", {
+    type: "link-preference",
+    linkOpening: "external",
+  });
   await flush();
   assert.match(
     screen.getByRole("combobox", { name: "Open links in" }).textContent ?? "",
@@ -47,22 +53,32 @@ test("a link-preference broadcast updates the shown choice without a reload", as
   );
 });
 
-test("a failed save restores the previous choice", async () => {
+test("a failed save restores the previous choice and offers Retry and Dismiss in SettingsSaveBanner", async () => {
+  let shouldFail = true;
   installBotTestIpc({
     "browser:link-preference": () => "browser",
-    "browser:set-link-preference": () => {
-      throw new Error("disk full");
+    "browser:set-link-preference": (value) => {
+      if (shouldFail) throw new Error("disk full");
+      return value;
     },
   });
   render(<LinksSettings />);
   await flush();
-  fireEvent.click(screen.getByRole("combobox", { name: "Open links in" }));
+  const trigger = screen.getByRole("combobox", { name: "Open links in" });
+  fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("option", { name: "System browser" }));
   await flush();
-  assert.match(
-    screen.getByRole("combobox", { name: "Open links in" }).textContent ?? "",
-    /Aiden browser/,
-  );
+  assert.match(trigger.textContent ?? "", /Aiden browser/);
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Could not save Open links in\./u);
+  assert.match(alert.textContent ?? "", /disk full/u);
+  assert.equal((trigger as HTMLButtonElement).disabled, false);
+
+  shouldFail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await flush();
+  assert.equal(screen.queryByRole("alert"), null);
+  assert.match(trigger.textContent ?? "", /System browser/);
 });
 
 test("embedded chat link control follows a newer broadcast while its first read is pending", async () => {
@@ -74,7 +90,10 @@ test("embedded chat link control follows a newer broadcast while its first read 
       }),
   });
   render(<LinksSettings embedded />);
-  emitBotTestNotification("browser:event", { type: "link-preference", linkOpening: "external" });
+  emitBotTestNotification("browser:event", {
+    type: "link-preference",
+    linkOpening: "external",
+  });
   await flush();
   finish("ask");
   await flush();
@@ -84,7 +103,10 @@ test("embedded chat link control follows a newer broadcast while its first read 
   );
 });
 
-function recordScrolls(): { scrolls: ScrollIntoViewOptions[]; restore: () => void } {
+function recordScrolls(): {
+  scrolls: ScrollIntoViewOptions[];
+  restore: () => void;
+} {
   const scrolls: ScrollIntoViewOptions[] = [];
   const original = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = function (options) {
@@ -99,7 +121,10 @@ function recordScrolls(): { scrolls: ScrollIntoViewOptions[]; restore: () => voi
 }
 
 /** Settings' scrollport, where Chromium would center the Links row at `middle`. */
-function scrollport(middle: number): { port: HTMLDivElement; restore: () => void } {
+function scrollport(middle: number): {
+  port: HTMLDivElement;
+  restore: () => void;
+} {
   const port = document.createElement("div");
   port.style.overflowY = "auto";
   document.body.append(port);

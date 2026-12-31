@@ -43,8 +43,6 @@ interface SourceLine {
 }
 
 const PROSE_WORD_GROUP_MIN = 72;
-const SENTENCE_ENDERS = new Set([".", "!", "?", "…"]);
-const TRAILING_CLOSERS = new Set(['"', "'", ")", "]", "”", "’"]);
 const AMBIGUOUS_LINE_START = /^[\s]*[#>\-*+`|=]/u;
 const ORDERED_LIST_START = /^[\s]*\d+[.)]?(?:\s|$)/u;
 const LIST_LINE = /^[\s]*(?:[-*+]|\d+[.)])\s+/u;
@@ -107,60 +105,395 @@ function unambiguousOpenProse(line: string): boolean {
   return true;
 }
 
-function stripProtectedInlineMarkdown(value: string): { value: string; balanced: boolean } {
-  let candidate = "";
-  let index = 0;
-  while (index < value.length) {
-    const character = value[index]!;
-    if (character === "\\") {
-      candidate += "  ";
-      index += Math.min(2, value.length - index);
-      continue;
-    }
-    if (character === "`") {
-      let runLength = 1;
-      while (value[index + runLength] === "`") runLength += 1;
-      const marker = "`".repeat(runLength);
-      const closing = value.indexOf(marker, index + runLength);
-      if (closing < 0) return { value: candidate, balanced: false };
-      candidate += " ".repeat(closing + runLength - index);
-      index = closing + runLength;
-      continue;
-    }
-    if (character === "$") {
-      const runLength = value[index + 1] === "$" ? 2 : 1;
-      const marker = "$".repeat(runLength);
-      const closing = value.indexOf(marker, index + runLength);
-      if (closing >= 0) {
-        candidate += " ".repeat(closing + runLength - index);
-        index = closing + runLength;
-        continue;
-      }
-      if (runLength === 2) return { value: candidate, balanced: false };
-    }
-    candidate += character;
-    index += 1;
+const UNICODE_WORD_CHAR = /^[\p{L}\p{N}]$/u;
+
+function isWordCodePoint(codePoint: number): boolean {
+  if (codePoint < 128) {
+    return (
+      (codePoint >= 48 && codePoint <= 57) ||
+      (codePoint >= 65 && codePoint <= 90) ||
+      (codePoint >= 97 && codePoint <= 122)
+    );
   }
-  return { value: candidate, balanced: true };
+  return UNICODE_WORD_CHAR.test(String.fromCodePoint(codePoint));
 }
 
-function inlineMarkupBalanced(value: string): boolean {
-  const protectedMarkdown = stripProtectedInlineMarkdown(value);
-  if (!protectedMarkdown.balanced) return false;
-  let candidate = protectedMarkdown.value.replace(/(?<=[\p{L}\p{N}])[*_](?=[\p{L}\p{N}])/gu, "");
-  for (const token of ["**", "__", "~~"]) {
-    const pieces = candidate.split(token);
-    if ((pieces.length - 1) % 2 !== 0) return false;
-    candidate = pieces.join("");
+function isWhitespaceCode(code: number, text: string, index: number): boolean {
+  if (code === 32 || code === 9 || code === 10 || code === 13) return true;
+  if (code < 128) return code === 11 || code === 12;
+  return /\s/u.test(text[index]!);
+}
+
+function isSentenceEnderCode(code: number): boolean {
+  return code === 46 || code === 33 || code === 63 || code === 0x2026;
+}
+
+function isTrailingCloserCode(code: number): boolean {
+  return (
+    code === 34 || code === 39 || code === 41 || code === 93 || code === 0x201d || code === 0x2019
+  );
+}
+
+interface InlineBalanceSnapshot {
+  stage1PrevWord: boolean;
+  stage1PendingDelim: "" | "*" | "_";
+  stage2PendingStar: boolean;
+  doubleStarOdd: boolean;
+  stage3PendingUnderscore: boolean;
+  doubleUnderscoreOdd: boolean;
+  stage4PendingTilde: boolean;
+  doubleTildeOdd: boolean;
+  singleStarOdd: boolean;
+  singleUnderscoreOdd: boolean;
+  bracketBalance: number;
+  parenBalance: number;
+  hasCloseBracketOpenParen: boolean;
+  stage5PrevCloseBracket: boolean;
+}
+
+/**
+ * Incremental O(1)-per-character tracker for inline Markdown balance across the
+ * open prose slice `text[currentStart .. index]`. Mirrors protected spans
+ * (backslash escapes, multi-backtick code, `$...$`/`$$...$$` math), intra-word
+ * `*`/`_` stripping, sequential `**`/`__`/`~~` removal, single `*`/`_` parity,
+ * and `[`/`]`/`](`/`(`/`)` balance so whitespace checks run in O(1).
+ */
+class InlineBalanceTracker {
+  private skipNextChar = false;
+  private skipLowSurrogate = false;
+  private backtickOpenTarget = 0;
+  private backtickOpeningRemaining = 0;
+  private backtickClosingRun = 0;
+  private doubleDollarOpen = false;
+  private doubleDollarOpeningSkip = false;
+  private doubleDollarClosingSeen = false;
+  private pendingDollarEnd = -1;
+  private pendingDollarSnapshot: InlineBalanceSnapshot | null = null;
+
+  private stage1PrevWord = false;
+  private stage1PendingDelim: "" | "*" | "_" = "";
+  private stage2PendingStar = false;
+  private doubleStarOdd = false;
+  private stage3PendingUnderscore = false;
+  private doubleUnderscoreOdd = false;
+  private stage4PendingTilde = false;
+  private doubleTildeOdd = false;
+  private singleStarOdd = false;
+  private singleUnderscoreOdd = false;
+  private bracketBalance = 0;
+  private parenBalance = 0;
+  private hasCloseBracketOpenParen = false;
+  private stage5PrevCloseBracket = false;
+
+  reset(): void {
+    this.skipNextChar = false;
+    this.skipLowSurrogate = false;
+    this.backtickOpenTarget = 0;
+    this.backtickOpeningRemaining = 0;
+    this.backtickClosingRun = 0;
+    this.doubleDollarOpen = false;
+    this.doubleDollarOpeningSkip = false;
+    this.doubleDollarClosingSeen = false;
+    this.pendingDollarEnd = -1;
+    this.pendingDollarSnapshot = null;
+
+    this.stage1PrevWord = false;
+    this.stage1PendingDelim = "";
+    this.stage2PendingStar = false;
+    this.doubleStarOdd = false;
+    this.stage3PendingUnderscore = false;
+    this.doubleUnderscoreOdd = false;
+    this.stage4PendingTilde = false;
+    this.doubleTildeOdd = false;
+    this.singleStarOdd = false;
+    this.singleUnderscoreOdd = false;
+    this.bracketBalance = 0;
+    this.parenBalance = 0;
+    this.hasCloseBracketOpenParen = false;
+    this.stage5PrevCloseBracket = false;
   }
-  for (const token of ["*", "_"]) {
-    if ((candidate.split(token).length - 1) % 2 !== 0) return false;
+
+  private captureSnapshot(): InlineBalanceSnapshot {
+    return {
+      stage1PrevWord: this.stage1PrevWord,
+      stage1PendingDelim: this.stage1PendingDelim,
+      stage2PendingStar: this.stage2PendingStar,
+      doubleStarOdd: this.doubleStarOdd,
+      stage3PendingUnderscore: this.stage3PendingUnderscore,
+      doubleUnderscoreOdd: this.doubleUnderscoreOdd,
+      stage4PendingTilde: this.stage4PendingTilde,
+      doubleTildeOdd: this.doubleTildeOdd,
+      singleStarOdd: this.singleStarOdd,
+      singleUnderscoreOdd: this.singleUnderscoreOdd,
+      bracketBalance: this.bracketBalance,
+      parenBalance: this.parenBalance,
+      hasCloseBracketOpenParen: this.hasCloseBracketOpenParen,
+      stage5PrevCloseBracket: this.stage5PrevCloseBracket,
+    };
   }
-  if (candidate.split("[").length - 1 !== candidate.split("]").length - 1) return false;
-  if (candidate.includes("](")) {
-    if (candidate.split("(").length - 1 !== candidate.split(")").length - 1) return false;
+
+  private restoreSnapshot(snapshot: InlineBalanceSnapshot): void {
+    this.skipNextChar = false;
+    this.skipLowSurrogate = false;
+    this.backtickOpenTarget = 0;
+    this.backtickOpeningRemaining = 0;
+    this.backtickClosingRun = 0;
+    this.doubleDollarOpen = false;
+    this.doubleDollarOpeningSkip = false;
+    this.doubleDollarClosingSeen = false;
+
+    this.stage1PrevWord = snapshot.stage1PrevWord;
+    this.stage1PendingDelim = snapshot.stage1PendingDelim;
+    this.stage2PendingStar = snapshot.stage2PendingStar;
+    this.doubleStarOdd = snapshot.doubleStarOdd;
+    this.stage3PendingUnderscore = snapshot.stage3PendingUnderscore;
+    this.doubleUnderscoreOdd = snapshot.doubleUnderscoreOdd;
+    this.stage4PendingTilde = snapshot.stage4PendingTilde;
+    this.doubleTildeOdd = snapshot.doubleTildeOdd;
+    this.singleStarOdd = snapshot.singleStarOdd;
+    this.singleUnderscoreOdd = snapshot.singleUnderscoreOdd;
+    this.bracketBalance = snapshot.bracketBalance;
+    this.parenBalance = snapshot.parenBalance;
+    this.hasCloseBracketOpenParen = snapshot.hasCloseBracketOpenParen;
+    this.stage5PrevCloseBracket = snapshot.stage5PrevCloseBracket;
   }
-  return true;
+
+  advance(text: string, index: number, code: number): void {
+    if (
+      this.backtickOpenTarget === 0 &&
+      !this.doubleDollarOpen &&
+      !this.skipNextChar &&
+      !this.skipLowSurrogate &&
+      this.stage1PendingDelim === "" &&
+      !this.stage2PendingStar &&
+      !this.stage3PendingUnderscore &&
+      !this.stage4PendingTilde &&
+      !this.stage5PrevCloseBracket
+    ) {
+      if ((code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57)) {
+        this.stage1PrevWord = true;
+        return;
+      }
+      if (code === 32) {
+        this.stage1PrevWord = false;
+        return;
+      }
+    }
+
+    if (index === this.pendingDollarEnd) {
+      const snapshot = this.pendingDollarSnapshot!;
+      this.pendingDollarEnd = -1;
+      this.pendingDollarSnapshot = null;
+      this.restoreSnapshot(snapshot);
+      this.feedStage1(32, false);
+      return;
+    }
+
+    if (this.backtickOpenTarget > 0) {
+      if (this.backtickOpeningRemaining > 0) {
+        this.backtickOpeningRemaining -= 1;
+        return;
+      }
+      if (code === 96) {
+        this.backtickClosingRun += 1;
+        if (this.backtickClosingRun === this.backtickOpenTarget) {
+          this.backtickOpenTarget = 0;
+          this.backtickClosingRun = 0;
+          this.feedStage1(32, false);
+        }
+      } else {
+        this.backtickClosingRun = 0;
+      }
+      return;
+    }
+
+    if (this.doubleDollarOpen) {
+      if (this.doubleDollarOpeningSkip) {
+        this.doubleDollarOpeningSkip = false;
+        return;
+      }
+      if (code === 36) {
+        if (this.doubleDollarClosingSeen) {
+          this.doubleDollarOpen = false;
+          this.doubleDollarClosingSeen = false;
+          this.feedStage1(32, false);
+        } else {
+          this.doubleDollarClosingSeen = true;
+        }
+      } else {
+        this.doubleDollarClosingSeen = false;
+      }
+      return;
+    }
+
+    if (this.skipNextChar) {
+      this.skipNextChar = false;
+      return;
+    }
+
+    if (this.skipLowSurrogate) {
+      this.skipLowSurrogate = false;
+      return;
+    }
+
+    if (code === 92) {
+      this.feedStage1(32, false);
+      this.skipNextChar = true;
+      return;
+    }
+
+    if (code === 96) {
+      let runLength = 1;
+      while (index + runLength < text.length && text.charCodeAt(index + runLength) === 96) {
+        runLength += 1;
+      }
+      this.backtickOpenTarget = runLength;
+      this.backtickOpeningRemaining = runLength - 1;
+      this.backtickClosingRun = 0;
+      return;
+    }
+
+    if (code === 36) {
+      if (index + 1 < text.length && text.charCodeAt(index + 1) === 36) {
+        this.doubleDollarOpen = true;
+        this.doubleDollarOpeningSkip = true;
+        this.doubleDollarClosingSeen = false;
+        return;
+      }
+      const nextDollar = text.indexOf("$", index + 1);
+      if (nextDollar >= 0) {
+        this.pendingDollarSnapshot = this.captureSnapshot();
+        this.pendingDollarEnd = nextDollar;
+      }
+      this.feedStage1(36, false);
+      return;
+    }
+
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const nextCode = text.charCodeAt(index + 1);
+      if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+        const codePoint = ((code - 0xd800) << 10) + (nextCode - 0xdc00) + 0x10000;
+        this.skipLowSurrogate = true;
+        this.feedStage1(0, isWordCodePoint(codePoint));
+        return;
+      }
+    }
+
+    this.feedStage1(code, isWordCodePoint(code));
+  }
+
+  private feedStage1(code: number, isWord: boolean): void {
+    if (this.stage1PendingDelim !== "") {
+      if (isWord) {
+        this.stage1PendingDelim = "";
+        this.stage1PrevWord = true;
+        this.feedStage2(0);
+        return;
+      }
+      const delimCode = this.stage1PendingDelim === "*" ? 42 : 95;
+      this.stage1PendingDelim = "";
+      this.feedStage2(delimCode);
+    }
+
+    if ((code === 42 || code === 95) && this.stage1PrevWord) {
+      this.stage1PendingDelim = code === 42 ? "*" : "_";
+      this.stage1PrevWord = false;
+      return;
+    }
+
+    this.stage1PrevWord = isWord;
+    this.feedStage2(code);
+  }
+
+  private feedStage2(code: number): void {
+    if (code === 42) {
+      if (this.stage2PendingStar) {
+        this.stage2PendingStar = false;
+        this.doubleStarOdd = !this.doubleStarOdd;
+      } else {
+        this.stage2PendingStar = true;
+      }
+      return;
+    }
+    if (this.stage2PendingStar) {
+      this.stage2PendingStar = false;
+      this.feedStage3(42);
+    }
+    this.feedStage3(code);
+  }
+
+  private feedStage3(code: number): void {
+    if (code === 95) {
+      if (this.stage3PendingUnderscore) {
+        this.stage3PendingUnderscore = false;
+        this.doubleUnderscoreOdd = !this.doubleUnderscoreOdd;
+      } else {
+        this.stage3PendingUnderscore = true;
+      }
+      return;
+    }
+    if (this.stage3PendingUnderscore) {
+      this.stage3PendingUnderscore = false;
+      this.feedStage4(95);
+    }
+    this.feedStage4(code);
+  }
+
+  private feedStage4(code: number): void {
+    if (code === 126) {
+      if (this.stage4PendingTilde) {
+        this.stage4PendingTilde = false;
+        this.doubleTildeOdd = !this.doubleTildeOdd;
+      } else {
+        this.stage4PendingTilde = true;
+      }
+      return;
+    }
+    if (this.stage4PendingTilde) {
+      this.stage4PendingTilde = false;
+      this.feedStage5(126);
+    }
+    this.feedStage5(code);
+  }
+
+  private feedStage5(code: number): void {
+    if (code === 42) {
+      this.singleStarOdd = !this.singleStarOdd;
+      this.stage5PrevCloseBracket = false;
+    } else if (code === 95) {
+      this.singleUnderscoreOdd = !this.singleUnderscoreOdd;
+      this.stage5PrevCloseBracket = false;
+    } else if (code === 91) {
+      this.bracketBalance += 1;
+      this.stage5PrevCloseBracket = false;
+    } else if (code === 93) {
+      this.bracketBalance -= 1;
+      this.stage5PrevCloseBracket = true;
+    } else if (code === 40) {
+      this.parenBalance += 1;
+      if (this.stage5PrevCloseBracket) this.hasCloseBracketOpenParen = true;
+      this.stage5PrevCloseBracket = false;
+    } else if (code === 41) {
+      this.parenBalance -= 1;
+      this.stage5PrevCloseBracket = false;
+    } else {
+      this.stage5PrevCloseBracket = false;
+    }
+  }
+
+  isBalanced(): boolean {
+    if (this.backtickOpenTarget > 0 || this.doubleDollarOpen) return false;
+    if (this.doubleStarOdd || this.doubleUnderscoreOdd || this.doubleTildeOdd) return false;
+    const singleStarOdd =
+      this.singleStarOdd !== (this.stage1PendingDelim === "*" || this.stage2PendingStar);
+    const singleUnderscoreOdd =
+      this.singleUnderscoreOdd !==
+      (this.stage1PendingDelim === "_" || this.stage3PendingUnderscore);
+    if (singleStarOdd || singleUnderscoreOdd) return false;
+    if (this.bracketBalance !== 0) return false;
+    if (this.hasCloseBracketOpenParen && this.parenBalance !== 0) return false;
+    return true;
+  }
 }
 
 function proseUnits(
@@ -170,39 +503,40 @@ function proseUnits(
   forceFinalRemainder = false,
 ): StreamingRevealUnit[] {
   const units: StreamingRevealUnit[] = [];
+  const balance = new InlineBalanceTracker();
   let currentStart = 0;
   let pendingSentenceEnd = false;
 
   const emit = (end: number, force = false) => {
     if (end <= currentStart) return;
-    const value = text.slice(currentStart, end);
-    if (!force && !inlineMarkupBalanced(value)) return;
+    if (!force && !balance.isBalanced()) return;
     units.push({
       id: `prose-${start + currentStart}-${start + end}`,
-      text: value,
+      text: text.slice(currentStart, end),
       end: start + end,
     });
     currentStart = end;
     pendingSentenceEnd = false;
+    balance.reset();
   };
 
   for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
-    if (character === "\n") {
+    const code = text.charCodeAt(index);
+    balance.advance(text, index, code);
+    if (code === 10) {
       emit(index + 1);
       continue;
     }
-    if (/\s/u.test(character) && index + 1 - currentStart >= PROSE_WORD_GROUP_MIN) {
+    if (
+      isWhitespaceCode(code, text, index) &&
+      (index + 1 - currentStart >= PROSE_WORD_GROUP_MIN || pendingSentenceEnd)
+    ) {
       emit(index + 1);
       continue;
     }
-    if (/\s/u.test(character) && pendingSentenceEnd) {
-      emit(index + 1);
-      continue;
-    }
-    if (SENTENCE_ENDERS.has(character)) {
+    if (isSentenceEnderCode(code)) {
       pendingSentenceEnd = true;
-    } else if (!(pendingSentenceEnd && TRAILING_CLOSERS.has(character))) {
+    } else if (!(pendingSentenceEnd && isTrailingCloserCode(code))) {
       pendingSentenceEnd = false;
     }
   }
@@ -708,6 +1042,15 @@ function countLeadingSpaces(line: string): number {
   return count;
 }
 
+/** CommonMark blank lines consist solely of ASCII spaces and tabs (not U+00A0 NBSP). */
+function isAsciiBlankLine(line: string): boolean {
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charCodeAt(i);
+    if (ch !== 0x20 && ch !== 0x09) return false;
+  }
+  return true;
+}
+
 function opensFence(line: string): { char: string; length: number } | null {
   const match = FENCE_OPEN_RE.exec(line);
   if (!match) return null;
@@ -760,12 +1103,12 @@ function trySplitLooseList(
     const bodyEnd =
       rawBodyEnd > offset && blockText[rawBodyEnd - 1] === "\r" ? rawBodyEnd - 1 : rawBodyEnd;
     const body = blockText.slice(offset, bodyEnd);
-    const trimmed = body.trim();
+    const blank = isAsciiBlankLine(body);
     const current = items[items.length - 1];
 
     if (fence) {
       if (!current) return undefined;
-      if (!trimmed) {
+      if (blank) {
         current.lines.push("");
         offset = lineEnd;
         continue;
@@ -781,7 +1124,7 @@ function trySplitLooseList(
 
     if (inMathBlock) {
       if (!current) return undefined;
-      if (!trimmed) {
+      if (blank) {
         current.lines.push("");
         offset = lineEnd;
         continue;
@@ -795,7 +1138,7 @@ function trySplitLooseList(
       continue;
     }
 
-    if (!trimmed) {
+    if (blank) {
       if (current) {
         sawBlankSinceLastContent = true;
         if (closed) sawClosedBlankSinceLastContent = true;
@@ -924,7 +1267,8 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
     const bodyEnd =
       rawBodyEnd > offset && text[rawBodyEnd - 1] === "\r" ? rawBodyEnd - 1 : rawBodyEnd;
     const body = text.slice(offset, bodyEnd);
-    const trimmed = body.trim();
+    const blank = isAsciiBlankLine(body);
+    const trimmed = blank ? "" : body.trim();
 
     if (fence) {
       if (closesMarkdownFence(body, fence)) {
@@ -942,7 +1286,7 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       continue;
     }
 
-    if (!trimmed) {
+    if (blank) {
       if (closed && hasContentInBlock && pendingSplitEnd < 0) {
         pendingSplitEnd = lineEnd;
       }
@@ -950,11 +1294,16 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       continue;
     }
 
+    // Only treat a bullet-shaped thematic break (e.g. `* **` or `- --`) as a
+    // confirmed divider once its line is closed; while streaming an unclosed
+    // line like `* **Bold**`, `* **` can still become a bold bullet item.
+    const isConfirmedThematicBreak = closed && THEMATIC_BREAK_RE.test(body);
+
     if (pendingSplitEnd >= 0) {
-      const isThematicBreak = THEMATIC_BREAK_RE.test(body);
       const isListContinuation =
         blockContainsList &&
-        (INDENTED_CONTINUATION_RE.test(body) || (!isThematicBreak && LIST_ITEM_LINE_RE.test(body)));
+        (INDENTED_CONTINUATION_RE.test(body) ||
+          (!isConfirmedThematicBreak && LIST_ITEM_LINE_RE.test(body)));
       const isIndentedCodeContinuation =
         blockContainsIndentedCode && INDENTED_CODE_LINE_RE.test(body);
       if (isListContinuation || isIndentedCodeContinuation) {
@@ -1009,7 +1358,7 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       continue;
     }
 
-    if (!THEMATIC_BREAK_RE.test(body) && LIST_ITEM_LINE_RE.test(body)) {
+    if (!isConfirmedThematicBreak && LIST_ITEM_LINE_RE.test(body)) {
       blockContainsList = true;
     }
     if (INDENTED_CODE_LINE_RE.test(body)) {

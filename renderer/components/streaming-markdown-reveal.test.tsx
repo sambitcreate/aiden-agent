@@ -186,6 +186,11 @@ test("block-split Markdown and StreamingMarkdownReveal preserve exact CommonMark
     "- [x] Done\n\n- [ ] Todo\n\nAfter.",
     "- Dash\n\n* Star\n\nAfter.",
     "Before.\n\n    const a = 1;\n\n    const b = 2;\n\nAfter.",
+    "- first\n\u00a0\n- second",
+    "- first\n  \u00a0\n\n- second",
+    "Para 1\n\u00a0\nPara 2",
+    "* First\n\n* **Bold**\n\n* Third",
+    "* First\n\n* * *\n\nAfter.",
   ];
   for (const sample of paritySamples) {
     const singleDoc = renderToStaticMarkup(
@@ -227,12 +232,17 @@ test("block-split Markdown and StreamingMarkdownReveal preserve exact CommonMark
     (_, i) =>
       `${i + 1}. Reviewed https://github.com/org/repo/pull/${i + 1} and https://example.com/${i + 1}`,
   ).join("\n\n");
+  const bareWwwNotionBlocks = Array.from(
+    { length: 51 },
+    (_, i) => `Doc ${i + 1}: www.notion.so/workspace/Page-${i + 1}`,
+  ).join("\n\n");
 
-  for (const [label, sample, expectedRichLinks] of [
-    ["60 rich blocks", sixtyBlocks, 50],
-    ["straddling block at #50", straddlingBlocks, 50],
-    ["55 non-rich then 3 rich", nonRichThenRich, 3],
-    ["60-item loose list with 120 URLs", looseListWithSixtyUrls, 50],
+  for (const [label, sample, provider, expectedRichLinks] of [
+    ["60 rich blocks", sixtyBlocks, "github", 50],
+    ["straddling block at #50", straddlingBlocks, "github", 50],
+    ["55 non-rich then 3 rich", nonRichThenRich, "github", 3],
+    ["60-item loose list with 120 URLs", looseListWithSixtyUrls, "github", 50],
+    ["51 bare www. GFM autolinks", bareWwwNotionBlocks, "notion", 50],
   ] as const) {
     const singleDoc = renderToStaticMarkup(
       <div className="x">
@@ -246,7 +256,7 @@ test("block-split Markdown and StreamingMarkdownReveal preserve exact CommonMark
     assert.equal(inner(settledHtml), inner(singleDoc), `Rich Markdown parity: ${label}`);
     assert.equal(inner(revealHtml), inner(singleDoc), `Rich Reveal parity: ${label}`);
     assert.equal(
-      settledHtml.match(/data-rich-link-provider="github"/gu)?.length ?? 0,
+      settledHtml.match(new RegExp(`data-rich-link-provider="${provider}"`, "gu"))?.length ?? 0,
       expectedRichLinks,
       `Exact rich-link count: ${label}`,
     );

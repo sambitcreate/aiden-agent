@@ -306,6 +306,7 @@ test("Settings shows Voice, Speaking speed and Ribbon colours with the saved cho
     />,
   );
   assert.ok(screen.getByText("Voice and look"));
+  fireEvent.click(screen.getByRole("button", { name: /^Voice and look/u }));
   assert.equal(screen.getByRole("combobox", { name: "Live voice" }).textContent, "Kore · Firm");
   assert.equal(screen.getByRole("combobox", { name: "Live speaking speed" }).textContent, "1.5×");
   assert.equal(

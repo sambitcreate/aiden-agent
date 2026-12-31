@@ -47,30 +47,32 @@ class AidenStreamingMarkdownSplitterTest {
     }
 
     @Test
-    fun aStrayRunHoldsTheSealUntilTheNextRunClosesIt() {
+    fun inlineStrayRunsAreProseAndRealFencesHoldAcrossBlankLines() {
         val prose = "Line of prose.\n".repeat(450)
         val stray = "Type ``` to start a fence.\n\n"
-        val held = split(prose + stray + "More prose.\n\n".repeat(50) + "tail")
+        val proseOnly = split(prose + stray + "More prose.\n\n".repeat(50) + "tail")
 
-        // The renderer pairs the stray run with the next one, so nothing after it may seal.
-        assertTrue(held.stableChunks.isEmpty())
+        // Inline backticks are prose to the renderer, so the blank line may seal.
+        assertTrue(proseOnly.stableChunks.isNotEmpty())
+        assertEquals(Seam.BLANK_LINE, proseOnly.stableChunks.first().seam)
 
-        val closed = split(prose + stray + "More prose.\n\nThen ``` closes it.\nAfter\n\ntail")
-        assertEquals(Seam.CODE_FENCE, closed.stableChunks.single().seam)
-        assertEquals("After\n\ntail", closed.activeMarkdown)
+        val fenced = split(prose + "```kotlin\nval a = 1\n\nval b = 2\n```\nAfter")
+        assertEquals(Seam.CODE_FENCE, fenced.stableChunks.single().seam)
+        assertEquals("After", fenced.activeMarkdown)
     }
 
     @Test
-    fun tildeLinesAreProseToTheRendererSoABlankLineInsideThemSeals() {
-        // The opening line closes its own ~strike~ span, so none crosses the blank line.
-        val text = "~~~ text ~\n" + "Line of prose.\n".repeat(450) + "\n~~~\ntail"
+    fun tildeFencesHoldTheSealAcrossBlankLines() {
+        val prose = "Line of prose.\n".repeat(450)
+        for (opener in listOf("~~~", "~~~ text ~", "~~~text")) {
+            val text = "$opener\n" + prose + "\n~~~\ntail"
 
-        val segments = split(text)
+            val segments = split(text)
 
-        assertEquals(Seam.BLANK_LINE, segments.stableChunks.single().seam)
-        assertEquals("~~~\ntail", segments.activeMarkdown)
-        // A bare opener strikes through to the closing tildes in the renderer, so it holds the seal.
-        assertTrue(split("~~~text\n" + "Line of prose.\n".repeat(450) + "\n~~~\ntail").stableChunks.isEmpty())
+            assertEquals(Seam.CODE_FENCE, segments.stableChunks.single().seam)
+            assertEquals("tail", segments.activeMarkdown)
+            assertEquals(text.removeSuffix("tail"), segments.stableChunks.single().text)
+        }
     }
 
     @Test
@@ -91,7 +93,7 @@ class AidenStreamingMarkdownSplitterTest {
                 append(snippets[index++ % snippets.size])
             }
         }
-        val finalBlocks = CODE_BLOCK_REGEX.findAll(reply).map { it.range }.toList()
+        val finalBlocks = aidenFenceRanges(reply)
         val session = AidenStreamingMarkdownSplitter.Session()
         var sealed = 0
 
@@ -104,10 +106,10 @@ class AidenStreamingMarkdownSplitterTest {
             // Each piece renders the same code blocks as the whole text so far.
             var offset = 0
             val pieceBlocks = pieces.flatMap { piece ->
-                CODE_BLOCK_REGEX.findAll(piece).map { (it.range.first + offset)..(it.range.last + offset) }.toList()
+                aidenFenceRanges(piece).map { (it.first + offset)..(it.last + offset) }.toList()
                     .also { offset += piece.length }
             }
-            assertEquals(CODE_BLOCK_REGEX.findAll(shown).map { it.range }.toList(), pieceBlocks)
+            assertEquals(aidenFenceRanges(shown), pieceBlocks)
 
             // No seal sealed so far ever lands inside a block of the finished reply.
             for (chunk in segments.stableChunks.drop(1)) {
@@ -189,7 +191,7 @@ class AidenStreamingMarkdownSplitterTest {
 
     @Test
     fun anIndentedFenceWithTrailingWhitespaceKeepsItsBody() {
-        val fence = "   ```swift \t\n" + "let x = 1\n\n".repeat(700) + "\t```\t\n"
+        val fence = "   ```swift \t\n" + "let x = 1\n\n".repeat(700) + "   ```\t\n"
 
         val segments = split(fence + "tail")
 
@@ -235,6 +237,42 @@ class AidenStreamingMarkdownSplitterTest {
         }
 
         assertFalse(previous.isEmpty())
+    }
+
+
+    /** Closed fenced code block ranges, matching [AidenMarkdownParser] fence rules. */
+    private fun aidenFenceRanges(markdown: String): List<IntRange> {
+        val ranges = mutableListOf<IntRange>()
+        var openStart = -1
+        var openChar = ' '
+        var openLength = 0
+        var index = 0
+        while (index < markdown.length) {
+            val lineEnd = markdown.indexOf('\n', index).let { if (it < 0) markdown.length else it }
+            val line = markdown.substring(index, lineEnd)
+            val trimmedStart = line.trimStart()
+            val indent = line.length - trimmedStart.length
+            if (indent <= 3 && trimmedStart.isNotEmpty()) {
+                val char = trimmedStart[0]
+                if (char == '`' || char == '~') {
+                    var run = 0
+                    while (run < trimmedStart.length && trimmedStart[run] == char) run++
+                    val info = trimmedStart.substring(run)
+                    if (openStart < 0) {
+                        if (run >= 3 && !(char == '`' && info.contains('`'))) {
+                            openStart = index
+                            openChar = char
+                            openLength = run
+                        }
+                    } else if (char == openChar && run >= openLength && info.isBlank()) {
+                        ranges += openStart..(lineEnd - 1)
+                        openStart = -1
+                    }
+                }
+            }
+            index = if (lineEnd < markdown.length) lineEnd + 1 else markdown.length
+        }
+        return ranges
     }
 
     /** Each visible character with the inline styles the message renderer gives it, as one rendered document would show it. */

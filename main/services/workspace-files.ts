@@ -277,24 +277,40 @@ function toPortablePath(value: string): string {
   return value.split(path.sep).join("/");
 }
 
+const NUMERIC_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+
 function sortWorkspaceEntries(entries: WorkspaceFileEntry[]): void {
-  const byPath = new Map(entries.map((entry) => [entry.path, entry] as const));
-  const segments = new Map(entries.map((entry) => [entry.path, entry.path.split("/")] as const));
-  entries.sort((left, right) => {
-    const leftParts = segments.get(left.path) ?? [];
-    const rightParts = segments.get(right.path) ?? [];
+  if (entries.length <= 1) return;
+  const isDirectoryByPath = new Map<string, boolean>();
+  for (const entry of entries) {
+    isDirectoryByPath.set(entry.path, entry.kind === "directory");
+  }
+  const decorated = entries.map((entry) => {
+    const parts = entry.path.split("/");
+    const dirFlags = new Array<boolean>(parts.length);
+    let prefix = "";
+    for (let index = 0; index < parts.length; index += 1) {
+      prefix = index === 0 ? parts[0]! : `${prefix}/${parts[index]!}`;
+      dirFlags[index] = isDirectoryByPath.get(prefix) === true;
+    }
+    return { entry, parts, dirFlags };
+  });
+  decorated.sort((left, right) => {
+    const leftParts = left.parts;
+    const rightParts = right.parts;
     const sharedLength = Math.min(leftParts.length, rightParts.length);
     for (let index = 0; index < sharedLength; index += 1) {
       if (leftParts[index] === rightParts[index]) continue;
-      const leftNode = byPath.get(leftParts.slice(0, index + 1).join("/"));
-      const rightNode = byPath.get(rightParts.slice(0, index + 1).join("/"));
-      const leftDirectory = leftNode?.kind === "directory";
-      const rightDirectory = rightNode?.kind === "directory";
+      const leftDirectory = left.dirFlags[index];
+      const rightDirectory = right.dirFlags[index];
       if (leftDirectory !== rightDirectory) return leftDirectory ? -1 : 1;
-      return leftParts[index].localeCompare(rightParts[index], undefined, { numeric: true });
+      return NUMERIC_NAME_COLLATOR.compare(leftParts[index]!, rightParts[index]!);
     }
     return leftParts.length - rightParts.length;
   });
+  for (let index = 0; index < decorated.length; index += 1) {
+    entries[index] = decorated[index]!.entry;
+  }
 }
 
 function foldWorkspaceSegment(segment: string): string {
@@ -438,10 +454,7 @@ export async function listWorkspaceFiles(
     children.sort((left, right) => {
       const leftDirectory = left.isDirectory() ? 0 : 1;
       const rightDirectory = right.isDirectory() ? 0 : 1;
-      return (
-        leftDirectory - rightDirectory ||
-        left.name.localeCompare(right.name, undefined, { numeric: true })
-      );
+      return leftDirectory - rightDirectory || NUMERIC_NAME_COLLATOR.compare(left.name, right.name);
     });
 
     for (let childIndex = 0; childIndex < children.length; ) {

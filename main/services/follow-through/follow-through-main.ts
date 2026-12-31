@@ -280,7 +280,7 @@ export const chatSettlement = new ChatSettlement({
  */
 export const goalChecks = new GoalCheckRunner({
   run: async (record, signal) => {
-    const chat = await chatStore.get(record.chatId);
+    const chat = await chatStore.getMeta(record.chatId);
     const workspace = await configStore.getWorkspace(record.workspaceId);
     signal.throwIfAborted();
     if (
@@ -461,7 +461,7 @@ export async function startFollowThrough(): Promise<void> {
     const chatId = (entry as { chatId?: unknown } | null)?.chatId;
     if (typeof chatId !== "string" || eligibility.has(chatId)) continue;
     try {
-      eligibility.set(chatId, goalChatRefusal(await chatStore.get(chatId)) === undefined);
+      eligibility.set(chatId, goalChatRefusal(await chatStore.getMeta(chatId)) === undefined);
     } catch (error) {
       logger.warn(
         "follow-through",
@@ -485,7 +485,7 @@ export async function startFollowThrough(): Promise<void> {
   for (const follow of pullRequestFollows.all()) {
     if (follow.state !== "following") continue;
     try {
-      const chat = await chatStore.get(follow.chatId);
+      const chat = await chatStore.getMeta(follow.chatId);
       const workspace = chat?.workspaceId
         ? await configStore.getWorkspace(chat.workspaceId)
         : undefined;
@@ -615,7 +615,7 @@ async function configureFollowThrough(
 ): Promise<void> {
   const admission = chatConfiguration.admit(chatId);
   try {
-    const chat = await chatStore.get(chatId);
+    const chat = await chatStore.getMeta(chatId);
     if (
       !hostPlatformCapabilities().backgroundJobs ||
       !chat?.workspaceId ||
@@ -676,7 +676,7 @@ export async function runGoalCheck(
   command: string,
   signal: AbortSignal,
 ): Promise<GoalCheckResult> {
-  const chat = await chatStore.get(chatId);
+  const chat = await chatStore.getMeta(chatId);
   if (!chat?.workspaceId)
     return { kind: "stopped", summary: "This chat has no folder, so the check can't run." };
   return goalChecks.run({ chatId, workspaceId: chat.workspaceId, command }, signal);

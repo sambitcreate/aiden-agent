@@ -7,7 +7,7 @@
  *
  *   npm run build && npm run check:bundle-budget
  */
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -18,7 +18,7 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // About 3 % above the measured main-window initial JS closure after deferring
 // secondary surfaces. Raise it deliberately, with a reason in the PR, rather
 // than to make CI pass.
-export const MAIN_WINDOW_INITIAL_JS_BUDGET = Object.freeze({ raw: 2_400_000, gzip: 787_000 });
+export const MAIN_WINDOW_INITIAL_JS_BUDGET = Object.freeze({ raw: 2_375_000, gzip: 777_000 });
 export const FORBIDDEN_MAIN_WINDOW_INITIAL_CHUNKS = Object.freeze([/workspace-artifacts-view/iu]);
 
 const TAG = /<(script|link)\b[^>]*>/giu;
@@ -290,6 +290,126 @@ export function budgetViolations(
       .map((pattern) => `forbidden lazy chunk ${file.source} matches ${pattern}`);
   });
   return [...sizeViolations, ...chunkViolations];
+}
+
+const SOURCE_FILE_EXTENSIONS = [".ts", ".tsx", ".mts", ".js", ".mjs"];
+const SOURCE_FILE_PATTERN = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/iu;
+
+function scriptKindForPath(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".tsx") return ts.ScriptKind.TSX;
+  if (ext === ".jsx") return ts.ScriptKind.JSX;
+  if (ext === ".ts" || ext === ".mts" || ext === ".cts") return ts.ScriptKind.TS;
+  return ts.ScriptKind.JS;
+}
+
+function staticValueImportSpecifiers(sourceText, filePath) {
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindForPath(filePath),
+  );
+  const specifiers = [];
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      if (!ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
+      const clause = statement.importClause;
+      if (clause?.isTypeOnly) continue;
+      if (
+        clause &&
+        !clause.name &&
+        clause.namedBindings &&
+        ts.isNamedImports(clause.namedBindings) &&
+        clause.namedBindings.elements.length > 0 &&
+        clause.namedBindings.elements.every((element) => element.isTypeOnly)
+      ) {
+        continue;
+      }
+      specifiers.push(statement.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(statement)) {
+      if (!statement.moduleSpecifier || !ts.isStringLiteralLike(statement.moduleSpecifier)) {
+        continue;
+      }
+      if (statement.isTypeOnly) continue;
+      if (
+        statement.exportClause &&
+        ts.isNamedExports(statement.exportClause) &&
+        statement.exportClause.elements.length > 0 &&
+        statement.exportClause.elements.every((element) => element.isTypeOnly)
+      ) {
+        continue;
+      }
+      specifiers.push(statement.moduleSpecifier.text);
+    }
+  }
+  return specifiers;
+}
+
+async function isExistingFile(candidate) {
+  try {
+    return (await stat(candidate)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function resolveRelativeSourceModule(specifier, fromFile) {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
+  const cleaned = cleanSpecifierPath(specifier);
+  if (!cleaned) return null;
+  const base = path.resolve(path.dirname(fromFile), cleaned);
+  const candidates = [base];
+  if (/\.(?:mjs|js)$/iu.test(base)) {
+    const stem = base.replace(/\.(?:mjs|js)$/iu, "");
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`);
+  }
+  for (const ext of SOURCE_FILE_EXTENSIONS) candidates.push(`${base}${ext}`);
+  for (const ext of SOURCE_FILE_EXTENSIONS) candidates.push(path.join(base, `index${ext}`));
+  for (const candidate of candidates) {
+    if (SOURCE_FILE_PATTERN.test(candidate) && (await isExistingFile(candidate))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Walks static value imports and re-exports starting from `entryPaths`, ignoring
+ * type-only imports/exports and dynamic `import()` calls. Returns a map from
+ * each reachable POSIX path (relative to `rootDir`) to its shortest import chain.
+ */
+export async function collectStaticValueImportPaths(entryPaths, rootDir = repositoryRoot) {
+  const resolvedRoot = path.resolve(rootDir);
+  const toRelative = (filePath) => path.relative(resolvedRoot, filePath).split(path.sep).join("/");
+  const chains = new Map();
+  const queue = [];
+
+  for (const entry of entryPaths) {
+    const resolved = path.resolve(resolvedRoot, entry);
+    const relative = toRelative(resolved);
+    if (chains.has(relative)) continue;
+    const chain = [relative];
+    chains.set(relative, chain);
+    queue.push({ resolved, chain });
+  }
+
+  for (let index = 0; index < queue.length; index += 1) {
+    const { resolved, chain } = queue[index];
+    const sourceText = await readFile(resolved, "utf8");
+    for (const specifier of staticValueImportSpecifiers(sourceText, resolved)) {
+      const target = await resolveRelativeSourceModule(specifier, resolved);
+      if (!target) continue;
+      const relative = toRelative(target);
+      if (chains.has(relative)) continue;
+      const nextChain = [...chain, relative];
+      chains.set(relative, nextChain);
+      queue.push({ resolved: target, chain: nextChain });
+    }
+  }
+
+  return chains;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

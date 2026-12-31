@@ -505,6 +505,199 @@ test("memoryMetadataForChat reuses cached per-message entries across turns and r
   assert.notEqual(differentChat[0]?.id, initial[0]?.id);
 });
 
+test("memoryMetadataForChat matches Array.from on ASCII, astral emoji, and lone surrogates at the 512 boundary", () => {
+  const referenceBound = (value: string) => Array.from(value).slice(0, 512).join("");
+  const cases = [
+    "short ascii",
+    "a".repeat(512),
+    "a".repeat(512) + "overflow",
+    `${"a".repeat(511)}🚀tail`,
+    "🚀".repeat(600),
+    `${"a".repeat(510)}👨‍👩‍👧‍👦tail`,
+    `${"a".repeat(511)}\ud800tail`,
+    `${"a".repeat(511)}\udc00tail`,
+    `${"a".repeat(511)}\ud800\udc00tail`,
+  ];
+  for (let index = 0; index < cases.length; index += 1) {
+    const content = cases[index]!;
+    const docs = memoryMetadataForChat(
+      chat({
+        id: `boundary-chat-${index}`,
+        messages: [{ id: `m-${index}`, role: "user", content, createdAt: index + 1 }],
+      }),
+    );
+    assert.equal(docs.length, 1);
+    assert.equal(docs[0]?.text, referenceBound(content));
+  }
+
+  // Same message id mutating a trailing lone high surrogate at code point 512 into a full surrogate pair must invalidate the cache.
+  const chatId = "boundary-surrogate-mutation";
+  const loneHigh = `${"a".repeat(511)}\ud800tail`;
+  const paired = `${"a".repeat(511)}\ud800\udc00tail`;
+  const first = memoryMetadataForChat(
+    chat({
+      id: chatId,
+      messages: [{ id: "m-surr", role: "user", content: loneHigh, createdAt: 1 }],
+    }),
+  );
+  assert.equal(first[0]?.text, referenceBound(loneHigh));
+  const second = memoryMetadataForChat(
+    chat({ id: chatId, messages: [{ id: "m-surr", role: "user", content: paired, createdAt: 1 }] }),
+  );
+  assert.equal(second[0]?.text, referenceBound(paired));
+  assert.notEqual(second[0], first[0]);
+});
+
+test("memoryMetadataForChat handles >512 leading whitespace and content mutations across same message id", () => {
+  const chatId = "mutation-whitespace-chat";
+  const spaces600 = " ".repeat(600);
+  const ideographic600 = "\u3000".repeat(600);
+
+  // Whitespace-only > 512 chars emits no transcript document.
+  assert.deepEqual(
+    memoryMetadataForChat(
+      chat({
+        id: chatId,
+        messages: [{ id: "m-ws", role: "user", content: spaces600, createdAt: 1 }],
+      }),
+    ),
+    [],
+  );
+
+  // Appending non-whitespace past code point 512 on the same id must emit the 512-space prefix.
+  const withSignal = memoryMetadataForChat(
+    chat({
+      id: chatId,
+      messages: [{ id: "m-ws", role: "user", content: `${spaces600}signal`, createdAt: 1 }],
+    }),
+  );
+  assert.equal(withSignal.length, 1);
+  assert.equal(withSignal[0]?.text, " ".repeat(512));
+
+  // Changing non-whitespace tail past 512 keeps identical output and reuses the cached doc.
+  const withOtherSignal = memoryMetadataForChat(
+    chat({
+      id: chatId,
+      messages: [{ id: "m-ws", role: "user", content: `${spaces600}other`, createdAt: 1 }],
+    }),
+  );
+  assert.equal(withOtherSignal.length, 1);
+  assert.equal(withOtherSignal[0], withSignal[0]);
+
+  // Removing the non-whitespace tail must invalidate the cache and drop the transcript doc.
+  assert.deepEqual(
+    memoryMetadataForChat(
+      chat({
+        id: chatId,
+        messages: [{ id: "m-ws", role: "user", content: spaces600, createdAt: 1 }],
+      }),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    memoryMetadataForChat(
+      chat({
+        id: chatId,
+        messages: [{ id: "m-ws", role: "user", content: ideographic600, createdAt: 1 }],
+      }),
+    ),
+    [],
+  );
+
+  // Short (<512) message extended in-place on the same object reference must invalidate WeakMap cache.
+  const liveMessage: Chat["messages"][number] = {
+    id: "m-live",
+    role: "assistant",
+    content: "abc",
+    createdAt: 2,
+  };
+  const liveChat = chat({ id: "mutation-live-chat", messages: [liveMessage] });
+  const initialLive = memoryMetadataForChat(liveChat);
+  assert.equal(initialLive[0]?.text, "abc");
+
+  liveMessage.content = "abcdef";
+  const extendedLive = memoryMetadataForChat(liveChat);
+  assert.equal(extendedLive[0]?.text, "abcdef");
+  assert.notEqual(extendedLive[0], initialLive[0]);
+
+  // Exact 512-char content shortened to 511 must invalidate.
+  liveMessage.content = "x".repeat(512);
+  const atLimit = memoryMetadataForChat(liveChat);
+  assert.equal(atLimit[0]?.text, "x".repeat(512));
+
+  liveMessage.content = `${"x".repeat(512)}streaming-suffix`;
+  const beyondLimit = memoryMetadataForChat(liveChat);
+  assert.equal(beyondLimit[0], atLimit[0]);
+
+  liveMessage.content = "x".repeat(511);
+  const shortened = memoryMetadataForChat(liveChat);
+  assert.equal(shortened[0]?.text, "x".repeat(511));
+  assert.notEqual(shortened[0], atLimit[0]);
+
+  // Mutation within first 512 code points on a >512 message must invalidate.
+  liveMessage.content = `A${"y".repeat(600)}`;
+  const longA = memoryMetadataForChat(liveChat);
+  liveMessage.content = `B${"y".repeat(600)}`;
+  const longB = memoryMetadataForChat(liveChat);
+  assert.notEqual(longB[0], longA[0]);
+  assert.equal(longB[0]?.text, `B${"y".repeat(511)}`);
+});
+
+test("memoryMetadataForChat bounds large visual fallbackText and invalidates visual mutations", () => {
+  const largeFallback = `Summary ${"z".repeat(100_000)}`;
+  const makeVisualMessage = (fallbackText: string): Chat["messages"][number] => ({
+    id: "m-vis",
+    role: "assistant",
+    content: "Chart ready.",
+    createdAt: 10,
+    uiVisuals: [
+      {
+        version: 1,
+        kind: "ui",
+        id: "vis-large",
+        title: "Metrics",
+        catalogVersion: 1,
+        tree: { t: "Visual", k: "0" },
+        fallbackText,
+      },
+    ],
+  });
+
+  const first = memoryMetadataForChat(
+    chat({ id: "visual-mutation-chat", messages: [makeVisualMessage(largeFallback)] }),
+  );
+  const firstVisual = first.find((doc) => doc.sourceId === "vis-large");
+  assert.ok(firstVisual);
+  assert.equal(
+    firstVisual.text,
+    Array.from(`Visual Metrics. ${largeFallback}`).slice(0, 512).join(""),
+  );
+
+  // Mutating fallbackText only beyond 512 code points preserves output and reuses cached doc.
+  const tailChanged = memoryMetadataForChat(
+    chat({
+      id: "visual-mutation-chat",
+      messages: [makeVisualMessage(`${largeFallback}extra`)],
+    }),
+  );
+  assert.equal(
+    tailChanged.find((doc) => doc.sourceId === "vis-large"),
+    firstVisual,
+  );
+
+  // Mutating fallbackText within the first 512 code points invalidates and recomputes.
+  const headChanged = memoryMetadataForChat(
+    chat({
+      id: "visual-mutation-chat",
+      messages: [makeVisualMessage("Updated summary metrics.")],
+    }),
+  );
+  const updatedVisual = headChanged.find((doc) => doc.sourceId === "vis-large");
+  assert.ok(updatedVisual);
+  assert.notEqual(updatedVisual, firstVisual);
+  assert.equal(updatedVisual.text, "Visual Metrics. Updated summary metrics.");
+});
+
 test("recall_memory awaits pending background metadata sync via beforeRecall", async (t) => {
   const store = await fixture(t);
   const scope = memoryScopeForChat(chat());

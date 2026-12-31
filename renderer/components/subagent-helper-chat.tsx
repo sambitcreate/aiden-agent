@@ -62,6 +62,7 @@ import type {
   SubagentTranscriptV1,
 } from "../shared/subagent-transcript";
 import { ActivityFeed } from "./activity-feed";
+import { useOptionalEnvironmentActions } from "./environment-panel";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { AskUserQuestionRecap } from "./ask-user-question-recap";
 import { BrowserRecordingCard } from "./browser-recording-card";
@@ -196,19 +197,9 @@ interface HelperMessageProps {
 }
 
 function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps) {
+  const environmentActions = useOptionalEnvironmentActions();
   const timeline = subagentHelperTimeline(runId, index, entry, runState);
   const running = timeline.status === "running";
-  // Paint text already present when opening a mid-turn helper immediately; only
-  // subsequent streamed tokens wait on the reveal gate.
-  const messageKey = `${runId}:${index}`;
-  const [replayed, setReplayed] = React.useState(() => ({
-    key: messageKey,
-    length: entry.text.length,
-  }));
-  if (replayed.key !== messageKey) {
-    setReplayed({ key: messageKey, length: entry.text.length });
-  }
-  const replayedTextLength = replayed.key === messageKey ? replayed.length : entry.text.length;
   const rows = assistantPresentationRows(entry.text, timeline);
   if (!rows) {
     const activity = timeline.steps.length
@@ -219,7 +210,12 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
       : null;
     return (
       <>
-        <ActivityFeed timeline={activity} animate={running} />
+        <ActivityFeed
+          timeline={activity}
+          animate={running}
+          onOpenFile={environmentActions?.openFile}
+          onRevealFile={environmentActions?.revealFile}
+        />
         {timeline.steps.filter(isExtractionStep).map((step) => (
           <WebExtractRecap key={`extraction-${step.id}`} recap={step.extraction} />
         ))}
@@ -234,8 +230,6 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
             imageScope={runId}
             role="assistant"
             content={entry.text}
-            replayedTextLength={replayedTextLength}
-            streaming={running}
             showCopy={false}
           />
         ) : null}
@@ -261,6 +255,8 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
               key={row.key}
               timeline={activityTimelineFragment(timeline, row.steps)}
               animate={running}
+              onOpenFile={environmentActions?.openFile}
+              onRevealFile={environmentActions?.revealFile}
             />
           );
         }
@@ -270,8 +266,6 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
             imageScope={runId}
             role="assistant"
             content={row.content}
-            replayedTextLength={Math.max(0, replayedTextLength - row.startOffset)}
-            streaming={running}
             textClosed={rowIndex < rows.length - 1}
             showCopy={false}
           />

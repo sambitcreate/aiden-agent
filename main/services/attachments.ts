@@ -2,8 +2,10 @@
 // (for vision models); everything else is read as UTF-8 text and inlined as
 // context. Oversized files are rejected/truncated so we never bloat a chat.
 
+import { randomUUID } from "node:crypto";
 import * as fs from "fs/promises";
 import { constants as fsConstants } from "node:fs";
+import * as os from "node:os";
 import * as path from "path";
 import { hasExactKeys } from "../shared/guards.js";
 import type { Attachment } from "./types.js";
@@ -274,6 +276,55 @@ const CLIPBOARD_IMAGE_NAME: Record<CanonicalRasterImageMimeType, string> = {
   "image/heif": "Pasted image.heif",
 };
 
+const CLIPBOARD_IMAGE_EXT: Record<CanonicalRasterImageMimeType, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/bmp": ".bmp",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+};
+
+const STAGED_CLIPBOARD_MAX_FILES = 100;
+const STAGED_CLIPBOARD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function defaultClipboardImageTempDir(): string {
+  const uidSuffix = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+  return path.join(os.tmpdir(), `aiden-clipboard-images${uidSuffix}`);
+}
+
+function formatImagePathAttachmentText(filePath: string): string {
+  return `Image file path: ${filePath}`;
+}
+
+async function ensureSafeClipboardTempDir(dir: string): Promise<string> {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const stat = await fs.lstat(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error("Could not prepare a safe temporary folder for pasted images.");
+  }
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+    throw new Error("Could not prepare a safe temporary folder for pasted images.");
+  }
+  return dir;
+}
+
+function stagedTempWriteError(error: unknown): Error {
+  const code =
+    error && typeof error === "object" && "code" in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (code === "ENOSPC") {
+    return new Error("Not enough disk space to save the pasted image.");
+  }
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+    return new Error("Permission denied while saving the pasted image to temporary storage.");
+  }
+  if (error instanceof Error) return error;
+  return new Error("Could not save the pasted image to temporary storage.");
+}
+
 export function isImageAttachmentPath(filePath: string): boolean {
   return Boolean(IMAGE_MIME[path.extname(filePath).slice(1).toLowerCase()]);
 }
@@ -426,6 +477,7 @@ async function readOne(
   filePath: string,
   remainingBatchBytes: number,
   isActive: () => boolean,
+  includeImages: boolean,
   afterLexicalCapture?: (filePath: string) => void | Promise<void>,
   beforeOpen?: (filePath: string) => void | Promise<void>,
   beforeConsistencyCheck?: (filePath: string) => void | Promise<void>,
@@ -461,7 +513,7 @@ async function readOne(
       if (stat.size > MAX_IMAGE_BYTES) {
         throw new Error(`${name} is too large to attach (max 8 MB).`);
       }
-      if (stat.size > remainingBatchBytes) {
+      if (includeImages && stat.size > remainingBatchBytes) {
         throw new Error(
           `The selected attachments exceed the ${MAX_ATTACHMENT_BATCH_BYTES / 1024 / 1024} MB batch limit.`,
         );
@@ -477,6 +529,26 @@ async function readOne(
       if (!isActive()) throw new Error("The renderer document is no longer active.");
       if (!imageBytesMatchMime(buf, imageMime)) {
         throw new Error(`${name} doesn't match its image file type.`);
+      }
+      if (!includeImages) {
+        const text = formatImagePathAttachmentText(identity.openPath);
+        const inlineBytes = Buffer.byteLength(text, "utf8");
+        if (inlineBytes > remainingBatchBytes) {
+          throw new Error(
+            `The selected attachments exceed the ${MAX_ATTACHMENT_BATCH_BYTES / 1024 / 1024} MB batch limit.`,
+          );
+        }
+        return {
+          attachment: {
+            id: newId(),
+            name,
+            mimeType: "text/plain",
+            kind: "text",
+            size: inlineBytes,
+            text,
+          },
+          bytesRead: inlineBytes,
+        };
       }
       return {
         attachment: {
@@ -594,6 +666,8 @@ async function readOne(
 /** Read only paths returned directly by the main-owned native picker. */
 export interface PickedAttachmentReadOptions {
   isActive?: () => boolean;
+  /** When false, validated image files are attached as file-path text references. */
+  includeImages?: boolean;
   /** Production may narrow, but never widen, the fixed process limit. */
   maxBatchBytes?: number;
   /** Deterministic filesystem-race hook used only by tests. */
@@ -612,6 +686,7 @@ export async function readPickedAttachments(
     throw new Error(`Up to ${MAX_ATTACHMENTS_PER_MESSAGE} files can be attached to one message.`);
   }
   const isActive = options.isActive ?? (() => true);
+  const includeImages = options.includeImages ?? true;
   const maxBatchBytes = options.maxBatchBytes ?? MAX_ATTACHMENT_BATCH_BYTES;
   if (
     !Number.isSafeInteger(maxBatchBytes) ||
@@ -628,6 +703,7 @@ export async function readPickedAttachments(
       filePath,
       maxBatchBytes - bytesRead,
       isActive,
+      includeImages,
       options.afterLexicalCapture,
       options.beforeOpen,
       options.beforeConsistencyCheck,
@@ -737,4 +813,143 @@ export function readClipboardAttachments(
     validateClipboardAttachmentPayload(value, remainingSlots, remainingInlineBytes),
     isActive,
   );
+}
+
+export interface SweepClipboardTempImagesOptions {
+  tempDir?: string;
+  maxAgeMs?: number;
+  maxFiles?: number;
+  nowMs?: number;
+}
+
+/** Sweep expired or excess staged clipboard image files from the app-owned temp folder. */
+export async function sweepStaleClipboardTempImages(
+  options: SweepClipboardTempImagesOptions = {},
+): Promise<number> {
+  const tempDir = options.tempDir ?? defaultClipboardImageTempDir();
+  const maxAgeMs = options.maxAgeMs ?? STAGED_CLIPBOARD_MAX_AGE_MS;
+  const maxFiles = options.maxFiles ?? STAGED_CLIPBOARD_MAX_FILES;
+  const nowMs = options.nowMs ?? Date.now();
+
+  let dirStat: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    dirStat = await fs.lstat(tempDir);
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      return 0;
+    }
+    throw error;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0;
+  if (typeof process.getuid === "function" && dirStat.uid !== process.getuid()) return 0;
+
+  const entries = await fs.readdir(tempDir);
+  const kept: Array<{ filePath: string; mtimeMs: number }> = [];
+  let removed = 0;
+
+  for (const entry of entries) {
+    const filePath = path.join(tempDir, entry);
+    let stat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stat = await fs.lstat(filePath);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    if (nowMs - stat.mtimeMs > maxAgeMs) {
+      try {
+        await fs.unlink(filePath);
+        removed += 1;
+      } catch {
+        // Ignore concurrent removals.
+      }
+      continue;
+    }
+    kept.push({ filePath, mtimeMs: stat.mtimeMs });
+  }
+
+  if (kept.length > maxFiles) {
+    kept.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const excess = kept.slice(0, kept.length - maxFiles);
+    for (const item of excess) {
+      try {
+        await fs.unlink(item.filePath);
+        removed += 1;
+      } catch {
+        // Ignore concurrent removals.
+      }
+    }
+  }
+
+  return removed;
+}
+
+export interface StageClipboardAttachmentsOptions {
+  isActive?: () => boolean;
+  tempDir?: string;
+  maxAgeMs?: number;
+  maxFiles?: number;
+  onFileWritten?: (filePath: string) => void;
+}
+
+/**
+ * Stage validated clipboard images to a bounded app-owned temp folder with 0o600
+ * permissions and return file-path `text` attachments for non-vision models.
+ */
+export async function stageClipboardAttachmentsToTemp(
+  payload: ValidatedClipboardAttachmentPayload,
+  options: StageClipboardAttachmentsOptions = {},
+): Promise<Attachment[]> {
+  const isActive = options.isActive ?? (() => true);
+  const tempDir = options.tempDir ?? defaultClipboardImageTempDir();
+  const maxFiles = options.maxFiles ?? STAGED_CLIPBOARD_MAX_FILES;
+  const maxAgeMs = options.maxAgeMs ?? STAGED_CLIPBOARD_MAX_AGE_MS;
+
+  const validatedImages: Array<{ mimeType: CanonicalRasterImageMimeType; bytes: Buffer }> = [];
+  for (const image of payload.images) {
+    if (!isActive()) throw new Error("The renderer document is no longer active.");
+    const bytes = Buffer.from(image.bytes);
+    if (bytes.byteLength === 0 || !imageBytesMatchMime(bytes, image.mimeType)) {
+      throw new Error("Clipboard image bytes do not match the declared image type.");
+    }
+    validatedImages.push({ mimeType: image.mimeType, bytes });
+  }
+
+  const writtenPaths: string[] = [];
+  try {
+    const safeDir = await ensureSafeClipboardTempDir(tempDir);
+    const attachments: Attachment[] = [];
+
+    for (const image of validatedImages) {
+      if (!isActive()) throw new Error("The renderer document is no longer active.");
+      const ext = CLIPBOARD_IMAGE_EXT[image.mimeType];
+      const fileName = `pasted-${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
+      const filePath = path.join(safeDir, fileName);
+      await fs.writeFile(filePath, image.bytes, { mode: 0o600, flag: "wx" });
+      writtenPaths.push(filePath);
+      options.onFileWritten?.(filePath);
+      if (!isActive()) throw new Error("The renderer document is no longer active.");
+
+      const text = formatImagePathAttachmentText(filePath);
+      attachments.push({
+        id: newId(),
+        name: CLIPBOARD_IMAGE_NAME[image.mimeType],
+        mimeType: "text/plain",
+        kind: "text",
+        size: Buffer.byteLength(text, "utf8"),
+        text,
+      });
+    }
+
+    if (!isActive()) throw new Error("The renderer document is no longer active.");
+    await sweepStaleClipboardTempImages({
+      tempDir: safeDir,
+      maxAgeMs,
+      maxFiles: Math.max(maxFiles, writtenPaths.length),
+    }).catch(() => undefined);
+    return attachments;
+  } catch (error) {
+    await Promise.allSettled(writtenPaths.map((filePath) => fs.unlink(filePath)));
+    throw stagedTempWriteError(error);
+  }
 }

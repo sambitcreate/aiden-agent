@@ -90,15 +90,24 @@ interface MarkdownNode {
 const BLOCK_RICH_LINK_COUNT_CACHE_LIMIT = 512;
 const blockRichLinkCountCache = new Map<string, number>();
 
-function rememberBlockRichLinkCount(content: string, count: number): void {
+function richLinkCountMathVersionTag(content: string): number {
+  return contentMayContainMath(content) && markdownMathPlugins() ? markdownMathVersion() : 0;
+}
+
+function richLinkCountCacheKey(content: string, mathVersionTag: number): string {
+  return `${mathVersionTag}\0${content}`;
+}
+
+function rememberBlockRichLinkCount(content: string, mathVersionTag: number, count: number): void {
   if (content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return;
-  if (blockRichLinkCountCache.has(content)) {
-    blockRichLinkCountCache.delete(content);
+  const key = richLinkCountCacheKey(content, mathVersionTag);
+  if (blockRichLinkCountCache.has(key)) {
+    blockRichLinkCountCache.delete(key);
   } else if (blockRichLinkCountCache.size >= BLOCK_RICH_LINK_COUNT_CACHE_LIMIT) {
     const oldest = blockRichLinkCountCache.keys().next().value;
     if (oldest !== undefined) blockRichLinkCountCache.delete(oldest);
   }
-  blockRichLinkCountCache.set(content, count);
+  blockRichLinkCountCache.set(key, count);
 }
 
 function createRemarkRichLinkLimit(limit: number) {
@@ -123,7 +132,8 @@ function createRemarkRichLinkLimit(limit: number) {
       node.children?.forEach(visit);
     };
     visit(tree);
-    rememberBlockRichLinkCount(String(file.value), totalRichLinks);
+    const source = String(file.value);
+    rememberBlockRichLinkCount(source, richLinkCountMathVersionTag(source), totalRichLinks);
   };
 }
 
@@ -401,16 +411,16 @@ function renderSettledMarkdownTree(
 }
 
 const urlCandidateCountByBlock = new WeakMap<SplitMarkdownBlock, number>();
+const URL_CANDIDATE_RE = /:\/\/(?:www\.)?|www\./giu;
 
 function countUrlCandidates(text: string): number {
+  if (!text.includes("://") && !/www\./iu.test(text)) return 0;
   let count = 0;
-  let offset = 0;
-  while (true) {
-    const next = text.indexOf("://", offset);
-    if (next < 0) return count;
+  URL_CANDIDATE_RE.lastIndex = 0;
+  while (URL_CANDIDATE_RE.exec(text) !== null) {
     count += 1;
-    offset = next + 3;
   }
+  return count;
 }
 
 function getBlockUrlCandidates(block: SplitMarkdownBlock): number {
@@ -421,7 +431,7 @@ function getBlockUrlCandidates(block: SplitMarkdownBlock): number {
   return count;
 }
 
-function countBlockRichLinksDirect(text: string): number {
+function countBlockRichLinksDirect(text: string, mathTag: number): number {
   let totalRichLinks = 0;
   const countPlugin = () => (tree: MarkdownNode) => {
     const visit = (node: MarkdownNode) => {
@@ -437,8 +447,7 @@ function countBlockRichLinksDirect(text: string): number {
     };
     visit(tree);
   };
-  const needsMath = contentMayContainMath(text);
-  const math = needsMath ? markdownMathPlugins() : null;
+  const math = mathTag > 0 ? markdownMathPlugins() : null;
   ReactMarkdown({
     remarkPlugins: math ? [remarkGfm, math.remark, countPlugin] : [remarkGfm, countPlugin],
     rehypePlugins: NO_REHYPE_PLUGINS,
@@ -446,7 +455,7 @@ function countBlockRichLinksDirect(text: string): number {
     components,
     children: text,
   });
-  rememberBlockRichLinkCount(text, totalRichLinks);
+  rememberBlockRichLinkCount(text, mathTag, totalRichLinks);
   return totalRichLinks;
 }
 
@@ -454,12 +463,12 @@ function getOrCountBlockRichLinks(
   text: string,
   restricted: RestrictedMarkdown | undefined,
 ): number {
-  const cached = blockRichLinkCountCache.get(text);
+  const mathTag = richLinkCountMathVersionTag(text);
+  const cacheKey = richLinkCountCacheKey(text, mathTag);
+  const cached = blockRichLinkCountCache.get(cacheKey);
   if (cached !== undefined) return cached;
   if (!restricted && text.length <= MARKDOWN_BLOCK_CACHE_MAX_CHARS) {
-    const needsMath = contentMayContainMath(text);
-    const math = needsMath ? markdownMathPlugins() : null;
-    const mathTag = math ? markdownMathVersion() : 0;
+    const math = mathTag > 0 ? markdownMathPlugins() : null;
     const remarkPlugins = math ? [remarkGfm, math.remark, remarkRichLinkLimit] : REMARK_RICH;
     const rehypePlugins = math ? [math.rehype] : NO_REHYPE_PLUGINS;
     renderSettledMarkdownTree(text, MAX_RICH_LINKS_PER_MESSAGE, mathTag, {
@@ -467,10 +476,10 @@ function getOrCountBlockRichLinks(
       rehypePlugins,
       urlTransform,
     });
-    const populated = blockRichLinkCountCache.get(text);
+    const populated = blockRichLinkCountCache.get(cacheKey);
     if (populated !== undefined) return populated;
   }
-  return countBlockRichLinksDirect(text);
+  return countBlockRichLinksDirect(text, mathTag);
 }
 
 interface SegmentRichLinkBudget {
@@ -671,10 +680,16 @@ export const MarkdownBlocks = React.memo(function MarkdownBlocks({
     [blocksProp, content],
   );
   const blocks = blocksProp === undefined ? computedBlocks : blocksProp;
-  const richLinkBudgets = React.useMemo(
-    () => (blocks && richLinks ? resolveBlockRichLinkBudgets(blocks, restricted) : null),
-    [blocks, restricted, richLinks],
+  const needsMathBudgetRefresh = richLinks && contentMayContainMath(content);
+  const mathVersion = React.useSyncExternalStore(
+    needsMathBudgetRefresh ? subscribeMarkdownMath : ignoreMathLoad,
+    needsMathBudgetRefresh ? markdownMathVersion : noMathVersion,
+    needsMathBudgetRefresh ? markdownMathVersion : noMathVersion,
   );
+  const richLinkBudgets = React.useMemo(() => {
+    void mathVersion;
+    return blocks && richLinks ? resolveBlockRichLinkBudgets(blocks, restricted) : null;
+  }, [blocks, mathVersion, restricted, richLinks]);
   if (blocks === null) {
     return (
       <MarkdownContent

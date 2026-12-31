@@ -21,9 +21,18 @@ export async function unresolvedGuiArtifactMessage(chatId: string): Promise<stri
     return `${html.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
   }
   const { chatStore } = await import("./chat-store.js");
-  const chat = await chatStore.get(chatId);
-  if (chat) {
-    await generativeUiArtifactStore.reconcilePersisted(chat);
+  const recoveryChat = await chatStore.readWithImageReferencesReadOnly(chatId, (chat) => {
+    if (!chat) return null;
+    const messages = chat.messages
+      .filter((message) => Boolean(message.htmlArtifacts?.length))
+      .map((message) => ({
+        role: message.role,
+        htmlArtifacts: message.htmlArtifacts!.map((artifact) => ({ ...artifact })),
+      }));
+    return { id: chat.id, messages };
+  });
+  if (recoveryChat) {
+    await generativeUiArtifactStore.reconcilePersisted(recoveryChat);
   }
   if (
     (await displayImageArtifactStore.hasPending(chatId)) ||

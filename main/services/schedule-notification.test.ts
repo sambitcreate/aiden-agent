@@ -275,6 +275,7 @@ async function executionHarness(
     "./chat-store.js": {
       chatStore: {
         get: async () => chat,
+        getMeta: async () => chat,
         appendMessage: async () => chat,
       },
     },
