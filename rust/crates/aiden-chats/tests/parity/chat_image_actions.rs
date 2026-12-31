@@ -188,6 +188,20 @@ fn bidi_overrides_isolates_and_c1_controls_cannot_disguise_a_saved_file_name() {
     assert_eq!(safe_image_file_stem("\u{202d}\u{202c}.png"), "Image");
 }
 
+/// rust-only: a PDF of a message is saved as an image is: a safe name, never over another file, and
+/// Show in Finder knows it
+#[test]
+fn a_pdf_is_saved_under_a_fresh_safe_name_and_can_be_shown() {
+    let harness = setup();
+    let save = |name: &str| harness.actions.save_pdf_to_downloads(name, b"%PDF-1.7").unwrap();
+    let names: Vec<String> =
+        ["../Plan.pdf", "Plan.PDF", "notes", "..", "a\u{202e}fdp.exe"].map(|name| file_name(&save(name))).to_vec();
+    assert_eq!(names, ["Plan.pdf", "Plan (1).pdf", "notes.pdf", "Document.pdf", "a fdp.pdf"]);
+    let saved = save("Plan.pdf");
+    assert_eq!(std::fs::read(&saved).unwrap(), b"%PDF-1.7");
+    assert_eq!(harness.actions.show_saved(&Value::from(saved.display().to_string())), Ok(true));
+}
+
 /// ts: a saved image keeps the extension of its stored type
 #[test]
 fn a_saved_image_keeps_the_extension_of_its_stored_type() {

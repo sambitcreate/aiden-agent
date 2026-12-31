@@ -99,6 +99,10 @@ impl TranscriptActions for App {
         self.services.command_output.subscribe(stream_id, tool_call_id, turn_shown)
     }
 
+    fn save_document(&mut self, attachment: &aiden_protocol::Attachment, _tx: &mut Tx) {
+        crate::image_actions::save_pdf(self, attachment);
+    }
+
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         use aiden_browser::link_opener::LinkOpenerEffect;
         match effect {
@@ -108,6 +112,8 @@ impl TranscriptActions for App {
                 }
             }
             LinkOpenerEffect::OpenInBrowser { workspace_id, url, chat_id } => {
+                // The page opens beside the chat, where the full view of a PDF would cover it.
+                self.transcript_ui.expanded_image = None;
                 if let Err(reason) = self.open_link_in_browser(&workspace_id, &url, chat_id.as_deref(), tx) {
                     let fallbacks =
                         aiden_browser::link_opener::LinkOpenerState::on_open_in_browser_failed(&url, Some(&reason));
@@ -629,9 +635,6 @@ impl TranscriptHost for App {
     fn floating_panel_open(&self) -> bool {
         let width = self.environment_container_width();
         self.environment_ui.quick_view_visible(width)
-    }
-    fn math_typesetter(&self) -> Option<std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
-        Some(std::rc::Rc::clone(&self.markdown_math))
     }
     fn message_cards(&self, message: &aiden_protocol::ChatMessage) -> Vec<El> {
         let mut cards = crate::app_controls::message_cards(self, message);

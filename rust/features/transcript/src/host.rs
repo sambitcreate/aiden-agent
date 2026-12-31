@@ -402,6 +402,8 @@ pub trait TranscriptActions {
     /// Open the Environment panel's Artifacts tab (`OutcomeShelf`'s artifact pill,
     /// `showTools("artifacts")`).
     fn open_artifacts(&mut self, _tx: &mut Tx) {}
+    /// Save the PDF open in the full view as a new file in Downloads.
+    fn save_document(&mut self, _attachment: &Attachment, _tx: &mut Tx) {}
     /// Handle an effect emitted by the in-app link opener (`LinkOpenerProvider`).
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match effect {
@@ -453,12 +455,6 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// Draws an SVG fence's source for Preview (Rune's rasterizer in the app).
     fn svg_drawer(&self) -> Rc<dyn Fn(&str) -> SvgDrawing> {
         Rc::new(|_| SvgDrawing::Failed)
-    }
-    /// The chat's shared math engine (`renderer/lib/markdown-math.ts` in the app): every reply's
-    /// Markdown typesets its formulas through this one engine so a re-parse hits its cache.
-    /// `None` leaves formulas as typed.
-    fn math_typesetter(&self) -> Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
-        None
     }
     /// A decoded image attachment.
     fn attachment_image(&self, _attachment: &Attachment) -> AttachmentImage {

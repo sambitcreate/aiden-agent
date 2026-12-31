@@ -11,7 +11,9 @@ use aiden_browser::engine::{BrowserHistoryStep, EngineFindState, UserAction};
 use aiden_browser::link_routing::BrowserLinkOpening;
 use aiden_browser::types::{BrowserAgentAccess, BrowserCommandResult, BrowserState, BrowserTab, chat_browser_state};
 use aiden_browser::ui_state::accept_browser_state;
-use aiden_feature_browser::{BROWSER_ADDRESS_KEY, BrowserHost, BrowserPanelCommand, BrowserUiState};
+use aiden_feature_browser::{
+    BROWSER_ADDRESS_KEY, BrowserHost, BrowserPanelCommand, BrowserPanelVariant, BrowserUiState,
+};
 use rune::native_surface::{ByteFrame, ColorInfo, Format};
 use rune::{NativeSurface, TextEdit, Tx};
 
@@ -56,6 +58,8 @@ pub struct DesktopBrowser {
     pub nav_intent_seq: u64,
     /// Last chat id synced to Environment browser presentation.
     pub synced_chat_id: Option<String>,
+    /// The open Bot's browser while its panel shows it (`crate::bots::browser_panel`).
+    pub bot_panel: Option<crate::bots::side_panel::browser::BotBrowserPanel>,
     /// NOTE O-browser13: the last presentation intent this window recorded
     /// (`nextBrowserPresentationIntent()` / `presentationIntentRef`).
     pub presentation_intent: i64,
@@ -100,11 +104,17 @@ pub fn browser_settings_overlay(s: &App) -> Option<rune::El> {
 impl App {
     /// Active workspace id for browser commands.
     pub fn active_browser_workspace_id(&self) -> String {
+        if let Some(bot) = self.bot_browser_workspace() {
+            return bot.to_owned();
+        }
         self.composer_snap.active_workspace_id.clone().unwrap_or_else(|| "default".to_owned())
     }
 
     /// Active chat id for chat-scoped browser presentation (`None` on Home/draft).
     pub fn active_browser_chat_id(&self) -> Option<String> {
+        if self.bot_browser_workspace().is_some() {
+            return None;
+        }
         self.open_chat_id().map(str::to_owned)
     }
 
@@ -115,6 +125,7 @@ impl App {
         let active = self.visible_browser_active_tab();
         self.browser.ui.sync_viewport_fields(active.as_ref());
         self.browser.ui.sync_floating_source(active.as_ref());
+        self.browser.ui.sync_menu(active.as_ref().map(|tab| tab.id.as_str()));
         let active_url = active.map(|t| t.url);
         self.browser.ui.sync_from_tab_url(active_url.as_deref());
     }
@@ -262,9 +273,9 @@ impl App {
                 self.reveal_browser_surface(tx);
             }
         }
+        self.follow_bot_browser();
         self.sweep_browser_tabs(tx);
         self.services.browser.fold_background_pages(&self.active_browser_workspace_id());
-        crate::bots::side_panel::follow_shown_page(self, tx);
         if self.browser.strip_state.is_none() {
             return false;
         }
@@ -420,6 +431,10 @@ impl App {
 
     /// Reveal the Environment Browser surface (dropping the empty `NewTab` placeholder if needed).
     pub fn reveal_browser_surface(&mut self, _tx: &mut Tx) {
+        // A Bot's page shows in its own panel.
+        if self.present_bot_page() {
+            return;
+        }
         self.browser.launcher_error = None;
         self.environment_ui.select_tab(EnvironmentTab::Browser);
         self.environment_ui.tools_open = true;
@@ -458,6 +473,9 @@ impl App {
         match self.services.browser.close_tab(&ws, tab_id) {
             Ok(result) => {
                 self.accept_browser_snapshot(result.state);
+                if self.present_bot_page() {
+                    return;
+                }
                 let vis = self.visible_browser_state();
                 if vis.tabs.is_empty() && self.environment_ui.active_tab == EnvironmentTab::Browser {
                     if let Some(&first_other) = self
@@ -564,6 +582,7 @@ impl App {
 
     /// Synchronize Environment browser presentation when switching chats (`after_navigation`).
     pub fn sync_browser_for_active_chat(&mut self) {
+        self.follow_bot_browser();
         let current_chat = self.active_browser_chat_id();
         if current_chat == self.browser.synced_chat_id {
             return;
@@ -788,7 +807,15 @@ impl BrowserHost for App {
     }
 
     fn browser_integrated_tabs(&self) -> bool {
-        true
+        self.bot_browser_workspace().is_none()
+    }
+
+    fn browser_variant(&self) -> BrowserPanelVariant {
+        if self.bot_browser_workspace().is_some() { BrowserPanelVariant::Bot } else { BrowserPanelVariant::Workspace }
+    }
+
+    fn browser_agent_name(&self) -> Option<&str> {
+        self.bot_browser_workspace().map(|_| self.bots_ui.browser_tab.bot_name.as_str())
     }
 
     fn browser_surface(&self, tab_id: &str) -> Option<&NativeSurface> {

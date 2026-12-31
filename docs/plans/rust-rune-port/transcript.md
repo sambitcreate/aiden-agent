@@ -336,7 +336,7 @@ copied, media, row_keys: RowKeyLedger, math: rune_kit::math::Client }` and
 | Hold an element during disclosure | `Tx::keep_on_screen(key)` (`tx/scroll.rs:195`) | Replaces `useStickySectionCollapse` restore. |
 | Streamed Markdown | `rune_kit::Markdown::new(src).streaming(true).block_keys(..)` (`rune-kit/src/markdown.rs`, `markdown/stream.rs`) | Rune already holds unclosed emphasis/links/table rows and keys blocks `b{index}` so appends never remount. The Aiden gate still decides how much source to pass (block cadence); `reveal(word_fade)` is not used: Aiden fades whole blocks, so new block keys get a 120 ms opacity transition instead. |
 | Code block chrome | `Markdown::code_frame(|el, &CodeFrame| ...)`, `.highlight(|lang, code| Vec<Highlight>)` | Frame adds the header row and Preview/Copy; highlighter maps hljs scopes to `--syntax-*` tokens. rune-kit's default `syntax` feature (rune-highlights, about 80 languages) covers all of Aiden's hljs grammars except `ini`, which uses a `Highlighter` fallback; kinds map to the six `--syntax-*` tokens (section 6). |
-| Math | `rune-kit` `math` feature (`rune-kit/src/math/mod.rs`) | Inline `$…$`, `\(…\)`, `$$…$$`; sandboxed off-thread; failure shows source. Aiden does not render ```` ```math ```` fences as math; configure accordingly or wrap. |
+| Math | `rune-kit` `math` feature (`rune-kit/src/math/mod.rs`) | Typeset in a sandbox off the window's thread; failure shows the source. The kit also reads `\(…\)`, `\[…\]` and ```` ```latex ```` as math; `aiden_markdown::math` keeps those text and code, as in Electron: only `$` starts a formula, and a ```` ```math ```` fence is one only in a message that has a `$`. |
 | Links / rich links | `Markdown::on_link_tx`, `link_style(|url| Option<(Span, LinkPaint)>)`, `link_favicon`, `link_icons`, `on_link_hover` (`markdown/links.rs`, `markdown/link_icon.rs`) | Rich-link provider glyph rendered via `link_favicon` from bundled provider SVG rasters (no network). Hover card through `rune_kit` `hover_card` overlay. |
 | External images | `Markdown::images(|src| Option<Image>)`, `image_frame` (`markdown/image.rs:41-49`) | Returns the placeholder frame until the person presses Load image. |
 | Text shimmer | No Rune primitive; mirror opencode-rune `session-view/src/working.rs` (clip-window sweep loops the renderer runs itself, keyed to run start) | Rune's own test `runtime/tests/shimmer.rs` shows the technique. |
@@ -885,9 +885,8 @@ silent change:
    Options: syntect (TextMate grammars, heavy, different tokenization), tree-sitter-highlight (needs
    per-language grammars, C build), or a Rust port of the hljs subset. Colors are token-level, so a
    different tokenizer changes pixels. Needs a decision (open question 1).
-5. **Math engine.** Rune's math is RaTeX in a wasmi sandbox, not KaTeX 0.18.2. Glyph metrics and
-   coverage differ; some KaTeX macros may fail and fall back to source. Goldens will not be pixel-exact;
-   accept a tolerance or vendor KaTeX fonts in RaTeX.
+5. **Math engine.** Rune's math is RaTeX in a wasmi sandbox with KaTeX's fonts, not KaTeX 0.18.2. Metrics
+   and coverage differ a little; a macro it doesn't know shows its source. Accepted (V75-MATH).
 6. **Shimmer and gradient text.** No Rune primitive for gradient-clipped text; opencode-rune's clip-window
    sweep approximates it with two text layers. Visual match must be checked by golden frames at fixed
    phases.
@@ -918,8 +917,7 @@ silent change:
 
 1. Highlighter choice for 38 languages (syntect vs tree-sitter vs hljs-port), and whether token colors may
    change slightly.
-2. Accept RaTeX math output with tolerance, or require KaTeX-identical rendering (would need a KaTeX port
-   or a webview)?
+2. Settled: RaTeX's output is accepted, without pixel goldens against KaTeX (V75-MATH).
 3. Should `aiden-rune-test` merge into the design spec's test helpers so there is one Runtime harness for every view crate?
 4. Crate names for the shared protocol and theme (`aiden-protocol`, `aiden-theme`) must be fixed in the
    master plan before implementation starts.

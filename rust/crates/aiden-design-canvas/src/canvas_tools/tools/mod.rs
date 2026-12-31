@@ -28,7 +28,7 @@ use aiden_design_core::app_frame::{
 use aiden_design_core::app_routes::is_concrete_route;
 use aiden_design_core::app_variants::JoinAppVariantRefusal;
 use aiden_design_core::canvas_summary::DesignViewState;
-use aiden_design_core::chat_pages::{chats_on_canvas, chats_on_page, landed_page_id, with_lazy_claim};
+use aiden_design_core::chat_pages::{chats_on_page, landed_page_id, with_lazy_claim};
 use aiden_design_core::connectors::{can_attach_to, sync_connectors};
 use aiden_design_core::design_app::DesignAppPhase;
 use aiden_design_core::placement::{DesignBeside, SizeAxis, clamp_coord, clamp_size, refit_groups};
@@ -704,24 +704,6 @@ impl ToolContext {
             return Err(ToolErr::new("nextTo must name a frame, not a connector."));
         }
         Ok(frame)
-    }
-
-    pub(crate) async fn liveness_of(
-        &self,
-        doc: &DesignCanvas,
-        workspace_id: &str,
-    ) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
-        let checked: HashSet<String> =
-            chats_on_canvas(doc).into_iter().filter(|cid| cid != &self.deps.chat_id).collect();
-        let Some(ref is_live) = self.deps.is_live else {
-            return Arc::new(|_| true);
-        };
-        if checked.is_empty() {
-            return Arc::new(|_| true);
-        }
-        let ids: Vec<String> = checked.iter().cloned().collect();
-        let live = is_live(ids, workspace_id.to_owned()).await.unwrap_or_default();
-        Arc::new(move |cid: &str| !checked.contains(cid) || live.contains(cid))
     }
 
     pub(crate) fn pages_answer(

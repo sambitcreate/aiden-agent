@@ -843,7 +843,7 @@ impl FakeGeminiLive {
         self.calls(|calls| calls.audio_bytes)
     }
 
-    fn hears(&self, message: Value) {
+    pub(crate) fn hears(&self, message: Value) {
         let callbacks = self.0.lock().unwrap().callbacks.clone().expect("the app connected");
         (callbacks.on_message)(message);
     }

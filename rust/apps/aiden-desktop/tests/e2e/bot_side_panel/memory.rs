@@ -12,6 +12,12 @@ fn saved(app: &AppHarness, bot_id: &str) -> Vec<String> {
     view.user.entries.into_iter().map(|entry| entry.text).collect()
 }
 
+/// Delete is in the entry's menu (`bot-memory-page.tsx`, `DropdownMenu`).
+fn press_delete(app: &mut AppHarness, entry: &str) {
+    app.click_key(&format!("mem-more-{entry}"));
+    app.click_key(&format!("mem-more-{entry}-list-delete"));
+}
+
 /// Deletes Planner's only memory in the panel. It leaves the list at once.
 fn delete_the_memory(app: &mut AppHarness) {
     delete_the_memory_among(app, &[]);
@@ -23,7 +29,7 @@ fn delete_the_memory_among(app: &mut AppHarness, others: &[&str]) {
     app.click_key("bot-overview-memory");
     app.wait_until("the entry", |a| a.has_text("Prefers short answers."));
     let entry = entry_id(app, "Prefers short answers.");
-    app.click_key(&format!("mem-del-{entry}"));
+    press_delete(app, &entry);
     app.wait_until("Undo", |a| a.button("Undo").is_some() && !a.has_text("Prefers short answers."));
     assert_eq!(saved(app, BOT_ID), [others, &["Prefers short answers."]].concat(), "Undo is still offered");
 }
@@ -40,7 +46,7 @@ fn a_deleted_memory_can_be_undone_for_six_seconds() {
     assert_eq!(saved(&app, BOT_ID), ["Prefers short answers."]);
 
     let entry = app.state().services.bots.runtime.memory.view(BOT_ID).unwrap().user.entries.remove(0);
-    app.click_key(&format!("mem-del-{}", entry.id));
+    press_delete(&mut app, &entry.id);
     app.wait_until("Undo", |a| a.button("Undo").is_some());
     app.advance_clock(7_000);
     app.wait_until("the delete", |a| a.button("Undo").is_none() && saved(a, BOT_ID).is_empty());
@@ -104,7 +110,7 @@ fn two_memories_deleted_one_after_the_other_keep_their_own_undo() {
     let first = app.state().bots_ui.memory_page.pending_deletes[0].undo.expect("its toast");
     app.advance_clock(2_000);
     let second = entry_id(&app, "Cooks on Sundays.");
-    app.click_key(&format!("mem-del-{second}"));
+    press_delete(&mut app, &second);
     app.wait_until("both gone from the list", |a| !a.has_text("Cooks on Sundays."));
     assert_eq!(app.state().bots_ui.memory_page.pending_deletes.len(), 2);
     assert_eq!(saved(&app, BOT_ID).len(), 2, "both can still be undone");

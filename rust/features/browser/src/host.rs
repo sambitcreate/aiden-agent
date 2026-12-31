@@ -159,6 +159,8 @@ pub struct BrowserUiState {
     pub settings_open: bool,
     /// Browser overflow menu open.
     pub more_menu_open: bool,
+    /// The active tab the menu belongs to.
+    pub menu_tab: Option<String>,
     /// Highlighted row in browser overflow menu.
     pub more_menu_highlighted: Option<usize>,
     /// Profile menu open.
@@ -245,6 +247,7 @@ impl Default for BrowserUiState {
             synced_url: String::new(),
             settings_open: false,
             more_menu_open: false,
+            menu_tab: None,
             more_menu_highlighted: None,
             profile_menu_open: false,
             profile_menu_highlighted: None,
@@ -282,6 +285,15 @@ impl Default for BrowserUiState {
 }
 
 impl BrowserUiState {
+    /// Whether a menu, a list, the settings or a note's editor is open over the page.
+    pub const fn layer_open(&self) -> bool {
+        self.more_menu_open
+            || self.profile_menu_open
+            || self.settings_open
+            || self.settings_select.is_some()
+            || self.annotation.is_some()
+    }
+
     /// React's BrowserSettings effects: the profile name follows the managed profile's id/name,
     /// and the default size fields follow the defaults viewport.
     pub fn sync_settings_fields(&mut self, state: &BrowserState) {
@@ -336,6 +348,14 @@ impl BrowserUiState {
             self.viewport_width = TextEdit::new(next.1.to_string());
             self.viewport_height = TextEdit::new(next.2.to_string());
             self.viewport_synced = Some(next);
+        }
+    }
+
+    /// Another tab coming forward closes the open menu: it was the last tab's.
+    pub fn sync_menu(&mut self, tab_id: Option<&str>) {
+        if self.menu_tab.as_deref() != tab_id {
+            self.menu_tab = tab_id.map(str::to_owned);
+            self.more_menu_open = false;
         }
     }
 

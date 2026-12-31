@@ -83,8 +83,6 @@ pub struct FakeHost {
     pub floating_panel: bool,
     /// An overlay opened from the transcript, built with the own-surface scope the view passes.
     pub hover_surface: Option<Rc<dyn Fn(crate::hover_surfaces::HoverSurfaceScope) -> rune::El>>,
-    /// The shared math engine (unloaded until [`FakeHost::load_math`]).
-    pub math: Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
     /// Prompts confirmed from inline visuals (`onVisualPrompt`).
     pub visual_prompts: Vec<String>,
     /// Active chat layout style (`Classic` default, opt-in `Cards`).
@@ -109,6 +107,8 @@ pub struct FakeHost {
     pub place_design_artifact_reply: Option<Result<crate::host::PlaceDesignArtifactResult, String>>,
     /// Recorded `designControls.set(enabled, source)` calls `(chat_id, enabled, source)`.
     pub design_mode_changes: Vec<(String, bool, crate::host::DesignModeSource)>,
+    /// PDFs the full view asked to save.
+    pub saved_documents: Vec<String>,
     /// Link opener effects recorded by `TranscriptActions::link_opener_effect`.
     pub link_effects: Vec<aiden_browser::link_opener::LinkOpenerEffect>,
     /// When set, `OpenInBrowser` fails with this reason and falls back to the system browser.
@@ -180,16 +180,6 @@ impl FakeHost {
     /// The effects asked for so far, taken.
     pub fn take_effects(&mut self) -> Vec<TranscriptEffect> {
         std::mem::take(&mut self.effects)
-    }
-
-    /// Loads the shared math engine (`loadMarkdownMath`): the next frame typesets formulas.
-    pub fn load_math(&mut self) -> bool {
-        self.math.borrow_mut().load()
-    }
-
-    /// How many formulas the engine has typeset so far (cache misses + streaming partials).
-    pub fn math_typeset_calls(&self) -> usize {
-        self.math.borrow().typeset_calls()
     }
 }
 
@@ -342,6 +332,9 @@ impl TranscriptActions for FakeHost {
     fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], _tx: &mut Tx) {
         self.review_focus_requests.push((focus_path.map(str::to_owned), highlight_paths.to_vec()));
     }
+    fn save_document(&mut self, attachment: &Attachment, _tx: &mut Tx) {
+        self.saved_documents.push(attachment.name.to_string());
+    }
     #[expect(clippy::only_used_in_recursion, reason = "the fake replays fallback effects through itself like the app")]
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match &effect {
@@ -447,9 +440,6 @@ impl TranscriptHost for FakeHost {
     fn chat_max_width(&self) -> Option<f32> {
         self.chat_max_width_override.unwrap_or(Some(crate::list::CHAT_COLUMN_MAX_W))
     }
-    fn math_typesetter(&self) -> Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
-        Some(self.math.clone())
-    }
     fn fork_summary_slot(&self, after_message_id: &str) -> Option<rune::El> {
         self.fork_summary_calls.set(self.fork_summary_calls.get().saturating_add(1));
         self.fork_summary.as_ref().filter(|(id, _)| id == after_message_id).map(|(_, f)| f())
@@ -515,6 +505,9 @@ macro_rules! delegate_transcript_host {
             }
             fn retry_usage_limit(&mut self, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::retry_usage_limit(&mut self.$field, tx)
+            }
+            fn save_document(&mut self, attachment: &aiden_protocol::Attachment, tx: &mut rune::Tx) {
+                $crate::host::TranscriptActions::save_document(&mut self.$field, attachment, tx)
             }
             fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::link_opener_effect(&mut self.$field, effect, tx)

@@ -672,7 +672,7 @@ pub fn assistant_prose<H: TranscriptHost + 'static>(
         .collect();
     let doc = doc_key.to_owned();
     let image_scope = scope.to_owned();
-    let mut md = ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())
+    let md = ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())
         .streaming(fading)
         .searched(searched)
         .previews(previews)
@@ -681,11 +681,7 @@ pub fn assistant_prose<H: TranscriptHost + 'static>(
         .svg({
             let draw = host.svg_drawer();
             move |svg| draw(svg)
-        });
-    if let Some(math) = host.math_typesetter() {
-        md = md.math(math);
-    }
-    let md = md
+        })
         .on_event(move |h: &mut H, event, tx| match event {
             MarkdownEvent::OpenLink(url) => {
                 if !crate::link_open::open_link(h, &url, aiden_browser::link_opener::OpenLinkOptions::default(), tx) {

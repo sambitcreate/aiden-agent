@@ -28,8 +28,8 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_transcript::TranscriptHost;
 use aiden_feature_transcript::artifacts_panel::{
-    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_sync,
-    artifacts_panel_view, handle_artifact_page_action,
+    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_interval,
+    artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
 };
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
 use aiden_genui_core::aiden_ui::ChatUiVisualV1;
@@ -528,6 +528,15 @@ pub fn sync_artifacts(app: &mut App) {
 
     app.artifacts_workspace_cache = active_artifacts_workspace(app);
     artifacts_panel_sync(app);
+}
+
+/// Refreshes the shown page on its interval, and wakes the window for the next one.
+pub(crate) fn poll_interval(app: &mut App, tx: &mut Tx) {
+    if let Some(wait_ms) = artifacts_panel_interval(app, tx.window_visible()) {
+        // A wait beyond a minute is cut, so a page opened meanwhile is not held up by an older wake.
+        let wait = std::time::Duration::from_millis(wait_ms.clamp(16, 60_000));
+        app.periodic_wakes.ask(tx, "artifact-interval", wait);
+    }
 }
 
 impl App {

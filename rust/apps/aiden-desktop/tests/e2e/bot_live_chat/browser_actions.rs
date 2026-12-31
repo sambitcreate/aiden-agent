@@ -33,6 +33,9 @@ pub(super) fn browsing_bot(mode: &str) -> (AppHarness, Arc<FixtureBrowserEngine>
     let answers = ask(&mut app, "Open the page.", vec![browser(), call("browser_open", json!({ "url": LOGIN }))]);
     assert!(answers[1].1.contains("/login"), "opening a page asks nobody: {answers:?}");
     assert_eq!(engine.take_effects(), Vec::<String>::new());
+    // The page it opened came forward in its panel; none of what follows needs it on screen.
+    app.click_button("Close Bot panel");
+    app.h.settle();
     (app, engine)
 }
 

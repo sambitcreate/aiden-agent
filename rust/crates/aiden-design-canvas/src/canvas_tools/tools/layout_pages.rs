@@ -10,7 +10,7 @@ use aiden_design_core::arrange::{
     reading_order, translate_frames,
 };
 use aiden_design_core::canvas_summary::{canvas_view, summarize_frame};
-use aiden_design_core::chat_pages::{claim_page, without_gone_claims};
+use aiden_design_core::chat_pages::{chats_on_canvas, claim_page, without_gone_claims};
 use aiden_design_core::connectors::{DesignBox, DesignPoint, sync_connectors};
 use aiden_design_core::pages::{add_page, can_add_page, delete_page, duplicate_page, move_page, rename_page};
 use aiden_design_core::placement::{
@@ -32,6 +32,32 @@ use crate::canvas_tools::tools::{
     default_file_width, delete_refusal, design_width_arg, drawn_height, drawn_look, end_of, group_beside, group_of,
     has_tweak_values, obj_of, optional_boolean, optional_number, page_of, slice_chars, style_patch, text_arg,
 };
+
+/// Whether a chat is live, answered without waiting (`IsChatLive`).
+type IsChatLive = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+impl ToolContext {
+    /// Which chats that claim pages in `doc` are live. When the chats cannot be listed, the call fails: a
+    /// chat taken for gone would lose its page.
+    async fn liveness_of(
+        &self,
+        doc: &DesignCanvas,
+        workspace_id: &str,
+    ) -> Result<IsChatLive, Result<ToolErr, CanvasToolExecError>> {
+        let checked: HashSet<String> =
+            chats_on_canvas(doc).into_iter().filter(|cid| cid != &self.deps.chat_id).collect();
+        let Some(ref is_live) = self.deps.is_live else {
+            return Ok(Arc::new(|_| true));
+        };
+        if checked.is_empty() {
+            return Ok(Arc::new(|_| true));
+        }
+        let ids: Vec<String> = checked.iter().cloned().collect();
+        let live =
+            is_live(ids, workspace_id.to_owned()).await.map_err(|error| Err(CanvasToolExecError::Fatal(error)))?;
+        Ok(Arc::new(move |cid: &str| !checked.contains(cid) || live.contains(cid)))
+    }
+}
 
 /// `canvas_arrange` handler.
 pub(crate) async fn exec_canvas_arrange(
@@ -362,7 +388,7 @@ pub(crate) async fn exec_canvas_page(
     let page_missing =
         page_val.is_none() || page_val == Some(Value::Null) || page_val.as_ref().and_then(Value::as_str) == Some("");
 
-    let mut is_live: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(|_| true);
+    let mut is_live: IsChatLive = Arc::new(|_| true);
     let mut read_ws = String::new();
     if matches!(action.as_str(), "show" | "use" | "delete") {
         if page_missing {
@@ -370,7 +396,7 @@ pub(crate) async fn exec_canvas_page(
         }
         let (current, current_view, ws) = ctx.read().await?;
         read_ws = ws.clone();
-        is_live = ctx.liveness_of(&current, &ws).await;
+        is_live = ctx.liveness_of(&current, &ws).await?;
         if action != "delete" {
             let page_id = page_of(&current, page_val.as_ref(), &current_view.page_id).map_err(Ok)?;
             let own = current.chat_pages.get(&ctx.deps.chat_id).map(String::as_str) == Some(page_id.as_str());

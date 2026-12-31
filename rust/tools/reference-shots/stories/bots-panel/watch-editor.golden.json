@@ -1,0 +1,20 @@
+{
+  "story": "watch-editor",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots/bot-planner/chat",
+  "sizes": [
+    "1280x2100"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "localStorage": {
+    "aiden-agent.bot-panel.tab": "routines"
+  },
+  "steps": [
+    {
+      "click": "role=button[name=\"Add watch\"]"
+    }
+  ]
+}
