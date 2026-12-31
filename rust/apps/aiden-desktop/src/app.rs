@@ -1881,6 +1881,7 @@ impl App {
         // The one allowed launch network call (AGENTS.md): hydrate the pinned pi.dev catalogs
         // offline, then refresh only stale overlays whose auth resolves, hourly after that.
         self.services.provider_services.start_launch_refresh();
+        self.move_legacy_keys();
         self.services.provider_services.clean_up_retired_model_scoring(self.paths.user_data.clone());
         // Settings → Connectors shows last-known tools from the kept catalogs first, then the enabled
         // connectors connect in the background (`main/index.ts:3879-3882`).

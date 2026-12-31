@@ -73,7 +73,7 @@ impl Account {
                 owned_by_builtin: &|legacy_id| Ok(self.config.legacy_provider_key_owned_by_builtin(legacy_id)),
                 delete_legacy: &|legacy_id| keys.delete_key(legacy_id).map_err(|error| error.to_string()),
                 mark_signed_out: &|legacy_id| {
-                    let marker = format!("aiden-internal:legacy-pi-signed-out:{legacy_id}");
+                    let marker = super::legacy_keys::signed_out_marker(legacy_id);
                     keys.set_internal_key(&marker, "1", 1).map_err(|error| error.to_string())
                 },
             },

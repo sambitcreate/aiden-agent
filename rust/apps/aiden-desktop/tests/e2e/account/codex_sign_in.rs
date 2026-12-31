@@ -88,6 +88,9 @@ fn setup_shows_the_card_and_going_back_ends_the_sign_in() {
     app.wait_until("the connection methods", |a| a.role("heading", "Connect your AI").is_some());
     app.click_key("onboarding-choice-chatgpt");
     app.wait_until("the ChatGPT card", |a| a.role("group", CARD).is_some() && a.has_text("Sign in needed"));
+    // What a sign-in with OpenAI shares is said before one starts.
+    assert!(app.has_text(aiden_feature_onboarding::view::copy::OPENAI_SIGN_IN_DISCLOSURE));
+    assert!(app.button("Sign in with OpenAI").is_some() && !app.is_disabled("button", "Sign in with OpenAI"));
     app.click_key(aiden_feature_providers::codex::SIGN_IN_KEY);
     app.wait_until("the methods", |a| a.h.by_key(&aiden_feature_providers::codex::option_key(0)).is_some());
 

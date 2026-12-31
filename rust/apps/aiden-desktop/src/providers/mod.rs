@@ -10,6 +10,7 @@ pub mod book;
 mod choice;
 pub mod codex;
 pub mod codex_sign_in;
+pub mod legacy_keys;
 pub mod model_facts;
 pub mod onboarding;
 pub mod services;
@@ -43,6 +44,7 @@ use aiden_secrets::provider_keys::ProviderConnection;
 
 use crate::app::{App, LaunchEnv, UiEvent, UiSender};
 use crate::providers::model_facts::{keep_own_lengths, model_info};
+pub use crate::providers::services::credential_source;
 use crate::providers::services::{ProviderServices, provider_connection};
 
 /// `RequestId`.
@@ -57,6 +59,8 @@ pub enum Event {
     Request { id: ProvidersRequestId, reply: Box<ProviderReply> },
     /// A pi.dev catalog pass finished (launch, hourly or setup): reread the list and model facts.
     CatalogRefreshed,
+    /// Keys that an old version kept are in Pi's credential store now: reread the list.
+    LegacyKeysMoved,
     /// The model list that ships with the app is read: there are more model facts to show.
     ModelListRead,
     /// An ACP harness runtime state changed asynchronously (`providers:harness:changed`).
@@ -948,6 +952,10 @@ impl App {
     /// Loads the provider list (built-ins + `config.json` + the model cache), the models.dev
     /// display facts and the device-cache status, and keeps a usable selection.
     pub fn reload_providers(&mut self) {
+        // An old key that could not be moved at launch is tried again whenever the providers are listed.
+        if self.services.background.is_some() {
+            self.move_legacy_keys();
+        }
         let provider_services = &self.services.provider_services;
         // Pi's stored credential ids and types, read once (metadata only, no decryption).
         let listed = provider_services.pi_credentials.list(None);
@@ -1277,14 +1285,6 @@ fn thinking_family(provider_id: &str) -> ThinkingFamily {
     }
 }
 
-/// The generation runtime's key source: a built-in's stored Pi credential, else Pi's environment
-/// key from the launch snapshot; a custom connection's key only for its exact connection.
-pub fn credential_source(services: ProviderServices) -> crate::turns::generation::KeySource {
-    Arc::new(move |provider_id: &str| {
-        let Some(provider) = services.providers.get(provider_id) else { return Ok(None) };
-        Ok(services.stored_key(&provider)?.map(|key| key.to_string()))
-    })
-}
 /// Registers the two Agent Slider step commands (`agentSlider.previous` / `agentSlider.next`) on
 /// the assembled kernel; `commands::kernel()` owns every other v0.1 command.
 pub fn register_slider_commands(kernel: &mut aiden_kernel::Kernel<App>) {
@@ -1298,7 +1298,7 @@ pub fn register_slider_commands(kernel: &mut aiden_kernel::Kernel<App>) {
 pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     let (id, reply) = match event {
         Event::Request { id, reply } => (id, reply),
-        Event::CatalogRefreshed => {
+        Event::CatalogRefreshed | Event::LegacyKeysMoved => {
             // A launch/hourly pi.dev pass: a changed catalog changes the list and model facts.
             s.reload_providers();
             return;

@@ -166,14 +166,7 @@
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "4894541a149b4cf176a7613a33d05e32e3ff5a3dba5179b0f0a764f341c7417b"
-    },
-    "excludedCases": [
-      {
-        "title": "uses metadata listing to avoid decrypting existing Pi credentials and reports incomplete when secrets fail",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/provider-registry.test.ts",

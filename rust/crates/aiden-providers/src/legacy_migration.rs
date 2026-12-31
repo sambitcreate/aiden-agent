@@ -12,22 +12,21 @@ pub const LEGACY_API_KEY_PROVIDER_IDS: [(&str, &str); 5] = [
     ("moonshot", "moonshotai"),
 ];
 
+/// The new credential of a provider, made from its current one; `None` leaves it as it is.
+pub type NextCredential = Box<dyn FnOnce(Option<Value>) -> Option<Value> + Send>;
+
 /// The part of Pi's `CredentialStore` migration uses. Credentials are opaque JSON
 /// (`{ type: "api_key", key }`, OAuth records, ...).
 pub trait PiCredentialStore {
-    /// The current credential.
-    fn read(&self, provider_id: &str) -> Result<Option<Value>, String>;
-    /// Replace the credential with `next(current)`; `None` leaves it absent.
-    fn modify(
-        &self,
-        provider_id: &str,
-        next: &mut dyn FnMut(Option<Value>) -> Option<Value>,
-    ) -> Result<Option<Value>, String>;
+    /// The ids of the providers that have a credential. Nothing is decrypted for it.
+    fn list(&self) -> Result<Vec<String>, String>;
+    /// Replace the credential with `next(current)`. Answers what the provider has afterwards.
+    fn modify(&self, provider_id: &str, next: NextCredential) -> Result<Option<Value>, String>;
 }
 
 /// `LegacyApiKeyMigrationDependencies`.
 pub struct LegacyApiKeyMigrationDependencies<'a> {
-    /// The legacy record.
+    /// The legacy record; one that is there and cannot be read is an error, not absent (`hasLegacy`).
     pub read_legacy: &'a dyn Fn(&str) -> Result<Option<String>, String>,
     /// Deletes a legacy record.
     pub delete_legacy: &'a dyn Fn(&str) -> Result<(), String>,
@@ -37,6 +36,17 @@ pub struct LegacyApiKeyMigrationDependencies<'a> {
     pub credentials: &'a dyn PiCredentialStore,
 }
 
+/// `LegacyApiKeyMigrationOutcome`, with what the caller needs to show and to try again.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LegacyApiKeyMigrationOutcome {
+    /// No legacy key is left to move. False when a record could not be read or moved.
+    pub complete: bool,
+    /// How many keys Pi's store holds that it did not hold before.
+    pub moved: usize,
+    /// The first store failure.
+    pub failure: Option<String>,
+}
+
 fn api_key_credential(key: &str) -> Value {
     let mut o = Object::new();
     o.insert("type", Value::from("api_key"));
@@ -44,33 +54,55 @@ fn api_key_credential(key: &str) -> Value {
     Value::Object(o)
 }
 
-fn migrate_one(deps: &LegacyApiKeyMigrationDependencies<'_>, legacy_id: &str, pi_id: &str) -> Result<(), String> {
-    if deps.credentials.read(pi_id)?.is_some() {
-        return Ok(());
-    }
+/// Moves one legacy record and counts it. Answers false when the record or its sign-out marker is
+/// there and could not be read.
+fn migrate_one(
+    deps: &LegacyApiKeyMigrationDependencies<'_>,
+    legacy_id: &str,
+    pi_id: &str,
+    moved: &mut usize,
+) -> Result<bool, String> {
     // A marker that cannot be read fails closed: skip this run rather than undo a logout.
-    if (deps.signed_out)(legacy_id).unwrap_or(true) {
-        return Ok(());
+    match (deps.signed_out)(legacy_id) {
+        Err(_) => return Ok(false),
+        Ok(true) => return Ok(true),
+        Ok(false) => {}
     }
-    let Some(key) = (deps.read_legacy)(legacy_id)? else { return Ok(()) };
-    let key = aiden_shared::js::trim(&key).to_owned();
+    let Ok(legacy) = (deps.read_legacy)(legacy_id) else { return Ok(false) };
+    let key = aiden_shared::js::trim(legacy.as_deref().unwrap_or_default()).to_owned();
     if key.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
-    deps.credentials.modify(pi_id, &mut |current| current.or_else(|| Some(api_key_credential(&key))))?;
-    (deps.delete_legacy)(legacy_id)
+    let next: NextCredential = Box::new(move |current| current.or_else(|| Some(api_key_credential(&key))));
+    // The legacy record may be the only copy: it goes only when Pi's store holds a credential.
+    if deps.credentials.modify(pi_id, next)?.is_some() {
+        *moved += 1;
+        (deps.delete_legacy)(legacy_id)?;
+    }
+    Ok(true)
 }
 
-/// `migrateLegacyApiKeysToPi`: a current Pi credential always wins; the legacy record is
-/// deleted once Pi holds one. Every provider is tried; the first failure is returned.
-pub fn migrate_legacy_api_keys_to_pi(deps: &LegacyApiKeyMigrationDependencies<'_>) -> Result<(), String> {
-    let mut first = None;
+/// `migrateLegacyApiKeysToPi`: a current Pi credential always wins, and is not decrypted to find
+/// that out; the legacy record is deleted once Pi holds one. Every provider is tried.
+pub fn migrate_legacy_api_keys_to_pi(deps: &LegacyApiKeyMigrationDependencies<'_>) -> LegacyApiKeyMigrationOutcome {
+    let listed = match deps.credentials.list() {
+        Ok(listed) => listed,
+        Err(error) => return LegacyApiKeyMigrationOutcome { failure: Some(error), ..Default::default() },
+    };
+    let mut outcome = LegacyApiKeyMigrationOutcome { complete: true, ..Default::default() };
     for (legacy_id, pi_id) in LEGACY_API_KEY_PROVIDER_IDS {
-        if let Err(error) = migrate_one(deps, legacy_id, pi_id) {
-            first.get_or_insert(error);
+        if listed.iter().any(|id| id == pi_id) {
+            continue;
+        }
+        match migrate_one(deps, legacy_id, pi_id, &mut outcome.moved) {
+            Ok(settled) => outcome.complete &= settled,
+            Err(error) => {
+                outcome.complete = false;
+                outcome.failure.get_or_insert(error);
+            }
         }
     }
-    first.map_or(Ok(()), Err)
+    outcome
 }
 
 /// `LegacyApiKeyLogoutDependencies`.
