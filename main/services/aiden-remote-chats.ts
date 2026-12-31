@@ -623,6 +623,9 @@ const UNPARSED_TIMELINE = Symbol("UNPARSED_TIMELINE");
 type MaybeParsedTimeline = GenerationTimeline | undefined | typeof UNPARSED_TIMELINE;
 const MAX_CACHED_CHAT_PROJECTIONS = 64;
 const MAX_CACHED_CHAT_PROJECTION_BYTES = 32 * 1024 * 1024;
+/** Conservative V8 OrderedHashMap overhead for `CachedChatProjection.visibleIndexById`. */
+const VISIBLE_INDEX_MAP_BASE_BYTES = 128;
+const VISIBLE_INDEX_MAP_ENTRY_BYTES = 64;
 const LEGACY_LIST_CHAT_CONCURRENCY = 12;
 
 function resolveMessageTimeline(
@@ -1139,8 +1142,13 @@ function estimateCachedChatProjectionBytes(
   revision: string,
   panelsHash: string,
   projectedMessages: readonly AidenRemoteMessageProjection[],
+  visibleIndexById: ReadonlyMap<string, number>,
 ): number {
-  let bytes = 256 + (cacheKey.length + revision.length + panelsHash.length) * 2;
+  let bytes =
+    256 +
+    (cacheKey.length + revision.length + panelsHash.length) * 2 +
+    VISIBLE_INDEX_MAP_BASE_BYTES +
+    visibleIndexById.size * VISIBLE_INDEX_MAP_ENTRY_BYTES;
   for (let i = 0; i < projectedMessages.length; i += 1) {
     const message = projectedMessages[i]!;
     bytes += 256 + (message.id.length + message.text.length + message.createdAt.length) * 2;
@@ -1237,18 +1245,18 @@ export function ifNoneMatchSatisfied(header: string | string[] | undefined, etag
 }
 
 interface CachedSummaryEntry {
-  /** Latest validated static metadata row and the raw `ChatMeta` inputs it came from. */
-  row: SafeSummaryRow;
-  rawWorkspaceId: string | undefined;
-  rawTitle: string;
-  rawCreatedAt: number;
-  rawUpdatedAt: number;
-  rawSummaryRevision: string | undefined;
-  rawLastAssistantAt: number | undefined;
-  rawLastAssistantSequence: number | undefined;
-  rawLastAssistantMessageId: string | undefined;
-  rawLastAssistantFailed: boolean | undefined;
-  hasForkedFrom: boolean;
+  /** Immutable validated static metadata row and the raw `ChatMeta` inputs it came from. */
+  readonly row: SafeSummaryRow;
+  readonly rawWorkspaceId: string | undefined;
+  readonly rawTitle: string;
+  readonly rawCreatedAt: number;
+  readonly rawUpdatedAt: number;
+  readonly rawSummaryRevision: string | undefined;
+  readonly rawLastAssistantAt: number | undefined;
+  readonly rawLastAssistantSequence: number | undefined;
+  readonly rawLastAssistantMessageId: string | undefined;
+  readonly rawLastAssistantFailed: boolean | undefined;
+  readonly hasForkedFrom: boolean;
   /** Latest frozen wire projection and the exact row + dynamic inputs that produced it. */
   projectedRow: SafeSummaryRow | undefined;
   projection: AidenRemoteChatSummaryProjection | undefined;
@@ -2038,6 +2046,7 @@ export class AidenRemoteChatService {
   private readonly chatCache = new Map<string, CachedChatProjection>();
   private chatCacheBytes = 0;
   private readonly summaryEntries = new Map<string, CachedSummaryEntry>();
+  private summaryResolveGeneration = 0;
   private summaryPassGeneration = 0;
 
   constructor(
@@ -2328,6 +2337,7 @@ export class AidenRemoteChatService {
     }
     this.options.chatStore.onChatRemoved?.((chatId) => {
       this.deleteChatCacheEntry(chatId);
+      this.summaryEntries.delete(chatId);
     });
   }
 
@@ -2466,20 +2476,9 @@ export class AidenRemoteChatService {
     }
     const row = safeSummaryMetadata(meta);
     if (row === null) return null;
-    if (existing !== undefined) {
-      existing.row = row;
-      existing.rawWorkspaceId = meta.workspaceId;
-      existing.rawTitle = meta.title;
-      existing.rawCreatedAt = meta.createdAt;
-      existing.rawUpdatedAt = meta.updatedAt;
-      existing.rawSummaryRevision = meta.summaryRevision;
-      existing.rawLastAssistantAt = meta.lastAssistantAt;
-      existing.rawLastAssistantSequence = meta.lastAssistantSequence;
-      existing.rawLastAssistantMessageId = meta.lastAssistantMessageId;
-      existing.rawLastAssistantFailed = meta.lastAssistantFailed;
-      existing.hasForkedFrom = meta.forkedFrom !== undefined;
-      return existing;
-    }
+    // Build a new entry instead of mutating `existing.row` in place so any
+    // overlapping `freezeSummaryPage()` pass retains its own immutable metadata
+    // row and sort order.
     const created: CachedSummaryEntry = {
       row,
       rawWorkspaceId: meta.workspaceId,
@@ -2493,7 +2492,7 @@ export class AidenRemoteChatService {
       rawLastAssistantFailed: meta.lastAssistantFailed,
       hasForkedFrom: meta.forkedFrom !== undefined,
       projectedRow: undefined,
-      projection: undefined,
+      projection: existing?.projection,
       active: false,
       rowState: "idle",
       unread: false,
@@ -2511,18 +2510,23 @@ export class AidenRemoteChatService {
     return created;
   }
 
-  private resolveSafeSummaryEntries(metadata: readonly Readonly<ChatMeta>[]): CachedSummaryEntry[] {
+  private resolveSafeSummaryEntries(metadata: readonly Readonly<ChatMeta>[]): {
+    entries: CachedSummaryEntry[];
+    resolveGeneration: number;
+  } {
+    const resolveGeneration = ++this.summaryResolveGeneration;
     const entries: CachedSummaryEntry[] = [];
     for (let index = 0; index < metadata.length; index += 1) {
       const entry = this.resolveSafeSummaryEntry(metadata[index]!);
       if (entry !== null) entries.push(entry);
     }
     entries.sort((left, right) => compareSafeSummaryRows(left.row, right.row));
-    return entries;
+    return { entries, resolveGeneration };
   }
 
   private async freezeSummaryPage(
     entries: readonly CachedSummaryEntry[],
+    resolveGeneration: number,
   ): Promise<AidenRemoteChatSummaryProjection[]> {
     const activity = this.options.activitySnapshot?.();
     const activeChatIds = new Set(activity?.activeChatIds ?? this.options.activeChatIds?.() ?? []);
@@ -2635,7 +2639,10 @@ export class AidenRemoteChatService {
       rows[index] = resolved;
     }
 
-    if (this.summaryEntries.size > seenUnique) {
+    if (
+      this.summaryResolveGeneration === resolveGeneration &&
+      this.summaryEntries.size > seenUnique
+    ) {
       for (const [id, entry] of this.summaryEntries) {
         if (entry.lastSeenGeneration !== generation) {
           this.summaryEntries.delete(id);
@@ -2847,6 +2854,7 @@ export class AidenRemoteChatService {
       revision,
       panelsHash,
       projectedMessages,
+      visibleIndexById,
     );
     const entry: CachedChatProjection = {
       cacheKey,
@@ -2857,17 +2865,18 @@ export class AidenRemoteChatService {
       estimatedBytes,
     };
     this.deleteChatCacheEntry(chat.id);
-    if (estimatedBytes <= MAX_CACHED_CHAT_PROJECTION_BYTES) {
-      this.chatCache.set(chat.id, entry);
-      this.chatCacheBytes += estimatedBytes;
-      while (
-        this.chatCache.size > MAX_CACHED_CHAT_PROJECTIONS ||
-        this.chatCacheBytes > MAX_CACHED_CHAT_PROJECTION_BYTES
-      ) {
-        const oldestKey = this.chatCache.keys().next().value as string | undefined;
-        if (oldestKey === undefined) break;
-        this.deleteChatCacheEntry(oldestKey);
-      }
+    this.chatCache.set(chat.id, entry);
+    this.chatCacheBytes += estimatedBytes;
+    // Always keep at least the single most-recent/active chat cached even if
+    // its projection exceeds the 32 MiB multi-chat budget, while evicting all
+    // older entries until back under budget (or only this entry remains).
+    while (
+      this.chatCache.size > MAX_CACHED_CHAT_PROJECTIONS ||
+      (this.chatCache.size > 1 && this.chatCacheBytes > MAX_CACHED_CHAT_PROJECTION_BYTES)
+    ) {
+      const oldestKey = this.chatCache.keys().next().value as string | undefined;
+      if (oldestKey === undefined || oldestKey === chat.id) break;
+      this.deleteChatCacheEntry(oldestKey);
     }
     return entry;
   }
@@ -2948,9 +2957,10 @@ export class AidenRemoteChatService {
     if (cursor !== undefined) {
       ({ snapshot, offset } = this.decodeSummaryCursor(cursor));
     } else {
-      const summaries = await this.freezeSummaryPage(
-        this.resolveSafeSummaryEntries(await listSummaryMetadata()),
+      const { entries, resolveGeneration } = this.resolveSafeSummaryEntries(
+        await listSummaryMetadata(),
       );
+      const summaries = await this.freezeSummaryPage(entries, resolveGeneration);
       const now = this.summaryNow();
       snapshot = {
         id: randomBytes(18).toString("base64url"),
@@ -3025,6 +3035,7 @@ export class AidenRemoteChatService {
   }> {
     const listSummaryMetadata = this.requireSummaryMetadata();
     const metadata = await listSummaryMetadata();
+    const resolveGeneration = ++this.summaryResolveGeneration;
     const entries: CachedSummaryEntry[] = [];
     const botChatIds = new Set<string>();
     for (let index = 0; index < metadata.length; index += 1) {
@@ -3039,7 +3050,7 @@ export class AidenRemoteChatService {
     }
     entries.sort((left, right) => compareSafeSummaryRows(left.row, right.row));
     return {
-      summaries: await this.freezeSummaryPage(entries),
+      summaries: await this.freezeSummaryPage(entries, resolveGeneration),
       botChatIds,
     };
   }

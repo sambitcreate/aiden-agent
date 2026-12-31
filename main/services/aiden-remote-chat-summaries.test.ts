@@ -1569,3 +1569,193 @@ test("hostFeedChats memoizes 5,000 cloned rows and invalidates only affected cha
     false,
   );
 });
+
+test("overlapping listSummaries and hostFeedChats passes never mix sort order with mutated rows or corrupt saved cursor pages", async () => {
+  const baseMs = 1_700_000_000_000;
+  const nowMs = baseMs + 10_000;
+  let rows: ChatMeta[] = [
+    metadata("chat-a", baseMs + 1_000, { createdAt: baseMs, title: "Alpha v1" }),
+    metadata("chat-b", baseMs + 2_000, { createdAt: baseMs, title: "Beta v1" }),
+    metadata("chat-c", baseMs + 3_000, { createdAt: baseMs, title: "Gamma v1" }),
+  ];
+
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  let nextMetadataGate: {
+    entered: ReturnType<typeof deferred>;
+    release: ReturnType<typeof deferred>;
+    snapshot: ChatMeta[];
+  } | null = null;
+  let nextMarkerGate: {
+    entered: ReturnType<typeof deferred>;
+    release: ReturnType<typeof deferred>;
+  } | null = null;
+
+  const streams = new AidenRemoteStreamService({
+    now: () => nowMs,
+    cancel: () => false,
+    approve: () => false,
+  });
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => rows.map((row) => ({ ...row })),
+      listRegular: async () => rows.map((row) => ({ ...row })),
+      listSummaryMetadata: async () => {
+        const gate = nextMetadataGate;
+        if (gate) {
+          nextMetadataGate = null;
+          gate.entered.resolve();
+          await gate.release.promise;
+          return gate.snapshot.map((row) => ({ ...row }));
+        }
+        return rows.map((row) => ({ ...row }));
+      },
+      get: async () => {
+        throw new Error("unused");
+      },
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async () => {
+        throw new Error("unused");
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async () => undefined,
+    },
+    chatStore: {
+      get: async () => null,
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: { beginChatTurn: () => null, start: async () => false },
+    streams,
+    models: {
+      resolve: async () => {
+        throw new Error("unused");
+      },
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    now: () => nowMs,
+    summaryCursorSecret: Buffer.alloc(32, 7),
+    readMarkers: {
+      snapshot: async () => {
+        const gate = nextMarkerGate;
+        if (gate) {
+          nextMarkerGate = null;
+          gate.entered.resolve();
+          await gate.release.promise;
+        }
+        return { revision: 1, baselineAt: baseMs - 1, readThrough: {} };
+      },
+      markRead: async () => true,
+    },
+    triage: {
+      snapshot: async () => ({ revision: 1, chats: {} }),
+      set: async () => {
+        throw new Error("unused");
+      },
+    },
+  });
+
+  // Prime summaryEntries so overlapping passes contend on cached entries for the same ids.
+  const initial = await service.hostFeedChats();
+  assert.deepEqual(
+    initial.summaries.map((s) => [s.id, s.title]),
+    [
+      ["chat-c", "Gamma v1"],
+      ["chat-b", "Beta v1"],
+      ["chat-a", "Alpha v1"],
+    ],
+  );
+
+  // Direction 1: listSummaries() resolves & sorts old order [chat-c, chat-b, chat-a], then pauses
+  // inside freezeSummaryPage while hostFeedChats() sees chat-a promoted to newest ("Alpha v2").
+  // listSummaries() must NOT save old order paired with the newer "Alpha v2" row for later pages.
+  const markerGate1 = { entered: deferred(), release: deferred() };
+  nextMarkerGate = markerGate1;
+  const page1Promise = service.listSummaries(2);
+  await markerGate1.entered.promise;
+
+  rows = [
+    metadata("chat-a", baseMs + 9_000, { createdAt: baseMs, title: "Alpha v2" }),
+    metadata("chat-b", baseMs + 2_000, { createdAt: baseMs, title: "Beta v1" }),
+    metadata("chat-c", baseMs + 3_000, { createdAt: baseMs, title: "Gamma v1" }),
+  ];
+  const newerFeed = await service.hostFeedChats();
+  assert.deepEqual(
+    newerFeed.summaries.map((s) => [s.id, s.title, s.updatedAt]),
+    [
+      ["chat-a", "Alpha v2", new Date(baseMs + 9_000).toISOString()],
+      ["chat-c", "Gamma v1", new Date(baseMs + 3_000).toISOString()],
+      ["chat-b", "Beta v1", new Date(baseMs + 2_000).toISOString()],
+    ],
+  );
+
+  markerGate1.release.resolve();
+  const page1 = await page1Promise;
+  assert.deepEqual(
+    page1.summaries.map((s) => [s.id, s.title]),
+    [
+      ["chat-c", "Gamma v1"],
+      ["chat-b", "Beta v1"],
+    ],
+  );
+  assert.ok(page1.nextCursor);
+
+  const page2 = await service.listSummaries(2, page1.nextCursor);
+  assert.deepEqual(
+    page2.summaries.map((s) => [s.id, s.title, s.updatedAt]),
+    [["chat-a", "Alpha v1", new Date(baseMs + 1_000).toISOString()]],
+  );
+
+  // Direction 2: a newer listSummaries() resolves & sorts [chat-a ("Alpha v3"), chat-c, chat-b]
+  // and pauses in freezeSummaryPage while a delayed older hostFeedChats() metadata read resolves
+  // with "Alpha v2" and finishes. The newer pass must still emit "Alpha v3", not stale "Alpha v2".
+  const staleSnapshot = rows.map((row) => ({ ...row }));
+  const staleMetaGate = { entered: deferred(), release: deferred(), snapshot: staleSnapshot };
+  nextMetadataGate = staleMetaGate;
+  const staleFeedPromise = service.hostFeedChats();
+  await staleMetaGate.entered.promise;
+
+  rows = [
+    metadata("chat-a", baseMs + 15_000, { createdAt: baseMs, title: "Alpha v3" }),
+    metadata("chat-b", baseMs + 2_000, { createdAt: baseMs, title: "Beta v1" }),
+    metadata("chat-c", baseMs + 3_000, { createdAt: baseMs, title: "Gamma v1" }),
+  ];
+  const markerGate2 = { entered: deferred(), release: deferred() };
+  nextMarkerGate = markerGate2;
+  const newerPagePromise = service.listSummaries(10);
+  await markerGate2.entered.promise;
+
+  staleMetaGate.release.resolve();
+  const staleFeed = await staleFeedPromise;
+  assert.deepEqual(
+    staleFeed.summaries.map((s) => [s.id, s.title, s.updatedAt]),
+    [
+      ["chat-a", "Alpha v2", new Date(baseMs + 9_000).toISOString()],
+      ["chat-c", "Gamma v1", new Date(baseMs + 3_000).toISOString()],
+      ["chat-b", "Beta v1", new Date(baseMs + 2_000).toISOString()],
+    ],
+  );
+
+  markerGate2.release.resolve();
+  const newerPage = await newerPagePromise;
+  assert.deepEqual(
+    newerPage.summaries.map((s) => [s.id, s.title, s.updatedAt]),
+    [
+      ["chat-a", "Alpha v3", new Date(baseMs + 15_000).toISOString()],
+      ["chat-c", "Gamma v1", new Date(baseMs + 3_000).toISOString()],
+      ["chat-b", "Beta v1", new Date(baseMs + 2_000).toISOString()],
+    ],
+  );
+});
