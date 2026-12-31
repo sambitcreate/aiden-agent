@@ -18,7 +18,7 @@ pub fn fork_or_duplicate(
     source_chat_id: &str,
     fork_at: Option<(&str, ForkPosition)>,
 ) -> Result<Option<String>, String> {
-    fork_chat(app, source_chat_id, fork_at, None)
+    fork_chat(app, source_chat_id, fork_at, None, None)
 }
 
 /// "Fork with summary…" (`ForkPosition::At`, after a settled reply) or "Edit in fork with
@@ -35,7 +35,13 @@ pub fn fork_with_summary(
     instructions: Option<&str>,
 ) -> Result<Option<String>, String> {
     let instructions = instructions.map(str::trim).filter(|text| !text.is_empty());
-    fork_chat(app, source_chat_id, Some((message_id, position)), Some(instructions))
+    fork_chat(app, source_chat_id, Some((message_id, position)), Some(instructions), None)
+}
+
+/// "Continue in a new chat" (`chats:continueInNewChat`): the conversation up to its last reply goes on in
+/// `workspace_id`, because this chat's folder is gone.
+pub fn continue_in_new_chat(app: &mut App, source_chat_id: &str, workspace_id: &str) -> Result<(), String> {
+    fork_chat(app, source_chat_id, None, None, Some(workspace_id)).map(drop)
 }
 
 fn fork_chat(
@@ -43,6 +49,7 @@ fn fork_chat(
     source_chat_id: &str,
     fork_at: Option<(&str, ForkPosition)>,
     summary: Option<Option<&str>>,
+    continue_in: Option<&str>,
 ) -> Result<Option<String>, String> {
     if crate::turns::recovery::is_append_reconciliation_required(app, source_chat_id) {
         return Err(crate::turns::recovery::APPEND_RECONCILIATION_COPY.to_owned());
@@ -119,7 +126,7 @@ fn fork_chat(
         chat_id: source_chat_id,
         fork_at: store_fork_at,
         summary: summary.map(|instructions| aiden_chats::fork::ForkSummaryRequest { instructions }),
-        continue_in: None,
+        continue_in,
     };
     let copied = service.fork(&request, &caller).map_err(|error| error.to_string())?;
     // A No workspace copy landed in a fresh hidden home.
@@ -212,6 +219,15 @@ impl aiden_chats::fork::ChatForkDeps for DesktopForkDeps<'_> {
     /// `unresolvedGuiArtifactMessage`: an unrecovered image blocks the copy.
     fn blocked_reason(&self, chat_id: &str) -> Result<Option<String>, ChatForkError> {
         Ok(crate::turns::recovery::guard_image_recovery_copy(self.app, chat_id).err())
+    }
+
+    fn supports_continue(&self) -> bool {
+        true
+    }
+
+    fn workspace_folder_missing(&self, workspace_id: &str) -> Option<bool> {
+        let workspace = self.app.services.stores.get_workspace(workspace_id).ok()??;
+        Some(crate::workspace_folder::workspace_folder_missing(&workspace))
     }
 
     fn supports_summaries(&self) -> bool {

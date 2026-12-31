@@ -982,8 +982,10 @@ pub struct GitHubPrUiState {
     /// The repository can host pull requests and the branch could open one (composer gate).
     pub remote_can_host: bool,
     pub branch_can_open: bool,
-    /// The folder [`Self::remote_can_host`] was read from, and when.
-    remote_read: Option<(String, i64)>,
+    /// Git has answered for the open folder, so [`Self::remote_can_host`] is more than a default.
+    remote_known: bool,
+    /// What each folder's remotes said last.
+    remotes: HashMap<String, RemoteRead>,
     /// The chat's current pull request has been asked for and answered, or failed.
     current_loaded: bool,
     current_read: current::CurrentRead,
@@ -1083,7 +1085,7 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             sidebar: std::mem::take(&mut app.github_pr.sidebar),
             sidebar_loaded_for: std::mem::take(&mut app.github_pr.sidebar_loaded_for),
             remote_can_host: app.github_pr.remote_can_host,
-            remote_read: std::mem::take(&mut app.github_pr.remote_read),
+            remotes: std::mem::take(&mut app.github_pr.remotes),
             chat_check_backs: app.github_pr.chat_check_backs,
             keep_awake_while_working: app.github_pr.keep_awake_while_working,
             current_read: app.github_pr.current_read.for_next_chat(),
@@ -1108,22 +1110,54 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             unborn: probe.unborn,
             default_branch: probe.default_branch.as_deref(),
         }));
-    match folder {
-        Some(folder) => {
-            // A display query, like the Git info beside it: five seconds old at most.
-            let fresh = app
-                .github_pr
-                .remote_read
-                .as_ref()
-                .is_some_and(|(r, at)| *r == folder && now.saturating_sub(*at) < REMOTE_STALE_MS);
-            if !fresh {
-                app.github_pr.remote_can_host = remote_serves_pull_requests(Path::new(&folder));
-                app.github_pr.remote_read = Some((folder, now));
-            }
+    app.github_pr.remote_known = folder.is_none();
+    app.github_pr.remote_can_host = false;
+    if let Some(folder) = folder {
+        let read = app.github_pr.remotes.entry(folder.clone()).or_default();
+        let answer = read.can_host;
+        // A display query, like the Git info beside it: five seconds old at most.
+        let stale = !read.reading && read.at.is_none_or(|at| now.saturating_sub(at) >= REMOTE_STALE_MS);
+        read.reading |= stale;
+        app.github_pr.remote_known = answer.is_some();
+        app.github_pr.remote_can_host = answer.unwrap_or(false);
+        if stale {
+            read_remotes(app, folder);
         }
-        None => (app.github_pr.remote_can_host, app.github_pr.remote_read) = (false, None),
     }
     note_chip(app);
+}
+
+/// The last look at one folder's remotes.
+#[derive(Debug, Clone, Default)]
+struct RemoteRead {
+    /// None until the first look ended.
+    can_host: Option<bool>,
+    at: Option<i64>,
+    reading: bool,
+}
+
+/// Asks Git for `folder`'s remotes beside the window: it may take seconds.
+fn read_remotes(app: &mut App, folder: String) {
+    let asked = folder.clone();
+    let land = move |app: &mut App, can_host: Option<bool>| {
+        let at = Some(app.now());
+        let last = app.github_pr.remotes.get(&folder).and_then(|read| read.can_host);
+        let can_host = can_host.or(last).or(Some(false));
+        app.github_pr.remotes.insert(folder, RemoteRead { can_host, at, reading: false });
+        can_host != last
+    };
+    let landed = land.clone();
+    let started = app.run_apart(
+        move || Ok(remote_serves_pull_requests(Path::new(&asked))),
+        move |app, answer| {
+            if landed(app, answer.ok()) {
+                app.sync();
+            }
+        },
+    );
+    if started.is_err() {
+        land(app, None);
+    }
 }
 
 impl GitHubPrUiState {
@@ -1141,7 +1175,7 @@ const REMOTE_STALE_MS: i64 = 5_000;
 fn note_chip(app: &mut App) -> bool {
     let visible = chip_visible(app);
     let ui = &mut app.github_pr;
-    let settled = !ui.remote_can_host || ((ui.links_loaded || ui.links_failed) && ui.current_loaded);
+    let settled = ui.remote_known && !ui.remote_can_host || ((ui.links_loaded || ui.links_failed) && ui.current_loaded);
     if ui.chip_seen == visible && ui.chip_settled == settled {
         return false;
     }

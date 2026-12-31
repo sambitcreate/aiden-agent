@@ -88,6 +88,7 @@ impl TerminalState {
         self.active_pane_id = None;
         self.context_menu = None;
         self.pending_close = None;
+        self.close_check = None;
         self.workspace_id = None;
     }
 

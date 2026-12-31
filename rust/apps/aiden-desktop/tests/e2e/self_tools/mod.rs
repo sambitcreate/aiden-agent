@@ -188,8 +188,7 @@ fn the_question_about_a_terminal_goes_when_a_chat_closes_it() {
     app.send(&closing);
     app.wait_until("the chat's card", |a| a.button("Allow once").is_some());
     app.h.update(|s, tx| s.terminal_request_close_pane(pane, "Terminal 1".to_owned(), tx));
-    app.pump();
-    assert!(app.button("Close terminal").is_some(), "the person is asked too");
+    app.wait_until("the person is asked too", |a| a.button("Close terminal").is_some());
 
     let approval_id = app.state().approvals.pending.as_ref().expect("the card").approval_id.clone();
     let allow = ApprovalReply { approval_id, decision: Decision::Allow, scope: None };

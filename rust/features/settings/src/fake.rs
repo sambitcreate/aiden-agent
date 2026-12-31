@@ -1228,8 +1228,8 @@ impl SettingsHost for FakeSettingsHost {
         &mut self,
         _agent_name: &str,
         _scope_key: &str,
-    ) -> Result<crate::subagents::SubagentRefinementProposal, String> {
-        self.subagent_refinement_proposal.clone().ok_or_else(|| "No proposal available.".to_owned())
+    ) -> Option<Result<crate::subagents::SubagentRefinementProposal, String>> {
+        Some(self.subagent_refinement_proposal.clone().ok_or_else(|| "No proposal available.".to_owned()))
     }
 
     fn subagent_refinement_apply(

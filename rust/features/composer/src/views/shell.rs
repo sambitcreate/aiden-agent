@@ -741,6 +741,7 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
 
 /// `blockSend("Message text exceeds the 1 MB limit.")`.
 const TEXT_TOO_LONG: &str = "Message text exceeds the 1 MB limit.";
+const FILES_STILL_READ: &str = "Wait for the selected attachments to finish loading before sending.";
 /// `blockSend` for a picture that was attached before the chat got a model that can't see.
 const IMAGES_NEED_VISION: &str = "Switch to a vision-capable model before sending these images.";
 
@@ -765,6 +766,11 @@ pub(super) fn submit_with_alternate(
     }
     // A recalled prompt is the draft from here on (`detachComposerHistory`), so it is what goes.
     commit_history(h, tx);
+    // The message would go out without the file, and the file with the next one.
+    if h.composer().attach_op.is_busy() {
+        h.composer_mut().client_send_blocked_reason = Some(FILES_STILL_READ.to_owned());
+        return;
+    }
     sync_design_chip_workspace(h);
     drop_foreign_mentions(h);
     let state = h.composer();

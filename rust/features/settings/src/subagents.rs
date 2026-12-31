@@ -13,6 +13,9 @@ mod detail_sheet;
 pub(crate) mod folds;
 mod frontmatter;
 mod saves;
+mod suggestion;
+
+pub use suggestion::{SubagentRefinementProposal, refinement_suggested};
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -221,18 +224,6 @@ pub struct SubagentRefinementRevision {
     pub char_count: usize,
 }
 
-/// Evidence-backed refinement proposal awaiting review.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentRefinementProposal {
-    pub agent_name: String,
-    pub scope_key: String,
-    pub current_text: Option<String>,
-    pub proposed_text: String,
-    pub rationale: String,
-    pub run_count: usize,
-    pub model_label: String,
-}
-
 /// View of one agent's refinement overlay and rollback history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentRefinementView {
@@ -334,6 +325,8 @@ pub struct SubagentsSettingsUi {
     pub saved_snapshots_open: bool,
     pub clear_memory: DialogState,
     pub refinement_proposal: Option<SubagentRefinementProposal>,
+    /// The agent whose open sheet waits for a suggestion (`suggesting`).
+    pub refinement_suggesting: Option<String>,
     // Watchdog
     pub mid_run_interval_input: TextEdit,
     /// `false` while the interval draft follows the saved value (React's `useEffect` re-sync);
@@ -393,6 +386,7 @@ impl Default for SubagentsSettingsUi {
             saved_snapshots_open: false,
             clear_memory: DialogState::new(),
             refinement_proposal: None,
+            refinement_suggesting: None,
             mid_run_interval_input: TextEdit::new("8"),
             mid_run_interval_dirty: false,
             mid_run_interval_error: None,
@@ -1760,6 +1754,7 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
                     ui.saved_snapshots_open = false;
                     ui.clear_memory = DialogState::new();
                     ui.refinement_proposal = None;
+                    ui.refinement_suggesting = None;
                 })
                 .build(p, t),
         );

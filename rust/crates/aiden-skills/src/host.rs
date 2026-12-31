@@ -9,9 +9,9 @@
 //! reactor, so the `block_on` below cannot deadlock a tokio worker. A workspace whose snapshot
 //! cannot be read yields no skill tools and no listing (fail closed), exactly as the registry does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use aiden_agent_core::AgentTool;
@@ -174,6 +174,23 @@ impl SkillsEnabledGate for LiveSkillsGate {
 pub struct HostSkills {
     registry: Arc<SkillRegistry>,
     enabled: SkillsSwitch,
+    /// The workspaces whose skills are read for a [`KnownCatalog`].
+    reading: Mutex<HashMap<String, Reading>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Now,
+    /// Something changed while it was read: what it finds is old already.
+    Outdated,
+    Failed,
+}
+
+/// What is known of a workspace's skills without reading a folder.
+pub struct KnownCatalog {
+    pub entries: Vec<crate::core::SkillCatalogEntry>,
+    /// Someone should [`HostSkills::read_again`], beside the window.
+    pub stale: bool,
 }
 
 impl HostSkills {
@@ -188,12 +205,12 @@ impl HostSkills {
         let clock = Arc::clone(&sources.clock);
         let deps = Arc::new(HostDeps { sources, invocation_key, builtin, clock });
         let registry = SkillRegistry::new(deps)?;
-        Ok(Self { registry: Arc::new(registry), enabled })
+        Ok(Self::from_registry(Arc::new(registry), enabled))
     }
 
     /// A registry over an already-built dependency set (tests, alternative hosts).
     pub fn from_registry(registry: Arc<SkillRegistry>, enabled: SkillsSwitch) -> Self {
-        Self { registry, enabled }
+        Self { registry, enabled, reading: Mutex::default() }
     }
 
     /// The registry (explicit invocation turns resolve through it).
@@ -225,6 +242,42 @@ impl HostSkills {
         workspace_id: &str,
     ) -> Result<Vec<crate::core::SkillCatalogEntry>, aiden_shared::skill_provenance::SkillInvocationError> {
         block_on(self.registry.catalog(workspace_id))
+    }
+
+    /// The catalog as it was last read, for a view that is drawn again and again. At most one caller
+    /// at a time is told that it is stale.
+    pub fn known_catalog(&self, workspace_id: &str) -> KnownCatalog {
+        let last = block_on(async {
+            let workspace = self.registry.dependencies().get_workspace(workspace_id).await?;
+            Some(self.registry.last_snapshot(&workspace).await)
+        });
+        let Some(last) = last else { return KnownCatalog { entries: Vec::new(), stale: false } };
+        let (entries, fresh) = last.map_or_else(|| (Vec::new(), false), |(last, fresh)| (last.catalog.clone(), fresh));
+        let stale = !fresh && !self.reading().contains_key(workspace_id);
+        if stale {
+            self.reading().insert(workspace_id.to_owned(), Reading::Now);
+        }
+        KnownCatalog { entries, stale }
+    }
+
+    /// Reads the folders of a stale [`KnownCatalog`]. A workspace that can't be read is not tried
+    /// again before it is invalidated.
+    pub fn read_again(&self, workspace_id: &str) {
+        let read = self.catalog(workspace_id);
+        let mut reading = self.reading();
+        let outdated = reading.get(workspace_id) == Some(&Reading::Outdated);
+        if read.is_err() && !outdated {
+            reading.insert(workspace_id.to_owned(), Reading::Failed);
+            return;
+        }
+        reading.remove(workspace_id);
+        if outdated {
+            self.registry.invalidate(Some(workspace_id));
+        }
+    }
+
+    fn reading(&self) -> MutexGuard<'_, HashMap<String, Reading>> {
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The catalog for a device that can't use the built-in skills `withheld` (by stable id).
@@ -284,6 +337,13 @@ impl HostSkills {
     /// Drop the cached snapshot for a workspace (settings or workspace changes).
     pub fn invalidate(&self, workspace_id: Option<&str>) {
         self.registry.invalidate(workspace_id);
+        self.reading().retain(|id, reading| {
+            let other = workspace_id.is_some_and(|one| one != id);
+            if !other && *reading == Reading::Now {
+                *reading = Reading::Outdated;
+            }
+            other || *reading == Reading::Outdated
+        });
     }
 }
 
@@ -373,6 +433,7 @@ pub fn workspace_ids_from_local(document: Option<&aiden_json::Value>) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::WorkspacePermission;
     use aiden_json::json;
 
     #[test]
@@ -407,6 +468,37 @@ mod tests {
         let mut names: Vec<String> = skills.catalog("w").unwrap().into_iter().map(|entry| entry.name).collect();
         names.sort();
         names
+    }
+
+    /// The message box asks at every frame: main's renderer draws what it last got.
+    #[test]
+    fn a_view_gets_the_last_catalog_and_one_reader_is_asked_for_the_next() {
+        let (home, config_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_skill(config_dir.path(), "first");
+        let looked_for = |id: &str| (id == "w").then(|| RegistryWorkspace::new(id, WorkspacePermission::Full));
+        let sources = SkillHostSources::new(Vec::new, looked_for, || true)
+            .with_home(home.path().to_path_buf())
+            .with_aiden_dir(config_dir.path().to_path_buf());
+        let skills = HostSkills::new(sources).unwrap();
+        let known = || {
+            let known = skills.known_catalog("w");
+            (known.entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>(), known.stale)
+        };
+        assert_eq!(known(), (vec![], true));
+        assert_eq!(known(), (vec![], false), "one reader is enough");
+        skills.read_again("w");
+        assert_eq!(known(), (vec!["first".to_owned()], false));
+
+        write_skill(config_dir.path(), "second");
+        skills.invalidate(Some("w"));
+        assert_eq!(known(), (vec!["first".to_owned()], true), "the last answer stays until the next");
+        // It changes again before the folder is read: that answer is old when it comes.
+        skills.invalidate(None);
+        skills.read_again("w");
+        assert_eq!(known(), (vec!["first".to_owned(), "second".to_owned()], true));
+        skills.read_again("w");
+        assert!(!known().1);
+        assert!(!skills.known_catalog("gone").stale, "a workspace that is gone has none");
     }
 
     #[test]

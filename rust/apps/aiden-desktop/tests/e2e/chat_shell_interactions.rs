@@ -255,15 +255,14 @@ fn chat_shell_keeps_local_interactions_isolated_and_keyboard_accessible() {
     let staged = app.paths().user_data.join("paste.png");
     std::fs::write(&staged, PNG_1X1).unwrap();
     app.h.rt.paste_content(rune::ClipboardContent::new("").with_files(vec![staged.clone()]));
-    app.pump();
+    app.wait_until("the pasted file", |a| a.button("Remove paste.png").is_some());
     let remove = app.button("Remove paste.png").expect("attachment remove button");
     let [_x, _y, w, h] = remove.info.rect;
     assert!(w >= 40.0 && h >= 40.0, "hit target at least 40x40, got {w}x{h}");
     app.click_button("Remove paste.png");
     assert!(app.button("Remove paste.png").is_none());
     app.h.rt.paste_content(rune::ClipboardContent::new("").with_files(vec![staged]));
-    app.pump();
-    assert!(app.button("Remove paste.png").is_some());
+    app.wait_until("the file pasted again", |a| a.button("Remove paste.png").is_some());
 
     app.click_button("New Agent");
     assert!(app.role("heading", "New agent").is_some());

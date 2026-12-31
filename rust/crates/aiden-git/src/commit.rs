@@ -520,8 +520,7 @@ impl GitService {
                 .stdout
                 .trim()
                 .to_owned();
-            let verified = self.inspect_review(repo, cancel)?;
-            if verified.commit.snapshot.as_deref() != Some(input.expected_snapshot.as_str()) {
+            if !self.review_snapshot_only(repo, cancel)?.snapshot.is(&input.expected_snapshot) {
                 return Err(GitError::new(
                     GitErrorCode::StaleSnapshot,
                     "The working tree changed while Aiden prepared the commit. Refresh Review before retrying.",

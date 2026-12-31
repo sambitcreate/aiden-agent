@@ -38,6 +38,8 @@ pub(crate) struct JournalContext {
     messages: Arc<Vec<AgentMessage>>,
     /// The same for a model that is sent the text of a PDF. The text itself is not read for this.
     pdfs_as_text: Arc<Vec<AgentMessage>>,
+    /// How much there is to count in them.
+    pub(crate) weight: usize,
     /// The last visible message they cover.
     pub(crate) through: Option<String>,
 }
@@ -55,7 +57,8 @@ impl JournalContext {
         });
         let as_text = any_pdf.then(|| Arc::new(without_media_bytes(estimate_pdfs(messages.clone()))));
         let messages = Arc::new(without_media_bytes(messages));
-        Self { pdfs_as_text: as_text.unwrap_or_else(|| Arc::clone(&messages)), messages, through }
+        let weight = crate::hosts::transcript::weight(&messages);
+        Self { pdfs_as_text: as_text.unwrap_or_else(|| Arc::clone(&messages)), weight, messages, through }
     }
 
     /// The messages as a request to a model that does or doesn't take PDFs counts them.
@@ -416,6 +419,8 @@ impl App {
     /// is decided before that.
     fn history_pressure(&self, chat_id: &str) -> Option<ChatContextPressure> {
         let with_draft = match &self.composer_snap.context {
+            // Nothing is decided by a reading from before the last change either.
+            Some(_) if self.context_reading_is_behind(chat_id) => return None,
             Some(context) if self.composer_snap.chat_id == chat_id => Some(context.clone()),
             _ => None,
         };
