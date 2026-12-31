@@ -41,7 +41,9 @@ pub(crate) fn read_file_or_pdf<E>(
     };
     let (bytes, truncated) = whole.as_ref().map_or((&first, truncated), |(bytes, truncated)| (bytes, *truncated));
     if truncated || bytes.len() > MAX_PDF_BYTES {
-        return Err(too_large());
+        // A PDF starts with its header; a log or source file only mentions it.
+        let text = !named && !first.trim_ascii_start().starts_with(b"%PDF-") && is_text(&first);
+        return if text { Ok(FoundFile::Bytes(first, true)) } else { Err(too_large()) };
     }
     let text = aiden_pdf::pdf_text(bytes);
     if !named && no_pages(&text) && is_text(&first) {

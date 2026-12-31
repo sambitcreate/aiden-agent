@@ -446,11 +446,11 @@ pub fn without_agents_instructions(system_prompt: &str) -> String {
             continue;
         };
         let mut match_start = tag_start;
-        if tag_start >= cursor + 2 && &system_prompt[tag_start - 2..tag_start] == "\n\n" {
+        if system_prompt[cursor..tag_start].ends_with("\n\n") {
             // Only consume `\n\n` if either match_start - 2 == 0 or we are continuing after previous text;
             // mirrors `(?:^|\n\n)` in JS global replace.
             match_start = tag_start - 2;
-        } else if tag_start != 0 && !(tag_start >= 2 && &system_prompt[tag_start - 2..tag_start] == "\n\n") {
+        } else if tag_start != 0 && !system_prompt[..tag_start].ends_with("\n\n") {
             out.push_str(&system_prompt[cursor..tag_start + 1]);
             cursor = tag_start + 1;
             continue;
@@ -481,17 +481,13 @@ pub fn without_mcp_servers_section(system_prompt: &str) -> String {
         };
         let close_end = after_open + rel_close + "\n</mcp_servers>".len();
         let followed_ok = close_end == system_prompt.len() || system_prompt[close_end..].starts_with("\n\n");
-        let preceded_ok = tag_start == 0 || (tag_start >= 2 && &system_prompt[tag_start - 2..tag_start] == "\n\n");
+        let preceded_ok = tag_start == 0 || system_prompt[..tag_start].ends_with("\n\n");
         if !followed_ok || !preceded_ok {
             out.push_str(&system_prompt[cursor..tag_start + 1]);
             cursor = tag_start + 1;
             continue;
         }
-        let match_start = if tag_start >= cursor + 2 && &system_prompt[tag_start - 2..tag_start] == "\n\n" {
-            tag_start - 2
-        } else {
-            tag_start
-        };
+        let match_start = if system_prompt[cursor..tag_start].ends_with("\n\n") { tag_start - 2 } else { tag_start };
         out.push_str(&system_prompt[cursor..match_start]);
         cursor = close_end;
     }

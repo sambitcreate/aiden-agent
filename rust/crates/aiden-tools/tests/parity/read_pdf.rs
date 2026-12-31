@@ -140,6 +140,10 @@ fn source_code_that_mentions_the_first_bytes_of_a_pdf_is_read_as_text() {
     for text in folder.read(json!({ "path": "long.ts" })) {
         assert!(text.starts_with(code) && text.contains("[truncated after line "), "{}", text.len());
     }
+    folder.write("huge.log", format!("{code}{}", "more words\n".repeat(800_000)));
+    for text in folder.read(json!({ "path": "huge.log" })) {
+        assert!(text.starts_with(code) && text.contains("[truncated after line "), "{}", &text[..text.len().min(200)]);
+    }
 }
 
 /// Rust-only: main shows a helper the text of a PDF without looking for keys in it.

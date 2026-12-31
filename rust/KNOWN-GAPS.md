@@ -89,7 +89,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - It counts tools for a model whose Tool calling is off. `D/hosts/transcript.rs`
 - While a reply runs, the meter counts what tools gave back only once the reply is saved. `D/prompt_cache.rs`
 - Every update of the window prices the open chat's whole history; a chat with megabytes of tool output may make typing heavier (not measured). `D/hosts/transcript.rs`
-- A Stop pressed while Git records a finished turn saves the complete answer as stopped, and the time shown includes the recording. `crates/aiden-chat-orchestration/src/service.rs`
 - A custom model that reads PDFs and allows one image counts a PDF as an image and refuses both together. `D/turns/generation.rs`
 - When the limit of images is full, some older tool pictures are left out of the request that Electron would send. `crates/aiden-agent-runtime/src/media/mod.rs`
 - With two waiting messages that hold more than 8 pictures in all, the model does not see all pictures of the first. `crates/aiden-agent-runtime/src/media/mod.rs`
@@ -97,8 +96,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - On the desktop some fixed instructions come after the remembered facts, so chats with different facts share less of the provider's cache. `crates/aiden-chat-orchestration/src/service.rs`
 - When a chat's history can't be read at the start of a turn, that turn has no advice about saving memory. `crates/aiden-chat-orchestration/src/service.rs`
 - A change to AGENTS.md during a run is lost if the run is shortened between steps. `crates/aiden-agent-runtime/src/harness.rs`
-- A letter outside ASCII directly before an `<mcp_servers>` or agents tag in hand-written instructions stops the reply. `crates/aiden-chat-orchestration/src/generation/context.rs`, `src/prompt/sections.rs`
-- A summary that the model ended by asking for a tool is still stored. `crates/aiden-compaction/src/engine.rs`
 - A connector tool with a parameter name that providers refuse makes the whole request fail (as in Electron). `crates/aiden-chat-orchestration/src/mcp.rs`
 - Google AI Ultra is not offered (as in Electron). `crates/aiden-pi-ai/data/providers/google-ai-ultra.json`
 - Google access tokens from a service account are not on the list of secrets to mask; no place that prints one was found. `crates/aiden-pi-ai/src/google_credentials.rs`
@@ -126,7 +123,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Helpers save up to 32 steps and use other words than Electron; the "writing" mark never shows. `crates/aiden-transcript-core/src/subagent_view.rs`
 - The helper list stands 12 points further in than Electron's. `features/subagents/src/panel.rs`
 - A helper's Stop does not interrupt a stuck file read before its 60 s are over. `crates/aiden-subagent-tools/src/child_harness.rs`
-- A helper record with another version or unknown keys is accepted, and the keys are lost at the next save. `crates/aiden-subagents/src/authority_v2.rs`
 - The helper run file is indented, so its 8 MiB limit is met sooner; long helper conversations are written four times a second. `crates/aiden-subagents/src/run_store_v2.rs`, `src/transcript_store.rs`
 - In Electron, a helper conversation saved here shows a step a few letters early if emoji come before it. `crates/aiden-subagents/src/transcript_store.rs`
 - Very long lines of one odd shape in a helper's text take seconds to mask. `crates/aiden-subagents/src/safe_text.rs`
@@ -138,9 +134,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A lead's Stop in the same few milliseconds as your own message can cancel your turn. `D/child_chats.rs`
 - The search in files checks a very long pattern without looking at Stop. `crates/aiden-tools/src/coding/grep.rs`
 - An edit whose changes lie far apart may show only the first one in its short diff (as in Electron). `crates/aiden-tools/src/coding/edit.rs`
-- An edit that looks for blank text only, with "replace all", joins every line of the file (as in Electron). `crates/aiden-tools/src/coding/edit.rs`
 - "Replace all" with very many matches in one huge line can't be stopped. `crates/aiden-tools/src/coding/edit.rs`
-- A text file over 8 MB that mentions `%PDF-` near its start is refused as too large a PDF (as in Electron). `crates/aiden-tools/src/coding/pdf.rs`
 - PDFs: text that only limits printing stays unread, text in form objects counts as a scan, and old fonts lose curly quotes and ligatures (as in Electron). `crates/aiden-pdf/src`
 - Durable jobs and tool effects are saved more slowly than in Electron v0.75.0, and a deleted chat can wait up to 5 s for another reader. `crates/aiden-agent-runtime/src/effects/journal.rs`, `crates/aiden-bot-runtime/src/durable_jobs/store.rs`
 

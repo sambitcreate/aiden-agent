@@ -745,6 +745,8 @@ fn finish_response(response: &AssistantMessage, what: &str) -> Result<(String, U
         // Pi keeps whatever text such an answer has. A checkpoint takes the place of the conversation
         // it summarizes, so half of one, or none, would lose it.
         StopReason::Length => Err(unusable(format!("{what} hit the token limit; the summary is incomplete"))),
+        // What it wrote so far leads up to a tool that never runs here.
+        StopReason::ToolUse => Err(unusable(format!("{what} asked for a tool instead of finishing the summary"))),
         _ => {
             let text = content_text(&response.content, "\n");
             if text.trim().is_empty() {

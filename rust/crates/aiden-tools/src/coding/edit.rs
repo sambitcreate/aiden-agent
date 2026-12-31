@@ -258,7 +258,9 @@ fn apply_hunk(content: &str, hunk: &EditHunk, label: &str, path: &str) -> Result
         return Ok(apply_replacements(content, &replacements));
     }
     let (folded, folded_old) = (fold(&lf), fold(&old));
-    let matches = if folded_old.is_empty() { Vec::new() } else { occurrences(&folded, &folded_old) };
+    // Blank lines and spaces fold into the end of any line: only their exact text is meant.
+    let blank = folded_old.chars().all(is_js_whitespace);
+    let matches = if blank { Vec::new() } else { occurrences(&folded, &folded_old) };
     if matches.is_empty() {
         let numbered = is_numbered(hunk.old_text.as_str());
         let hint = if numbered { " Leave out the line numbers read_file adds." } else { "" };

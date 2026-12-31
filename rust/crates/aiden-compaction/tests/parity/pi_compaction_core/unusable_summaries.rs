@@ -41,3 +41,10 @@ async fn a_length_stopped_summary_is_not_stored() {
     let cut_off = reply(&structured_summary("truncated"), StopReason::Length);
     leaves_the_conversation_as_it_was("length-stopped-summary", cut_off, "hit the token limit").await;
 }
+
+/// Rust-only: Pi stores this one too (compaction.js reads only `error` and `aborted`).
+#[tokio::test(start_paused = true)]
+async fn a_summary_that_ends_with_a_tool_call_is_not_stored() {
+    let asking = reply("Let me look at the open files first.", StopReason::ToolUse);
+    leaves_the_conversation_as_it_was("tool-use-summary", asking, "asked for a tool").await;
+}
