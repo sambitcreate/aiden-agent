@@ -24,6 +24,17 @@ impl DialogState {
         true
     }
 
+    /// What the confirm button says: `running` while its action runs, "Try again" after a failure.
+    pub fn confirm_label<'a>(&self, label: &'a str, running: &'a str) -> &'a str {
+        if self.busy {
+            running
+        } else if self.error.is_some() {
+            "Try again"
+        } else {
+            label
+        }
+    }
+
     /// The confirm action failed: the dialog stays open, says so and can be confirmed again.
     pub fn confirm_failed(&mut self, message: &str) {
         self.busy = false;

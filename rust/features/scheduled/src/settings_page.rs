@@ -668,7 +668,7 @@ pub fn overlays<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> Vec
         DialogActions {
             key: "sched-settings-delete",
             cancel_label: None,
-            confirm_label: Some(if st.remove_dialog.error.is_some() { "Try again" } else { "Delete" }),
+            confirm_label: Some(st.remove_dialog.confirm_label("Delete", "Deleting…")),
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,

@@ -187,8 +187,11 @@ fn review_dialog_displays_exact_frontmatter_prompt_body_and_sha256_digest_and_su
     }
     assert!(has_text(&h, "security-reviewer"));
 
-    let review_buttons: Vec<_> =
-        h.all_by_role("button").into_iter().filter(|b| b.name() == Some("Review & approve")).collect();
+    let review_buttons: Vec<_> = h
+        .all_by_role("button")
+        .into_iter()
+        .filter(|b| b.name().is_some_and(|name| name.starts_with("Review & approve ")))
+        .collect();
     assert_eq!(review_buttons.len(), 2);
     // Second Review & approve button belongs to project security-reviewer.
     h.click_node(&review_buttons[1]);
@@ -215,7 +218,7 @@ fn review_dialog_displays_exact_frontmatter_prompt_body_and_sha256_digest_and_su
         }
     );
 
-    let revoke_btn = h.by_role("button", "Revoke").expect("Revoke button after approval");
+    let revoke_btn = h.by_role("button", "Revoke security-reviewer").expect("Revoke button after approval");
     h.click_node(&revoke_btn);
 
     assert_eq!(h.state().subagent_agents_revocations.len(), 1);

@@ -664,7 +664,7 @@ fn delete_skill_dialog<H: SettingsHost + 'static>(host: &H, skill: &ConfiguredSk
     state.open = true;
     state.opener = host.settings_ui().skills.opener.clone();
     state.error = host.settings_ui().skills.error.clone();
-    let confirm_label = if state.error.is_some() { "Try again" } else { "Delete" };
+    let confirm_label = state.confirm_label("Delete", "Deleting…");
     let footer = dialog_footer(
         DialogActions::<H> {
             key: SKILLS_DELETE_DIALOG_KEY,

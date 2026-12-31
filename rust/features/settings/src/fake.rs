@@ -108,6 +108,8 @@ pub struct FakeSettingsHost {
     pub fail_skill_save: Option<String>,
     /// `skills:remove` rejects with this message.
     pub fail_skill_remove: Option<String>,
+    /// The next edit of an agent's notes rejects with this message.
+    pub fail_memory_edit: Option<String>,
     /// Workspaces with their memory switches (`MemorySettings`' Workspaces group).
     pub memory_switches: Vec<MemoryWorkspaceSwitchView>,
     /// Accepted `workspacesApi.update(id, { memoryEnabled })` calls.
@@ -307,6 +309,7 @@ impl FakeSettingsHost {
             discovered: Vec::new(),
             fail_skill_save: None,
             fail_skill_remove: None,
+            fail_memory_edit: None,
             memory_switches: Vec::new(),
             workspace_memory_updates: Vec::new(),
             approval_model_choices: Vec::new(),
@@ -1156,6 +1159,7 @@ impl SettingsHost for FakeSettingsHost {
         action: crate::subagents::SubagentMemoryEditAction,
     ) -> Result<(), String> {
         match &action {
+            _ if self.fail_memory_edit.is_some() => return Err(self.fail_memory_edit.take().unwrap_or_default()),
             crate::subagents::SubagentMemoryEditAction::Add { content } => {
                 let next_id = format!("{:016x}", self.subagent_memory.entries.len() + 2);
                 self.subagent_memory
