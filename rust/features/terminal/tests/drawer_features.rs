@@ -468,43 +468,39 @@ fn apart(pixel: &[u8], [r, g, b]: [u8; 3]) -> u8 {
     pixel[0].abs_diff(r).max(pixel[1].abs_diff(g)).max(pixel[2].abs_diff(b))
 }
 
-fn rgb(color: rune::Color) -> [u8; 3] {
-    [color.r, color.g, color.b].map(|channel| (channel * 255.0).round() as u8)
-}
-
-/// The closest any pixel of the first five printed lines comes to `wanted`.
-fn closest_in_the_output(h: &mut Harness<FakeHost>, wanted: [u8; 3]) -> Option<u8> {
-    let [x, y, _, _] = h.by_key("terminal-screen-1")?.info.rect;
+/// The colour in the middle of the first printed cell, or `None` where no picture can be drawn.
+fn first_cell(h: &mut Harness<FakeHost>) -> Option<[u8; 3]> {
+    let screen = h.by_key("terminal-screen-1").map(|screen| screen.info.rect);
+    assert!(screen.is_some(), "the pane has a screen");
+    let [x, y, _, _] = screen?;
     let snap = h.snap()?;
-    let (left, top) = (x as usize, y as usize);
-    let (right, bottom) = (left + 80, top + 5 * aiden_feature_terminal::DEFAULT_CELL_H as usize);
-    (top..bottom)
-        .flat_map(|row| (left..right).map(move |col| (row * snap.width as usize + col) * 4))
-        .map(|at| apart(&snap.rgba[at..at + 4], wanted))
-        .min()
+    let left = (x + 1.5 * aiden_feature_terminal::DEFAULT_CELL_W) as usize;
+    let top = (y + 0.5 * aiden_feature_terminal::DEFAULT_CELL_H) as usize;
+    let at = (top * snap.width as usize + left) * 4;
+    Some([snap.rgba[at], snap.rgba[at + 1], snap.rgba[at + 2]])
 }
 
 /// Output without a colour of its own is drawn in `--terminal-foreground`, also after the theme
-/// changed under an open terminal (terminal-drawer.tsx hands xterm that `foreground`).
+/// changed under an open terminal (terminal-drawer.tsx:107 hands xterm that `foreground`; its values
+/// are those of styles.css:215 and :307).
 #[test]
 fn plain_output_is_drawn_in_the_themes_foreground() {
     for islands in [false, true] {
         let mut host = FakeHost::new();
+        // Solid cells: letters are thinner than a pixel and never reach their full colour.
+        host.vt = VtScreen::new(60, 8);
+        host.vt.write_bytes("\u{2588}\u{2588}\u{2588}\u{2588}\r\n".as_bytes(), 0);
         host.cursor_on = false;
         host.scheme = Scheme::Light;
         host.islands = islands.then(PaneIslands::default);
         let mut h = Harness::mount(host, render, (900.0, 800.0), false);
         h.settle();
-        for scheme in [Scheme::Light, Scheme::Dark, Scheme::Light] {
+        let (light, dark) = ((Scheme::Light, [0x3d, 0x3f, 0x41]), (Scheme::Dark, [0xd1, 0xd4, 0xda]));
+        for (scheme, foreground) in [light, dark, light] {
             h.update(|s, _| s.scheme = scheme);
             h.settle();
-            let foreground = rgb(terminal_colors(scheme).foreground);
-            let Some(closest) = closest_in_the_output(&mut h, foreground) else { return };
-            assert!(closest <= 24, "{scheme:?}, islands {islands}: {closest} away from {foreground:?}");
-            if scheme == Scheme::Dark {
-                let white = closest_in_the_output(&mut h, [255; 3]);
-                assert!(white.is_some_and(|white| white > 12), "the output is pure white: {white:?}");
-            }
+            let Some(drawn) = first_cell(&mut h) else { return };
+            assert!(apart(&drawn, foreground) <= 2, "{scheme:?}, islands {islands}: {drawn:?}, not {foreground:?}");
         }
     }
 }
