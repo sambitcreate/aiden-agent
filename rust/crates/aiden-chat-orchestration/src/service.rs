@@ -357,8 +357,9 @@ pub struct TurnExtensionContext<'a> {
 /// The transcript's id of one of the model's raw tool-call ids.
 pub type PublicToolCallIdFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Callback returning a refusal reason when a tool is unavailable for the turn's audience.
-pub type TurnToolRefusalFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Callback returning a refusal reason when a tool call is unavailable for the turn's audience, by
+/// its name and its arguments.
+pub type TurnToolRefusalFn = aiden_extensions::chat_turn_tool_policy::TurnToolRefusal;
 
 // NOTE R-hooksgoals: the person's Aiden hooks on the shared turn path (desktop, Remote phone turns
 // and `aiden-server` all start turns here), `llm-client.ts` `chatHooks`.
@@ -2734,12 +2735,13 @@ impl ServiceHooks {
         };
         let service = GenerationService(inner);
         let deps = &service.0.deps;
-        let unattended_reason = self
-            .unattended_refusal
-            .as_ref()
-            .and_then(|refusal| refusal(&call.tool_call.name, &Value::Object(call.args.clone())));
+        let args = Value::Object(call.args.clone());
+        let unattended_reason =
+            self.unattended_refusal.as_ref().and_then(|refusal| refusal(&call.tool_call.name, &args));
         if let Some(reason) = unattended_reason
-            .or_else(|| deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refuse| refuse(&call.tool_call.name)))
+            .or_else(|| {
+                deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refuse| refuse(&call.tool_call.name, &args))
+            })
             .or_else(|| deps.tools.call_refusal(&self.chat_id, &call.tool_call.name))
         {
             service.emit(
