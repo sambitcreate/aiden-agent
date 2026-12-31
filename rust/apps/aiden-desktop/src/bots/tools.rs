@@ -226,6 +226,7 @@ use super::routine_events::host_for_profile;
 use super::self_readout::self_readout_candidates;
 use super::skill_files;
 use super::skill_reviews::HomeSkillReviews;
+use super::spending_gate::{roster_refusal, tool_request};
 use crate::bot_computers::DesktopBotComputers;
 use crate::notifications::{BannerText, message_previews, post_banner};
 use crate::quit::LateSlot;
@@ -1504,7 +1505,7 @@ impl BotRosterDeps for DesktopRosterDeps {
     }
 
     fn spending_refusal(&self, id: &str, name: &str) -> Result<Option<String>, BotRosterSpendingError> {
-        super::spending_gate::roster_refusal(&self.pi_runtime, id, name)
+        roster_refusal(&self.pi_runtime, id, name)
     }
 
     fn report(&self, id: &str, error: &str) {
@@ -3636,7 +3637,8 @@ async fn execute_subagent_tool(
             Some(codex_prepare_isolated_stream(codex, pi.clone(), Arc::clone(&codex_on_response)));
     }
     let sending = Arc::new(Mutex::new(Some(pi.clone())));
-    let waiting = model_calls::waiting_helpers(pi, owner, Arc::clone(&sending));
+    let payer = ctx.bot_store.get(model_calls::paying_bot(owner)).ok().flatten().map(|bot| bot.name);
+    let waiting = model_calls::waiting_helpers(pi, owner, payer, Arc::clone(&sending));
     let isolation = aiden_bots::subagent_bot_runtime::SubagentInferenceIsolation::new(Arc::new(
         aiden_subagents::inference_in_process::in_process_inference_owner(in_process_provider_for_pi(
             sending,
@@ -4180,6 +4182,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             let resolve_pi = Arc::clone(&pi_runtime);
             let vision_providers = self.ctx.providers.clone();
             let vision_owner = bot_spending_owner(bot_id, turn.request_id.as_deref());
+            let vision_bots = Arc::clone(&self.ctx.bot_store);
             let resolve_revalidate = Arc::clone(&revalidate);
             let resolve_runtime: Arc<
                 dyn Fn(
@@ -4193,6 +4196,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 let pi_runtime = Arc::clone(&resolve_pi);
                 let revalidate = Arc::clone(&resolve_revalidate);
                 let (providers, owner) = (vision_providers.clone(), model_calls::task_spending_owner(&vision_owner));
+                let name = vision_bots.get(model_calls::paying_bot(&owner)).ok().flatten().map(|bot| bot.name);
                 Box::pin(async move {
                     if let Some(execution) = bot_execution_runtime() {
                         let claim = execution.claim();
@@ -4220,7 +4224,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                             + Sync,
                     > = Arc::new(move |content: Vec<Value>, signal: Option<aiden_bot_runtime::error::BotSignal>| {
                         let pi = pi_for_complete.clone();
-                        let (providers, owner) = (providers.clone(), owner.clone());
+                        let (providers, owner, name) = (providers.clone(), owner.clone(), name.clone());
                         let (provider_id, model_id, model) = (provider_id.clone(), model_id.clone(), model.clone());
                         Box::pin(async move {
                             tokio::task::spawn_blocking(move || {
@@ -4265,8 +4269,15 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                                     },
                                 );
                                 let (asked_provider, asked_model) = (provider_id.clone(), model_id.clone());
+                                let may_send = {
+                                    let owner = owner.clone();
+                                    move |pi: &PiRuntime| tool_request(pi, &owner, name.as_deref())
+                                };
+                                // Asked here too, so that the Bot is told the reason.
+                                may_send(&pi)?;
                                 let (stream, abort) =
                                     pi.stream_for_bot(model_calls::paying_bot(&owner), model, move |runtime| {
+                                        may_send(runtime)?;
                                         runtime.stream_side_call(
                                             &asked_provider,
                                             &asked_model,

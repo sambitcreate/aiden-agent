@@ -1,5 +1,10 @@
 //! What a Bot may use, as its Settings show and save it: its tools, apps and skills, and its models.
 
+pub(crate) mod new_bot;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::capability::shared::{self, BotCustomSelection, BotNoticeStatus};
 use aiden_feature_bots::bot_access_draft::{
@@ -11,25 +16,105 @@ use aiden_feature_bots::bot_model_choice::BotModelChoice;
 use aiden_feature_bots::bot_tool_changes::{
     BotToolChange, BotToolStatus, bot_tool_list, switch_files, switch_tool, use_every_tool, with_tool_changes,
 };
+use aiden_feature_bots_pages::advanced::UnsavedBotSettingsDraft;
 use aiden_feature_bots_pages::advanced_tools::{BotFilesRow, BotToolRow};
+use aiden_feature_bots_pages::routine_models::BotRoutineThinkingLevel;
 
+pub(crate) use new_bot::NewBotCatalog;
+pub(super) use new_bot::follow as follow_new_bot;
+
+use super::DesktopBots;
 use super::runtime::DESKTOP_AUDIENCE_ID;
-use super::ui::RecordedBotAccessUpdate;
+use super::ui::{BotsUiState, RecordedBotAccessUpdate};
 use crate::app::App;
 
-/// The access the open Bot has, with the switches waiting for Save.
+/// The access of the Bots, as their Settings show it, with the switches waiting for Save. Reading it asks
+/// the connectors, which may take seconds, so it is read apart from the window and drawn from here.
 #[derive(Default)]
 pub struct BotToolAccess {
-    read: Option<SavedAccess>,
+    /// What was read of each Bot last.
+    read: HashMap<String, SettingsRead>,
+    /// The Bots that are being read, and whether something changed since that began.
+    reading: HashMap<String, bool>,
+    /// The Bots whose access is being saved.
+    saving: HashSet<String>,
+    /// `BotRuntime::offers_revision` at the last read of the open Bot.
+    seen: u64,
     changes: Vec<BotToolChange>,
+    /// What waits for Save in the Settings of the Bots that aren't open (`unsavedDrafts` and
+    /// `lastDailyLimit`, `bot-advanced.tsx:545-613`).
+    kept: HashMap<String, KeptSettings>,
+    /// What New bot and Templates may choose from.
+    pub(crate) new_bot: NewBotCatalog,
+}
+
+#[derive(Default)]
+struct KeptSettings {
+    draft: UnsavedBotSettingsDraft,
+    changes: Vec<BotToolChange>,
+    remembered_daily_limit: u32,
+}
+
+/// What the Settings of a Bot show of its access.
+struct SettingsRead {
+    saved: SavedAccess,
+    model: Option<(String, String)>,
+    photo_model: Option<(String, String)>,
+    thinking_levels: Option<Vec<BotRoutineThinkingLevel>>,
 }
 
 /// A Bot's saved access, and what this computer offers it now.
-#[derive(Clone)]
 struct SavedAccess {
     catalog: BotCapabilityCatalog,
     access: BotAccessDraft,
     revision: String,
+}
+
+/// Another Bot opened: what waits for Save in `last`'s Settings is kept, and what waited in `next`'s is back.
+pub(super) fn change_bot(ui: &mut BotsUiState, last: &str, next: &str) {
+    let (advanced, access) = (&mut ui.advanced, &mut ui.tool_access);
+    let left = KeptSettings {
+        draft: std::mem::take(&mut advanced.draft),
+        changes: std::mem::take(&mut access.changes),
+        remembered_daily_limit: advanced.remembered_daily_limit,
+    };
+    if left.draft.is_dirty() || left.remembered_daily_limit > 0 {
+        access.kept.insert(last.to_owned(), left);
+    }
+    let back = access.kept.remove(next).unwrap_or_default();
+    advanced.draft = back.draft;
+    advanced.remembered_daily_limit = back.remembered_daily_limit;
+    access.changes = back.changes;
+    advanced.saving = access.saving.contains(next);
+    advanced.tools = Default::default();
+}
+
+/// `bot_id` is gone, and with it what was known of it.
+pub(super) fn forget(ui: &mut BotsUiState, bot_id: &str) {
+    ui.tool_access.read.remove(bot_id);
+    ui.tool_access.kept.remove(bot_id);
+    if ui.active_bot_id.as_deref() == Some(bot_id) {
+        ui.tool_access.changes.clear();
+        ui.advanced.draft = UnsavedBotSettingsDraft::default();
+        ui.advanced.remembered_daily_limit = 0;
+    }
+}
+
+/// What the person changed in the Settings of `bot_id` and has not saved.
+pub(super) fn unsaved<'a>(ui: &'a mut BotsUiState, bot_id: &str) -> Option<&'a mut UnsavedBotSettingsDraft> {
+    if ui.active_bot_id.as_deref() == Some(bot_id) {
+        return Some(&mut ui.advanced.draft);
+    }
+    ui.tool_access.kept.get_mut(bot_id).map(|kept| &mut kept.draft)
+}
+
+/// What this computer offers the open Bot, as last read.
+pub(super) fn catalog(app: &App) -> Option<&BotCapabilityCatalog> {
+    open_read(app).map(|read| &read.saved.catalog)
+}
+
+fn open_read(app: &App) -> Option<&SettingsRead> {
+    app.bots_ui.tool_access.read.get(app.bots_ui.active_bot_id.as_ref()?)
 }
 
 fn options(options: Vec<shared::BotCapabilityOption>) -> Vec<BotCapabilityOption> {
@@ -88,8 +173,28 @@ pub(super) fn page_catalog(catalog: shared::BotCapabilityCatalog) -> BotCapabili
     }
 }
 
-fn read(app: &App, bot_id: &str) -> Result<SavedAccess, String> {
-    let runtime = &app.services.bots.runtime;
+/// Everything the Settings of `bot_id` show of its access. Waits for connectors.
+fn read_settings(bots: &DesktopBots, bot_id: &str) -> Result<SettingsRead, String> {
+    let saved = read(bots, bot_id)?;
+    let runtime = &bots.runtime;
+    let service = &runtime.app_service;
+    let model = service.model_selection(DESKTOP_AUDIENCE_ID, bot_id).ok().flatten();
+    let photo_model = runtime.capability_store.get_bot_vision_model_authority(bot_id).ok().flatten();
+    let levels = model.as_ref().and_then(|(provider_id, model_id)| {
+        service.model_thinking_levels(DESKTOP_AUDIENCE_ID, Some(bot_id), provider_id, model_id).ok().flatten()
+    });
+    let levels: Option<Vec<BotRoutineThinkingLevel>> =
+        levels.and_then(|levels| serde_json::from_value(serde_json::json!(levels)).ok());
+    Ok(SettingsRead {
+        saved,
+        model,
+        photo_model: photo_model.map(|stored| (stored.selection.provider_id, stored.selection.model_id)),
+        thinking_levels: levels.filter(|levels| !levels.is_empty()),
+    })
+}
+
+fn read(bots: &DesktopBots, bot_id: &str) -> Result<SavedAccess, String> {
+    let runtime = &bots.runtime;
     let service = &runtime.app_service;
     service.initialize().map_err(|e| e.to_string())?;
     let policy = service.bot_access(bot_id).map_err(|e| e.to_string())?;
@@ -124,8 +229,8 @@ fn row_id(tool: &BotToolRef) -> String {
 }
 
 fn list(app: &App) -> Vec<BotToolStatus> {
-    let access = &app.bots_ui.tool_access;
-    access.read.as_ref().map(|read| bot_tool_list(&read.catalog, &read.access, &access.changes)).unwrap_or_default()
+    let changes = &app.bots_ui.tool_access.changes;
+    open_read(app).map(|read| bot_tool_list(&read.saved.catalog, &read.saved.access, changes)).unwrap_or_default()
 }
 
 /// Shows the tools as they are with the waiting switches.
@@ -148,13 +253,15 @@ fn show(app: &mut App) {
             available: status.available,
         })
         .collect();
-    let ui = &mut app.bots_ui;
-    let access = &ui.tool_access;
-    let draft =
-        access.read.as_ref().map(|read| (read, with_tool_changes(&read.catalog, &read.access, &access.changes)));
-    ui.advanced.tools.full = draft.as_ref().is_some_and(|(_, draft)| draft.uses_full_access);
-    ui.advanced.tools.files = draft.map_or_else(Vec::new, |(read, draft)| {
-        let places = read.catalog.file_scopes.iter().map(|place| BotFilesRow {
+    let changes = &app.bots_ui.tool_access.changes;
+    let draft = open_read(app).map(|read| {
+        let saved = &read.saved;
+        (&saved.catalog, with_tool_changes(&saved.catalog, &saved.access, changes))
+    });
+    let (loading, changed) = (draft.is_none(), !changes.is_empty());
+    let full = draft.as_ref().is_some_and(|(_, draft)| draft.uses_full_access);
+    let files = draft.map_or_else(Vec::new, |(catalog, draft)| {
+        let places = catalog.file_scopes.iter().map(|place| BotFilesRow {
             id: place.id.clone(),
             label: place.label.clone(),
             description: place.description.clone(),
@@ -163,19 +270,96 @@ fn show(app: &mut App) {
         });
         places.collect()
     });
-    ui.advanced.tools.rows = rows;
-    ui.advanced.tools.about = about;
-    ui.advanced.draft.tools_changed = !access.changes.is_empty();
+    let advanced = &mut app.bots_ui.advanced;
+    advanced.tools.loading = loading && advanced.tools.error.is_none();
+    advanced.tools.full = full;
+    advanced.tools.files = files;
+    advanced.tools.rows = rows;
+    advanced.tools.about = about;
+    advanced.draft.tools_changed = changed;
 }
 
-/// Reads the open Bot's access again. Switches that wait for Save stay.
+/// Shows the open Bot's models as they were read, or that they aren't yet.
+fn show_models(app: &mut App) {
+    let read = open_read(app).map(|read| (read.model.clone(), read.photo_model.clone(), read.thinking_levels.clone()));
+    let (model, photo_model, levels) = read.unwrap_or_default();
+    app.bots_ui.advanced.supported_thinking_levels = levels;
+    show_choice(app, model, photo_model);
+}
+
+/// Shows these as the open Bot's model and its model for photos.
+fn show_choice(app: &mut App, model: Option<(String, String)>, photo_model: Option<(String, String)>) {
+    let known = model.as_ref().zip(catalog(app)).and_then(|((provider_id, model_id), catalog)| {
+        let provider = catalog.providers.iter().find(|provider| provider.id == *provider_id)?;
+        let model = provider.models.iter().find(|model| model.id == *model_id)?;
+        Some((model.label.clone(), model.supports_images != Some(false)))
+    });
+    let (label, reads_images) = known.unwrap_or_else(|| ("Choose a model".to_owned(), true));
+    let ui = &mut app.bots_ui;
+    ui.advanced.saved_model_id = model.as_ref().map(|(_, id)| id.clone()).unwrap_or_default();
+    ui.advanced.saved_model_label = label;
+    ui.advanced.saved_model_supports_images = reads_images;
+    ui.model_choice = model;
+    ui.photo_model_choice = photo_model;
+}
+
+/// Reads the open Bot's access again. What was read before stays on screen meanwhile, and so do the switches
+/// that wait for Save.
 pub(super) fn load(app: &mut App) {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
-    let read = read(app, &bot_id);
-    let ui = &mut app.bots_ui;
-    ui.advanced.tools.error = read.as_ref().err().cloned();
-    ui.tool_access.read = read.ok();
     show(app);
+    show_models(app);
+    let seen = app.services.bots.runtime.offers_revision();
+    let access = &mut app.bots_ui.tool_access;
+    access.seen = seen;
+    if let Some(changed) = access.reading.get_mut(&bot_id) {
+        *changed = true;
+        return;
+    }
+    access.reading.insert(bot_id.clone(), false);
+    let (bots, asked, read_of) = (Arc::clone(&app.services.bots), bot_id.clone(), bot_id.clone());
+    let started = app.run_apart(move || read_settings(&bots, &asked), move |app, read| landed(app, &read_of, read));
+    if let Err(error) = started {
+        landed(app, &bot_id, Err(error));
+    }
+}
+
+fn landed(app: &mut App, bot_id: &str, read: Result<SettingsRead, String>) {
+    let ui = &mut app.bots_ui;
+    let changed = ui.tool_access.reading.remove(bot_id) == Some(true);
+    let open = ui.active_bot_id.as_deref() == Some(bot_id);
+    if open && changed && ui.tool_access.read.contains_key(bot_id) {
+        // This answer may be from before the change.
+        return load(app);
+    }
+    keep(app, bot_id, read);
+    if open && changed {
+        load(app);
+    }
+    app.sync();
+}
+
+/// `read` is what is known of `bot_id` now, and shows when that Bot is open.
+fn keep(app: &mut App, bot_id: &str, read: Result<SettingsRead, String>) {
+    let ui = &mut app.bots_ui;
+    let error = read.as_ref().err().cloned();
+    match read {
+        Ok(read) => drop(ui.tool_access.read.insert(bot_id.to_owned(), read)),
+        Err(_) => drop(ui.tool_access.read.remove(bot_id)),
+    }
+    if ui.active_bot_id.as_deref() == Some(bot_id) {
+        ui.advanced.tools.error = error;
+        show(app);
+        show_models(app);
+    }
+}
+
+/// Reads the Settings on screen again once what this computer offers its Bots changed: the providers were
+/// read, a connector came up, a sign-in or a setting changed.
+pub(super) fn follow(app: &mut App) {
+    if app.bots_ui.tool_access.seen != app.services.bots.runtime.offers_revision() {
+        load(app);
+    }
 }
 
 /// Drops the switches that wait for Save.
@@ -195,79 +379,147 @@ pub(super) fn pick(app: &mut App, open: bool) {
 
 /// Switches the tool of row `id`.
 pub(super) fn switch(app: &mut App, id: &str, on: bool) {
-    let found = list(app).into_iter().find(|status| row_id(&BotToolRef::from(&status.tool)) == id);
-    let access = &mut app.bots_ui.tool_access;
-    if let (Some(status), Some(read)) = (found, &access.read) {
-        switch_tool(&read.catalog, &read.access, &mut access.changes, &status.tool, on);
+    if let Some(found) = list(app).into_iter().find(|status| row_id(&BotToolRef::from(&status.tool)) == id) {
+        change(app, |saved, changes| switch_tool(&saved.catalog, &saved.access, changes, &found.tool, on));
     }
     app.bots_ui.advanced.tools.picking = false;
-    show(app);
 }
 
 /// Lets the Bot use the files of the place `id`, or not.
 pub(super) fn switch_place(app: &mut App, id: &str, on: bool) {
-    let access = &mut app.bots_ui.tool_access;
-    if let Some(read) = &access.read {
-        switch_files(&read.catalog, &read.access, &mut access.changes, id, on);
-    }
-    show(app);
+    change(app, |saved, changes| switch_files(&saved.catalog, &saved.access, changes, id, on));
 }
 
 /// "Use everything".
 pub(super) fn use_everything(app: &mut App) {
-    let access = &mut app.bots_ui.tool_access;
-    if let Some(read) = &access.read {
-        use_every_tool(&read.access, &mut access.changes);
+    change(app, |saved, changes| use_every_tool(&saved.access, changes));
+}
+
+fn change(app: &mut App, make: impl FnOnce(&SavedAccess, &mut Vec<BotToolChange>)) {
+    let ui = &mut app.bots_ui;
+    let access = &mut ui.tool_access;
+    if let Some(read) = ui.active_bot_id.as_ref().and_then(|bot_id| access.read.get(bot_id)) {
+        make(&read.saved, &mut access.changes);
     }
     show(app);
 }
 
-/// The switches waiting for Save, made to the access the Bot has now.
-pub(super) fn save_changes(app: &mut App) -> Result<(), String> {
-    let changes = app.bots_ui.tool_access.changes.clone();
-    if changes.is_empty() {
-        return Ok(());
+/// What a Save changes in a Bot's access.
+#[derive(Default)]
+struct AccessChange {
+    model: Option<(String, String)>,
+    photo_model: Option<Option<(String, String)>>,
+    tools: Vec<BotToolChange>,
+}
+
+/// Saves the switches of the open Bot that wait, made to the access it has now, then runs `done` for that Bot.
+pub(super) fn save_changes(app: &mut App, done: fn(&mut App, &str, Result<(), String>)) {
+    let tools = app.bots_ui.tool_access.changes.clone();
+    if tools.is_empty() {
+        if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
+            done(app, &bot_id, Ok(()));
+        }
+        return;
     }
-    save(app, None, None, &changes)?;
-    app.bots_ui.tool_access.changes.clear();
-    load(app);
-    Ok(())
+    let change = AccessChange { tools, ..Default::default() };
+    save(app, change, move |app, bot_id, saved| {
+        if saved.is_ok() {
+            let ui = &mut app.bots_ui;
+            if ui.active_bot_id.as_deref() == Some(bot_id) {
+                ui.tool_access.changes.clear();
+            } else if let Some(kept) = ui.tool_access.kept.get_mut(bot_id) {
+                kept.changes.clear();
+                kept.draft.tools_changed = false;
+            }
+        }
+        done(app, bot_id, saved);
+    });
 }
 
 /// Saves the Bot's model and its model for photos; a choice without one for photos takes the saved one
 /// away. Switches that wait for Save stay waiting.
-pub(super) fn save_model(app: &mut App, choice: &BotModelChoice) -> Result<(), String> {
+pub(super) fn save_model(app: &mut App, choice: &BotModelChoice) {
     let choice = choice.clone();
-    let photos = choice.vision_provider_id.zip(choice.vision_model_id);
-    save(app, choice.provider_id.zip(choice.model_id), Some(photos), &[])
+    let model = choice.provider_id.zip(choice.model_id);
+    let photo_model = choice.vision_provider_id.zip(choice.vision_model_id);
+    show_choice(app, model.clone(), photo_model.clone());
+    let change = AccessChange { model, photo_model: Some(photo_model), ..Default::default() };
+    save(app, change, |app, bot_id, saved| {
+        if let Err(error) = saved {
+            app.toast_error_now(&error, None);
+            if app.bots_ui.active_bot_id.as_deref() == Some(bot_id) {
+                show_models(app);
+            }
+        }
+    });
+}
+
+/// Saves `change` for the open Bot apart from the window; its controls rest until `done` runs. What was
+/// saved is read back with it, so that the page never shows the old access in between.
+fn save(app: &mut App, change: AccessChange, done: impl FnOnce(&mut App, &str, Result<(), String>) + Send + 'static) {
+    let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
+    app.bots_ui.tool_access.saving.insert(bot_id.clone());
+    app.bots_ui.advanced.saving = true;
+    let (bots, asked, saved_of) = (Arc::clone(&app.services.bots), bot_id.clone(), bot_id.clone());
+    let started = app.run_apart(
+        move || write(&bots, &asked, change).map(|record| (record, read_settings(&bots, &asked))),
+        move |app, saved| {
+            rest_ends(app, &saved_of);
+            let (saved, read) = match saved {
+                Ok((record, read)) => {
+                    app.bots_ui.recorded_access_updates.extend(record);
+                    (Ok(()), Some(read))
+                }
+                Err(error) => (Err(error), None),
+            };
+            done(app, &saved_of, saved);
+            if let Some(read) = read {
+                if let Some(changed) = app.bots_ui.tool_access.reading.get_mut(&saved_of) {
+                    *changed = true;
+                }
+                keep(app, &saved_of, read);
+            }
+            app.sync();
+        },
+    );
+    if let Err(error) = started {
+        rest_ends(app, &bot_id);
+        load(app);
+        app.toast_error_now(&error, None);
+    }
+}
+
+/// The Settings of `bot_id` can be used again.
+fn rest_ends(app: &mut App, bot_id: &str) {
+    let ui = &mut app.bots_ui;
+    ui.tool_access.saving.remove(bot_id);
+    if ui.active_bot_id.as_deref() == Some(bot_id) {
+        ui.advanced.saving = false;
+    }
 }
 
 /// Full access needs the person's yes to its notice, which "Use everything" is
 /// (`saveAccessDraft` in `renderer/main/bots/bot-advanced.tsx`).
-fn accept_full_access(app: &App) -> Result<(), String> {
+fn accept_full_access(bots: &DesktopBots) -> Result<(), String> {
     let accepted = matches!(
-        app.services.bots.access_notice()?,
+        bots.access_notice()?,
         BotNoticeStatus::Acknowledged { accepted_decision, .. } if accepted_decision.as_str() == "continue_full"
     );
     if !accepted {
-        app.services.bots.acknowledge_notice("continue_full", false)?;
+        bots.acknowledge_notice("continue_full", false)?;
     }
     Ok(())
 }
 
-fn save(
-    app: &mut App,
-    model: Option<(String, String)>,
-    photo_model: Option<Option<(String, String)>>,
-    changes: &[BotToolChange],
-) -> Result<(), String> {
-    let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return Ok(()) };
-    let SavedAccess { catalog, access: saved, revision } = read(app, &bot_id)?;
-    let access = with_tool_changes(&catalog, &saved, changes);
+/// Waits for connectors. Returns what was saved, if anything changed.
+fn write(bots: &DesktopBots, bot_id: &str, change: AccessChange) -> Result<Option<RecordedBotAccessUpdate>, String> {
+    let AccessChange { model, photo_model, tools: changes } = change;
+    let SavedAccess { catalog, access: saved, revision } = read(bots, bot_id)?;
+    let access = with_tool_changes(&catalog, &saved, &changes);
     if access == saved && model.is_none() && photo_model.is_none() {
-        return Ok(());
+        return Ok(None);
     }
-    let away: Vec<String> = bot_tool_list(&catalog, &saved, changes)
+    let away: Vec<String> = bot_tool_list(&catalog, &saved, &changes)
         .into_iter()
         .filter(|status| status.on && !status.available)
         .map(|status| status.tool.label)
@@ -280,12 +532,12 @@ fn save(
             "{names} {are} available right now. Turn {them} off under Tools, or bring {them} back first."
         ));
     }
-    let own = app.services.bots.runtime.app_service.model_selection(DESKTOP_AUDIENCE_ID, &bot_id);
+    let own = bots.runtime.app_service.model_selection(DESKTOP_AUDIENCE_ID, bot_id);
     let (provider_id, model_id) =
         model.or(own.map_err(|e| e.to_string())?).ok_or("Choose a model for this Bot first.")?;
     let full = access.uses_full_access;
     if full && !saved.uses_full_access {
-        accept_full_access(app)?;
+        accept_full_access(bots)?;
     }
     let web_search = if full {
         access.web_search_enabled
@@ -294,7 +546,7 @@ fn save(
         catalog.other_capabilities.iter().any(|o| o.label == web && access.other_capability_ids.contains(&o.id))
     };
     let record = RecordedBotAccessUpdate {
-        bot_id: bot_id.clone(),
+        bot_id: bot_id.to_owned(),
         expected_revision: revision.clone(),
         access_mode: if full { "full" } else { "custom" }.to_owned(),
         provider_id: provider_id.clone(),
@@ -314,13 +566,11 @@ fn save(
         skill_ids: access.skill_ids,
         other_capability_ids: access.other_capability_ids,
     };
-    app.services
-        .bots
-        .runtime
+    bots.runtime
         .app_service
         .update_bot_access(&UpdateBotAccessInput {
             audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
-            bot_id,
+            bot_id: bot_id.to_owned(),
             expected_revision: revision,
             refuse_drifted_grants: None,
             no_wider_than_full: saved.uses_full_access && !web_search,
@@ -336,6 +586,5 @@ fn save(
             },
         })
         .map_err(|e| e.to_string())?;
-    app.bots_ui.recorded_access_updates.push(record);
-    Ok(())
+    Ok(Some(record))
 }

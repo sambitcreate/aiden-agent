@@ -422,10 +422,13 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 fn follow_changes(app: &mut App) {
     let saved = app.services.bots.runtime.panel_changes.take_settings();
     let ui = &app.bots_ui;
-    let read =
-        ui.side_panel.read.as_ref().is_some_and(|(bot, view)| saved.contains(bot) && page_of(view) == "settings");
-    if read && ui.panel_open && page_of(shown_view(app)) == "settings" {
-        ui::load_bot_settings(app);
+    let read = ui.side_panel.read.as_ref().filter(|(_, view)| page_of(view) == "settings");
+    if let Some((bot, _)) = read.filter(|_| ui.panel_open && page_of(shown_view(app)) == "settings") {
+        if saved.contains(bot) {
+            ui::load_bot_settings(app);
+        } else {
+            super::tool_access::follow(app);
+        }
     }
     let changes = app.services.bots.runtime.panel_changes.take();
     if changes.is_empty() || !app.bots_ui.panel_open {
@@ -636,10 +639,7 @@ fn save_models(app: &mut App, choice: &BotModelChoice) {
     if same_bot_model_choice(choice, &settings::models_now(app)) {
         return;
     }
-    match super::tool_access::save_model(app, choice) {
-        Ok(()) => ui::load_bot_settings(app),
-        Err(error) => app.toast_error_now(&error, None),
-    }
+    super::tool_access::save_model(app, choice);
 }
 
 /// The dialogs of the view on screen, over the whole window.

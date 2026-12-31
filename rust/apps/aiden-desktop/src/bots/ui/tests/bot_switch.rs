@@ -109,10 +109,13 @@ fn a_deleted_bots_draft_and_editor_never_reach_the_next_bot() {
     app.bots_ui.routine_editor = Some(blank);
     app.bots_ui.delete_confirm =
         Some(BotDeleteConfirm { bot_id: "bot-ui-test".to_owned(), bot_name: "Planner".to_owned(), busy: false });
-    confirm_delete_bot(&mut app);
-    assert!(app.services.bots.get_bot("bot-ui-test").expect("the Bots").is_none(), "deleted");
+    let mut h = Harness::mount(app, |s, cx| route_view(s, cx, &s.route().path()), (1280.0, 800.0), true);
+    h.update(|s, _| confirm_delete_bot(s));
+    wait_for(&mut h, "the Bot is deleted", |s| s.bots_ui.delete_confirm.is_none());
+    assert!(h.state().services.bots.get_bot("bot-ui-test").expect("the Bots").is_none(), "deleted");
 
-    app.open_bot_route("bot-other");
+    h.update(|s, _| s.open_bot_route("bot-other"));
+    let app = h.state();
     assert_eq!(app.bots_ui.advanced.draft.name, None);
     assert!(app.bots_ui.routine_editor.is_none());
     assert_eq!(app.services.bots.get_bot("bot-other").expect("the Bots").expect("the Bot").name, "Editor");

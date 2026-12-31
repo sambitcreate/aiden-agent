@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use aiden_feature_bots::bot_access_draft::{BotCapabilityCatalog, first_available_model};
+use aiden_feature_bots::bot_access_draft::first_available_model;
 use aiden_feature_bots::bot_model_choice::{
     BotModelChoice, choose_bot_model, choose_bot_vision_model, recommended_bot_model_choice, same_bot_model_choice,
 };
@@ -36,14 +36,9 @@ fn act(app: &mut App, action: BotAdvancedAction) {
     ui::handle_bot_advanced_action(app, action);
 }
 
-fn catalog(s: &App) -> BotCapabilityCatalog {
-    let snapshot = s.services.bots.runtime.capability_catalog_snapshot();
-    snapshot.map(|snapshot| tool_access::page_catalog(snapshot.catalog)).unwrap_or_default()
-}
-
 /// The first model that is set up, with one for photos when it reads text only.
 pub(super) fn recommended(s: &App) -> BotModelChoice {
-    recommended_bot_model_choice(&catalog(s))
+    tool_access::catalog(s).map(recommended_bot_model_choice).unwrap_or_default()
 }
 
 /// The open Bot's model and its model for photos, as saved.
@@ -57,7 +52,8 @@ pub(super) fn models_now(s: &App) -> BotModelChoice {
 /// Both models after the person picked one of them.
 pub(super) fn chosen(s: &App, photos: bool, provider_id: &str, model_id: &str) -> BotModelChoice {
     let choose = if photos { choose_bot_vision_model } else { choose_bot_model };
-    choose(&catalog(s), &models_now(s), provider_id, model_id)
+    let now = models_now(s);
+    tool_access::catalog(s).map(|catalog| choose(catalog, &now, provider_id, model_id)).unwrap_or(now)
 }
 
 /// The app's connections, for the mark of each service's models: the catalog's own ids are opaque.
@@ -71,12 +67,12 @@ pub(super) fn marks(s: &App) -> Vec<ModelPickerProvider> {
 
 /// The choosers of the Bot's model and of its model for photos.
 fn models(s: &App, look: PanelLook<'_>) -> BotModelParts {
-    let catalog = catalog(s);
-    if first_available_model(&catalog).is_none() {
+    let Some(catalog) = tool_access::catalog(s) else { return BotModelParts::default() };
+    if first_available_model(catalog).is_none() {
         return BotModelParts { none_set_up: true, ..Default::default() };
     }
     let providers = marks(s);
-    let best = recommended_bot_model_choice(&catalog);
+    let best = recommended_bot_model_choice(catalog);
     let bots = &s.bots_ui;
     let now = models_now(s);
     let picker = |photos: bool| {
@@ -86,7 +82,7 @@ fn models(s: &App, look: PanelLook<'_>) -> BotModelParts {
             (now.provider_id.as_deref(), now.model_id.as_deref())
         };
         let props = BotModelPickerProps {
-            catalog: &catalog,
+            catalog,
             label: if photos { "Model for photos" } else { "AI model" },
             provider_id,
             model_id,

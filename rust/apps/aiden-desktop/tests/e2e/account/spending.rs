@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput};
+use aiden_bot_runtime::bot_tool_assembly::bot_image_reference;
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::memory::review::BotMemoryReviewOutcome;
 use aiden_core::{Clock as _, SystemClock};
@@ -17,7 +19,7 @@ use aiden_limits::spending_core::ScopeKind;
 
 use super::account_sign_in::{choose, store};
 use super::bot_live_chat::outside_content::{ask, call, create_bot, open};
-use super::bot_live_chat::pause_and_stop::{running, say_notes};
+use super::bot_live_chat::pause_and_stop::{on_app, running, say_notes};
 use super::goal_loop_wiring::REVIEW_PROMPT;
 use super::helper_workspace::second_model::REVIEW as WATCHDOG_PROMPT;
 use super::subagent_custom_agent_background::{agent_md, write_and_approve_agent};
@@ -211,23 +213,36 @@ fn with_a_bot(sign_in: SignIn, billed: &str) -> AppHarness {
     app.wait_until("the Bot store", |a| a.state().services.bots.access_notice().is_ok());
     app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge full access");
     create_bot(&app, BOT);
+    give_models(&app, &model(), None);
+    app.state().services.limits.spending.set_bot_limit(BOT, Some(Some(0.1))).expect("the limit");
+    open(&mut app, BOT);
+    app
+}
+
+/// The Bot thinks with `model`, and `pictures` looks at its photos.
+fn give_models(app: &AppHarness, model: &str, pictures: Option<&str>) {
     let runtime = &app.state().services.bots.runtime;
     let catalog = runtime.capability_catalog_snapshot().expect("the catalog").catalog;
-    let name = aiden_pi_ai::catalog::pinned_models(PROVIDER).into_iter().find(|m| m.id == model()).expect("it").name;
-    let chosen = |label: &str| label == name || label == model();
-    let mut providers = catalog.providers.iter().filter(|provider| provider.label.contains("OpenRouter"));
-    let (provider, model) = providers
-        .find_map(|provider| Some((provider, provider.models.iter().find(|model| chosen(&model.label))?)))
-        .expect("the model in the catalog");
+    let of_catalog = |id: &str| {
+        let name = aiden_pi_ai::catalog::pinned_models(PROVIDER).into_iter().find(|m| m.id == id).expect("it").name;
+        let mut providers = catalog.providers.iter().filter(|provider| provider.label.contains("OpenRouter"));
+        providers
+            .find_map(|provider| {
+                let model = provider.models.iter().find(|model| model.label == name || model.label == id)?;
+                Some((provider.id.clone(), model.id.clone()))
+            })
+            .expect("the model in the catalog")
+    };
+    let (provider_id, model_id) = of_catalog(model);
     let access = AppBotAccessUpdate {
         access_mode: "full".to_owned(),
         catalog_revision: catalog.revision.clone(),
         confirmed_foreground: Some(true),
         web_search_enabled: None,
-        provider_id: Some(provider.id.clone()),
-        model_id: Some(model.id.clone()),
+        provider_id: Some(provider_id),
+        model_id: Some(model_id),
         custom: None,
-        vision_model: None,
+        vision_model: pictures.map(|id| Some(of_catalog(id))),
     };
     let input = UpdateBotAccessInput {
         audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
@@ -237,10 +252,7 @@ fn with_a_bot(sign_in: SignIn, billed: &str) -> AppHarness {
         refuse_drifted_grants: None,
         no_wider_than_full: false,
     };
-    runtime.app_service.update_bot_access(&input).expect("choose the model");
-    app.state().services.limits.spending.set_bot_limit(BOT, Some(Some(0.1))).expect("the limit");
-    open(&mut app, BOT);
-    app
+    runtime.app_service.update_bot_access(&input).expect("choose the models");
 }
 
 /// What counted for the Bot, and whether its next message goes out.
@@ -285,6 +297,57 @@ fn a_bots_helper_pauses_it_with_a_key_and_never_with_an_account() {
         assert_eq!(app.has_text_containing("Helped."), sign_in == SignIn::Account);
         assert_next_bot_message(&mut app, sign_in);
     }
+}
+
+/// main: `assertBotSpendingAllowed` stands before every request a Bot's tools make. The helper's first request
+/// goes over the limit, so what it found is not sent on, and the Bot is told why.
+#[test]
+fn a_bots_helper_asks_nothing_more_once_the_bot_is_over_its_limit() {
+    let mut app = with_a_bot(SignIn::ApiKey, "Read the notes");
+    let task = json!({ "role": "scout", "label": "Look", "task": "Read the notes" });
+    let script = |app: &AppHarness, prompt: &str, call: ScriptedCall| {
+        let scenario =
+            ToolScenario { prompt: prompt.to_owned(), calls: vec![call], final_text: format!("Done with: {prompt}") };
+        app.provider.enqueue_tool_scenario(scenario).expect("scripted reply")
+    };
+    let help = script(&app, "Get some help.", call("subagent", json!({ "context": "fresh", "tasks": [task] })));
+    let look = script(&app, "Read the notes", call("ls", json!({})));
+    app.fill("bcp-composer", "Get some help.");
+    app.press("Enter");
+    app.wait_until("the helper asked", |a| listed(a) >= 1.0);
+    app.wait_until("the turn ends", |a| !a.state().bots_ui.chat_pane.is_running());
+    assert_eq!(sent(&app), 2, "the Bot asked once and its helper once: {:?} {:?}", help.state(), look.state());
+    assert!(!look.state().completed);
+    assert_eq!(spent(&app, ScopeKind::Bot, BOT), BILL);
+}
+
+/// main: the same, for the model that looks at a picture for the Bot
+#[test]
+fn a_picture_is_not_looked_at_once_the_bot_is_over_its_limit() {
+    let mut app = with_a_bot(SignIn::ApiKey, "Look at this.");
+    let mut models = aiden_pi_ai::catalog::pinned_models(PROVIDER);
+    models.retain(|model| model.api == "openai-completions" && !model.id.starts_with('~'));
+    let id = |pictures: bool| {
+        let reads = |model: &&aiden_pi_ai::Model| model.input.iter().any(|kind| kind == "image") == pictures;
+        models.iter().find(reads).expect("a model").id.clone()
+    };
+    give_models(&app, &id(false), Some(&id(true)));
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let question = "What colour is the cup?";
+    let look = call("inspect_image", json!({ "imageRef": bot_image_reference(data), "question": question }));
+    let scenario =
+        ToolScenario { prompt: "Look at this.".to_owned(), calls: vec![look], final_text: "Blue.".to_owned() };
+    let scenario = app.provider.enqueue_tool_scenario(scenario).expect("scripted reply");
+    app.provider.answer_tool_free_completions(question, "The cup is blue.", None).expect("an answer");
+    let sessions = app.state().services.bots.runtime.sessions.clone();
+    let mut input = BotSendInput::new("Look at this.");
+    input.attachments = vec![BotInputAttachment { mime_type: "image/png".to_owned(), data: data.to_owned() }];
+    on_app(&app, async move { sessions.send(BOT, input).await }).expect("send the picture");
+    app.wait_until("the turn ends", |a| spent(a, ScopeKind::Bot, BOT) >= BILL && !running(a, BOT));
+    let requests = app.provider.requests();
+    let looks = requests.iter().filter(|sent| sent.body.get("tools").is_none());
+    assert_eq!(looks.filter(|sent| format!("{:?}", sent.body).contains(question)).count(), 0, "{:?}", scenario.state());
+    assert_eq!(sent(&app), 1, "{:?}", scenario.state());
 }
 
 /// `createBotBackgroundExecutionModels` (bot-execution.ts:295) counts memory work as the Bot's own requests.

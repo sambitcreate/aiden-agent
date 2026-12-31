@@ -27,6 +27,7 @@ mod plans;
 mod routine_reports;
 mod self_readout;
 mod settings_links;
+mod settings_reads;
 mod spent_once;
 mod tries_again;
 mod unknown_cost;

@@ -165,6 +165,11 @@ impl ProviderBook {
         self.0.borrow().clone()
     }
 
+    /// Whether the providers are read.
+    pub(crate) fn is_listed(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
     /// Waits until the providers are read, for at most `limit`.
     pub async fn wait_until_listed(&self, limit: Duration) {
         let mut listed = self.0.subscribe();
