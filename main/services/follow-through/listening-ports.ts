@@ -21,7 +21,6 @@ const MAX_FDS_PER_PROCESS = 4_096;
  */
 const PROCFS_FD_CHUNK_SIZE = 64;
 const PROCFS_CONCURRENCY = 32;
-const PROCFS_MULTI_PID_FD_CONCURRENCY = 8;
 const SOCKET_PREFIX = "socket:[";
 
 interface ProcfsSliceBudget {
@@ -229,8 +228,8 @@ export interface SocketReaderDeps {
     limits: { timeoutMs: number; maxBuffer: number },
   ): Promise<ExecResult>;
   readFile(file: string): Promise<string>;
-  readdir(folder: string): Promise<string[]>;
-  readlink(link: string): Promise<string>;
+  readdir(folder: string): string[] | Promise<string[]>;
+  readlink(link: string): string | Promise<string>;
   processExists(pid: number): boolean;
 }
 
@@ -298,28 +297,14 @@ function processAlive(pid: number): boolean {
   }
 }
 
-const defaultReadFile = (file: string) => fsp.readFile(file, "utf8");
-const defaultReaddir = (folder: string) => fsp.readdir(folder);
-const defaultReadlink = (link: string) => fsp.readlink(link);
-
-function usesNativeProcfsReadlink(deps: SocketReaderDeps): boolean {
-  return (
-    process.platform === "linux" && deps.platform === "linux" && deps.readlink === defaultReadlink
-  );
-}
-
-function usesNativeProcfs(deps: SocketReaderDeps): boolean {
-  return usesNativeProcfsReadlink(deps) && deps.readdir === defaultReaddir;
-}
-
 export function defaultSocketReaderDeps(): SocketReaderDeps {
   return {
     platform: process.platform,
     self: process.pid,
     exec: execBounded,
-    readFile: defaultReadFile,
-    readdir: defaultReaddir,
-    readlink: defaultReadlink,
+    readFile: (file) => fsp.readFile(file, "utf8"),
+    readdir: (folder) => fs.readdirSync(folder),
+    readlink: (link) => fs.readlinkSync(link),
     processExists: processAlive,
   };
 }
@@ -530,18 +515,17 @@ async function macSockets(
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
 
-type LinuxSocketInodesResult = { inodes: string[] } | { failed: string };
-
-/** Native Linux `/proc/<pid>/fd` reader executed in bounded event-loop slices. */
-async function readDesignProcfsSocketInodes(
+/** A process's matching socket inodes; `{ failed }` when a live process's fds could not all be read. */
+async function linuxSocketInodes(
   pid: number,
   deps: SocketReaderDeps,
   wantedInodes: ReadonlySet<string> | ReadonlyMap<string, unknown>,
   budget: ProcfsSliceBudget,
-): Promise<LinuxSocketInodesResult> {
+): Promise<{ inodes: string[] } | { failed: string }> {
   let fds: string[];
   try {
-    fds = fs.readdirSync(`/proc/${pid}/fd`);
+    const listed = deps.readdir(`/proc/${pid}/fd`);
+    fds = Array.isArray(listed) ? listed : await listed;
   } catch (error) {
     const code = errorCode(error);
     if ((code === "ENOENT" || code === "ESRCH") && !deps.processExists(pid)) return { inodes: [] };
@@ -558,7 +542,8 @@ async function readDesignProcfsSocketInodes(
   for (let index = 0; index < fds.length; index += 1) {
     let target = "";
     try {
-      target = fs.readlinkSync(`/proc/${pid}/fd/${fds[index]}`);
+      const resolved = deps.readlink(`/proc/${pid}/fd/${fds[index]}`);
+      target = typeof resolved === "string" ? resolved : await resolved;
     } catch (error) {
       // A descriptor closed since the listing is simply gone.
       const code = errorCode(error);
@@ -576,82 +561,6 @@ async function readDesignProcfsSocketInodes(
     }
   }
   return { inodes };
-}
-
-/** Injectable `SocketReaderDeps` reader with bounded concurrency across a process's fds. */
-async function readInjectedSocketInodes(
-  pid: number,
-  deps: SocketReaderDeps,
-  wantedInodes: ReadonlySet<string> | ReadonlyMap<string, unknown>,
-  concurrency: number,
-): Promise<LinuxSocketInodesResult> {
-  let fds: string[];
-  try {
-    fds = await deps.readdir(`/proc/${pid}/fd`);
-  } catch (error) {
-    const code = errorCode(error);
-    if ((code === "ENOENT" || code === "ESRCH") && !deps.processExists(pid)) return { inodes: [] };
-    return { failed: `fd folder of ${pid} unreadable` };
-  }
-  if (fds.length > MAX_DESIGN_JOB_FDS)
-    return { failed: `${pid} has more than ${MAX_DESIGN_JOB_FDS} open files` };
-  let failed: string | undefined;
-  const targets = await mapWithConcurrency(
-    fds,
-    concurrency,
-    async (fd) => {
-      try {
-        return await deps.readlink(`/proc/${pid}/fd/${fd}`);
-      } catch (error) {
-        // A descriptor closed since the listing is simply gone.
-        const code = errorCode(error);
-        if (code === "ENOENT" || (code === "ESRCH" && !deps.processExists(pid))) return "";
-        failed ??= `fd of ${pid} unreadable`;
-        return "";
-      }
-    },
-    () => failed !== undefined,
-  );
-  if (failed) return { failed };
-  const inodes: string[] = [];
-  for (const target of targets) {
-    if (!target) continue;
-    const inode = parseSocketInode(target);
-    if (inode && wantedInodes.has(inode)) inodes.push(inode);
-  }
-  return { inodes };
-}
-
-/** A process's matching socket inodes; `{ failed }` when a live process's fds could not all be read. */
-function linuxSocketInodes(
-  pid: number,
-  deps: SocketReaderDeps,
-  wantedInodes: ReadonlySet<string> | ReadonlyMap<string, unknown>,
-  budget: ProcfsSliceBudget,
-): Promise<LinuxSocketInodesResult> {
-  return usesNativeProcfs(deps)
-    ? readDesignProcfsSocketInodes(pid, deps, wantedInodes, budget)
-    : readInjectedSocketInodes(pid, deps, wantedInodes, PROCFS_CONCURRENCY);
-}
-
-/** Matching socket inodes for every pid in input order. */
-async function readLinuxSocketInodesBatch(
-  pids: readonly number[],
-  deps: SocketReaderDeps,
-  wantedInodes: ReadonlySet<string> | ReadonlyMap<string, unknown>,
-  budget: ProcfsSliceBudget = { ops: 0 },
-): Promise<LinuxSocketInodesResult[]> {
-  if (usesNativeProcfs(deps)) {
-    const results: LinuxSocketInodesResult[] = [];
-    for (const pid of pids) {
-      results.push(await readDesignProcfsSocketInodes(pid, deps, wantedInodes, budget));
-    }
-    return results;
-  }
-  const fdConcurrency = pids.length > 1 ? PROCFS_MULTI_PID_FD_CONCURRENCY : PROCFS_CONCURRENCY;
-  return mapWithConcurrency(pids, PROCFS_CONCURRENCY, (pid) =>
-    readInjectedSocketInodes(pid, deps, wantedInodes, fdConcurrency),
-  );
 }
 
 /** Every listening socket in /proc/net/tcp and tcp6, by inode; `{ failed }` when a table that must exist couldn't be read. */
@@ -696,13 +605,11 @@ async function linuxSockets(
   const ownRead = await linuxSocketInodes(deps.self, deps, listening, budget);
   if ("failed" in ownRead) return { ok: false, reason: "Aiden's own sockets unreadable" };
   const own = new Set(ownRead.inodes);
-  const reads = await readLinuxSocketInodesBatch(pids, deps, listening, budget);
   const byPid = new Map<number, SocketAddress[]>();
   const failed: number[] = [];
   let reason = "";
-  for (let index = 0; index < pids.length; index += 1) {
-    const pid = pids[index]!;
-    const read = reads[index]!;
+  for (const pid of pids) {
+    const read = await linuxSocketInodes(pid, deps, listening, budget);
     if ("failed" in read) {
       failed.push(pid);
       reason ||= read.failed;
@@ -882,50 +789,21 @@ export async function processFolders(
     return { ok: true, byPid, incomplete: noisy };
   }
   if (deps.platform === "linux") {
-    if (usesNativeProcfsReadlink(deps)) {
-      let skipped = false;
-      for (let index = 0; index < wanted.length; index += 1) {
-        const pid = wanted[index]!;
-        try {
-          byPid.set(pid, fs.readlinkSync(`/proc/${pid}/cwd`));
-        } catch (error) {
-          const code = errorCode(error);
-          const skippable =
-            code === "EACCES" || code === "ENOENT" || code === "EPERM" || code === "ESRCH";
-          if (!skippable || !partial) return { ok: false, reason: `cwd of ${pid} unreadable` };
-          skipped = true;
-        }
-        if ((index + 1) % PROCFS_FD_CHUNK_SIZE === 0 && index + 1 < wanted.length)
-          await yieldEventLoop();
-      }
-      return { ok: true, byPid, incomplete: skipped };
-    }
-    let fatalError = false;
-    const outcomes = await mapWithConcurrency(
-      wanted,
-      PROCFS_CONCURRENCY,
-      async (pid) => {
-        try {
-          return { ok: true as const, pid, folder: await deps.readlink(`/proc/${pid}/cwd`) };
-        } catch (error) {
-          const code = errorCode(error);
-          const skippable =
-            code === "EACCES" || code === "ENOENT" || code === "EPERM" || code === "ESRCH";
-          if (!skippable || !partial) {
-            fatalError = true;
-            return { ok: false as const, reason: `cwd of ${pid} unreadable` };
-          }
-          return { ok: "skipped" as const };
-        }
-      },
-      () => fatalError,
-    );
     let skipped = false;
-    for (const outcome of outcomes) {
-      if (!outcome) continue;
-      if (outcome.ok === false) return { ok: false, reason: outcome.reason };
-      if (outcome.ok === "skipped") skipped = true;
-      else byPid.set(outcome.pid, outcome.folder);
+    for (let index = 0; index < wanted.length; index += 1) {
+      const pid = wanted[index]!;
+      try {
+        const resolved = deps.readlink(`/proc/${pid}/cwd`);
+        byPid.set(pid, typeof resolved === "string" ? resolved : await resolved);
+      } catch (error) {
+        const code = errorCode(error);
+        const skippable =
+          code === "EACCES" || code === "ENOENT" || code === "EPERM" || code === "ESRCH";
+        if (!skippable || !partial) return { ok: false, reason: `cwd of ${pid} unreadable` };
+        skipped = true;
+      }
+      if ((index + 1) % PROCFS_FD_CHUNK_SIZE === 0 && index + 1 < wanted.length)
+        await yieldEventLoop();
     }
     return { ok: true, byPid, incomplete: skipped };
   }
@@ -1005,13 +883,12 @@ export async function portHolders(
     if (!table.ok) return { ok: false, reason: table.reason };
     const mine = table.rows.filter((row) => row.uid === uid && row.pid > 1).map((row) => row.pid);
     if (mine.length > MAX_SCAN_PIDS) return { ok: false, reason: "too many processes" };
-    const reads = await readLinuxSocketInodesBatch(mine, deps, inodes);
+    const budget: ProcfsSliceBudget = { ops: 0 };
     const pids: number[] = [];
     const held = new Set<string>();
     const unreadable = new Set<number>();
-    for (let index = 0; index < mine.length; index += 1) {
-      const pid = mine[index]!;
-      const read = reads[index]!;
+    for (const pid of mine) {
+      const read = await linuxSocketInodes(pid, deps, inodes, budget);
       // Some of the person's processes can't be read (Chromium's sandboxed helpers aren't dumpable).
       // One may be skipped only if the readable ones turn out to hold every socket on the port.
       if ("failed" in read) {
