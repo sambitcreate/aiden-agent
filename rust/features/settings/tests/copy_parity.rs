@@ -8,11 +8,11 @@ use std::path::PathBuf;
 
 use aiden_feature_settings::{about, appearance, approvals, shortcuts};
 
-/// A React source under the repository root, its whitespace collapsed.
+/// A React source under the repository root, its whitespace collapsed. `{" "}` is the space JSX writes at a line's end.
 fn source(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").join(rel);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.replace("{\" \"}", " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn assert_all_in(rel: &str, strings: &[&str]) {
@@ -37,10 +37,16 @@ fn appearance_copy_matches_the_react_page() {
             THEMES,
             CHAT,
             WORK_DETAILS,
+            WORK_DETAILS_DESCRIPTION,
+            WORK_DETAILS_HINT,
             COLLAPSE,
+            COLLAPSE_DESCRIPTION,
+            COLLAPSE_HINT,
             TOOL_ACTIVITY,
             TOOL_ACTIVITY_DESCRIPTION,
             BUSY_SEND,
+            BUSY_SEND_DESCRIPTION,
+            BUSY_SEND_HINT,
             CONTEXT_USAGE,
             CONTEXT_USAGE_DESCRIPTION,
             CHAT_WIDTH,
@@ -50,18 +56,6 @@ fn appearance_copy_matches_the_react_page() {
         ],
     );
     assert_all_in("renderer/components/settings/sidebar-view-picker.tsx", &[BY_WORKSPACE, RECENT_ONLY]);
-    // v0.75 moved the second half of three descriptions behind a hint
-    // (`949c8031c2:renderer/components/settings/appearance-settings.tsx:659-685`, :713-721); the
-    // checkout is older.
-    assert_eq!(WORK_DETAILS_DESCRIPTION, "Choose how much tool activity to show.");
-    assert_eq!(
-        WORK_DETAILS_HINT,
-        "Verbose keeps tool activity open in history. Thinking stays one line until you open it."
-    );
-    assert_eq!(BUSY_SEND_DESCRIPTION, "Enter and the Send button use this default while a response runs.");
-    assert_eq!(BUSY_SEND_HINT, "Cmd/Ctrl+Enter uses the other action. Steer accepts text only.");
-    assert_eq!(COLLAPSE_DESCRIPTION, "Choose when to automatically collapse work previews.");
-    assert_eq!(COLLAPSE_HINT, "Verbose keeps previews open; manual choices always take priority.");
 }
 
 #[test]
@@ -70,11 +64,18 @@ fn approvals_copy_matches_the_react_page() {
     let rel = "renderer/components/settings/approval-mode-settings.tsx";
     assert_all_in(
         rel,
-        &[WHAT_CHANGED, GOT_IT, CHANGE_FAILED, WHEN_AIDEN_ASKS, HINT_TOPIC, HINT, MODE_GROUP, AUTO_NEEDS_MODEL],
+        &[
+            WHAT_CHANGED,
+            GOT_IT,
+            GOT_IT_FAILED,
+            CHANGE_FAILED,
+            WHEN_AIDEN_ASKS,
+            HINT_TOPIC,
+            HINT,
+            MODE_GROUP,
+            AUTO_NEEDS_MODEL,
+        ],
     );
-    // Main names the setting when the save fails (v0.74 `approval-mode-settings.tsx:143`); the
-    // checkout is v0.72, which did not.
-    assert_eq!(GOT_IT_FAILED, "Couldn’t dismiss the approval changes note.");
     let src = source(rel);
     for line in changes("{computer}", "{APPROVAL_MODE_LABELS[mode]}") {
         assert!(src.contains(&line), "{rel} lacks {line}");
@@ -88,7 +89,6 @@ fn shortcuts_copy_matches_the_react_page() {
         "renderer/components/settings/shortcut-settings.tsx",
         &[
             TITLE,
-            DESCRIPTION,
             SEARCH_NOUN,
             SEARCH_PLACEHOLDER,
             GLOBAL,
@@ -105,6 +105,7 @@ fn shortcuts_copy_matches_the_react_page() {
             &built_in_sheet_note("${prettyAccelerator(sheetBinding)}"),
         ],
     );
+    assert_all_in("renderer/shared/settings-descriptions.ts", &[DESCRIPTION]);
     assert_all_in("renderer/components/keyboard-shortcuts-dialog.tsx", &[BUILT_IN_OR]);
 }
 

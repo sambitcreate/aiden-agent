@@ -24,7 +24,10 @@
 //   expect       { alert: true } when the story is an error state that shows an alert
 //   rects        { key: { selector, rune, scope? } } rects relative to the case; `scope:
 //                "document"` looks the selector up in the whole document (portaled popovers)
-//   rune         { story, test } the Rust golden that consumes the reference
+//   frozen       why the story can't be captured any more (main dropped the component); its last
+//                reference stays and the story has no `.jsx`
+//   rune         { story, test } the Rust golden that consumes the reference; a story without it is only
+//                for looking at, and its captures are not committed
 // The fixture may also carry `localStorage` (keys seeded before load) and `now` (epoch ms the
 // page's `Date` is fixed at, the Rust golden's clock).
 //
@@ -72,7 +75,11 @@ export function readManifests(shard, story) {
       if (`${manifest.story}.golden.json` !== f) throw new Error(`${shard}/${f}: story key ${manifest.story} does not match the file`);
       return manifest;
     })
-    .filter((m) => !story || m.story === story);
+    .filter((m) => !story || m.story === story)
+    .filter((m) => {
+      if (m.frozen) console.log(`reference-shots: ${shard}/${m.story} is frozen: ${m.frozen}`);
+      return !m.frozen;
+    });
 }
 
 /**

@@ -98,7 +98,7 @@ fn delete_and_clean_up(dir: &Path, chat_id: &str) -> Vec<String> {
     stored_files(dir)
 }
 
-/// rust-only: 2edd2fadf5 is not in this tree yet (#1202, #1229)
+/// rust-only: a chat file as 2edd2fadf5 writes it (#1202, #1229)
 #[test]
 fn a_message_and_a_rename_keep_the_pdf_the_pictures_and_the_checkpoint() {
     let dir = Scratch::new("aiden-newer-chat-");
@@ -114,7 +114,7 @@ fn a_message_and_a_rename_keep_the_pdf_the_pictures_and_the_checkpoint() {
     assert_eq!(on_disk(dir.path(), CHAT)[..2], before[..], "after a rename");
 }
 
-/// rust-only: 2edd2fadf5 is not in this tree yet (#1202, #1229)
+/// rust-only: a chat file as 2edd2fadf5 writes it (#1202, #1229)
 #[test]
 fn a_copy_and_a_fork_carry_the_pdf_and_leave_the_checkpoint_with_its_own_chat() {
     let dir = Scratch::new("aiden-newer-chat-");
@@ -130,7 +130,7 @@ fn a_copy_and_a_fork_carry_the_pdf_and_leave_the_checkpoint_with_its_own_chat() 
     assert_eq!(on_disk(dir.path(), CHAT), before);
 }
 
-/// rust-only: 2edd2fadf5 is not in this tree yet (#1202)
+/// rust-only: a chat file as 2edd2fadf5 writes it (#1202)
 #[test]
 fn the_clean_up_leaves_a_pdf_until_its_last_chat_is_gone() {
     let dir = Scratch::new("aiden-newer-chat-");
@@ -145,7 +145,7 @@ fn the_clean_up_leaves_a_pdf_until_its_last_chat_is_gone() {
     assert_eq!(delete_and_clean_up(dir.path(), &copy), Vec::<String>::new(), "no chat left");
 }
 
-/// rust-only: 2edd2fadf5 is not in this tree yet (#1202, #1229); expected value from its `projectAidenChatExport`
+/// rust-only: a chat file as 2edd2fadf5 writes it (#1202, #1229); expected value from its `projectAidenChatExport`
 #[test]
 fn an_export_carries_the_pdf_inline_and_no_checkpoint() {
     let dir = Scratch::new("aiden-newer-chat-");
@@ -166,7 +166,7 @@ fn an_export_carries_the_pdf_inline_and_no_checkpoint() {
     assert_eq!(exported[0].get("attachments").unwrap().as_array().unwrap().len(), 2);
 }
 
-/// rust-only: 2edd2fadf5 is not in this tree yet (#1202); chat-store-core.ts:1476-1488
+/// rust-only: a chat file as 2edd2fadf5 writes it (#1202); chat-store-core.ts:1476-1488
 #[test]
 fn a_pdf_still_inside_the_chat_file_moves_to_its_own_file() {
     let dir = Scratch::new("aiden-newer-chat-");

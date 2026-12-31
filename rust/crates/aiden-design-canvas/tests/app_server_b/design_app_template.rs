@@ -300,7 +300,10 @@ fn transform_jsx_runtime_for_quickjs(raw_ts: &str, roots: &[&str]) -> String {
         "const __AIDEN_WORKSPACE_ROOTS__ = {};\nconst Fragment = Symbol.for('react.fragment');\nfunction reactJsxDEV(type, props, key) {{ return {{ type: typeof type === 'string' ? type : 'component', props: props || {{}}, key: key ?? null }}; }}\n",
         serde_json::to_string(roots).unwrap()
     ));
-    for line in raw_ts.lines() {
+    let signature = "export function jsxDEV(\n  type: unknown,\n  props: Record<string, unknown>,\n  key: unknown,\n  isStaticChildren: unknown,\n  source: Source,\n  self: unknown,\n) {";
+    assert!(raw_ts.contains(signature), "jsxDEV's signature changed");
+    let script = raw_ts.replace(signature, "function jsxDEV(type, props, key, isStaticChildren, source, self) {");
+    for line in script.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("import ")
             || trimmed.starts_with("export {")
@@ -310,8 +313,10 @@ fn transform_jsx_runtime_for_quickjs(raw_ts: &str, roots: &[&str]) -> String {
             continue;
         }
         let rewritten = line
-            .replace("export function aidenSourceStamp(source: Source, roots: readonly string[]): string | null {", "function aidenSourceStamp(source, roots) {")
-            .replace("export function jsxDEV(type: unknown, props: Record<string, unknown>, key: unknown, isStaticChildren: unknown, source: Source, self: unknown) {", "function jsxDEV(type, props, key, isStaticChildren, source, self) {")
+            .replace(
+                "export function aidenSourceStamp(source: Source, roots: readonly string[]): string | null {",
+                "function aidenSourceStamp(source, roots) {",
+            )
             .replace(".split(\"?\")[0]!", ".split(\"?\")[0]")
             .replace("(reactJsxDEV as (...args: unknown[]) => unknown)", "reactJsxDEV");
         out.push_str(&rewritten);

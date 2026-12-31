@@ -23,7 +23,7 @@
       "children": [
         {
           "role": "StaticText",
-          "name": "Add your profile and a model connection, then review Aiden's core features.",
+          "name": "Personalize your profile and theme, connect a model provider, and choose your starter workspace approvals.",
           "states": [],
           "children": []
         }
@@ -35,45 +35,13 @@
       "states": [],
       "children": [
         {
-          "role": "generic",
-          "name": "",
-          "states": [],
-          "children": []
-        },
-        {
-          "role": "generic",
+          "role": "sectionheader",
           "name": "",
           "states": [],
           "children": [
             {
-              "role": "heading",
-              "name": "Set up Aiden",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Set up Aiden",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "paragraph",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Add your profile and one model connection. You can change either later in Settings.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
               "role": "list",
-              "name": "Setup progress",
+              "name": "Setup steps",
               "states": [],
               "children": [
                 {
@@ -89,7 +57,7 @@
                     },
                     {
                       "role": "StaticText",
-                      "name": "Your name",
+                      "name": "Identity & Theme",
                       "states": [],
                       "children": []
                     }
@@ -127,7 +95,7 @@
                     },
                     {
                       "role": "StaticText",
-                      "name": "Finish setup",
+                      "name": "Project & Safety",
                       "states": [],
                       "children": []
                     }
@@ -138,49 +106,18 @@
           ]
         },
         {
-          "role": "sectionheader",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "Step ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "1",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": " of ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "3",
-              "states": [],
-              "children": []
-            }
-          ]
-        },
-        {
           "role": "main",
           "name": "",
           "states": [],
           "children": [
             {
               "role": "heading",
-              "name": "What should Aiden call you?",
+              "name": "Welcome to Aiden",
               "states": [],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "What should Aiden call you?",
+                  "name": "Welcome to Aiden",
                   "states": [],
                   "children": []
                 }
@@ -193,7 +130,7 @@
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "This personalizes your profile and model context on this device.",
+                  "name": "Set your name and pick a look for your workspace.",
                   "states": [],
                   "children": []
                 }
@@ -206,13 +143,13 @@
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "Name",
+                  "name": "Your name",
                   "states": [],
                   "children": []
                 },
                 {
                   "role": "textbox",
-                  "name": "Name",
+                  "name": "Your name",
                   "states": [
                     "focused"
                   ],
@@ -236,42 +173,280 @@
             },
             {
               "role": "StaticText",
-              "name": "Stored privately on this device.",
+              "name": "Stored locally on this ",
               "states": [],
               "children": []
-            }
-          ]
-        },
-        {
-          "role": "sectionfooter",
-          "name": "",
-          "states": [],
-          "children": [
+            },
             {
-              "role": "button",
-              "name": "Back",
-              "states": [
-                "disabled"
-              ],
+              "role": "StaticText",
+              "name": "Mac",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Appearance",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "radiogroup",
+              "name": "Appearance mode",
+              "states": [],
               "children": [
                 {
-                  "role": "StaticText",
-                  "name": "Back",
+                  "role": "radio",
+                  "name": "System",
                   "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "System",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Light",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Light",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Dark",
+                  "states": [
+                    "checked"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Dark",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "radiogroup",
+              "name": "Themes",
+              "states": [],
+              "children": [
+                {
+                  "role": "radio",
+                  "name": "Aiden",
+                  "states": [
+                    "checked"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Aiden",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Slate",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Slate",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Berry",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Berry",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Moss",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Moss",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Paper",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Paper",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Calm",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Calm",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Graphite",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Graphite",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Dusk",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Dusk",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Midnight",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Midnight",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Monochrome",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Monochrome",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "group",
+              "name": "Share anonymous usage and crash data",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Share anonymous usage and crash data",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "paragraph",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Turned off by your environment (DO_NOT_TRACK or AIDEN_ANALYTICS)",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "What’s sent",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "What’s sent",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "switch",
+                  "name": "Share anonymous usage and crash data",
+                  "states": [
+                    "disabled"
+                  ],
                   "children": []
                 }
               ]
             },
             {
-              "role": "button",
-              "name": "Next",
+              "role": "sectionfooter",
+              "name": "",
               "states": [],
               "children": [
                 {
-                  "role": "StaticText",
-                  "name": "Next",
+                  "role": "button",
+                  "name": "Continue",
                   "states": [],
-                  "children": []
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Continue",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             }

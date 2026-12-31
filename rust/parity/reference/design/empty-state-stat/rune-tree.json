@@ -31,6 +31,9 @@
     "name": "12.4k"
   },
   {
+    "role": "icon"
+  },
+  {
     "role": "text",
     "name": "+12%"
   },
@@ -45,6 +48,9 @@
   {
     "role": "text",
     "name": "$3.10"
+  },
+  {
+    "role": "icon"
   },
   {
     "role": "text",

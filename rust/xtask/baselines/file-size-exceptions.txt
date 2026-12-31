@@ -293,4 +293,3 @@ rust/features/subagents/src/helper_chat.rs 1762
 rust/features/subagents/tests/parity/subagents_panel.rs 2941
 rust/features/transcript/src/list.rs 1982
 rust/features/transcript/src/visuals.rs 2603
-rust/xtask/src/aiden_rules/rules.rs 1932

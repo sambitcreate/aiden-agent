@@ -2,10 +2,13 @@
 //! the generation channels the live stream uses.
 
 /// `NOTIFICATION_CHANNEL_VALUES`, in TS order.
-pub const NOTIFICATION_CHANNEL_VALUES: [&str; 125] = [
+pub const NOTIFICATION_CHANNEL_VALUES: [&str; 131] = [
     "settings:controls-changed",
+    "app:proposals:changed",
     "chat:approvalRules:changed",
     "app:config-externally-changed",
+    "memory:changed",
+    "skills:changed",
     "app:command",
     "app:navigate",
     "app:update-state",
@@ -13,6 +16,7 @@ pub const NOTIFICATION_CHANNEL_VALUES: [&str; 125] = [
     "assistant-live:event",
     "chat:approval",
     "chat:artifact",
+    "mcp:apps:changed",
     "chat:context-pressure",
     "chat:delta",
     "chat:done",
@@ -26,6 +30,8 @@ pub const NOTIFICATION_CHANNEL_VALUES: [&str; 125] = [
     "chat:subagent-escalations",
     "chat:subagents",
     "chat:timeline",
+    "chat:timeline-step",
+    "chat:command-output",
     "chat:todo",
     "chat:tool",
     "analytics:sending-changed",

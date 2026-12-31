@@ -6,15 +6,15 @@
     "height": 800
   },
   "panel": {
-    "x": 210,
-    "y": 114,
-    "width": 860,
-    "height": 600
+    "x": 370,
+    "y": 290,
+    "width": 540,
+    "height": 228
   },
   "footer": {
-    "x": 430,
-    "y": 649,
-    "width": 640,
-    "height": 65
+    "x": 370,
+    "y": 518,
+    "width": 540,
+    "height": 44
   }
 }

@@ -230,6 +230,7 @@ fn seed_common_repo(root: &Path, workspace_version: &str) {
     std::fs::write(res.join("entitlements.computer-use.plist"), b"<plist><dict/></plist>").unwrap();
     std::fs::write(res.join("computer-use/cua-driver-artifact.json"), b"{}").unwrap();
     std::fs::write(res.join("computer-use/LICENSE.cua-driver.md"), b"MIT").unwrap();
+    std::fs::write(res.join("computer-use/cua-driver-linux-arm64-artifact.json"), b"{}").unwrap();
     std::fs::write(res.join("bot-computers/lume-artifact.json"), b"{}").unwrap();
     std::fs::write(res.join("bot-computers/LICENSE.lume.md"), b"MIT").unwrap();
 
@@ -305,7 +306,15 @@ fn seed_macos_helpers(root: &Path) -> VendorPins {
     lume_bytes.extend_from_slice(b"synthetic-lume-payload");
     std::fs::write(&lume_bin_path, &lume_bytes).unwrap();
 
+    let guest = root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
+    std::fs::create_dir_all(guest.parent().unwrap()).unwrap();
+    let mut guest_bytes = elf_x64_bytes();
+    guest_bytes[18] = 0xb7;
+    std::fs::write(&guest, &guest_bytes).unwrap();
+
     VendorPins {
+        linux_guest_driver_sha256: sha256_file_hex(&guest).unwrap(),
+        linux_guest_driver_bytes: guest_bytes.len() as u64,
         cua_driver_sha256: sha256_file_hex(&cua_driver_path).unwrap(),
         lume_binary_sha256: sha256_file_hex(&lume_bin_path).unwrap(),
         lume_binary_bytes: lume_bytes.len() as u64,
@@ -367,6 +376,9 @@ fn macos_signed_packaging_enforces_post_staple_zip_broker_signing_entitlements_a
     assert!(plist.contains("<string>aiden</string>"), "macOS Info.plist must register aiden scheme");
     assert!(result.app_bundle.join("Contents/MacOS/aiden-imcp-launcher").is_file());
     assert!(result.app_bundle.join("Contents/Resources/app-update.yml").is_file());
+    for rel in ["cua-driver-linux-arm64/cua-driver", "cua-driver-linux-arm64-artifact.json"] {
+        assert!(result.app_bundle.join("Contents/Resources/bot-computers").join(rel).is_file(), "{rel}");
+    }
     assert!(result.app_bundle.join("Contents/Resources/model-capabilities.json").is_file());
     assert!(result.app_bundle.join("Contents/Resources/design-app-template/.npmrc").is_file());
     assert!(result.app_bundle.join("Contents/Resources/design-board-runner/index.mjs").is_file());
@@ -534,10 +546,16 @@ fn macos_distribution_refuses_unsigned_non_dev_id_missing_notary_bad_vendor_pins
     assert!(err.contains("0.1.0"));
 
     // 6. Tampered vendor pin (wrong cua-driver SHA-256 or missing Lume entitlement) fails closed!
-    let bad_cua_pin =
-        MacPackageConfig { vendor_pins: VendorPins { cua_driver_sha256: "0".repeat(64), ..pins }, ..base_cfg.clone() };
+    let bad_cua_pin = MacPackageConfig {
+        vendor_pins: VendorPins { cua_driver_sha256: "0".repeat(64), ..pins.clone() },
+        ..base_cfg.clone()
+    };
     let err = package_macos_release(&bad_cua_pin, &runner).unwrap_err();
     assert!(err.contains("cua-driver SHA-256 mismatch"));
+    let bad_guest_pin =
+        MacPackageConfig { vendor_pins: VendorPins { linux_guest_driver_bytes: 1, ..pins }, ..base_cfg.clone() };
+    let err = package_macos_release(&bad_guest_pin, &runner).unwrap_err();
+    assert!(err.contains("Linux guest cua-driver mismatch"), "{err}");
 
     let mut missing_lume_ent_runner = FakePackagingRunner::new();
     missing_lume_ent_runner.lume_entitlements_stdout =

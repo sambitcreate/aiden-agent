@@ -14,9 +14,20 @@ use aiden_theme::{AppearanceConfig, Scheme};
 /// Shared primitives the sink leaves out on purpose. Anything else `aiden_ui::components` exports
 /// as an element must appear in the sink, so a new primitive fails here until it gets a case.
 const NOT_IN_SINK: &[(&str, &str)] = &[
+    ("bot_cards::ask_actions", "Deny and Allow of a Bot chat's ask card, shown in Bot chats"),
+    ("bot_cards::ask_card", "a Bot chat's ask card, shown in Bot chats"),
+    ("bot_cards::ask_icon_tile", "the picture of a Bot chat's ask card, shown in Bot chats"),
+    ("bot_cards::ask_well", "the review box of a Bot chat's ask card, shown in Bot chats"),
+    ("bot_cards::connected_badge", "the green badge, with the word Connected"),
+    ("bot_cards::popup_menu", "the dropdown menu, with the Bot panel's own rows"),
+    ("bot_cards::popup_menu_row", "a row of the Bot panel's dropdown menu"),
+    ("bot_cards::popup_menu_separator", "a line of the Bot panel's dropdown menu"),
+    ("bot_cards::receipt_line", "a Bot chat's line for something that happened, shown in Bot chats"),
+    ("bot_cards::suggestion_card", "a Bot's offer to add a routine or a skill, shown in Bot chats"),
     ("controls::radio_cards_with_icons", "the choice cards, with a glyph; the Gemini access dialogs show them"),
     ("controls::segmented_whole", "the segmented control, laid out for a scrolling strip"),
     ("field::Focus", "wires focus onto a text entry; it draws nothing of its own"),
+    ("field::input_centred", "the input, with its text in the middle; naming a new Bot shows it"),
     ("field::input_submitting", "the input, with a Return handler"),
     ("field::input_with", "the input, with key and focus handlers of its own"),
     (
@@ -34,7 +45,6 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
     ("settings::opened_by_itself", "records that a card opened by itself; it draws nothing of its own"),
     ("save_banner::settings_save_banner", "the callout, with Retry and Dismiss, shown in Settings"),
     ("settings::settings_disclosure_with", "the settings fold, with its optional slots filled"),
-    ("settings_subpage::SettingsSubpage", "a whole page of Settings with its way back, shown there"),
     ("shell::edge_faded", "the soft fade on a scroller; it draws nothing without one"),
     ("shell::scroll_area", "the chat scroller, which needs a sized window pane"),
     ("shell::scroll_area_rows", "part of the chat scroller"),

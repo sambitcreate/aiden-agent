@@ -8,10 +8,10 @@ use crate::model_snapshot::validate_models_dev_snapshot;
 use super::audit::{
     DEFAULT_MAX_EH_FRAME_BYTES, audit_cargo_config_file, audit_macos_binary_otool, verify_binary_unwind_check,
 };
-use super::helpers::{bundle_macos_helpers, copy_speech_libraries, verify_macho_arch};
+use super::helpers::{bundle_macos_helpers, copy_speech_libraries, verify_elf_arch, verify_macho_arch};
 use super::signing::{
-    VendorPins, assert_developer_id_signing_identity, check_macos_release_preflight, notarize_and_staple_macos,
-    sign_macos_bundle_with_pins,
+    LINUX_GUEST_DRIVER, VendorPins, assert_developer_id_signing_identity, check_macos_release_preflight,
+    notarize_and_staple_macos, sign_macos_bundle_with_pins,
 };
 use super::{
     AIDEN_APP_NAME, AIDEN_BUNDLE_ID, AIDEN_SIGNING_TEAM_ID, CommandRunner, app_update_yml_contents,
@@ -194,18 +194,32 @@ fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Resu
         config.verify_binary_format,
     )?;
 
-    for rel in [
-        "computer-use/cua-driver-artifact.json",
-        "computer-use/LICENSE.cua-driver.md",
-        "bot-computers/lume-artifact.json",
-        "bot-computers/LICENSE.lume.md",
+    // The Linux `cua-driver` Aiden puts into a Bot computer, with its provenance file.
+    for (from, rel) in [
+        ("computer-use/cua-driver-artifact.json", "computer-use/cua-driver-artifact.json"),
+        ("computer-use/LICENSE.cua-driver.md", "computer-use/LICENSE.cua-driver.md"),
+        ("bot-computers/lume-artifact.json", "bot-computers/lume-artifact.json"),
+        ("bot-computers/LICENSE.lume.md", "bot-computers/LICENSE.lume.md"),
+        ("computer-use/cua-driver-linux-arm64-artifact.json", "bot-computers/cua-driver-linux-arm64-artifact.json"),
     ] {
-        let src = resources_src.join(rel);
+        let src = resources_src.join(from);
         if !src.is_file() {
             return Err(format!("missing required macOS provenance/license resource: {}", src.display()));
         }
         copy_regular_file(&src, &resources_dst.join(rel), 0o644)?;
     }
+
+    let guest_src = config.repo_root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
+    if !guest_src.is_file() {
+        return Err(format!(
+            "missing vendored Linux guest cua-driver: {} (run existing vendor script first)",
+            guest_src.display()
+        ));
+    }
+    if config.verify_binary_format {
+        verify_elf_arch(&guest_src, "arm64")?;
+    }
+    copy_regular_file(&guest_src, &resources_dst.join(LINUX_GUEST_DRIVER), 0o755)?;
 
     if config.enable_auto_updates {
         let update_cfg = resources_dst.join("app-update.yml");

@@ -20,6 +20,7 @@ use aiden_ui::components::overlay::{
     MenuItem, MenuTone,
 };
 use aiden_ui::components::settings::{self, Chrome, FieldLayout};
+use aiden_ui::components::settings_subpage::{SettingsSubpage, SubpageBack};
 use aiden_ui::components::shell::{self, SidebarLimits, SplitView};
 use aiden_ui::components::text::{self, BadgeColor, Ink, Step};
 use aiden_ui::components::toast_view;
@@ -112,7 +113,7 @@ pub static STORIES: &[Story] = &[
     case("dialog", "Dialog: plain, busy, confirm off; destructive alert", 120.0, dialog_case),
     case("toasts", "Toasts", 120.0, toasts_case),
     case("sidebar-rows", "Sidebar rows: rest, selected, trailing", 260.0, sidebar_rows),
-    case("datatable-disclosure", "DataTable, Disclosure", 260.0, datatable_disclosure),
+    case("datatable-disclosure", "DataTable, Disclosure, Collapsible", 300.0, datatable_disclosure),
     case("command-list", "Command list in a popover, as the pickers use it", 120.0, command_case),
     case("settings-page", "Settings page", 1420.0, settings_page),
     open("dialog-open", "Dialog: plain, busy, confirm off; destructive alert", 600.0, dialog_case, dialog_overlay),
@@ -173,6 +174,7 @@ pub struct SinkState {
     pub choice_card: String,
     pub slider: f64,
     pub disclosure_open: bool,
+    pub composed_open: bool,
     pub banner_details: BannerNoticeDetailsUi,
     pub folds: [bool; 2],
     pub toasts: ToastStack,
@@ -229,6 +231,7 @@ impl SinkState {
             choice_card: "ask".into(),
             slider: 40.0,
             disclosure_open: false,
+            composed_open: false,
             banner_details: BannerNoticeDetailsUi::default(),
             folds: [false, true],
             toasts,
@@ -1008,6 +1011,20 @@ fn datatable_disclosure(s: &SinkState, p: &Pal, t: &Type) -> El {
         vec![s.page.pick("Fast", WORST.long_model).to_owned(), s.page.pick("1,204", WORST.huge_count).to_owned()],
         vec!["Deep".to_owned(), "88,310".to_owned()],
     ];
+    // `Collapsible`: any button opens the content.
+    let mut composed = col().items_start().child(
+        btn("composed-disclosure", "Composed disclosure")
+            .variant(ButtonVariant::Transparent)
+            .size(Size::Small)
+            .icon(&lucide::CHEVRON_RIGHT)
+            .on_press(|s: &mut SinkState, _: &mut Tx| s.composed_open = !s.composed_open)
+            .build(p, t)
+            .expanded(s.composed_open),
+    );
+    if s.composed_open {
+        let content = "Trigger and content can sit in different sections.";
+        composed = composed.child(text::styled(content, Step::Small, Ink::Secondary, p, t));
+    }
     wrap(vec![
         data::data_table("Models", &columns, &rows, p, t).w_full(),
         data::disclosure(
@@ -1019,6 +1036,7 @@ fn datatable_disclosure(s: &SinkState, p: &Pal, t: &Type) -> El {
             p,
             t,
         ),
+        composed,
     ])
 }
 
@@ -1160,6 +1178,48 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
             t,
         )
     };
+    let subpage = SettingsSubpage {
+        key: "subpage".into(),
+        back: SubpageBack {
+            key: "subpage-back",
+            label: "Back to Settings",
+            name: None,
+            on_press: Box::new(|_: &mut SinkState, _: &mut Tx| {}),
+        },
+        heading_key: "subpage-heading",
+        title: "Subpage detail",
+        description: "Drill-down subpages replace the parent page heading and tab strip with a single h1.",
+        truncate: false,
+        leading: None,
+        meta: None,
+        action: Some(
+            btn("subpage-action", "Subpage action").size(Size::Small).variant(ButtonVariant::Muted).build(p, t),
+        ),
+        gap: 24.0,
+    }
+    .build(
+        vec![settings::field_set(
+            "subpage-group",
+            "Subpage group",
+            None,
+            vec![settings::field(
+                "subpage-row",
+                "Subpage row",
+                Some("Grouped rows inside a subpage."),
+                controls::switch("subpage-row-control", "Subpage row", true, |_: &mut SinkState| {}, p),
+                FieldLayout::Trailing,
+                chrome,
+                p,
+                t,
+            )],
+            chrome,
+            p,
+            t,
+        )],
+        &sink_motion(s),
+        p,
+        t,
+    );
     stack(
         24.0,
         vec![
@@ -1173,21 +1233,21 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
                     t,
                 ),
             ]),
-            // `SettingsPageTabs` for the first tabbed page (Subagents), as the React sink picks it.
+            // `SettingsPageTabs` for the first tabbed page (Models & Providers), as the React sink picks it.
             controls::tabs(
-                "subagents-tabs",
-                "Subagents",
+                "models-tabs",
+                "Models & Providers",
                 &[
-                    Choice::new("models", "Models & Scope"),
-                    Choice::new("agents", "Agents"),
-                    Choice::new("watchdog", "Watchdog & Verification"),
+                    Choice::new("providers", "Providers"),
+                    Choice::new("agentslider", "Agent Slider"),
+                    Choice::new("compaction", "Context & Limits"),
                 ],
-                "models",
+                "providers",
                 |_: &mut SinkState, _: &str| {},
                 p,
                 t,
             ),
-            col().role("tabpanel").label("Models & Scope").child(inline_metadata("Panel for subagentModels", p, t)),
+            col().role("tabpanel").label("Providers").child(inline_metadata("Panel for providers", p, t)),
             group,
             row_buttons,
             fold(
@@ -1224,21 +1284,7 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
                     t,
                 ),
             ),
-            col().mt(8.0).gap(4.0).children([
-                row().items_center().gap(6.0).children([
-                    text::heading("Custom page heading", 1, Step::Heading1, p, t),
-                    overlay::info_hint_trigger("page-hint", "custom page heading", false, p),
-                    el().grow(1.0),
-                    btn("page-action", "Page action").size(Size::Small).variant(ButtonVariant::Muted).build(p, t),
-                ]),
-                text::styled(
-                    "Pages with their own hint or trailing actions share this layout.",
-                    Step::Small,
-                    Ink::Secondary,
-                    p,
-                    t,
-                ),
-            ]),
+            col().mt(8.0).child(subpage),
         ],
     )
 }

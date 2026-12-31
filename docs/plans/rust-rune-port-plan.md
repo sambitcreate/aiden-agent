@@ -1728,7 +1728,7 @@ the reason given.
 
 ## Appendix A. v0.1 test files by package
 
-Each file below is a v0.1 ledger entry in the package's shard (289 files). Any entry may list
+Each file below is a v0.1 ledger entry in the package's shard (286 files). Any entry may list
 `excludedCases` (7.2): deferred cases carry a later milestone and a reason; cases that only grep
 Electron or TS source carry `milestone: "n/a"` and `naCategory: "electron-source-grep"`. Entries
 that are wholly not-applicable stay listed here with status `not-applicable`:
@@ -2048,7 +2048,6 @@ w1-generation-core, the Remote router, service and chat-http tests to w3-server.
 #### `w2-models-ui`
 
 - `renderer/components/thinking-control.test.tsx`
-- `renderer/components/model-picker.test.tsx`
 - `renderer/components/agent-model-popover.test.tsx`
 - `renderer/components/settings/providers-settings.test.tsx`
 

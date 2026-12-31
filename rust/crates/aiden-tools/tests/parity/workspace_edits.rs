@@ -1,8 +1,7 @@
 //! port-of: main/services/coding-tools.test.ts
 //!
 //! `edit_file`, `write_file`, `read_file` on a folder, `grep`'s options and long command output (main
-//! has that in `bounded-shell-command.test.ts`). The titles after "v0.75:" are main's; those files are
-//! older on this branch, so they are not `/// ts:` yet.
+//! has that in `bounded-shell-command.test.ts`).
 
 use std::fs;
 use std::path::{Path, PathBuf};

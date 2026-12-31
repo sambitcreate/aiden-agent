@@ -1,6 +1,7 @@
 {
   "comment": "Consumed by rust/features/models/tests/golden/main.rs (picker_search_results_with_detail_card).",
   "story": "picker-search",
+  "frozen": "v0.75.0 deleted renderer/components/model-picker.tsx; the list it opened is in composer-list",
   "viewport": "720x560",
   "rune": {
     "story": "picker-search",

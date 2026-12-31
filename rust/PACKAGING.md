@@ -33,7 +33,7 @@ Packaging copies only allowlisted production artifacts from existing build outpu
 
 ### macOS helper prerequisites
 Run the existing repo scripts on macOS to populate `build/native/`, `build/computer-use/`, and `build/bot-computers/`:
-- `npm run computer-use:vendor` → `build/computer-use/CuaDriver.app` (pinned upstream Developer ID signature; **never re-signed**)
+- `npm run computer-use:vendor` → `build/computer-use/CuaDriver.app` (pinned upstream Developer ID signature; **never re-signed**) and `build/computer-use/cua-driver-linux-arm64/cua-driver` (the Linux driver for Bot computers, pinned by size and SHA-256)
 - `npm run bot-computers:vendor` → `build/bot-computers/lume.app` (pinned upstream Developer ID signature + `vm.networking` provisioning profile; **never re-signed**)
 - `npm run generative-ui:vendor` → `resources/generative-ui/`
 - `npm run build:native` → `build/native/` containing all 7 minimal-entitlement helpers + 2 Swift helper apps:
@@ -101,7 +101,8 @@ Aiden Agent.app/
       @transcribe-cpp/<platform>-<arch>/         # mandatory native speech library (Mach-O verified & signed)
       sherpa-onnx-<platform>-<arch>/             # mandatory native speech library (Mach-O verified & signed)
       computer-use/{cua-driver-artifact.json,LICENSE.cua-driver.md}
-      bot-computers/{lume-artifact.json,LICENSE.lume.md}
+      bot-computers/{lume-artifact.json,LICENSE.lume.md,cua-driver-linux-arm64-artifact.json}
+      bot-computers/cua-driver-linux-arm64/cua-driver  # mandatory, pinned; goes into Linux Bot computers
 ```
 
 ### Linux (AppImage / DEB `/opt/Aiden Agent` / RPM `/opt/Aiden Agent`)

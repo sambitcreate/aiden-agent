@@ -3,8 +3,7 @@
 //! The pool that file reads wait in, and the v0.75 cases for `foreground-read-scope.ts` (#1171):
 //! file and image reads stop after their time, wait for a place, and one stuck read holds up only
 //! its own owner. The TS cases mock `fs.promises.open`; here `ReadScope::before_read` holds the
-//! read, or a named pipe nobody writes to, which is a file that really does not open. The titles
-//! after "v0.75:" are main's; that file is older on this branch, so they are not `/// ts:` yet.
+//! read, or a named pipe nobody writes to, which is a file that really does not open.
 
 use std::fs;
 use std::path::Path;

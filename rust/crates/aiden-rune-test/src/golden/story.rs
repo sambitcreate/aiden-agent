@@ -661,6 +661,14 @@ mod tests {
             for file in std::fs::read_dir(shard.path()).unwrap().flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
                 let Some(story) = name.strip_suffix(".golden.json") else { continue };
+                // A story without `rune` is only for looking at both apps side by side: no golden reads
+                // it, so it may have no reference either.
+                let text = std::fs::read_to_string(file.path()).unwrap();
+                if serde_json::from_str::<serde_json::Value>(&text).unwrap().get("rune").is_none() {
+                    let reference = crate::repo_root().join("rust/parity/reference").join(&shard_name).join(story);
+                    assert!(!reference.exists(), "{shard_name}/{story} has a reference and names no golden");
+                    continue;
+                }
                 let m = StoryManifest::load(&shard_name, story);
                 assert_eq!(m.rects[m.case_key()].selector, CASE_SELECTOR, "{shard_name}/{story}");
                 assert!(!m.windows().is_empty(), "{shard_name}/{story}");

@@ -1,8 +1,7 @@
 //! port-of: packages/cli/tests/daemon-turns.test.mjs
 //!
 //! Where the whole output of a long command goes while the turn runs, and that nothing of it is left
-//! (main's #1246). The title after "v0.75:" is that of `packages/cli/tests/daemon-turns.test.mjs`
-//! there; the file on this branch is older.
+//! (main's #1246). The title is that of main's file.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
