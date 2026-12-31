@@ -155,14 +155,19 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-mod app_runtime;
-mod connector_clients;
-mod session_port;
-use app_runtime::{RoutineDriver, app_handle, run_on_handle};
-pub(crate) use connector_clients::trusted_calendar_server;
-pub use connector_clients::{
-    ConnectionFingerprint, DesktopWithConnectorClient, OpenConnectors, production_with_connector_client,
-};
+pub(crate) type SchedulesEnabled = Arc<dyn Fn() -> BoxFuture<'static, Result<bool, String>> + Send + Sync>;
+
+/// Whether Settings → Scheduled tasks is on.
+pub(crate) fn schedules_enabled(stores: &Arc<aiden_config::PortableConfigStores>) -> SchedulesEnabled {
+    let stores = Arc::clone(stores);
+    Arc::new(move || {
+        let document = stores.settings.load().ok();
+        let saved = document.as_ref().and_then(|document| document.get("settings")?.get("scheduledTasksEnabled"));
+        let enabled = saved.and_then(JsonValue::as_bool) != Some(false);
+        Box::pin(std::future::ready(Ok(enabled)))
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Explicit Settings Composio metadata / Calendar read probe
 // ---------------------------------------------------------------------------
