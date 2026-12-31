@@ -24,8 +24,6 @@ import org.junit.Before
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotSessionFeedGrants
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotImages
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestBotImages
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -150,14 +148,14 @@ class AidenBotImagesContractTest {
         val offering = mac(base, offers = listOf(AidenRemoteCapability.BOT_IMAGES))
         assertTrue(offering.offersBotImages)
         assertFalse("offered is not held", offering.supportsBotImages)
-        assertTrue(aidenShouldRequestBotImages(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.BOT_IMAGES))
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installationHolding(base)).contains(AidenRemoteCapability.BOT_IMAGES))
-        assertFalse("not offered", aidenShouldRequestBotImages(mac(base, emptyList()), installationHolding(base)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.BOT_IMAGES))
 
         val names = base.map { it.rawValue }
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":${JsonArray((names + "bot:images").map(::JsonPrimitive))}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(serverBody(names + "bot:images")))
-        val granted = requireNotNull(aidenRequestBotImages(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest()
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -170,7 +168,7 @@ class AidenBotImagesContractTest {
         server.enqueue(MockResponse().setResponseCode(404).setBody(
             """{"error":{"code":"not_found","message":"Nope.","requestId":"req_1","retryable":false}}"""
         ))
-        assertNull("a Mac that refuses the name leaves the pairing as it was", aidenRequestBotImages(client, offering, installationHolding(base)))
+        assertNull("a Mac that refuses the name leaves the pairing as it was", aidenNegotiateForTest(client, offering, installationHolding(base)))
 
         // A Bot chat's feed is shaped by the grant, so a chat that opened without it reopens.
         assertFalse(aidenBotSessionFeedGrants(installationHolding(base)).contains(AidenRemoteCapability.BOT_IMAGES))

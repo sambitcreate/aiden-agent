@@ -167,7 +167,7 @@ async fn click_answered_with(response: Value) -> aiden_computer_use::controller:
     result.expect_err("the driver refused the click")
 }
 
-/// ts: isError 0.38 refusal preserves bounded top-level recovery hint alongside code, effect, reason, and execution_state
+/// ts: isError 0.84.1 refusal preserves bounded top-level recovery hint alongside code, effect, reason, and execution_state
 #[tokio::test]
 async fn is_error_refusal_preserves_the_bounded_top_level_recovery_hint() {
     // code and hint beside each other at the top level.
@@ -212,7 +212,7 @@ async fn is_error_refusal_preserves_the_bounded_top_level_recovery_hint() {
     assert!(unknown.to_string().contains("Capture before retrying."), "{unknown}");
 }
 
-/// ts: refused ActionResult falls back to 0.38 top-level recovery hint when error.hint is absent
+/// ts: refused ActionResult falls back to 0.84.1 top-level recovery hint when error.hint is absent
 #[tokio::test]
 async fn a_refused_action_result_falls_back_to_the_top_level_recovery_hint() {
     let answer = |error: Value| {
@@ -277,7 +277,7 @@ async fn a_mapped_refusal_preserves_the_full_recovery_hint_when_the_driver_text_
     }
 }
 
-/// rust-only: #1245: 0.84.1 refusal codes map to actionable recovery errors with expected snapshot invalidation
+/// ts: 0.84.1 refusal codes map to actionable recovery errors with expected snapshot invalidation
 #[tokio::test]
 async fn refusal_codes_map_to_recovery_errors_with_the_expected_snapshot_invalidation() {
     for (driver_code, expected_code, expected_text, keeps_capture) in [

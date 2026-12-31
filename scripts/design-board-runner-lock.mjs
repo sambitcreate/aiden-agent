@@ -11,21 +11,32 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-const runnerDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "resources", "design-board-runner");
+const runnerDir = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "resources",
+  "design-board-runner",
+);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "aiden-design-board-runner-lock-"));
 try {
   for (const name of ["package.json", ".npmrc"]) {
     fs.copyFileSync(path.join(runnerDir, name), path.join(scratch, name));
   }
-  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
-    cwd: scratch,
-    stdio: "inherit",
-  });
+  execFileSync(
+    "npm",
+    ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+    {
+      cwd: scratch,
+      stdio: "inherit",
+    },
+  );
   const lock = JSON.parse(fs.readFileSync(path.join(scratch, "package-lock.json"), "utf8"));
   lock.name = "aiden-design-board-runner";
   if (lock.packages?.[""]) lock.packages[""].name = "aiden-design-board-runner";
   fs.writeFileSync(path.join(runnerDir, "package-lock.json"), `${JSON.stringify(lock, null, 2)}\n`);
-  process.stdout.write(`Wrote ${path.relative(process.cwd(), path.join(runnerDir, "package-lock.json"))}\n`);
+  process.stdout.write(
+    `Wrote ${path.relative(process.cwd(), path.join(runnerDir, "package-lock.json"))}\n`,
+  );
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }

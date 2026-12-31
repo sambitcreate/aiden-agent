@@ -20,7 +20,10 @@
 // escaped and decides nothing.
 
 import * as React from "react";
-import { APP_FRAME_ERROR_LIMITS, type DesignAppFrameError } from "../shared/design-canvas/app-frame-errors";
+import {
+  APP_FRAME_ERROR_LIMITS,
+  type DesignAppFrameError,
+} from "../shared/design-canvas/app-frame-errors";
 
 export type FrameFeedback = {
   error: DesignAppFrameError | null;
@@ -66,7 +69,8 @@ let withErrors: ReadonlySet<string> = NO_ERRORS;
 let repeatTell: ReturnType<typeof setTimeout> | null = null;
 let withCards: ReadonlySet<string> = NO_ERRORS;
 
-const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
+const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  a.size === b.size && [...a].every((id) => b.has(id));
 
 function emit(): void {
   const ids = new Set<string>();
@@ -80,7 +84,11 @@ function emit(): void {
   for (const listener of [...listeners]) listener();
 }
 
-function update(frameId: string, change: (current: FrameFeedback) => FrameFeedback, options: { repeat?: boolean } = {}): void {
+function update(
+  frameId: string,
+  change: (current: FrameFeedback) => FrameFeedback,
+  options: { repeat?: boolean } = {},
+): void {
   const current = entries.get(frameId) ?? EMPTY;
   const next = change(current);
   if (next === current) return;
@@ -108,7 +116,8 @@ function cancelClear(frameId: string): boolean {
   return true;
 }
 
-const rank = (error: DesignAppFrameError | null) => (error === null ? 0 : error.origin === "page" ? 1 : error.origin === "load" ? 2 : 3);
+const rank = (error: DesignAppFrameError | null) =>
+  error === null ? 0 : error.origin === "page" ? 1 : error.origin === "load" ? 2 : 3;
 
 export function frameFeedback(frameId: string): FrameFeedback {
   return entries.get(frameId) ?? EMPTY;
@@ -161,7 +170,13 @@ export function notePageError(frameId: string, error: PageError, now: number): v
       const base = { ...entry, lastErrorAt: now };
       if (entry.error && entry.error.origin !== "page") return base;
       if (entry.error && !replacing) {
-        return { ...base, error: { ...entry.error, more: Math.min(entry.error.more + 1, APP_FRAME_ERROR_LIMITS.more) } };
+        return {
+          ...base,
+          error: {
+            ...entry.error,
+            more: Math.min(entry.error.more + 1, APP_FRAME_ERROR_LIMITS.more),
+          },
+        };
       }
       return { ...base, error: { ...error, more: 0 }, errorHidden: false };
     },
@@ -181,8 +196,12 @@ export function noteLoadFailed(frameId: string, message: string, now: number): v
 /** The app's server crashed (an error), or left `crashed` (null). */
 export function noteServerState(frameId: string, error: ServerError | null): void {
   update(frameId, (current) => {
-    if (error === null) return current.error?.origin === "server" ? { ...current, error: null, errorHidden: false } : current;
-    if (current.error?.origin === "server" && current.error.message === error.message) return current;
+    if (error === null)
+      return current.error?.origin === "server"
+        ? { ...current, error: null, errorHidden: false }
+        : current;
+    if (current.error?.origin === "server" && current.error.message === error.message)
+      return current;
     cancelClear(frameId);
     return { ...current, error, errorHidden: false };
   });
@@ -193,7 +212,12 @@ export function noteServerState(frameId: string, error: ServerError | null): voi
  * is a mount's first ready: it clears errors as any clean load does, but
  * isn't a signal a save can count (S176).
  */
-export function noteFrameSignal(frameId: string, signal: "hmr" | "ready" | "settled", now: number, options: { counts?: boolean } = {}): void {
+export function noteFrameSignal(
+  frameId: string,
+  signal: "hmr" | "ready" | "settled",
+  now: number,
+  options: { counts?: boolean } = {},
+): void {
   const counts = options.counts !== false;
   const current = frameFeedback(frameId);
   if (signal === "ready" && current.error?.origin === "load") {
@@ -204,7 +228,9 @@ export function noteFrameSignal(frameId: string, signal: "hmr" | "ready" | "sett
       frameId,
       setTimeout(() => {
         clears.delete(frameId);
-        update(frameId, (entry) => (entry.error === kept ? { ...entry, error: null, errorHidden: false } : entry));
+        update(frameId, (entry) =>
+          entry.error === kept ? { ...entry, error: null, errorHidden: false } : entry,
+        );
       }, PAGE_ERROR_CLEAR_MS),
     );
   }
@@ -223,12 +249,16 @@ export function onFrameSignal(listener: (frameId: string, at: number) => void): 
 
 /** Show page: the card steps aside until the next error. */
 export function hideFrameError(frameId: string): void {
-  update(frameId, (current) => (current.error && !current.errorHidden ? { ...current, errorHidden: true } : current));
+  update(frameId, (current) =>
+    current.error && !current.errorHidden ? { ...current, errorHidden: true } : current,
+  );
 }
 
 /** The status row's Error label: the hidden card shows again. */
 export function showFrameError(frameId: string): void {
-  update(frameId, (current) => (current.errorHidden ? { ...current, errorHidden: false } : current));
+  update(frameId, (current) =>
+    current.errorHidden ? { ...current, errorHidden: false } : current,
+  );
 }
 
 export function markFrameUpdated(frameId: string): void {
@@ -238,7 +268,10 @@ export function markFrameUpdated(frameId: string): void {
 
 /** A save counted this frame on the signal at `at` (S176). */
 export function markFrameCounted(frameId: string, at: number): void {
-  update(frameId, (current) => ({ ...current, lastCountedAt: Math.max(current.lastCountedAt ?? Number.NEGATIVE_INFINITY, at) }));
+  update(frameId, (current) => ({
+    ...current,
+    lastCountedAt: Math.max(current.lastCountedAt ?? Number.NEGATIVE_INFINITY, at),
+  }));
 }
 
 export function clearFrameUpdated(frameId: string): void {
@@ -261,7 +294,12 @@ export type PageActionWriteNote = {
 };
 
 /** A page action writes this app's files from `from` to at most `until` (the save feedback's clock). */
-export function notePageActionWrite(workspaceId: string, appRoot: string, from: number, until: number): PageActionWriteNote {
+export function notePageActionWrite(
+  workspaceId: string,
+  appRoot: string,
+  from: number,
+  until: number,
+): PageActionWriteNote {
   const key = writeKey(workspaceId, appRoot);
   const windows = pageActionWrites.get(key) ?? new Set<PageActionWindow>();
   // Windows that ended before this one started can't hold a save any more.
@@ -294,12 +332,19 @@ export function pageActionWrote(workspaceId: string, appRoot: string, at: number
 const fileSavedAt = new Map<string, number>();
 const fileSaveKey = (workspaceId: string, filePath: string) => `${workspaceId}\u0000${filePath}`;
 
-export function noteFileSaved(workspaceId: string, filePath: string, at: number = Date.now()): void {
+export function noteFileSaved(
+  workspaceId: string,
+  filePath: string,
+  at: number = Date.now(),
+): void {
   fileSavedAt.set(fileSaveKey(workspaceId, filePath), at);
   emit();
 }
 
-export function fileLastChangedEpochMs(workspaceId: string, filePath: string | undefined): number | null {
+export function fileLastChangedEpochMs(
+  workspaceId: string,
+  filePath: string | undefined,
+): number | null {
   if (!filePath) return null;
   return fileSavedAt.get(fileSaveKey(workspaceId, filePath)) ?? null;
 }

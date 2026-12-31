@@ -6,7 +6,11 @@
 // title change of any other chat reads no canvas.
 
 import { followChatTitle } from "../../../renderer/shared/design-canvas/chat-pages.js";
-import { DesignCanvasUnavailableError, type DesignCanvasUpdated, type DesignChatCanvases } from "./store.js";
+import {
+  DesignCanvasUnavailableError,
+  type DesignCanvasUpdated,
+  type DesignChatCanvases,
+} from "./store.js";
 
 export interface DesignTitleFollow {
   /** Renames the pages made for the chat to its current title. Never throws. */
@@ -42,10 +46,16 @@ export function createDesignTitleFollow(deps: {
       const updated = deps.canvases.updateIfV3
         ? await deps.canvases.updateIfV3(chatId, rename, { workspaceId: resolved })
         : await deps.canvases.update(chatId, rename, { workspaceId: resolved });
-      if (updated) deps.broadcast({ workspaceId: updated.workspaceId, chatId, revision: updated.doc.revision });
+      if (updated)
+        deps.broadcast({
+          workspaceId: updated.workspaceId,
+          chatId,
+          revision: updated.doc.revision,
+        });
     } catch (error) {
       // A chat with no canvas (gone, or in a workspace with no record, such as an Assistant thread) has nothing to follow.
-      if (error !== NOTHING_TO_RENAME && !(error instanceof DesignCanvasUnavailableError)) deps.onError?.(error);
+      if (error !== NOTHING_TO_RENAME && !(error instanceof DesignCanvasUnavailableError))
+        deps.onError?.(error);
     }
   }
 

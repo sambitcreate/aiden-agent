@@ -32,7 +32,7 @@ test("dialogs fade and scale from the popup scale token without changing their p
 });
 
 test("every application-modal overlay stays transparent and unblurred", () => {
-  const sharedUi = source("../components/ui.tsx");
+  const sharedUi = source("../components/ui-overlays.tsx");
   const commandPalette = source("../components/command-palette.tsx");
   const sharedOverlays = [
     ...sharedUi.matchAll(/<(?:DialogPrimitive|AlertDialogPrimitive)\.Overlay[\s\S]*?\/>/gu),
@@ -59,9 +59,9 @@ test("every application-modal overlay stays transparent and unblurred", () => {
 
 test("strong modal elevation stays modal-only while floating tools use dialog elevation", () => {
   const styles = source("../styles.css");
-  const sharedUi = source("../components/ui.tsx");
+  const sharedUi = source("../components/ui-overlays.tsx");
   const commandPalette = source("../components/command-palette.tsx");
-  const environment = source("../components/environment-panel.tsx");
+  const environmentSurface = source("../components/environment-panel-surface.tsx");
 
   assert.match(
     styles,
@@ -85,7 +85,7 @@ test("strong modal elevation stays modal-only while floating tools use dialog el
   );
   assert.equal(sharedUi.match(/shadow-modal/gu)?.length, 2);
   assert.equal(commandPalette.match(/shadow-modal/gu)?.length, 1);
-  assert.doesNotMatch(environment, /quick-view-card[\s\S]{0,300}shadow-modal/u);
+  assert.doesNotMatch(environmentSurface, /quick-view-card[\s\S]{0,300}shadow-modal/u);
   assert.match(
     styles,
     /:root\[data-reduce-motion="false"\] \[data-slot="dialog-content"\]\[data-state="open"\]/u,

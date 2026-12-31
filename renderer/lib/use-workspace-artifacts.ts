@@ -1,5 +1,8 @@
 import * as React from "react";
-import type { WorkspaceArtifactsChangedEvent, WorkspaceArtifactView } from "../shared/workspace-artifacts";
+import type {
+  WorkspaceArtifactsChangedEvent,
+  WorkspaceArtifactView,
+} from "../shared/workspace-artifacts";
 import { workspaceArtifactsApi } from "./ipc";
 
 export interface WorkspaceArtifactsState {
@@ -17,12 +20,17 @@ export interface WorkspaceArtifactsState {
 /**
  * The active workspace's artifacts, re-read whenever main reports a change
  * to that workspace. `onChange` sees every change event, for any workspace.
+ * When `enabled` is false, `workspaces:artifacts:list` IPC fetches are skipped
+ * while `onChange` stays subscribed so reveal events can still open the tab.
  */
 export function useWorkspaceArtifacts(
   workspaceId: string | null,
   onChange?: (event: WorkspaceArtifactsChangedEvent) => void,
+  enabled = true,
 ): WorkspaceArtifactsState {
-  const [state, setState] = React.useState<Omit<WorkspaceArtifactsState, "reload" | "rememberState">>({
+  const [state, setState] = React.useState<
+    Omit<WorkspaceArtifactsState, "reload" | "rememberState">
+  >({
     workspaceId,
     views: [],
     loaded: workspaceId === null,
@@ -30,10 +38,12 @@ export function useWorkspaceArtifacts(
   });
   const requestRef = React.useRef(0);
   const workspaceRef = React.useRef(workspaceId);
+  const enabledRef = React.useRef(enabled);
   const onChangeRef = React.useRef(onChange);
   React.useLayoutEffect(() => {
     onChangeRef.current = onChange;
-  }, [onChange]);
+    enabledRef.current = enabled;
+  }, [enabled, onChange]);
 
   const load = React.useCallback((id: string | null) => {
     const request = ++requestRef.current;
@@ -65,31 +75,57 @@ export function useWorkspaceArtifacts(
 
   React.useEffect(() => {
     workspaceRef.current = workspaceId;
+    enabledRef.current = enabled;
+    if (!enabled) {
+      requestRef.current += 1;
+      setState((current) =>
+        current.workspaceId === workspaceId &&
+        current.views.length === 0 &&
+        current.loaded === (workspaceId === null) &&
+        current.error === null
+          ? current
+          : { workspaceId, views: [], loaded: workspaceId === null, error: null },
+      );
+      return;
+    }
     setState((current) =>
-      current.workspaceId === workspaceId ? current : { workspaceId, views: [], loaded: false, error: null },
+      current.workspaceId === workspaceId
+        ? current
+        : { workspaceId, views: [], loaded: false, error: null },
     );
     load(workspaceId);
-  }, [load, workspaceId]);
+  }, [enabled, load, workspaceId]);
 
   React.useEffect(
     () =>
       workspaceArtifactsApi.onChanged((event) => {
-        if (event.workspaceId === workspaceRef.current) load(event.workspaceId);
+        if (enabledRef.current && event.workspaceId === workspaceRef.current) {
+          load(event.workspaceId);
+        }
         onChangeRef.current?.(event);
       }),
     [load],
   );
 
   const reload = React.useCallback(() => load(workspaceRef.current), [load]);
-  const rememberState = React.useCallback((artifactId: string, revision: number, pageState: Record<string, unknown>) => {
-    setState((current) => ({
-      ...current,
-      views: current.views.map((view) =>
-        view.artifact.id === artifactId && view.artifact.revision === revision
-          ? { ...view, artifact: { ...view.artifact, visual: { ...view.artifact.visual, state: pageState } } }
-          : view,
-      ),
-    }));
-  }, []);
+  const rememberState = React.useCallback(
+    (artifactId: string, revision: number, pageState: Record<string, unknown>) => {
+      setState((current) => ({
+        ...current,
+        views: current.views.map((view) =>
+          view.artifact.id === artifactId && view.artifact.revision === revision
+            ? {
+                ...view,
+                artifact: {
+                  ...view.artifact,
+                  visual: { ...view.artifact.visual, state: pageState },
+                },
+              }
+            : view,
+        ),
+      }));
+    },
+    [],
+  );
   return React.useMemo(() => ({ ...state, reload, rememberState }), [reload, rememberState, state]);
 }

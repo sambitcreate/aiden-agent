@@ -235,7 +235,12 @@ fn copy_macos_resources(config: &MacPackageConfig, resources_dst: &Path) -> Resu
         copy_regular_file(&src, &resources_dst.join(rel), 0o644)?;
     }
 
-    let bot_driver = copy_bot_computer_driver(&config.repo_root, resources_dst, config.allow_missing_vendor_apps)?;
+    let bot_driver = copy_bot_computer_driver(
+        &config.repo_root,
+        resources_dst,
+        config.allow_missing_vendor_apps,
+        config.verify_binary_format,
+    )?;
 
     if config.trial {
         let marker = resources_dst.join(TRIAL_MARKER_FILE);

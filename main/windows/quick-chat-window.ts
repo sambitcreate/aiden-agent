@@ -6,7 +6,7 @@
 // after the last main window closes, and is destroyed in both auxiliary release and quit.
 
 import type { IpcMainInvokeEvent } from "electron";
-import { BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
 import { QUICK_CHAT_NOTIFICATION_CHANNELS } from "../../renderer/quick-chat-preload-channels.js";
 import type {
   QuickChatHandoffCompletePayload,
@@ -17,17 +17,20 @@ import { configStore } from "../services/config-store.js";
 import { captureAnalyticsReporter } from "../services/analytics/analytics-report.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
-import { canPositionFloatingWindow } from "./pill-window-platform.js";
 import { getQuickChatPreloadPath, getWindowUrl } from "./window-paths.js";
 import {
-  QUICK_CHAT_STAGE_SIZES,
+  applyQuickChatWaylandSize,
   computeQuickChatInitialBounds,
   computeQuickChatTransitionBounds,
+  isWaylandQuickChat,
+  quickChatStageSize,
+  quickChatWindowOptions,
   resolveNextQuickChatMode,
   resolveQuickChatModeOnHide,
   shouldHideQuickChatOnBlur,
+  shouldUseCompactQuickChatStage,
 } from "./quick-chat-window-core.js";
-import { isTrustedQuickChatSender } from "./quick-chat-window-security.js";
+import { isTrustedAuxSender } from "./aux-window-security.js";
 
 const DEFAULT_BLUR_SUPPRESS_MS = 500;
 const MAX_BLUR_SUPPRESS_MS = 10_000;
@@ -52,14 +55,7 @@ export function revokeQuickChatConversation(chatId: string): void {
   authorizedQuickChatIds.delete(chatId);
 }
 
-export function isQuickChatAuthorizedConversation(chatId: string): boolean {
-  return authorizedQuickChatIds.has(chatId);
-}
-
-export function assertQuickChatConversationAccess(
-  event: IpcMainInvokeEvent,
-  chatId: string,
-): void {
+export function assertQuickChatConversationAccess(event: IpcMainInvokeEvent, chatId: string): void {
   if (isCurrentQuickChatEvent(event) && !authorizedQuickChatIds.has(chatId)) {
     throw new Error("Unauthorized Quick Chat conversation access.");
   }
@@ -91,32 +87,14 @@ async function refreshKeepOpenOnBlurSetting(): Promise<boolean> {
 }
 
 async function createQuickChatWindow(): Promise<BrowserWindow> {
-  const initial = QUICK_CHAT_STAGE_SIZES.starter;
-  const window = new BrowserWindow({
-    width: initial.width,
-    height: initial.height,
-    ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
-    frame: false,
-    transparent: true,
-    hasShadow: false,
-    alwaysOnTop: true,
-    focusable: true,
-    skipTaskbar: true,
-    hiddenInMissionControl: true,
-    fullscreenable: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    show: false,
-    webPreferences: {
+  const window = new BrowserWindow(
+    quickChatWindowOptions({
       preload: getQuickChatPreloadPath(),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      // Throttle while pre-warmed/hidden; disabled dynamically when shown.
-      backgroundThrottling: true,
-    },
-  });
+      platform: process.platform,
+      env: process.env,
+      commandLine: app.commandLine,
+    }),
+  );
 
   // Never count as an app window: must not keep Linux/Windows running after main closes.
   markAuxiliaryWindow(window);
@@ -171,18 +149,21 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
   const loaded = new Promise<BrowserWindow>((resolve, reject) => {
     window.webContents.once("did-finish-load", () => resolve(window));
     window.once("closed", () => reject(new Error("Quick Chat window closed before it loaded")));
-    window.webContents.once("did-fail-load", (_event, code, description, _validatedUrl, isMainFrame) => {
-      if (!isMainFrame) return;
-      if (!window.isDestroyed()) window.destroy();
-      reject(new Error(`Quick Chat window failed to load (${code}): ${description}`));
-    });
+    window.webContents.once(
+      "did-fail-load",
+      (_event, code, description, _validatedUrl, isMainFrame) => {
+        if (!isMainFrame) return;
+        if (!window.isDestroyed()) window.destroy();
+        reject(new Error(`Quick Chat window failed to load (${code}): ${description}`));
+      },
+    );
   });
 
   const url = getWindowUrl("quick-chat.html");
   quickChatUrl = url;
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, destination) => {
-    if (destination !== quickChatUrl) event.preventDefault();
+  window.webContents.on("will-navigate", (event) => {
+    if (event.url !== quickChatUrl) event.preventDefault();
   });
   logger.info("quick-chat", "Loading floating chat starter window", { url });
   void window.loadURL(url);
@@ -243,13 +224,18 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
   const [{ window }] = await Promise.all([ensureQuickChat(), refreshKeepOpenOnBlurSetting()]);
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   currentMode = resolveQuickChatModeOnHide(currentMode);
-  if (canPositionFloatingWindow()) {
+  const wayland = isWaylandQuickChat(process.platform, process.env, app.commandLine);
+  if (!wayland) {
     const workArea = cursorWorkArea();
     const bounds = computeQuickChatInitialBounds(workArea, currentMode);
     window.setBounds(bounds, false);
   } else {
-    const size = QUICK_CHAT_STAGE_SIZES[currentMode];
-    window.setSize(size.width, size.height, false);
+    const compactStage = shouldUseCompactQuickChatStage(
+      process.platform,
+      process.env,
+      app.commandLine,
+    );
+    applyQuickChatWaylandSize(window, quickChatStageSize(currentMode, compactStage));
   }
   setAuxiliaryBackgroundThrottling(window, false);
   window.show();
@@ -297,9 +283,14 @@ export function setQuickChatMode(mode: QuickChatWindowMode): void {
   void refreshKeepOpenOnBlurSetting();
   if (!resolution.applyResize || !quickChatWindow || quickChatWindow.isDestroyed()) return;
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
-  if (!canPositionFloatingWindow()) {
-    const size = QUICK_CHAT_STAGE_SIZES[currentMode];
-    quickChatWindow.setSize(size.width, size.height, false);
+  const wayland = isWaylandQuickChat(process.platform, process.env, app.commandLine);
+  if (wayland) {
+    const compactStage = shouldUseCompactQuickChatStage(
+      process.platform,
+      process.env,
+      app.commandLine,
+    );
+    applyQuickChatWaylandSize(quickChatWindow, quickChatStageSize(currentMode, compactStage));
     return;
   }
   const currentBounds = quickChatWindow.getBounds();
@@ -336,7 +327,7 @@ export function isCurrentQuickChatEvent(event: IpcMainInvokeEvent): boolean {
     rendererDocumentOwner(event, () => new Error("Invalid Quick Chat sender."));
     const frame = event.senderFrame;
     if (!frame || frame.isDestroyed()) return false;
-    return isTrustedQuickChatSender(activeWindow.webContents.id, quickChatUrl, {
+    return isTrustedAuxSender(activeWindow.webContents.id, quickChatUrl, {
       webContentsId: event.sender.id,
       frameUrl: frame.url,
       isMainFrame: frame === event.sender.mainFrame,
@@ -353,4 +344,5 @@ loadedSubsystems.registerLoadedSubsystem?.("quickChatWindow", {
   authorizeQuickChatConversation,
   isCurrentQuickChatEvent,
   revokeQuickChatConversation,
+  syncQuickChatSettings,
 });

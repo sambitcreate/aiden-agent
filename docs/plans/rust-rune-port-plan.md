@@ -197,18 +197,17 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
 - Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7/v0.8).
 
 **Reference since 2026-12-30: `main` at the tag `v0.75.0` (`c99113fb02`)**, with Pi 1.10.0 and Remote API
-revision 77. This branch still carries the TypeScript of `bdb4b26c6` (v0.72.0), which the parity ledger
-reads; tests that `v0.75.0` added are `ts-ahead` entries with the tag's commit and the file's checksum, and
-new cases of older files are named in plain comments ([tests.md](rust-rune-port/tests.md) 3.5.3). Merging `main`'s TypeScript belongs to the final pull
-request.
+revision 77. The tag is merged into this branch: outside `rust/` it carries v0.75.0's own files, and the
+parity ledger, the fixtures and the checks read those. Cases of v0.75.0 that no Rust test holds are
+excluded with the milestone `later` and the reason "New in v0.75.0"; they are the list to go through next.
 
 **State on 2026-12-30; resume here first.** The port was measured again against `main` at v0.74.1 and then
 at v0.75.0. All 64 packages of the first and all 28 of the second are merged on
 `claude/aiden-rust-rune-handoff-6ad7ea` (local, not pushed), the security fixes among them. Still open are
 V75-REPEATED-FAILURES (tests that fail under load) and four packages that compare the screens with
 `main`'s: V75-BOT-CHAT-LOOK, V75-BOT-PANEL-LOOK, V75-LOOK-WORKBENCH and V75-LOOK-REST. After them: what was
-set aside in `.orch/LATER.md` (untracked, in that branch's worktree), the final gates, the merge of `main`,
-and the rollout items below. Run the Rust app only with `--profile-dir` and a throwaway folder until a
+set aside in `.orch/LATER.md` (untracked, in that branch's worktree), the final gates, `main`'s changes
+after v0.75.0, and the rollout items below. Run the Rust app only with `--profile-dir` and a throwaway folder until a
 packaged build has been accepted ([cutover plan](../electron-cutover.md)). `HANDOFF.md` has the details.
 
 **Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
@@ -744,7 +743,7 @@ to `aiden-chat-orchestration`, `ModelsPort` to `aiden-providers`, and `UsageRead
 
 ### 7.2 Ledger
 
-- `rust/parity/tests.json`: `{ "version": 1, "tsBaseline": "bdb4b26c6", "schema":
+- `rust/parity/tests.json`: `{ "version": 1, "tsBaseline": "c99113fb02", "schema":
   "tests.schema.json", "shards": ["foundation", "storage", ...] }`.
 - `rust/parity/entries/<shard>.json`: an array of entries. One entry per tracked TS test file
   (all 2,025 at the baseline, discovered as tests.md §3.6 describes):
@@ -1737,7 +1736,7 @@ the reason given.
 
 ## Appendix A. v0.1 test files by package
 
-Each file below is a v0.1 ledger entry in the package's shard (289 files). Any entry may list
+Each file below is a v0.1 ledger entry in the package's shard (286 files). Any entry may list
 `excludedCases` (7.2): deferred cases carry a later milestone and a reason; cases that only grep
 Electron or TS source carry `milestone: "n/a"` and `naCategory: "electron-source-grep"`. Entries
 that are wholly not-applicable stay listed here with status `not-applicable`:
@@ -2057,7 +2056,6 @@ w1-generation-core, the Remote router, service and chat-http tests to w3-server.
 #### `w2-models-ui`
 
 - `renderer/components/thinking-control.test.tsx`
-- `renderer/components/model-picker.test.tsx`
 - `renderer/components/agent-model-popover.test.tsx`
 - `renderer/components/settings/providers-settings.test.tsx`
 

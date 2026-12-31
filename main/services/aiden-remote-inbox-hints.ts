@@ -276,8 +276,7 @@ export function createAidenRemoteInboxHintTracker(
   let microtaskScheduled = false;
   let inFlight = false;
 
-  const hasPendingWork = (): boolean =>
-    pendingSeed || pendingChats || pendingRunChatIds.size > 0;
+  const hasPendingWork = (): boolean => pendingSeed || pendingChats || pendingRunChatIds.size > 0;
 
   const flushBatch = async (): Promise<void> => {
     if (inFlight || !hasPendingWork()) return;
@@ -299,8 +298,7 @@ export function createAidenRemoteInboxHintTracker(
       const { summaries, botChatIds } = await chats.hostFeedChats();
       if (needChats) {
         const nextSignature = JSON.stringify(summaries);
-        const racedByChatChange =
-          batchChats || chatChangeGeneration !== startChatChangeGeneration;
+        const racedByChatChange = batchChats || chatChangeGeneration !== startChatChangeGeneration;
         const changed =
           lastNonBotSignature !== undefined
             ? nextSignature !== lastNonBotSignature

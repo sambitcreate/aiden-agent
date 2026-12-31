@@ -4,7 +4,6 @@
 // lives in main (services/dictation-history*.ts).
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Copy, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import {
   AlertDialog,
@@ -23,9 +22,12 @@ import {
   toast,
 } from "../ui";
 import { Tooltip } from "../ui-primitives";
-import { dictationHistoryApi, settingsApi } from "../../lib/ipc";
-import { queryKeys, useLocalModels, useSettings } from "../../lib/queries";
+import { dictationHistoryApi } from "../../lib/ipc";
+import { useSettings } from "../../lib/queries";
+import { useLocalModels } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import type { LocalVoiceModel } from "../../lib/types";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { cloudVoiceModelLabel } from "../../shared/voice-models";
 import { blobToMono16k } from "../../lib/voice-recorder-core";
 import { encodeMonoPcm16Wav } from "../../lib/wav-audio";
@@ -71,7 +73,9 @@ export function dictationModelName(
 }
 
 /** "3 dictations · 1 starred" above the list. */
-export function dictationHistorySummary(items: readonly Pick<DictationHistoryItem, "starred">[]): string {
+export function dictationHistorySummary(
+  items: readonly Pick<DictationHistoryItem, "starred">[],
+): string {
   const count = `${items.length} ${items.length === 1 ? "dictation" : "dictations"}`;
   const starred = items.filter((item) => item.starred).length;
   return starred > 0 ? `${count} · ${starred} starred` : count;
@@ -79,7 +83,9 @@ export function dictationHistorySummary(items: readonly Pick<DictationHistoryIte
 
 function formatWhen(epochMs: number): string {
   try {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(epochMs);
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
+      epochMs,
+    );
   } catch {
     return new Date(epochMs).toLocaleString();
   }
@@ -179,7 +185,7 @@ export function DictationHistoryList({
       {items.map((item) => {
         const busy = busyIds.has(item.id);
         const failed = item.status === "failed";
-        const words = failed ? item.rawText ?? "" : item.text;
+        const words = failed ? (item.rawText ?? "") : item.text;
         const model = item.modelId ? (modelName?.(item) ?? item.modelId) : null;
         const meta = [
           formatWhen(item.createdAt),
@@ -215,7 +221,10 @@ export function DictationHistoryList({
                   >
                     <RotateCcw className="size-4" />
                   </RowAction>
-                  <RowAction label={playing ? "Stop playback" : "Play recording"} onClick={() => onPlay(item)}>
+                  <RowAction
+                    label={playing ? "Stop playback" : "Play recording"}
+                    onClick={() => onPlay(item)}
+                  >
                     {playing ? <Pause className="size-4" /> : <Play className="size-4" />}
                   </RowAction>
                 </>
@@ -234,12 +243,21 @@ export function DictationHistoryList({
               </RowAction>
             </div>
             {words ? (
-              <Text as="p" variant="small" className="col-span-2 line-clamp-3 select-text break-words pr-1.5">
+              <Text
+                as="p"
+                variant="small"
+                className="col-span-2 line-clamp-3 select-text break-words pr-1.5"
+              >
                 {words}
               </Text>
             ) : null}
             {failed && item.error ? (
-              <Text as="p" variant="small" color="red" className="col-span-2 line-clamp-2 break-words pr-1.5">
+              <Text
+                as="p"
+                variant="small"
+                color="red"
+                className="col-span-2 line-clamp-2 break-words pr-1.5"
+              >
                 {item.error}
               </Text>
             ) : null}
@@ -251,13 +269,24 @@ export function DictationHistoryList({
 }
 
 /** A WebM recording decoded here to 16 kHz WAV, for providers that cannot take WebM. */
-async function decodedWavFor(bytes: Uint8Array, mimeType: string): Promise<ArrayBuffer | undefined> {
+async function decodedWavFor(
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<ArrayBuffer | undefined> {
   if (mimeType !== "audio/webm") return undefined;
-  const samples = await blobToMono16k(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType }));
+  const samples = await blobToMono16k(
+    new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType }),
+  );
   return encodeMonoPcm16Wav(samples, 16_000).buffer as ArrayBuffer;
 }
 
-function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function DictationHistorySheet({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const [items, setItems] = React.useState<DictationHistoryItem[] | undefined>(undefined);
   const [busyIds, setBusyIds] = React.useState<ReadonlySet<string>>(new Set());
   const [playingId, setPlayingId] = React.useState<string | null>(null);
@@ -314,7 +343,7 @@ function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenCh
   };
 
   const copy = async (item: DictationHistoryItem) => {
-    const words = item.status === "failed" ? item.rawText ?? "" : item.text;
+    const words = item.status === "failed" ? (item.rawText ?? "") : item.text;
     try {
       await navigator.clipboard.writeText(words);
       toast.success("Copied");
@@ -326,7 +355,8 @@ function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenCh
   const retry = (item: DictationHistoryItem) =>
     withBusy(item.id, async () => {
       try {
-        const audio = item.audio?.mimeType === "audio/webm" ? await dictationHistoryApi.audio(item.id) : null;
+        const audio =
+          item.audio?.mimeType === "audio/webm" ? await dictationHistoryApi.audio(item.id) : null;
         const decoded = audio ? await decodedWavFor(audio.bytes, audio.mimeType) : undefined;
         await dictationHistoryApi.retry(item.id, decoded);
         toast.success("Transcribed and copied to the clipboard.");
@@ -347,7 +377,9 @@ function DictationHistorySheet({ open, onOpenChange }: { open: boolean; onOpenCh
         toast.error("This recording is no longer saved.");
         return;
       }
-      const url = URL.createObjectURL(new Blob([audio.bytes as Uint8Array<ArrayBuffer>], { type: audio.mimeType }));
+      const url = URL.createObjectURL(
+        new Blob([audio.bytes as Uint8Array<ArrayBuffer>], { type: audio.mimeType }),
+      );
       const element = new Audio(url);
       audioRef.current = { element, url };
       element.onended = () => {
@@ -472,10 +504,15 @@ export function DictationHistoryControls({
         <Select
           value={retention}
           onValueChange={(value) => {
-            if (!saving && isDictationHistoryRetention(value)) onRetentionChange(value);
+            if (isDictationHistoryRetention(value)) onRetentionChange(value);
           }}
         >
-          <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Keep dictations" aria-busy={saving}>
+          <SelectTrigger
+            size="small"
+            className="w-44 max-w-full"
+            aria-label="Keep dictations"
+            aria-busy={saving}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -496,10 +533,15 @@ export function DictationHistoryControls({
             <Select
               value={audio}
               onValueChange={(value) => {
-                if (!saving && isDictationHistoryAudioPolicy(value)) onAudioChange(value);
+                if (isDictationHistoryAudioPolicy(value)) onAudioChange(value);
               }}
             >
-              <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Keep recordings" aria-busy={saving}>
+              <SelectTrigger
+                size="small"
+                className="w-44 max-w-full"
+                aria-label="Keep recordings"
+                aria-busy={saving}
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -511,8 +553,11 @@ export function DictationHistoryControls({
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Dictation history" description="Copy, retry, play, star or delete recent dictations.">
-            <div className="flex justify-end max-[540px]:justify-start">
+          <Field
+            label="Dictation history"
+            description="Copy, retry, play, star or delete recent dictations."
+          >
+            <div className="flex justify-end @max-[540px]:justify-start">
               <Button size="small" variant="filled" onClick={onOpenHistory}>
                 Open
               </Button>
@@ -525,34 +570,29 @@ export function DictationHistoryControls({
 }
 
 export function DictationHistorySettings() {
-  const qc = useQueryClient();
   const settings = useSettings();
+  const settingsSave = useSettingsSave({ optimistic: false });
   const policy = resolveDictationHistoryPolicy(settings.data ?? {});
-  const [saving, setSaving] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [confirmOff, setConfirmOff] = React.useState(false);
 
-  const patch = async (next: {
+  const patch = (next: {
     dictationHistoryRetention?: DictationHistoryRetention;
     dictationHistoryAudio?: DictationHistoryAudioPolicy;
-  }) => {
-    setSaving(true);
-    try {
-      await settingsApi.set(next);
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch {
-      toast.error("Aiden couldn’t change dictation history settings.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  }) => settingsSave.save(next, "Aiden couldn’t change dictation history settings.");
 
   return (
     <>
+      <SettingsSaveBanner
+        error={settingsSave.error}
+        onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+        onDismiss={settingsSave.dismiss}
+        retrying={settingsSave.saving}
+      />
       <DictationHistoryControls
         retention={policy.retention}
         audio={policy.audio}
-        saving={saving}
+        saving={settingsSave.saving}
         onRetentionChange={(value) => {
           // Off deletes everything saved, so it asks first.
           if (value === "off") setConfirmOff(true);
@@ -569,8 +609,8 @@ export function DictationHistorySettings() {
         description="Every saved dictation and recording on this device is deleted, starred ones included, and new dictations aren’t saved."
         confirmLabel="Turn off and delete"
         confirmVariant="destructive"
-        busy={saving}
-        onConfirm={() => patch({ dictationHistoryRetention: "off" })}
+        busy={settingsSave.saving}
+        onConfirm={() => void patch({ dictationHistoryRetention: "off" })}
       />
     </>
   );

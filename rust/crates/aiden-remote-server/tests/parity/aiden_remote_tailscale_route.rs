@@ -176,7 +176,7 @@ fn tailscale_health_endpoints_accept_only_exact_canonical_or_legacy_loopback_tar
     );
 }
 
-/// ts: canonical route inspection returns only an exact loopback Aiden target port
+/// ts: canonical route inspection returns only exact loopback Aiden targets
 #[test]
 fn canonical_route_inspection_returns_only_an_exact_loopback_aiden_target_port() {
     assert_eq!(aiden_tailscale_canonical_loopback_port(&status(Some(TARGET), false)), Some(43_177));

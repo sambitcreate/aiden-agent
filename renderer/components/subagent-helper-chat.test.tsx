@@ -4,7 +4,10 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AgentStep } from "../shared/generation-timeline";
 import type { SubagentRunSnapshotV2 } from "../shared/subagent-runs";
-import type { SubagentTranscriptUpdateV1, SubagentTranscriptV1 } from "../shared/subagent-transcript";
+import type {
+  SubagentTranscriptUpdateV1,
+  SubagentTranscriptV1,
+} from "../shared/subagent-transcript";
 import { loadComposerDraft } from "../lib/composer-draft-store";
 import type { SubagentRunView } from "../lib/subagent-view-state";
 import {
@@ -209,13 +212,21 @@ test("a helper's approval queued behind others says how many the main chat shows
         now={4_000}
       />,
     );
-    const found = screen.getByRole("article", { name: "Code scout" }).querySelector<HTMLElement>("[data-subagent-helper-approval]");
+    const found = screen
+      .getByRole("article", { name: "Code scout" })
+      .querySelector<HTMLElement>("[data-subagent-helper-approval]");
     assert.ok(found);
     return found;
   };
-  assert.equal(row(1).querySelector("p")?.textContent, "Needs your approval in the main chat, after 1 other request.");
+  assert.equal(
+    row(1).querySelector("p")?.textContent,
+    "Needs your approval in the main chat, after 1 other request.",
+  );
   const queued = row(3);
-  assert.equal(queued.querySelector("p")?.textContent, "Needs your approval in the main chat, after 3 other requests.");
+  assert.equal(
+    queued.querySelector("p")?.textContent,
+    "Needs your approval in the main chat, after 3 other requests.",
+  );
   // The main chat shows someone else's request first, so the button does not promise this one.
   assert.equal(within(queued).queryByRole("button", { name: "Go to approval" }), null);
   fireEvent.click(within(queued).getByRole("button", { name: "Go to main chat" }));
@@ -315,7 +326,11 @@ test("a helper without a saved conversation falls back to its summary", () => {
     />,
   );
   assert.ok(asked.includes("run-1"));
-  assert.deepEqual(fetched, [], "a finished helper's summary is already saved; nothing is read again");
+  assert.deepEqual(
+    fetched,
+    [],
+    "a finished helper's summary is already saved; nothing is read again",
+  );
   assert.equal(screen.queryByRole("article", { name: "Code scout" }), null);
   assert.ok(screen.getAllByText("What it was asked").length > 0);
   assert.ok(screen.getAllByText(/The parser lives in src\/parser\.ts\./u).length > 0);
@@ -329,7 +344,13 @@ test("Ask the main chat to retry puts the request in the message box once, witho
   store.expand("run-1", null);
   render(
     <SubagentHelperChat
-      run={helper({ chatId, state: "failed", activity: undefined, finishedAt: 3_000, error: "Disk full" })}
+      run={helper({
+        chatId,
+        state: "failed",
+        activity: undefined,
+        finishedAt: 3_000,
+        error: "Disk full",
+      })}
       transcript={conversation(3, [{ text: "Trying.", steps: [readStep("completed")] }])}
       onAskRetry={(text) => askMainChatToRetrySubagent(store, chatId, text)}
     />,
@@ -418,8 +439,194 @@ test("the side panel's chat closes the panel, shows a refresh problem with a ret
       now={4_000}
     />,
   );
-  const spoken = [...document.querySelectorAll("[aria-live]")].map((region) => region.textContent ?? "");
-  assert.equal(spoken.some((text) => /Code scout|Done/u.test(text)), false);
+  const spoken = [...document.querySelectorAll("[aria-live]")].map(
+    (region) => region.textContent ?? "",
+  );
+  assert.equal(
+    spoken.some((text) => /Code scout|Done/u.test(text)),
+    false,
+  );
+});
+
+test("SubagentHelperChat resets to bottom on runId change, honors OS reduced motion on jump to latest, and guards Stop", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalReduceMotion = document.documentElement.dataset.reduceMotion;
+  const resizeCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = [];
+  class FakeResizeObserver {
+    private readonly callback: (entries: ResizeObserverEntry[]) => void;
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      this.callback = callback;
+      resizeCallbacks.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      const index = resizeCallbacks.indexOf(this.callback);
+      if (index >= 0) resizeCallbacks.splice(index, 1);
+    }
+  }
+  let osReducedMotion = true;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)" ? osReducedMotion : false,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }),
+  });
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    configurable: true,
+    writable: true,
+    value: FakeResizeObserver,
+  });
+
+  let unhandledRejection: unknown = null;
+  const onUnhandledRejection = (reason: unknown) => {
+    unhandledRejection = reason;
+  };
+  process.on("unhandledRejection", onUnhandledRejection);
+
+  try {
+    let scrollHeight = 900;
+    const clientHeight = 300;
+    const scrollToCalls: Array<{ top?: number; behavior?: ScrollBehavior }> = [];
+    const stopCalls: string[] = [];
+    const onStop = async (target: { runId: string }) => {
+      stopCalls.push(target.runId);
+      throw new Error("Helper stop rejected");
+    };
+
+    const { rerender } = render(
+      <SubagentHelperChat
+        run={helper({ runId: "helper-1", revision: 1 })}
+        transcript={conversation(1, [{ text: "First step." }])}
+        onStop={onStop}
+        now={4_000}
+      />,
+    );
+
+    const scrollRegion = document.querySelector<HTMLDivElement>("[data-subagent-scroll-region]");
+    assert.ok(scrollRegion);
+    Object.defineProperty(scrollRegion, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(scrollRegion, "clientHeight", {
+      configurable: true,
+      get: () => clientHeight,
+    });
+    scrollRegion.scrollTo = ((options: ScrollToOptions) => {
+      scrollToCalls.push({ top: options.top, behavior: options.behavior });
+      if (typeof options.top === "number") scrollRegion.scrollTop = options.top;
+    }) as typeof scrollRegion.scrollTo;
+
+    scrollHeight = 1_100;
+    act(() => {
+      const entry = { target: scrollRegion } as unknown as ResizeObserverEntry;
+      for (const callback of resizeCallbacks) callback([entry]);
+    });
+    assert.equal(
+      scrollRegion.scrollTop,
+      1_100,
+      "bottom reset leaves followGrowth enabled on initial mount",
+    );
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 120;
+    fireEvent.scroll(scrollRegion);
+    const jumpButton = document.querySelector<HTMLButtonElement>("[data-subagent-jump-latest]");
+    assert.ok(jumpButton, "user scrolling away reveals Jump to latest");
+
+    delete document.documentElement.dataset.reduceMotion;
+    osReducedMotion = true;
+    fireEvent.click(jumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_100, behavior: "auto" },
+      "OS reduced motion disables smooth scrolling when dataset.reduceMotion is unset",
+    );
+    assert.equal(document.querySelector("[data-subagent-jump-latest]"), null);
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 120;
+    fireEvent.scroll(scrollRegion);
+    const secondJumpButton = document.querySelector<HTMLButtonElement>(
+      "[data-subagent-jump-latest]",
+    );
+    assert.ok(secondJumpButton);
+    document.documentElement.dataset.reduceMotion = "false";
+    fireEvent.click(secondJumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_100, behavior: "smooth" },
+      "explicit dataset.reduceMotion='false' keeps smooth scrolling",
+    );
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 120;
+    fireEvent.scroll(scrollRegion);
+    assert.ok(document.querySelector("[data-subagent-jump-latest]"));
+
+    rerender(
+      <SubagentHelperChat
+        run={helper({ runId: "helper-2", revision: 1 })}
+        transcript={conversation(1, [{ text: "Second helper." }])}
+        onStop={onStop}
+        stopPending
+        now={4_000}
+      />,
+    );
+    assert.equal(
+      scrollRegion.scrollTop,
+      1_100,
+      "switching runId resets SubagentHelperChat to the bottom",
+    );
+    assert.equal(document.querySelector("[data-subagent-jump-latest]"), null);
+
+    const pendingStop = screen.getByRole("button", { name: "Stopping Code scout" });
+    assert.equal((pendingStop as HTMLButtonElement).disabled, true);
+    fireEvent.click(pendingStop);
+    assert.deepEqual(stopCalls, [], "Stop ignores clicks while stopPending is true");
+
+    rerender(
+      <SubagentHelperChat
+        run={helper({ runId: "helper-2", revision: 1 })}
+        transcript={conversation(1, [{ text: "Second helper." }])}
+        onStop={onStop}
+        stopPending={false}
+        stopError="Process gone"
+        now={4_000}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop Code scout" }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(stopCalls, ["helper-2"]);
+    assert.equal(unhandledRejection, null, "guarded Stop swallows rejected onStop promises");
+    const controlError = document.querySelector("[data-subagent-control-error]");
+    assert.ok(controlError);
+    assert.match(controlError.textContent ?? "", /Couldn't stop this helper\. Process gone/u);
+  } finally {
+    process.off("unhandledRejection", onUnhandledRejection);
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: originalResizeObserver,
+    });
+    if (originalReduceMotion === undefined) delete document.documentElement.dataset.reduceMotion;
+    else document.documentElement.dataset.reduceMotion = originalReduceMotion;
+  }
 });
 
 function ExpandedHarness({
@@ -446,7 +653,10 @@ function ExpandedHarness({
     <TooltipProvider>
       <SubagentHelperChatStoreContext.Provider value={store}>
         <EnvironmentPanelContext.Provider value={panel}>
-          <button type="button" onClick={(event) => store.expand(snapshot.runId, event.currentTarget)}>
+          <button
+            type="button"
+            onClick={(event) => store.expand(snapshot.runId, event.currentTarget)}
+          >
             Open Code scout
           </button>
           <ExpandedSubagentHelperChat chatId="chat-1" />
@@ -505,7 +715,12 @@ test("a window that joins late shows the saved conversation plus what streamed s
     revision: 4,
     trimmed: false,
     entryCount: 3,
-    changes: [{ index: 2, entry: { kind: "message", text: "Found it in src/parser.ts.", steps: [], startedAt: 2_000 } }],
+    changes: [
+      {
+        index: 2,
+        entry: { kind: "message", text: "Found it in src/parser.ts.", steps: [], startedAt: 2_000 },
+      },
+    ],
   };
   act(() => {
     store.syncLive("chat-1", new Map([["run-1", update]]));
@@ -537,7 +752,9 @@ test("a gap in the streamed updates makes the expanded chat read the saved copy 
     revision: 6,
     trimmed: false,
     entryCount: 4,
-    changes: [{ index: 3, entry: { kind: "message", text: "Later.", steps: [], startedAt: 3_000 } }],
+    changes: [
+      { index: 3, entry: { kind: "message", text: "Later.", steps: [], startedAt: 3_000 } },
+    ],
   };
   act(() => {
     store.syncLive("chat-1", new Map([["run-1", update]]));
@@ -584,19 +801,37 @@ test("while expanded, an approval that is not this helper's shows a bar that goe
 
   // This helper's own approvals, however many, are answered inside its chat: no bar.
   act(() => {
-    store.syncApprovals("chat-1", [runGrant("run-1", "own"), runGrant("run-1", "own-2")], null, () => undefined);
+    store.syncApprovals(
+      "chat-1",
+      [runGrant("run-1", "own"), runGrant("run-1", "own-2")],
+      null,
+      () => undefined,
+    );
   });
   assert.equal(bar(), null);
-  assert.equal(document.querySelector("[data-subagent-helper-approval]")?.getAttribute("data-subagent-helper-approval"), "full");
+  assert.equal(
+    document
+      .querySelector("[data-subagent-helper-approval]")
+      ?.getAttribute("data-subagent-helper-approval"),
+    "full",
+  );
 
   act(() => {
-    store.syncApprovals("chat-1", [runGrant("run-1", "own"), runGrant("run-other", "main")], null, () => undefined);
+    store.syncApprovals(
+      "chat-1",
+      [runGrant("run-1", "own"), runGrant("run-other", "main")],
+      null,
+      () => undefined,
+    );
   });
   const waiting = bar();
   assert.ok(waiting, "an approval that is not this helper's shows the bar");
   assert.equal(waiting.getAttribute("role"), "note");
   assert.match(waiting.textContent ?? "", /The main chat needs your approval\./u);
-  assert.ok(document.querySelector("[data-subagent-helper-approval]"), "the helper's own approval still works");
+  assert.ok(
+    document.querySelector("[data-subagent-helper-approval]"),
+    "the helper's own approval still works",
+  );
 
   await act(async () => {
     fireEvent.click(within(waiting).getByRole("button", { name: "Go to approval" }));
@@ -636,15 +871,25 @@ test("the side panel shows a placeholder for the helper that fills the main chat
       selectedRunId="run-1"
       active
       helperChat={{
-        transcriptFor: () => ({ transcript: conversation(2, [{ text: "Looking around." }]), complete: true }),
+        transcriptFor: () => ({
+          transcript: conversation(2, [{ text: "Looking around." }]),
+          complete: true,
+        }),
         expandedRunId: "run-1",
         onCollapse: () => collapsed.push("collapse"),
       }}
     />,
   );
-  assert.equal(screen.queryByRole("article", { name: "Code scout" }), null, "the chat is shown once, not twice");
+  assert.equal(
+    screen.queryByRole("article", { name: "Code scout" }),
+    null,
+    "the chat is shown once, not twice",
+  );
   const heading = screen.getByRole("heading", { name: "Showing in the main chat" });
-  assert.match(heading.parentElement?.textContent ?? "", /“Code scout” is open in the main chat\./u);
+  assert.match(
+    heading.parentElement?.textContent ?? "",
+    /“Code scout” is open in the main chat\./u,
+  );
   // The expanded chat's own footer is the one way back; the placeholder adds no second one.
   assert.equal(screen.queryByRole("button", { name: "Back to main chat" }), null);
   assert.deepEqual(collapsed, []);
@@ -667,7 +912,9 @@ test("a running helper opened before anything streamed to this window reads its 
     },
   };
   const { rerender } = render(<SubagentsPanel {...props} />);
-  rerender(<SubagentsPanel {...props} runs={[view(helper({ revision: 2, activity: "Still reading" }))]} />);
+  rerender(
+    <SubagentsPanel {...props} runs={[view(helper({ revision: 2, activity: "Still reading" }))]} />,
+  );
   assert.deepEqual(fetched, [["run-1", "join"]]);
 });
 
@@ -688,12 +935,16 @@ test("a window that does not run the chat reads the saved conversation again as 
   const { rerender } = render(<SubagentsPanel {...props} runs={[view(helper({ revision: 2 }))]} />);
   rerender(<SubagentsPanel {...props} runs={[view(helper({ revision: 2 }))]} />);
   assert.equal(fetched.length, 1, "the same run state is read once");
-  rerender(<SubagentsPanel {...props} runs={[view(helper({ revision: 3, activity: "Still reading" }))]} />);
+  rerender(
+    <SubagentsPanel {...props} runs={[view(helper({ revision: 3, activity: "Still reading" }))]} />,
+  );
   assert.equal(fetched.length, 2, "a new revision is read again");
   rerender(
     <SubagentsPanel
       {...props}
-      runs={[view(helper({ revision: 4, state: "completed", activity: undefined, finishedAt: 5_000 }))]}
+      runs={[
+        view(helper({ revision: 4, state: "completed", activity: undefined, finishedAt: 5_000 })),
+      ]}
     />,
   );
   assert.equal(fetched.length, 3, "the end of the run is read again");
@@ -706,7 +957,11 @@ test("a window that does not run the chat reads the saved conversation again as 
     <SubagentsPanel
       {...props}
       runs={[view(helper({ revision: 3 }))]}
-      helperChat={{ ...props.helperChat, streamingHere: () => true, onTranscriptIncomplete: (_runId, reason) => streamed.push(reason) }}
+      helperChat={{
+        ...props.helperChat,
+        streamingHere: () => true,
+        onTranscriptIncomplete: (_runId, reason) => streamed.push(reason),
+      }}
     />,
   );
   assert.deepEqual(streamed, []);
@@ -715,28 +970,31 @@ test("a window that does not run the chat reads the saved conversation again as 
 test("when reading a helper's saved conversation fails, the side panel says so and offers Try again", () => {
   // A window that joined late has nothing to show yet; one that missed updates shows its older copy.
   for (const transcript of [null, conversation(2, [{ text: "Looking around." }])]) {
-  cleanup();
-  const retried: string[] = [];
-  render(
-    <SubagentsPanel
-      chatId="chat-1"
-      workspaceId="workspace-1"
-      runs={[view(helper())]}
-      selectedRunId="run-1"
-      active
-      helperChat={{
-        transcriptFor: () => ({ transcript, complete: true }),
-        streamingHere: () => false,
-        onTranscriptIncomplete: () => undefined,
-        transcriptRefreshFailed: (runId) => runId === "run-1",
-        onRetryTranscript: (runId) => retried.push(runId),
-      }}
-    />,
-  );
-  const refresh = document.querySelector<HTMLElement>("[data-subagent-helper-refresh-error]");
-  assert.ok(refresh, `the failed read is shown, not swallowed (${transcript ? "older copy" : "nothing yet"})`);
-  fireEvent.click(within(refresh).getByRole("button", { name: "Try again" }));
-  assert.deepEqual(retried, ["run-1"]);
+    cleanup();
+    const retried: string[] = [];
+    render(
+      <SubagentsPanel
+        chatId="chat-1"
+        workspaceId="workspace-1"
+        runs={[view(helper())]}
+        selectedRunId="run-1"
+        active
+        helperChat={{
+          transcriptFor: () => ({ transcript, complete: true }),
+          streamingHere: () => false,
+          onTranscriptIncomplete: () => undefined,
+          transcriptRefreshFailed: (runId) => runId === "run-1",
+          onRetryTranscript: (runId) => retried.push(runId),
+        }}
+      />,
+    );
+    const refresh = document.querySelector<HTMLElement>("[data-subagent-helper-refresh-error]");
+    assert.ok(
+      refresh,
+      `the failed read is shown, not swallowed (${transcript ? "older copy" : "nothing yet"})`,
+    );
+    fireEvent.click(within(refresh).getByRole("button", { name: "Try again" }));
+    assert.deepEqual(retried, ["run-1"]);
   }
 });
 
@@ -888,7 +1146,11 @@ test("Slice A4 inline SubagentEscalationCard renders helper question options & c
 
   const card = document.querySelector("[data-testid='subagent-escalation-card']");
   assert.ok(card, "renders inline escalation card");
-  assert.equal(document.querySelector("[data-subagent-helper-approval]"), null, "never mixes with tool approval card");
+  assert.equal(
+    document.querySelector("[data-subagent-helper-approval]"),
+    null,
+    "never mixes with tool approval card",
+  );
   assert.match(card.textContent ?? "", /Should I target staging or production\?/u);
 
   // Clicking a quick-choice option pill submits that option directly.
@@ -898,7 +1160,9 @@ test("Slice A4 inline SubagentEscalationCard renders helper question options & c
   assert.deepEqual(answers, [{ escalationId: "esc-ui-1", reply: "Target staging" }]);
 
   // Submitting a custom free-form reply also works.
-  const input = within(card as HTMLElement).getByLabelText("Reply to Migration helper") as HTMLInputElement;
+  const input = within(card as HTMLElement).getByLabelText(
+    "Reply to Migration helper",
+  ) as HTMLInputElement;
   fireEvent.change(input, { target: { value: "Run dry-run first" } });
   await act(async () => {
     fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Reply" }));

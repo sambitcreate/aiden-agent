@@ -1,5 +1,7 @@
 //! Retained tool output as shared with the Electron app: texts in their own files, the older list
 //! with the texts inline, and what a crash or a deleted chat leaves behind.
+//!
+//! port-of: main/services/tool-output-store.test.ts
 
 use std::collections::HashSet;
 use std::fs;
@@ -114,6 +116,7 @@ fn an_unreadable_list_is_kept_and_its_texts_are_not_swept() {
     assert!(blob(dir.path(), &handle).exists());
 }
 
+/// ts: ToolOutputStore migrates intermediate mixed v1 externalized rows into the v2 index idempotently
 #[test]
 fn rows_an_interim_version_put_in_the_older_list_move_to_the_new_one() {
     let dir = tempfile::tempdir().unwrap();

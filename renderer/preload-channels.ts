@@ -7,6 +7,7 @@
 export const INVOKE_PREFIXES = [
   "analytics:",
   "app:",
+  "appProposals:",
   "assistant-live:",
   "attachments:",
   "bots:",
@@ -40,7 +41,6 @@ export const INVOKE_PREFIXES = [
   "shortcut:",
   "skills:",
   "storage:",
-  "telegram:",
   "subagents:",
   "terminal:",
   "titleProviders:",
@@ -67,8 +67,11 @@ export const NATIVE_INVOKE_CHANNELS = {
 
 export const NOTIFICATION_CHANNEL_VALUES = [
   "settings:controls-changed",
+  "app:proposals:changed",
   "chat:approvalRules:changed",
   "app:config-externally-changed",
+  "memory:changed",
+  "skills:changed",
   "app:command",
   "app:navigate",
   "app:update-state",
@@ -77,6 +80,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "assistant-live:event",
   "chat:approval",
   "chat:artifact",
+  /** An MCP App was stored for a chat: `{ chatId }`. */
+  "mcp:apps:changed",
   "chat:context-pressure",
   "chat:delta",
   "chat:done",
@@ -92,6 +97,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:subagent-escalations",
   "chat:subagents",
   "chat:timeline",
+  "chat:timeline-step",
+  "chat:command-output",
   "chat:todo",
   "chat:tool",
   /** Crash reporting started or stopped: `{sending}`. Raw error fields go to main only while it is on. */
@@ -216,7 +223,6 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "terminal:activity",
   "terminal:data",
   "terminal:exit",
-  "telegram:model-selection-changed",
   "tts:event",
   /** Settings → Storage's background scan started or finished: `{ kind }`. */
   "storage:changed",

@@ -4,17 +4,23 @@ import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import { eventTriggerBlock, type EventTriggerSource } from "./event-trigger-block.js";
 import { unverifiedRoutineLine } from "./bot-runtime/bot-claim-check.js";
 import { randomUUID } from "node:crypto";
-import { classifyBotRoutineFailure, type BotRoutineFailure } from "../../renderer/shared/bot-routine-failure.js";
+import {
+  classifyBotRoutineFailure,
+  type BotRoutineFailure,
+} from "../../renderer/shared/bot-routine-failure.js";
 import { formatBotRoutineLabel } from "../../renderer/shared/bot-routine-label.js";
+import { parseBotRoutineApprovedReadActions } from "../../renderer/shared/bot-routine-read-scope.js";
 import {
   parseBotRoutineSchedule,
   type BotRoutineSchedule,
 } from "../../renderer/shared/bot-routine-schedule.js";
 import { isPathSafeBotCapabilityId } from "../../renderer/shared/bot-capabilities.js";
+import { isSilentReply } from "../../renderer/shared/bot-live.js";
 import { BOT_LIMITS } from "../../renderer/shared/bots.js";
 import { redactCredentialTokens } from "../shared/redaction.js";
 import { botRoutineRetryRequestId } from "./schedule-store-core.js";
 import { BOT_ROUTINE_NOTES_HEADER } from "./bot-routine-notes.js";
+import { BOT_OPEN_WAITS_HEADER } from "./bot-waits/store.js";
 import type { BotDeliveryFunnel } from "./bot-delivery/funnel.js";
 import { botSurfaceHooks } from "./agent-surface-hooks.js";
 import type { HookDispatcher } from "./hooks/hook-types.js";
@@ -34,6 +40,20 @@ export const BOT_ROUTINE_SILENT_INSTRUCTION =
   "If there is nothing new to report, reply exactly [SILENT].";
 export const BOT_ROUTINE_NAME_LIMIT = 120;
 export const BOT_ROUTINE_PROMPT_LIMIT = 32 * 1024;
+/** Maximum characters of a routine reply written into the main chat report notice. */
+export const BOT_ROUTINE_REPORT_MAX_CHARS = 1_200;
+
+/** Bound a routine's reply text before posting a report notice into the main conversation. */
+export function boundRoutineReportText(text: string): { text: string; truncated: boolean } {
+  const trimmed = text.trim();
+  if (trimmed.length <= BOT_ROUTINE_REPORT_MAX_CHARS) {
+    return { text: trimmed, truncated: false };
+  }
+  return {
+    text: `${trimmed.slice(0, BOT_ROUTINE_REPORT_MAX_CHARS - 1).trimEnd()}…`,
+    truncated: true,
+  };
+}
 
 /** How far back a fire skipped while the Bot was paused is still caught up. */
 export const BOT_ROUTINE_CATCH_UP_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -86,6 +106,13 @@ export function botRoutinePromptOf(text: string): string {
     const end = prompt.indexOf("\n\n");
     prompt = end < 0 ? "" : prompt.slice(end + 2);
   }
+  if (prompt.startsWith(`${BOT_OPEN_WAITS_HEADER}\n`)) {
+    const closeTag = "</open_waits>";
+    const end = prompt.indexOf(closeTag);
+    if (end >= 0) {
+      prompt = prompt.slice(end + closeTag.length).replace(/^\n+/u, "");
+    }
+  }
   const suffix = `\n\n${BOT_ROUTINE_SILENT_INSTRUCTION}`;
   if (prompt.endsWith(suffix)) return prompt.slice(0, -suffix.length);
   return prompt.endsWith(BOT_ROUTINE_SILENT_INSTRUCTION)
@@ -97,7 +124,9 @@ export function botRoutinePromptOf(text: string): string {
 function wakeUpClock(timestamp: number, zone: string): string {
   const options: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
   try {
-    return new Intl.DateTimeFormat("en-US", { ...options, timeZone: zone }).format(new Date(timestamp));
+    return new Intl.DateTimeFormat("en-US", { ...options, timeZone: zone }).format(
+      new Date(timestamp),
+    );
   } catch {
     return new Intl.DateTimeFormat("en-US", options).format(new Date(timestamp));
   }
@@ -112,7 +141,7 @@ export function botWakeUpPrompt(setAt: number, note: string, zone: string): stri
 }
 
 export function isSilentBotRoutineReply(text: string): boolean {
-  return text.trim() === BOT_ROUTINE_SILENT_TOKEN;
+  return isSilentReply(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -128,17 +157,47 @@ export const BOT_ROUTINE_FAILED_PREVIEW = "I couldn't finish this routine.";
  */
 export interface BotRoutineExecutorPorts extends BotRoutinePorts {
   /** Write-ahead frozen model/grant claim, before state/default/notes work. */
-  claimExecution?(botId: string, input: { requestId: string; routineOrigin: BotRoutineInputOrigin; routineTiming?: BotRoutineTiming; retryOf?: string }): Promise<{ claimId: string }>;
+  claimExecution?(
+    botId: string,
+    input: {
+      requestId: string;
+      routineOrigin: BotRoutineInputOrigin;
+      routineTiming?: BotRoutineTiming;
+      retryOf?: string;
+    },
+  ): Promise<{ claimId: string }>;
   wakeUpAllowed?(botId: string, generation: string | undefined): Promise<boolean>;
-  canRetryRoutineRequest?(botId: string, requestId: string): Promise<boolean>;
+  canRetryRoutineRequest?(botId: string, requestId: string, routineId?: string): Promise<boolean>;
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
+  /** True once when the Bot explicitly called `routine_no_update` on this routine run. */
+  consumeNoUpdate?(
+    botId: string,
+    requestId: string,
+    routineId?: string,
+  ): boolean | Promise<boolean>;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
-  consumeStall?(botId: string): boolean;
+  consumeStall?(botId: string, submissionId: string): boolean | Promise<boolean>;
   /** The Bot's behavior fingerprint now, recorded on the run. */
   fingerprint?(botId: string): Promise<string | undefined>;
   /** The newest turn's claim check: a reply that says a failed step worked. */
-  checkClaims?(botId: string): Promise<{ stepIds: string[]; toolNames: string[] } | undefined>;
+  checkClaims?(
+    botId: string,
+    routineId?: string,
+  ): Promise<{ stepIds: string[]; toolNames: string[] } | undefined>;
+  /** Appends a bounded routine report notice to the Bot's main conversation. */
+  appendRoutineReport?(
+    botId: string,
+    report: {
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at: number;
+    },
+  ): Promise<void>;
   /** Why a spending limit stopped the run serving `requestId`, if one did. */
   spendingStop?(botId: string, requestId: string): string | undefined;
   /** The Bot's folder, where its `RoutineRun` and `RoutineFailed` hooks run. No folder, no hooks. */
@@ -157,8 +216,8 @@ export interface BotRoutineExecutorDependencies {
   /** Late-bound so the Bot runtime can be swapped in after the scheduler is built. */
   ports(): BotRoutineExecutorPorts | Promise<BotRoutineExecutorPorts>;
   /**
-   * The Bot delivery funnel: one durable row, one Mac banner, one Telegram
-   * message. Delivery never needs the Bot runtime, so an unavailable runtime
+   * The Bot delivery funnel: one durable row and one Mac banner.
+   * Delivery never needs the Bot runtime, so an unavailable runtime
    * still reaches the person.
    */
   deliver?: BotDeliveryFunnel["deliver"];
@@ -168,9 +227,15 @@ export interface BotRoutineExecutorDependencies {
    * person must answer, pause a routine that keeps failing. Best effort: a
    * failure here never changes the run that was recorded.
    */
-  afterRun?(task: ScheduledTask, run: ScheduledRun, trigger: ScheduledRunTrigger): Promise<{ retrying?: boolean } | void>;
+  afterRun?(
+    task: ScheduledTask,
+    run: ScheduledRun,
+    trigger: ScheduledRunTrigger,
+  ): Promise<{ retrying?: boolean } | void>;
   /** The hook dispatcher for `RoutineRun` / `RoutineFailed`; the process-wide one by default. */
   hookDispatcher?: () => HookDispatcher;
+  /** Diagnostic callback invoked when recording a completed routine run to the ledger fails. */
+  onRecordRunError?(taskId: string, error: unknown): void;
   now?: () => number;
 }
 
@@ -189,7 +254,12 @@ function observeRoutineHooks(
   trigger: ScheduledRunTrigger,
   retrying: boolean,
 ): void {
-  const event = run.result === "error" ? "RoutineFailed" : run.result === "success" || run.result === "silent" ? "RoutineRun" : undefined;
+  const event =
+    run.result === "error"
+      ? "RoutineFailed"
+      : run.result === "success" || run.result === "silent"
+        ? "RoutineRun"
+        : undefined;
   if (!event) return;
   void (async () => {
     const { hookCwd, hookReport } = await ports();
@@ -204,22 +274,26 @@ function observeRoutineHooks(
         }
       },
     });
-    hooks.observe(event, {
-      bot_id: task.botId,
-      routine_id: task.id,
-      routine_name: task.name?.trim() || "Routine",
-      run_id: run.id,
-      result: run.result,
-      trigger: trigger.kind,
-      ...(event === "RoutineFailed"
-        ? {
-            // Already credential-redacted when the run was recorded.
-            error: run.error ?? "",
-            failure_kind: run.failure?.kind ?? "other",
-            will_retry: retrying,
-          }
-        : {}),
-    }, { idempotencyKey: `${event}:${task.id}:${run.id}` });
+    hooks.observe(
+      event,
+      {
+        bot_id: task.botId,
+        routine_id: task.id,
+        routine_name: task.name?.trim() || "Routine",
+        run_id: run.id,
+        result: run.result,
+        trigger: trigger.kind,
+        ...(event === "RoutineFailed"
+          ? {
+              // Already credential-redacted when the run was recorded.
+              error: run.error ?? "",
+              failure_kind: run.failure?.kind ?? "other",
+              will_retry: retrying,
+            }
+          : {}),
+      },
+      { idempotencyKey: `${event}:${task.id}:${run.id}` },
+    );
   })().catch(() => undefined);
 }
 
@@ -260,12 +334,11 @@ function message(error: unknown): string {
 /**
  * The Bot session refusal behind a thrown error, if it is one. Duck-typed so
  * this module keeps only a type-level tie to the Bot runtime (the CLI bundles
- * these sources without it), matching `telegram-service-core` and
- * `bot-reply-outbox`.
+ * these sources without it).
  */
 function botSessionFailure(error: unknown): BotRoutineFailure | undefined {
   if (!(error instanceof Error)) return undefined;
-  const typed = (error as { authority?: unknown; classification?: unknown });
+  const typed = error as { authority?: unknown; classification?: unknown };
   // A runtime authority refusal, thrown as is or carried by a session error.
   if (error.name === "BotRuntimeAuthorityError" && typeof typed.classification === "string") {
     return classifyBotRoutineFailure({ authority: typed.classification, detail: error.message });
@@ -324,22 +397,51 @@ function routineLabel(task: ScheduledTask, trigger: ScheduledRunTrigger): string
   return trigger.kind === "retry" ? `${name} (trying again)` : name;
 }
 
-function routineOrigin(task: ScheduledTask & { botId: string }, trigger: ScheduledRunTrigger, requestId: string): BotRoutineInputOrigin {
-  return { version: 1, botId: task.botId, routineId: task.id, runId: requestId,
-    kind: trigger.kind === "automatic" ? "scheduled" : trigger.kind === "manual" ? "manual" : trigger.kind === "event" ? "event" : trigger.kind === "retry" ? "retry" : "catch_up" };
+function routineOrigin(
+  task: ScheduledTask & { botId: string },
+  trigger: ScheduledRunTrigger,
+  requestId: string,
+): BotRoutineInputOrigin {
+  return {
+    version: 1,
+    botId: task.botId,
+    routineId: task.id,
+    runId: requestId,
+    kind:
+      trigger.kind === "automatic"
+        ? "scheduled"
+        : trigger.kind === "manual"
+          ? "manual"
+          : trigger.kind === "event"
+            ? "event"
+            : trigger.kind === "retry"
+              ? "retry"
+              : "catch_up",
+    ...(task.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true as const } : {}),
+  };
 }
 
 function routineTiming(task: ScheduledTask, trigger: ScheduledRunTrigger): BotRoutineTiming {
-  if (trigger.kind === "automatic") return trigger.routineTiming ?? { scheduledFor: trigger.fireTime, timezone: task.timezone };
+  if (trigger.kind === "automatic")
+    return trigger.routineTiming ?? { scheduledFor: trigger.fireTime, timezone: task.timezone };
   if (trigger.kind === "retry" || trigger.kind === "catch_up") return trigger.routineTiming ?? {};
   return { timezone: task.timezone };
 }
 
 /** Main-owned claim facts shared by scheduler/event write-ahead admission. */
-export function botRoutineExecutionInput(task: ScheduledTask, trigger: ScheduledRunTrigger): Parameters<NonNullable<BotRoutineExecutorPorts["claimExecution"]>>[1] {
-  if (!task.botId || task.wakeUp) throw new Error("This task is not a person-accepted Bot routine.");
+export function botRoutineExecutionInput(
+  task: ScheduledTask,
+  trigger: ScheduledRunTrigger,
+): Parameters<NonNullable<BotRoutineExecutorPorts["claimExecution"]>>[1] {
+  if (!task.botId || task.wakeUp)
+    throw new Error("This task is not a person-accepted Bot routine.");
   const requestId = botRoutineRequestId(task.id, trigger);
-  return { requestId, routineOrigin: routineOrigin(task as ScheduledTask & { botId: string }, trigger, requestId), routineTiming: routineTiming(task, trigger), ...(trigger.kind === "retry" ? { retryOf: trigger.failedRunId } : {}) };
+  return {
+    requestId,
+    routineOrigin: routineOrigin(task as ScheduledTask & { botId: string }, trigger, requestId),
+    routineTiming: routineTiming(task, trigger),
+    ...(trigger.kind === "retry" ? { retryOf: trigger.failedRunId } : {}),
+  };
 }
 
 export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDependencies) {
@@ -360,10 +462,20 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     const prompt = task.wakeUp ? botWakeUpPrompt(task.wakeUp.setAt, note, task.timezone) : note;
     if (signal.aborted) throw new Error("Routine was cancelled.");
     const origin = task.wakeUp ? undefined : routineOrigin(task, trigger, requestId);
+    const routineId = task.wakeUp ? undefined : task.id;
     const timing = routineTiming(task, trigger);
     const retry = origin && trigger.kind === "retry" ? { retryOf: trigger.failedRunId } : {};
-    if (origin && !existingSubmissionId && ports.claimExecution) await abortable(ports.claimExecution(task.botId, { requestId, routineOrigin: origin, routineTiming: timing, ...retry }), signal);
-    const state = await abortable(ports.state(task.botId), signal);
+    if (origin && !existingSubmissionId && ports.claimExecution)
+      await abortable(
+        ports.claimExecution(task.botId, {
+          requestId,
+          routineOrigin: origin,
+          routineTiming: timing,
+          ...retry,
+        }),
+        signal,
+      );
+    const state = await abortable(ports.state(task.botId, routineId), signal);
     // A new fire cannot start while the person has paused the whole Bot.
     // An admitted fire remains pending so its reply can be observed after Resume.
     if (state.kind === "paused") {
@@ -395,17 +507,31 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         const prior = [trigger.failedRunId];
         if (trigger.attempt === 2) prior.push(botRoutineRetryRequestId(trigger.failedRunId, 1));
         for (const id of prior) {
-          if (!await ports.canRetryRoutineRequest?.(task.botId, id).catch(() => false)) {
-            throw new RoutineFailure("This routine may already have taken action. Check its chat before running it again.",
-              { kind: "other", code: "retry_effect_unknown" });
+          if (
+            !(await ports.canRetryRoutineRequest?.(task.botId, id, routineId).catch(() => false))
+          ) {
+            throw new RoutineFailure(
+              "This routine may already have taken action. Check its chat before running it again.",
+              { kind: "other", code: "retry_effect_unknown" },
+            );
           }
         }
       }
-      const notes = ports.routineNotes ? await abortable(ports.routineNotes(task.botId, task.id), signal) : "";
+      const notes = ports.routineNotes
+        ? await abortable(ports.routineNotes(task.botId, task.id), signal)
+        : "";
       const label = routineLabel(task, trigger);
-      if (task.wakeUp && (!ports.wakeUpAllowed ||
-        !await abortable(ports.wakeUpAllowed(task.botId, task.wakeUp.generation), signal))) {
-        return { result: "blocked", output: "", error: "This wake-up was turned off.", surface: false };
+      if (
+        task.wakeUp &&
+        (!ports.wakeUpAllowed ||
+          !(await abortable(ports.wakeUpAllowed(task.botId, task.wakeUp.generation), signal)))
+      ) {
+        return {
+          result: "blocked",
+          output: "",
+          error: "This wake-up was turned off.",
+          surface: false,
+        };
       }
       if (signal.aborted) throw new Error("Routine was cancelled.");
       try {
@@ -417,6 +543,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
               trigger.kind === "event" ? botRoutineEventBlock(trigger.source, trigger.payload) : "",
             ),
             requestId,
+            ...(routineId ? { routineId } : {}),
             ...(origin ? { routineOrigin: origin, routineTiming: timing, ...retry } : {}),
             ifNotInterrupted: true,
             ...(label ? { label } : {}),
@@ -435,7 +562,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           // terminal pre-admission failure or an outcome to recover later.
           let admitted: string | undefined;
           try {
-            admitted = await ports.submissionForRequest(task.botId, requestId);
+            admitted = await ports.submissionForRequest(task.botId, requestId, routineId);
           } catch {
             throw new RoutineOutcomeUnknown(message(error));
           }
@@ -449,19 +576,26 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     let outcome: Awaited<ReturnType<BotRoutineExecutorPorts["awaitReply"]>>;
     try {
-      outcome = await abortable(ports.awaitReply(task.botId, submission.submissionId, signal), signal);
+      outcome = await abortable(
+        ports.awaitReply(task.botId, submission.submissionId, signal, routineId),
+        signal,
+      );
     } catch (error) {
       if (replayable(trigger)) throw new RoutineOutcomeUnknown(message(error));
       throw error;
     }
+    // Always clear any stale quiet flag on non-completed exits so a later retry/catch-up isn't poisoned.
+    if (outcome.kind !== "completed") {
+      await ports.consumeNoUpdate?.(task.botId, requestId, routineId);
+    }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
-    const stalled = ports.consumeStall?.(task.botId) === true;
+    const stalled = (await ports.consumeStall?.(task.botId, submission.submissionId)) === true;
     if (outcome.kind !== "completed" && stalled) {
-      throw new RoutineFailure(
-        "The routine stopped making progress.",
-        { kind: "stalled", code: "no_progress" },
-      );
+      throw new RoutineFailure("The routine stopped making progress.", {
+        kind: "stalled",
+        code: "no_progress",
+      });
     }
     if (outcome.kind === "failed") {
       // Pi's reason code alone ("model_error") says nothing a person can act on.
@@ -474,14 +608,16 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     if (outcome.kind === "interrupted") {
       // A spending limit stopped this run after its step: it failed, and the
       // next run starts fresh.
-      const spendingStop = outcome.settled ? ports.spendingStop?.(task.botId, requestId) : undefined;
+      const spendingStop = outcome.settled
+        ? ports.spendingStop?.(task.botId, requestId)
+        : undefined;
       if (spendingStop !== undefined) throw new Error(spendingStop);
       // Pi can report a paused submission without settling it. Keep the
       // automatic fire's receipt until the person resumes that same turn.
       if (replayable(trigger) && !outcome.settled)
         throw new RoutineOutcomeUnknown("The Bot turn is waiting for Resume.");
       // Paused mid-run: the person stopped it on purpose, so nothing surfaces.
-      const after = await ports.state(task.botId).catch(() => undefined);
+      const after = await ports.state(task.botId, routineId).catch(() => undefined);
       if (after?.kind === "paused") {
         return { result: "skipped", reason: "paused_by_person", output: "", surface: false };
       }
@@ -489,9 +625,14 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         return { result: "skipped", reason: "bot_paused", output: "", surface: false };
       throw new Error("The Bot was interrupted while working on this routine.");
     }
-    if (isSilentBotRoutineReply(outcome.text)) {
+    const markedNoUpdate =
+      (await ports.consumeNoUpdate?.(task.botId, requestId, routineId)) === true;
+    const claim = ports.checkClaims
+      ? await ports.checkClaims(task.botId, routineId).catch(() => undefined)
+      : undefined;
+    if ((isSilentBotRoutineReply(outcome.text) || markedNoUpdate) && !claim?.toolNames.length) {
       try {
-        await ports.markSilent(task.botId, submission.submissionId);
+        await ports.markSilent(task.botId, submission.submissionId, routineId);
       } catch (error) {
         if (replayable(trigger)) throw new RoutineOutcomeUnknown(message(error));
         throw error;
@@ -500,7 +641,6 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // A reply that says a failed step worked still reaches the person, with
     // one fixed line naming the step, and counts toward the failure streak.
-    const claim = ports.checkClaims ? await ports.checkClaims(task.botId).catch(() => undefined) : undefined;
     if (claim?.toolNames.length) {
       return {
         result: "success",
@@ -542,19 +682,45 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
               // crash between them leaves the answer saved but the routine's
               // visible last result stale.
               const current = await dependencies.store.get(task.id);
-              if (current && (current.lastRunAt ?? 0) <= prior.finishedAt && (
-                current.lastRunAt !== prior.finishedAt || current.lastResult !== prior.result ||
-                current.lastError !== prior.error
-              )) await dependencies.store.recordRun(prior);
+              if (
+                current &&
+                (current.lastRunAt ?? 0) <= prior.finishedAt &&
+                (current.lastRunAt !== prior.finishedAt ||
+                  current.lastResult !== prior.result ||
+                  current.lastError !== prior.error)
+              )
+                await dependencies.store.recordRun(prior);
               if (prior.result === "success" || prior.result === "error") {
+                if (prior.result === "success" && !task.wakeUp && prior.output.trim()) {
+                  try {
+                    const reportPorts = await dependencies.ports();
+                    const bounded = boundRoutineReportText(prior.output);
+                    await reportPorts.appendRoutineReport?.(task.botId, {
+                      routineId: task.id,
+                      routineName: task.name?.trim() || "Routine",
+                      runId: requestId,
+                      text: bounded.text,
+                      ...(bounded.truncated ? { truncated: true } : {}),
+                      ...(prior.claimCheck?.toolNames.length
+                        ? { unverifiedTools: prior.claimCheck.toolNames }
+                        : {}),
+                      at: prior.finishedAt,
+                    });
+                  } catch {
+                    // Best effort: delivery and summary repair must not fail if runtime is unavailable.
+                  }
+                }
                 await dependencies.deliver?.({
                   botId: task.botId,
                   class: "routine_result",
                   dedupeKey: requestId,
                   title: task.name?.trim() || "Routine",
-                  // The Mac banner keeps the (redacted) failure detail; Telegram
-                  // and phones swap in the fixed line for a failed row.
-                  body: prior.result === "error" ? prior.error ?? BOT_ROUTINE_FAILED_PREVIEW : prior.output,
+                  // The Mac banner keeps the (redacted) failure detail;
+                  // phones swap in the fixed line for a failed row.
+                  body:
+                    prior.result === "error"
+                      ? (prior.error ?? BOT_ROUTINE_FAILED_PREVIEW)
+                      : prior.output,
                   status: prior.result === "error" ? "failed" : "succeeded",
                   routineTask: task,
                   requestId,
@@ -577,14 +743,22 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           throw error;
         }
         // The setup the run starts on, not whatever it changed into while running.
-        fingerprint = ports.fingerprint ? await ports.fingerprint(task.botId).catch(() => undefined) : undefined;
-        const previous = trigger.kind === "catch_up"
-          ? await dependencies.store.runById(task.id, requestId)
+        fingerprint = ports.fingerprint
+          ? await ports.fingerprint(task.botId).catch(() => undefined)
           : undefined;
+        const previous =
+          trigger.kind === "catch_up"
+            ? await dependencies.store.runById(task.id, requestId)
+            : undefined;
+        const routineId = task.wakeUp ? undefined : task.id;
         let existingSubmissionId: string | undefined;
         if (recovering) {
           try {
-            existingSubmissionId = await ports.submissionForRequest(task.botId, requestId);
+            existingSubmissionId = await ports.submissionForRequest(
+              task.botId,
+              requestId,
+              routineId,
+            );
           } catch (error) {
             throw new RoutineOutcomeUnknown(message(error));
           }
@@ -597,17 +771,26 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           }
           throw new UnclaimableScheduledFire("This routine retry was superseded.");
         }
-        outcome = recovering && !task.enabled && task.routineSchedule?.kind !== "once" && !existingSubmissionId
-          ? { result: "blocked", output: "", error: "Routine was paused.", surface: false }
-          : await execute(
-            task as ScheduledTask & { botId: string }, trigger, requestId, ports, options.signal,
-            recovering || (previous?.result === "skipped" && previous.reason === "bot_paused"),
-            existingSubmissionId,
-          );
+        outcome =
+          recovering &&
+          !task.enabled &&
+          task.routineSchedule?.kind !== "once" &&
+          !existingSubmissionId
+            ? { result: "blocked", output: "", error: "Routine was paused.", surface: false }
+            : await execute(
+                task as ScheduledTask & { botId: string },
+                trigger,
+                requestId,
+                ports,
+                options.signal,
+                recovering || (previous?.result === "skipped" && previous.reason === "bot_paused"),
+                existingSubmissionId,
+              );
       } catch (error) {
         if (error instanceof UnclaimableScheduledFire) throw error;
         const cancelled = options.signal.aborted;
-        const uncertain = error instanceof RoutineOutcomeUnknown || (cancelled && replayable(trigger));
+        const uncertain =
+          error instanceof RoutineOutcomeUnknown || (cancelled && replayable(trigger));
         outcome = {
           result: cancelled || uncertain ? "blocked" : "error",
           output: "",
@@ -618,9 +801,10 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           // A doubtful fire is retried by receipt, never counted as a failure.
           ...(!cancelled && !uncertain
             ? {
-                failure: error instanceof RoutineFailure
-                  ? error.failure
-                  : botSessionFailure(error) ?? { kind: "other", code: "run_failed" },
+                failure:
+                  error instanceof RoutineFailure
+                    ? error.failure
+                    : (botSessionFailure(error) ?? { kind: "other", code: "run_failed" }),
               }
             : {}),
         };
@@ -628,10 +812,13 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       // A scheduled fire skipped while the Bot was paused is recorded under
       // its own request id, so the catch-up after Resume submits that exact
       // id and any repeat of the catch-up dedupes against it.
-      const run = await dependencies.store.recordRun({
-        id: outcome.reason === "duplicate" || outcome.uncertain
-          ? undefined
-          : durableFire(trigger) || trigger.kind === "catch_up" ? requestId : options.runId,
+      const runInput: Omit<ScheduledRun, "id"> & { id?: string } = {
+        id:
+          outcome.reason === "duplicate" || outcome.uncertain
+            ? undefined
+            : durableFire(trigger) || trigger.kind === "catch_up"
+              ? requestId
+              : options.runId,
         taskId: task.id,
         startedAt,
         finishedAt: now(),
@@ -643,9 +830,25 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         ...(outcome.failure !== undefined ? { failure: outcome.failure } : {}),
         ...(outcome.claimCheck !== undefined ? { claimCheck: outcome.claimCheck } : {}),
         ...(fingerprint !== undefined ? { fingerprint } : {}),
-      });
+      };
+      let run: ScheduledRun;
+      try {
+        run = await dependencies.store.recordRun(runInput);
+      } catch (recordError) {
+        dependencies.onRecordRunError?.(task.id, recordError);
+        // Decouple ledger write failures from delivery, hooks, and UI updates so
+        // an unavailable run ledger cannot silence routine results.
+        run = {
+          ...runInput,
+          id: runInput.id ?? options.runId ?? requestId,
+        };
+      }
       // Skipped and blocked fires never ran, and a doubtful fire is settled by its retry.
-      if (outcome.result === "success" || outcome.result === "silent" || outcome.result === "error") {
+      if (
+        outcome.result === "success" ||
+        outcome.result === "silent" ||
+        outcome.result === "error"
+      ) {
         reportAnalyticsEvent("bot_routine_ran", {
           trigger: analyticsRunTrigger(trigger),
           result: outcome.result === "error" ? "failed" : "success",
@@ -668,13 +871,31 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       // A failure that will be tried again is not the last word: only the
       // final attempt (or the success) reaches the person.
       if (outcome.surface && !retrying) {
+        if (!task.wakeUp && outcome.result === "success" && outcome.output.trim()) {
+          const bounded = boundRoutineReportText(outcome.output);
+          try {
+            await ports?.appendRoutineReport?.(task.botId, {
+              routineId: task.id,
+              routineName: task.name?.trim() || "Routine",
+              runId: requestId,
+              text: bounded.text,
+              ...(bounded.truncated ? { truncated: true } : {}),
+              ...(outcome.claimCheck?.toolNames.length
+                ? { unverifiedTools: outcome.claimCheck.toolNames }
+                : {}),
+              at: run.finishedAt,
+            });
+          } catch {
+            // Best effort: delivery funnel still delivers the result even if main chat append fails.
+          }
+        }
         try {
           await dependencies.deliver?.({
             botId: task.botId,
             class: "routine_result",
             dedupeKey: requestId,
             title: task.name?.trim() || "Routine",
-            // The Mac banner keeps the (redacted) failure detail; Telegram and
+            // The Mac banner keeps the (redacted) failure detail;
             // phones swap in the fixed line for a failed row.
             body: outcome.error ?? outcome.output,
             status: outcome.result === "error" ? "failed" : "succeeded",
@@ -689,14 +910,18 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           return run;
         }
       }
-      if (durableFire(trigger) && !outcome.uncertain)
-        await dependencies.store.settleRoutineFire(task.id, requestId);
+      if (durableFire(trigger) && !outcome.uncertain) {
+        try {
+          await dependencies.store.settleRoutineFire(task.id, requestId);
+        } catch (settleError) {
+          dependencies.onRecordRunError?.(task.id, settleError);
+        }
+      }
       dependencies.broadcast({ taskId: task.id, botId: task.botId, run });
       return run;
     },
   };
 }
-
 
 export type BotRoutineExecutor = ReturnType<typeof createBotRoutineExecutor>;
 
@@ -724,6 +949,8 @@ export interface BotRoutine {
   overdueSince?: number;
   /** The Bot set this one-time routine for itself (`wake_up`); the person can only cancel it. */
   wakeUp?: { setAt: number };
+  /** Person-approved strictly read-only connector action slugs allowed unattended on this routine. */
+  approvedReadActions?: string[];
   updatedAt: number;
 }
 
@@ -733,6 +960,8 @@ export interface BotRoutineCreateInput {
   schedule: BotRoutineSchedule;
   prompt: string;
   timezone?: string;
+  /** Optional person-approved read-only connector action slugs for unattended runs. */
+  approvedReadActions?: string[];
   /**
    * Main-only (never parsed from IPC or Remote): the Bot proposal being
    * accepted. Creating twice with the same id returns the first routine.
@@ -742,6 +971,8 @@ export interface BotRoutineCreateInput {
   wakeUp?: ScheduledTask["wakeUp"];
   /** Main-only (never parsed from IPC or Remote): false adds it paused (a Template's routine). */
   enabled?: boolean;
+  /** Main-only (never parsed from IPC or Remote): true when written directly by the Bot's `routines` tool without person review. */
+  modelAuthoredPrompt?: boolean;
 }
 
 export interface BotRoutineUpdateInput {
@@ -753,6 +984,8 @@ export interface BotRoutineUpdateInput {
   prompt?: string;
   timezone?: string;
   enabled?: boolean;
+  /** Optional person-approved read-only connector action slugs (`[]` clears existing). */
+  approvedReadActions?: string[];
 }
 
 export interface BotRoutineDeleteInput {
@@ -772,7 +1005,12 @@ function invalid(label: string): never {
   throw new Error(`Invalid ${label}.`);
 }
 
-function record(value: unknown, required: readonly string[], optional: readonly string[], label: string) {
+function record(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[],
+  label: string,
+) {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid(label);
   const fields = value as Record<string, unknown>;
   const allowed = new Set([...required, ...optional]);
@@ -802,14 +1040,24 @@ function timezone(value: unknown): string | undefined {
 }
 
 export function parseBotRoutineCreate(value: unknown): BotRoutineCreateInput {
-  const fields = record(value, ["botId", "name", "schedule", "prompt"], ["timezone"], "routine");
+  const fields = record(
+    value,
+    ["botId", "name", "schedule", "prompt"],
+    ["timezone", "approvedReadActions"],
+    "routine",
+  );
   const zone = timezone(fields.timezone);
+  const approvedReadActions =
+    fields.approvedReadActions !== undefined
+      ? (parseBotRoutineApprovedReadActions(fields.approvedReadActions) ?? [])
+      : undefined;
   return {
     botId: parseBotRoutineBotId(fields.botId),
     name: text(fields.name, "routine name", BOT_ROUTINE_NAME_LIMIT),
     schedule: parseBotRoutineSchedule(fields.schedule),
     prompt: text(fields.prompt, "routine message", BOT_ROUTINE_PROMPT_LIMIT),
     ...(zone ? { timezone: zone } : {}),
+    ...(approvedReadActions && approvedReadActions.length > 0 ? { approvedReadActions } : {}),
   };
 }
 
@@ -817,7 +1065,7 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
   const fields = record(
     value,
     ["botId", "id", "expectedUpdatedAt"],
-    ["name", "schedule", "prompt", "timezone", "enabled"],
+    ["name", "schedule", "prompt", "timezone", "enabled", "approvedReadActions"],
     "routine update",
   );
   if (
@@ -827,19 +1075,29 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
   ) {
     invalid("routine revision");
   }
-  if (fields.enabled !== undefined && typeof fields.enabled !== "boolean") invalid("routine update");
+  if (fields.enabled !== undefined && typeof fields.enabled !== "boolean")
+    invalid("routine update");
   const zone = timezone(fields.timezone);
+  const approvedReadActions =
+    fields.approvedReadActions !== undefined
+      ? (parseBotRoutineApprovedReadActions(fields.approvedReadActions) ?? [])
+      : undefined;
   return {
     botId: parseBotRoutineBotId(fields.botId),
     id: routineId(fields.id),
     expectedUpdatedAt: fields.expectedUpdatedAt,
-    ...(fields.name !== undefined ? { name: text(fields.name, "routine name", BOT_ROUTINE_NAME_LIMIT) } : {}),
-    ...(fields.schedule !== undefined ? { schedule: parseBotRoutineSchedule(fields.schedule) } : {}),
+    ...(fields.name !== undefined
+      ? { name: text(fields.name, "routine name", BOT_ROUTINE_NAME_LIMIT) }
+      : {}),
+    ...(fields.schedule !== undefined
+      ? { schedule: parseBotRoutineSchedule(fields.schedule) }
+      : {}),
     ...(fields.prompt !== undefined
       ? { prompt: text(fields.prompt, "routine message", BOT_ROUTINE_PROMPT_LIMIT) }
       : {}),
     ...(zone ? { timezone: zone } : {}),
     ...(fields.enabled !== undefined ? { enabled: fields.enabled } : {}),
+    ...(approvedReadActions !== undefined ? { approvedReadActions } : {}),
   };
 }
 
@@ -892,7 +1150,10 @@ export interface BotRoutineServiceDependencies {
       options?: { expectedUpdatedAt?: number },
     ): Promise<ScheduledTask>;
     remove(id: string, options?: { expectedUpdatedAt?: number }): Promise<void>;
-    runNow(id: string, options?: { runId?: string; expectedUpdatedAt?: number }): Promise<ScheduledRun>;
+    runNow(
+      id: string,
+      options?: { runId?: string; expectedUpdatedAt?: number },
+    ): Promise<ScheduledRun>;
   };
   botExists(botId: string): Promise<boolean>;
   /** Whether the person paused the Bot; throws when that can't be read, so Run now refuses. */
@@ -922,7 +1183,10 @@ export function botRoutineLabel(schedule: BotRoutineSchedule, zone: string, now:
   return formatBotRoutineLabel(schedule, { currentYear: yearIn(now, zone) });
 }
 
-export function projectBotRoutine(task: ScheduledTask & { botId: string }, now: number): BotRoutine {
+export function projectBotRoutine(
+  task: ScheduledTask & { botId: string },
+  now: number,
+): BotRoutine {
   const schedule = task.routineSchedule ?? null;
   return {
     id: task.id,
@@ -945,6 +1209,9 @@ export function projectBotRoutine(task: ScheduledTask & { botId: string }, now: 
       ? { overdueSince: task.nextRunAt }
       : {}),
     ...(task.wakeUp ? { wakeUp: { setAt: task.wakeUp.setAt } } : {}),
+    ...(task.approvedReadActions?.length
+      ? { approvedReadActions: [...task.approvedReadActions] }
+      : {}),
     updatedAt: task.updatedAt,
   };
 }
@@ -971,7 +1238,8 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
 
   const owned = async (botId: string, id: string) => {
     const task = await dependencies.store.get(id);
-    if (!isBotRoutine(task) || task.botId !== botId) throw new Error("This routine no longer exists.");
+    if (!isBotRoutine(task) || task.botId !== botId)
+      throw new Error("This routine no longer exists.");
     return task;
   };
 
@@ -979,7 +1247,10 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
     if (!(await dependencies.botExists(botId))) throw new Error("This Bot no longer exists.");
   };
 
-  const findBySourceProposal = async (botId: string, proposalId: string): Promise<BotRoutine | undefined> => {
+  const findBySourceProposal = async (
+    botId: string,
+    proposalId: string,
+  ): Promise<BotRoutine | undefined> => {
     const task = (await dependencies.store.list()).find(
       (candidate): candidate is ScheduledTask & { botId: string } =>
         candidate.botId === botId && candidate.sourceProposalId === proposalId,
@@ -991,7 +1262,10 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
     async list(botId: string): Promise<BotRoutine[]> {
       const at = now();
       return (await dependencies.store.list())
-        .filter((task): task is ScheduledTask & { botId: string } => task.botId === botId && !isSpentBotWakeUp(task))
+        .filter(
+          (task): task is ScheduledTask & { botId: string } =>
+            task.botId === botId && !isSpentBotWakeUp(task),
+        )
         .sort((a, b) => a.createdAt - b.createdAt)
         .map((task) => projectBotRoutine(task, at));
     },
@@ -1014,9 +1288,15 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
         permission: "read-only",
         botId: input.botId,
         routineSchedule: input.schedule,
-        ...(input.sourceProposalId !== undefined ? { sourceProposalId: input.sourceProposalId } : {}),
+        ...(input.sourceProposalId !== undefined
+          ? { sourceProposalId: input.sourceProposalId }
+          : {}),
         ...(input.wakeUp !== undefined ? { wakeUp: input.wakeUp } : {}),
         ...(input.enabled === false ? { enabled: false } : {}),
+        ...(input.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
+        ...(input.approvedReadActions !== undefined
+          ? { approvedReadActions: input.approvedReadActions }
+          : {}),
         notify: true,
       });
       dependencies.notifyChanged({ botId: input.botId, routineId: task.id });
@@ -1041,10 +1321,16 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           botId: existing.botId,
           routineSchedule: input.schedule ?? existing.routineSchedule,
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          // A person editing the prompt in UI/IPC/Remote takes ownership of the prompt text.
+          ...(input.prompt !== undefined ? { modelAuthoredPrompt: false } : {}),
+          ...(input.approvedReadActions !== undefined
+            ? { approvedReadActions: input.approvedReadActions }
+            : {}),
         },
         { expectedUpdatedAt: existing.updatedAt },
       );
-      if (!existing.enabled && task.enabled) await dependencies.routineResumed?.(input.botId, task.id).catch(() => undefined);
+      if (!existing.enabled && task.enabled)
+        await dependencies.routineResumed?.(input.botId, task.id).catch(() => undefined);
       dependencies.notifyChanged({ botId: input.botId, routineId: task.id });
       return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
     },
@@ -1073,6 +1359,82 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
       return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
     },
 
+    /** Turn a paused routine on (optionally updating its name, prompt, or schedule). */
+    async enable(
+      botId: string,
+      id: string,
+      patch?: { name?: string; prompt?: string; schedule?: BotRoutineSchedule },
+    ): Promise<BotRoutine> {
+      await requireBot(botId);
+      const existing = await owned(botId, id);
+      if (existing.wakeUp !== undefined) {
+        throw new Error("Wake-ups cannot be enabled or edited as routines.");
+      }
+      const promptRewritten = patch?.prompt !== undefined && patch.prompt !== existing.prompt;
+      const task = await dependencies.service.save(
+        {
+          id: existing.id,
+          name: patch?.name ?? existing.name,
+          mode: "llm",
+          cron: existing.cron,
+          timezone: existing.timezone,
+          prompt: patch?.prompt ?? existing.prompt,
+          permission: "read-only",
+          botId: existing.botId,
+          routineSchedule: patch?.schedule ?? existing.routineSchedule,
+          enabled: true,
+          ...(promptRewritten ? { approvedReadActions: [], modelAuthoredPrompt: true } : {}),
+        },
+        { expectedUpdatedAt: existing.updatedAt },
+      );
+      if (!existing.enabled && task.enabled && dependencies.routineResumed) {
+        // Defer outside the calling Bot tool task so issue status appends never
+        // re-enter the active session runtime lock and deadlock the turn.
+        void Promise.resolve()
+          .then(() => dependencies.routineResumed?.(botId, task.id))
+          .catch(() => undefined);
+      }
+      dependencies.notifyChanged({ botId, routineId: task.id });
+      return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
+    },
+
+    /** Update an existing routine directly without requiring a separate client CAS token. */
+    async updateDirect(
+      botId: string,
+      id: string,
+      patch: { name?: string; prompt?: string; schedule?: BotRoutineSchedule; enabled?: boolean },
+    ): Promise<BotRoutine> {
+      await requireBot(botId);
+      const existing = await owned(botId, id);
+      if (existing.wakeUp !== undefined) {
+        throw new Error("Wake-ups cannot be enabled or edited as routines.");
+      }
+      const promptRewritten = patch.prompt !== undefined && patch.prompt !== existing.prompt;
+      const task = await dependencies.service.save(
+        {
+          id: existing.id,
+          name: patch.name ?? existing.name,
+          mode: "llm",
+          cron: existing.cron,
+          timezone: existing.timezone,
+          prompt: patch.prompt ?? existing.prompt,
+          permission: "read-only",
+          botId: existing.botId,
+          routineSchedule: patch.schedule ?? existing.routineSchedule,
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(promptRewritten ? { approvedReadActions: [], modelAuthoredPrompt: true } : {}),
+        },
+        { expectedUpdatedAt: existing.updatedAt },
+      );
+      if (!existing.enabled && task.enabled && dependencies.routineResumed) {
+        void Promise.resolve()
+          .then(() => dependencies.routineResumed?.(botId, task.id))
+          .catch(() => undefined);
+      }
+      dependencies.notifyChanged({ botId, routineId: task.id });
+      return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
+    },
+
     /**
      * Start one manual run of the Bot's own routine and return its run id at
      * once. The run itself reports like any routine run (its turn, notifications
@@ -1082,7 +1444,8 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
     async runNow(input: BotRoutineRunNowInput): Promise<{ runId: string }> {
       await requireBot(input.botId);
       const existing = await owned(input.botId, input.routineId);
-      if (await dependencies.isPaused?.(input.botId)) throw new Error("This Bot is paused. Resume it to continue.");
+      if (await dependencies.isPaused?.(input.botId))
+        throw new Error("This Bot is paused. Resume it to continue.");
       // Checked here: the scheduler checks it only once the run is under way,
       // after this call has already answered with a run id.
       if (input.expectedUpdatedAt !== undefined && existing.updatedAt !== input.expectedUpdatedAt) {
@@ -1092,7 +1455,9 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
       // Throws at once when the routine is already running.
       const completion = dependencies.service.runNow(existing.id, {
         runId,
-        ...(input.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: input.expectedUpdatedAt } : {}),
+        ...(input.expectedUpdatedAt !== undefined
+          ? { expectedUpdatedAt: input.expectedUpdatedAt }
+          : {}),
       });
       void completion.catch(() => undefined);
       return { runId };
@@ -1104,7 +1469,10 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
      * that settlement appends to the Bot's chat, which waits for the tool's
      * turn to end, so awaiting it inside the tool could never finish.
      */
-    async delete(input: BotRoutineDeleteInput, options: { cleanup?: "await" | "background" } = {}): Promise<void> {
+    async delete(
+      input: BotRoutineDeleteInput,
+      options: { cleanup?: "await" | "background" } = {},
+    ): Promise<void> {
       const existing = await owned(input.botId, input.id);
       await dependencies.service.remove(existing.id, {
         expectedUpdatedAt: input.expectedUpdatedAt ?? existing.updatedAt,
@@ -1151,7 +1519,10 @@ export interface BotRoutineCatchUpDependencies {
     runs(taskId: string): Promise<ScheduledRun[]>;
   };
   scheduler: {
-    catchUp(id: string, missed: { runId: string; at: number; routineTiming?: BotRoutineTiming }): Promise<ScheduledRun> | undefined;
+    catchUp(
+      id: string,
+      missed: { runId: string; at: number; routineTiming?: BotRoutineTiming },
+    ): Promise<ScheduledRun> | undefined;
   };
   now?: () => number;
 }
@@ -1166,14 +1537,21 @@ export interface BotRoutineCatchUpDependencies {
 export function createBotRoutineCatchUp(dependencies: BotRoutineCatchUpDependencies) {
   const now = dependencies.now ?? Date.now;
   return {
-    async catchUp(botId: string): Promise<Array<{ taskId: string; completion: Promise<ScheduledRun> }>> {
+    async catchUp(
+      botId: string,
+    ): Promise<Array<{ taskId: string; completion: Promise<ScheduledRun> }>> {
       const dispatched: Array<{ taskId: string; completion: Promise<ScheduledRun> }> = [];
       for (const task of await dependencies.store.list()) {
-        if (task.botId !== botId || (!task.enabled && task.routineSchedule?.kind !== "once")) continue;
+        if (task.botId !== botId || (!task.enabled && task.routineSchedule?.kind !== "once"))
+          continue;
         const [newest] = await dependencies.store.runs(task.id);
         if (newest?.result !== "skipped" || newest.reason !== "bot_paused") continue;
         if (now() - newest.startedAt >= BOT_ROUTINE_CATCH_UP_WINDOW_MS) continue;
-        const completion = dependencies.scheduler.catchUp(task.id, { runId: newest.id, at: newest.routineTiming?.scheduledFor ?? newest.startedAt, ...(newest.routineTiming ? { routineTiming: newest.routineTiming } : {}) });
+        const completion = dependencies.scheduler.catchUp(task.id, {
+          runId: newest.id,
+          at: newest.routineTiming?.scheduledFor ?? newest.startedAt,
+          ...(newest.routineTiming ? { routineTiming: newest.routineTiming } : {}),
+        });
         if (completion) dispatched.push({ taskId: task.id, completion });
       }
       return dispatched;
@@ -1226,7 +1604,8 @@ export async function countSkippedWhilePaused(
       if (run.startedAt < since) continue;
       if (run.result === "skipped" && run.reason === "paused_by_person") count += 1;
     }
-    if (count > 0) skipped.push({ routineId: task.id, name: task.name?.trim() || "Routine", count });
+    if (count > 0)
+      skipped.push({ routineId: task.id, name: task.name?.trim() || "Routine", count });
   }
   return skipped;
 }

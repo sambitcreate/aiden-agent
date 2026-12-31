@@ -459,7 +459,7 @@ Field rules (enforced by `tests.schema.json` and the checker):
 | `status` | enum | `pending`, `partial`, `ported`, `not-applicable`, `ts-ahead`, `ts-removed` |
 | `rust` | path[] | Required for `partial`/`ported`; each file must exist and carry `//! port-of: <ts>` |
 | `platforms` | enum[] | Where the TS test does its full work (`macos`, `linux`); defaults to both |
-| `excludedCases` | `{title, reason, milestone?, naCategory?, coveredBy?}`[] | TS case titles deliberately not ported (yet); a version `milestone` means pending; `milestone: "n/a"` needs a case `naCategory`: `electron-source-grep` (only greps Electron/TS source), `js-runtime-only` (observes JS runtime machinery), `build-tooling` (asserts the TS npm script / CI registry plan), `removed-feature` (guards that an entry point TS removed stays rejected, where the Rust API never had a selector that could name it). Never for a case with real Rust behaviour |
+| `excludedCases` | `{title, reason, milestone?, naCategory?, coveredBy?}`[] | TS case titles deliberately not ported (yet); a version `milestone` means pending; `milestone: "n/a"` needs a case `naCategory`: `electron-source-grep` (only greps Electron/TS source), `js-runtime-only` (observes JS runtime machinery), `build-tooling` (asserts the TS npm script / CI registry plan), `removed-feature` (guards that an entry point TS removed stays rejected, where the Rust API never had a selector that could name it), `replaced` (the Rust port of another TS case already proves the same behaviour; requires `coveredBy`). Never for a case with real Rust behaviour |
 | `naCategory` | enum | Required for `not-applicable`: `electron-only` (IPC, preload, fuses, BrowserWindow, Chromium), `build-tooling` (TS CI/registry policy), `replaced` (behaviour moved; requires `coveredBy`), `out-of-scope` (iOS/Android/Apple release), `removed-feature` |
 | `coveredBy` | string[] | Rust test ids (`crate::module::fn`) that cover a `replaced` file |
 | `reason` | string | Required for `not-applicable` and `partial`; plain sentence |
@@ -561,7 +561,7 @@ template titles, comments containing `test("`), and the JUnit cross-check.
 Rune rev pin across the workspace, and no `std::env::set_var` anywhere including tests.
 
 Other xtask commands: `aiden-rules [--staged]` (the AGENTS.md/DESIGN.md source rules, port of
-`check-aiden-rules`), `catalog [check|update]` (offline validation of
+`check-aiden-rules` without its three React hook rules, which only that script holds), `catalog [check|update]` (offline validation of
 `resources/model-capabilities.json`; `update` refreshes from models.dev, manual only) and
 `model-catalog-check --live <path> --bundled <path> --pi <version>` (offline id comparison).
 `cargo xtask ci` runs `aiden-rules` and `catalog check` before the parity check.

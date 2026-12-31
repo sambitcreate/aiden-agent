@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Message, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import { BTW_LIMITS } from "../../../renderer/shared/btw.js";
 import { boundedContextMessages, boundedHistory, buildBtwContext } from "./context.js";
 
@@ -15,7 +15,7 @@ const model = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 32_000,
   maxTokens: 4_096,
-} as Model<any>;
+} as Model<Api>;
 
 test("BTW context strips thinking/tool calls and bounds old messages", () => {
   const messages: Message[] = Array.from({ length: BTW_LIMITS.contextMessages + 20 }, (_, index) =>
@@ -31,7 +31,14 @@ test("BTW context strips thinking/tool calls and bounds old messages", () => {
           api: model.api,
           provider: model.provider,
           model: model.id,
-          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
           stopReason: "stop",
           timestamp: index,
         },
@@ -54,7 +61,14 @@ test("BTW context drops tool calls and tool results with their content", () => {
       api: model.api,
       provider: model.provider,
       model: model.id,
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
       stopReason: "toolUse",
       timestamp: 2,
     },
@@ -89,16 +103,26 @@ test("BTW history keeps only a bounded newest suffix", () => {
 
 test("BTW build appends side history and question with no tools", () => {
   const built = buildBtwContext({
-    branch: [{ role: "user", content: "main question", timestamp: 1 }, {
-      role: "assistant",
-      content: [{ type: "text", text: "main answer" }],
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      stopReason: "stop",
-      timestamp: 2,
-    }],
+    branch: [
+      { role: "user", content: "main question", timestamp: 1 },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "main answer" }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 2,
+      },
+    ],
     history: [{ question: "prior side", answer: "prior answer", timestamp: 3 }],
     question: "current side",
     model,

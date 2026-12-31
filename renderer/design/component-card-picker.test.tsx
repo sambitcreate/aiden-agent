@@ -16,7 +16,9 @@ import {
 
 afterEach(() => cleanup());
 
-function okDiscovery(overrides: Partial<Extract<DesignComponentDiscovery, { status: "ok" }>> = {}): DesignComponentDiscovery {
+function okDiscovery(
+  overrides: Partial<Extract<DesignComponentDiscovery, { status: "ok" }>> = {},
+): DesignComponentDiscovery {
   return {
     status: "ok",
     appRoot: ".",
@@ -26,10 +28,7 @@ function okDiscovery(overrides: Partial<Extract<DesignComponentDiscovery, { stat
       {
         file: "src/components/Button.canvas.tsx",
         title: "Button",
-        cards: [
-          { exportName: "Primary", title: "Primary CTA" },
-          { exportName: "Disabled" },
-        ],
+        cards: [{ exportName: "Primary", title: "Primary CTA" }, { exportName: "Disabled" }],
       },
       {
         file: "src/components/Broken.canvas.tsx",
@@ -45,7 +44,11 @@ function okDiscovery(overrides: Partial<Extract<DesignComponentDiscovery, { stat
 
 function makeSource(
   loadImpl: (appRoot?: string) => Promise<ComponentCardsLoadAnswer>,
-  placeImpl?: (req: { appRoot: string; componentFile: string; exportName?: string }) => Promise<ComponentCardsPlaceAnswer>,
+  placeImpl?: (req: {
+    appRoot: string;
+    componentFile: string;
+    exportName?: string;
+  }) => Promise<ComponentCardsPlaceAnswer>,
   askAiden?: (appRoot: string) => void,
 ): ComponentCardSource {
   return {
@@ -59,13 +62,24 @@ test("ComponentCardPicker lists file-all & single exports, ranks with MatchText,
   const placed: Array<{ appRoot: string; componentFile: string; exportName?: string }> = [];
   let closed = 0;
   const source = makeSource(
-    async () => ({ apps: [{ appRoot: ".", label: "Vite · workspace root" }], discovery: okDiscovery() }),
+    async () => ({
+      apps: [{ appRoot: ".", label: "Vite · workspace root" }],
+      discovery: okDiscovery(),
+    }),
     async (req) => {
       placed.push(req);
       return { placed: ["f1"], already: [], pageId: "page-1" };
     },
   );
-  render(<ComponentCardPicker open onOpenChange={(o) => { if (!o) closed += 1; }} source={source} />);
+  render(
+    <ComponentCardPicker
+      open
+      onOpenChange={(o) => {
+        if (!o) closed += 1;
+      }}
+      source={source}
+    />,
+  );
 
   const list = await screen.findByRole("listbox", { name: "Component cards" });
   const options = within(list).getAllByRole("option");
@@ -88,8 +102,13 @@ test("ComponentCardPicker lists file-all & single exports, ranks with MatchText,
   // Filter highlights match with <mark> and ranks Disabled first
   const input = screen.getByRole("combobox", { name: "Filter component cards" });
   fireEvent.change(input, { target: { value: "Disab" } });
-  const filtered = within(screen.getByRole("listbox", { name: "Component cards" })).getAllByRole("option");
-  assert.ok(filtered.some((opt) => opt.querySelector("mark")?.textContent === "Disab"), "MatchText highlights matched range");
+  const filtered = within(screen.getByRole("listbox", { name: "Component cards" })).getAllByRole(
+    "option",
+  );
+  assert.ok(
+    filtered.some((opt) => opt.querySelector("mark")?.textContent === "Disab"),
+    "MatchText highlights matched range",
+  );
 
   // Clear filter, arrow down to Primary CTA, Enter places single export
   fireEvent.change(input, { target: { value: "" } });
@@ -97,14 +116,19 @@ test("ComponentCardPicker lists file-all & single exports, ranks with MatchText,
   await act(async () => {
     fireEvent.keyDown(input, { key: "Enter" });
   });
-  assert.deepEqual(placed, [{ appRoot: ".", componentFile: "src/components/Button.canvas.tsx", exportName: "Primary" }]);
+  assert.deepEqual(placed, [
+    { appRoot: ".", componentFile: "src/components/Button.canvas.tsx", exportName: "Primary" },
+  ]);
   assert.equal(closed, 1);
 });
 
 test("ComponentCardPicker places all cards in a file when Add all N cards row is confirmed", async () => {
   const placed: Array<{ appRoot: string; componentFile: string; exportName?: string }> = [];
   const source = makeSource(
-    async () => ({ apps: [{ appRoot: ".", label: "Vite · workspace root" }], discovery: okDiscovery() }),
+    async () => ({
+      apps: [{ appRoot: ".", label: "Vite · workspace root" }],
+      discovery: okDiscovery(),
+    }),
     async (req) => {
       placed.push(req);
       return { placed: ["f1", "f2"], already: [], pageId: "page-1" };
@@ -154,7 +178,11 @@ test("ComponentCardPicker shows empty state with Ask Aiden to create cards (adds
       if (appRoot === "apps/docs") {
         return {
           apps,
-          discovery: { status: "not-supported", appRoot: "apps/docs", message: "Component cards currently require Vite." },
+          discovery: {
+            status: "not-supported",
+            appRoot: "apps/docs",
+            message: "Component cards currently require Vite.",
+          },
         };
       }
       return {
@@ -166,7 +194,15 @@ test("ComponentCardPicker shows empty state with Ask Aiden to create cards (adds
     (root) => asked.push(root),
   );
 
-  render(<ComponentCardPicker open onOpenChange={(o) => { if (!o) closed += 1; }} source={source} />);
+  render(
+    <ComponentCardPicker
+      open
+      onOpenChange={(o) => {
+        if (!o) closed += 1;
+      }}
+      source={source}
+    />,
+  );
   const askButton = await screen.findByRole("button", { name: "Ask Aiden to create cards" });
   fireEvent.click(askButton);
   assert.deepEqual(asked, ["apps/web"]);
@@ -176,7 +212,11 @@ test("ComponentCardPicker shows empty state with Ask Aiden to create cards (adds
   // Verify not-supported message renders and disables Add
   const notSupported = makeSource(async () => ({
     apps: [{ appRoot: "apps/docs", label: "Next.js · apps/docs" }],
-    discovery: { status: "not-supported", appRoot: "apps/docs", message: "Component cards currently require Vite." },
+    discovery: {
+      status: "not-supported",
+      appRoot: "apps/docs",
+      message: "Component cards currently require Vite.",
+    },
   }));
   render(<ComponentCardPicker open onOpenChange={() => {}} source={notSupported} />);
   await waitFor(() => assert.ok(screen.getByText("Component cards currently require Vite.")));
@@ -203,7 +243,9 @@ test("UI m3: switching apps in multi-app picker keeps Select mounted (focus stay
 
   render(<ComponentCardPicker open onOpenChange={() => {}} source={source} />);
   await screen.findByRole("listbox", { name: "Component cards" });
-  const filterInput = screen.getByRole("combobox", { name: "Filter component cards" }) as HTMLInputElement;
+  const filterInput = screen.getByRole("combobox", {
+    name: "Filter component cards",
+  }) as HTMLInputElement;
   fireEvent.change(filterInput, { target: { value: "Primary" } });
   assert.equal(filterInput.value, "Primary");
 
@@ -215,9 +257,16 @@ test("UI m3: switching apps in multi-app picker keeps Select mounted (focus stay
   fireEvent.click(adminOption);
 
   // While apps/admin discovery is still loading, Select stays mounted and focus stays inside dialog!
-  assert.ok(screen.getByRole("combobox", { name: "App" }), "Select remains mounted during app-switch reload");
+  assert.ok(
+    screen.getByRole("combobox", { name: "App" }),
+    "Select remains mounted during app-switch reload",
+  );
   await waitFor(() => {
-    assert.equal(dialog.contains(document.activeElement), true, "focus must not drop to document.body during app switch");
+    assert.equal(
+      dialog.contains(document.activeElement),
+      true,
+      "focus must not drop to document.body during app switch",
+    );
   });
 
   await act(async () => {
@@ -225,14 +274,18 @@ test("UI m3: switching apps in multi-app picker keeps Select mounted (focus stay
       apps,
       discovery: okDiscovery({
         appRoot: "apps/admin",
-        files: [{ file: "src/Badge.canvas.tsx", title: "Badge", cards: [{ exportName: "AdminBadge" }] }],
+        files: [
+          { file: "src/Badge.canvas.tsx", title: "Badge", cards: [{ exportName: "AdminBadge" }] },
+        ],
       }),
     });
   });
 
   const nextList = await screen.findByRole("listbox", { name: "Component cards" });
   assert.match(nextList.textContent ?? "", /AdminBadge/);
-  const refreshedFilter = screen.getByRole("combobox", { name: "Filter component cards" }) as HTMLInputElement;
+  const refreshedFilter = screen.getByRole("combobox", {
+    name: "Filter component cards",
+  }) as HTMLInputElement;
   assert.equal(refreshedFilter.value, "", "stale filter resets on app change");
 });
 
@@ -253,7 +306,11 @@ test("componentCardPlacer flushes pending edits first and always passes evenIfRe
     viewSize: () => ({ w: 1200, h: 800 }),
   });
 
-  const ok = await place({ appRoot: ".", componentFile: "src/Button.canvas.tsx", exportName: "Primary" });
+  const ok = await place({
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+  });
   assert.deepEqual(order, ["flush", "place"]);
   assert.deepEqual(placedRequests, [
     {
@@ -275,5 +332,7 @@ test("componentCardPlacer flushes pending edits first and always passes evenIfRe
     pageId: () => "page-2",
     viewSize: () => undefined,
   });
-  assert.deepEqual(await unsavedPlace({ appRoot: ".", componentFile: "src/Button.canvas.tsx" }), { error: "unsaved" });
+  assert.deepEqual(await unsavedPlace({ appRoot: ".", componentFile: "src/Button.canvas.tsx" }), {
+    error: "unsaved",
+  });
 });

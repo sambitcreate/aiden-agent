@@ -1,5 +1,6 @@
 import type { McpServer } from "./types.js";
 import { mcpServerExposure, type McpExposure } from "../../renderer/shared/mcp-exposure.js";
+import { mcpFieldSecretReferencesChanged } from "./mcp-field-secrets-core.js";
 import { createHash } from "node:crypto";
 
 export interface McpCredentialConnectionSnapshot {
@@ -88,11 +89,13 @@ function parseSnapshot(value: unknown): McpCredentialConnectionSnapshot | null {
     (record.headersHash !== undefined &&
       (typeof record.headersHash !== "string" || !/^[a-f0-9]{64}$/u.test(record.headersHash))) ||
     (record.oauth !== undefined && typeof record.oauth !== "boolean") ||
-    (record.authServerMetadataUrl !== undefined && typeof record.authServerMetadataUrl !== "string") ||
+    (record.authServerMetadataUrl !== undefined &&
+      typeof record.authServerMetadataUrl !== "string") ||
     (record.oauthClientId !== undefined && typeof record.oauthClientId !== "string") ||
     (record.oauthClientName !== undefined && typeof record.oauthClientName !== "string") ||
     (record.oauthClientSecretHash !== undefined &&
-      (typeof record.oauthClientSecretHash !== "string" || !/^[a-f0-9]{64}$/u.test(record.oauthClientSecretHash))) ||
+      (typeof record.oauthClientSecretHash !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(record.oauthClientSecretHash))) ||
     (record.authProvider !== undefined && typeof record.authProvider !== "string") ||
     (record.presetId !== undefined && typeof record.presetId !== "string")
   ) {
@@ -100,7 +103,13 @@ function parseSnapshot(value: unknown): McpCredentialConnectionSnapshot | null {
   }
   // Journals written before credentials stopped being bound to env/header
   // values still carry their hashes; compare them as the canonical identity.
-  const { envHash: _env, headersHash: _headers, oauthClientSecretHash: _secret, oauthClientName: _name, ...identity } = structuredClone(record);
+  const {
+    envHash: _env,
+    headersHash: _headers,
+    oauthClientSecretHash: _secret,
+    oauthClientName: _name,
+    ...identity
+  } = structuredClone(record);
   return identity as unknown as McpCredentialConnectionSnapshot;
 }
 
@@ -116,10 +125,16 @@ export function mcpCredentialConnectionSnapshot(
     ...(server.env !== undefined ? { envHash: secretMapHash(server.env) } : {}),
     ...(server.headers !== undefined ? { headersHash: secretMapHash(server.headers) } : {}),
     ...(server.oauth !== undefined ? { oauth: server.oauth } : {}),
-    ...(server.authServerMetadataUrl !== undefined ? { authServerMetadataUrl: server.authServerMetadataUrl } : {}),
+    ...(server.authServerMetadataUrl !== undefined
+      ? { authServerMetadataUrl: server.authServerMetadataUrl }
+      : {}),
     ...(server.oauthClientId !== undefined ? { oauthClientId: server.oauthClientId } : {}),
     ...(server.oauthClientSecret !== undefined
-      ? { oauthClientSecretHash: createHash("sha256").update(server.oauthClientSecret).digest("hex") }
+      ? {
+          oauthClientSecretHash: createHash("sha256")
+            .update(server.oauthClientSecret)
+            .digest("hex"),
+        }
       : {}),
     ...(server.authProvider !== undefined ? { authProvider: server.authProvider } : {}),
     ...(server.presetId !== undefined ? { presetId: server.presetId } : {}),
@@ -136,7 +151,12 @@ export function mcpCredentialConnectionSnapshot(
  * leases use.
  */
 export function mcpCredentialCleanupSnapshot(server: McpServer): McpCredentialConnectionSnapshot {
-  const { envHash: _env, headersHash: _headers, oauthClientSecretHash: _secret, ...identity } = mcpCredentialConnectionSnapshot(server);
+  const {
+    envHash: _env,
+    headersHash: _headers,
+    oauthClientSecretHash: _secret,
+    ...identity
+  } = mcpCredentialConnectionSnapshot(server);
   return identity;
 }
 
@@ -172,7 +192,9 @@ export function mcpRuntimeConnectionSnapshot(server: McpServer): McpRuntimeConne
   };
 }
 
-function mcpRuntimeExposureFields(server: McpServer): Pick<McpRuntimeConnectionSnapshot, "exposure" | "hiddenTools"> {
+function mcpRuntimeExposureFields(
+  server: McpServer,
+): Pick<McpRuntimeConnectionSnapshot, "exposure" | "hiddenTools"> {
   const exposure = mcpServerExposure(server);
   const hiddenTools = [...new Set(server.hiddenTools ?? [])].sort();
   return {
@@ -291,4 +313,103 @@ export function externalMcpCredentialCleanupKind(
   const target = after ? mcpCredentialCleanupSnapshot(after) : null;
   if (sameMcpCredentialConnection(previous, target)) return null;
   return !after ? "remove" : before.oauth && !after.oauth ? "disable-oauth" : "replace";
+}
+
+/**
+ * Whether an external portable-config transition added, removed, or changed
+ * any MCP server's runtime-visible configuration (including enablement and
+ * tool exposure, which alter Bot connect-card readiness even without a live
+ * client or stored credential change).
+ */
+export function externalMcpRuntimeConfigChanged(
+  previous: readonly McpServer[],
+  current: readonly McpServer[],
+): boolean {
+  const previousById = new Map(previous.map((server) => [server.id, server]));
+  const currentById = new Map(current.map((server) => [server.id, server]));
+  if (previousById.size !== currentById.size) return true;
+  for (const [id, before] of previousById) {
+    const after = currentById.get(id);
+    if (!after) return true;
+    if (
+      !sameMcpRuntimeConnection(
+        mcpRuntimeConnectionSnapshot(before),
+        mcpRuntimeConnectionSnapshot(after),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ReconcileExternalMcpTransitionDeps {
+  reconcilePending(notifyConnectCards?: boolean): Promise<void>;
+  invalidateLease(serverId: string): void;
+  suspendOAuth(serverId: string): () => void;
+  disconnect(serverId: string): Promise<void>;
+  writePending(pending: PendingMcpCredentialCleanupV1): Promise<void>;
+  pruneFieldSecrets(serverId: string, after: McpServer | undefined): Promise<void>;
+  refreshConnectCards(): void;
+}
+
+export async function reconcileExternalMcpTransition(
+  previous: readonly McpServer[],
+  current: readonly McpServer[],
+  deps: ReconcileExternalMcpTransitionDeps,
+): Promise<void> {
+  // External reconciliation is bound to the snapshot selected by the
+  // watcher's authoritative reload. Do not consume a newer disk edit while
+  // applying or committing this transition.
+  await deps.reconcilePending(true);
+  let mutated = false;
+  let notified = false;
+  try {
+    for (const before of previous) {
+      const after = current.find((server) => server.id === before.id);
+      const previousRuntime = mcpRuntimeConnectionSnapshot(before);
+      const targetRuntime = after ? mcpRuntimeConnectionSnapshot(after) : null;
+      if (sameMcpRuntimeConnection(previousRuntime, targetRuntime)) continue;
+      const previousSnapshot = mcpCredentialCleanupSnapshot(before);
+      const targetSnapshot = after ? mcpCredentialCleanupSnapshot(after) : null;
+      // Aiden's own move of unchanged values into the keychain is no credential change.
+      const cleanupKind = externalMcpCredentialCleanupKind(before, after);
+      // The DataStore cache-publication hook invalidates before the new
+      // snapshot becomes visible. Repeat at reconciliation admission so a
+      // lease acquired during the publication/reconciliation gap is fenced.
+      deps.invalidateLease(before.id);
+      const release = deps.suspendOAuth(before.id);
+      try {
+        await deps.disconnect(before.id);
+        if (cleanupKind) {
+          await deps.writePending({
+            version: 1,
+            kind: cleanupKind,
+            serverId: before.id,
+            previous: previousSnapshot,
+            target: targetSnapshot,
+          });
+          await deps.reconcilePending(false);
+          mutated = true;
+        }
+        // Independently of sign-in cleanup: an edit that drops or renames a
+        // stored env/header field (or removes the server) prunes its values
+        // against this authoritative config, so restoring the old marker later
+        // finds nothing. A failed prune rejects reconciliation, which keeps this
+        // transition pending so the next reload retries it.
+        if (mcpFieldSecretReferencesChanged(before, after)) {
+          await deps.pruneFieldSecrets(before.id, after);
+          mutated = true;
+        }
+      } finally {
+        release();
+      }
+    }
+    if (externalMcpRuntimeConfigChanged(previous, current)) {
+      notified = true;
+      deps.refreshConnectCards();
+    }
+  } finally {
+    if (mutated && !notified) deps.refreshConnectCards();
+  }
 }

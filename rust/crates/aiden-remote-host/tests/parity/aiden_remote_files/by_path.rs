@@ -17,8 +17,7 @@ fn is_file_id(id: &str) -> bool {
     })
 }
 
-/// rust-only: v0.75.0 "remote Files readByPath opens nested files directly, supports PUT saves, enforces
-/// confinement, and handles >8000-entry folders"
+/// ts: remote Files readByPath opens nested files directly, supports PUT saves, enforces confinement, and handles >8000-entry folders
 #[test]
 fn remote_files_read_by_path_opens_nested_files_directly_supports_put_saves_and_enforces_confinement() {
     let fixture = Fixture::new();

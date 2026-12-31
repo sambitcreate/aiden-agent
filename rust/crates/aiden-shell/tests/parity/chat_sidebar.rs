@@ -295,6 +295,7 @@ fn managed_worktrees_expose_only_the_recovery_aware_delete_action() {
     assert!(!plain.iter().any(|i| i == "Delete worktree…"), "{plain:?}");
 }
 
+/// ts: chat sidebar gates Apple Foundation Models probe until a chat menu opens
 /// rust-only: local chat row menu offers Rename with Apple when Apple Foundation Models is
 /// supported, reflects Checking/Unavailable/Ready/Renaming states, and triggers the host callback.
 #[test]

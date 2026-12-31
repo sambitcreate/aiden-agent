@@ -19,7 +19,13 @@ export type AppViewportRulerProps = {
   breakpoints: readonly number[];
 };
 
-export function AppViewportRuler({ side, viewport, scale, zoom, breakpoints }: AppViewportRulerProps) {
+export function AppViewportRuler({
+  side,
+  viewport,
+  scale,
+  zoom,
+  breakpoints,
+}: AppViewportRulerProps) {
   const widthDrag = side === "left" || side === "right";
   const track = Math.round(viewport.width * scale * zoom);
   let lastLabel = Number.NEGATIVE_INFINITY;
@@ -48,7 +54,9 @@ export function AppViewportRuler({ side, viewport, scale, zoom, breakpoints }: A
               data-breakpoint={tick.width}
               style={side === "left" ? { right: `${tick.at}px` } : { left: `${tick.at}px` }}
             >
-              {tick.labelled ? <span className="design-viewport-tick-label">{tick.width}</span> : null}
+              {tick.labelled ? (
+                <span className="design-viewport-tick-label">{tick.width}</span>
+              ) : null}
             </span>
           ))}
         </div>
@@ -62,10 +70,19 @@ export function AppViewportRuler({ side, viewport, scale, zoom, breakpoints }: A
  * stays put: the frame's left for a right drag, its right for a left drag.
  * Mounted only during a resize, so following the zoom costs nothing otherwise.
  */
-export function AppViewportRulerToolbar({ nodeId, ...ruler }: Omit<AppViewportRulerProps, "zoom"> & { nodeId: string }) {
+export function AppViewportRulerToolbar({
+  nodeId,
+  ...ruler
+}: Omit<AppViewportRulerProps, "zoom"> & { nodeId: string }) {
   const { zoom } = useViewport();
   return (
-    <NodeToolbar nodeId={nodeId} isVisible position={Position.Bottom} align={ruler.side === "left" ? "end" : "start"} offset={8}>
+    <NodeToolbar
+      nodeId={nodeId}
+      isVisible
+      position={Position.Bottom}
+      align={ruler.side === "left" ? "end" : "start"}
+      offset={8}
+    >
       <AppViewportRuler {...ruler} zoom={zoom} />
     </NodeToolbar>
   );

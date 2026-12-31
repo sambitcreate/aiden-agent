@@ -12,7 +12,10 @@ export type SubagentModelCatalog = Readonly<
 type SubagentModelRef = Pick<SubagentRunSnapshot, "modelId" | "providerId">;
 type SubagentModelLineRef = SubagentModelRef & Pick<SubagentRunSnapshot, "thinkingLevel">;
 
-const EFFORT_LABELS: Record<NonNullable<SubagentRunSnapshot["thinkingLevel"]>, string | undefined> = {
+const EFFORT_LABELS: Record<
+  NonNullable<SubagentRunSnapshot["thinkingLevel"]>,
+  string | undefined
+> = {
   off: undefined,
   low: "Low",
   medium: "Medium",
@@ -31,24 +34,70 @@ export function subagentModelName(run: SubagentModelRef, catalog?: SubagentModel
 }
 
 /** "GLM 5.3 Flash · Max"; the effort is left out when it is off or was not recorded. */
-export function subagentModelLine(run: SubagentModelLineRef, catalog?: SubagentModelCatalog): string {
+export function subagentModelLine(
+  run: SubagentModelLineRef,
+  catalog?: SubagentModelCatalog,
+): string {
   const effort = run.thinkingLevel ? EFFORT_LABELS[run.thinkingLevel] : undefined;
   return [subagentModelName(run, catalog), effort].filter(Boolean).join(" · ");
 }
 
-const SubagentModelCatalogContext = React.createContext<SubagentModelCatalog | undefined>(undefined);
+interface SubagentModelCatalogContextValue {
+  catalog: SubagentModelCatalog | undefined;
+  activate: (providerId?: string) => () => void;
+}
 
-/** Shares the picker's offline model catalog with every helper surface below it. */
+const SubagentModelCatalogContext = React.createContext<SubagentModelCatalogContextValue | null>(
+  null,
+);
+
+/**
+ * Lazily shares offline model metadata for configured providers (plus any requested
+ * provider id) only once a helper UI surface mounts and subscribes.
+ */
 export function SubagentModelCatalogProvider({ children }: { children: React.ReactNode }) {
+  const consumerCountRef = React.useRef(0);
+  const [active, setActive] = React.useState(false);
+  const [requestedProviderIds, setRequestedProviderIds] = React.useState<readonly string[]>([]);
   const providers = useProviders();
-  const catalog = useProvidersModelInfo(providers.data ?? []);
+
+  const activate = React.useCallback((providerId?: string) => {
+    consumerCountRef.current += 1;
+    if (consumerCountRef.current === 1) setActive(true);
+    if (providerId) {
+      setRequestedProviderIds((current) =>
+        current.includes(providerId) ? current : [...current, providerId],
+      );
+    }
+    return () => {
+      consumerCountRef.current = Math.max(0, consumerCountRef.current - 1);
+      if (consumerCountRef.current === 0) setActive(false);
+    };
+  }, []);
+
+  const targetProviders = React.useMemo(() => {
+    if (!active || !providers.data) return [];
+    const requested = new Set(requestedProviderIds);
+    return providers.data.filter(
+      (provider) => provider.hasKey || !provider.needsKey || requested.has(provider.id),
+    );
+  }, [active, providers.data, requestedProviderIds]);
+
+  const catalog = useProvidersModelInfo(targetProviders);
+  const value = React.useMemo<SubagentModelCatalogContextValue>(
+    () => ({ catalog: active ? catalog.data : undefined, activate }),
+    [active, catalog.data, activate],
+  );
   return (
-    <SubagentModelCatalogContext.Provider value={catalog.data}>
+    <SubagentModelCatalogContext.Provider value={value}>
       {children}
     </SubagentModelCatalogContext.Provider>
   );
 }
 
-export function useSubagentModelCatalog(): SubagentModelCatalog | undefined {
-  return React.useContext(SubagentModelCatalogContext);
+export function useSubagentModelCatalog(providerId?: string): SubagentModelCatalog | undefined {
+  const context = React.useContext(SubagentModelCatalogContext);
+  const activate = context?.activate;
+  React.useEffect(() => activate?.(providerId), [activate, providerId]);
+  return context?.catalog;
 }

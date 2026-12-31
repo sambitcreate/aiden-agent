@@ -150,8 +150,27 @@ fn status_primitives_keep_semantic_fills_and_icons_without_decorative_edges() {
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
         }) {
-            let declared = fallback.iter().find(|(k, _)| *k == token).map(|(_, v)| *v);
-            assert_eq!(declared, Some(value), "{} fallback {token} matches the resolver", scheme.as_str());
+            let declared = fallback.iter().find(|(k, _)| *k == token).map(|(_, v)| canonical(v));
+            assert_eq!(declared, Some(canonical(value)), "{} fallback {token} matches the resolver", scheme.as_str());
         }
     }
+}
+
+/// A CSS value in lower case with no trailing zeros, as main compares them
+/// (`renderer/shared/appearance.test.ts` `canonicalCss`): `0.080` is `0.08`.
+fn canonical(css: &str) -> String {
+    let lower = css.to_lowercase();
+    let mut parts = lower.split('.');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+        let (fraction, rest) = part.split_at(digits);
+        let kept = fraction.trim_end_matches('0');
+        if fraction.is_empty() || !kept.is_empty() {
+            out.push('.');
+        }
+        out.push_str(kept);
+        out.push_str(rest);
+    }
+    out
 }

@@ -94,10 +94,18 @@ test("logout keeps a legacy key a custom alias owns, and the next launch still d
   );
 
   await stores.logout("openai");
-  assert.equal(stores.legacyKeys.get("openai"), "sk-custom-endpoint", "the custom endpoint's key survives");
+  assert.equal(
+    stores.legacyKeys.get("openai"),
+    "sk-custom-endpoint",
+    "the custom endpoint's key survives",
+  );
 
   await migrateLegacyApiKeysToPi(stores.launch());
-  assert.equal(stores.piCredentials.has("openai"), false, "the signed-out built-in stays signed out");
+  assert.equal(
+    stores.piCredentials.has("openai"),
+    false,
+    "the signed-out built-in stays signed out",
+  );
   assert.equal(stores.legacyKeys.get("openai"), "sk-custom-endpoint");
 });
 
@@ -138,4 +146,44 @@ test("a failed Pi write keeps the legacy record so the key is not lost", async (
 
   assert.equal(stores.legacyKeys.get("google"), "sk-google");
   assert.equal(stores.piCredentials.has("google"), false);
+});
+
+test("uses metadata listing to avoid decrypting existing Pi credentials and reports incomplete when secrets fail", async () => {
+  const stores = durableStores(
+    { openai: "sk-stale" },
+    { openai: { type: "api_key", key: "sk-current" } },
+  );
+  let readCalls = 0;
+  let listCalls = 0;
+  const launch = stores.launch();
+
+  const clean = await migrateLegacyApiKeysToPi({
+    ...launch,
+    hasLegacy: async (id) => stores.legacyKeys.has(id),
+    credentials: {
+      list: async () => {
+        listCalls += 1;
+        return [...stores.piCredentials.entries()].map(([providerId, cred]) => ({
+          providerId,
+          type: cred.type,
+        }));
+      },
+      read: async (id) => {
+        readCalls += 1;
+        return launch.credentials.read(id);
+      },
+      modify: launch.credentials.modify,
+    },
+  });
+  assert.equal(clean.complete, true);
+  assert.equal(listCalls, 1);
+  assert.equal(readCalls, 0);
+
+  // When a legacy secret entry exists on disk yet decrypt/read returns null, complete stays false.
+  const locked = await migrateLegacyApiKeysToPi({
+    ...launch,
+    readLegacy: async () => null,
+    hasLegacy: async (id) => id === "anthropic",
+  });
+  assert.equal(locked.complete, false);
 });

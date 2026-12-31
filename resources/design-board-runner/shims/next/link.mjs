@@ -1,6 +1,15 @@
 import React from "react";
 
-const LINK_OMIT_PROPS = ["as", "replace", "scroll", "shallow", "passHref", "prefetch", "locale", "legacyBehavior"];
+const LINK_OMIT_PROPS = [
+  "as",
+  "replace",
+  "scroll",
+  "shallow",
+  "passHref",
+  "prefetch",
+  "locale",
+  "legacyBehavior",
+];
 
 function formatHref(href) {
   if (typeof href === "string") return href;
@@ -25,15 +34,7 @@ function formatHref(href) {
   return `${pathname}${search}${hash}`;
 }
 
-export default React.forwardRef(function NextLink(
-  {
-    href,
-    children,
-    onClick,
-    ...rest
-  },
-  ref,
-) {
+export default React.forwardRef(function NextLink({ href, children, onClick, ...rest }, ref) {
   const domProps = { ...rest };
   for (const key of LINK_OMIT_PROPS) delete domProps[key];
   const resolvedHref = formatHref(href);

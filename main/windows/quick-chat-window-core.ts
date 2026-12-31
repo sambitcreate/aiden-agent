@@ -2,7 +2,14 @@
 // Keeping this dependency-free allows deterministic unit testing across
 // displays, scale factors, small screens, and mode transitions.
 
-import type { QuickChatWindowMode } from "../../renderer/shared/quick-chat.js";
+import type { BrowserWindowConstructorOptions } from "electron";
+import {
+  QUICK_CHAT_COMPACT_STAGE_ARGUMENT,
+  QUICK_CHAT_COMPACT_STARTER_SIZE,
+  type QuickChatWindowMode,
+} from "../../renderer/shared/quick-chat.js";
+import { isTilingWindowManager } from "../../renderer/shared/window-chrome.js";
+import { isWaylandSession } from "../linux-wayland-vulkan-core.js";
 
 export interface RectBounds {
   x: number;
@@ -11,10 +18,10 @@ export interface RectBounds {
   height: number;
 }
 
-/** Transparent outer shadow padding around the visible floating card (`px-14 pt-10 pb-[68px]`). */
-export const QUICK_CHAT_SHADOW_MARGIN = 56;
-
-export const QUICK_CHAT_STAGE_SIZES: Record<QuickChatWindowMode, { width: number; height: number }> = {
+export const QUICK_CHAT_STAGE_SIZES: Record<
+  QuickChatWindowMode,
+  { width: number; height: number }
+> = {
   // 512x132 visible starter bar + 56px L/R, 40px top, 68px bottom shadow gutter (zero shadow clip).
   starter: { width: 624, height: 240 },
   // Expands upward when ModelPicker / WorkspacePicker popover is open so nothing clips.
@@ -24,13 +31,143 @@ export const QUICK_CHAT_STAGE_SIZES: Record<QuickChatWindowMode, { width: number
 };
 
 /**
+ * Tight stage dimensions for Wayland tiling compositors (e.g. Hyprland/Sway)
+ * where an empty transparent shadow gutter would be bordered or blurred by the
+ * compositor. Preserves the exact visible card dimensions and popover headroom.
+ */
+export const QUICK_CHAT_COMPACT_STAGE_SIZES: Record<
+  QuickChatWindowMode,
+  { width: number; height: number }
+> = {
+  starter: { ...QUICK_CHAT_COMPACT_STARTER_SIZE },
+  "starter-popover": { width: 512, height: 492 },
+  modal: { width: 460, height: 592 },
+};
+
+export const QUICK_CHAT_WINDOW_TITLE = "Aiden Quick Chat";
+
+/** The part of Electron's `app.commandLine` the Ozone backend check reads. */
+export interface QuickChatCommandLineLike {
+  hasSwitch(name: string): boolean;
+  getSwitchValue(name: string): string;
+}
+
+/**
+ * Whether Quick Chat runs as a Wayland window. Chromium honors an explicit
+ * `--ozone-platform` switch and otherwise appends one itself, so production
+ * callers pass `app.commandLine` (never the process arguments, which
+ * `appendSwitch` does not update). `--ozone-platform-hint`,
+ * `ELECTRON_OZONE_PLATFORM_HINT`, and `OZONE_PLATFORM` are not Chromium
+ * selectors and are ignored. Without a switch the desktop session decides.
+ */
+export function isWaylandQuickChat(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  commandLine?: QuickChatCommandLineLike,
+): boolean {
+  if (platform !== "linux") return false;
+  const ozonePlatform = commandLine?.hasSwitch("ozone-platform")
+    ? commandLine.getSwitchValue("ozone-platform").trim().toLowerCase()
+    : "";
+  if (ozonePlatform) return ozonePlatform === "wayland";
+  return isWaylandSession(env);
+}
+
+export function shouldUseCompactQuickChatStage(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  commandLine?: QuickChatCommandLineLike,
+): boolean {
+  return isWaylandQuickChat(platform, env, commandLine) && isTilingWindowManager(env);
+}
+
+export function quickChatStageSize(
+  mode: QuickChatWindowMode,
+  compactStage = false,
+): { width: number; height: number } {
+  return compactStage ? QUICK_CHAT_COMPACT_STAGE_SIZES[mode] : QUICK_CHAT_STAGE_SIZES[mode];
+}
+
+export interface QuickChatResizableWindow {
+  setMinimumSize(width: number, height: number): void;
+  setMaximumSize(width: number, height: number): void;
+  setSize(width: number, height: number, animate?: boolean): void;
+}
+
+/**
+ * Resize Quick Chat on Wayland without getting clamped by an earlier min==max
+ * size lock: relax min/max bounds, apply the new stage size, then re-lock
+ * min/max so tiling compositors keep treating it as a fixed-size floating view.
+ */
+export function applyQuickChatWaylandSize(
+  window: QuickChatResizableWindow,
+  size: { width: number; height: number },
+): void {
+  const width = Math.max(1, Math.round(size.width));
+  const height = Math.max(1, Math.round(size.height));
+  window.setMinimumSize(1, 1);
+  window.setMaximumSize(0, 0);
+  window.setSize(width, height, false);
+  window.setMinimumSize(width, height);
+  window.setMaximumSize(width, height);
+}
+
+export function quickChatWindowOptions(input: {
+  preload: string;
+  platform?: NodeJS.Platform;
+  env?: Readonly<Record<string, string | undefined>>;
+  commandLine?: QuickChatCommandLineLike;
+}): BrowserWindowConstructorOptions {
+  const platform = input.platform ?? process.platform;
+  const env = input.env ?? {};
+  const wayland = isWaylandQuickChat(platform, env, input.commandLine);
+  const compactStage = shouldUseCompactQuickChatStage(platform, env, input.commandLine);
+  const initial = quickChatStageSize("starter", compactStage);
+  return {
+    title: QUICK_CHAT_WINDOW_TITLE,
+    width: initial.width,
+    height: initial.height,
+    ...(platform === "darwin" ? { type: "panel" as const } : {}),
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    focusable: true,
+    skipTaskbar: true,
+    hiddenInMissionControl: true,
+    fullscreenable: false,
+    // On Wayland, `resizable: false` pins xdg_toplevel min==max to the initial
+    // starter size and clamps later `setSize()` calls (starter-popover / modal).
+    // Keep `resizable: true` with explicit min/max bounds updated around setSize().
+    ...(wayland
+      ? {
+          resizable: true,
+          minWidth: initial.width,
+          minHeight: initial.height,
+          maxWidth: initial.width,
+          maxHeight: initial.height,
+        }
+      : { resizable: false }),
+    minimizable: false,
+    maximizable: false,
+    show: false,
+    webPreferences: {
+      preload: input.preload,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // Throttle while pre-warmed/hidden; disabled dynamically when shown.
+      backgroundThrottling: true,
+      ...(compactStage ? { additionalArguments: [QUICK_CHAT_COMPACT_STAGE_ARGUMENT] } : {}),
+    },
+  };
+}
+
+/**
  * Clamp a floating stage to fit inside the display's usable workArea, shrinking
  * the stage gracefully on small displays while preserving integer coordinates.
  */
-export function clampBoundsToWorkArea(
-  desired: RectBounds,
-  workArea: RectBounds,
-): RectBounds {
+export function clampBoundsToWorkArea(desired: RectBounds, workArea: RectBounds): RectBounds {
   const width = Math.max(1, Math.min(Math.round(desired.width), Math.round(workArea.width)));
   const height = Math.max(1, Math.min(Math.round(desired.height), Math.round(workArea.height)));
   const minX = Math.round(workArea.x);
@@ -62,9 +199,7 @@ export function computeQuickChatInitialBounds(
       Math.min(workArea.height, QUICK_CHAT_STAGE_SIZES["starter-popover"].height),
     );
   const anchorBottomY =
-    mode === "modal"
-      ? workArea.y + (workArea.height + height) / 2
-      : starterAnchorBottomY;
+    mode === "modal" ? workArea.y + (workArea.height + height) / 2 : starterAnchorBottomY;
   const y = anchorBottomY - height;
   return clampBoundsToWorkArea({ x, y, width, height }, workArea);
 }
@@ -111,9 +246,7 @@ export function shouldHideQuickChatOnBlur(input: {
  * popovers so the next invocation restores the compact starter bar instead of
  * an oversized 600px stage, while preserving an active State 2 mini-modal.
  */
-export function resolveQuickChatModeOnHide(
-  mode: QuickChatWindowMode,
-): QuickChatWindowMode {
+export function resolveQuickChatModeOnHide(mode: QuickChatWindowMode): QuickChatWindowMode {
   return mode === "starter-popover" ? "starter" : mode;
 }
 

@@ -3,15 +3,17 @@ import path from "node:path";
 import { E2E_SHARD_COUNT, FILE_SECONDS } from "./ci-e2e-shards.mjs";
 import { DEFAULT_SPEC_SECONDS, specWeight } from "./ci-e2e-timings.mjs";
 import { isSafeDocumentationPath } from "./ci-changes.mjs";
-import { PROJECT_ROOT } from "./ci-test-registry.mjs";
+import { PROJECT_ROOT } from "./ci-project-root.mjs";
 
 export const MACOS_E2E_SHARD_BUDGET_SECONDS = 900;
+export const LINUX_E2E_MAX_SHARDS = 8;
+export const LINUX_E2E_SHARD_BUDGET_SECONDS = 550;
 const E2E_WIRING_HUBS = new Set(["main/handlers/index.ts", "renderer/lib/ipc.ts"]);
 const E2E_AGGREGATOR_IMPORT_LIMIT = 40;
 const E2E_HIGH_FANOUT_IMPORTERS = 8;
 const E2E_HIGH_FANOUT_SPECS = 25;
 
-const SOURCE_ROOTS = Object.freeze(["main", "renderer", "scripts", "packages/cli"]);
+const SOURCE_ROOTS = Object.freeze(["main", "renderer", "scripts", "packages/cli", "services"]);
 const SOURCE_FILE = /\.(?:cjs|mjs|js|ts|tsx|json|css)$/u;
 const TEST_FILE = /\.test\.(?:cjs|mjs|js|ts|tsx)$/u;
 const IMPORT_SPEC =
@@ -19,7 +21,7 @@ const IMPORT_SPEC =
 const LOCK_FILE =
   /(?:^|\/)(?:[^/]+\.(?:lock|lockfile)|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock(?:b)?)$/u;
 const CONFIG_FILE =
-  /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?)$/u;
+  /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?|\.oxfmtrc(?:\.[^/]+)?)$/u;
 
 function posix(file) {
   return file.replaceAll("\\", "/");
@@ -65,7 +67,9 @@ export function readE2ESpecMap(filePath = path.join(PROJECT_ROOT, "scripts/ci-e2
 }
 
 function deterministicSpecs(specs) {
-  return specs.filter((file) => !file.endsWith(".live.spec.ts") && file !== "diagnostics-production.spec.ts");
+  return specs.filter(
+    (file) => !file.endsWith(".live.spec.ts") && file !== "diagnostics-production.spec.ts",
+  );
 }
 
 function hostedRunnableSpecs(specs, map) {
@@ -96,19 +100,29 @@ export function validateE2ESpecMap(specs, map = readE2ESpecMap(), options = {}) 
   }
   const unknownHostOnly = hostOnly.filter((file) => !runnable.includes(file));
   if (unknownHostOnly.length > 0) {
-    throw new Error(`E2E spec-to-source map hostOnly list names unknown specs ${unknownHostOnly.join(", ")}`);
+    throw new Error(
+      `E2E spec-to-source map hostOnly list names unknown specs ${unknownHostOnly.join(", ")}`,
+    );
   }
   const macos = map.macos === undefined ? [] : map.macos;
-  if (!Array.isArray(macos) || macos.some((file) => typeof file !== "string") || new Set(macos).size !== macos.length) {
+  if (
+    !Array.isArray(macos) ||
+    macos.some((file) => typeof file !== "string") ||
+    new Set(macos).size !== macos.length
+  ) {
     throw new Error("E2E spec-to-source map macos list is malformed");
   }
   const unknownMacos = macos.filter((file) => !runnable.includes(file));
   if (unknownMacos.length > 0) {
-    throw new Error(`E2E spec-to-source map macos list names unknown specs ${unknownMacos.join(", ")}`);
+    throw new Error(
+      `E2E spec-to-source map macos list names unknown specs ${unknownMacos.join(", ")}`,
+    );
   }
   const hostOnlyOverlap = macos.filter((file) => hostOnly.includes(file));
   if (hostOnlyOverlap.length > 0) {
-    throw new Error(`E2E spec-to-source map lists specs in both macos and hostOnly: ${hostOnlyOverlap.join(", ")}`);
+    throw new Error(
+      `E2E spec-to-source map lists specs in both macos and hostOnly: ${hostOnlyOverlap.join(", ")}`,
+    );
   }
   if (options.requireMatchingFiles) {
     const unmatched = [];
@@ -129,18 +143,15 @@ export function validateE2ESpecMap(specs, map = readE2ESpecMap(), options = {}) 
 
 function stripComments(source) {
   const text = String(source ?? "");
-  let out = "";
+  let chunks = null;
+  let chunkStart = 0;
   for (let index = 0; index < text.length; ) {
     const character = text[index];
-    const next = text[index + 1];
     if (character === '"' || character === "'" || character === "`") {
       const quote = character;
-      out += character;
       index += 1;
       while (index < text.length) {
-        out += text[index];
         if (text[index] === "\\" && index + 1 < text.length) {
-          out += text[index + 1];
           index += 2;
           continue;
         }
@@ -152,28 +163,37 @@ function stripComments(source) {
       }
       continue;
     }
-    if (character === "/" && next === "/") {
-      index += 2;
-      while (index < text.length && text[index] !== "\n") index += 1;
-      continue;
+    if (character === "/") {
+      const next = text[index + 1];
+      if (next === "/") {
+        if (!chunks) chunks = [];
+        if (index > chunkStart) chunks.push(text.slice(chunkStart, index));
+        index += 2;
+        while (index < text.length && text[index] !== "\n") index += 1;
+        chunkStart = index;
+        continue;
+      }
+      if (next === "*") {
+        if (!chunks) chunks = [];
+        if (index > chunkStart) chunks.push(text.slice(chunkStart, index));
+        index += 2;
+        while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
+        index += 2;
+        chunks.push(" ");
+        chunkStart = index;
+        continue;
+      }
     }
-    if (character === "/" && next === "*") {
-      index += 2;
-      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
-      index += 2;
-      out += " ";
-      continue;
-    }
-    out += character;
     index += 1;
   }
-  return out;
+  if (!chunks) return text;
+  if (chunkStart < text.length) chunks.push(text.slice(chunkStart));
+  return chunks.join("");
 }
 
-export function parseImportSpecifiers(source) {
+function parseImportSpecifiersStripped(text) {
   const specifiers = [];
   IMPORT_SPEC.lastIndex = 0;
-  const text = stripComments(String(source ?? ""));
   for (const match of text.matchAll(IMPORT_SPEC)) {
     const specifier = match[1] ?? match[2] ?? match[3] ?? match[4];
     if (specifier) specifiers.push(specifier);
@@ -181,24 +201,43 @@ export function parseImportSpecifiers(source) {
   return specifiers;
 }
 
+export function parseImportSpecifiers(source) {
+  return parseImportSpecifiersStripped(stripComments(String(source ?? "")));
+}
+
 // Older contract tests read production source as text instead of importing it, for
 // example `readFileSync(new URL("./panel.tsx", import.meta.url))` or
 // `resolve("main/services/x.ts")`. Treat any quoted path to a source file as a
 // dependency, so changing that file still selects the test. Extra edges only run
 // more tests; a missing edge would skip one.
-const SOURCE_PATH_LITERAL = /["'`]((?:\.{1,2}\/|(?:main|renderer|packages\/cli)\/)[^"'`\s$]+\.(?:cjs|mjs|js|ts|tsx|json))["'`]/gu;
+const SOURCE_PATH_LITERAL =
+  /["'`]((?:\.{1,2}\/|(?:main|renderer|packages\/cli)\/)[^"'`\s$?#]+\.(?:cjs|mjs|js|ts|tsx|json)(?:[?#][^"'`\s$]*)?)["'`]/gu;
 
-export function sourcePathReferences(fromFile, source, present) {
+function stripQueryAndHash(specifier) {
+  return specifier.replace(/[?#].*$/u, "");
+}
+
+function sourcePathReferencesStripped(fromFile, text, present) {
   const references = new Set();
   SOURCE_PATH_LITERAL.lastIndex = 0;
-  for (const match of stripComments(String(source ?? "")).matchAll(SOURCE_PATH_LITERAL)) {
-    const literal = match[1];
+  for (const match of text.matchAll(SOURCE_PATH_LITERAL)) {
+    const literal = stripQueryAndHash(match[1]);
     const resolved = literal.startsWith(".")
       ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), literal)))
       : posix(path.posix.normalize(literal));
-    if (present.has(resolved)) references.add(resolved);
+    if (!resolved || resolved.startsWith("../")) continue;
+    for (const candidate of candidateFiles(resolved.replace(/^\.\//u, ""))) {
+      if (present.has(candidate)) {
+        references.add(candidate);
+        break;
+      }
+    }
   }
   return [...references];
+}
+
+export function sourcePathReferences(fromFile, source, present) {
+  return sourcePathReferencesStripped(fromFile, stripComments(String(source ?? "")), present);
 }
 
 function skipSpace(text, index) {
@@ -260,6 +299,7 @@ function parseArgList(text, index) {
     if (text[cursor] === ")") return { args, next: cursor + 1 };
     if (text[cursor] !== ",") return null;
     cursor = skipSpace(text, cursor + 1);
+    if (text[cursor] === ")") return { args, next: cursor + 1 };
   }
   return null;
 }
@@ -271,7 +311,8 @@ function parseExpr(text, index) {
   const member = parseMember(text, start);
   if (!member) return null;
   const afterName = skipSpace(text, member.next);
-  if (text[afterName] !== "(") return { value: { kind: "id", name: member.value }, next: member.next };
+  if (text[afterName] !== "(")
+    return { value: { kind: "id", name: member.value }, next: member.next };
   const args = parseArgList(text, afterName);
   if (!args) return null;
   const callee = member.value.slice(member.value.lastIndexOf(".") + 1);
@@ -327,17 +368,37 @@ function collectCallSites(text) {
   return sites;
 }
 
-function filesUnderPrefix(prefix, present) {
+function buildPrefixIndex(files) {
+  const index = new Map();
+  for (const file of files) {
+    let slash = file.indexOf("/");
+    while (slash !== -1) {
+      const prefix = file.slice(0, slash);
+      if (SOURCE_ROOTS.some((root) => prefix.startsWith(`${root}/`))) {
+        let bucket = index.get(prefix);
+        if (!bucket) {
+          bucket = [];
+          index.set(prefix, bucket);
+        }
+        bucket.push(file);
+      }
+      slash = file.indexOf("/", slash + 1);
+    }
+  }
+  return index;
+}
+
+function filesUnderPrefix(prefix, present, prefixIndex) {
   const needle = posix(prefix);
   if (!needle || needle === ".") return [];
+  if (prefixIndex) return prefixIndex.get(needle) ?? [];
   return [...present].filter((file) => file !== needle && pathMatchesPrefix(file, needle));
 }
 
 // Contract tests walk production trees with readdir and build paths from
 // path.join("renderer", "preload.ts") segments. Quoted-file matching cannot
 // see those edges; extra edges only run more tests.
-export function sourceWalkReferences(fromFile, source, present) {
-  const text = stripComments(String(source ?? ""));
+function sourceWalkReferencesStripped(fromFile, text, present, prefixIndex = null) {
   const bindings = collectBindings(fromFile, text);
   const references = new Set();
   const walksDirectories = /\breaddir(?:Sync)?\s*\(/u.test(text);
@@ -348,8 +409,11 @@ export function sourceWalkReferences(fromFile, source, present) {
       return;
     }
     if (!walksDirectories) return;
-    if (!SOURCE_ROOTS.some((root) => resolved === root || resolved.startsWith(`${root}/`))) return;
-    for (const file of filesUnderPrefix(resolved, present)) references.add(file);
+    const normalizedDir = resolved.replace(/\/+$/u, "");
+    if (!SOURCE_ROOTS.some((root) => normalizedDir.startsWith(`${root}/`))) return;
+    for (const file of filesUnderPrefix(normalizedDir, present, prefixIndex)) {
+      references.add(file);
+    }
   };
   for (const value of Object.values(bindings)) consider(value);
   for (const site of collectCallSites(text)) {
@@ -359,14 +423,26 @@ export function sourceWalkReferences(fromFile, source, present) {
   return [...references];
 }
 
+export function sourceWalkReferences(fromFile, source, present) {
+  return sourceWalkReferencesStripped(fromFile, stripComments(String(source ?? "")), present);
+}
+
 function candidateFiles(resolved) {
-  const withoutJs = resolved.replace(/\.js$/u, "");
-  const stems = resolved.endsWith(".js") && withoutJs !== resolved ? [resolved, withoutJs] : [resolved];
+  const withoutCompiledExt = resolved.replace(/\.(?:js|mjs|cjs)$/u, "");
+  const stems = withoutCompiledExt !== resolved ? [resolved, withoutCompiledExt] : [resolved];
   const files = [];
   for (const stem of stems) {
     files.push(stem);
     if (!SOURCE_FILE.test(stem)) {
-      files.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.js`, `${stem}.mjs`, `${stem}.cjs`, `${stem}.json`, `${stem}.css`);
+      files.push(
+        `${stem}.ts`,
+        `${stem}.tsx`,
+        `${stem}.js`,
+        `${stem}.mjs`,
+        `${stem}.cjs`,
+        `${stem}.json`,
+        `${stem}.css`,
+      );
     }
     files.push(
       `${stem}/index.ts`,
@@ -381,8 +457,10 @@ function candidateFiles(resolved) {
 
 export function resolveImportedPath(fromFile, specifier, present) {
   if (typeof specifier !== "string" || specifier.length === 0) return null;
-  const resolved = specifier.startsWith(".")
-    ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier)))
+  const cleaned = stripQueryAndHash(specifier);
+  if (cleaned.length === 0) return null;
+  const resolved = cleaned.startsWith(".")
+    ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), cleaned)))
     : null;
   if (!resolved || resolved.startsWith("../") || resolved.includes("/node_modules/")) return null;
   for (const candidate of candidateFiles(resolved.replace(/^\.\//u, ""))) {
@@ -442,6 +520,7 @@ export function listSourceFiles(root = PROJECT_ROOT) {
 export function buildReverseImportGraph(files, readFile) {
   const uniqueFiles = [...new Set(files)];
   const present = new Set(uniqueFiles);
+  const prefixIndex = buildPrefixIndex(uniqueFiles);
   const importers = new Map();
   const dependencyCount = new Map();
   for (const file of uniqueFiles) {
@@ -455,11 +534,12 @@ export function buildReverseImportGraph(files, readFile) {
     } catch {
       continue;
     }
+    const stripped = stripComments(String(source ?? ""));
     const dependencies = new Set([
-      ...sourcePathReferences(file, source, present),
-      ...sourceWalkReferences(file, source, present),
+      ...sourcePathReferencesStripped(file, stripped, present),
+      ...sourceWalkReferencesStripped(file, stripped, present, prefixIndex),
     ]);
-    for (const specifier of parseImportSpecifiers(source)) {
+    for (const specifier of parseImportSpecifiersStripped(stripped)) {
       const imported = resolveImportedPath(file, specifier, present);
       if (imported) dependencies.add(imported);
     }
@@ -477,6 +557,7 @@ export function buildReverseImportGraph(files, readFile) {
 const DEFAULT_READ_FILE = (file) => readFileSync(path.join(PROJECT_ROOT, file), "utf8");
 let cachedDefaultSourceFiles = null;
 let cachedDefaultE2EGraph = null;
+const cachedDefaultUnitGraphs = new Map();
 const cachedDefaultSpecLinuxActive = new Map();
 
 function getDefaultSourceFiles() {
@@ -502,7 +583,9 @@ function getE2EReverseImportGraph(sourceFiles, readFile) {
     return cachedDefaultE2EGraph;
   }
   const reader = readFile ?? DEFAULT_READ_FILE;
-  const prodFiles = (sourceFiles ?? getDefaultSourceFiles()).map(posix).filter(isProductionE2ESourceFile);
+  const prodFiles = (sourceFiles ?? getDefaultSourceFiles())
+    .map(posix)
+    .filter(isProductionE2ESourceFile);
   return buildReverseImportGraph(prodFiles, reader);
 }
 
@@ -630,7 +713,12 @@ function tokenizePlatformExpr(expr) {
       }
       if (member.value === "as") {
         // Ignore TypeScript `as ...` type assertions inside parenthesized sub-expressions.
-        while (cursor < text.length && text[cursor] !== ")" && text[cursor] !== ":" && text[cursor] !== "?") {
+        while (
+          cursor < text.length &&
+          text[cursor] !== ")" &&
+          text[cursor] !== ":" &&
+          text[cursor] !== "?"
+        ) {
           cursor += 1;
         }
         continue;
@@ -645,20 +733,32 @@ function tokenizePlatformExpr(expr) {
   return tokens;
 }
 
+function asTruthiness(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") return value.length > 0;
+  if (value === undefined) return false;
+  return UNKNOWN;
+}
+
 function kleeneNot(value) {
-  if (typeof value === "boolean") return !value;
+  const truth = asTruthiness(value);
+  if (typeof truth === "boolean") return !truth;
   return UNKNOWN;
 }
 
 function kleeneAnd(left, right) {
-  if (left === false || right === false) return false;
-  if (left === true && right === true) return true;
+  const l = asTruthiness(left);
+  const r = asTruthiness(right);
+  if (l === false || r === false) return false;
+  if (l === true && r === true) return true;
   return UNKNOWN;
 }
 
 function kleeneOr(left, right) {
-  if (left === true || right === true) return true;
-  if (left === false && right === false) return false;
+  const l = asTruthiness(left);
+  const r = asTruthiness(right);
+  if (l === true || r === true) return true;
+  if (l === false && r === false) return false;
   return UNKNOWN;
 }
 
@@ -712,16 +812,14 @@ function evaluatePlatformExpr(expr, env) {
 
   const parseEquality = () => {
     let left = parseUnary();
-    while (tokens[index]?.kind === "op" && ["===", "!==", "==", "!="].includes(tokens[index].value)) {
+    while (
+      tokens[index]?.kind === "op" &&
+      ["===", "!==", "==", "!="].includes(tokens[index].value)
+    ) {
       const op = tokens[index].value;
       index += 1;
       const right = parseUnary();
-      if (
-        left === UNKNOWN ||
-        right === UNKNOWN ||
-        isRecord(left) ||
-        isRecord(right)
-      ) {
+      if (left === UNKNOWN || right === UNKNOWN || isRecord(left) || isRecord(right)) {
         left = UNKNOWN;
       } else {
         const equal = op === "===" || op === "==" ? left === right : left !== right;
@@ -781,8 +879,10 @@ function collectPlatformBindings(strippedSource, env) {
 }
 
 function looksLikeFunctionArg(argText) {
-  return /^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/su.test(argText.trim()) ||
-    /^(?:async\s+)?function\b/u.test(argText.trim());
+  return (
+    /^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/su.test(argText.trim()) ||
+    /^(?:async\s+)?function\b/u.test(argText.trim())
+  );
 }
 
 function findCallbackBlock(text, openParen, closeParen) {
@@ -872,7 +972,11 @@ function analyzeSpecSourceForLinux(source) {
       (skip) =>
         skip.enclosingStart <= testCall.start &&
         skip.enclosingEnd >= testCall.end &&
-        !(testCall.callback && skip.pos > testCall.callback.start && skip.pos < testCall.callback.end),
+        !(
+          testCall.callback &&
+          skip.pos > testCall.callback.start &&
+          skip.pos < testCall.callback.end
+        ),
     );
     if (skippedByOuterScope) continue;
     const skippedInsideCallback =
@@ -949,7 +1053,8 @@ function sourceHasDarwinDivergence(source) {
     const condExpr = text.slice(openParen + 1, closeParen);
     const onLinux = evaluatePlatformExpr(condExpr, linuxEnv);
     const onDarwin = evaluatePlatformExpr(condExpr, darwinHostedEnv);
-    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin) continue;
+    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin)
+      continue;
     if (onDarwin === true && onLinux === false) return true;
     // `onLinux === true && onDarwin === false`: check for `else` branch or bare `return;` aborting test early on Linux.
     const afterCond = skipSpace(text, closeParen + 1);
@@ -981,7 +1086,11 @@ function sourceHasDarwinDivergence(source) {
     const spreadExpr = text.slice(openParen + 1, closeParen);
     const onLinux = evaluatePlatformExpr(spreadExpr, linuxEnv);
     const onDarwin = evaluatePlatformExpr(spreadExpr, darwinHostedEnv);
-    if (onLinux?.emptyCollection === true && onDarwin !== UNKNOWN && onDarwin?.emptyCollection !== true) {
+    if (
+      onLinux?.emptyCollection === true &&
+      onDarwin !== UNKNOWN &&
+      onDarwin?.emptyCollection !== true
+    ) {
       return true;
     }
   }
@@ -991,7 +1100,11 @@ function sourceHasDarwinDivergence(source) {
 
 export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
   const spec = posix(specFile).replace(/^tests\/e2e\//u, "");
-  if (!spec.endsWith(".spec.ts") || spec.endsWith(".live.spec.ts") || spec === "diagnostics-production.spec.ts") {
+  if (
+    !spec.endsWith(".spec.ts") ||
+    spec.endsWith(".live.spec.ts") ||
+    spec === "diagnostics-production.spec.ts"
+  ) {
     return false;
   }
   const specPath = `tests/e2e/${spec}`;
@@ -1001,11 +1114,14 @@ export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
 
   const companionPaths = new Set([`tests/e2e/${spec.slice(0, -".spec.ts".length)}-native.ts`]);
   const specDir = path.posix.dirname(specPath);
-  for (const match of stripComments(specSource).matchAll(/["'`]([^"'`\s$]*-native\.(?:ts|mts|mjs|js))["'`]/gu)) {
+  for (const match of stripComments(specSource).matchAll(
+    /["'`]([^"'`\s$]*-native\.(?:ts|mts|mjs|js))["'`]/gu,
+  )) {
     const ref = match[1];
-    const resolved = ref.startsWith(".") || !ref.startsWith("tests/")
-      ? posix(path.posix.normalize(path.posix.join(specDir, ref)))
-      : posix(path.posix.normalize(ref));
+    const resolved =
+      ref.startsWith(".") || !ref.startsWith("tests/")
+        ? posix(path.posix.normalize(path.posix.join(specDir, ref)))
+        : posix(path.posix.normalize(ref));
     companionPaths.add(resolved);
   }
   for (const companion of companionPaths) {
@@ -1013,6 +1129,290 @@ export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
     if (companionSource !== null && sourceHasDarwinDivergence(companionSource)) return true;
   }
   return false;
+}
+
+function extractIfBranch(text, closeParen) {
+  const afterCond = skipSpace(text, closeParen + 1);
+  let bodyText = "";
+  let afterBody = afterCond;
+  if (text[afterCond] === "{") {
+    const closeBrace = findMatchingDelimiter(text, afterCond);
+    if (closeBrace !== -1) {
+      bodyText = text.slice(afterCond + 1, closeBrace);
+      afterBody = skipSpace(text, closeBrace + 1);
+    }
+  } else {
+    const semi = text.indexOf(";", afterCond);
+    if (semi !== -1) {
+      bodyText = text.slice(afterCond, semi + 1);
+      afterBody = skipSpace(text, semi + 1);
+    }
+  }
+  let elseBodyText = "";
+  const hasElse = /^else\b/u.test(text.slice(afterBody));
+  if (hasElse) {
+    const afterElse = skipSpace(text, afterBody + 4);
+    if (text[afterElse] === "{") {
+      const closeBrace = findMatchingDelimiter(text, afterElse);
+      if (closeBrace !== -1) {
+        elseBodyText = text.slice(afterElse + 1, closeBrace);
+      }
+    } else {
+      const semi = text.indexOf(";", afterElse);
+      if (semi !== -1) {
+        elseBodyText = text.slice(afterElse, semi + 1);
+      }
+    }
+  }
+  return { bodyText, hasElse, elseBodyText };
+}
+
+function branchHasTestEffect(bodyText) {
+  return /\b(?:assert|expect|throw)\b/u.test(bodyText) || /\.skip\s*\(/u.test(bodyText);
+}
+
+function collectStringRanges(text) {
+  const ranges = [];
+  for (let cursor = 0; cursor < text.length; ) {
+    const ch = text[cursor];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const end = skipStringLiteral(text, cursor);
+      ranges.push([cursor, end]);
+      cursor = end;
+      continue;
+    }
+    cursor += 1;
+  }
+  return ranges;
+}
+
+function isInsideRanges(index, ranges) {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [start, end] = ranges[mid];
+    if (index < start) hi = mid - 1;
+    else if (index >= end) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function unitSourceHasDarwinDivergence(source) {
+  const text = stripComments(String(source ?? ""));
+  const stringRanges = collectStringRanges(text);
+  const linuxEnv = { platform: "linux", hostEnv: {} };
+  linuxEnv.bindings = collectPlatformBindings(text, linuxEnv);
+  const darwinHostedEnv = { platform: "darwin", hostEnv: {} };
+  darwinHostedEnv.bindings = collectPlatformBindings(text, darwinHostedEnv);
+
+  // 1. Node test options `{ skip: <expr> }` that skip on Linux while running on darwin.
+  for (const match of text.matchAll(/\bskip\s*:/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    let cursor = skipSpace(text, match.index + match[0].length);
+    const start = cursor;
+    let depth = 0;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === '"' || ch === "'" || ch === "`") {
+        cursor = skipStringLiteral(text, cursor);
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        depth += 1;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (ch === "," && depth === 0) {
+        break;
+      }
+      cursor += 1;
+    }
+    const skipExpr = text.slice(start, cursor).trim();
+    if (!skipExpr) continue;
+    const onLinux = asTruthiness(evaluatePlatformExpr(skipExpr, linuxEnv));
+    const onDarwin = asTruthiness(evaluatePlatformExpr(skipExpr, darwinHostedEnv));
+    if (onLinux === true && onDarwin !== true) return true;
+  }
+
+  // 2. APFS / case-insensitive volume skips and `if (...)` branches that diverge on darwin.
+  for (const match of text.matchAll(/\bif\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const condExpr = text.slice(openParen + 1, closeParen);
+    const { bodyText, hasElse, elseBodyText } = extractIfBranch(text, closeParen);
+
+    if (
+      /\bcaseInsensitive\s*\(/u.test(condExpr) &&
+      (/\.skip\s*\(/u.test(bodyText) || /\breturn\s*;/u.test(bodyText))
+    ) {
+      return true;
+    }
+
+    const onLinux = evaluatePlatformExpr(condExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(condExpr, darwinHostedEnv);
+    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin) {
+      continue;
+    }
+    if (onDarwin === true && onLinux === false) {
+      if (branchHasTestEffect(bodyText)) {
+        return true;
+      }
+      continue;
+    }
+    // `onLinux === true && onDarwin === false`: skip/return aborting on Linux, or `else` with darwin assertions.
+    if (
+      /\.skip\s*\(/u.test(bodyText) ||
+      /\breturn\s*;/u.test(bodyText) ||
+      (hasElse && branchHasTestEffect(elseBodyText))
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Any spread `...(cond ? a : b)` that omits array items or object assertions on Linux while keeping them on darwin.
+  for (const match of text.matchAll(/\.\.\.\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const spreadExpr = text.slice(openParen + 1, closeParen);
+    const onLinux = evaluatePlatformExpr(spreadExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(spreadExpr, darwinHostedEnv);
+    if (
+      onLinux?.emptyCollection === true &&
+      onDarwin !== UNKNOWN &&
+      onDarwin?.emptyCollection !== true
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isDarwinDivergentUnitTest(testFile, { readFile } = {}) {
+  const normalized = posix(testFile);
+  const source = readSpecText(normalized, readFile);
+  if (source === null) return false;
+  return unitSourceHasDarwinDivergence(source);
+}
+
+export function unitTestHasDarwinPlatformBranch(testFile, { readFile } = {}) {
+  const normalized = posix(testFile);
+  const source = readSpecText(normalized, readFile);
+  if (source === null) return false;
+  if (unitSourceHasDarwinDivergence(source)) return true;
+  const text = stripComments(source);
+  return /\bprocess\.platform\s*(?:===|!==|==|!=)\s*["'`]darwin["'`]|["'`]darwin["'`]\s*(?:===|!==|==|!=)\s*process\.platform\b/u.test(
+    text,
+  );
+}
+
+function unitSourceHasLinuxPlatformBranch(source) {
+  const text = stripComments(String(source ?? ""));
+  const stringRanges = collectStringRanges(text);
+  const linuxEnv = { platform: "linux", hostEnv: {} };
+  linuxEnv.bindings = collectPlatformBindings(text, linuxEnv);
+  const darwinEnv = { platform: "darwin", hostEnv: {} };
+  darwinEnv.bindings = collectPlatformBindings(text, darwinEnv);
+
+  // 1. Node test options `{ skip: <expr> }` that skip on darwin while running on linux.
+  for (const match of text.matchAll(/\bskip\s*:/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    let cursor = skipSpace(text, match.index + match[0].length);
+    const start = cursor;
+    let depth = 0;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === '"' || ch === "'" || ch === "`") {
+        cursor = skipStringLiteral(text, cursor);
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        depth += 1;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (ch === "," && depth === 0) {
+        break;
+      }
+      cursor += 1;
+    }
+    const skipExpr = text.slice(start, cursor).trim();
+    if (!skipExpr) continue;
+    const onLinux = asTruthiness(evaluatePlatformExpr(skipExpr, linuxEnv));
+    const onDarwin = asTruthiness(evaluatePlatformExpr(skipExpr, darwinEnv));
+    if (onDarwin === true && onLinux !== true) return true;
+  }
+
+  // 2. `if (...)` branches that assert on linux or in the non-darwin else branch.
+  for (const match of text.matchAll(/\bif\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const condExpr = text.slice(openParen + 1, closeParen);
+    const { bodyText, hasElse, elseBodyText } = extractIfBranch(text, closeParen);
+    const onLinux = evaluatePlatformExpr(condExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(condExpr, darwinEnv);
+    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin) {
+      continue;
+    }
+    if (onLinux === true && onDarwin === false) {
+      if (branchHasTestEffect(bodyText)) {
+        return true;
+      }
+      continue;
+    }
+    if (onLinux === false && onDarwin === true) {
+      if (hasElse && branchHasTestEffect(elseBodyText)) {
+        return true;
+      }
+    }
+  }
+
+  // 3. Spreads that omit items on darwin while keeping them on linux.
+  for (const match of text.matchAll(/\.\.\.\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const spreadExpr = text.slice(openParen + 1, closeParen);
+    const onLinux = evaluatePlatformExpr(spreadExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(spreadExpr, darwinEnv);
+    if (
+      onDarwin?.emptyCollection === true &&
+      onLinux !== UNKNOWN &&
+      onLinux?.emptyCollection !== true
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function unitTestHasLinuxPlatformBranch(testFile, { readFile } = {}) {
+  const normalized = posix(testFile);
+  const source = readSpecText(normalized, readFile);
+  if (source === null) return false;
+  if (unitSourceHasLinuxPlatformBranch(source)) return true;
+  const text = stripComments(source);
+  return /\bprocess\.platform\s*(?:===|!==|==|!=)\s*["'`]linux["'`]|["'`]linux["'`]\s*(?:===|!==|==|!=)\s*process\.platform\b/u.test(
+    text,
+  );
 }
 
 // Prose documents (docs/*.md, README.md and the like) feed no import graph.
@@ -1025,42 +1425,268 @@ function withoutSafeDocumentation(changed) {
   return kept.length > 0 ? kept : changed;
 }
 
-export function selectRelatedUnitFiles({
-  changedPaths,
-  testFiles,
-  sourceFiles,
-  readFile,
-} = {}) {
-  const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
+const IPC_CONTRACT_TEST = "main/handlers/ipc-contract.test.ts";
+
+// Built-in unit ownership rules for out-of-band bundles, workers whose built
+// filename differs from source, dynamically loaded fixtures, secondary preloads,
+// and secondary window entrypoints. Unowned bootstrap files, ambient type
+// declarations, and unmapped source files intentionally stay absent so pull
+// requests fall back to the full unit suite.
+const UNIT_OWNERSHIP_RULES = Object.freeze([
+  {
+    prefix: "main/services/browser/grab-runtime/",
+    owners: [
+      "renderer/shared/browser-element-grab.test.ts",
+      "renderer/components/grabbed-element-chip.test.tsx",
+      "renderer/components/composer-browser-grab.test.tsx",
+    ],
+  },
+  {
+    prefix: "main/services/local-speech-worker.ts",
+    owners: [
+      "main/services/local-speech-worker-host.test.ts",
+      "main/services/local-speech-worker-core.test.ts",
+    ],
+  },
+  {
+    prefix: "main/services/pi-vcc/worker.ts",
+    owners: ["main/services/pi-vcc/vcc.test.ts"],
+  },
+  {
+    prefix: "main/services/subagents/subagent-inference-worker-bootstrap.ts",
+    owners: ["main/services/subagents/subagent-inference-process-core.test.ts"],
+  },
+  {
+    prefix: "main/services/fixtures/",
+    owners: ["main/services/web-search-adapter-test-support.ts"],
+  },
+  {
+    prefix: "main/services/bot-computers/fixtures/",
+    owners: ["main/services/bot-computers/lume-output.test.ts"],
+  },
+  {
+    prefix: "renderer/assets/devices/models/sources.json",
+    owners: ["renderer/lib/device-3d/bundled-models.test.ts"],
+  },
+  {
+    prefix: "renderer/preload-pill.ts",
+    owners: ["renderer/pill-preload-channels.test.ts", "main/windows/pill-window-security.test.ts"],
+  },
+  {
+    prefix: "renderer/preload-quick-chat.ts",
+    owners: [
+      "renderer/quick-chat-preload-channels.test.ts",
+      "main/windows/quick-chat-window-core.test.ts",
+    ],
+  },
+  {
+    prefix: "renderer/preload-bot-bubbles.ts",
+    owners: [
+      "renderer/bot-bubbles-preload-channels.test.ts",
+      "main/windows/bot-bubbles-window-security.test.ts",
+    ],
+  },
+  {
+    prefix: "renderer/quick-chat/main.tsx",
+    owners: ["renderer/quick-chat/floating-chat-app.test.tsx"],
+  },
+  {
+    prefix: "renderer/pill/main.tsx",
+    owners: ["renderer/pill/pill-app.test.tsx"],
+  },
+  {
+    prefix: "renderer/bot-bubbles/main.tsx",
+    owners: [
+      "renderer/bot-bubbles/bot-bubble-heads.test.tsx",
+      "renderer/bot-bubbles/overlay-transition.test.tsx",
+    ],
+  },
+]);
+
+const UNIT_EXACT_OWNERS = new Map(
+  UNIT_OWNERSHIP_RULES.filter((rule) => !rule.prefix.endsWith("/")).map((rule) => [
+    rule.prefix,
+    rule.owners,
+  ]),
+);
+const UNIT_PREFIX_OWNERS = UNIT_OWNERSHIP_RULES.filter((rule) => rule.prefix.endsWith("/"));
+
+function isDesktopSourcePath(file) {
+  return file.startsWith("main/") || file.startsWith("renderer/");
+}
+
+function isIpcContractOwnedNormalized(normalized) {
+  return (
+    normalized.startsWith("main/handlers/") ||
+    normalized === "renderer/preload.ts" ||
+    normalized === "renderer/preload-attachments.ts" ||
+    normalized === "renderer/lib/ipc.ts" ||
+    normalized === "renderer/lib/ipc-voice.ts" ||
+    /^renderer\/lib\/ipc-[^/]+\.ts$/u.test(normalized) ||
+    normalized === "renderer/lib/bot-peers-api.ts"
+  );
+}
+
+export function isIpcContractOwnedPath(file) {
+  return isIpcContractOwnedNormalized(posix(file));
+}
+
+function isSupplementalUnitTestNormalized(testPath, changedPath) {
+  if (changedPath === testPath) return false;
+  if (isDesktopSourcePath(changedPath)) {
+    if (testPath.startsWith("scripts/")) return true;
+    if (testPath === IPC_CONTRACT_TEST && !isIpcContractOwnedNormalized(changedPath)) return true;
+  }
+  return false;
+}
+
+export function isSupplementalUnitTest(testFile, changedFile) {
+  return isSupplementalUnitTestNormalized(posix(testFile), posix(changedFile));
+}
+
+function getBuiltInUnitOwners(file, present, testSet, ownersCache) {
+  let cached = ownersCache.get(file);
+  if (cached !== undefined) return cached;
+  let owners = null;
+  const exact = UNIT_EXACT_OWNERS.get(file);
+  if (exact) {
+    for (const owner of exact) {
+      if (present.has(owner) || testSet.has(owner)) {
+        if (!owners) owners = [];
+        owners.push(owner);
+      }
+    }
+  }
+  for (const rule of UNIT_PREFIX_OWNERS) {
+    if (!file.startsWith(rule.prefix)) continue;
+    for (const owner of rule.owners) {
+      if (present.has(owner) || testSet.has(owner)) {
+        if (!owners) owners = [];
+        owners.push(owner);
+      }
+    }
+  }
+  if (isIpcContractOwnedNormalized(file) && testSet.has(IPC_CONTRACT_TEST)) {
+    if (!owners) owners = [];
+    owners.push(IPC_CONTRACT_TEST);
+  }
+  cached = owners ?? EMPTY_LIST;
+  ownersCache.set(file, cached);
+  return cached;
+}
+
+const EMPTY_LIST = Object.freeze([]);
+const cachedNormalizedTests = new WeakMap();
+
+function normalizeTestFiles(testFiles) {
+  if (Array.isArray(testFiles) && Object.isFrozen(testFiles)) {
+    const cached = cachedNormalizedTests.get(testFiles);
+    if (cached) return cached;
+    const tests = [...new Set(testFiles.map(posix))];
+    const entry = { tests, testSet: new Set(tests), cacheKey: tests.join("\0") };
+    cachedNormalizedTests.set(testFiles, entry);
+    return entry;
+  }
   const tests = [...new Set((testFiles ?? []).map(posix))];
+  return { tests, testSet: new Set(tests), cacheKey: null };
+}
+
+function getUnitReverseImportGraph(sourceFiles, tests, readFile, cacheKey = null) {
+  const usingDefaults =
+    (sourceFiles === undefined || sourceFiles === cachedDefaultSourceFiles) &&
+    (readFile === undefined || readFile === DEFAULT_READ_FILE);
+  if (usingDefaults) {
+    const resolvedKey = cacheKey ?? tests.join("\0");
+    let graph = cachedDefaultUnitGraphs.get(resolvedKey);
+    if (!graph) {
+      const graphFiles = [...new Set([...getDefaultSourceFiles(), ...tests])];
+      graph = buildReverseImportGraph(graphFiles, DEFAULT_READ_FILE);
+      graph.builtInOwnersCache = new Map();
+      cachedDefaultUnitGraphs.set(resolvedKey, graph);
+    }
+    return graph;
+  }
+  const reader = readFile ?? DEFAULT_READ_FILE;
+  const graphFiles = [
+    ...new Set([...(sourceFiles ?? getDefaultSourceFiles()).map(posix), ...tests]),
+  ];
+  const graph = buildReverseImportGraph(graphFiles, reader);
+  graph.builtInOwnersCache = new Map();
+  return graph;
+}
+
+export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, readFile } = {}) {
+  const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
+  const { tests, testSet, cacheKey } = normalizeTestFiles(testFiles);
   if (changed.length === 0) return { mode: "all", reason: "invalid-path-list", files: tests };
   if (changed.some((file) => requiresFullUnit(file))) {
     return { mode: "all", reason: "infrastructure", files: tests };
   }
-  if (changed.some((file) => !isScannedPath(file) && !tests.includes(file))) {
+  if (changed.some((file) => !isScannedPath(file) && !testSet.has(file))) {
     return { mode: "all", reason: "unmapped-path", files: tests };
   }
 
-  const graphFiles = [...new Set([...(sourceFiles ?? []), ...tests])];
-  const { present, importers } = buildReverseImportGraph(graphFiles, readFile);
-  const reachable = new Set();
-  const queue = [];
-  for (const file of changed) {
-    if (!present.has(file) && !tests.includes(file)) {
+  const { present, importers, builtInOwnersCache } = getUnitReverseImportGraph(
+    sourceFiles,
+    tests,
+    readFile,
+    cacheKey,
+  );
+  const selectedBehavioral = new Set();
+  const selectedSupplemental = new Set();
+  let hasDesktopSourceEdit = false;
+
+  for (const changedFile of changed) {
+    if (!present.has(changedFile) && !testSet.has(changedFile)) {
       return { mode: "all", reason: "unmapped-path", files: tests };
     }
-    queue.push(file);
-    for (const companion of companionTestFiles(file, present)) queue.push(companion);
-  }
-  while (queue.length > 0) {
-    const file = queue.pop();
-    if (reachable.has(file)) continue;
-    reachable.add(file);
-    for (const importer of importers.get(file) ?? []) queue.push(importer);
+    if (isDesktopSourcePath(changedFile) && !TEST_FILE.test(changedFile)) {
+      hasDesktopSourceEdit = true;
+    }
+
+    const reachable = new Set();
+    const queue = [];
+    const enqueue = (node) => {
+      if (!reachable.has(node)) {
+        reachable.add(node);
+        queue.push(node);
+      }
+    };
+    enqueue(changedFile);
+    for (const companion of companionTestFiles(changedFile, present)) enqueue(companion);
+    while (queue.length > 0) {
+      const current = queue.pop();
+      for (const owner of getBuiltInUnitOwners(current, present, testSet, builtInOwnersCache)) {
+        enqueue(owner);
+      }
+      for (const importer of importers.get(current) ?? EMPTY_LIST) enqueue(importer);
+    }
+
+    let behavioralCount = 0;
+    for (const candidate of reachable) {
+      if (!testSet.has(candidate)) continue;
+      if (isSupplementalUnitTestNormalized(candidate, changedFile)) {
+        selectedSupplemental.add(candidate);
+      } else {
+        selectedBehavioral.add(candidate);
+        behavioralCount += 1;
+      }
+    }
+    if (behavioralCount === 0) {
+      return { mode: "all", reason: "unmapped-path", files: tests };
+    }
   }
 
-  const files = tests.filter((file) => reachable.has(file) || changed.includes(file)).sort();
-  if (files.length === 0) return { mode: "all", reason: "unmapped-path", files: tests };
+  if (hasDesktopSourceEdit && testSet.has(IPC_CONTRACT_TEST)) {
+    selectedSupplemental.add(IPC_CONTRACT_TEST);
+  }
+
+  const selectedUnion = new Set(selectedBehavioral);
+  for (const file of selectedSupplemental) selectedUnion.add(file);
+  const files = [...selectedUnion].sort();
+  if (selectedBehavioral.size === 0 || files.length === 0) {
+    return { mode: "all", reason: "unmapped-path", files: tests };
+  }
   return { mode: "related", reason: "related", files };
 }
 
@@ -1137,12 +1763,7 @@ export function selectRelatedE2ESpecs({
   return { mode: "related", reason: "related", specs: specsSelected };
 }
 
-export function selectRelatedCli({
-  changedPaths,
-  testFiles,
-  sourceFiles,
-  readFile,
-} = {}) {
+export function selectRelatedCli({ changedPaths, testFiles, sourceFiles, readFile } = {}) {
   const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const tests = [...new Set((testFiles ?? []).map(posix))];
   if (changed.length === 0) return { run: true, reason: "invalid-path-list" };
@@ -1192,7 +1813,8 @@ export function selectReachableTests({
   const specMap = map ?? readE2ESpecMap();
   if (eventName !== "pull_request") {
     return {
-      reason: eventName === "push" || eventName === "merge_group" ? "forced-full" : "non-pull-request",
+      reason:
+        eventName === "push" || eventName === "merge_group" ? "forced-full" : "non-pull-request",
       unit: { mode: "all", reason: "forced-full", files: testFiles ?? [] },
       e2e: { mode: "all", reason: "forced-full", specs: hostedRunnableSpecs(specs ?? [], specMap) },
       cli: { run: true, reason: "forced-full" },
@@ -1202,8 +1824,19 @@ export function selectReachableTests({
   const sources = sourceFiles ?? getDefaultSourceFiles();
   return {
     reason: "related",
-    unit: selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles: sources, readFile: reader }),
-    e2e: selectRelatedE2ESpecs({ changedPaths, specs, sourceFiles: sources, readFile: reader, map: specMap }),
+    unit: selectRelatedUnitFiles({
+      changedPaths,
+      testFiles,
+      sourceFiles: sources,
+      readFile: reader,
+    }),
+    e2e: selectRelatedE2ESpecs({
+      changedPaths,
+      specs,
+      sourceFiles: sources,
+      readFile: reader,
+      map: specMap,
+    }),
     cli: selectRelatedCli({ changedPaths, testFiles, sourceFiles: sources, readFile: reader }),
   };
 }
@@ -1226,11 +1859,18 @@ export function planMacE2E({
 } = {}) {
   if (desktop !== true) return { run: false, scope: "none", shards: [], specs: [] };
   if (eventName !== "pull_request") {
-    if (!Number.isInteger(shardCount) || shardCount < 1) throw new Error("Invalid macOS E2E shard count");
-    return { run: true, scope: "all", shards: Array.from({ length: shardCount }, (_, index) => index + 1), specs: [] };
+    if (!Number.isInteger(shardCount) || shardCount < 1)
+      throw new Error("Invalid macOS E2E shard count");
+    return {
+      run: true,
+      scope: "all",
+      shards: Array.from({ length: shardCount }, (_, index) => index + 1),
+      specs: [],
+    };
   }
   const maxShards = shardCount ?? E2E_SHARD_COUNT;
-  if (!Number.isInteger(maxShards) || maxShards < 1) throw new Error("Invalid macOS E2E shard count");
+  if (!Number.isInteger(maxShards) || maxShards < 1)
+    throw new Error("Invalid macOS E2E shard count");
   const hostOnly = new Set(map.hostOnly ?? []);
   const wanted = new Set(Array.isArray(e2e?.specs) ? e2e.specs : []);
   const specs = (map.macos ?? []).filter((file) => !hostOnly.has(file) && wanted.has(file));
@@ -1240,10 +1880,58 @@ export function planMacE2E({
     specs.map((file) => [file, specWeight(file, weightOverrides, fallback, defaultSeconds)]),
   );
   const plannedSeconds = specs.reduce((total, file) => total + plannedWeights[file], 0);
-  const count = Math.min(maxShards, Math.max(1, Math.ceil(plannedSeconds / MACOS_E2E_SHARD_BUDGET_SECONDS)));
+  const count = Math.min(
+    maxShards,
+    Math.max(1, Math.ceil(plannedSeconds / MACOS_E2E_SHARD_BUDGET_SECONDS)),
+  );
   return {
     run: true,
     scope: "macos",
+    shards: Array.from({ length: count }, (_, index) => index + 1),
+    specs,
+    weights: plannedWeights,
+  };
+}
+
+// Size Linux E2E shards dynamically from the selected specs and recorded Linux
+// timings: narrow PRs run on 1-3 Ubuntu runners instead of booting empty shards,
+// while full PRs and main runs scale up to LINUX_E2E_MAX_SHARDS (8) to keep each
+// shard near the 550s net budget.
+export function planLinuxE2E({
+  desktop,
+  linux,
+  e2e,
+  shardCount = LINUX_E2E_MAX_SHARDS,
+  weights,
+  recorded,
+  fallback = FILE_SECONDS,
+  defaultSeconds = DEFAULT_SPEC_SECONDS,
+} = {}) {
+  if (desktop !== true && linux !== true) {
+    return { run: false, scope: "none", shards: [], specs: [] };
+  }
+  const maxShards = shardCount ?? LINUX_E2E_MAX_SHARDS;
+  if (!Number.isInteger(maxShards) || maxShards < 1) {
+    throw new Error("Invalid Linux E2E shard count");
+  }
+  const specs = deterministicSpecs(Array.isArray(e2e?.specs) ? e2e.specs : []);
+  const scope = e2e?.mode === "related" ? "related" : "all";
+  if (specs.length === 0) {
+    return { run: true, scope, shards: [1], specs: [], weights: {} };
+  }
+  const weightOverrides = recorded ?? weights ?? {};
+  const plannedWeights = Object.fromEntries(
+    specs.map((file) => [file, specWeight(file, weightOverrides, fallback, defaultSeconds)]),
+  );
+  const plannedSeconds = specs.reduce((total, file) => total + plannedWeights[file], 0);
+  const count = Math.min(
+    maxShards,
+    specs.length,
+    Math.max(1, Math.ceil(plannedSeconds / LINUX_E2E_SHARD_BUDGET_SECONDS)),
+  );
+  return {
+    run: true,
+    scope,
     shards: Array.from({ length: count }, (_, index) => index + 1),
     specs,
     weights: plannedWeights,

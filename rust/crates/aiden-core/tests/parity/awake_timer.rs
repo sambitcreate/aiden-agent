@@ -1,5 +1,6 @@
-//! Cases of `main/services/awake-timer.test.ts` that main added in #1146; the TypeScript in this tree does not have
-//! them yet, so they carry `rust-only` with main's title until it lands.
+//! Cases of `main/services/awake-timer.test.ts` that main added in #1146.
+//!
+//! port-of: main/services/awake-timer.test.ts
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -94,7 +95,7 @@ impl Bench {
     }
 }
 
-/// rust-only: #1146: detectTimerOverrun and isTimerOverrun ignore jitter within threshold and flag sleep jumps
+/// ts: detectTimerOverrun and isTimerOverrun ignore jitter within threshold and flag sleep jumps
 #[test]
 fn overrun_ignores_jitter_within_threshold_and_flags_sleep_jumps() {
     let threshold = i64::try_from(DEFAULT_AWAKE_TIMER_OVERRUN_THRESHOLD_MS).unwrap();
@@ -107,7 +108,7 @@ fn overrun_ignores_jitter_within_threshold_and_flags_sleep_jumps() {
     assert!(!is_timer_overrun(-5_000, 15_000, threshold));
 }
 
-/// rust-only: #1146: setAwakeTimeout slices long timeouts and excludes OS sleep overruns from awake budget
+/// ts: setAwakeTimeout slices long timeouts and excludes OS sleep overruns from awake budget
 #[test]
 fn slices_long_timeouts_and_excludes_sleep_from_the_awake_budget() {
     let bench = Bench::default();
@@ -127,7 +128,7 @@ fn slices_long_timeouts_and_excludes_sleep_from_the_awake_budget() {
     assert!(bench.live().is_empty());
 }
 
-/// rust-only: #1146: setAwakeTimeout does not fire on wake even if sleep happens during the final slice
+/// ts: setAwakeTimeout does not fire on wake even if sleep happens during the final slice
 #[test]
 fn does_not_fire_on_wake_when_sleep_happens_during_the_final_slice() {
     let bench = Bench::default();
@@ -140,7 +141,7 @@ fn does_not_fire_on_wake_when_sleep_happens_during_the_final_slice() {
     assert_eq!(bench.fired(), 1);
 }
 
-/// rust-only: #1146: setAwakeTimeout still counts the budget when every slice fires 5s late
+/// ts: setAwakeTimeout still counts the budget when every slice fires 5s late
 #[test]
 fn still_counts_the_budget_when_every_slice_fires_5s_late() {
     let bench = Bench::default();
@@ -152,7 +153,7 @@ fn still_counts_the_budget_when_every_slice_fires_5s_late() {
     assert_eq!(bench.fired(), 1, "60 s of 20 s slices ends on the third");
 }
 
-/// rust-only: #1146: setAwakeTimeout wall-only fallback still makes progress under sustained overrun lateness
+/// ts: setAwakeTimeout wall-only fallback still makes progress under sustained overrun lateness
 #[test]
 fn wall_only_fallback_still_makes_progress_under_sustained_overrun_lateness() {
     let bench = Bench::default();
@@ -165,7 +166,7 @@ fn wall_only_fallback_still_makes_progress_under_sustained_overrun_lateness() {
     assert_eq!(bench.fired(), 1);
 }
 
-/// rust-only: #1146: setAwakeTimeout counts late-but-within-jitter elapsed time
+/// ts: setAwakeTimeout counts late-but-within-jitter elapsed time
 #[test]
 fn counts_late_but_within_jitter_elapsed_time() {
     let bench = Bench::default();
@@ -174,7 +175,7 @@ fn counts_late_but_within_jitter_elapsed_time() {
     assert_eq!(bench.fired(), 1);
 }
 
-/// rust-only: #1146: setAwakeTimeout uses monotonic elapsed time across a wall-clock step
+/// ts: setAwakeTimeout uses monotonic elapsed time across a wall-clock step
 #[test]
 fn uses_monotonic_elapsed_time_across_a_wall_clock_step() {
     let bench = Bench::default();
@@ -186,7 +187,7 @@ fn uses_monotonic_elapsed_time_across_a_wall_clock_step() {
     assert_eq!(bench.fired(), 1);
 }
 
-/// rust-only: #1146: setAwakeTimeout cancel stops re-arming and prevents callback execution
+/// ts: setAwakeTimeout cancel stops re-arming and prevents callback execution
 #[test]
 fn cancel_stops_re_arming_and_prevents_callback_execution() {
     let bench = Bench::default();

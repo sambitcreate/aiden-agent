@@ -1373,7 +1373,7 @@ fn picture_hashes_read_once_per_transcript() {
     assert!(image_hashes(r#""sha256": "short""#).is_empty());
 }
 
-/// rust-only: main v0.74's "a spent scan budget still measures every chat and marks skipped Git probes unchecked"
+/// ts: a spent scan budget still measures every chat and marks skipped Git probes unchecked
 #[tokio::test]
 async fn spent_scan_budget_still_measures_every_chat_and_marks_skipped_git_unchecked() {
     let mut files: HashMap<String, usize> = (0..20).map(|i| (format!("logs/{i}.log"), 10)).collect();
@@ -1400,7 +1400,7 @@ async fn spent_scan_budget_still_measures_every_chat_and_marks_skipped_git_unche
     h.service.dispose().await;
 }
 
-/// rust-only: main v0.74's "a time budget expiring during the batch Git probe aborts its signal deterministically"
+/// ts: a time budget expiring during the batch Git probe aborts its signal deterministically
 #[tokio::test]
 async fn time_budget_expiring_during_the_git_probe_leaves_the_worktrees_unchecked() {
     let h = make_harness(HarnessOptions {
@@ -1418,7 +1418,7 @@ async fn time_budget_expiring_during_the_git_probe_leaves_the_worktrees_unchecke
     h.service.dispose().await;
 }
 
-/// rust-only: main v0.74's "a failed interior batch Git probe stays unknown-git-state without dropping neighbours"
+/// ts: a failed interior batch Git probe stays unknown-git-state without dropping neighbours
 #[tokio::test]
 async fn failed_interior_git_probe_stays_unknown_without_dropping_neighbours() {
     let h = make_harness(HarnessOptions {
@@ -1437,7 +1437,7 @@ async fn failed_interior_git_probe_stays_unknown_without_dropping_neighbours() {
     h.service.dispose().await;
 }
 
-/// rust-only: main v0.74's "transcript reads are bounded by in-flight bytes as well as concurrency"
+/// ts: transcript reads are bounded by in-flight bytes as well as concurrency
 #[tokio::test]
 async fn transcript_reads_are_bounded_by_count_and_by_bytes() {
     for (bytes, most) in [(1_000, 16), (4 * 1024 * 1024, 4)] {

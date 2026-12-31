@@ -25,8 +25,19 @@ import {
   type DesignMdTokenWire,
 } from "./design-tokens.js";
 
-export type TypographyPart = "fontSize" | "lineHeight" | "letterSpacing" | "fontWeight" | "fontFamily";
-export type CodeDrift = { token: string; designValue: string; cssVar: string; liveValue: string; frames: string[] };
+export type TypographyPart =
+  | "fontSize"
+  | "lineHeight"
+  | "letterSpacing"
+  | "fontWeight"
+  | "fontFamily";
+export type CodeDrift = {
+  token: string;
+  designValue: string;
+  cssVar: string;
+  liveValue: string;
+  frames: string[];
+};
 
 export const DRIFT_LIMITS = { drifts: 40 } as const;
 
@@ -37,7 +48,13 @@ const TYPOGRAPHY_PREFIX: Record<TypographyPart, string> = {
   fontWeight: "--font-weight-",
   fontFamily: "--font-",
 };
-const PARTS: readonly TypographyPart[] = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"];
+const PARTS: readonly TypographyPart[] = [
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+];
 
 function dashed(name: string): string {
   return name.replace(/\./gu, "-");
@@ -89,13 +106,17 @@ function comparable(
     }
     case "lineHeight": {
       const factor = tokenUnitless(value);
-      if (factor !== null) return levelSize === null ? null : { px: Math.round(factor * levelSize * 100) / 100 };
+      if (factor !== null)
+        return levelSize === null ? null : { px: Math.round(factor * levelSize * 100) / 100 };
       const px = tokenLengthPx(value, root, levelSize !== null ? { em: levelSize } : {});
       return px === null ? null : { px };
     }
     case "letterSpacing": {
       if (value.trim().toLowerCase() === "normal") return { px: 0 };
-      const px = tokenLengthPx(value, root, { negative: true, ...(levelSize !== null ? { em: levelSize } : {}) });
+      const px = tokenLengthPx(value, root, {
+        negative: true,
+        ...(levelSize !== null ? { em: levelSize } : {}),
+      });
       return px === null ? null : { px };
     }
     case "fontWeight": {
@@ -138,19 +159,24 @@ export function codeDrifts(input: {
     if (!claimed.has(entry.name)) claimed.set(entry.name, entry);
   };
   // DESIGN.md is untrusted (S11): names and values are compared and shown single-line.
-  const tokens = cleanDesignMdTokens(input.tokens).filter((token) => /^(?:colors|rounded|spacing|typography)\./u.test(token.path));
+  const tokens = cleanDesignMdTokens(input.tokens).filter((token) =>
+    /^(?:colors|rounded|spacing|typography)\./u.test(token.path),
+  );
   // The scheme group goes first, for the bare names only.
   const group = `colors.${input.scheme}.`;
   for (const token of tokens) {
     if (token.path.startsWith(group) && token.kind === "color") {
       const bare = token.path.slice(group.length);
-      if (!bare.includes(".")) for (const name of cssNamesFor(`colors.${bare}`)) claim({ token, name });
+      if (!bare.includes("."))
+        for (const name of cssNamesFor(`colors.${bare}`)) claim({ token, name });
     }
   }
   const namesOf = (token: DesignMdTokenWire): Claim[] =>
     token.path.startsWith("typography.")
       ? token.kind === "typography" && token.parts
-        ? PARTS.filter((part) => token.parts?.[part] !== undefined).flatMap((part) => cssNamesFor(token.path, part).map((name) => ({ token, part, name })))
+        ? PARTS.filter((part) => token.parts?.[part] !== undefined).flatMap((part) =>
+            cssNamesFor(token.path, part).map((name) => ({ token, part, name })),
+          )
         : []
       : token.path.startsWith("colors.") && token.kind !== "color"
         ? []
@@ -199,7 +225,8 @@ export function mergeDrifts(lists: readonly CodeDrift[][]): CodeDrift[] {
       const key = driftKey(drift);
       const existing = merged.get(key);
       if (existing) {
-        for (const frame of drift.frames) if (!existing.frames.includes(frame)) existing.frames.push(frame);
+        for (const frame of drift.frames)
+          if (!existing.frames.includes(frame)) existing.frames.push(frame);
       } else if (merged.size < DRIFT_LIMITS.drifts) {
         merged.set(key, { ...drift, frames: [...drift.frames] });
       }

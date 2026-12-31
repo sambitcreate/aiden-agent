@@ -9,12 +9,16 @@ import type { Workspace } from "./types";
 export const NO_WORKSPACE_LABEL = "No workspace";
 export const NO_WORKSPACE_GROUP_LABEL = "Chats";
 
-export function isNoWorkspace(workspace: Pick<Workspace, "noWorkspace"> | null | undefined): boolean {
+export function isNoWorkspace(
+  workspace: Pick<Workspace, "noWorkspace"> | null | undefined,
+): boolean {
   return workspace?.noWorkspace === true;
 }
 
 /** Workspaces a person can pick, open or configure: everything but the hidden No workspace records. */
-export function workspaceChoices<T extends Pick<Workspace, "noWorkspace">>(workspaces: readonly T[]): T[] {
+export function workspaceChoices<T extends Pick<Workspace, "noWorkspace">>(
+  workspaces: readonly T[],
+): T[] {
   return workspaces.filter((workspace) => !isNoWorkspace(workspace));
 }
 
@@ -33,7 +37,9 @@ export function noWorkspaceHome(workspaces: readonly Workspace[]): Workspace | u
 }
 
 /** Indexes workspaces by id, keeping the first record when an id repeats (matching `workspaces.find`). */
-export function indexWorkspacesById<T extends Pick<Workspace, "id">>(workspaces: readonly T[]): Map<string, T> {
+export function indexWorkspacesById<T extends Pick<Workspace, "id">>(
+  workspaces: readonly T[],
+): Map<string, T> {
   const byId = new Map<string, T>();
   for (const workspace of workspaces) {
     const { id } = workspace;

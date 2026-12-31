@@ -495,7 +495,7 @@ fn a_computer_that_started_after_a_failed_start_shows_its_screen() {
     assert!(!all_text(&h).contains("Not enough free memory."));
 }
 
-/// main: on the shared computer the Activity card names that computer and says when the Bot is waiting its turn
+/// ts: on the shared computer the Activity card names that computer and says when the Bot is waiting its turn
 #[test]
 fn on_the_shared_computer_the_activity_card_names_that_computer_and_says_when_the_bot_is_waiting_its_turn() {
     let mut st = make_state(true, true, BotPanelTab::Activity);
@@ -512,7 +512,7 @@ fn on_the_shared_computer_the_activity_card_names_that_computer_and_says_when_th
     assert!(!all_text(&h).contains("Ben is using Chromium"), "another Bot's activity is not this Bot's");
 }
 
-/// main: a shared computer shows its name badge and a live queue banner when another Bot holds it
+/// ts: a shared computer shows its name badge and a live queue banner when another Bot holds it
 #[test]
 fn a_shared_computer_shows_its_name_badge_and_a_live_queue_banner_when_another_bot_holds_it() {
     let mut st = make_state(true, true, BotPanelTab::Computer);

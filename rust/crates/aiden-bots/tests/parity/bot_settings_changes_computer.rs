@@ -1,5 +1,7 @@
 //! The Bot's Linux computer and its schedules, asked for from chat: main's own cases of
 //! `bot-settings-changes/ports.test.ts` and `service.test.ts` that aren't on this branch yet.
+//!
+//! port-of: main/services/bot-settings-changes/ports.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -334,7 +336,7 @@ fn renamed(name: &str, computer: BotComputerAssignTarget) -> BotSettingsPatch {
     BotSettingsPatch { name: Some(name.into()), computer: Some(Some(computer)), ..Default::default() }
 }
 
-/// main: a failed computer assignment in a combined settings patch leaves identity and model untouched
+/// ts: a failed computer assignment in a combined settings patch leaves identity and model untouched
 #[test]
 fn a_failed_computer_assignment_leaves_identity_and_model_untouched() {
     let computers = Computers::new(Some(BotComputerAssignTarget::Shared), vec![shared_vm()]);
@@ -348,7 +350,7 @@ fn a_failed_computer_assignment_leaves_identity_and_model_untouched() {
     assert_eq!(*stores.broadcasts.lock().unwrap(), 0);
 }
 
-/// main: a combined computer + identity + model write rolls back the assignment and deletes a newly cloned VM when identity or model fails
+/// ts: a combined computer + identity + model write rolls back the assignment and deletes a newly cloned VM when identity or model fails
 /// main: rollback restores prior assignment before non-forced deleteComputer and preserves VM when another Bot attached
 #[test]
 fn a_refused_change_puts_the_bot_back_and_deletes_only_the_computer_it_made() {
@@ -368,7 +370,7 @@ fn a_refused_change_puts_the_bot_back_and_deletes_only_the_computer_it_made() {
     }
 }
 
-/// main: rollbackComputer unassigns a previously computer-less Bot and deletes a freshly cloned shared VM on conflict
+/// ts: rollbackComputer unassigns a previously computer-less Bot and deletes a freshly cloned shared VM on conflict
 #[test]
 fn a_refused_change_goes_back_to_no_computer_or_the_one_before() {
     let dedicated = || vm("vm-old", "Old Box", BotComputerKind::Dedicated, &[BOT]);
@@ -396,7 +398,7 @@ fn a_refused_change_goes_back_to_no_computer_or_the_one_before() {
     }
 }
 
-/// main: computer write fails before assignComputer when readComputer or listComputers fails
+/// ts: computer write fails before assignComputer when readComputer or listComputers fails
 #[test]
 fn the_bot_stays_put_when_where_it_was_cant_be_read() {
     let computers = Computers::new(None, vec![]);
@@ -422,7 +424,7 @@ fn a_bot_is_put_back_even_when_its_name_cant_be() {
     assert_eq!(*stores.broadcasts.lock().unwrap(), 1, "the name that stayed is shown");
 }
 
-/// main: enabling schedules enables global schedules before writing the real opaque capability id and rolls back on failure
+/// ts: enabling schedules enables global schedules before writing the real opaque capability id and rolls back on failure
 #[test]
 fn schedules_are_turned_on_for_all_before_the_grant_and_off_again_when_it_is_refused() {
     let schedules = Arc::new(Schedules::default());

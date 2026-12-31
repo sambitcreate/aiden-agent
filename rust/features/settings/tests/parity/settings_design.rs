@@ -65,7 +65,7 @@ fn memory_uses_an_sd_card_silhouette_and_settings_onboarding_use_no_brain_icons(
     }
 }
 
-/// ts: Connectors, Providers, and Skills settings render their title inside the shared settings page heading
+/// ts: Connectors, Providers, and Skills tab panels render h2 tab headers without duplicate h1 page headings
 #[test]
 fn connectors_providers_and_skills_settings_render_their_title_inside_the_shared_settings_page_heading() {
     for (section, expected_title) in [
@@ -93,7 +93,7 @@ fn connectors_providers_and_skills_settings_render_their_title_inside_the_shared
     }
 }
 
-/// rust-only: settingsDescriptions names the host computer from the requested noun and platform default
+/// ts: settingsDescriptions names the host computer from the requested noun and platform default
 #[test]
 fn settings_descriptions_name_the_host_computer() {
     use aiden_core::Platform;

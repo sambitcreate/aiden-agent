@@ -1,8 +1,8 @@
 import { forgetBotPendingChanges, pendingChangeBotIds } from "./bot-local-pending";
 // What the Bot notifications re-read. `bots:changed`: Main sends one on every Bot
 // session state change (`{ botId, session }`), so that common case re-reads
-// only that Bot's live summary: its definition, the list and its Telegram
-// binding can't have changed. Any other change naming a Bot (a photo, an edit
+// only that Bot's live summary: its definition and the list
+// can't have changed. Any other change naming a Bot (a photo, an edit
 // from a phone, a routine) re-reads that Bot and the list; one naming no Bot
 // re-reads everything, as before. A routine change (a Bot pausing one, a phone
 // accepting or editing one) also re-reads that Bot's Routines panel.
@@ -12,10 +12,14 @@ import { forgetBotPendingChanges, pendingChangeBotIds } from "./bot-local-pendin
 import * as React from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { invalidateBotCanonicalPhotos } from "./bot-canonical-photo-cache";
-import { botsApi, onNotification } from "./ipc";
+import { botsApi } from "./ipc-bots";
+import { onNotification } from "./ipc";
 import { queryKeys } from "./queries";
 
-export async function invalidateForBotsChanged(queryClient: QueryClient, payload: unknown): Promise<void> {
+export async function invalidateForBotsChanged(
+  queryClient: QueryClient,
+  payload: unknown,
+): Promise<void> {
   const record = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
   const botId = typeof record.botId === "string" && record.botId ? record.botId : null;
   if (botId && record.deleted === true) {
@@ -31,21 +35,36 @@ export async function invalidateForBotsChanged(queryClient: QueryClient, payload
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.bots }),
     queryClient.invalidateQueries({ queryKey: botId ? queryKeys.bot(botId) : ["bot"] }),
-    queryClient.invalidateQueries({ queryKey: botId ? queryKeys.botLiveSummary(botId) : queryKeys.botLiveSummaries }),
-    queryClient.invalidateQueries({ queryKey: botId ? queryKeys.botTelegramBinding(botId) : ["bot-telegram-binding"] }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.botTelegramTargets }),
-    queryClient.invalidateQueries({ queryKey: botId ? ["bot-routine-models", botId] : ["bot-routine-models"] }),
+    queryClient.invalidateQueries({
+      queryKey: botId ? queryKeys.botLiveSummary(botId) : queryKeys.botLiveSummaries,
+    }),
+    queryClient.invalidateQueries({
+      queryKey: botId ? ["bot-routine-models", botId] : ["bot-routine-models"],
+    }),
     // A routine change (a wake-up set, cancelled or switched off) names its Bot.
-    queryClient.invalidateQueries({ queryKey: botId ? queryKeys.botRoutines(botId) : ["bot-routines"] }),
+    queryClient.invalidateQueries({
+      queryKey: botId ? queryKeys.botRoutines(botId) : ["bot-routines"],
+    }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.allBotRoutinesPrefix }),
     // Profile-wide Bot settings can change from a paired phone.
-    ...(!botId ? [queryClient.invalidateQueries({ queryKey: queryKeys.settings })] : []),
+    ...(!botId
+      ? [
+          queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.scheduledSettings }),
+        ]
+      : []),
   ]);
 }
 
 /** "Re-read this Bot's summary", never the whole list; a payload without a Bot is ignored. */
-async function invalidateForBotAttention(queryClient: QueryClient, payload: unknown): Promise<void> {
-  const botId = payload && typeof payload === "object" ? (payload as { botId?: unknown }).botId : undefined;
-  if (typeof botId === "string" && botId) await queryClient.invalidateQueries({ queryKey: queryKeys.botLiveSummary(botId) });
+async function invalidateForBotAttention(
+  queryClient: QueryClient,
+  payload: unknown,
+): Promise<void> {
+  const botId =
+    payload && typeof payload === "object" ? (payload as { botId?: unknown }).botId : undefined;
+  if (typeof botId === "string" && botId)
+    await queryClient.invalidateQueries({ queryKey: queryKeys.botLiveSummary(botId) });
 }
 
 /** Keeps Bot queries in step with main's `bots:changed` and `bots:attention`; mount once per window. */
@@ -59,10 +78,18 @@ export function useBotNotificationsSync(queryClient: QueryClient): void {
           const retired = await botsApi.confirmedRetiredPendingBots(ids.slice(start, start + 256));
           if (active) retired.forEach(forgetBotPendingChanges);
         }
-      } catch { /* Unknown ownership must retain the original pending identities. */ }
+      } catch {
+        /* Unknown ownership must retain the original pending identities. */
+      }
     })();
-    const stopChanged = onNotification("bots:changed", (payload: unknown) => void invalidateForBotsChanged(queryClient, payload));
-    const stopAttention = onNotification("bots:attention", (payload: unknown) => void invalidateForBotAttention(queryClient, payload));
+    const stopChanged = onNotification(
+      "bots:changed",
+      (payload: unknown) => void invalidateForBotsChanged(queryClient, payload),
+    );
+    const stopAttention = onNotification(
+      "bots:attention",
+      (payload: unknown) => void invalidateForBotAttention(queryClient, payload),
+    );
     return () => {
       active = false;
       stopChanged();

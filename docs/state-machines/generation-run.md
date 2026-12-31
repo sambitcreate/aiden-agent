@@ -4,26 +4,26 @@ Inventory: `backend:M005`, `backend:M177`, and the terminal boundary of rank 8. 
 
 ## Axes
 
-| Axis | Values | Where it lives |
-|---|---|---|
-| Phase | initializing, running, settled | Which map holds the entry. `active.set` happens before `initializing.delete`, with no await between. Settled means neither map holds it. |
-| Stop | not requested, requested with first origin | `cancelRequested` and `cancellationOrigin` on the entry. A later origin never replaces the first. |
-| Renderer | attached, detached | `rendererDetached`. Detaching does not cancel work. |
-| Terminal report | failed, empty, finished | `decideGenerationTerminal`, from the runtime outcome and whether anything visible exists. |
-| Save outcome | saved, not saved | `persisted.error`. A finished reply that did not save reports `chat:error` (with `cancelled` and `cancellationOrigin` when stopped), never `chat:done`. |
+| Axis            | Values                                     | Where it lives                                                                                                                                          |
+| --------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase           | initializing, running, settled             | Which map holds the entry. `active.set` happens before `initializing.delete`, with no await between. Settled means neither map holds it.                |
+| Stop            | not requested, requested with first origin | `cancelRequested` and `cancellationOrigin` on the entry. A later origin never replaces the first.                                                       |
+| Renderer        | attached, detached                         | `rendererDetached`. Detaching does not cancel work.                                                                                                     |
+| Terminal report | failed, empty, finished                    | `decideGenerationTerminal`, from the runtime outcome and whether anything visible exists.                                                               |
+| Save outcome    | saved, not saved                           | `persisted.error`. A finished reply that did not save reports `chat:error` (with `cancelled` and `cancellationOrigin` when stopped), never `chat:done`. |
 
 ## Ending a run
 
-| Path | Who ends it | Terminal event |
-|---|---|---|
-| Registration throws inside `handoff` | `start`, after the lease is released | `start` rejects |
-| Preparation throws, Stop requested | Catch around `prepareGeneration` | `chat:done` with `cancelled` (and `emptyOutput` when opted in), `start` resolves `false` |
-| Preparation throws, no Stop | The same catch | `start` rejects |
-| Agent setup throws | Catch around setup, with or without Stop as above | As above |
-| Stop arrives just after promotion | `finishCancelledPromotedRun` | `chat:done` with `cancelled` (and `emptyOutput` when opted in), `start` resolves `false` |
-| Post-promotion setup throws, Stop requested | Catch around post-promotion setup | Same as promoted Stop (`finishCancelledPromotedRun`) |
-| Anything else thrown before the completion task | `runAdmittedGeneration` through `escape.settle` | `start` rejects |
-| Runtime returns or throws | The completion task's `finally` | `chat:done` or `chat:error` |
+| Path                                            | Who ends it                                       | Terminal event                                                                           |
+| ----------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Registration throws inside `handoff`            | `start`, after the lease is released              | `start` rejects                                                                          |
+| Preparation throws, Stop requested              | Catch around `prepareGeneration`                  | `chat:done` with `cancelled` (and `emptyOutput` when opted in), `start` resolves `false` |
+| Preparation throws, no Stop                     | The same catch                                    | `start` rejects                                                                          |
+| Agent setup throws                              | Catch around setup, with or without Stop as above | As above                                                                                 |
+| Stop arrives just after promotion               | `finishCancelledPromotedRun`                      | `chat:done` with `cancelled` (and `emptyOutput` when opted in), `start` resolves `false` |
+| Post-promotion setup throws, Stop requested     | Catch around post-promotion setup                 | Same as promoted Stop (`finishCancelledPromotedRun`)                                     |
+| Anything else thrown before the completion task | `runAdmittedGeneration` through `escape.settle`   | `start` rejects                                                                          |
+| Runtime returns or throws                       | The completion task's `finally`                   | `chat:done` or `chat:error`                                                              |
 
 `settleGeneration` is the only exit. It runs once per entry, so paths may overlap safely. It runs every step even if one throws, and rethrows the first failure afterwards. It removes only its own entry from the map, so a replacement under the same stream ID stays. The order is: skill reservation, Bot authority, approved artifacts, map entry, owner listener, approvals, questionnaires, settled broadcast. The broadcast is last so `chats:settled` never reaches a client while the chat still looks busy.
 
@@ -41,7 +41,7 @@ The owed turn's owner is headless (`id: 0`), like a phone's. Its `send` keeps th
 - **Durable reply:** `persistAssistant` (`subagentSupervisor.flush({ skipTranscripts: true })` and `chatStore.appendMessage`) returning without `error`, then `finalizePiTurnPersistence` (which writes any updated `aiden.on-demand-declared.v1` inside the turn envelope and calls `turnLease.commit`).
 - **Visible terminal:** `chat:done` or `chat:error` carrying a constant-size `ChatTurnSettlement` delta (`message`, `meta`, `summaryRevision`, `previousSummaryRevision`, `messageCount`), always emitted after the durable commit attempt.
 - **Post-terminal durability ack:** turn-scoped `piRuntimeEffectStore.acknowledgeChatEffectsDurable(chatId, streamId)` starts right after terminal IPC emission and is awaited before `settleRun` releases ownership, so a following or owed turn neither installs a false recovery boundary nor has its own effects pre-acknowledged.
-- **Deferred post-turn side effects:** staged image cleanup (`displayImageArtifactStore.remove`), staged HTML commit (`generativeUiArtifactStore.commit`), design-canvas artifact placement (`placeCanvasArtifacts`), and the bounded 250 ms helper-transcript save wait (`subagentSupervisor.flushTranscriptsOnly`) run after terminal emission in the per-chat FIFO `PostTurnSettlementQueue` (`aiden-chat-orchestration::post_turn_settlement`, up to 5 retries with exponential backoff and a 5 s default `drain_chat` bound). Chat deletion, workspace transfers, and staged-artifact recovery reads drain the chat's queue; app shutdown flushes it best-effort (1 s budget) and flushes any coalesced `index.json` rewrite (`ChatStore::flush_index`).
+- **Deferred post-turn side effects:** staged image cleanup (`displayImageArtifactStore.remove`), staged HTML commit (`generativeUiArtifactStore.commit`), design-canvas artifact placement (`placeCanvasArtifacts`), and the bounded 250 ms helper-transcript save wait (`subagentSupervisor.flushTranscriptsOnly`) run after terminal emission in the per-chat FIFO `PostTurnSettlementQueue` (`main/services/post-turn-settlement-queue.ts`; Rust `aiden-chat-orchestration::post_turn_settlement`, up to 5 retries with exponential backoff and a 5 s default `drainChat` bound). Chat deletion (`cancelChat`/`remove`), workspace transfers (`moveEmptyToWorkspace`/`attachToWorkspace`), and staged-artifact recovery reads (`readChatForRenderer`) drain the chat's queue via `drainPostTurnSettlement`; app shutdown flushes it best-effort in a separate `TEARDOWN_ORDER.BACKGROUND_WORK` step (`SHUTDOWN_BUDGET_MS.postTurnSettlement`) without folding its outcome into `llmClient.shutdown()`'s `parentSettled` check.
 - **Physical release:** `settleGeneration`. Stop alone releases nothing.
 
 A terminal event is not proof of a durable save. `chat:error` says so when the save failed.

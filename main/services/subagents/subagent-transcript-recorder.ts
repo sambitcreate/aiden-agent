@@ -21,8 +21,140 @@ import { GenerationTimelineProjector, safeToolIssueDetails } from "../generation
 import { terminalAssistantActivityAnchors, terminalAssistantText } from "../generation-runtime.js";
 import { sanitizeSubagentWorkText } from "./subagent-work-text-filter.js";
 
+const REDACTED_MARKER = "[REDACTED";
+
+const trustedTranscriptJsonMap = new WeakMap<SubagentTranscriptV1, string>();
+
+export function trustedSubagentTranscriptJson(
+  transcript: SubagentTranscriptV1,
+): string | undefined {
+  return trustedTranscriptJsonMap.get(transcript);
+}
+
+const INCREMENTAL_SANITIZE_MIN_CHARS = 4_096;
+const INCREMENTAL_SANITIZE_OVERLAP_MIN_CHARS = 512;
+const INCREMENTAL_SANITIZE_OVERLAP_TARGET_CHARS = 1_024;
+const INCREMENTAL_SANITIZE_TAIL_ADVANCE_CHARS = 6_144;
+const INCREMENTAL_SANITIZE_FULL_SCAN_LINE_THRESHOLD = 256;
+
+interface IncrementalSanitizeState {
+  baseRaw: string;
+  baseSanitized: string;
+  separator: string;
+  overlapRaw: string;
+  overlapSanitized: string;
+  checkedPrefixLength: number;
+  crossedThreshold: boolean;
+  fullFailedClosed: boolean;
+}
+
+interface SanitizeSplit {
+  baseEnd: number;
+  overlapStart: number;
+  commitEnd: number;
+}
+
+function hasMultilineSanitizeRisk(text: string): boolean {
+  return (
+    text.includes("-----BEGIN") ||
+    text.includes("PuTTY-User-Key-File") ||
+    text.includes("\r") ||
+    text.includes("\u2028") ||
+    text.includes("\u2029")
+  );
+}
+
+function countNewlines(text: string): number {
+  let count = 0;
+  let pos = text.indexOf("\n");
+  while (pos !== -1) {
+    count += 1;
+    pos = text.indexOf("\n", pos + 1);
+  }
+  return count;
+}
+
+function commonPrefixLength(left: string, right: string): number {
+  const limit = Math.min(left.length, right.length);
+  let index = 0;
+  while (index < limit && left.charCodeAt(index) === right.charCodeAt(index)) {
+    index += 1;
+  }
+  return index;
+}
+
+function matchesSanitizeCache(cache: IncrementalSanitizeState, visible: string): boolean {
+  const overlapStart = cache.baseRaw.length + cache.separator.length;
+  const commitEnd = overlapStart + cache.overlapRaw.length;
+  return (
+    visible.length >= commitEnd &&
+    visible.startsWith(cache.baseRaw) &&
+    visible.startsWith(cache.separator, cache.baseRaw.length) &&
+    visible.startsWith(cache.overlapRaw, overlapStart)
+  );
+}
+
+function trimTrailingWhitespaceIndex(text: string, end: number): number {
+  let index = end;
+  while (index > 0 && /\s/u.test(text[index - 1]!)) index -= 1;
+  return index;
+}
+
+function skipLeadingWhitespaceIndex(text: string, start: number, limit: number): number {
+  let index = start;
+  while (index < limit && /\s/u.test(text[index]!)) index += 1;
+  return index;
+}
+
+function findSafeSanitizeSplitWithDelimiter(
+  text: string,
+  delimiter: "\n\n" | "\n",
+): SanitizeSplit | null {
+  const minCommit = INCREMENTAL_SANITIZE_MIN_CHARS;
+  const maxCommit = text.length - INCREMENTAL_SANITIZE_OVERLAP_MIN_CHARS;
+  if (maxCommit < minCommit) return null;
+  const commitBoundary = text.lastIndexOf(delimiter, maxCommit - delimiter.length);
+  if (commitBoundary < minCommit) return null;
+  const commitEnd = trimTrailingWhitespaceIndex(text, commitBoundary);
+  if (commitEnd < minCommit) return null;
+  // Require an overlap region containing at least 2 non-empty lines and >= 512 non-whitespace chars
+  // so no split secret can bridge baseRaw and tailRaw across the boundary.
+  const searchBefore = commitEnd - INCREMENTAL_SANITIZE_OVERLAP_TARGET_CHARS;
+  let baseBoundary = searchBefore >= 0 ? text.lastIndexOf(delimiter, searchBefore) : -1;
+  if (baseBoundary < 0) {
+    const minSearchBefore = commitEnd - INCREMENTAL_SANITIZE_OVERLAP_MIN_CHARS;
+    if (minSearchBefore >= 0) baseBoundary = text.lastIndexOf(delimiter, minSearchBefore);
+  }
+  while (baseBoundary >= 0) {
+    const baseEnd = trimTrailingWhitespaceIndex(text, baseBoundary);
+    if (baseEnd === 0) break;
+    const overlapStart = skipLeadingWhitespaceIndex(
+      text,
+      baseBoundary + delimiter.length,
+      commitEnd,
+    );
+    if (overlapStart < commitEnd) {
+      const overlap = text.slice(overlapStart, commitEnd);
+      const nonWs = overlap.replace(/\s+/gu, "");
+      const nonEmptyLines = overlap.split("\n").filter((line) => line.trim().length > 0).length;
+      if (nonWs.length >= INCREMENTAL_SANITIZE_OVERLAP_MIN_CHARS && nonEmptyLines >= 2) {
+        return { baseEnd, overlapStart, commitEnd };
+      }
+    }
+    baseBoundary = baseEnd > 0 ? text.lastIndexOf(delimiter, baseEnd - 1) : -1;
+  }
+  return null;
+}
+
+function findSafeSanitizeSplit(text: string): SanitizeSplit | null {
+  return (
+    findSafeSanitizeSplitWithDelimiter(text, "\n\n") ??
+    findSafeSanitizeSplitWithDelimiter(text, "\n")
+  );
+}
+
 /** About four live updates a second; the final state is always written. */
-export const SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS = 250;
+export const SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS = 500;
 /** How many times the final state is tried before the recorder gives up. */
 export const SUBAGENT_TRANSCRIPT_FINAL_SAVE_ATTEMPTS = 3;
 /** Repeated failed saves wait up to this many flush intervals between tries. */
@@ -38,7 +170,9 @@ const MAX_CACHED_STEP_TEXTS = 2_048;
 export type SubagentTranscriptFinishStatus = "completed" | "failed" | "cancelled";
 
 /** Where a message's tool and thinking steps sit in its settled text. */
-export type SubagentTranscriptActivityAnchors = NonNullable<ReturnType<typeof terminalAssistantActivityAnchors>>;
+export type SubagentTranscriptActivityAnchors = NonNullable<
+  ReturnType<typeof terminalAssistantActivityAnchors>
+>;
 
 export interface SubagentTranscriptSink {
   /**
@@ -83,6 +217,8 @@ interface MessageState {
   /** Display text cache, valid while the visible raw text is unchanged. */
   safeFor?: string;
   safe: string;
+  sanitizeCache?: IncrementalSanitizeState;
+  sanitizeCacheRetryAtLength: number;
   /** Raw offset -> display offset, valid while the raw prefix is unchanged. */
   offsets: Map<number, number>;
   /** Bumped on every change that can alter this message's entry. */
@@ -116,6 +252,7 @@ export class SubagentTranscriptRecorder {
   private readonly clearTimer: (handle: unknown) => void;
   private readonly onError: (error: unknown) => void;
   private readonly taskEntry: SubagentTranscriptEntry;
+  private readonly runIdJson: string;
   private readonly taskJson: string;
   private readonly taskBytes: number;
   private readonly messages: MessageState[] = [];
@@ -138,20 +275,27 @@ export class SubagentTranscriptRecorder {
   private readonly blockedTools = new Set<string>();
   private timer: unknown = null;
   private lastFlushAt = Number.NEGATIVE_INFINITY;
+  private lastSerializedBytes = 0;
   private flushing: Promise<void> | null = null;
   private finishing: Promise<void> | null = null;
 
   constructor(options: SubagentTranscriptRecorderOptions) {
     this.runId = options.runId;
+    this.runIdJson = JSON.stringify(options.runId);
     this.sink = options.sink;
     this.now = options.now ?? Date.now;
     this.intervalMs = options.intervalMs ?? SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS;
     this.maxBytes = options.maxBytes ?? MAX_SUBAGENT_TRANSCRIPT_BYTES;
     this.sanitize = options.sanitize ?? sanitizeSubagentWorkText;
     this.setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
-    this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+    this.clearTimer =
+      options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.onError = options.onError ?? (() => {});
-    this.taskEntry = { kind: "task", text: clip(this.sanitize(options.task)), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) };
+    this.taskEntry = {
+      kind: "task",
+      text: clip(this.sanitize(options.task)),
+      ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}),
+    };
     this.taskJson = JSON.stringify(this.taskEntry);
     this.taskBytes = subagentTranscriptEntryBytes(this.taskEntry);
     // Revision 1 holds the task alone: the snapshot is taken here, before any
@@ -176,7 +320,12 @@ export class SubagentTranscriptRecorder {
             // call as pending now, as the main chat does. Some providers send
             // an empty id first, so wait for a usable one.
             const block = update.partial.content[update.contentIndex];
-            if (block?.type === "toolCall" && typeof block.id === "string" && block.id && typeof block.name === "string") {
+            if (
+              block?.type === "toolCall" &&
+              typeof block.id === "string" &&
+              block.id &&
+              typeof block.name === "string"
+            ) {
               this.toolCalled(block.id, block.name);
             }
           }
@@ -184,7 +333,10 @@ export class SubagentTranscriptRecorder {
         }
         case "message_end":
           if (event.message.role === "assistant") {
-            this.messageEnded(terminalAssistantText(event.message), terminalAssistantActivityAnchors(event.message) ?? undefined);
+            this.messageEnded(
+              terminalAssistantText(event.message),
+              terminalAssistantActivityAnchors(event.message) ?? undefined,
+            );
           }
           return;
         case "tool_execution_start":
@@ -196,11 +348,19 @@ export class SubagentTranscriptRecorder {
         case "tool_execution_end": {
           // The main chat's order: a stop wins, then a refusal, then the error flag.
           const blocked = this.blockedTools.delete(event.toolCallId);
-          const status = this.cancelRequested ? "cancelled" : blocked ? "blocked" : event.isError ? "failed" : "completed";
+          const status = this.cancelRequested
+            ? "cancelled"
+            : blocked
+              ? "blocked"
+              : event.isError
+                ? "failed"
+                : "completed";
           this.toolFinished(
             event.toolCallId,
             status,
-            status === "completed" ? event.result?.details : safeToolIssueDetails(event.toolName, status, event.result),
+            status === "completed"
+              ? event.result?.details
+              : safeToolIssueDetails(event.toolName, status, event.result),
           );
           return;
         }
@@ -240,6 +400,7 @@ export class SubagentTranscriptRecorder {
       startedAt: this.now(),
       textSettled: false,
       safe: "",
+      sanitizeCacheRetryAtLength: 0,
       offsets: new Map(),
       version: 0,
       droppedSteps: new Set(),
@@ -288,7 +449,13 @@ export class SubagentTranscriptRecorder {
         text,
         anchors ? { stepStart: 0, textStart: 0, ...anchors } : undefined,
       );
-      if (!text.startsWith(message.raw)) message.offsets.clear();
+      if (!text.startsWith(message.raw)) {
+        const prefixLen = commonPrefixLength(message.raw, text);
+        for (const offset of message.offsets.keys()) {
+          if (offset > prefixLen) message.offsets.delete(offset);
+        }
+        message.sanitizeCacheRetryAtLength = 0;
+      }
       message.raw = text;
     }
     message.textSettled = true;
@@ -324,7 +491,11 @@ export class SubagentTranscriptRecorder {
   }
 
   /** `details` is the tool result's own details, or safe issue details for any other outcome. */
-  toolFinished(toolCallId: string, status: "completed" | "failed" | "blocked" | "cancelled", details?: unknown): void {
+  toolFinished(
+    toolCallId: string,
+    status: "completed" | "failed" | "blocked" | "cancelled",
+    details?: unknown,
+  ): void {
     const message = this.messageForTool(toolCallId);
     if (!message?.projector) return;
     message.projector.toolFinished(toolCallId, status, details);
@@ -360,11 +531,17 @@ export class SubagentTranscriptRecorder {
     // A failed final save is always reported once, even when an earlier run
     // of failed saves was already reported.
     this.failureReported = false;
-    for (let attempt = 0; attempt < SUBAGENT_TRANSCRIPT_FINAL_SAVE_ATTEMPTS && this.dirty; attempt += 1) {
+    for (
+      let attempt = 0;
+      attempt < SUBAGENT_TRANSCRIPT_FINAL_SAVE_ATTEMPTS && this.dirty;
+      attempt += 1
+    ) {
       if (attempt > 0) {
         await new Promise<void>((resolve) => {
           // The wait is bounded by flush(); it never holds the process open.
-          const handle = this.setTimer(resolve, this.intervalMs * attempt) as { unref?: () => void } | null;
+          const handle = this.setTimer(resolve, this.intervalMs * attempt) as {
+            unref?: () => void;
+          } | null;
           if (typeof handle?.unref === "function") handle.unref();
         });
       }
@@ -404,10 +581,19 @@ export class SubagentTranscriptRecorder {
     this.schedule();
   }
 
+  private sizeIntervalMultiplier(): number {
+    if (this.lastSerializedBytes >= 512 * 1024) return 6;
+    if (this.lastSerializedBytes >= 256 * 1024) return 4;
+    if (this.lastSerializedBytes >= 64 * 1024) return 2;
+    return 1;
+  }
+
   /** Arm the next flush, unless one is armed, running, or the run finished. */
   private schedule(): void {
     if (this.finished || this.paused || this.timer !== null || this.flushing || !this.dirty) return;
-    const interval = this.intervalMs * Math.min(MAX_FAILURE_BACKOFF_STEPS, 2 ** this.failures);
+    const interval =
+      this.intervalMs *
+      Math.min(MAX_FAILURE_BACKOFF_STEPS, this.sizeIntervalMultiplier() * 2 ** this.failures);
     const wait = Math.max(0, this.lastFlushAt + interval - this.now());
     this.timer = this.setTimer(() => {
       this.timer = null;
@@ -445,7 +631,12 @@ export class SubagentTranscriptRecorder {
       this.keepTrim(untrimmed.entries, transcript.entries);
     }
     const json = transcript.entries.map((entry, index) =>
-      index === 0 ? this.taskJson : entry === untrimmed.entries[index] ? cached[index - 1]!.json : JSON.stringify(entry));
+      index === 0
+        ? this.taskJson
+        : entry === untrimmed.entries[index]
+          ? cached[index - 1]!.json
+          : JSON.stringify(entry),
+    );
     const changes: SubagentTranscriptChange[] = [];
     for (const [index, entry] of transcript.entries.entries()) {
       if (json[index] !== this.publishedJson[index]) changes.push({ index, entry });
@@ -459,6 +650,9 @@ export class SubagentTranscriptRecorder {
     ) {
       return;
     }
+    const serializedJson = `{"version":${SUBAGENT_TRANSCRIPT_VERSION},"runId":${this.runIdJson},"revision":${transcript.revision},"trimmed":${transcript.trimmed},"entries":[${json.join(",")}]}`;
+    this.lastSerializedBytes = utf8Bytes(serializedJson);
+    trustedTranscriptJsonMap.set(transcript, serializedJson);
     try {
       await this.sink.persist(transcript, final);
     } catch (error) {
@@ -503,17 +697,29 @@ export class SubagentTranscriptRecorder {
    * id, a cut front of the newest text by length, and a closed message that
    * became a marker gives up its text and steps.
    */
-  private keepTrim(before: readonly SubagentTranscriptEntry[], after: readonly SubagentTranscriptEntry[]): void {
+  private keepTrim(
+    before: readonly SubagentTranscriptEntry[],
+    after: readonly SubagentTranscriptEntry[],
+  ): void {
     for (const [offset, message] of this.messages.entries()) {
       const previous = before[offset + 1];
       const next = after[offset + 1];
-      if (!previous || !next || previous === next || previous.kind !== "message" || next.kind !== "message") continue;
+      if (
+        !previous ||
+        !next ||
+        previous === next ||
+        previous.kind !== "message" ||
+        next.kind !== "message"
+      )
+        continue;
       if (next.text === SUBAGENT_TRANSCRIPT_TRIMMED_TEXT_MARKER && message !== this.current) {
         message.frozen = next;
         message.projector = null;
         message.raw = "";
         message.safe = "";
         message.safeFor = undefined;
+        message.sanitizeCache = undefined;
+        message.sanitizeCacheRetryAtLength = 0;
         message.offsets.clear();
         message.cache = undefined;
         continue;
@@ -530,7 +736,12 @@ export class SubagentTranscriptRecorder {
     if (message.frozen) {
       if (!message.cache) {
         const json = JSON.stringify(message.frozen);
-        message.cache = { version: message.version, entry: message.frozen, json, bytes: utf8Bytes(json) };
+        message.cache = {
+          version: message.version,
+          entry: message.frozen,
+          json,
+          bytes: utf8Bytes(json),
+        };
       }
       return message.cache;
     }
@@ -541,16 +752,133 @@ export class SubagentTranscriptRecorder {
     return message.cache;
   }
 
+  private sanitizeVisible(message: MessageState, visible: string): string {
+    if (
+      visible.length < INCREMENTAL_SANITIZE_MIN_CHARS ||
+      this.sanitize !== sanitizeSubagentWorkText
+    ) {
+      message.sanitizeCache = undefined;
+      message.sanitizeCacheRetryAtLength = 0;
+      return clip(this.sanitize(visible));
+    }
+    const cache = message.sanitizeCache;
+    if (cache && matchesSanitizeCache(cache, visible)) {
+      const overlapStart = cache.baseRaw.length + cache.separator.length;
+      const commitEnd = overlapStart + cache.overlapRaw.length;
+      const suffixSinceCheck = visible.slice(cache.checkedPrefixLength);
+      const tailRaw = visible.slice(commitEnd);
+      const crossedThreshold =
+        !cache.crossedThreshold &&
+        countNewlines(visible) > INCREMENTAL_SANITIZE_FULL_SCAN_LINE_THRESHOLD;
+      if (!crossedThreshold && !hasMultilineSanitizeRisk(suffixSinceCheck)) {
+        const chunkSanitized = this.sanitize(`${cache.overlapRaw}${tailRaw}`);
+        if (
+          chunkSanitized.startsWith(cache.overlapSanitized) &&
+          !chunkSanitized.includes(REDACTED_MARKER) &&
+          !hasMultilineSanitizeRisk(chunkSanitized)
+        ) {
+          const fullSafe = `${cache.baseSanitized}${cache.separator}${chunkSanitized}`;
+          cache.checkedPrefixLength = visible.length;
+          if (tailRaw.length >= INCREMENTAL_SANITIZE_TAIL_ADVANCE_CHARS) {
+            const split = findSafeSanitizeSplit(visible);
+            if (split && split.baseEnd >= commitEnd) {
+              const nextBaseRaw = visible.slice(0, split.baseEnd);
+              const nextSeparator = visible.slice(split.baseEnd, split.overlapStart);
+              const nextOverlapRaw = visible.slice(split.overlapStart, split.commitEnd);
+              const nextOverlapSanitized = this.sanitize(nextOverlapRaw);
+              const baseTailSanitized = this.sanitize(visible.slice(overlapStart, split.baseEnd));
+              if (
+                !hasMultilineSanitizeRisk(nextOverlapSanitized) &&
+                !nextOverlapSanitized.includes(REDACTED_MARKER) &&
+                baseTailSanitized.startsWith(cache.overlapSanitized) &&
+                !baseTailSanitized.includes(REDACTED_MARKER)
+              ) {
+                const nextBaseSanitized = `${cache.baseSanitized}${cache.separator}${baseTailSanitized}`;
+                const stitchedTail = this.sanitize(
+                  `${nextOverlapRaw}${visible.slice(split.commitEnd)}`,
+                );
+                if (
+                  stitchedTail.startsWith(nextOverlapSanitized) &&
+                  `${nextBaseSanitized}${nextSeparator}${stitchedTail}` === fullSafe
+                ) {
+                  message.sanitizeCache = {
+                    baseRaw: nextBaseRaw,
+                    baseSanitized: nextBaseSanitized,
+                    separator: nextSeparator,
+                    overlapRaw: nextOverlapRaw,
+                    overlapSanitized: nextOverlapSanitized,
+                    checkedPrefixLength: visible.length,
+                    crossedThreshold: cache.crossedThreshold,
+                    fullFailedClosed: false,
+                  };
+                }
+              }
+            }
+          }
+          return clip(fullSafe);
+        }
+      }
+    }
+
+    const full = this.sanitize(visible);
+    message.sanitizeCache = undefined;
+    if (visible.length >= message.sanitizeCacheRetryAtLength) {
+      if (
+        !hasMultilineSanitizeRisk(visible) &&
+        !full.includes(REDACTED_MARKER) &&
+        !hasMultilineSanitizeRisk(full)
+      ) {
+        const split = findSafeSanitizeSplit(visible);
+        if (split) {
+          const baseRaw = visible.slice(0, split.baseEnd);
+          const separator = visible.slice(split.baseEnd, split.overlapStart);
+          const overlapRaw = visible.slice(split.overlapStart, split.commitEnd);
+          const tailRaw = visible.slice(split.commitEnd);
+          const baseSanitized = this.sanitize(baseRaw);
+          const overlapSanitized = this.sanitize(overlapRaw);
+          const overlapAndTail = this.sanitize(`${overlapRaw}${tailRaw}`);
+          if (
+            !overlapSanitized.includes(REDACTED_MARKER) &&
+            !overlapAndTail.includes(REDACTED_MARKER) &&
+            overlapAndTail.startsWith(overlapSanitized) &&
+            `${baseSanitized}${separator}${overlapAndTail}` === full
+          ) {
+            message.sanitizeCache = {
+              baseRaw,
+              baseSanitized,
+              separator,
+              overlapRaw,
+              overlapSanitized,
+              checkedPrefixLength: visible.length,
+              crossedThreshold:
+                countNewlines(visible) > INCREMENTAL_SANITIZE_FULL_SCAN_LINE_THRESHOLD,
+              fullFailedClosed: false,
+            };
+            message.sanitizeCacheRetryAtLength = 0;
+          }
+        }
+      }
+      if (!message.sanitizeCache) {
+        message.sanitizeCacheRetryAtLength =
+          visible.length + INCREMENTAL_SANITIZE_OVERLAP_MIN_CHARS;
+      }
+    }
+    return clip(full);
+  }
+
   private entry(message: MessageState): SubagentTranscriptMessageEntry {
     // While text streams, the unfinished last word and an open key block wait
     // for the next update, so a secret is never shown before it can be seen whole.
     const visible = message.textSettled ? message.raw : streamingVisibleText(message.raw);
     if (message.safeFor !== visible) {
-      message.safe = clip(this.sanitize(visible));
+      message.safe = this.sanitizeVisible(message, visible);
       message.safeFor = visible;
     }
     const cut = Math.min(message.droppedChars, message.safe.length);
-    const text = cut > 0 ? `${SUBAGENT_TRANSCRIPT_TRIMMED_TEXT_PREFIX}${message.safe.slice(cut)}` : message.safe;
+    const text =
+      cut > 0
+        ? `${SUBAGENT_TRANSCRIPT_TRIMMED_TEXT_PREFIX}${message.safe.slice(cut)}`
+        : message.safe;
     let floor = 0;
     let order = 0;
     const steps: AgentStep[] = [];
@@ -568,7 +896,9 @@ export class SubagentTranscriptRecorder {
       text,
       steps,
       startedAt: message.startedAt,
-      ...(message.finishedAt === undefined ? {} : { finishedAt: Math.max(message.startedAt, message.finishedAt) }),
+      ...(message.finishedAt === undefined
+        ? {}
+        : { finishedAt: Math.max(message.startedAt, message.finishedAt) }),
     };
   }
 
@@ -603,8 +933,35 @@ export class SubagentTranscriptRecorder {
     if (offset === visible.length) return message.safe.length;
     const cached = message.offsets.get(offset);
     if (cached !== undefined) return cached;
-    if (message.offsets.size >= MAX_CACHED_OFFSETS) message.offsets.clear();
-    const mapped = this.sanitize(visible.slice(0, offset)).length;
+    if (message.offsets.size >= MAX_CACHED_OFFSETS) {
+      const oldest = message.offsets.keys().next();
+      if (!oldest.done) message.offsets.delete(oldest.value);
+    }
+    let mapped: number | undefined;
+    const cache = message.sanitizeCache;
+    if (cache && matchesSanitizeCache(cache, visible)) {
+      const overlapStart = cache.baseRaw.length + cache.separator.length;
+      const commitEnd = overlapStart + cache.overlapRaw.length;
+      if (offset === commitEnd) {
+        mapped =
+          cache.baseSanitized.length + cache.separator.length + cache.overlapSanitized.length;
+      } else if (
+        offset > commitEnd &&
+        !hasMultilineSanitizeRisk(visible.slice(commitEnd, offset))
+      ) {
+        const chunkSanitized = this.sanitize(visible.slice(overlapStart, offset));
+        if (
+          chunkSanitized.startsWith(cache.overlapSanitized) &&
+          !chunkSanitized.includes(REDACTED_MARKER) &&
+          !hasMultilineSanitizeRisk(chunkSanitized)
+        ) {
+          mapped = cache.baseSanitized.length + cache.separator.length + chunkSanitized.length;
+        }
+      }
+    }
+    if (mapped === undefined) {
+      mapped = this.sanitize(visible.slice(0, offset)).length;
+    }
     message.offsets.set(offset, mapped);
     return mapped;
   }
@@ -633,7 +990,9 @@ export function streamingVisibleText(raw: string): string {
 }
 
 function clip(text: string): string {
-  return text.length > MAX_SUBAGENT_TRANSCRIPT_TEXT_CHARS ? text.slice(0, MAX_SUBAGENT_TRANSCRIPT_TEXT_CHARS) : text;
+  return text.length > MAX_SUBAGENT_TRANSCRIPT_TEXT_CHARS
+    ? text.slice(0, MAX_SUBAGENT_TRANSCRIPT_TEXT_CHARS)
+    : text;
 }
 
 function utf8Bytes(text: string): number {

@@ -2,6 +2,8 @@
 //!
 //! What the chat's cards say about a Linux computer more than one Bot uses, through the chat pane
 //! the app draws.
+//!
+//! port-of: renderer/components/bots/settings-change-cards.test.tsx
 
 use std::rc::Rc;
 
@@ -195,7 +197,7 @@ fn apply_disabled(h: &Harness<Host>) -> bool {
     states(h, "button", "Apply").iter().any(|state| state == "disabled")
 }
 
-/// main: a held computer change asks Change computer? and explains the Linux computer request
+/// ts: a held computer change asks Change computer? and explains the Linux computer request
 #[test]
 fn a_held_computer_change_asks_change_computer_and_explains_the_linux_computer_request() {
     let change = json!({
@@ -221,7 +223,7 @@ fn a_held_computer_change_asks_change_computer_and_explains_the_linux_computer_r
     );
 }
 
-/// main: a held computer change resolves raw computer IDs to VM names, names existing Bots, and discloses shared sessions
+/// ts: a held computer change resolves raw computer IDs to VM names, names existing Bots, and discloses shared sessions
 #[test]
 fn a_held_computer_change_resolves_raw_computer_ids_to_vm_names_names_existing_bots_and_discloses_shared_sessions() {
     let change = json!({
@@ -235,7 +237,7 @@ fn a_held_computer_change_resolves_raw_computer_ids_to_vm_names_names_existing_b
     assert!(text.contains(warning), "{text}");
 }
 
-/// main: a held computer change matches strictly by VM id (never spoofed display name) and disables Apply until computers load
+/// ts: a held computer change matches strictly by VM id (never spoofed display name) and disables Apply until computers load
 #[test]
 fn a_held_computer_change_matches_strictly_by_vm_id_and_disables_apply_until_computers_load() {
     let change = json!({

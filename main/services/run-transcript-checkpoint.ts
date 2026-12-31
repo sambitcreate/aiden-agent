@@ -1,4 +1,7 @@
-import { parseGenerationTimeline, type GenerationTimeline } from "../../renderer/shared/generation-timeline.js";
+import {
+  parseGenerationTimeline,
+  type GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 
 const MAX_PREFIX_LENGTH = 32_768;
 const MAX_TIMELINE_BYTES = 128 * 1024;
@@ -13,15 +16,18 @@ export class RunTranscriptCheckpoint {
     if (!complete) this.text = this.reasoning = undefined;
   }
 
-  apply(type: string, payload: Record<string, unknown>): void {
+  apply(type: string, payload: Record<string, unknown>, trusted = false): void {
     if (type === "text_delta" || type === "reasoning_delta") {
       const key = type === "text_delta" ? "text" : "reasoning";
       const prefix = this[key];
       if (prefix !== undefined && typeof payload.text === "string") {
-        this[key] = prefix.length + payload.text.length <= MAX_PREFIX_LENGTH ? prefix + payload.text : undefined;
+        this[key] =
+          prefix.length + payload.text.length <= MAX_PREFIX_LENGTH
+            ? prefix + payload.text
+            : undefined;
       }
     } else if (type === "timeline") {
-      this.setTimeline(payload.timeline);
+      this.setTimeline(payload.timeline, trusted);
     } else if (type === "snapshot") {
       if (payload.reason === "gap") {
         this.text = boundedPrefix(payload.replyText);
@@ -34,9 +40,14 @@ export class RunTranscriptCheckpoint {
     }
   }
 
-  private setTimeline(value: unknown): void {
-    const timeline = parseGenerationTimeline(value);
-    this.timeline = timeline && Buffer.byteLength(JSON.stringify(timeline)) <= MAX_TIMELINE_BYTES ? timeline : undefined;
+  private setTimeline(value: unknown, trusted = false): void {
+    const timeline = trusted
+      ? (value as GenerationTimeline | undefined)
+      : parseGenerationTimeline(value);
+    this.timeline =
+      timeline && Buffer.byteLength(JSON.stringify(timeline)) <= MAX_TIMELINE_BYTES
+        ? timeline
+        : undefined;
   }
 
   payload(): Record<string, unknown> {

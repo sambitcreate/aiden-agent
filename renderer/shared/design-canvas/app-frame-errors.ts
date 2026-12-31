@@ -12,7 +12,13 @@ export const APP_FRAME_ERROR_LIMITS = { message: 500, more: 10_000, perWorkspace
 export type DesignAppFrameErrorAt = { path: string; line?: number };
 
 export type DesignAppFrameError =
-  | { origin: "page"; kind: "error" | "rejection" | "overlay" | "module"; message: string; at?: DesignAppFrameErrorAt; more: number }
+  | {
+      origin: "page";
+      kind: "error" | "rejection" | "overlay" | "module";
+      message: string;
+      at?: DesignAppFrameErrorAt;
+      more: number;
+    }
   | { origin: "load"; message: string }
   | { origin: "server"; message: string; exitCode?: number | null; signal?: string };
 
@@ -20,7 +26,12 @@ export type DesignAppFrameError =
 export type AppFrameErrorReport = {
   frameId: string;
   route: string;
-  error: { origin: "page" | "load"; message: string; at?: DesignAppFrameErrorAt; more?: number } | null;
+  error: {
+    origin: "page" | "load";
+    message: string;
+    at?: DesignAppFrameErrorAt;
+    more?: number;
+  } | null;
 };
 
 /** S162's note beside `canvas_read`'s errors. */
@@ -36,7 +47,10 @@ const NETWORK_SENTENCES: Readonly<Record<number, string>> = {
 };
 
 /** A failed load as a fixed sentence (S159). Nothing in it comes from the page. */
-export function loadFailureSentence(event: { reason: "network"; code: number } | { reason: "http"; status: number }, route: string): string {
+export function loadFailureSentence(
+  event: { reason: "network"; code: number } | { reason: "http"; status: number },
+  route: string,
+): string {
   if (event.reason === "http") {
     // A route may be 2 048 characters, but a report's message holds 500: clip the route so the sentence still fits.
     const head = `The app answered ${event.status} for `;
@@ -48,14 +62,22 @@ export function loadFailureSentence(event: { reason: "network"; code: number } |
 }
 
 /** A crashed server as a fixed sentence (S162), from main's status. */
-export function serverStoppedSentence(status: Pick<DesignAppStatus, "exitCode" | "signal">): string {
-  if (typeof status.exitCode === "number") return `The app's dev server stopped (exit code ${status.exitCode}).`;
+export function serverStoppedSentence(
+  status: Pick<DesignAppStatus, "exitCode" | "signal">,
+): string {
+  if (typeof status.exitCode === "number")
+    return `The app's dev server stopped (exit code ${status.exitCode}).`;
   if (status.signal) return `The app's dev server stopped (signal ${pageText(status.signal, 32)}).`;
   return "The app's dev server stopped.";
 }
 
 /** Copy's text (S158): `<message> · <file:line> · <route>` on one line, then any log lines, one a line. */
-export function errorReference(input: { message: string; source?: string; route?: string; logs?: readonly string[] }): string {
+export function errorReference(input: {
+  message: string;
+  source?: string;
+  route?: string;
+  logs?: readonly string[];
+}): string {
   const head = [input.message, input.source, input.route]
     .map((part) => (part === undefined ? "" : (pageText(part, 2048) ?? "")))
     .filter((part) => part.length > 0)
@@ -65,33 +87,53 @@ export function errorReference(input: { message: string; source?: string; route?
 }
 
 function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function errorAt(value: unknown): DesignAppFrameErrorAt | null {
   const raw = record(value);
   if (!raw || !isAppSourcePath(raw.path)) return null;
   const { line } = raw;
-  return typeof line === "number" && Number.isInteger(line) && line > 0 && line <= 10_000_000 ? { path: raw.path, line } : { path: raw.path };
+  return typeof line === "number" && Number.isInteger(line) && line > 0 && line <= 10_000_000
+    ? { path: raw.path, line }
+    : { path: raw.path };
 }
 
 /** What `designCanvas:appFrameError` accepts (S162); null for anything else. A `null` error clears. */
 export function parseAppFrameErrorReport(value: unknown): AppFrameErrorReport | null {
   const raw = record(value);
-  if (!raw || typeof raw.frameId !== "string" || !isAppFrameId(raw.frameId) || !isAppRoute(raw.route)) return null;
+  if (
+    !raw ||
+    typeof raw.frameId !== "string" ||
+    !isAppFrameId(raw.frameId) ||
+    !isAppRoute(raw.route)
+  )
+    return null;
   if (!("error" in raw)) return null;
   if (raw.error === null) return { frameId: raw.frameId, route: raw.route, error: null };
   const error = record(raw.error);
   if (!error || (error.origin !== "page" && error.origin !== "load")) return null;
-  if (typeof error.message !== "string" || error.message.length > APP_FRAME_ERROR_LIMITS.message) return null;
-  const parsed: NonNullable<AppFrameErrorReport["error"]> = { origin: error.origin, message: pageText(error.message, APP_FRAME_ERROR_LIMITS.message) ?? "" };
+  if (typeof error.message !== "string" || error.message.length > APP_FRAME_ERROR_LIMITS.message)
+    return null;
+  const parsed: NonNullable<AppFrameErrorReport["error"]> = {
+    origin: error.origin,
+    message: pageText(error.message, APP_FRAME_ERROR_LIMITS.message) ?? "",
+  };
   if (error.at !== undefined) {
     const at = errorAt(error.at);
     if (at) parsed.at = at;
   }
   if (error.more !== undefined) {
     const { more } = error;
-    if (typeof more !== "number" || !Number.isInteger(more) || more < 0 || more > APP_FRAME_ERROR_LIMITS.more) return null;
+    if (
+      typeof more !== "number" ||
+      !Number.isInteger(more) ||
+      more < 0 ||
+      more > APP_FRAME_ERROR_LIMITS.more
+    )
+      return null;
     parsed.more = more;
   }
   return { frameId: raw.frameId, route: raw.route, error: parsed };

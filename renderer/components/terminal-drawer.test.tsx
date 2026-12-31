@@ -8,12 +8,14 @@ function source(relativePath: string): string {
 
 test("the Ghostty surface sizes its backing store from the canvas box", () => {
   const surface = source("../lib/ghostty-terminal/surface.ts");
-  assert.match(surface, /terminalGridSize\(canvas\.clientWidth, canvas\.clientHeight/u);
+  assert.match(surface, /terminalGridSize\(\s*canvas\.clientWidth,\s*canvas\.clientHeight/u);
   assert.match(surface, /const width = this\.canvas\.clientWidth/u);
   assert.match(surface, /const height = this\.canvas\.clientHeight/u);
   assert.doesNotMatch(surface, /this\.mount\.clientWidth/u);
-  assert.match(surface, /this\.canvas\.offsetLeft \+ CONTENT_PADDING/u);
-  assert.match(surface, /this\.canvas\.offsetTop \+ this\.originY/u);
+  assert.match(surface, /this\.canvasOffsetLeft = this\.canvas\.offsetLeft/u);
+  assert.match(surface, /this\.canvasOffsetTop = this\.canvas\.offsetTop/u);
+  assert.match(surface, /this\.canvasOffsetLeft \+ CONTENT_PADDING/u);
+  assert.match(surface, /this\.canvasOffsetTop \+ this\.originY/u);
 });
 
 test("the workspace terminal hosts libghostty-vt instead of xterm.js", () => {

@@ -10,8 +10,8 @@
       "rust/crates/aiden-settings-core/tests/parity/settings_patch.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9b9b83e4ea8b7c60b62be7670236ddd9142a8b686e1b58463409e9af8867330f"
+      "commit": "c99113fb02",
+      "sha256": "e0a2212babd3a2bd1ba0da2dbb5b8a8edcb412aaef5345a9dc4a4ebcbb61b364"
     }
   },
   {
@@ -40,8 +40,8 @@
       "rust/crates/aiden-settings-core/tests/parity/onboarding_state_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "8352be377d5bf767d0eeded41fba3017d8a930b58f3c07843ec3098b81613cd2"
+      "commit": "c99113fb02",
+      "sha256": "3ec13eeb95118b7cd7e996dccea7ad2d8b989393d7eb5fc8b68167baef218cbc"
     }
   },
   {
@@ -55,8 +55,8 @@
       "rust/crates/aiden-settings-core/tests/parity/settings_application_effects_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "12f6c1e5c459b495124e15e7da5fba3cd455e4d1bccbf3fafcdf3b2fb7d222de"
+      "commit": "c99113fb02",
+      "sha256": "b2b0a6adba937513562e3e35e48c21befeeccf9653e53bbedab1201cc4bc76b6"
     }
   },
   {
@@ -70,9 +70,163 @@
       "rust/features/onboarding/tests/parity/onboarding_flow.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "e4e0bfe09bac29dfb117597d790aeaeb49fb40d9debebf8c20ddfb7a459a4311"
-    }
+      "commit": "c99113fb02",
+      "sha256": "26084c000f629383485c9421c1607e56b47bc3a1ce9a0bcd125b644f890bc0b1"
+    },
+    "excludedCases": [
+      {
+        "title": "Step 2 discloses 17-page Settings privacy notes, validates hosted API keys inline, cancels inline auth sessions on switch, and keeps Antigravity manual-only",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_bots_step::step_two_api_keys_are_masked_and_cleared_on_continue_and_skip",
+          "aiden_feature_onboarding::parity::onboarding_bots_step::step_two_antigravity_gates_sign_in_on_runtime_install_without_downloading"
+        ]
+      },
+      {
+        "title": "a failed Bot notice read fails closed: no Full access claim, a neutral line, and finishing accepts nothing",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_bot_access_disclosure_fails_closed_when_notice_unread_or_review_first"
+        ]
+      },
+      {
+        "title": "starterWorkspaceApprovalPatch maps Auto, Ask, Never ask, and Chat only to canonical workspace approval patches without legacy permission: full",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_project_folder_and_starter_workspace_approvals_apply_on_finish"
+        ]
+      },
+      {
+        "title": "a failed notice reread on a second visit to Step 3 fails closed instead of reusing the earlier Full access answer",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_bot_access_disclosure_fails_closed_when_notice_unread_or_review_first"
+        ]
+      },
+      {
+        "title": "a review-first choice made after Step 3 read the notice is kept and said, not reported as Full access",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_bot_access_disclosure_fails_closed_when_notice_unread_or_review_first"
+        ]
+      },
+      {
+        "title": "reopened setup keeps an earlier review-first Bot choice: Step 3 says so and finishing accepts nothing",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_bot_access_disclosure_fails_closed_when_notice_unread_or_review_first"
+        ]
+      },
+      {
+        "title": "while a second visit's notice reread is pending, Step 3 names no Bot access and finishing accepts nothing",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_bot_access_disclosure_fails_closed_when_notice_unread_or_review_first"
+        ]
+      },
+      {
+        "title": "switching provider cards cancels in-flight server checks so stale errors never bleed across providers",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_bots_step::step_two_ignores_out_of_order_endpoint_and_cancelled_signin_replies"
+        ]
+      },
+      {
+        "title": "switching provider choices clears API-key and URL drafts before they become hidden",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_bots_step::step_two_api_keys_are_masked_and_cleared_on_continue_and_skip"
+        ]
+      },
+      {
+        "title": "3-step centered gate advances from Identity & Theme to Connect AI, guards Aiden Live, and blocks Escape dismissal",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "OpenAI onboarding discloses login identity and waits for an available auth method",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Skip provider displays skipped banner on Step 3 and persists deferred outcome only on finish",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Start using Aiden names and accepts Bot Full access for this Mac",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Step 1 usage-data row acknowledgement survives step transitions until Start using Aiden",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Step 2 LM Studio keeps blank URL canonical on Continue, supports Check server, and More providers filters by search",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Step 2 reuses ready saved connections respecting hidden models and repairs transcription_only Gemini via GeminiVoiceSetupDialog",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Step 3 updates active workspace to Chat only when chosen, uses Linux computer noun, and keeps untouched legacy Full workspaces intact",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a navigation that waits on the gate's shell goes ahead once main says setup is finished, even if the flow's recheck never answers",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "after the gate reads a finished setup the pending usage notice shows even when a flow recheck ${label}, and nothing is sent before an answer",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "seeded returning-user bootstrap skips onboarding IPC and mounts the flow only on reopen",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "the gate keeps setup blocking when main says it is unfinished, then shows the flow",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "the gate opens the workbench as soon as main says setup is finished, without waiting for the flow",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/about-settings.test.tsx",
@@ -85,8 +239,8 @@
       "rust/features/settings/tests/parity/about_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "1a7dbeea2ba05a53fa12df2e06e574683bbe64645215ce9214593e74ce50eeff"
+      "commit": "c99113fb02",
+      "sha256": "a94091f1b0061708686e2a06fc204aa11397fdd89253b4d3669caf13231fbed6"
     }
   },
   {
@@ -100,9 +254,21 @@
       "rust/features/settings/tests/parity/appearance_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "229a0a3ccf95e38aa91144345d19322bfab62e3685cff2677e43bb9be037de9a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "121494853c713a9f9034de63023c33c7df9ea17e797cbbb8e638c277c7f2a3ac"
+    },
+    "excludedCases": [
+      {
+        "title": "ChatPreferenceField renders accessible InfoHint triggers for secondary caveats",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "unmounting after the timer fired does not enqueue a duplicate in-flight appearance write",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/approval-mode-settings.test.tsx",
@@ -116,20 +282,9 @@
       "rust/apps/aiden-desktop/tests/e2e/workspace_approvals.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a7aed114fd70e8c11cc20d9e4c79e5f4b83bfadf28ad2211b5e47b6cd40e60b3"
-    },
-    "excludedCases": [
-      {
-        "title": "the Approval model setting says the actions it reviews are sent to that model",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::approval_mode_settings::the_approval_model_data_sharing_note_stays_visible_outside_the_closed_advanced_fold"
-        ],
-        "reason": "main v0.74 (f50cd3847e, approval-mode-settings.test.tsx) moved the note out of the Approval model row, above the closed Advanced fold. The replacement case runs under its new title."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "7f13930be265dde43fbffbea6d34a76d167674c0f301cb58981ea6b83baa3cb5"
+    }
   },
   {
     "ts": "renderer/components/settings/settings-design.test.tsx",
@@ -142,8 +297,8 @@
       "rust/features/settings/tests/parity/settings_design.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d1853229894ce27e56f4f69e82ad1f496b6a2b1bbc5918ba33fee34f107b06f6"
+      "commit": "c99113fb02",
+      "sha256": "5814d8d1c7484518bbf21d0971ac49a4f04fd8897da07f6e31f349b99d7985be"
     },
     "excludedCases": [
       {
@@ -151,6 +306,15 @@
         "reason": "greps styles.css and live-audio-settings.tsx source text; the Live device picker's truncation is a view assertion of that page when Live ports",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "SettingsSubpage renders a single focusable h1 with a back button",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::settings_unification::subpages::the_transcription_models_take_the_place_of_voice_and_speech"
+        ]
       }
     ]
   },
@@ -166,9 +330,56 @@
       "rust/apps/aiden-desktop/tests/e2e/settings_unification/subpages.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "593f6bc97acc1697eb26bb5120352d43b1a6119017c72d695a3e90bdb67f3553"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7f4fc121d0f1a25de53142de8e8b34f49b12b966260cce6552beb12b2b6ff0c2"
+    },
+    "excludedCases": [
+      {
+        "title": "searching for Links opens Preferences with Appearance's description, not the anchor copy",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::settings_unification::links_search_anchor_scrolls_to_links_row_and_plain_appearance_resets_to_top"
+        ]
+      },
+      {
+        "title": "settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, and End",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shell::parity::roving_rows::arrows_move_and_home_end_jump"
+        ]
+      },
+      {
+        "title": "SettingsPage renders the shared heading with one h1 and forwards descriptionId",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "SettingsPageHeading defaults to a block wrapper, h1, and small p with optional descriptionId and headingRef",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "migrated pages keep their user-facing copy and Web Search keeps its disclosure width",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "selecting a sidebar page below 700px collapses the compact overlay and focuses the heading",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "sidebar search finds Skills by load and chats and Web Search by reads",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/shortcut-settings.test.tsx",
@@ -181,8 +392,8 @@
       "rust/features/settings/tests/parity/shortcut_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3a67b57bcef69190ec6e9ba0e67118072d0fd5115c124929894f7df659111e47"
+      "commit": "c99113fb02",
+      "sha256": "6cf93f41082cba2fa13e3996abde760b8ad6560b7d8bec924facaeda13512e75"
     }
   },
   {
@@ -197,8 +408,8 @@
       "rust/features/settings/tests/parity/usage_data.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "56cd5924f062491909a364d5f82ac19cb49f8581aad7b44ebecbeb97017e066b"
+      "commit": "c99113fb02",
+      "sha256": "7604208f144325d6b368ba0996ba82e1ba55b3048d499ea9dcbce3ededebd23e"
     }
   },
   {
@@ -212,9 +423,26 @@
       "rust/crates/aiden-settings-core/tests/parity/onboarding_state.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "60eee3f43b3cbc224b0d4e7ca64f171834874672ecb3a1f7b48dca3b4b25c708"
-    }
+      "commit": "c99113fb02",
+      "sha256": "402d402d42c299459a33577432372648bfb5cae4977a796b2b1eaf403a1a0892"
+    },
+    "excludedCases": [
+      {
+        "title": "get started dismissal persists as an exact boolean string and can be reset",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::onboarding_reset::show_onboarding_from_settings_about_reopens_ready_with_saved_name_and_restores_get_started"
+        ]
+      },
+      {
+        "title": "dismissing and resetting get started dispatches the change event when window is present",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/settings-section.test.ts",
@@ -227,9 +455,30 @@
       "rust/crates/aiden-settings-core/tests/parity/settings_section.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "47f478da5bbbe41edc55f87408e7eb89077a034001dc634b33a76108281f21e0"
-    }
+      "commit": "c99113fb02",
+      "sha256": "56673839756ab85026e3a8a54474a8b6937f9bd98e4baf93dccbece77e7173d6"
+    },
+    "excludedCases": [
+      {
+        "title": "Devices & Bots follows the host and collapses its title when one tab remains",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_settings_core::parity::settings_section::computers_follows_host",
+          "aiden_settings_core::parity::settings_section::disabling_bots_hides_bots_bubbles_and_bot_computers"
+        ]
+      },
+      {
+        "title": "Devices & Bots consolidates Computer Use, Bots, Bot computers, Simulator, and the Bot bubbles anchor",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_settings_core::parity::settings_section::bots_words_find_bots_and_none_of_it_shows_when_bots_are_off"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/shared/onboarding.test.ts",
@@ -242,8 +491,8 @@
       "rust/crates/aiden-settings-core/tests/parity/onboarding.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "20e09e4870e6541458dfa9b813b7b7f0a586726c22bf17b23497eec9585cb5a4"
+      "commit": "c99113fb02",
+      "sha256": "14d20804ed562cbf45a624b4f30a4161adede241c017f301522d777afcb0295f"
     }
   }
 ]

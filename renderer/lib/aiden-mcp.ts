@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { aidenMcpApi } from "./ipc";
+import { aidenMcpApi } from "./ipc-settings";
 import type { AidenMcpChatProvenanceView } from "../shared/aiden-mcp";
 
 /**

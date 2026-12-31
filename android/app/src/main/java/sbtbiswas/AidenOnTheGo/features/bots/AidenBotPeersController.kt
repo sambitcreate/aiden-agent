@@ -54,7 +54,7 @@ class AidenBotPeersController(val botId:String,private val transport:AidenBotPee
     fun useSaved(){val s=_state.value;if(editable() && s.settings!=null)retain(s.copy(baseline=s.settings,draft=s.settings.routingDescription,needsReview=false,problem=null))}
     private fun settled(row:AidenPeerSettings,descriptionSaved:Boolean):AidenBotPeersUiState {
         val s=_state.value;val hasDraft=s.baseline!=null && s.draft!=null && s.draft!=s.baseline.routingDescription
-        val overlappingDescription=!descriptionSaved && hasDraft && row.routingDescription!=s.baseline?.routingDescription
+        val overlappingDescription=!descriptionSaved && hasDraft && row.routingDescription!=s.baseline.routingDescription
         return s.copy(settings=row,baseline=if(overlappingDescription)s.baseline else row,draft=if(descriptionSaved || !hasDraft)row.routingDescription else s.draft,pending=null,needsReview=overlappingDescription,problem=null,message=null)
     }
     private fun apply(row:AidenPeerSettings){

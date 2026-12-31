@@ -33,8 +33,7 @@ const parameters = Type.Object({
       ),
       match: Type.Optional(
         Type.String({
-          description:
-            "For 'replace' and 'remove': the entry's exact text, or a unique substring.",
+          description: "For 'replace' and 'remove': the entry's exact text, or a unique substring.",
         }),
       ),
     }),
@@ -90,7 +89,9 @@ function makeToolResult(
   };
 }
 
-function formatApplyResult(result: SubagentMemoryApplyResult): AgentToolResult<AgentMemoryToolDetails> {
+function formatApplyResult(
+  result: SubagentMemoryApplyResult,
+): AgentToolResult<AgentMemoryToolDetails> {
   const usage = `${result.loaded.usedBytes}/${SUBAGENT_MEMORY_MAX_BYTES} bytes (${result.loaded.texts.length}/${SUBAGENT_MEMORY_MAX_ENTRIES} entries, ${result.loaded.usedLines}/${SUBAGENT_MEMORY_MAX_LINES} lines)`;
   if (result.ok) {
     return makeToolResult(

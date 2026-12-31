@@ -45,7 +45,11 @@ export function appExportWindowOptions(viewport: AppExportViewport) {
 }
 
 /** The PNG's pixels: the viewport's width, the page's height (at least the viewport's), at 1×. */
-export function appExportPixels(viewport: AppExportViewport, pageHeight: number, maxHeight: number): { width: number; height: number } {
+export function appExportPixels(
+  viewport: AppExportViewport,
+  pageHeight: number,
+  maxHeight: number,
+): { width: number; height: number } {
   const height = Number.isFinite(pageHeight) ? Math.ceil(pageHeight) : viewport.height;
   return {
     width: viewport.width * APP_EXPORT_DEVICE_SCALE,
@@ -57,8 +61,18 @@ type NavigationDetails = { url: string; isMainFrame: boolean; preventDefault(): 
 
 type ExportContents = {
   on(event: "did-navigate", listener: () => void): unknown;
-  on(event: "will-navigate" | "will-redirect" | "will-frame-navigate", listener: (details: NavigationDetails) => void): unknown;
-  on(event: "select-bluetooth-device", listener: (event: { preventDefault(): void }, devices: unknown[], callback: (deviceId: string) => void) => void): unknown;
+  on(
+    event: "will-navigate" | "will-redirect" | "will-frame-navigate",
+    listener: (details: NavigationDetails) => void,
+  ): unknown;
+  on(
+    event: "select-bluetooth-device",
+    listener: (
+      event: { preventDefault(): void },
+      devices: unknown[],
+      callback: (deviceId: string) => void,
+    ) => void,
+  ): unknown;
   setZoomFactor(factor: number): void;
   setWindowOpenHandler(handler: () => { action: "deny" }): void;
   setWebRTCIPHandlingPolicy(policy: "disable_non_proxied_udp"): void;
@@ -78,7 +92,10 @@ function originOf(url: string): string | null {
  * the app's own origin; the first main-frame load is the only one allowed,
  * and frames inside the app draw empty (S65).
  */
-export function guardAppExportContents(contents: ExportContents, appOrigin: string): { markLoaded(): void } {
+export function guardAppExportContents(
+  contents: ExportContents,
+  appOrigin: string,
+): { markLoaded(): void } {
   let loaded = false;
   contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -96,7 +113,8 @@ export function guardAppExportContents(contents: ExportContents, appOrigin: stri
     if (!details.isMainFrame || originOf(details.url) !== appOrigin) details.preventDefault();
   });
   contents.on("will-frame-navigate", (details) => {
-    if (loaded || !details.isMainFrame || originOf(details.url) !== appOrigin) details.preventDefault();
+    if (loaded || !details.isMainFrame || originOf(details.url) !== appOrigin)
+      details.preventDefault();
   });
   return { markLoaded: () => (loaded = true) };
 }
@@ -148,9 +166,14 @@ export async function withAppExportRegistration<T>(
   registry: { addExportContents(webContentsId: number): () => void } | null,
   contentsId: number,
   work: (signal: AbortSignal) => Promise<T>,
-  options: { timeoutMs?: number; schedule?: (callback: () => void, ms: number) => { cancel(): void }; signal?: AbortSignal } = {},
+  options: {
+    timeoutMs?: number;
+    schedule?: (callback: () => void, ms: number) => { cancel(): void };
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
-  if (!registry) throw new Error("Live app frames can't be drawn before the network policy is installed.");
+  if (!registry)
+    throw new Error("Live app frames can't be drawn before the network policy is installed.");
   const caller = options.signal;
   if (caller?.aborted) throw abortError(caller);
   const inner = new AbortController();
@@ -214,7 +237,10 @@ export async function waitForQuietNetwork(options: {
     const last = Math.max(startedAt, options.lastRequestAt() ?? startedAt);
     if (now - last >= quietMs) return "quiet";
     if (now - startedAt >= capMs) return "cap";
-    await options.sleep(Math.max(1, Math.min(quietMs - (now - last), capMs - (now - startedAt))), signal);
+    await options.sleep(
+      Math.max(1, Math.min(quietMs - (now - last), capMs - (now - startedAt))),
+      signal,
+    );
   }
 }
 
@@ -264,7 +290,11 @@ export const COMPONENT_SNAPSHOT_READY_SCRIPT =
 export interface SnapshotNativeImage {
   isEmpty(): boolean;
   getSize(): { width: number; height: number };
-  resize(options: { width: number; height: number; quality?: "good" | "better" | "best" }): SnapshotNativeImage;
+  resize(options: {
+    width: number;
+    height: number;
+    quality?: "good" | "better" | "best";
+  }): SnapshotNativeImage;
   toPNG(): Buffer;
 }
 
@@ -298,8 +328,13 @@ export function encodeBoundedSnapshotPng(
     }
   }
   let png = current.toPNG();
-  for (let step = 0; step < COMPONENT_SNAPSHOT_MAX_DOWNSCALE_STEPS && png.byteLength > maxBytes; step += 1) {
-    if (size.width <= COMPONENT_SNAPSHOT_MIN_SIDE || size.height <= COMPONENT_SNAPSHOT_MIN_SIDE) break;
+  for (
+    let step = 0;
+    step < COMPONENT_SNAPSHOT_MAX_DOWNSCALE_STEPS && png.byteLength > maxBytes;
+    step += 1
+  ) {
+    if (size.width <= COMPONENT_SNAPSHOT_MIN_SIDE || size.height <= COMPONENT_SNAPSHOT_MIN_SIDE)
+      break;
     const ratio = Math.max(0.25, Math.min(0.85, Math.sqrt(maxBytes / png.byteLength) * 0.85));
     const nextW = Math.max(1, Math.round(size.width * ratio));
     const nextH = Math.max(1, Math.round(size.height * ratio));
@@ -310,5 +345,12 @@ export function encodeBoundedSnapshotPng(
     downscaled = true;
   }
   if (png.byteLength > maxBytes) return { ok: false, reason: "too-large" };
-  return { ok: true, png, width: size.width, height: size.height, bytes: png.byteLength, downscaled };
+  return {
+    ok: true,
+    png,
+    width: size.width,
+    height: size.height,
+    bytes: png.byteLength,
+    downscaled,
+  };
 }

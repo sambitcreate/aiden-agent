@@ -30,10 +30,7 @@ import {
 } from "lucide-react";
 import { AidenIcon } from "./aiden-icon";
 import { cn } from "../lib/ui-utils";
-import {
-  type SlashResult,
-  type SlashSession,
-} from "../lib/slash-command-core";
+import { type SlashResult, type SlashSession } from "../lib/slash-command-core";
 import type { SlashCommandAvailabilityResult } from "../lib/slash-command-actions";
 import type { SlashCommandIcon } from "../shared/slash-commands";
 import { titleRanges } from "../lib/text-match";
@@ -210,7 +207,7 @@ export function ComposerSlashPalette({
   return (
     <div
       ref={presenceRef}
-      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover/98 shadow-popover backdrop-blur-xl"
+      className="composer-slash-palette absolute inset-x-3 bottom-full z-40 mb-2 origin-bottom overflow-hidden rounded-dialog bg-popover shadow-popover"
       data-composer-slash-palette
       data-browser-occluder
       data-presence={presenceState}

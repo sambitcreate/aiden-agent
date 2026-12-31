@@ -1,5 +1,7 @@
 //! Main v0.74, main/services/mcp-push-events.test.ts (codemode watches and MCP events through the
 //! trigger runtime and its store)
+//!
+//! port-of: main/services/mcp-push-events.test.ts
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -258,8 +260,7 @@ fn checked(wake: Option<&str>, state: Option<Value>, done: bool) -> ScheduledCod
     }
 }
 
-/// main: codemode watch supports sub-minute cadence, 0-token quiet commit, transactional wake/done
-/// rollback, unavailable skip, 3-failure auto-pause, and expiresAt
+/// ts: codemode watch supports sub-minute cadence, 0-token quiet commit, transactional wake/done rollback, unavailable skip, 3-failure auto-pause, and expiresAt
 #[tokio::test]
 async fn a_codemode_watch_commits_its_state_only_after_its_wake_was_delivered() {
     let outcomes = Mutex::new(VecDeque::from([
@@ -315,7 +316,7 @@ async fn a_codemode_watch_commits_its_state_only_after_its_wake_was_delivered() 
     assert!(h.deps.errors.lock().unwrap().is_empty());
 }
 
-/// main: codemode watch auto-pauses after 3 consecutive failures and stops on expiresAt
+/// ts: codemode watch auto-pauses after 3 consecutive failures and stops on expiresAt
 #[tokio::test]
 async fn a_codemode_watch_pauses_after_three_failures_and_ends_at_its_deadline() {
     let mut expiring = task("cm-expire", codemode(None));
@@ -343,7 +344,7 @@ async fn a_codemode_watch_pauses_after_three_failures_and_ends_at_its_deadline()
     assert_eq!(*h.deps.completed.lock().unwrap(), [("cm-expire".to_owned(), TaskCompletion::Expired)]);
 }
 
-/// main: codemode wakes enforce per-task 5-minute minGapMs and MCP notification bursts are bounded
+/// ts: codemode wakes enforce per-task 5-minute minGapMs and MCP notification bursts are bounded
 #[tokio::test]
 async fn codemode_wakes_keep_the_five_minute_gap() {
     let h = Harness::new(vec![task("cm-gap", codemode(None))], vec![], |_| {
@@ -438,8 +439,7 @@ fn event_client() -> Arc<FakeMcpClient> {
     client
 }
 
-/// main: mcp_event reconciles subscriptions with persisted cursor, supports 0-token filter and
-/// transactional direct delivery
+/// ts: mcp_event reconciles subscriptions with persisted cursor, supports 0-token filter and transactional direct delivery
 #[tokio::test]
 async fn mcp_events_resume_from_their_cursor_and_move_it_only_after_delivery() {
     let (filtered, direct) = (event_client(), event_client());

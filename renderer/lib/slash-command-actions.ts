@@ -2,6 +2,7 @@ import type { CompactionEngine } from "../shared/compaction";
 import type { CommandId } from "../shared/keybindings";
 import type { SettingsSection } from "../shared/settings-section";
 import type { SlashCommandDefinition } from "../shared/slash-commands";
+import { settingsPathLabel } from "./settings-section";
 
 export interface SlashCommandActionContext {
   canExecuteCommand: (commandId: CommandId) => boolean;
@@ -143,10 +144,12 @@ export function slashCommandAvailability(
     case "workspace-chat":
       if (!context.hasWorkspace) return unavailable("Open a workspace first.");
       if (!context.hasChat) return unavailable("Send a message first, then add this.");
-      if (context.followThroughBlockedReason) return unavailable(context.followThroughBlockedReason);
+      if (context.followThroughBlockedReason)
+        return unavailable(context.followThroughBlockedReason);
       break;
     case "design-chat":
-      if (!context.designModeAvailable) return unavailable("Design mode isn't available in this chat.");
+      if (!context.designModeAvailable)
+        return unavailable("Design mode isn't available in this chat.");
       break;
     case "goal-chat":
       // A new chat works too: the objective is its first message.
@@ -171,7 +174,9 @@ export function slashCommandAvailability(
     command.action.instruction === "visualize" &&
     context.inlineVisualsOff
   ) {
-    return unavailable("Inline visuals are off. Turn them on in Settings → Appearance.");
+    return unavailable(
+      `Inline visuals are off. Turn them on in ${settingsPathLabel("appearance")}.`,
+    );
   }
   if (
     command.action.kind === "composer-instruction" &&

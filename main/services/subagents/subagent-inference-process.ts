@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { UtilityProcess } from "electron";
 import type {
@@ -40,11 +39,16 @@ import {
   waitForSubagentStartupRetry,
 } from "./subagent-startup-retry.js";
 import {
-  BoundedSubagentDiagnosticCapture,
   createSubagentDiagnosticId,
   type SubagentProcessDiagnostic,
   writeSubagentRuntimeFailure,
 } from "./subagent-runtime-diagnostics.js";
+import {
+  attachBoundedSubagentStdio,
+  createOwnedProcessLifecycle,
+  type BoundedSubagentStdio,
+  type OwnedProcessLifecycle,
+} from "./subagent-owned-process.js";
 import { canDispatchSubagentModel } from "./eligibility.js";
 import { subagentProviderAuthority } from "./subagent-runtime-authority.js";
 
@@ -179,10 +183,9 @@ export function withZeroActivityStartupRetry(
 }
 
 class ElectronInferenceProcess implements KillableInferenceProcess {
-  private exited: boolean;
-  private launchIdentity: string | undefined;
   private launchError: Error | undefined;
-  private readonly startupStderr = new BoundedSubagentDiagnosticCapture();
+  private readonly startupStdio: BoundedSubagentStdio;
+  private readonly lifecycle: OwnedProcessLifecycle;
 
   constructor(
     private readonly child: UtilityProcess,
@@ -191,23 +194,34 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
     launchError?: Error,
     initiallyExited = false,
   ) {
-    this.exited = initiallyExited;
-    this.launchIdentity = launchIdentity;
     this.launchError = launchError;
+    this.startupStdio = attachBoundedSubagentStdio(child);
+    this.lifecycle = createOwnedProcessLifecycle({
+      getPid: () => this.child.pid,
+      initialLaunchIdentity: launchIdentity,
+      initiallyExited,
+      onMissingIdentityKillHard: {
+        mode: "throw",
+        errorMessage: "The isolated inference process launch identity is unavailable.",
+      },
+      onMissingIdentityHasExited: {
+        mode: "throw",
+        errorMessage: "The isolated inference process launch identity is unavailable.",
+      },
+      indeterminateKillHardErrorMessage:
+        "Could not verify the isolated inference process identity before SIGKILL.",
+      indeterminateHasExitedErrorMessage:
+        "Could not verify isolated inference process termination.",
+      unavailablePidErrorMessage: "The isolated inference process PID is unavailable.",
+    });
     child.once("spawn", () => {
       void this.captureLaunchIdentity();
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      this.startupStderr.append(chunk);
-    });
-    // UtilityProcess pipes stdout and stderr together. Always drain stdout so
-    // a noisy provider dependency cannot fill the pipe and stall settlement.
-    child.stdout?.on("data", () => {});
     // Continue draining stderr after readiness, but retain nothing that could
     // be emitted during a provider request.
-    child.once("message", () => this.startupStderr.stop());
+    child.once("message", () => this.startupStdio.stop());
     child.once("exit", () => {
-      this.exited = true;
+      this.lifecycle.markExited();
     });
   }
 
@@ -215,26 +229,14 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
     this.launchError = error;
   }
 
-  private identityCapture: Promise<boolean> | undefined;
-
   /** Read the launch identity off the event loop; concurrent callers share one `ps`. */
   captureLaunchIdentity(): Promise<boolean> {
-    if (this.launchIdentity) return Promise.resolve(true);
-    this.identityCapture ??= readOwnedProcessIdentity(this.child.pid)
-      .then((identity) => {
-        if (identity.kind !== "found") return false;
-        this.launchIdentity ??= identity.identity;
-        return true;
-      })
-      .finally(() => {
-        this.identityCapture = undefined;
-      });
-    return this.identityCapture;
+    return this.lifecycle.captureLaunchIdentity();
   }
 
   /** Launch resolves only after the identity was captured, so this reads cached state. */
   isLaunchVerified(): boolean {
-    return this.launchError === undefined && this.launchIdentity !== undefined;
+    return this.launchError === undefined && this.lifecycle.hasLaunchIdentity();
   }
 
   verifyReadyIdentity(launchToken: string): boolean {
@@ -250,40 +252,12 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
     return this.child.kill();
   }
 
-  async killHard(): Promise<void> {
-    const pid = this.child.pid;
-    if (this.exited) return;
-    if (!this.launchIdentity) {
-      throw new Error("The isolated inference process launch identity is unavailable.");
-    }
-    const current = await readOwnedProcessIdentity(pid);
-    if (this.exited) return;
-    if (
-      current.kind === "missing" ||
-      (current.kind === "found" && current.identity !== this.launchIdentity)
-    ) {
-      return;
-    }
-    if (current.kind === "indeterminate") {
-      throw new Error("Could not verify the isolated inference process identity before SIGKILL.");
-    }
-    if (typeof pid !== "number") {
-      throw new Error("The isolated inference process PID is unavailable.");
-    }
-    process.kill(pid, "SIGKILL");
+  killHard(): Promise<void> {
+    return this.lifecycle.killHard();
   }
 
-  async hasExited(): Promise<boolean> {
-    if (this.exited) return true;
-    const current = await readOwnedProcessIdentity(this.child.pid);
-    if (this.exited || current.kind === "missing") return true;
-    if (current.kind === "indeterminate") {
-      throw new Error("Could not verify isolated inference process termination.");
-    }
-    if (!this.launchIdentity) {
-      throw new Error("The isolated inference process launch identity is unavailable.");
-    }
-    return current.identity !== this.launchIdentity;
+  hasExited(): Promise<boolean> {
+    return this.lifecycle.hasExited();
   }
 
   onMessage(listener: (message: unknown) => void): () => void {
@@ -304,45 +278,7 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
   }
 
   startupDiagnostic(): string | undefined {
-    return this.startupStderr.text() ?? this.launchError?.message;
-  }
-}
-
-type OwnedProcessIdentityResult =
-  | { kind: "found"; identity: string }
-  | { kind: "missing" }
-  | { kind: "indeterminate" };
-
-function readProcessTable(pid: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "ps",
-      ["-p", String(pid), "-o", "lstart=", "-o", "command="],
-      { encoding: "utf8", timeout: 1_000, maxBuffer: 16 * 1024 },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-  });
-}
-
-async function readOwnedProcessIdentity(pid: number | undefined): Promise<OwnedProcessIdentityResult> {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) {
-    return { kind: "indeterminate" };
-  }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH") {
-      return { kind: "missing" };
-    }
-  }
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    return { kind: "indeterminate" };
-  }
-  try {
-    const identity = (await readProcessTable(pid)).trim();
-    return identity ? { kind: "found", identity } : { kind: "indeterminate" };
-  } catch {
-    return { kind: "indeterminate" };
+    return this.startupStdio.text() ?? this.launchError?.message;
   }
 }
 
@@ -506,11 +442,14 @@ export class ElectronSubagentInferenceIsolation implements SubagentInferenceIsol
   private readonly owner: Pick<SubagentInferenceProcessOwner, "stream" | "shutdown">;
 
   constructor(owner?: Pick<SubagentInferenceProcessOwner, "stream" | "shutdown">) {
-    this.owner = owner ?? new SubagentInferenceProcessOwner(
-      launchElectronInferenceProcess, undefined, (error) => {
-        writeDevLog("error", "subagents", ["Could not verify isolated subagent inference process cleanup.", error]);
-      },
-    );
+    this.owner =
+      owner ??
+      new SubagentInferenceProcessOwner(launchElectronInferenceProcess, undefined, (error) => {
+        writeDevLog("error", "subagents", [
+          "Could not verify isolated subagent inference process cleanup.",
+          error,
+        ]);
+      });
   }
 
   wrap(
@@ -529,152 +468,172 @@ export class ElectronSubagentInferenceIsolation implements SubagentInferenceIsol
       const startupRetryEnabled = firstIsolatedRequest;
       firstIsolatedRequest = false;
       return lazyStream(model, async () => {
-        const preparationSignal = AbortSignal.any([this.shutdownController.signal, ...(options?.signal ? [options.signal] : []), ...(authority?.signal ? [authority.signal] : [])]);
+        const preparationSignal = AbortSignal.any([
+          this.shutdownController.signal,
+          ...(options?.signal ? [options.signal] : []),
+          ...(authority?.signal ? [authority.signal] : []),
+        ]);
         try {
-        preparationSignal.throwIfAborted();
-        await authority?.revalidate();
-        preparationSignal.throwIfAborted();
-        const diagnosticId = createSubagentDiagnosticId();
-        let requestModel: Model<Api>;
-        let requestOptions: ModelsSimpleStreamOptions;
-        let leaseSignal: AbortSignal | undefined;
-        let observeResult:
-          | ((message: AssistantMessage, metadata?: { authenticationFailure?: boolean }) => void)
-          | undefined;
-        if (!canDispatchSubagentModel(model.provider)) {
-          throw new Error("Subagents are not available for agent-backed providers.");
-        }
-        if (model.provider === OPENAI_CODEX_PROVIDER_ID) {
-          if (!runtime.prepareIsolatedStream) {
-            throw new Error("OpenAI Codex isolated dispatch is unavailable.");
+          preparationSignal.throwIfAborted();
+          await authority?.revalidate();
+          preparationSignal.throwIfAborted();
+          const diagnosticId = createSubagentDiagnosticId();
+          let requestModel: Model<Api>;
+          let requestOptions: ModelsSimpleStreamOptions;
+          let leaseSignal: AbortSignal | undefined;
+          let observeResult:
+            | ((message: AssistantMessage, metadata?: { authenticationFailure?: boolean }) => void)
+            | undefined;
+          if (!canDispatchSubagentModel(model.provider)) {
+            throw new Error("Subagents are not available for agent-backed providers.");
           }
-          const lease = await runtime.prepareIsolatedStream(model, { ...options, signal: preparationSignal });
-          requestModel = lease.model;
-          const allowedEnv = ambientProviderEnv(model.provider, lease.options.env);
-          requestOptions = {
-            ...lease.options,
-            env: Object.keys(allowedEnv).length > 0 ? allowedEnv : undefined,
-          };
-          leaseSignal = lease.signal;
-          observeResult = lease.observeResult;
-        } else {
-          const resolution = await runtime.models.getAuth(model, {
-            apiKey: options?.apiKey ?? runtime.apiKey,
-            env: options?.env,
-          });
-          if (!resolution) throw new Error(`Provider is not configured: ${model.provider}`);
-          const apiKey = authority ? resolution.auth.apiKey : options?.apiKey ?? resolution.auth.apiKey;
-          let headers = authority ? mergeHeaders(options?.headers, resolution.auth.headers ?? runtime.headers) : mergeHeaders(resolution.auth.headers ?? runtime.headers, options?.headers);
-          if (options?.transformHeaders) headers = await options.transformHeaders(headers ?? {});
-          if (authority) headers = mergeHeaders(headers, resolution.auth.headers ?? runtime.headers);
-          requestModel = resolution.auth.baseUrl
-            ? { ...model, baseUrl: resolution.auth.baseUrl }
-            : model;
-          // Only reviewed provider configuration crosses the worker boundary.
-          // The worker bootstrap disables every child_process entry point, so
-          // static/role/SSO profiles can resolve but credential_process cannot
-          // escape the owned UtilityProcess.
-          const envSource = authority ? { ...(resolution.env ?? {}) } : {
-            ...process.env,
-            ...(resolution.env ?? {}),
-            ...(options?.env ?? {}),
-          };
-          const allowedEnv = ambientProviderEnv(model.provider, envSource);
-          const env = Object.keys(allowedEnv).length > 0 ? allowedEnv : undefined;
-          requestOptions = { ...options, apiKey, headers, env };
-        }
-        await authority?.revalidate();
-        preparationSignal.throwIfAborted();
-        if (authority && (requestModel.provider !== runtime.model.provider || requestModel.id !== runtime.model.id)) throw new Error("Isolated authentication cannot switch the originating task's model.");
-        const { signal } = requestOptions;
-        const prepared = prepareSubagentInferenceOptions(requestOptions);
-        const requestSignals = [leaseSignal, signal, preparationSignal].filter(
-          (candidate): candidate is AbortSignal => candidate !== undefined,
-        );
-        const requestSignal =
-          requestSignals.length > 1 ? AbortSignal.any(requestSignals) : requestSignals[0];
-        return withZeroActivityStartupRetry(
-          requestModel,
-          () => lazyStream(requestModel, async () => {
-            await authority?.revalidate();
-            if (requestSignal?.aborted) return abortedInferenceStream(requestModel);
-            return this.owner.stream(
-              {
-                kind: "start",
-                version: SUBAGENT_INFERENCE_PROTOCOL_VERSION,
-                requestId: randomUUID(),
-                model: requestModel,
-                context: prepareSubagentInferenceContext(context),
-                options: prepared,
-              },
-              {
-                model: requestModel,
-                onPayload: requestOptions.onPayload,
-                onResponse: requestOptions.onResponse,
-                onTerminal: (message, metadata) => {
-                  try {
-                    observeResult?.(message, metadata);
-                  } finally {
-                    if (metadata.providerFailureCategory) {
-                      const record = {
-                        diagnosticId,
-                        ...diagnosticContext,
-                        providerId: requestModel.provider,
-                        modelId: requestModel.id,
-                        failure: "provider",
-                        attempts: 1,
-                        diagnostics: [
-                          {
-                            stage: "provider",
-                            code: "provider_failure",
-                            providerCategory: metadata.providerFailureCategory,
-                          },
-                        ],
-                      } as const;
-                      writeSubagentRuntimeFailure(record);
-                      writeDevLog("error", "subagents", [
-                        "Subagent provider request failed.",
-                        {
-                          diagnosticId,
-                          category: metadata.providerFailureCategory,
-                        },
-                      ]);
-                    }
-                  }
-                },
-              },
-              requestSignal,
-            );
-          }),
-          requestSignal,
-          startupRetryEnabled,
-          SUBAGENT_STARTUP_RETRY_DELAYS_MS,
-          (report) => {
-            pendingHostFailure = report.failure === "policy" ? "policy" : "inference";
-            const record = {
-              diagnosticId,
-              ...diagnosticContext,
-              providerId: requestModel.provider,
-              modelId: requestModel.id,
-              failure: report.failure,
-              attempts: report.attempts,
-              diagnostics: report.diagnostics,
-            } as const;
-            writeSubagentRuntimeFailure(record);
-            const last = report.diagnostics[report.diagnostics.length - 1];
-            writeDevLog("error", "subagents", [
-              "Subagent inference failed.",
-              {
+          if (model.provider === OPENAI_CODEX_PROVIDER_ID) {
+            if (!runtime.prepareIsolatedStream) {
+              throw new Error("OpenAI Codex isolated dispatch is unavailable.");
+            }
+            const lease = await runtime.prepareIsolatedStream(model, {
+              ...options,
+              signal: preparationSignal,
+            });
+            requestModel = lease.model;
+            const allowedEnv = ambientProviderEnv(model.provider, lease.options.env);
+            requestOptions = {
+              ...lease.options,
+              env: Object.keys(allowedEnv).length > 0 ? allowedEnv : undefined,
+            };
+            leaseSignal = lease.signal;
+            observeResult = lease.observeResult;
+          } else {
+            const resolution = await runtime.models.getAuth(model, {
+              apiKey: options?.apiKey ?? runtime.apiKey,
+              env: options?.env,
+            });
+            if (!resolution) throw new Error(`Provider is not configured: ${model.provider}`);
+            const apiKey = authority
+              ? resolution.auth.apiKey
+              : (options?.apiKey ?? resolution.auth.apiKey);
+            let headers = authority
+              ? mergeHeaders(options?.headers, resolution.auth.headers ?? runtime.headers)
+              : mergeHeaders(resolution.auth.headers ?? runtime.headers, options?.headers);
+            if (options?.transformHeaders) headers = await options.transformHeaders(headers ?? {});
+            if (authority)
+              headers = mergeHeaders(headers, resolution.auth.headers ?? runtime.headers);
+            requestModel = resolution.auth.baseUrl
+              ? { ...model, baseUrl: resolution.auth.baseUrl }
+              : model;
+            // Only reviewed provider configuration crosses the worker boundary.
+            // The worker bootstrap disables every child_process entry point, so
+            // static/role/SSO profiles can resolve but credential_process cannot
+            // escape the owned UtilityProcess.
+            const envSource = authority
+              ? { ...(resolution.env ?? {}) }
+              : {
+                  ...process.env,
+                  ...(resolution.env ?? {}),
+                  ...(options?.env ?? {}),
+                };
+            const allowedEnv = ambientProviderEnv(model.provider, envSource);
+            const env = Object.keys(allowedEnv).length > 0 ? allowedEnv : undefined;
+            requestOptions = { ...options, apiKey, headers, env };
+          }
+          await authority?.revalidate();
+          preparationSignal.throwIfAborted();
+          if (
+            authority &&
+            (requestModel.provider !== runtime.model.provider ||
+              requestModel.id !== runtime.model.id)
+          )
+            throw new Error("Isolated authentication cannot switch the originating task's model.");
+          const { signal } = requestOptions;
+          const prepared = prepareSubagentInferenceOptions(requestOptions);
+          const requestSignals = [leaseSignal, signal, preparationSignal].filter(
+            (candidate): candidate is AbortSignal => candidate !== undefined,
+          );
+          const requestSignal =
+            requestSignals.length > 1 ? AbortSignal.any(requestSignals) : requestSignals[0];
+          return withZeroActivityStartupRetry(
+            requestModel,
+            () =>
+              lazyStream(requestModel, async () => {
+                await authority?.revalidate();
+                if (requestSignal?.aborted) return abortedInferenceStream(requestModel);
+                return this.owner.stream(
+                  {
+                    kind: "start",
+                    version: SUBAGENT_INFERENCE_PROTOCOL_VERSION,
+                    requestId: randomUUID(),
+                    model: requestModel,
+                    context: prepareSubagentInferenceContext(context),
+                    options: prepared,
+                  },
+                  {
+                    model: requestModel,
+                    onPayload: requestOptions.onPayload,
+                    onResponse: requestOptions.onResponse,
+                    onTerminal: (message, metadata) => {
+                      try {
+                        observeResult?.(message, metadata);
+                      } finally {
+                        if (metadata.providerFailureCategory) {
+                          const record = {
+                            diagnosticId,
+                            ...diagnosticContext,
+                            providerId: requestModel.provider,
+                            modelId: requestModel.id,
+                            failure: "provider",
+                            attempts: 1,
+                            diagnostics: [
+                              {
+                                stage: "provider",
+                                code: "provider_failure",
+                                providerCategory: metadata.providerFailureCategory,
+                              },
+                            ],
+                          } as const;
+                          writeSubagentRuntimeFailure(record);
+                          writeDevLog("error", "subagents", [
+                            "Subagent provider request failed.",
+                            {
+                              diagnosticId,
+                              category: metadata.providerFailureCategory,
+                            },
+                          ]);
+                        }
+                      }
+                    },
+                  },
+                  requestSignal,
+                );
+              }),
+            requestSignal,
+            startupRetryEnabled,
+            SUBAGENT_STARTUP_RETRY_DELAYS_MS,
+            (report) => {
+              pendingHostFailure = report.failure === "policy" ? "policy" : "inference";
+              const record = {
                 diagnosticId,
+                ...diagnosticContext,
+                providerId: requestModel.provider,
+                modelId: requestModel.id,
                 failure: report.failure,
                 attempts: report.attempts,
-                stage: last?.stage ?? "runtime",
-                code: last?.code ?? "unknown",
-                exitCode: last?.exitCode,
-              },
-            ]);
-          },
-        );
+                diagnostics: report.diagnostics,
+              } as const;
+              writeSubagentRuntimeFailure(record);
+              const last = report.diagnostics[report.diagnostics.length - 1];
+              writeDevLog("error", "subagents", [
+                "Subagent inference failed.",
+                {
+                  diagnosticId,
+                  failure: report.failure,
+                  attempts: report.attempts,
+                  stage: last?.stage ?? "runtime",
+                  code: last?.code ?? "unknown",
+                  exitCode: last?.exitCode,
+                },
+              ]);
+            },
+          );
         } catch (error) {
           if (preparationSignal.aborted) return abortedInferenceStream(model);
           throw error;

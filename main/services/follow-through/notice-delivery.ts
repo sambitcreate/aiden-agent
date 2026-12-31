@@ -31,7 +31,11 @@ export interface AgentNoticePost {
 export type AgentNoticeOutcome =
   | { kind: "queued"; messageId: string }
   | { kind: "woke"; messageId: string; streamId: string }
-  | { kind: "recorded"; messageId: string; reason: "not-waking" | "wake-budget" | "wake-unavailable" }
+  | {
+      kind: "recorded";
+      messageId: string;
+      reason: "not-waking" | "wake-budget" | "wake-unavailable";
+    }
   /** Not delivered. `gone`: the chat itself no longer exists, so a retry never could be. */
   | { kind: "dropped"; reason: string; gone?: true };
 
@@ -126,19 +130,44 @@ export class NoticeDelivery {
   private readonly waitingOnRun = new Map<string, number>();
   /** Per chat, the run that outlasted a notice's day-long wait and still holds the chat. */
   private readonly outlasted = new Map<string, string>();
+  private readonly changeListeners = new Set<(chatId: string) => void>();
 
   constructor(private readonly deps: NoticeDeliveryDeps) {}
+
+  /** Subscribe to pending-state changes (chain settled or run-wait transitioned) for any chat. */
+  onChange(listener: (chatId: string) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChange(chatId: string): void {
+    if (this.changeListeners.size === 0) return;
+    for (const listener of [...this.changeListeners]) {
+      try {
+        listener(chatId);
+      } catch {
+        // An observer fault must never break notice delivery.
+      }
+    }
+  }
 
   /** Delivers after any earlier notice for the same chat. Never rejects. */
   post(post: AgentNoticePost): Promise<AgentNoticeOutcome> {
     const previous = this.chains.get(post.chatId) ?? Promise.resolve();
-    const next = previous.then(() => this.deliver(post)).catch((error: unknown): AgentNoticeOutcome => {
-      this.deps.onError?.(error);
-      return { kind: "dropped", reason: error instanceof Error ? error.message : String(error) };
-    });
+    const next = previous
+      .then(() => this.deliver(post))
+      .catch((error: unknown): AgentNoticeOutcome => {
+        this.deps.onError?.(error);
+        return { kind: "dropped", reason: error instanceof Error ? error.message : String(error) };
+      });
     this.chains.set(post.chatId, next);
     void next.finally(() => {
-      if (this.chains.get(post.chatId) === next) this.chains.delete(post.chatId);
+      if (this.chains.get(post.chatId) === next) {
+        this.chains.delete(post.chatId);
+        this.notifyChange(post.chatId);
+      }
     });
     return next;
   }
@@ -154,7 +183,10 @@ export class NoticeDelivery {
     const settled = next.catch(() => undefined);
     this.chains.set(chatId, settled);
     void settled.finally(() => {
-      if (this.chains.get(chatId) === settled) this.chains.delete(chatId);
+      if (this.chains.get(chatId) === settled) {
+        this.chains.delete(chatId);
+        this.notifyChange(chatId);
+      }
     });
     return next;
   }
@@ -169,13 +201,18 @@ export class NoticeDelivery {
   }
 
   private async waitOnRun<T>(chatId: string, wait: (chatId: string) => Promise<T>): Promise<T> {
-    this.waitingOnRun.set(chatId, (this.waitingOnRun.get(chatId) ?? 0) + 1);
+    const previous = this.waitingOnRun.get(chatId) ?? 0;
+    this.waitingOnRun.set(chatId, previous + 1);
+    if (previous === 0) this.notifyChange(chatId);
     try {
       return await wait(chatId);
     } finally {
       const left = (this.waitingOnRun.get(chatId) ?? 1) - 1;
       if (left > 0) this.waitingOnRun.set(chatId, left);
-      else this.waitingOnRun.delete(chatId);
+      else {
+        this.waitingOnRun.delete(chatId);
+        this.notifyChange(chatId);
+      }
     }
   }
 
@@ -197,7 +234,8 @@ export class NoticeDelivery {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const queued = await this.deps.queueIntoRun(post);
       const outlasted = this.outlasted.get(post.chatId);
-      if (outlasted !== undefined && (queued.kind !== "busy" || queued.holder !== outlasted)) this.outlasted.delete(post.chatId);
+      if (outlasted !== undefined && (queued.kind !== "busy" || queued.holder !== outlasted))
+        this.outlasted.delete(post.chatId);
       if (queued.kind === "queued") return { kind: "queued", messageId: queued.messageId };
       if (queued.kind === "saved") {
         // Saved but the run had just ended: answer it with a turn of its own.
@@ -219,24 +257,32 @@ export class NoticeDelivery {
         }
         // Still held after the long wait: wait for that run to settle, for at
         // most a day, then only record; the news is too old to wake for.
-        const settled = await this.waitOnRun(post.chatId, (chatId) => this.deps.waitForRunToEnd(chatId));
+        const settled = await this.waitOnRun(post.chatId, (chatId) =>
+          this.deps.waitForRunToEnd(chatId),
+        );
         if (!settled && queued.holder !== undefined) this.outlasted.set(post.chatId, queued.holder);
         const recorded = await this.record(post, post.wake ? "wake-unavailable" : "not-waking");
         if (recorded.kind === "dropped" && !recorded.gone) {
-          this.deps.onError?.(new Error(settled
-            ? `A notice waited for another run in its chat to end, then could not be saved: ${recorded.reason}`
-            : "A notice waited a day for another run in its chat to end, and was dropped."));
+          this.deps.onError?.(
+            new Error(
+              settled
+                ? `A notice waited for another run in its chat to end, then could not be saved: ${recorded.reason}`
+                : "A notice waited a day for another run in its chat to end, and was dropped.",
+            ),
+          );
         }
         return recorded;
       }
       const round = post.wake ? await this.deps.startGoalRound?.(post.chatId, post) : undefined;
       if (round) {
-        if (round.kind === "started") return { kind: "woke", messageId: round.messageId ?? "", streamId: round.streamId };
+        if (round.kind === "started")
+          return { kind: "woke", messageId: round.messageId ?? "", streamId: round.streamId };
         if (round.kind === "busy") {
           await this.deps.waitForIdle(post.chatId);
           continue;
         }
-        if (round.messageId) return { kind: "recorded", messageId: round.messageId, reason: "wake-unavailable" };
+        if (round.messageId)
+          return { kind: "recorded", messageId: round.messageId, reason: "wake-unavailable" };
         return this.record(post, "wake-unavailable");
       }
       if (post.wake && this.wakesLeft(post.chatId) > 0) {
@@ -249,7 +295,8 @@ export class NoticeDelivery {
           await this.deps.waitForIdle(post.chatId);
           continue;
         }
-        if (started.messageId) return { kind: "recorded", messageId: started.messageId, reason: "wake-unavailable" };
+        if (started.messageId)
+          return { kind: "recorded", messageId: started.messageId, reason: "wake-unavailable" };
         return this.record(post, "wake-unavailable");
       }
       return this.record(post, post.wake ? "wake-budget" : "not-waking");
@@ -274,7 +321,8 @@ export class NoticeDelivery {
         return { kind: "woke", messageId, streamId: started.streamId };
       }
       // Busy means someone else's turn now reads the saved notice anyway.
-      if (started.kind === "busy") return { kind: "recorded", messageId, reason: "wake-unavailable" };
+      if (started.kind === "busy")
+        return { kind: "recorded", messageId, reason: "wake-unavailable" };
       break;
     }
     return { kind: "recorded", messageId, reason: "wake-unavailable" };
@@ -286,7 +334,8 @@ export class NoticeDelivery {
   ): Promise<AgentNoticeOutcome> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const appended = await this.deps.append(post);
-      if (appended.kind === "appended") return { kind: "recorded", messageId: appended.messageId, reason };
+      if (appended.kind === "appended")
+        return { kind: "recorded", messageId: appended.messageId, reason };
       if (appended.kind === "gone") return { kind: "dropped", reason: appended.reason, gone: true };
       if (appended.kind === "failed") return { kind: "dropped", reason: appended.reason };
       // A turn started meanwhile: hand the notice to it instead.
@@ -310,7 +359,7 @@ export interface NoticeRunCandidate {
   cancelRequested: boolean;
   /**
    * The chat's own turn: the person's, an owed turn, a follow-up or a goal
-   * round. A scheduled task, Telegram, a Bot or the Assistant run their own way.
+   * round. A scheduled task, a Bot or the Assistant run their own way.
    */
   chatTurn: boolean;
 }
@@ -362,7 +411,11 @@ export interface WorkflowResumeTurnDeps {
    * Start a turn run as `workflowResumeGeneration(workflowId)`. With `post`,
    * its notice is appended first; without, the newest saved message is it.
    */
-  startResumeTurn(chatId: string, post: AgentNoticePost | undefined, workflowId: string): Promise<StartTurnResult>;
+  startResumeTurn(
+    chatId: string,
+    post: AgentNoticePost | undefined,
+    workflowId: string,
+  ): Promise<StartTurnResult>;
 }
 
 /**
@@ -380,20 +433,37 @@ export async function startWorkflowResumeTurn(
   const queued = await deps.queueIntoResumingRun(post, workflowId);
   if (queued.kind === "queued") {
     // The handoff follows the run that took it until that run ends.
-    if (queued.streamId !== undefined) return { kind: "queued", messageId: queued.messageId, streamId: queued.streamId };
-    return { kind: "unavailable", reason: "The chat's running turn could not be followed. Resume again when it ends." };
+    if (queued.streamId !== undefined)
+      return { kind: "queued", messageId: queued.messageId, streamId: queued.streamId };
+    return {
+      kind: "unavailable",
+      reason: "The chat's running turn could not be followed. Resume again when it ends.",
+    };
   }
   if (queued.kind === "busy") {
-    return { kind: "unavailable", reason: "The chat is running a turn that cannot resume workflows. Resume again when it ends." };
+    return {
+      kind: "unavailable",
+      reason: "The chat is running a turn that cannot resume workflows. Resume again when it ends.",
+    };
   }
   if (queued.kind === "rejected") {
-    return { kind: "unavailable", reason: "The chat's running turn did not take the resume. Resume again when it ends." };
+    return {
+      kind: "unavailable",
+      reason: "The chat's running turn did not take the resume. Resume again when it ends.",
+    };
   }
   // Saved just as the run ended: a resume turn answers the saved notice.
-  const started = await deps.startResumeTurn(post.chatId, queued.kind === "saved" ? undefined : post, workflowId);
+  const started = await deps.startResumeTurn(
+    post.chatId,
+    queued.kind === "saved" ? undefined : post,
+    workflowId,
+  );
   if (started.kind === "started") return started;
   if (started.kind === "busy") {
-    return { kind: "unavailable", reason: "Another turn started in the chat. Resume again when it ends." };
+    return {
+      kind: "unavailable",
+      reason: "Another turn started in the chat. Resume again when it ends.",
+    };
   }
   return { kind: "unavailable", reason: started.reason };
 }

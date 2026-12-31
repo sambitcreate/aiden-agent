@@ -1,4 +1,4 @@
-import * as fs from "fs/promises";
+import fsPromises, { type FileHandle } from "node:fs/promises";
 import { constants } from "node:fs";
 
 /**
@@ -32,7 +32,7 @@ export async function readRegularFile(
   maxBytes?: number,
   options: { exclusiveIdentity?: RegularFileIdentity } = {},
 ): Promise<Buffer> {
-  const handle = await fs.open(
+  const handle = await fsPromises.open(
     filePath,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
@@ -40,8 +40,12 @@ export async function readRegularFile(
   const verify = async (): Promise<void> => {
     if (!expected) return;
     const current = await handle.stat();
-    if (!current.isFile() || current.nlink !== 1 ||
-        String(current.dev) !== expected.device || String(current.ino) !== expected.inode) {
+    if (
+      !current.isFile() ||
+      current.nlink !== 1 ||
+      String(current.dev) !== expected.device ||
+      String(current.ino) !== expected.inode
+    ) {
       throw identityChanged(filePath);
     }
   };
@@ -62,7 +66,7 @@ export async function readRegularFile(
 }
 
 async function readOpenedFile(
-  handle: fs.FileHandle,
+  handle: FileHandle,
   filePath: string,
   size: number,
   maxBytes: number | undefined,

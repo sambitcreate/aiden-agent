@@ -60,7 +60,7 @@ fn an_approved_schedule_naming_a_server_switched_off_for_the_model_fails_instead
     assert_eq!(ids(&selected_mcp_servers(&partial, Some(&["gmail".to_owned()]), None).unwrap()), ["gmail"]);
 }
 
-/// rust-only: main #1129 "exact selection enforces allowedWorkspaceIds and rejects no-workspace use of workspace-only servers"
+/// ts: exact selection enforces allowedWorkspaceIds and rejects no-workspace use of workspace-only servers
 #[test]
 fn exact_selection_enforces_allowed_workspace_ids_and_rejects_no_workspace_use_of_workspace_only_servers() {
     let mut servers = configured();

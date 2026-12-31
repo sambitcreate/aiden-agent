@@ -9,15 +9,16 @@ import {
 import { loadGenerativeUiHostLibraries } from "./generative-ui-host-libraries.js";
 import { registerGenerativeUiPreviewDocument } from "./generative-ui-protocol.js";
 import { isHtmlArtifactMediaId } from "../../renderer/shared/generative-ui.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export async function unresolvedGuiArtifactMessage(chatId: string): Promise<string | undefined> {
   const image = displayImageArtifactStore.availability();
   const html = generativeUiArtifactStore.availability();
   if (!image.available) {
-    return `${image.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`;
+    return `${image.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
   }
   if (!html.available) {
-    return `${html.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`;
+    return `${html.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
   }
   const { chatStore } = await import("./chat-store.js");
   const chat = await chatStore.get(chatId);
@@ -38,7 +39,7 @@ export function artifactRecoveryMessage(unresolved: string, recoveredMessage: st
   if (unresolved.includes("could not be recovered")) return recoveredMessage;
   return unresolved.replace(
     "Open Aiden's developer log to locate",
-    "Open Settings → About → Diagnostics and choose Reveal to locate",
+    `Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate`,
   );
 }
 
@@ -46,7 +47,7 @@ export async function wrapStoredHtmlArtifact(input: {
   chatId: string;
   mediaId: string;
   theme?: unknown;
-}): Promise<{ title: string; src: string } | undefined> {
+}): Promise<{ title: string; src: string; height?: number } | undefined> {
   if (!isHtmlArtifactMediaId(input.mediaId)) return undefined;
   const html = await generativeUiArtifactStore.htmlFor(input.chatId, input.mediaId);
   const artifact = await generativeUiArtifactStore.artifactFor(input.chatId, input.mediaId);
@@ -54,10 +55,25 @@ export async function wrapStoredHtmlArtifact(input: {
   const srcdoc = wrapGenerativeUiHtml(html, artifact.title, parseGenerativeUiTheme(input.theme), {
     inline: true,
   });
+  // The last settled height, so the frame opens at its size instead of growing.
+  const height = await generativeUiArtifactStore.heightFor(input.chatId, input.mediaId);
   return {
     title: artifact.title,
     src: registerGenerativeUiPreviewDocument(srcdoc),
+    ...(height === undefined ? {} : { height }),
   };
+}
+
+/** Keeps a chat visual's settled height for its next first paint; false when refused. */
+export async function rememberStoredHtmlArtifactHeight(input: {
+  chatId: string;
+  mediaId: string;
+  height: unknown;
+}): Promise<boolean> {
+  if (!isHtmlArtifactMediaId(input.mediaId)) return false;
+  if (typeof input.height !== "number") return false;
+  if (!generativeUiArtifactStore.availability().available) return false;
+  return generativeUiArtifactStore.rememberHeight(input.chatId, input.mediaId, input.height);
 }
 
 export async function exportStoredHtmlArtifact(input: {

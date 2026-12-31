@@ -832,6 +832,7 @@ fn delete_is_ordered_after_already_accepted_subagent_writes() {
     assert!(!subagent_prev.exists());
 }
 
+/// ts: an export keeps records from an area that newer versions no longer log
 /// Rust-only (origin/main #1124): an export keeps records from an area (`telegram`) that newer
 /// versions no longer log.
 #[test]

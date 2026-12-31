@@ -161,9 +161,18 @@ export function parseFinishDurableSubagentEffectV2Input(
   const record = snapshotPlainRecord(value);
   if (
     !record ||
-    !hasExactKeys(record, ["effectId", "approvalId", "runId", "chatId", "state", "terminalDigest"]) ||
+    !hasExactKeys(record, [
+      "effectId",
+      "approvalId",
+      "runId",
+      "chatId",
+      "state",
+      "terminalDigest",
+    ]) ||
     !identities(record, ["effectId", "approvalId", "runId", "chatId"]) ||
-    (record.state !== "completed" && record.state !== "remote_error" && record.state !== "unknown") ||
+    (record.state !== "completed" &&
+      record.state !== "remote_error" &&
+      record.state !== "unknown") ||
     !digest(record.terminalDigest)
   ) {
     return undefined;
@@ -204,7 +213,10 @@ export function parseDurableSubagentApprovalV2(
       "toolCallId",
       "toolName",
     ]) ||
-    (record.state !== "prepared" && record.state !== "authorized" && record.state !== "consumed" && record.state !== "cancelled") ||
+    (record.state !== "prepared" &&
+      record.state !== "authorized" &&
+      record.state !== "consumed" &&
+      record.state !== "cancelled") ||
     !digest(record.argumentDigest) ||
     !digest(record.effectDigest) ||
     !digest(record.authorityDigest) ||

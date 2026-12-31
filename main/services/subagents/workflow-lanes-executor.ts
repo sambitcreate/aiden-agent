@@ -58,9 +58,7 @@ export interface PreparedWorkflowStageExecution {
   readonly authority: SubagentAuthorityV2;
   readonly toolNames: readonly string[];
   readonly deployment: SubagentDeployment;
-  readonly execute: (
-    lease: SubagentTreeExecutionLeaseV2,
-  ) => Promise<{
+  readonly execute: (lease: SubagentTreeExecutionLeaseV2) => Promise<{
     readonly result: SubagentTaskResult;
     readonly usage?: {
       readonly tokens: number;
@@ -129,7 +127,11 @@ export interface WorkflowLanesExecutorInput {
   /** Optional worktree manager for `isolation: "lane-worktree"` lanes. */
   readonly worktreeManager?: Pick<
     SubagentWorktreeManager,
-    "isGitRepository" | "allocateForRun" | "validateAllocatedWorktree" | "rollbackPreLaunch" | "finalizeWorktree"
+    | "isGitRepository"
+    | "allocateForRun"
+    | "validateAllocatedWorktree"
+    | "rollbackPreLaunch"
+    | "finalizeWorktree"
   >;
   readonly isWorktreeEnabled?: () => boolean;
   readonly allocateRunId?: () => string;
@@ -319,9 +321,7 @@ export async function executeWorkflowLanes(
   }
 
   const worktreeEnabled = input.isWorktreeEnabled ?? subagentWorktreeEnabled;
-  const anyLaneRequestsWorktree = pipeline.lanes.some(
-    (lane) => lane.isolation === "lane-worktree",
-  );
+  const anyLaneRequestsWorktree = pipeline.lanes.some((lane) => lane.isolation === "lane-worktree");
   const isGitRepo =
     anyLaneRequestsWorktree &&
     worktreeEnabled() &&
@@ -690,7 +690,8 @@ export async function executeWorkflowLanes(
           }
         } catch (error) {
           const cancelled = combinedSignal.aborted;
-          const rawMessage = error instanceof Error ? error.message : `Stage "${stage.key}" failed.`;
+          const rawMessage =
+            error instanceof Error ? error.message : `Stage "${stage.key}" failed.`;
           if (/budget|ceiling|exhaust/iu.test(rawMessage)) {
             budgetExhausted = true;
           }
@@ -730,7 +731,9 @@ export async function executeWorkflowLanes(
             workflowMeta: completedMeta,
             milestone: "stage_completed",
             ...(laneWorktreeSummary !== undefined ? { worktreeSummary: laneWorktreeSummary } : {}),
-            ...(stageWorktreeHeadSha !== undefined ? { worktreeHeadSha: stageWorktreeHeadSha } : {}),
+            ...(stageWorktreeHeadSha !== undefined
+              ? { worktreeHeadSha: stageWorktreeHeadSha }
+              : {}),
           });
           stageRecords.push({
             runId: prepared.runId,
@@ -739,7 +742,9 @@ export async function executeWorkflowLanes(
             role: stage.role,
             label: stage.label,
             status: "completed",
-            ...(stageWorktreeHeadSha !== undefined ? { worktreeHeadSha: stageWorktreeHeadSha } : {}),
+            ...(stageWorktreeHeadSha !== undefined
+              ? { worktreeHeadSha: stageWorktreeHeadSha }
+              : {}),
             result: stageResult,
             evaluation,
             workflowMeta: completedMeta,
@@ -753,8 +758,7 @@ export async function executeWorkflowLanes(
         const terminalLaneStatus: "blocked" | "failed" =
           evaluation.outcome === "blocked" ? "blocked" : "failed";
         const reason =
-          evaluation.reason ??
-          sanitizeWorkflowReason(`Stage "${stage.key}" did not complete.`);
+          evaluation.reason ?? sanitizeWorkflowReason(`Stage "${stage.key}" did not complete.`);
         laneFinalStatus = terminalLaneStatus;
         blockedByStageKey = stage.key;
         laneSkipReason = reason;
@@ -788,8 +792,7 @@ export async function executeWorkflowLanes(
           stageIndex,
           role: stage.role,
           label: stage.label,
-          status:
-            stageResult.status === "interrupted" ? "interrupted" : terminalLaneStatus,
+          status: stageResult.status === "interrupted" ? "interrupted" : terminalLaneStatus,
           result: stageResult,
           evaluation,
           blockedByStageKey: stage.key,
@@ -809,7 +812,8 @@ export async function executeWorkflowLanes(
         error instanceof Error ? error.message : `Lane "${lane.laneId}" failed.`,
       );
       laneFinalStatus = "failed";
-      blockedByStageKey = blockedByStageKey ?? lane.stages[stageRecords.length]?.key ?? lane.stages[0]!.key;
+      blockedByStageKey =
+        blockedByStageKey ?? lane.stages[stageRecords.length]?.key ?? lane.stages[0]!.key;
       laneSkipReason = reason;
       await recordRemainingSkipped(stageRecords.length, blockedByStageKey, reason);
       if (pipeline.failFast && !failFastController.signal.aborted) {
@@ -820,7 +824,9 @@ export async function executeWorkflowLanes(
       // Never delete a dirty lane worktree; rollback only unstarted pre-launch allocations.
       if (laneWorktree && laneWorktreeOwnerRunId && input.worktreeManager) {
         if (!laneStartedAnyStage) {
-          await input.worktreeManager.rollbackPreLaunch(laneWorktreeOwnerRunId).catch(() => undefined);
+          await input.worktreeManager
+            .rollbackPreLaunch(laneWorktreeOwnerRunId)
+            .catch(() => undefined);
         } else {
           const finalized = await input.worktreeManager
             .finalizeWorktree(laneWorktreeOwnerRunId)
@@ -845,7 +851,9 @@ export async function executeWorkflowLanes(
       status: laneFinalStatus,
       ...(blockedByStageKey !== undefined ? { blockedByStageKey } : {}),
       ...(laneSkipReason !== undefined ? { skipReason: laneSkipReason } : {}),
-      ...(laneWorktreeOwnerRunId !== undefined ? { worktreeOwnerRunId: laneWorktreeOwnerRunId } : {}),
+      ...(laneWorktreeOwnerRunId !== undefined
+        ? { worktreeOwnerRunId: laneWorktreeOwnerRunId }
+        : {}),
       ...(laneWorktreeSummary !== undefined ? { worktreeSummary: laneWorktreeSummary } : {}),
       warnings,
       stages: stageRecords,
@@ -921,9 +929,7 @@ function truncateTextBounded(text: string, maxChars: number): string {
  * Format a concise, credential-redacted, bounded, untrusted-evidence-framed
  * parent-facing summary of a completed pipeline run (`<= MAX_SUBAGENT_TOOL_RESULT_CHARS`).
  */
-export function formatWorkflowPipelineToolResult(
-  result: WorkflowPipelineExecutionResult,
-): string {
+export function formatWorkflowPipelineToolResult(result: WorkflowPipelineExecutionResult): string {
   const buildPayload = (summaryCap: number, includeStructured: boolean) => ({
     status: result.status,
     workflowId: result.workflowId,
@@ -949,7 +955,9 @@ export function formatWorkflowPipelineToolResult(
           stage.result?.structuredOutputStatus === "valid" &&
           stage.result.structuredOutput !== undefined
         ) {
-          const redactedStructured = sanitizeStructuredValueForParent(stage.result.structuredOutput);
+          const redactedStructured = sanitizeStructuredValueForParent(
+            stage.result.structuredOutput,
+          );
           const serialized = JSON.stringify(redactedStructured);
           if (serialized.length <= MAX_PIPELINE_STAGE_STRUCTURED_CHARS) {
             boundedStructured = redactedStructured;
@@ -972,7 +980,9 @@ export function formatWorkflowPipelineToolResult(
           status: stage.status,
           ...(stage.blockedByStageKey ? { blockedByStageKey: stage.blockedByStageKey } : {}),
           ...(stage.skipReason
-            ? { skipReason: truncateTextBounded(sanitizeWorkflowHandoffText(stage.skipReason), 300) }
+            ? {
+                skipReason: truncateTextBounded(sanitizeWorkflowHandoffText(stage.skipReason), 300),
+              }
             : {}),
           ...(stage.result?.acceptanceStatus
             ? { acceptanceStatus: stage.result.acceptanceStatus }

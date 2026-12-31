@@ -59,7 +59,7 @@ fn create_bot_through_dialog(app: &mut AppHarness, name: &str) -> String {
     app.state().bots_ui.active_bot_id.clone().expect("active Bot")
 }
 
-/// ts: onboarding's first Bot greets the person, and a Bot made with New bot answers through the real runtime and keeps its transcript across a relaunch
+/// ts: Try a Bot creates a template Bot on its first message, and a Bot made with New bot answers through the real runtime and keeps its transcript across a relaunch
 #[test]
 fn onboardings_first_bot_greets_the_person_and_a_bot_made_with_new_bot_answers_through_the_real_runtime_and_keeps_its_transcript_across_a_relaunch()
  {

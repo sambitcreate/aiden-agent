@@ -16,7 +16,10 @@ import type { ChatUiVisualV1 } from "../../renderer/shared/aiden-ui/types.js";
 import type { Attachment } from "./types.js";
 import { deferred } from "../shared/async-test-support.js";
 
-const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 function visualReferencing(markup: string): ChatUiVisualV1 {
   const compiled = compileAum(markup);
@@ -34,7 +37,15 @@ function visualReferencing(markup: string): ChatUiVisualV1 {
 }
 
 function image(id: string, overrides: Partial<Attachment> = {}): Attachment {
-  return { id, name: `${id}.png`, mimeType: "image/png", kind: "image", size: PNG.length, data: PNG.toString("base64"), ...overrides };
+  return {
+    id,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    kind: "image",
+    size: PNG.length,
+    data: PNG.toString("base64"),
+    ...overrides,
+  };
 }
 
 const MESSAGE_IMAGES: Attachment[] = [
@@ -81,7 +92,11 @@ test("a computed image reference draws every eligible message image, since its i
 });
 
 function job(chatId: string, visualIds: string[]): VisualSnapshotJob {
-  return { chatId, messageId: "m-1", visuals: visualIds.map((visualId) => ({ kind: "html", visualId, title: visualId })) };
+  return {
+    chatId,
+    messageId: "m-1",
+    visuals: visualIds.map((visualId) => ({ kind: "html", visualId, title: visualId })),
+  };
 }
 
 test("attachment ids are reserved and stable per chat, message, and visual", () => {
@@ -89,7 +104,12 @@ test("attachment ids are reserved and stable per chat, message, and visual", () 
   assert.equal(isVisualSnapshotAttachmentId(id), true);
   assert.equal(visualSnapshotAttachmentId("chat", "m-1", "ui-1"), id);
   assert.notEqual(visualSnapshotAttachmentId("chat", "m-1", "ui-2"), id);
-  const attachment = snapshotAttachment("chat", "m-1", { visualId: "ui-1", title: "Q3 / revenue", bytes: PNG, mimeType: "image/png" });
+  const attachment = snapshotAttachment("chat", "m-1", {
+    visualId: "ui-1",
+    title: "Q3 / revenue",
+    bytes: PNG,
+    mimeType: "image/png",
+  });
   assert.equal(attachment.id, id);
   assert.equal(attachment.name, "Q3 revenue.png");
   assert.equal(attachment.size, PNG.length);
@@ -117,7 +137,10 @@ test("jobs run one capture at a time, in order, and store only successes", async
   queue.enqueue(job("b", ["b1"]));
   await queue.idle();
   assert.deepEqual(order, ["a1", "bad", "a2", "b1"]);
-  assert.deepEqual(stored, [{ chatId: "a", ids: ["a1", "a2"] }, { chatId: "b", ids: ["b1"] }]);
+  assert.deepEqual(stored, [
+    { chatId: "a", ids: ["a1", "a2"] },
+    { chatId: "b", ids: ["b1"] },
+  ]);
 });
 
 test("a capture that never finishes is abandoned after the timeout and the queue moves on", async () => {
@@ -184,6 +207,165 @@ test("finished snapshot waits leave no abort listeners behind", async () => {
   const controller = new AbortController();
   for (let index = 0; index < 20; index += 1) await abortableSleep(1, controller.signal);
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+const htmlVisual = (visualId: string) => ({ kind: "html" as const, visualId, title: visualId });
+
+async function waitUntil(condition: () => boolean): Promise<void> {
+  for (let tries = 0; !condition(); tries += 1) {
+    assert.ok(tries < 200, "condition never held");
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
+test("a preview goes ahead of waiting snapshots, shares their one-at-a-time window and is never stored", async () => {
+  const first = deferred();
+  const order: string[] = [];
+  const contexts: { chatId: string; preview?: boolean }[] = [];
+  const stored: string[] = [];
+  const queue = createVisualSnapshotQueue({
+    capture: async (visual, _signal, context) => {
+      order.push(visual.visualId);
+      contexts.push(context);
+      if (visual.visualId === "a1") await first.promise;
+      return { bytes: PNG, mimeType: "image/png", height: 300 };
+    },
+    store: async (_chatId, _messageId, snapshots) => {
+      stored.push(...snapshots.map((snapshot) => snapshot.visualId));
+    },
+  });
+  queue.enqueue(job("a", ["a1", "a2", "a3", "a4"]));
+  queue.enqueue(job("b", ["b1"]));
+  await waitUntil(() => order.length === 1);
+  const preview = queue.preview({ chatId: "c", visual: htmlVisual("p1") });
+  first.resolve();
+  const outcome = await preview;
+  await queue.idle();
+  // a1 was already drawing; the preview runs next, before the rest of that job.
+  assert.deepEqual(order, ["a1", "p1", "a2", "a3", "a4", "b1"]);
+  assert.deepEqual(contexts[0], { chatId: "a" });
+  assert.deepEqual(contexts[1], { chatId: "c", preview: true });
+  assert.equal(outcome.status, "captured");
+  assert.equal(outcome.status === "captured" ? outcome.image.height : 0, 300);
+  assert.deepEqual(stored, ["a1", "a2", "a3", "a4", "b1"]);
+});
+
+test("a preview answers timeout at its deadline even while the window stays busy", async () => {
+  const busy = deferred();
+  let drawing = false;
+  const queue = createVisualSnapshotQueue({
+    previewDeadlineMs: 30,
+    capture: async (visual) => {
+      drawing = true;
+      if (visual.visualId === "slow") await busy.promise;
+      return { bytes: PNG, mimeType: "image/png" };
+    },
+    store: async () => undefined,
+  });
+  queue.enqueue(job("a", ["slow"]));
+  await waitUntil(() => drawing);
+  const started = Date.now();
+  const outcome = await queue.preview({ chatId: "c", visual: htmlVisual("p1") });
+  assert.deepEqual(outcome, { status: "timeout", timeoutMs: 30, queued: true });
+  assert.ok(Date.now() - started < 1_000);
+  busy.resolve();
+  await queue.idle();
+});
+
+test("a preview for a deleted chat does not revive that chat's snapshots", async () => {
+  const gate = deferred();
+  const order: string[] = [];
+  const stored: string[] = [];
+  const queue = createVisualSnapshotQueue({
+    capture: async (visual) => {
+      order.push(visual.visualId);
+      if (visual.visualId === "x1") await gate.promise;
+      return { bytes: PNG, mimeType: "image/png" };
+    },
+    store: async (chatId) => {
+      stored.push(chatId);
+    },
+  });
+  queue.enqueue(job("x", ["x1"]));
+  queue.enqueue(job("gone", ["g1", "g2"]));
+  await waitUntil(() => order.length === 1);
+  queue.cancelChat("gone");
+  assert.deepEqual(await queue.preview({ chatId: "gone", visual: htmlVisual("p") }), {
+    status: "unavailable",
+  });
+  gate.resolve();
+  await queue.idle();
+  assert.deepEqual(order, ["x1"]);
+  assert.deepEqual(stored, ["x"]);
+});
+
+test("a preview drawing when its chat is deleted or the app closes answers unavailable", async () => {
+  for (const end of ["cancelChat", "dispose"] as const) {
+    let started!: () => void;
+    const drawing = new Promise<void>((resolve) => (started = resolve));
+    const queue = createVisualSnapshotQueue({
+      capture: (_visual, signal) =>
+        new Promise((_resolve, reject) => {
+          started();
+          signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      store: async () => undefined,
+    });
+    const preview = queue.preview({ chatId: "c", visual: htmlVisual("p") });
+    await drawing;
+    if (end === "cancelChat") queue.cancelChat("c");
+    else queue.dispose();
+    assert.deepEqual(await preview, { status: "unavailable" }, end);
+  }
+});
+
+test("a preview that never settles times out, and one that draws nothing fails", async () => {
+  const queue = createVisualSnapshotQueue({
+    previewTimeoutMs: 20,
+    capture: (visual, signal) =>
+      visual.visualId === "hang"
+        ? new Promise((_resolve, reject) =>
+            signal.addEventListener("abort", () => reject(new Error("aborted"))),
+          )
+        : Promise.resolve(null),
+    store: async () => undefined,
+  });
+  assert.deepEqual(await queue.preview({ chatId: "c", visual: htmlVisual("hang") }), {
+    status: "timeout",
+    timeoutMs: 20,
+  });
+  const empty = await queue.preview({ chatId: "c", visual: htmlVisual("blank") });
+  assert.equal(empty.status, "failed");
+});
+
+test("a waiting preview answers when its call is cancelled, its chat is deleted or the queue goes", async () => {
+  const gate = deferred();
+  const captured: string[] = [];
+  const queue = createVisualSnapshotQueue({
+    capture: async (visual) => {
+      captured.push(visual.visualId);
+      if (visual.visualId === "busy") await gate.promise;
+      return { bytes: PNG, mimeType: "image/png" };
+    },
+    store: async () => undefined,
+  });
+  const busy = queue.preview({ chatId: "x", visual: htmlVisual("busy") });
+  const call = new AbortController();
+  const cancelled = queue.preview({ chatId: "c", visual: htmlVisual("cancelled") }, call.signal);
+  const deleted = queue.preview({ chatId: "gone", visual: htmlVisual("deleted") });
+  const disposed = queue.preview({ chatId: "c", visual: htmlVisual("disposed") });
+  call.abort();
+  assert.deepEqual(await cancelled, { status: "cancelled" });
+  queue.cancelChat("gone");
+  assert.deepEqual(await deleted, { status: "unavailable" });
+  queue.dispose();
+  assert.deepEqual(await disposed, { status: "unavailable" });
+  gate.resolve();
+  await busy;
+  assert.deepEqual(captured, ["busy"]);
+  assert.deepEqual(await queue.preview({ chatId: "c", visual: htmlVisual("late") }), {
+    status: "unavailable",
+  });
 });
 
 test("a snapshot wait rejects when its capture is cancelled, even after the fact", async () => {

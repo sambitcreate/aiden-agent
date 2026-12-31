@@ -28,7 +28,7 @@ fn notes(context: &Harness) -> Vec<(String, String)> {
     context.shared.notes.written.lock().unwrap().clone()
 }
 
-/// main: first-launch macOS cleanup stops and deletes only Aiden's macOS VMs and IPSWs, notifies each Bot once, keeps settings, and auto-clones after Linux setup
+/// ts: first-launch macOS cleanup stops and deletes only Aiden's macOS VMs and IPSWs, notifies each Bot once, keeps settings, and auto-clones after Linux setup
 #[tokio::test]
 async fn the_first_launch_removes_only_aidens_macs_tells_each_bot_once_and_linux_replaces_them() {
     with_host(linux_image(), |context| async move {
@@ -84,7 +84,7 @@ async fn the_first_launch_removes_only_aidens_macs_tells_each_bot_once_and_linux
     .await;
 }
 
-/// main: reconcile does not migrate or show a notice on a fresh install or an existing Linux base
+/// ts: reconcile does not migrate or show a notice on a fresh install or an existing Linux base
 #[tokio::test]
 async fn a_new_install_and_one_already_on_linux_have_nothing_removed() {
     with_host(Overrides::default(), |context| async move {
@@ -106,7 +106,7 @@ async fn a_new_install_and_one_already_on_linux_have_nothing_removed() {
     .await;
 }
 
-/// main: first-launch macOS cleanup retries cleanly after lume ls or delete failure without duplicating Bot notes or miscounting freedBytes
+/// ts: first-launch macOS cleanup retries cleanly after lume ls or delete failure without duplicating Bot notes or miscounting freedBytes
 #[tokio::test]
 async fn a_removal_that_lume_cut_short_is_finished_by_a_later_launch() {
     with_host(Overrides::default(), |context| async move {
@@ -139,7 +139,7 @@ async fn a_removal_that_lume_cut_short_is_finished_by_a_later_launch() {
     .await;
 }
 
-/// main: reconcile on a Linux install with a missing base preserves guestOs, never triggers bogus macOS migration, and recovers aiden-base-next
+/// ts: reconcile on a Linux install with a missing base preserves guestOs, never triggers bogus macOS migration, and recovers aiden-base-next
 #[tokio::test]
 async fn a_linux_install_that_lost_its_base_keeps_its_computers_or_takes_the_finished_update() {
     with_host(Overrides::default(), |context| async move {
@@ -171,7 +171,7 @@ async fn a_linux_install_that_lost_its_base_keeps_its_computers_or_takes_the_fin
     .await;
 }
 
-/// main: unmigrated legacy macOS state never fails open as Ready before reconcile, and Set up preserves partial macOS migration
+/// ts: unmigrated legacy macOS state never fails open as Ready before reconcile, and Set up preserves partial macOS migration
 #[tokio::test]
 async fn a_macos_base_never_counts_as_ready_and_set_up_leaves_an_unfinished_removal_to_finish() {
     with_host(Overrides::default(), |context| async move {
@@ -192,7 +192,7 @@ async fn a_macos_base_never_counts_as_ready_and_set_up_leaves_an_unfinished_remo
     .await;
 }
 
-/// main: macOS migration retries failed secret cleanup and Bot memory notes without duplicating delivered notes
+/// ts: macOS migration retries failed secret cleanup and Bot memory notes without duplicating delivered notes
 #[tokio::test]
 async fn a_password_or_note_that_failed_is_tried_again_and_set_up_never_reuses_the_old_password() {
     with_host(Overrides::default(), |context| async move {

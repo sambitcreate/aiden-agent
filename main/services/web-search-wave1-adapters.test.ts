@@ -35,7 +35,11 @@ import type {
   WebSearchFetch,
 } from "./web-search-provider-registry.js";
 import type { WebSearchResolvedExistingAuth } from "./web-search-auth-reuse.js";
-import { adapterTestSupport, fixture, oversizedStreamResponse } from "./web-search-adapter-test-support.js";
+import {
+  adapterTestSupport,
+  fixture,
+  oversizedStreamResponse,
+} from "./web-search-adapter-test-support.js";
 
 const PRIVATE_KEY = "wave1-provider-key-4e3d9c";
 const PRIVATE_BODY = "WAVE1_PRIVATE_UPSTREAM_BODY_4e3d9c";
@@ -306,7 +310,10 @@ test("provider parsers drop result URLs that hide control characters", async () 
       const parsed = parse(replaceString(payload, url, hostile), 2);
       const urls: unknown[] = parsed?.results.map((result) => result.url) ?? [];
       assert.equal(urls.includes(smuggled), false, `${JSON.stringify(control)} leaked ${smuggled}`);
-      assert.equal(urls.some((value) => typeof value === "string" && /\p{Cc}/u.test(value)), false);
+      assert.equal(
+        urls.some((value) => typeof value === "string" && /\p{Cc}/u.test(value)),
+        false,
+      );
     }
   }
 });

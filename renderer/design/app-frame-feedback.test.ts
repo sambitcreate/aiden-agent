@@ -29,8 +29,17 @@ afterEach(() => {
   resetFrameFeedbackForTests();
 });
 
-const page = (message: string) => ({ origin: "page" as const, kind: "error" as const, message, more: 0 });
-const server = { origin: "server" as const, message: "The app's dev server stopped (exit code 1).", exitCode: 1 };
+const page = (message: string) => ({
+  origin: "page" as const,
+  kind: "error" as const,
+  message,
+  more: 0,
+});
+const server = {
+  origin: "server" as const,
+  message: "The app's dev server stopped (exit code 1).",
+  exitCode: 1,
+};
 
 test("the first page error since a clean load is kept, and later ones only add to more", () => {
   notePageError("f1", page("Boom"), 10);
@@ -67,7 +76,12 @@ test("an error inside the 500 ms clear replaces the old one, with more reset", (
   mock.timers.tick(200);
   notePageError("f1", page("New"), 300);
   mock.timers.tick(1000);
-  assert.deepEqual(frameFeedback("f1").error, { origin: "page", kind: "error", message: "New", more: 0 });
+  assert.deepEqual(frameFeedback("f1").error, {
+    origin: "page",
+    kind: "error",
+    message: "New",
+    more: 0,
+  });
 });
 
 test("server beats load beats page, and each clears by its own rule", () => {
@@ -75,7 +89,11 @@ test("server beats load beats page, and each clears by its own rule", () => {
   noteLoadFailed("f1", "The app's server refused the connection.", 10);
   assert.equal(frameFeedback("f1").error?.origin, "load");
   notePageError("f1", page("Under the load"), 20);
-  assert.equal(frameFeedback("f1").error?.origin, "load", "a page error doesn't replace a load error");
+  assert.equal(
+    frameFeedback("f1").error?.origin,
+    "load",
+    "a page error doesn't replace a load error",
+  );
   noteServerState("f1", server);
   noteLoadFailed("f1", "The page took too long to load.", 30);
   assert.equal(frameFeedback("f1").error?.origin, "server");
@@ -91,7 +109,11 @@ test("a new error shows again after the person hid the last one", () => {
   hideFrameError("f1");
   assert.equal(frameFeedback("f1").errorHidden, true);
   notePageError("f1", page("Boom"), 10);
-  assert.equal(frameFeedback("f1").errorHidden, true, "a page error under a hidden load error stays hidden");
+  assert.equal(
+    frameFeedback("f1").errorHidden,
+    true,
+    "a page error under a hidden load error stays hidden",
+  );
   noteServerState("f1", server);
   assert.equal(frameFeedback("f1").errorHidden, false);
 });
@@ -110,7 +132,11 @@ test("signals record when they came; a mount's first ready doesn't, and listener
     ["f1", 20],
   ]);
   assert.equal(frameFeedback("f1").lastSignalAt, 30);
-  assert.equal(frameFeedback("f1").lastChangedEpochMs, null, "mount/reload signals do not mark a Ready for Dev frame code-saved");
+  assert.equal(
+    frameFeedback("f1").lastChangedEpochMs,
+    null,
+    "mount/reload signals do not mark a Ready for Dev frame code-saved",
+  );
 });
 
 test("H7: only markFrameUpdated sets lastChangedEpochMs, and noteFileSaved tracks static file saves per workspace", () => {
@@ -165,7 +191,11 @@ test("a flood of repeat page errors tells listeners a few times a second, while 
     for (let index = 1; index <= 100; index += 1) {
       mock.timers.tick(10);
       notePageError("f1", page(`Again ${index}`), index * 10);
-      assert.equal(frameFeedback("f1").lastErrorAt, index * 10, "read straight away, the entry is current");
+      assert.equal(
+        frameFeedback("f1").lastErrorAt,
+        index * 10,
+        "read straight away, the entry is current",
+      );
     }
     mock.timers.tick(250);
     const shown = frameFeedback("f1").error;

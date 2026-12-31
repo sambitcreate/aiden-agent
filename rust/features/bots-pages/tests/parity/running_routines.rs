@@ -240,7 +240,7 @@ fn panel(s: &Panel, _: &mut Cx<Panel>) -> El {
     bot_routines_view(&props, &handlers, &p, &t)
 }
 
-/// main: active routines show Running status and a per-run Stop button calling bots:routines:stop
+/// ts: active routines show Running status and a per-run Stop button calling bots:routines:stop
 #[test]
 fn the_panel_says_running_and_stops_only_what_runs() {
     let routine = |id: &str, name: &str| BotScheduledRoutine {

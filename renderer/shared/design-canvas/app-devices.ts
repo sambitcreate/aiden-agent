@@ -4,14 +4,21 @@
 
 export type AppDevice = "phone" | "tablet" | "laptop" | "desktop";
 
-export const APP_DEVICES: Readonly<Record<AppDevice, { label: string; width: number; height: number }>> = Object.freeze({
+export const APP_DEVICES: Readonly<
+  Record<AppDevice, { label: string; width: number; height: number }>
+> = Object.freeze({
   phone: Object.freeze({ label: "iPhone", width: 390, height: 844 }),
   tablet: Object.freeze({ label: "iPad", width: 768, height: 1024 }),
   laptop: Object.freeze({ label: "Laptop", width: 1280, height: 800 }),
   desktop: Object.freeze({ label: "Desktop", width: 1440, height: 900 }),
 });
 
-export const APP_DEVICE_NAMES: readonly AppDevice[] = Object.freeze(["phone", "tablet", "laptop", "desktop"]);
+export const APP_DEVICE_NAMES: readonly AppDevice[] = Object.freeze([
+  "phone",
+  "tablet",
+  "laptop",
+  "desktop",
+]);
 
 export function isAppDevice(value: unknown): value is AppDevice {
   return typeof value === "string" && (APP_DEVICE_NAMES as readonly string[]).includes(value);

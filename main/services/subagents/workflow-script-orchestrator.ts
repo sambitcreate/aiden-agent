@@ -267,8 +267,7 @@ export async function validateWorkflowScriptRequest(input: {
       usesChildCall: false,
       usesHostCall: false,
       hostAllowed: false,
-      errorCode:
-        error instanceof WorkflowScriptValidationError ? error.code : undefined,
+      errorCode: error instanceof WorkflowScriptValidationError ? error.code : undefined,
       error: error instanceof Error ? error.message : String(error),
     };
   }
@@ -302,7 +301,11 @@ export async function validateWorkflowScriptRequest(input: {
     };
   }
 
-  if (resolved.hostPolicy.allowed && astSummary.usesHostCall && input.hostShellAvailable === false) {
+  if (
+    resolved.hostPolicy.allowed &&
+    astSummary.usesHostCall &&
+    input.hostShellAvailable === false
+  ) {
     return {
       valid: false,
       kind: "resource",
@@ -314,7 +317,8 @@ export async function validateWorkflowScriptRequest(input: {
       usesHostCall: true,
       hostAllowed: false,
       ...(resolved.source === "project" ? { trustVerdict: resolved.trustVerdict } : {}),
-      error: "Host shell execution is unavailable for this workspace (check workspace permissions).",
+      error:
+        "Host shell execution is unavailable for this workspace (check workspace permissions).",
     };
   }
 
@@ -592,7 +596,8 @@ function parseBrokerHostCallParams(
     typeof rec.command !== "string" ||
     rec.command.trim().length === 0 ||
     rec.command.includes("\0") ||
-    rec.command.length > Math.min(hostPolicy.maxCommandChars, WORKFLOW_SCRIPT_HOST_COMMAND_MAX_CHARS)
+    rec.command.length >
+      Math.min(hostPolicy.maxCommandChars, WORKFLOW_SCRIPT_HOST_COMMAND_MAX_CHARS)
   ) {
     throw new Error(
       `Invalid runs.host("${key}") command: must be non-empty string <= ${Math.min(hostPolicy.maxCommandChars, WORKFLOW_SCRIPT_HOST_COMMAND_MAX_CHARS)} chars.`,
@@ -878,8 +883,7 @@ export async function executeWorkflowScript(
           );
           const errorCode = typeof rec?.errorCode === "string" ? rec.errorCode : undefined;
           const errorKind = typeof rec?.errorKind === "string" ? rec.errorKind : "script";
-          const errorMsg =
-            typeof rec?.error === "string" ? rec.error : "Workflow script failed.";
+          const errorMsg = typeof rec?.error === "string" ? rec.error : "Workflow script failed.";
           finish(errorKind === "timeout" ? "timed_out" : "failed", {
             error: errorMsg,
             errorCode,
@@ -902,12 +906,11 @@ export async function executeWorkflowScript(
           }
           let validatedCall: ValidatedWorkflowChildCall;
           try {
-            validatedCall = parseBrokerChildCallParams(
-              rec.key,
-              rec.params,
-              request.capabilities,
-              { allowStructuredOutput, allowAcceptanceGates, allowCustomAgents },
-            );
+            validatedCall = parseBrokerChildCallParams(rec.key, rec.params, request.capabilities, {
+              allowStructuredOutput,
+              allowAcceptanceGates,
+              allowCustomAgents,
+            });
           } catch (error) {
             sendResponse(callId, false, {
               error: error instanceof Error ? error.message : String(error),
@@ -995,7 +998,11 @@ export async function executeWorkflowScript(
             });
             return;
           }
-          let parsedHost: { readonly key: string; readonly command: string; readonly timeoutMs: number };
+          let parsedHost: {
+            readonly key: string;
+            readonly command: string;
+            readonly timeoutMs: number;
+          };
           try {
             parsedHost = parseBrokerHostCallParams(rec.key, rec.params, hostPolicy);
           } catch (error) {

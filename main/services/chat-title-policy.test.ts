@@ -54,14 +54,26 @@ test("only considers the default or original seed replaceable", () => {
   assert.equal(canReplaceGeneratedChatTitle("New agent", "Investigate reconnects"), true);
   assert.equal(canReplaceGeneratedChatTitle("New Agent", "Investigate reconnects"), true);
   assert.equal(canReplaceGeneratedChatTitle("New chat", "Investigate reconnects"), true);
-  assert.equal(canReplaceGeneratedChatTitle("Investigate reconnects", "Investigate reconnects"), true);
+  assert.equal(
+    canReplaceGeneratedChatTitle("Investigate reconnects", "Investigate reconnects"),
+    true,
+  );
   assert.equal(canReplaceGeneratedChatTitle("Keep my title", "Investigate reconnects"), false);
 });
 
 test("normalizes plain, prefixed, JSON, and fenced title responses", () => {
-  assert.equal(sanitizeGeneratedChatTitle('"Reconnect Failures After Restart."'), "Reconnect Failures After Restart");
-  assert.equal(sanitizeGeneratedChatTitle("Title: Fix reconnect spinner!"), "Fix reconnect spinner");
-  assert.equal(sanitizeGeneratedChatTitle('{"title":"Improve chat naming"}'), "Improve chat naming");
+  assert.equal(
+    sanitizeGeneratedChatTitle('"Reconnect Failures After Restart."'),
+    "Reconnect Failures After Restart",
+  );
+  assert.equal(
+    sanitizeGeneratedChatTitle("Title: Fix reconnect spinner!"),
+    "Fix reconnect spinner",
+  );
+  assert.equal(
+    sanitizeGeneratedChatTitle('{"title":"Improve chat naming"}'),
+    "Improve chat naming",
+  );
   assert.equal(
     sanitizeGeneratedChatTitle('```json\n{"title":"Improve chat naming"}\n```'),
     "Improve chat naming",
@@ -95,12 +107,15 @@ test("builds a bounded rename prompt from the original request and recent conver
       attachments: [attachment("image", "sidebar.png")],
       createdAt: 2,
     },
-    ...Array.from({ length: 10 }, (_, index): ChatMessage => ({
-      id: `assistant-${index}`,
-      role: "assistant",
-      content: `Implementation detail ${index} 🧩 `.repeat(1_000),
-      createdAt: 3 + index,
-    })),
+    ...Array.from(
+      { length: 10 },
+      (_, index): ChatMessage => ({
+        id: `assistant-${index}`,
+        role: "assistant",
+        content: `Implementation detail ${index} 🧩 `.repeat(1_000),
+        createdAt: 3 + index,
+      }),
+    ),
     {
       id: "user-2",
       role: "user",
@@ -129,7 +144,10 @@ test("renderer renames refuse a design-owned chat only when asked to", () => {
 });
 
 test("the title request is a tool-free one-off that writes no prompt cache", async () => {
-  const sent: Array<{ context: { tools?: unknown[]; messages: Array<{ role: string; content: unknown }> }; options: Record<string, unknown> }> = [];
+  const sent: Array<{
+    context: { tools?: unknown[]; messages: Array<{ role: string; content: unknown }> };
+    options: Record<string, unknown>;
+  }> = [];
   const runtime = {
     model: {
       id: "model-a",
@@ -148,12 +166,21 @@ test("the title request is a tool-free one-off that writes no prompt cache", asy
     streams: {
       streamSimple: (_model: unknown, context: unknown, options: unknown) => {
         sent.push({ context: context as never, options: options as Record<string, unknown> });
-        return { result: async () => ({ role: "assistant", content: [{ type: "text", text: "Fix login" }] }) };
+        return {
+          result: async () => ({
+            role: "assistant",
+            content: [{ type: "text", text: "Fix login" }],
+          }),
+        };
       },
     },
   } as unknown as Parameters<typeof requestChatTitle>[0];
   const image = { ...attachment("image", "screen.png"), data: "aGVsbG8=" };
-  await requestChatTitle(runtime, { content: "Fix the login redirect", attachments: [image] }, new AbortController().signal);
+  await requestChatTitle(
+    runtime,
+    { content: "Fix the login redirect", attachments: [image] },
+    new AbortController().signal,
+  );
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.options.cacheRetention, "none");
   assert.equal(sent[0]!.options.apiKey, "title-secret");
@@ -161,7 +188,10 @@ test("the title request is a tool-free one-off that writes no prompt cache", asy
   const user = sent[0]!.context.messages.filter((message) => message.role === "user");
   assert.equal(user.length, 1);
   const content = user[0]!.content as Array<{ type: string }>;
-  assert.deepEqual(content.map((part) => part.type), ["text", "image"]);
+  assert.deepEqual(
+    content.map((part) => part.type),
+    ["text", "image"],
+  );
 });
 
 const ONE_PIXEL_PNG =
@@ -238,7 +268,10 @@ test("chatTitleService reads zero images for Foundation Models and text models, 
         apiKey: "secret",
         headers: undefined,
         streams: {
-          streamSimple: (_model: unknown, context: { messages: Array<{ role: string; content: unknown }> }) => {
+          streamSimple: (
+            _model: unknown,
+            context: { messages: Array<{ role: string; content: unknown }> },
+          ) => {
             const user = context.messages.find((m) => m.role === "user");
             modelSentContent.push((user?.content ?? []) as Array<{ type: string; data?: string }>);
             return {
@@ -264,7 +297,8 @@ test("chatTitleService reads zero images for Foundation Models and text models, 
         },
       }) as never,
     usageStore: { record: async () => undefined },
-    broadcastMetadataUpdated: (update) => broadcasts.push({ chatId: update.chatId, title: update.title }),
+    broadcastMetadataUpdated: (update) =>
+      broadcasts.push({ chatId: update.chatId, title: update.title }),
     logWarn: () => undefined,
   });
 
@@ -298,7 +332,10 @@ test("chatTitleService reads zero images for Foundation Models and text models, 
     model: "model-title",
   });
   await titleService.waitForFirstTurn(fmChat.id);
-  assert.equal((await chatStore.getWithImageReferences(fmChat.id))?.title, "On-device summary title");
+  assert.equal(
+    (await chatStore.getWithImageReferences(fmChat.id))?.title,
+    "On-device summary title",
+  );
   // Manually rename again after seeding a distinct title to exercise generateFoundationModelsRename.
   await chatStore.rename(fmChat.id, "Temporary manual title");
   const renameResult = await titleService.renameWithFoundationModels(fmChat.id);
@@ -321,16 +358,19 @@ test("chatTitleService reads zero images for Foundation Models and text models, 
   });
   await titleService.waitForFirstTurn(textModelChat.id);
   assert.deepEqual(readHashes, [], "text-only chat model reads zero image files");
-  assert.deepEqual(modelSentContent[0]?.map((part) => part.type), ["text"]);
+  assert.deepEqual(
+    modelSentContent[0]?.map((part) => part.type),
+    ["text"],
+  );
 
   // 3. Chat-model route with a vision model hydrates only the first image out of three.
   modelInputs = ["text", "image"];
   modelSentContent.length = 0;
-  const visionChat = await makeChatWithAttachments("vision-chat", "Explain the modal alignment bug", [
-    firstImg,
-    secondImg,
-    thirdImg,
-  ]);
+  const visionChat = await makeChatWithAttachments(
+    "vision-chat",
+    "Explain the modal alignment bug",
+    [firstImg, secondImg, thirdImg],
+  );
   titleService.startForFirstTurn({
     chatId: visionChat.id,
     providerId: "anthropic",
@@ -338,16 +378,20 @@ test("chatTitleService reads zero images for Foundation Models and text models, 
   });
   await titleService.waitForFirstTurn(visionChat.id);
   assert.deepEqual(readHashes, [firstSha], "vision title reads only the first image hash");
-  assert.deepEqual(modelSentContent[0]?.map((part) => part.type), ["text", "image"]);
+  assert.deepEqual(
+    modelSentContent[0]?.map((part) => part.type),
+    ["text", "image"],
+  );
   assert.equal(modelSentContent[0]?.[1]?.data, firstImg.data);
 
   // 4. Missing first-image file degrades cleanly to text-only prompt after 1 read attempt.
   readHashes.length = 0;
   modelSentContent.length = 0;
-  const missingImgChat = await makeChatWithAttachments("missing-img-chat", "Describe missing screenshot", [
-    firstImg,
-    secondImg,
-  ]);
+  const missingImgChat = await makeChatWithAttachments(
+    "missing-img-chat",
+    "Describe missing screenshot",
+    [firstImg, secondImg],
+  );
   await fs.rm(path.join(root, CHAT_IMAGES_DIRECTORY, firstSha.slice(0, 2), firstSha));
   titleService.startForFirstTurn({
     chatId: missingImgChat.id,
@@ -356,6 +400,9 @@ test("chatTitleService reads zero images for Foundation Models and text models, 
   });
   await titleService.waitForFirstTurn(missingImgChat.id);
   assert.deepEqual(readHashes, [firstSha]);
-  assert.deepEqual(modelSentContent[0]?.map((part) => part.type), ["text"]);
+  assert.deepEqual(
+    modelSentContent[0]?.map((part) => part.type),
+    ["text"],
+  );
   assert.ok(broadcasts.some((entry) => entry.chatId === missingImgChat.id));
 });

@@ -26,8 +26,8 @@
       "rust/crates/aiden-live/tests/parity/acceptance_evidence.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "6be2151c27a3ced01495c6cf97b461ad26d7fc474d1bf083941d4396def56f46"
+      "commit": "c99113fb02",
+      "sha256": "30cc7a1fa152ae1a3da38adb68f8945c400c19a1b2a88b98b8c2941c31f2a355"
     }
   },
   {
@@ -51,8 +51,8 @@
       "rust/crates/aiden-live/tests/parity/app_control_provider.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "24af60739e8266ac777746e3a7046a383cd88705a7067e6a9507e8fa7e4e332f"
+      "commit": "c99113fb02",
+      "sha256": "83c1e7a1e2b3bd5c8e0f06e388577db9745a60c136948ed103edf0e7e62e8378"
     }
   },
   {
@@ -66,8 +66,8 @@
       "rust/crates/aiden-live/tests/parity/app_control_screen.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d4662008e7abfe681fc7c5ffe1056595907fd7fbe2925c20746441bee473c040"
+      "commit": "c99113fb02",
+      "sha256": "8c952b303e7ef68c7e6ec55ba0bc79031d39c28bcb15d5aebf38af2685b7cfd5"
     },
     "reason": "Review-H2B 2026-12-15: apps/aiden-desktop/src/live/app_control.rs builds the screen from the elements Rune drew (build_aiden_screen_from_elements) and refuses anything under one of the four Live guards (picked_any_live_guard), again at the moment of the action. Covered by desktop e2e in live_app_control.rs."
   },
@@ -82,8 +82,8 @@
       "rust/crates/aiden-live/tests/parity/computer_use_bridge.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "fecc8eaa4ccb84f99538001c494b5f1bc285050391e38af4db1e127d15b23b5c"
+      "commit": "c99113fb02",
+      "sha256": "4f5e41ccd812eef04265219569f342a5ec7f18dc8b388f9f8dc3bce350fadfb4"
     },
     "reason": "Review-H2B 2026-12-15: apps/aiden-desktop/src/live/computer_use.rs gives out and redeems the one-use token, checks that Computer Use is on and ready before the token, the start and each action, and uses the app's own driver factory. Covered by desktop e2e in live_voice.rs (macOS, fake driver)."
   },
@@ -118,8 +118,8 @@
       "rust/crates/aiden-live/tests/parity/display_source_picker.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "f41712512853fc3468057f432a9010010c7bb4438c82d2b9997de92d1bca8a41"
+      "commit": "c99113fb02",
+      "sha256": "f98af8650139ae1a19d1ab2ca42154dee878f70a6d0fe94c891f158735eab1b9"
     }
   },
   {
@@ -148,8 +148,8 @@
       "rust/crates/aiden-live/tests/parity/live_chat_tools_main.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "99f7bbcf07fb3079420313c9ac35276b8eca999952fa974ead250734abc431d4"
+      "commit": "c99113fb02",
+      "sha256": "790594955cd6c15dced213ec33e00d7249486063ddcca12bd4988908db0d8f79"
     }
   },
   {
@@ -163,8 +163,8 @@
       "rust/crates/aiden-live/tests/parity/live_tool_providers.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d1efeb321275c792a3248425ddd77b390aee7d0f7f05ff0882f93511ebf0b934"
+      "commit": "c99113fb02",
+      "sha256": "ddb038cbd3ce4e7b0c320c229b189a54e0f547cf14c68bf0efae607bb1ca10cd"
     }
   },
   {
@@ -178,8 +178,8 @@
       "rust/crates/aiden-live/tests/parity/live_tools.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "c3ba8431598e207315eb0bc95dc068b8e0688c2f528e967292bf08b8bd579985"
+      "commit": "c99113fb02",
+      "sha256": "37e5456747ef559bb2a4e43a859d5c822c52f066ca3073f6c439fc279b54e5b3"
     }
   },
   {
@@ -193,8 +193,8 @@
       "rust/crates/aiden-live/tests/parity/protocol.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "6b1ce3c51959fd0b4ab980e4fa94987462652eef44fc1aaeb7dec69a54e6d89d"
+      "commit": "c99113fb02",
+      "sha256": "9d8b8cd0e35743c2b611074adc4f747c793b4ce7c8ceea034baf59a5e217f6f9"
     }
   },
   {
@@ -208,9 +208,16 @@
       "rust/crates/aiden-live/tests/parity/sdk_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "715cbe118592016d0264843a944f952a2471532fc0c32c4164bfcdd069fa98ef"
-    }
+      "commit": "c99113fb02",
+      "sha256": "ce02b35cc62c47411d6854b3fdc496a5291f3f82a98e6b819916ac24ad9b4a39"
+    },
+    "excludedCases": [
+      {
+        "title": "owned SDK connector tolerates a signal aborted before the SDK creates its socket",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/gemini-live/service.test.ts",
@@ -223,8 +230,8 @@
       "rust/crates/aiden-live/tests/parity/service.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2f02b1d9590c51563846db13501dbc6a38e57e1f3e30037ec97f3ce9167b28cb"
+      "commit": "c99113fb02",
+      "sha256": "7d9dca55b89e2121238329cb5a0a07a4d0c8de642d611dd2622a754bf255c518"
     }
   },
   {
@@ -238,8 +245,8 @@
       "rust/crates/aiden-voice/tests/parity/local_speech_live_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d480735863d09889f4ffc924ae6983a785a1d76ee52d19412ce5aedbd8bac9e0"
+      "commit": "c99113fb02",
+      "sha256": "d83a8330f898bfbdd7bc15e46318dcc60507a78fb95a9feb220ad6553427bd2b"
     }
   },
   {
@@ -253,8 +260,8 @@
       "rust/crates/aiden-live/tests/parity/use_live_chat_voice_approvals.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "19d5afb680c47570e204e33e84ef3a93250e9f7ac8187d6fabd32043c3de63c8"
+      "commit": "c99113fb02",
+      "sha256": "1614735750851d70afc7e3d223d409a0a9309fe3e078448f6acd76cc06b88f4a"
     }
   },
   {
@@ -269,8 +276,8 @@
     ],
     "reason": "V7-9: aiden-browser composer_delivery.rs, used by the desktop's annotation submit.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "255abf6844db20825bd7face4cc004ed486bd871bb95997762ef40576722a1e8"
+      "commit": "c99113fb02",
+      "sha256": "358c04375dc1c68728b2f89c9e0636c5a5982f9c321d5a09c2d9d1c5a984511b"
     }
   },
   {
@@ -285,8 +292,8 @@
     ],
     "reason": "O-browser5a/5a2: materializeGrabbedElementDraft + grabbedElementThumbnailAttachments cases 1:1; real caller features/composer grab.rs receive_grabbed_element (the desktop grab session delivers into it; e2e browser_grab_spec.rs).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "d0019cac687b904caf448d7c472e22d8774f06a675f6fc7559f9f6ad6a8c38b6"
+      "commit": "c99113fb02",
+      "sha256": "23615f25303efad4eea4121fa0b29d8d244d3c99c3c1e2f3df2a2829179314e2"
     },
     "excludedCases": [
       {
@@ -311,8 +318,8 @@
       "rust/crates/aiden-live/tests/parity/gemini_live_media_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "1bffbb5adbc1f7189fccf6c297a4ce1dc604f6512388bb5e8ef1115671ae1fba"
+      "commit": "c99113fb02",
+      "sha256": "1da986cd84a6761f3f0b478bb0e85da750f0b563a62211eb1f546241d516a05a"
     }
   },
   {
@@ -326,8 +333,8 @@
       "rust/crates/aiden-live/tests/parity/live_speech_onsets.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "a50f07b0aa16775b4aea7a18ba4cf26ab1176074a43522a853ae9cbc3e218c9f"
+      "commit": "c99113fb02",
+      "sha256": "f0703ac280d09fbbf13d1c24fa421c3728f8712d0265f00e93fb3b7d68fde5b9"
     }
   },
   {
@@ -341,8 +348,8 @@
       "rust/crates/aiden-live/tests/parity/live_voice_phrases.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "148fb63ef7eec4035cc9acfe6070104d585859709e12c7c5104c6e9626932e6d"
+      "commit": "c99113fb02",
+      "sha256": "32ebd955a874c4fb211ef97a3a3c5f16e9c2a9f8cb88bc03a5b6dd8d61e865f4"
     }
   },
   {

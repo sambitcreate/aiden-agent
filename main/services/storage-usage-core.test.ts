@@ -4,11 +4,13 @@
 // budget, or lets a protected worktree through fails here.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
+import fsPromises, * as fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
+import { STORAGE_PROFILE_LAYOUT, storageCategoryForEntry } from "./storage-profile-inventory.js";
 import {
   createStorageScanBudget,
   diskBytes,
@@ -27,6 +29,7 @@ import {
   DEFAULT_STORAGE_INACTIVE_DAYS,
   emptyStorageReport,
   formatStorageBytes,
+  STORAGE_PROTECTION_COPY,
   threadProtectionReason,
   worktreeProtectionReason,
   parseStorageCleanupRequest,
@@ -143,7 +146,10 @@ test("a sparse file counts the space it really occupies, not its reserved size",
     await handle.close();
     const measured = await measurePathBytes(root, createStorageScanBudget());
     if (process.platform !== "win32") {
-      assert.ok(measured.bytes < 16 * 1024 * 1024, `a 512 MB sparse file reported ${measured.bytes} bytes`);
+      assert.ok(
+        measured.bytes < 16 * 1024 * 1024,
+        `a 512 MB sparse file reported ${measured.bytes} bytes`,
+      );
     }
     assert.ok(measured.bytes > 0);
   } finally {
@@ -157,7 +163,10 @@ test("a hard-linked file counts once across the whole scan", async () => {
   try {
     await writeFileWithBytes(path.join(root, "chats", "images", "aa", "picture"), 200_000);
     await fs.mkdir(path.join(root, "create-images"), { recursive: true });
-    await fs.link(path.join(root, "chats", "images", "aa", "picture"), path.join(root, "create-images", "picture"));
+    await fs.link(
+      path.join(root, "chats", "images", "aa", "picture"),
+      path.join(root, "create-images", "picture"),
+    );
     const one = await allocated(path.join(root, "chats", "images", "aa", "picture"));
     const budget = createStorageScanBudget();
     const chats = await measurePathBytes(path.join(root, "chats"), budget);
@@ -236,9 +245,116 @@ test("the scan budget also expires on elapsed time", () => {
     now: () => clock,
   });
   assert.equal(budget.exhausted(), false);
+  assert.equal(budget.remainingMs?.(), 5);
   clock = 10;
   assert.equal(budget.exhausted(), true);
+  assert.equal(budget.remainingMs?.(), 0);
   assert.equal(budget.truncated, true);
+});
+
+test("measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency", async () => {
+  // The level-by-level walk is breadth-first, so this pins determinism that is
+  // stable under concurrency, not byte-for-byte parity with the old depth-first order.
+  const root = await tempRoot();
+  try {
+    for (let dirIndex = 0; dirIndex < 20; dirIndex += 1) {
+      const dirName = `dir-${String(dirIndex).padStart(2, "0")}`;
+      for (let fileIndex = 0; fileIndex < 4; fileIndex += 1) {
+        await writeFileWithBytes(
+          path.join(root, dirName, `file-${fileIndex}.bin`),
+          1_024 + dirIndex * 64 + fileIndex * 16,
+        );
+      }
+    }
+    // Hard-linked files across directories: the lexicographically earlier directory must win.
+    const sharedSource = path.join(root, "dir-02", "shared.bin");
+    await writeFileWithBytes(sharedSource, 16_384);
+    await fs.link(sharedSource, path.join(root, "dir-15", "shared-copy.bin"));
+    await fs.link(sharedSource, path.join(root, "dir-00", "aaa-earliest-link.bin"));
+    // Symlink must never be counted in either mode.
+    await fs.symlink(sharedSource, path.join(root, "dir-01", "symlink.bin"));
+
+    const serialFiles: Array<[string, number]> = [];
+    const serialBudget = createStorageScanBudget();
+    const serial = await measurePathBytes(root, serialBudget, {
+      directoryConcurrency: 1,
+      fileConcurrency: 1,
+      onFile: (filePath, bytes) => serialFiles.push([path.relative(root, filePath), bytes]),
+    });
+
+    const boundedFiles: Array<[string, number]> = [];
+    const boundedBudget = createStorageScanBudget();
+    const bounded = await measurePathBytes(root, boundedBudget, {
+      directoryConcurrency: 16,
+      fileConcurrency: 32,
+      onFile: (filePath, bytes) => boundedFiles.push([path.relative(root, filePath), bytes]),
+    });
+
+    assert.deepEqual(bounded, serial);
+    assert.deepEqual(boundedFiles, serialFiles);
+    assert.equal(boundedBudget.entries, serialBudget.entries);
+    // Earliest link in dir-00 gets credited; later hard links in dir-02 and dir-15 do not.
+    assert.ok(boundedFiles.some(([rel]) => rel === path.join("dir-00", "aaa-earliest-link.bin")));
+    assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-02", "shared.bin")));
+    assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-15", "shared-copy.bin")));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("measurePathBytes defaults bound concurrent directory reads and file stats", async (t) => {
+  const root = await tempRoot();
+  try {
+    for (let dirIndex = 0; dirIndex < 24; dirIndex += 1) {
+      const dir = path.join(root, `dir-${String(dirIndex).padStart(2, "0")}`);
+      await fs.mkdir(dir, { recursive: true });
+      for (let fileIndex = 0; fileIndex < 8; fileIndex += 1) {
+        await fs.writeFile(path.join(dir, `file-${fileIndex}.bin`), "x");
+      }
+    }
+    const originalReaddir = fsPromises.readdir;
+    const originalLstat = fsPromises.lstat;
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeLstat = 0;
+    let peakLstat = 0;
+    const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
+    t.mock.method(fsPromises, "readdir", (async (...args: unknown[]) => {
+      activeReaddir += 1;
+      peakReaddir = Math.max(peakReaddir, activeReaddir);
+      try {
+        await wait();
+        return await Reflect.apply(originalReaddir, fsPromises, args);
+      } finally {
+        activeReaddir -= 1;
+      }
+    }) as unknown as typeof fsPromises.readdir);
+    t.mock.method(fsPromises, "lstat", (async (...args: unknown[]) => {
+      activeLstat += 1;
+      peakLstat = Math.max(peakLstat, activeLstat);
+      try {
+        await wait();
+        return await Reflect.apply(originalLstat, fsPromises, args);
+      } finally {
+        activeLstat -= 1;
+      }
+    }) as unknown as typeof fsPromises.lstat);
+    syncBuiltinESMExports();
+    try {
+      const measured = await measurePathBytes(root, createStorageScanBudget());
+      assert.equal(measured.truncated, false);
+      assert.equal(measured.files, 24 * 8);
+      assert.ok(peakReaddir > 1, `expected concurrent directory reads, saw peak ${peakReaddir}`);
+      assert.ok(peakReaddir <= 16, `expected default directory bound <= 16, saw ${peakReaddir}`);
+      assert.ok(peakLstat > 1, `expected concurrent file stats, saw peak ${peakLstat}`);
+      assert.ok(peakLstat <= 32, `expected default file bound <= 32, saw ${peakLstat}`);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test("category totals list every category once, adding up entries of the same category", () => {
@@ -259,13 +375,19 @@ test("the report total is the sum of its categories, and items are sorted by siz
       { id: "threads", bytes: 700, itemCount: 3 },
       { id: "worktrees", bytes: 300, itemCount: 1 },
     ],
-    worktrees: [classifyWorktree(worktreeFacts({ bytes: 10 }), NOW), classifyWorktree(worktreeFacts({ workspaceId: "ws-2", bytes: 90 }), NOW)],
+    worktrees: [
+      classifyWorktree(worktreeFacts({ bytes: 10 }), NOW),
+      classifyWorktree(worktreeFacts({ workspaceId: "ws-2", bytes: 90 }), NOW),
+    ],
     threads: [classifyThread(threadFacts({ bytes: 5 }), NOW)],
     browserCacheBytes: 0,
     scan: { status: "ready", scannedAt: NOW, error: null, truncated: false },
   });
   assert.equal(report.totalBytes, 1_000);
-  assert.deepEqual(report.worktrees.map((entry) => entry.workspaceId), ["ws-2", "ws-1"]);
+  assert.deepEqual(
+    report.worktrees.map((entry) => entry.workspaceId),
+    ["ws-2", "ws-1"],
+  );
 });
 
 test("an empty report still lists every category so the bar has a stable shape", () => {
@@ -296,7 +418,10 @@ test("a category's share of the bar adds up and is never above 100 percent", () 
   assert.equal(storageSharePercent(25, 100), 25);
   assert.equal(storageSharePercent(200, 100), 100);
   const quarters = [25, 25, 25, 25].map((bytes) => storageSharePercent(bytes, 100));
-  assert.equal(quarters.reduce((total, value) => total + value, 0), 100);
+  assert.equal(
+    quarters.reduce((total, value) => total + value, 0),
+    100,
+  );
 });
 
 test("idle days floor at zero and unknown use stays unknown", () => {
@@ -331,7 +456,10 @@ test("unpushed commits protect a worktree", () => {
 
 test("a worktree a chat is using, or Aiden is changing, is protected", () => {
   assert.equal(classifyWorktree(worktreeFacts({ active: true }), NOW).protectionReason, "active");
-  assert.equal(classifyWorktree(worktreeFacts({ changing: true }), NOW).protectionReason, "changing");
+  assert.equal(
+    classifyWorktree(worktreeFacts({ changing: true }), NOW).protectionReason,
+    "changing",
+  );
 });
 
 test("a worktree whose Git state could not be read is never treated as safe", () => {
@@ -340,12 +468,32 @@ test("a worktree whose Git state could not be read is never treated as safe", ()
   const view = classifyWorktree(worktreeFacts({ gitStateKnown: false }), NOW);
   assert.equal(view.protected, true);
   assert.equal(view.protectionReason, "unknown-git-state");
-  assert.equal(worktreeProtectionReason(worktreeFacts({ gitStateKnown: false })), "unknown-git-state");
+  assert.equal(
+    worktreeProtectionReason(worktreeFacts({ gitStateKnown: false })),
+    "unknown-git-state",
+  );
+});
+
+test("a worktree whose Git check was skipped by the budget gets its own kept reason", () => {
+  const view = classifyWorktree(
+    worktreeFacts({ gitStateKnown: false, gitStateSkipped: true }),
+    NOW,
+  );
+  assert.equal(view.protected, true);
+  assert.equal(view.protectionReason, "unchecked-git-state");
+  assert.match(
+    STORAGE_PROTECTION_COPY["unchecked-git-state"],
+    /didn’t check its Git state/u,
+    "a skipped probe must not claim Aiden tried to read and failed",
+  );
 });
 
 test("a worktree a scheduled task runs in is kept, and so is every worktree when tasks can't be read", () => {
   // Removing the workspace would stop its scheduled tasks for good.
-  assert.equal(classifyWorktree(worktreeFacts({ routineCount: 2 }), NOW).protectionReason, "routine");
+  assert.equal(
+    classifyWorktree(worktreeFacts({ routineCount: 2 }), NOW).protectionReason,
+    "routine",
+  );
   assert.equal(
     classifyWorktree(worktreeFacts({ routineCount: null }), NOW).protectionReason,
     "unknown-routines",
@@ -381,11 +529,17 @@ test("worktree cleanup removes only idle, clean worktrees and explains every ski
     classifyWorktree(worktreeFacts({ workspaceId: "idle", bytes: 4_000 }), NOW),
     classifyWorktree(worktreeFacts({ workspaceId: "dirty", uncommitted: 3, bytes: 3_000 }), NOW),
     classifyWorktree(worktreeFacts({ workspaceId: "unpushed", unpushed: 2, bytes: 2_000 }), NOW),
-    classifyWorktree(worktreeFacts({ workspaceId: "recent", lastUsedAt: NOW - 2 * DAY, bytes: 1_000 }), NOW),
+    classifyWorktree(
+      worktreeFacts({ workspaceId: "recent", lastUsedAt: NOW - 2 * DAY, bytes: 1_000 }),
+      NOW,
+    ),
     classifyWorktree(worktreeFacts({ workspaceId: "busy", active: true, bytes: 500 }), NOW),
   ];
   const plan = planWorktreeCleanup(worktrees, { inactiveDays: 14, now: NOW });
-  assert.deepEqual(plan.items.map((item) => item.id), ["idle"]);
+  assert.deepEqual(
+    plan.items.map((item) => item.id),
+    ["idle"],
+  );
   assert.equal(plan.totalBytes, 4_000);
   assert.deepEqual(
     plan.skipped.map((entry) => [entry.id, entry.reason]),
@@ -426,13 +580,21 @@ test("an explicitly chosen item is removable even when it was used recently", ()
     now: NOW,
     targetIds: ["warm"],
   });
-  assert.deepEqual(explicit.items.map((item) => item.id), ["warm"]);
+  assert.deepEqual(
+    explicit.items.map((item) => item.id),
+    ["warm"],
+  );
   const idleWindow = planWorktreeCleanup(worktrees, { inactiveDays: 14, now: NOW });
   assert.equal(idleWindow.items.length, 0);
 });
 
 test("an explicitly chosen pinned thread is still kept", () => {
-  const threads = [classifyThread(threadFacts({ chatId: "pinned", pinned: true, lastUsedAt: NOW - 400 * DAY }), NOW)];
+  const threads = [
+    classifyThread(
+      threadFacts({ chatId: "pinned", pinned: true, lastUsedAt: NOW - 400 * DAY }),
+      NOW,
+    ),
+  ];
   const plan = planThreadCleanup(threads, { inactiveDays: 30, now: NOW, targetIds: ["pinned"] });
   assert.equal(plan.items.length, 0);
   assert.equal(plan.skipped[0]?.reason, "pinned");
@@ -447,7 +609,10 @@ test("chat cleanup never sweeps: without a named chat nothing is planned", () =>
   assert.equal(sweep.items.length, 0);
   assert.equal(sweep.skipped.length, 0);
   const named = planThreadCleanup(threads, { inactiveDays: 7, now: NOW, targetIds: ["old"] });
-  assert.deepEqual(named.items.map((item) => item.id), ["old"]);
+  assert.deepEqual(
+    named.items.map((item) => item.id),
+    ["old"],
+  );
   assert.equal(named.totalBytes, 800);
 });
 
@@ -468,7 +633,11 @@ test("a default plan for each action reaches the right categories", () => {
   );
   assert.equal(worktrees.items.length, 1);
   const threads = planStorageCleanup(
-    { action: "delete-threads", inactiveDays: DEFAULT_STORAGE_INACTIVE_DAYS, targetIds: ["chat-1"] },
+    {
+      action: "delete-threads",
+      inactiveDays: DEFAULT_STORAGE_INACTIVE_DAYS,
+      targetIds: ["chat-1"],
+    },
     report,
     NOW,
   );
@@ -489,7 +658,11 @@ test("log cleanup offers nothing when there is nothing to clear", () => {
 test("every planned item has a positive-or-zero size and a label, so the dialog can list it", () => {
   const previews: StorageCleanupPreview[] = [
     planWorktreeCleanup([classifyWorktree(worktreeFacts(), NOW)], { inactiveDays: 14, now: NOW }),
-    planThreadCleanup([classifyThread(threadFacts(), NOW)], { inactiveDays: 30, now: NOW, targetIds: ["chat-1"] }),
+    planThreadCleanup([classifyThread(threadFacts(), NOW)], {
+      inactiveDays: 30,
+      now: NOW,
+      targetIds: ["chat-1"],
+    }),
     planBrowserCacheCleanup(14, 5_000),
     planStorageCleanup(
       { action: "clear-logs", inactiveDays: 14 },
@@ -514,7 +687,10 @@ test("browser cache cleanup offers the cached share only, and nothing when it is
   assert.equal(planBrowserCacheCleanup(14, 0).items.length, 0);
   const plan = planStorageCleanup(
     { action: "clear-browser-cache", inactiveDays: 14 },
-    { ...reportWith([], [], [{ id: "browser", bytes: 9_000, itemCount: 3 }]), browserCacheBytes: 4_000 },
+    {
+      ...reportWith([], [], [{ id: "browser", bytes: 9_000, itemCount: 3 }]),
+      browserCacheBytes: 4_000,
+    },
     NOW,
   );
   assert.equal(plan.totalBytes, 4_000, "sign-ins and site data are not part of what it frees");
@@ -527,7 +703,11 @@ test("browser cache cleanup offers the cached share only, and nothing when it is
     },
     NOW,
   );
-  assert.equal(partial.totalComplete, false, "a partly measured browser profile makes the cache amount a minimum");
+  assert.equal(
+    partial.totalComplete,
+    false,
+    "a partly measured browser profile makes the cache amount a minimum",
+  );
 });
 
 test("categories measured in several pieces are complete only when every piece is", () => {
@@ -536,12 +716,15 @@ test("categories measured in several pieces are complete only when every piece i
     { id: "browser", bytes: 2_000, itemCount: 2, complete: false },
     { id: "logs", bytes: 500, itemCount: 1 },
   ]);
-  assert.deepEqual(ordered.find((category) => category.id === "browser"), {
-    id: "browser",
-    bytes: 3_000,
-    itemCount: 3,
-    complete: false,
-  });
+  assert.deepEqual(
+    ordered.find((category) => category.id === "browser"),
+    {
+      id: "browser",
+      bytes: 3_000,
+      itemCount: 3,
+      complete: false,
+    },
+  );
   assert.equal(ordered.find((category) => category.id === "logs")?.complete, true);
 });
 
@@ -556,14 +739,8 @@ test("a worktree measured only partly marks the preview's total as a minimum", (
 
 test("rechecking a worktree right before removal keeps anything that changed", () => {
   assert.equal(recheckWorktreeRemoval(worktreeFacts()), null);
-  assert.equal(
-    recheckWorktreeRemoval(worktreeFacts({ uncommitted: 1 })),
-    "uncommitted",
-  );
-  assert.equal(
-    recheckWorktreeRemoval(worktreeFacts({ unpushed: 4 })),
-    "unpushed",
-  );
+  assert.equal(recheckWorktreeRemoval(worktreeFacts({ uncommitted: 1 })), "uncommitted");
+  assert.equal(recheckWorktreeRemoval(worktreeFacts({ unpushed: 4 })), "unpushed");
   assert.equal(
     recheckWorktreeRemoval(worktreeFacts({ gitStateKnown: false })),
     "unknown-git-state",
@@ -578,15 +755,26 @@ test("cleanup requests parse strictly and default their window", () => {
     inactiveDays: DEFAULT_STORAGE_INACTIVE_DAYS,
   });
   assert.deepEqual(
-    parseStorageCleanupRequest({ action: "delete-threads", inactiveDays: 90, targetIds: ["a", "a"] }),
+    parseStorageCleanupRequest({
+      action: "delete-threads",
+      inactiveDays: 90,
+      targetIds: ["a", "a"],
+    }),
     { action: "delete-threads", inactiveDays: 90, targetIds: ["a"] },
   );
   assert.deepEqual(
     parseStorageCleanupRequest({ action: "remove-worktrees", targetIds: ["a", "a", "b"] }),
-    { action: "remove-worktrees", inactiveDays: DEFAULT_STORAGE_INACTIVE_DAYS, targetIds: ["a", "b"] },
+    {
+      action: "remove-worktrees",
+      inactiveDays: DEFAULT_STORAGE_INACTIVE_DAYS,
+      targetIds: ["a", "b"],
+    },
   );
   // Chats are only ever deleted one at a time.
-  for (const sweep of [{ action: "delete-threads" }, { action: "delete-threads", targetIds: ["a", "b"] }]) {
+  for (const sweep of [
+    { action: "delete-threads" },
+    { action: "delete-threads", targetIds: ["a", "b"] },
+  ]) {
     assert.throws(() => parseStorageCleanupRequest(sweep), /one at a time/u);
   }
   for (const bad of [
@@ -598,6 +786,36 @@ test("cleanup requests parse strictly and default their window", () => {
     { action: "clear-logs", targetIds: [""] },
     { action: "clear-logs", targetIds: [1] },
   ]) {
-    assert.throws(() => parseStorageCleanupRequest(bad), /storage cleanup|cleanup selection|inactivity/i, JSON.stringify(bad));
+    assert.throws(
+      () => parseStorageCleanupRequest(bad),
+      /storage cleanup|cleanup selection|inactivity/i,
+      JSON.stringify(bad),
+    );
   }
+});
+
+test("STORAGE_PROFILE_LAYOUT explicitly classifies mcp-tool-catalog-cache.json under other app data", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["mcp-tool-catalog-cache.json"], "other");
+  assert.equal(storageCategoryForEntry("mcp-tool-catalog-cache.json"), "other");
+});
+
+test("STORAGE_PROFILE_LAYOUT and storageCategoryForEntry classify schedule-runs SQLite, .last-good, .v{N}, and migrated/corrupt companions", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json.last-good"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite-wal"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite-shm"], "other");
+
+  assert.equal(storageCategoryForEntry("schedules.json.v1"), "other");
+  assert.equal(storageCategoryForEntry("schedules.json.v1.last-good"), "other");
+  assert.equal(storageCategoryForEntry("schedule-runs.json.migrated-v1-1700000000"), "other");
+  assert.equal(storageCategoryForEntry("schedule-runs.json.corrupt-1700000000-abcd1234"), "other");
+  assert.equal(
+    storageCategoryForEntry("schedule-runs-v1.sqlite.corrupt-1700000000-abcd1234"),
+    "other",
+  );
+  // Versioned backup/shadow companions of threads stores stay in threads.
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.last-good"), "threads");
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.v1"), "threads");
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.v1.last-good"), "threads");
 });

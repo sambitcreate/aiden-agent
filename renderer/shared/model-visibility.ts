@@ -175,7 +175,11 @@ function hiddenListRule(
   ) {
     return undefined;
   }
-  return { defaultVisibility: "shown", exceptions, ...(policyHidden ? { policyHidden: true } : {}) };
+  return {
+    defaultVisibility: "shown",
+    exceptions,
+    ...(policyHidden ? { policyHidden: true } : {}),
+  };
 }
 
 /**
@@ -240,6 +244,23 @@ export function hidesFutureModels(current: HiddenModelsByProvider | undefined): 
   return Object.values(normalizeHiddenModelsByProvider(current) ?? {}).some(
     (rule) => rule.defaultVisibility === "hidden",
   );
+}
+
+/** Hide exactly the listed models of each given provider; other providers keep their rules. */
+export function replaceHiddenModels(
+  current: HiddenModelsByProvider | undefined,
+  hidden: Record<string, readonly string[]>,
+): HiddenModelsByProvider | undefined {
+  let next: HiddenModelsByProvider | undefined = normalizeHiddenModelsByProvider(current);
+  for (const [providerId, modelIds] of Object.entries(hidden)) {
+    if (!validIdentity(providerId)) throw new Error("Invalid provider identity.");
+    const normalized = normalizeHiddenModelsByProvider(next);
+    const { policyHidden } = normalizedRule(normalized, providerId);
+    const rule = hiddenListRule(normalized, providerId, modelIds, policyHidden);
+    if (!rule) throw new Error("Too many hidden models.");
+    next = writeRule(normalized, providerId, rule);
+  }
+  return next;
 }
 
 export function withProviderPolicyHidden(

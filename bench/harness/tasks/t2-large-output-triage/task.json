@@ -1,0 +1,8 @@
+{
+  "id": "t2-large-output-triage",
+  "tier": 2,
+  "title": "Diagnose pipeline failures buried in >100 KB of trace output",
+  "category": "debugging",
+  "prompt": "`python3 test_pipeline.py` emits verbose per-record trace logs (>100 KB) and exits non-zero because of two bugs in `pipeline/`. Find the failing assertions in the output and fix the root causes in `pipeline/` without changing `test_pipeline.py`.",
+  "timeoutSec": 600
+}

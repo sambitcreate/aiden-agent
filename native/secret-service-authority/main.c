@@ -20,9 +20,7 @@ static const SecretSchema schema = {
 static int valid_identity(const char *service, const char *account) {
   static const char *services[] = {
     "com.aiden.bot-capability.rollback-authority.v1",
-    "com.aiden.bot-capability.bootstrap-consumed.v1",
-    "com.aiden.telegram-bot-binding.rollback-authority.v1",
-    "com.aiden.telegram-bot-binding.bootstrap-consumed.v1"
+    "com.aiden.bot-capability.bootstrap-consumed.v1"
   };
   int allowed = 0;
   for (size_t i = 0; i < sizeof(services) / sizeof(services[0]); i++)

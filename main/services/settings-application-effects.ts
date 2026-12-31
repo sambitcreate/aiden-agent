@@ -12,16 +12,14 @@ export { appearanceEvents, appearancePreview };
 export const applySettingsEffects = createSettingsApplicationEffects({
   invalidateSkills: () => skillRegistry.invalidate(),
   revokeBotSkills: () => invalidateBotRuntimeInventoryAuthority("skill_configuration"),
-  refreshCommands: async () => {
-    const { telegramService } = await import("./telegram/telegram-service.js");
-    void telegramService.refreshCommands();
-  },
   reconfigureIdleUnload: async () => {
     const { reconfigureLocalSpeechIdleUnload } = await import("./local-speech.js");
     void reconfigureLocalSpeechIdleUnload();
   },
   applyDictationHistory: () => {
-    void import("./dictation-history.js").then(({ applyDictationHistorySettings }) => applyDictationHistorySettings());
+    void import("./dictation-history.js").then(({ applyDictationHistorySettings }) =>
+      applyDictationHistorySettings(),
+    );
   },
   preloadLocalVoice: () => {
     void import("./local-voice-preload.js").then(({ preloadLocalVoice }) => preloadLocalVoice());

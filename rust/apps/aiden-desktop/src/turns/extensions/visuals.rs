@@ -8,7 +8,7 @@ impl DesktopExtensions {
     /// What decides whether this chat's turn may offer visuals (`generativeUiEligible`).
     fn visuals_scope(&self, chat_id: &str) -> GenerativeUiExtensionScope {
         let (workspace_id, folder, permission) = self.workspace_context(chat_id);
-        let scheduled = crate::schedule_runtime::turn_policy(chat_id);
+        let scheduled = self.turn_audiences.task_policy(chat_id);
         let assistant_run = scheduled.as_ref().is_some_and(|policy| policy.mode.is_some());
         GenerativeUiExtensionScope {
             usage_source: Some(if scheduled.is_some() { "scheduled" } else { "chat" }.to_owned()),

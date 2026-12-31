@@ -1682,7 +1682,7 @@ async fn a_steer_into_a_running_bot_turn_is_not_a_new_message_a_queued_follow_up
     service.shutdown().await.unwrap();
 }
 
-/// ts: a person's message to a Bot counts once; a repeat, a routine, Telegram and a refused send do not
+/// ts: a person's message to a Bot counts once; a repeat, a routine and a refused send do not
 #[tokio::test]
 async fn a_persons_message_to_a_bot_counts_once_a_repeat_a_routine_telegram_and_a_refused_send_do_not() {
     let profile = tempfile::tempdir().unwrap();

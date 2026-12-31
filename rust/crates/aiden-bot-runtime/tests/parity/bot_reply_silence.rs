@@ -256,7 +256,7 @@ async fn a_tool_call_being_written_is_never_cut_off_however_quiet() {
     assert!(h.source_signal.is_aborted(), "the person's Stop still reaches the request");
 }
 
-/// rust-only: #1146: a custom setTimer takes precedence over timerOptions
+/// ts: a custom setTimer takes precedence over timerOptions
 #[tokio::test]
 async fn a_custom_timer_takes_precedence_over_the_awake_timer_options() {
     let unused = Timers::default();
@@ -273,7 +273,7 @@ async fn a_custom_timer_takes_precedence_over_the_awake_timer_options() {
     h.outer.abort();
 }
 
-/// rust-only: #1146: a 5-minute clock jump during a 2-minute silence window does not emit stop on wake, while 2 awake minutes still end the reply
+/// ts: a 5-minute clock jump during a 2-minute silence window does not emit stop on wake, while 2 awake minutes still end the reply
 #[tokio::test]
 async fn sleep_during_the_silence_window_does_not_end_the_reply_but_two_awake_minutes_do() {
     let clock = AwakeClock::default();
@@ -296,7 +296,7 @@ async fn sleep_during_the_silence_window_does_not_end_the_reply_but_two_awake_mi
     assert_eq!(h.reading.await.unwrap().unwrap().stop_reason, StopReason::Stop);
 }
 
-/// rust-only: #1146: a 2-minute reply-silence budget still counts when every timer slice fires 5s late
+/// ts: a 2-minute reply-silence budget still counts when every timer slice fires 5s late
 #[tokio::test]
 async fn the_silence_window_still_counts_when_every_slice_fires_late() {
     let clock = AwakeClock::default();

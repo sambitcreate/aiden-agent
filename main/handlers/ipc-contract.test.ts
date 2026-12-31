@@ -119,7 +119,10 @@ import { OPENAI_CODEX_PROVIDER_ID as SharedCodexProviderId } from "../../rendere
 import type { SubagentSnapshotRole } from "../../renderer/shared/subagent-runs.js";
 import { createLazyModule } from "../lazy-module.js";
 import { createLoadedSubsystemRegistry } from "../loaded-subsystems.js";
-import { createLazyLlmLifecycleClient } from "../services/llm-turn-gates.js";
+import {
+  createLazyLlmLifecycleClient,
+  type LoadedLlmLifecyclePort,
+} from "../services/llm-turn-gates.js";
 import {
   closeLazyIpcGroups,
   createIpcCaptureScope,
@@ -140,6 +143,19 @@ const PRELOAD_PATH = path.join(RENDERER_ROOT, "preload.ts");
 const PRELOAD_ATTACHMENTS_PATH = path.join(RENDERER_ROOT, "preload-attachments.ts");
 const RENDERER_IPC_PATH = path.join(RENDERER_ROOT, "lib", "ipc.ts");
 const RENDERER_IPC_VOICE_PATH = path.join(RENDERER_ROOT, "lib", "ipc-voice.ts");
+const RENDERER_SPLIT_IPC_PATHS = [
+  "ipc-app-proposals.ts",
+  "ipc-bots.ts",
+  "ipc-devices.ts",
+  "ipc-diagnostics.ts",
+  "ipc-images.ts",
+  "ipc-remote.ts",
+  "ipc-schedule.ts",
+  "ipc-settings.ts",
+  "ipc-subagents.ts",
+  "ipc-tts.ts",
+  "ipc-turn-checkpoints.ts",
+].map((name) => path.join(RENDERER_ROOT, "lib", name));
 const RENDERER_BOT_PEERS_API_PATH = path.join(RENDERER_ROOT, "lib", "bot-peers-api.ts");
 const ATTACHMENT_HANDLER_PATH = path.join(MAIN_ROOT, "handlers", "attachments.ts");
 
@@ -173,10 +189,7 @@ const DESKTOP_IPC_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
     "Retained throwing RPC wrapper over remote:peerOperation alongside peerHostsApi.call.",
   "peerHostsApi.pair":
     "Retained direct payload pairing wrapper over remote:peersPair alongside pairRequest/pairSetupCode/pairLink.",
-  "providersApi.listModels":
-    "Retained on main/handlers/providers.ts alongside providersApi.test.",
-  "skillsApi.discovered":
-    "Staged skills:discovered discovery surface kept intact per IPC contract scope.",
+  "providersApi.listModels": "Retained on main/handlers/providers.ts alongside providersApi.test.",
   "workspacesApi.get":
     "workspaces:get is exercised directly by E2E specs while desktop flows read workspacesApi.list.",
 };
@@ -207,7 +220,10 @@ function unwrapConstAssertion(expression: ts.Expression): ts.Expression {
 }
 
 /** Resolve a channel template only when every interpolation has a literal, bounded loop domain. */
-function channelValues(expression: ts.Expression | undefined, constants: ReadonlyMap<string, string>): string[] {
+function channelValues(
+  expression: ts.Expression | undefined,
+  constants: ReadonlyMap<string, string>,
+): string[] {
   const literal = literalValue(expression, constants);
   if (literal !== undefined) return [literal];
   if (!expression || !ts.isTemplateExpression(expression)) return [];
@@ -217,11 +233,18 @@ function channelValues(expression: ts.Expression | undefined, constants: Readonl
     if (ts.isIdentifier(span.expression)) {
       const name = span.expression.text;
       for (let parent: ts.Node | undefined = expression.parent; parent; parent = parent.parent) {
-        if (!ts.isForOfStatement(parent) || !ts.isVariableDeclarationList(parent.initializer)) continue;
+        if (!ts.isForOfStatement(parent) || !ts.isVariableDeclarationList(parent.initializer))
+          continue;
         const declaration = parent.initializer.declarations[0];
-        if (!declaration || !ts.isIdentifier(declaration.name) || declaration.name.text !== name) continue;
+        if (!declaration || !ts.isIdentifier(declaration.name) || declaration.name.text !== name)
+          continue;
         const array = unwrapConstAssertion(parent.expression);
-        if (ts.isArrayLiteralExpression(array) && array.elements.length <= 64 && array.elements.every(ts.isStringLiteralLike)) domain = array.elements.map((entry) => (entry as ts.StringLiteralLike).text);
+        if (
+          ts.isArrayLiteralExpression(array) &&
+          array.elements.length <= 64 &&
+          array.elements.every(ts.isStringLiteralLike)
+        )
+          domain = array.elements.map((entry) => (entry as ts.StringLiteralLike).text);
         break;
       }
     }
@@ -267,25 +290,117 @@ function collectChannelConstants(sourceFiles: readonly ts.SourceFile[]): Map<str
     };
     visit(sourceFile);
   }
+  for (const sourceFile of sourceFiles) {
+    for (const statement of sourceFile.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause?.namedBindings) continue;
+      if (!ts.isNamedImports(statement.importClause.namedBindings)) continue;
+      for (const element of statement.importClause.namedBindings.elements) {
+        if (!element.propertyName) continue;
+        const exported = element.propertyName.text;
+        const local = element.name.text;
+        if (exported.endsWith("_CHANNEL") && constants.has(exported)) {
+          constants.set(local, constants.get(exported)!);
+        }
+        if (exported.endsWith("_CHANNELS")) {
+          const prefix = `${exported}.`;
+          for (const [key, value] of [...constants.entries()]) {
+            if (key.startsWith(prefix)) {
+              constants.set(`${local}.${key.slice(prefix.length)}`, value);
+            }
+          }
+        }
+      }
+    }
+  }
   return constants;
+}
+
+interface DefinedIpcGroupInfo {
+  readonly name: string;
+  readonly channels: string[];
+}
+
+function collectDefinedIpcGroups(
+  sourceFiles: readonly ts.SourceFile[],
+): Map<string, DefinedIpcGroupInfo> {
+  const groups = new Map<string, DefinedIpcGroupInfo>();
+  for (const sourceFile of sourceFiles) {
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        const init = unwrapConstAssertion(node.initializer);
+        if (ts.isCallExpression(init) && calleeName(init.expression) === "defineIpcGroup") {
+          const nameArg = init.arguments[0];
+          const policyMap = init.arguments[1] ? unwrapConstAssertion(init.arguments[1]) : undefined;
+          if (
+            nameArg &&
+            ts.isStringLiteralLike(nameArg) &&
+            policyMap &&
+            ts.isObjectLiteralExpression(policyMap)
+          ) {
+            const channels: string[] = [];
+            for (const property of policyMap.properties) {
+              if (
+                ts.isPropertyAssignment(property) &&
+                (ts.isStringLiteralLike(property.name) || ts.isIdentifier(property.name))
+              ) {
+                channels.push(property.name.text);
+              }
+            }
+            groups.set(node.name.text, { name: nameArg.text, channels });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  for (const sourceFile of sourceFiles) {
+    for (const statement of sourceFile.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause?.namedBindings) continue;
+      if (!ts.isNamedImports(statement.importClause.namedBindings)) continue;
+      for (const element of statement.importClause.namedBindings.elements) {
+        if (!element.propertyName) continue;
+        const exported = element.propertyName.text;
+        const local = element.name.text;
+        const existing = groups.get(exported);
+        if (existing) groups.set(local, existing);
+      }
+    }
+  }
+  return groups;
 }
 
 function collectInventory(
   sourceFiles: readonly ts.SourceFile[],
   constantSources: readonly ts.SourceFile[] = [],
+  precomputed?: {
+    channelConstants?: ReadonlyMap<string, string>;
+    definedGroups?: ReadonlyMap<string, DefinedIpcGroupInfo>;
+  },
 ): IpcInventory {
   const inventory: IpcInventory = {
     handlers: new Set(),
     notifications: new Set(),
   };
-  const channelConstants = collectChannelConstants([...sourceFiles, ...constantSources]);
+  const allSources = precomputed ? undefined : [...sourceFiles, ...constantSources];
+  const channelConstants = precomputed?.channelConstants ?? collectChannelConstants(allSources!);
+  const definedGroups = precomputed?.definedGroups ?? collectDefinedIpcGroups(allSources!);
 
   for (const sourceFile of sourceFiles) {
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const name = calleeName(node.expression);
         if (name === "handle") {
-          for (const channel of channelValues(node.arguments[0], channelConstants)) inventory.handlers.add(channel);
+          for (const channel of channelValues(node.arguments[0], channelConstants))
+            inventory.handlers.add(channel);
+        } else if (name === "bindTrustedIpcGroup") {
+          const groupArg = node.arguments[0];
+          if (groupArg && ts.isIdentifier(groupArg)) {
+            const group = definedGroups.get(groupArg.text);
+            if (group) {
+              for (const channel of group.channels) inventory.handlers.add(channel);
+            }
+          }
         } else if (name === "send" || name === "broadcast") {
           const channel = literalValue(node.arguments[0], channelConstants);
           if (channel) inventory.notifications.add(channel);
@@ -311,7 +426,8 @@ function collectRendererInvokes(
   for (const sourceFile of sourceFiles) {
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node) && calleeName(node.expression) === "invoke") {
-        for (const channel of channelValues(node.arguments[0], channelConstants)) invokes.add(channel);
+        for (const channel of channelValues(node.arguments[0], channelConstants))
+          invokes.add(channel);
       }
       ts.forEachChild(node, visit);
     };
@@ -326,7 +442,8 @@ async function productionSourceFiles(directory: string): Promise<ts.SourceFile[]
   for (const entry of entries) {
     const target = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== "fixtures" && entry.name !== "test-support") sourceFiles.push(...(await productionSourceFiles(target)));
+      if (entry.name !== "fixtures" && entry.name !== "test-support")
+        sourceFiles.push(...(await productionSourceFiles(target)));
       continue;
     }
     if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) {
@@ -346,7 +463,8 @@ async function botBubbleRendererSources(): Promise<ts.SourceFile[]> {
   const overlayRoot = path.join(REPO_ROOT, "renderer", "bot-bubbles");
   const entries = await fs.readdir(overlayRoot, { recursive: true }).catch(() => [] as string[]);
   for (const entry of entries) {
-    if (/\.tsx?$/u.test(entry) && !/\.test\.tsx?$/u.test(entry)) files.push(path.join(overlayRoot, entry));
+    if (/\.tsx?$/u.test(entry) && !/\.test\.tsx?$/u.test(entry))
+      files.push(path.join(overlayRoot, entry));
   }
   return Promise.all(
     files.map(async (file) =>
@@ -397,6 +515,7 @@ async function rendererProductionSourceFiles(directory: string): Promise<ts.Sour
 interface DesktopIpcSources {
   ipc: ts.SourceFile;
   ipcVoice: ts.SourceFile;
+  splitIpc: readonly ts.SourceFile[];
   botPeersApi: ts.SourceFile;
   preload: ts.SourceFile;
   preloadAttachments: ts.SourceFile;
@@ -424,7 +543,8 @@ function unwrapValueExpression(expression: ts.Expression): ts.Expression {
 function hasExportModifier(node: ts.Node): boolean {
   return (
     ts.canHaveModifiers(node) &&
-    (ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false)
+    (ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ??
+      false)
   );
 }
 
@@ -435,7 +555,9 @@ function hasTypeNodeAncestor(node: ts.Node): boolean {
   return false;
 }
 
-function extractReturnedObjectLiteral(fn: ts.FunctionDeclaration): ts.ObjectLiteralExpression | undefined {
+function extractReturnedObjectLiteral(
+  fn: ts.FunctionDeclaration,
+): ts.ObjectLiteralExpression | undefined {
   if (!fn.body) return undefined;
   for (const statement of fn.body.statements) {
     if (ts.isReturnStatement(statement) && statement.expression) {
@@ -468,7 +590,10 @@ function collectDesktopIpcMethods(sources: DesktopIpcSources): DesktopIpcMethodC
   const methods = new Set<string>();
   const topLevelFunctions = new Set<string>();
   const methodBodies = new Map<string, ts.Node>();
-  const factories = new Map<string, { object: ts.ObjectLiteralExpression; localFns: Set<string> }>();
+  const factories = new Map<
+    string,
+    { object: ts.ObjectLiteralExpression; localFns: Set<string> }
+  >();
 
   for (const factorySource of [sources.botPeersApi, sources.preloadAttachments]) {
     const localFns = collectLocalFunctionNames(factorySource);
@@ -526,7 +651,7 @@ function collectDesktopIpcMethods(sources: DesktopIpcSources): DesktopIpcMethodC
     }
   };
 
-  for (const clientSource of [sources.ipc, sources.ipcVoice]) {
+  for (const clientSource of [sources.ipc, sources.ipcVoice, ...sources.splitIpc]) {
     const localFns = collectLocalFunctionNames(clientSource);
     for (const statement of clientSource.statements) {
       if (ts.isFunctionDeclaration(statement) && statement.name && hasExportModifier(statement)) {
@@ -550,7 +675,11 @@ function collectDesktopIpcMethods(sources: DesktopIpcSources): DesktopIpcMethodC
   for (const statement of sources.preload.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const declaration of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== "aidenAPI" || !declaration.initializer) {
+      if (
+        !ts.isIdentifier(declaration.name) ||
+        declaration.name.text !== "aidenAPI" ||
+        !declaration.initializer
+      ) {
         continue;
       }
       const init = unwrapValueExpression(declaration.initializer);
@@ -665,6 +794,7 @@ function collectReachableDesktopIpcMethods(
     PRELOAD_ATTACHMENTS_PATH,
     RENDERER_IPC_PATH,
     RENDERER_IPC_VOICE_PATH,
+    ...RENDERER_SPLIT_IPC_PATHS,
     RENDERER_BOT_PEERS_API_PATH,
   ]);
 
@@ -684,7 +814,9 @@ function collectReachableDesktopIpcMethods(
   };
 
   const resolvesToIpcModule = (fromFile: string, specifier: string): boolean =>
-    resolveRelativeCandidates(fromFile, specifier).some((candidate) => ipcModulePaths.has(candidate));
+    resolveRelativeCandidates(fromFile, specifier).some((candidate) =>
+      ipcModulePaths.has(candidate),
+    );
 
   const scopesByNode = new Map<ts.Node, ScopeBindings>();
   const getOrCreateScope = (node: ts.Node, parent?: ScopeBindings): ScopeBindings => {
@@ -754,11 +886,15 @@ function collectReachableDesktopIpcMethods(
     return out;
   };
 
-  const declarationScopeForVar = (decl: ts.VariableDeclaration, currentScope: ScopeBindings): ScopeBindings => {
+  const declarationScopeForVar = (
+    decl: ts.VariableDeclaration,
+    currentScope: ScopeBindings,
+  ): ScopeBindings => {
     const list = decl.parent;
     if (
       ts.isCatchClause(list) ||
-      (ts.isVariableDeclarationList(list) && (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0)
+      (ts.isVariableDeclarationList(list) &&
+        (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0)
     ) {
       return currentScope;
     }
@@ -778,7 +914,10 @@ function collectReachableDesktopIpcMethods(
     return undefined;
   };
 
-  const lookupReturnShape = (scope: ScopeBindings, fnName: string): Map<string, string[]> | undefined => {
+  const lookupReturnShape = (
+    scope: ScopeBindings,
+    fnName: string,
+  ): Map<string, string[]> | undefined => {
     const owner = lookupOwner(scope, fnName);
     return owner?.returnShapes.get(fnName);
   };
@@ -789,7 +928,10 @@ function collectReachableDesktopIpcMethods(
   };
 
   const exportedCallables = new Map<string, Map<string, CallableTarget>>();
-  const importedCallables = new Map<ts.SourceFile, Map<string, { targetFile: ts.SourceFile; exportName: string }>>();
+  const importedCallables = new Map<
+    ts.SourceFile,
+    Map<string, { targetFile: ts.SourceFile; exportName: string }>
+  >();
 
   for (const sf of callerFiles) {
     const fileScope = getOrCreateScope(sf, undefined);
@@ -813,7 +955,10 @@ function collectReachableDesktopIpcMethods(
           for (const element of namedBindings.elements) {
             if (element.isTypeOnly) continue;
             const exportName = element.propertyName ? element.propertyName.text : element.name.text;
-            if (isIpcImport && (namespacePrefixes.has(exportName) || definedMethods.has(exportName))) {
+            if (
+              isIpcImport &&
+              (namespacePrefixes.has(exportName) || definedMethods.has(exportName))
+            ) {
               setBinding(fileScope, element.name.text, [exportName]);
             } else {
               ensureDeclared(fileScope, element.name.text);
@@ -824,7 +969,11 @@ function collectReachableDesktopIpcMethods(
         continue;
       }
       if (ts.isFunctionDeclaration(statement) && statement.name) {
-        const target: CallableTarget = { file: sf, scopeNode: statement, params: statement.parameters };
+        const target: CallableTarget = {
+          file: sf,
+          scopeNode: statement,
+          params: statement.parameters,
+        };
         ensureDeclared(fileScope, statement.name.text);
         fileScope.callables.set(statement.name.text, target);
         if (hasExportModifier(statement)) exports.set(statement.name.text, target);
@@ -878,10 +1027,7 @@ function collectReachableDesktopIpcMethods(
     return undefined;
   };
 
-  const resolveChain = (
-    node: ts.Node,
-    scope: ScopeBindings,
-  ): string[] | undefined => {
+  const resolveChain = (node: ts.Node, scope: ScopeBindings): string[] | undefined => {
     const current = ts.isExpression(node) ? unwrapValueExpression(node) : node;
     const rooted = extractRootedPath(current);
     if (rooted) {
@@ -939,10 +1085,7 @@ function collectReachableDesktopIpcMethods(
     return [unwrapped];
   };
 
-  const resolveKnownChain = (
-    expr: ts.Expression,
-    scope: ScopeBindings,
-  ): string[] | undefined => {
+  const resolveKnownChain = (expr: ts.Expression, scope: ScopeBindings): string[] | undefined => {
     for (const candidate of candidateExpressions(expr)) {
       const chain = resolveChain(candidate, scope);
       if (!chain) continue;
@@ -1056,7 +1199,11 @@ function collectReachableDesktopIpcMethods(
           ensureDeclared(parentScope, node.name.text);
           const ctor = node.members.find(ts.isConstructorDeclaration);
           if (ctor) {
-            parentScope.callables.set(node.name.text, { file: sf, scopeNode: ctor, params: ctor.parameters });
+            parentScope.callables.set(node.name.text, {
+              file: sf,
+              scopeNode: ctor,
+              params: ctor.parameters,
+            });
           }
         }
       } else if (ts.isFunctionLike(node)) {
@@ -1064,20 +1211,29 @@ function collectReachableDesktopIpcMethods(
           ensureDeclared(scope, node.name.text);
         } else if (ts.isFunctionDeclaration(node) && node.name && parentScope) {
           ensureDeclared(parentScope, node.name.text);
-          parentScope.callables.set(node.name.text, { file: sf, scopeNode: node, params: node.parameters });
+          parentScope.callables.set(node.name.text, {
+            file: sf,
+            scopeNode: node,
+            params: node.parameters,
+          });
         }
         for (const param of node.parameters) {
           for (const id of collectBindingNames(param.name)) ensureDeclared(scope, id);
         }
       } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-        for (const id of collectBindingNames(node.variableDeclaration.name)) ensureDeclared(scope, id);
+        for (const id of collectBindingNames(node.variableDeclaration.name))
+          ensureDeclared(scope, id);
       } else if (ts.isVariableDeclaration(node)) {
         const declScope = declarationScopeForVar(node, scope);
         for (const id of collectBindingNames(node.name)) ensureDeclared(declScope, id);
         if (node.initializer && ts.isIdentifier(node.name)) {
           const init = unwrapValueExpression(node.initializer);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-            declScope.callables.set(node.name.text, { file: sf, scopeNode: init, params: init.parameters });
+            declScope.callables.set(node.name.text, {
+              file: sf,
+              scopeNode: init,
+              params: init.parameters,
+            });
           }
         }
       } else if (ts.isEnumDeclaration(node)) {
@@ -1244,7 +1400,9 @@ function collectReachableDesktopIpcMethods(
                   for (const el of param.name.elements) {
                     if (!ts.isIdentifier(el.name)) continue;
                     const propKey =
-                      el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+                      el.propertyName && ts.isIdentifier(el.propertyName)
+                        ? el.propertyName.text
+                        : el.name.text;
                     const hit = combinedMembers.get(propKey);
                     if (hit) setBinding(targetScope, el.name.text, hit);
                   }
@@ -1277,7 +1435,9 @@ function collectReachableDesktopIpcMethods(
                   for (const el of firstParam.name.elements) {
                     if (!ts.isIdentifier(el.name)) continue;
                     const propKey =
-                      el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+                      el.propertyName && ts.isIdentifier(el.propertyName)
+                        ? el.propertyName.text
+                        : el.name.text;
                     if (propKey === attrName) setBinding(targetScope, el.name.text, known);
                   }
                 }
@@ -1290,7 +1450,11 @@ function collectReachableDesktopIpcMethods(
 
         if (ts.isFunctionDeclaration(node) && node.name && parentScope) {
           recordFunctionReturns(parentScope, node.name.text, node);
-        } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        } else if (
+          ts.isVariableDeclaration(node) &&
+          ts.isIdentifier(node.name) &&
+          node.initializer
+        ) {
           const init = unwrapValueExpression(node.initializer);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
             const declScope = declarationScopeForVar(node, scope);
@@ -1395,20 +1559,17 @@ const DESKTOP_IPC_DEFINITION_PATHS = new Set([
   PRELOAD_ATTACHMENTS_PATH,
   RENDERER_IPC_PATH,
   RENDERER_IPC_VOICE_PATH,
+  ...RENDERER_SPLIT_IPC_PATHS,
   RENDERER_BOT_PEERS_API_PATH,
 ]);
 
-const [
-  sharedSources,
-  mainProductionSources,
-  allRendererProductionSources,
-  botBubbleSources,
-] = await Promise.all([
-  productionSourceFiles(path.join(REPO_ROOT, "renderer", "shared")),
-  productionSourceFiles(MAIN_ROOT),
-  rendererProductionSourceFiles(RENDERER_ROOT),
-  botBubbleRendererSources(),
-]);
+const [sharedSources, mainProductionSources, allRendererProductionSources, botBubbleSources] =
+  await Promise.all([
+    productionSourceFiles(path.join(REPO_ROOT, "renderer", "shared")),
+    productionSourceFiles(MAIN_ROOT),
+    rendererProductionSourceFiles(RENDERER_ROOT),
+    botBubbleRendererSources(),
+  ]);
 
 const rendererSourceByPath = new Map(
   allRendererProductionSources.map((sourceFile) => [sourceFile.fileName, sourceFile]),
@@ -1416,6 +1577,7 @@ const rendererSourceByPath = new Map(
 const desktopIpcSources: DesktopIpcSources = {
   ipc: rendererSourceByPath.get(RENDERER_IPC_PATH)!,
   ipcVoice: rendererSourceByPath.get(RENDERER_IPC_VOICE_PATH)!,
+  splitIpc: RENDERER_SPLIT_IPC_PATHS.map((filePath) => rendererSourceByPath.get(filePath)!),
   botPeersApi: rendererSourceByPath.get(RENDERER_BOT_PEERS_API_PATH)!,
   preload: rendererSourceByPath.get(PRELOAD_PATH)!,
   preloadAttachments: rendererSourceByPath.get(PRELOAD_ATTACHMENTS_PATH)!,
@@ -1426,7 +1588,13 @@ const rendererCallerSources = allRendererProductionSources.filter(
 
 const inventory = collectInventory(mainProductionSources, sharedSources);
 const rendererInvokes = collectRendererInvokes(
-  [desktopIpcSources.ipc, desktopIpcSources.botPeersApi, ...botBubbleSources],
+  [
+    desktopIpcSources.ipc,
+    desktopIpcSources.ipcVoice,
+    ...desktopIpcSources.splitIpc,
+    desktopIpcSources.botPeersApi,
+    ...botBubbleSources,
+  ],
   sharedSources,
 );
 const desktopReachability = evaluateDesktopIpcReachability(
@@ -1454,7 +1622,13 @@ test("source inventory detects literal handler and notification additions", () =
 });
 
 test("source inventory expands literal channel families and refuses unbounded caller interpolation", () => {
-  const source = ts.createSourceFile("family.ts", 'for (const action of ["read", "save"] as const) ports.handle(`family:${action}`, () => {}); ports.handle(`family:${caller}`, () => {});', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const source = ts.createSourceFile(
+    "family.ts",
+    'for (const action of ["read", "save"] as const) ports.handle(`family:${action}`, () => {}); ports.handle(`family:${caller}`, () => {});',
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
   assert.deepEqual(sorted(collectInventory([source]).handlers), ["family:read", "family:save"]);
 });
 
@@ -1491,17 +1665,24 @@ test("source inventory resolves channel tables and renderer invoke call sites", 
   const mutation = collectInventory([handlers], [shared]);
   assert.deepEqual(sorted(mutation.handlers), ["surface:read"]);
   assert.deepEqual(sorted(mutation.notifications), ["surface:changed"]);
-  assert.deepEqual(sorted(collectRendererInvokes([client], [shared])), ["surface:read", "surface:write"]);
+  assert.deepEqual(sorted(collectRendererInvokes([client], [shared])), [
+    "surface:read",
+    "surface:write",
+  ]);
 });
 
 test("Bot IPC handlers and renderer Bot invokes match exactly", () => {
-  // Every Bot surface (access notices, editor access, photos, Telegram binding,
-  // live, memory, files, routines) is registered by main and reachable from the
-  // renderer client; neither side can carry a channel the other lacks.
+  // Every Bot surface (access notices, editor access, photos, live, memory,
+  // files, routines) is registered by main and reachable from the renderer
+  // client; neither side can carry a channel the other lacks.
   const botHandlers = rendererHandlers.filter((channel) => channel.startsWith("bots:"));
   const botInvokes = [...rendererInvokes].filter((channel) => channel.startsWith("bots:"));
   assert.ok(botHandlers.length > 20, "IPC source scan found too few Bot handlers");
-  assert.deepEqual(sorted(botInvokes), sorted(botHandlers), "Bot handlers and renderer/lib/ipc.ts drifted");
+  assert.deepEqual(
+    sorted(botInvokes),
+    sorted(botHandlers),
+    "Bot handlers and renderer/lib/ipc.ts drifted",
+  );
 });
 
 test("workspace artifact IPC handlers and renderer invokes match exactly", () => {
@@ -1509,20 +1690,52 @@ test("workspace artifact IPC handlers and renderer invokes match exactly", () =>
   const handlers = rendererHandlers.filter((channel) => channel.startsWith(prefix));
   const invokes = [...rendererInvokes].filter((channel) => channel.startsWith(prefix));
   assert.ok(handlers.length > 0, "workspace artifact handlers were not found");
-  assert.deepEqual(sorted(invokes), sorted(handlers), "Workspace artifact handlers and renderer/lib/ipc.ts drifted");
+  assert.deepEqual(
+    sorted(invokes),
+    sorted(handlers),
+    "Workspace artifact handlers and renderer/lib/ipc.ts drifted",
+  );
+});
+
+test("source inventory counts only bound defineIpcGroup groups and ignores unbound declarations", () => {
+  const declarations = ts.createSourceFile(
+    "groups.ts",
+    `
+      export const BOUND_GROUP = defineIpcGroup("bound", { "bound:one": "main-window" });
+      export const UNBOUND_GROUP = defineIpcGroup("unbound", { "unbound:one": "main-window" });
+    `,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const binder = ts.createSourceFile(
+    "binder.ts",
+    `
+      import { BOUND_GROUP } from "./groups.js";
+      bindTrustedIpcGroup(BOUND_GROUP, registrar, { "bound:one": { handle: () => "ok" } });
+    `,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  assert.deepEqual(sorted(collectInventory([declarations]).handlers), []);
+  assert.deepEqual(sorted(collectInventory([declarations, binder]).handlers), ["bound:one"]);
 });
 
 // A lazy group whose module registers a channel it did not declare (or skips
 // one it did) fails its whole load at the first invoke, taking every sibling
 // channel down with it. Check each group whose loader imports one handler
-// module against that module's registrations before the app ever runs.
+// module (or binds a typed IPC group inline) against its registrations before
+// the app ever runs.
 test("each single-module lazy IPC group declares every channel its handler module registers", () => {
   const handlersDir = path.join(MAIN_ROOT, "handlers");
   const indexSource = mainProductionSources.find(
     (sourceFile) => path.resolve(sourceFile.fileName) === path.join(handlersDir, "index.ts"),
   );
   assert.ok(indexSource, "main/handlers/index.ts was not found");
-  const constants = collectChannelConstants([...mainProductionSources, ...sharedSources]);
+  const allSources = [...mainProductionSources, ...sharedSources];
+  const constants = collectChannelConstants(allSources);
+  const definedGroups = collectDefinedIpcGroups(allSources);
   const channelTables = new Map<string, string[]>();
   for (const statement of indexSource.statements) {
     if (!ts.isVariableStatement(statement)) continue;
@@ -1536,51 +1749,141 @@ test("each single-module lazy IPC group declares every channel its handler modul
       );
     }
   }
+  const collectLoaderImports = (loader: ts.Node): Set<string> => {
+    const handlerModules = new Set<string>();
+    const findImports = (child: ts.Node): void => {
+      if (
+        ts.isCallExpression(child) &&
+        child.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        child.arguments[0] &&
+        ts.isStringLiteral(child.arguments[0]) &&
+        child.arguments[0].text.startsWith("./")
+      ) {
+        handlerModules.add(child.arguments[0].text);
+      }
+      ts.forEachChild(child, findImports);
+    };
+    findImports(loader);
+    return handlerModules;
+  };
+  const collectInlineBoundGroups = (loader: ts.Node): string[] => {
+    const bound: string[] = [];
+    const findBinds = (child: ts.Node): void => {
+      if (
+        ts.isCallExpression(child) &&
+        calleeName(child.expression) === "bindTrustedIpcGroup" &&
+        child.arguments[0] &&
+        ts.isIdentifier(child.arguments[0])
+      ) {
+        bound.push(child.arguments[0].text);
+      }
+      ts.forEachChild(child, findBinds);
+    };
+    findBinds(loader);
+    return bound;
+  };
   const checked: string[] = [];
+  const checkTypedGroupLoader = (groupIdentifier: string, loader: ts.Node): void => {
+    const group = definedGroups.get(groupIdentifier);
+    assert.ok(group, `Missing defineIpcGroup declaration for ${groupIdentifier}`);
+    const inlineBound = collectInlineBoundGroups(loader);
+    if (inlineBound.length > 0) {
+      assert.deepEqual(
+        inlineBound,
+        [groupIdentifier],
+        `Lazy IPC group "${group.name}" inline bindTrustedIpcGroup mismatch`,
+      );
+      checked.push(group.name);
+      return;
+    }
+    const handlerModules = collectLoaderImports(loader);
+    assert.equal(
+      handlerModules.size,
+      1,
+      `Typed lazy IPC group "${group.name}" should import one handler module or bind inline`,
+    );
+    const [specifier] = handlerModules;
+    const modulePath = path.join(handlersDir, specifier!.replace(/\.js$/u, ".ts"));
+    const moduleSource = mainProductionSources.find(
+      (sourceFile) => path.resolve(sourceFile.fileName) === modulePath,
+    );
+    assert.ok(moduleSource, `Handler module ${specifier} for "${group.name}" was not found`);
+    const registered = collectInventory([moduleSource], [], {
+      channelConstants: constants,
+      definedGroups,
+    }).handlers;
+    assert.deepEqual(
+      sorted([...registered]),
+      sorted(group.channels),
+      `Typed lazy IPC group "${group.name}" declared channels do not match ${specifier} bound registrations`,
+    );
+    checked.push(group.name);
+  };
+  const botSurfacePropertyToGroup: Readonly<Record<string, string>> = {
+    botRoutines: "BOT_ROUTINE_IPC_GROUP",
+    botRead: "BOT_READ_IPC_GROUP",
+    bots: "BOT_IPC_GROUP",
+    botBubbles: "BOT_BUBBLE_IPC_GROUP",
+    botComputers: "BOT_COMPUTER_IPC_GROUP",
+  };
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && calleeName(node.expression) === "registerLazyIpcGroup") {
-      const [nameArg, channelsArg, loader] = node.arguments;
-      const groupName = nameArg && ts.isStringLiteral(nameArg) ? nameArg.text : undefined;
-      const declared = channelsArg && ts.isIdentifier(channelsArg) ? channelTables.get(channelsArg.text) : undefined;
-      const handlerModules = new Set<string>();
-      if (loader) {
-        const findImports = (child: ts.Node): void => {
-          if (
-            ts.isCallExpression(child) &&
-            child.expression.kind === ts.SyntaxKind.ImportKeyword &&
-            child.arguments[0] &&
-            ts.isStringLiteral(child.arguments[0]) &&
-            child.arguments[0].text.startsWith("./")
-          ) {
-            handlerModules.add(child.arguments[0].text);
-          }
-          ts.forEachChild(child, findImports);
-        };
-        findImports(loader);
-      }
-      if (groupName && declared && handlerModules.size === 1) {
-        const [specifier] = handlerModules;
-        const modulePath = path.join(handlersDir, specifier!.replace(/\.js$/u, ".ts"));
-        const moduleSource = mainProductionSources.find(
-          (sourceFile) => path.resolve(sourceFile.fileName) === modulePath,
-        );
-        if (moduleSource) {
-          const registered = collectInventory([moduleSource], sharedSources).handlers;
-          // Modules shared by several groups register a superset; only check
-          // modules whose registrations overlap this group alone.
-          const foreign = [...registered].filter((channel) => !declared.includes(channel));
-          const sharedModule = foreign.some((channel) =>
-            [...channelTables.values()].some((table) => table !== declared && table.includes(channel)),
+      if (node.arguments.length === 2) {
+        const [descriptorArg, loader] = node.arguments;
+        if (descriptorArg && ts.isIdentifier(descriptorArg) && loader) {
+          checkTypedGroupLoader(descriptorArg.text, loader);
+        }
+      } else {
+        const [nameArg, channelsArg, loader] = node.arguments;
+        const groupName = nameArg && ts.isStringLiteral(nameArg) ? nameArg.text : undefined;
+        const declared =
+          channelsArg && ts.isIdentifier(channelsArg)
+            ? channelTables.get(channelsArg.text)
+            : undefined;
+        const handlerModules = loader ? collectLoaderImports(loader) : new Set<string>();
+        if (groupName && declared && handlerModules.size === 1) {
+          const [specifier] = handlerModules;
+          const modulePath = path.join(handlersDir, specifier!.replace(/\.js$/u, ".ts"));
+          const moduleSource = mainProductionSources.find(
+            (sourceFile) => path.resolve(sourceFile.fileName) === modulePath,
           );
-          if (!sharedModule) {
-            checked.push(groupName);
-            // A declared channel may be registered by a helper the module
-            // calls; a registration the group never declared always fails.
-            assert.deepEqual(
-              sorted(foreign),
-              [],
-              `Lazy IPC group "${groupName}" does not declare channels that ${specifier} registers`,
+          if (moduleSource) {
+            const registered = collectInventory([moduleSource], [], {
+              channelConstants: constants,
+              definedGroups,
+            }).handlers;
+            // Modules shared by several groups register a superset; only check
+            // modules whose registrations overlap this group alone.
+            const foreign = [...registered].filter((channel) => !declared.includes(channel));
+            const sharedModule = foreign.some((channel) =>
+              [...channelTables.values()].some(
+                (table) => table !== declared && table.includes(channel),
+              ),
             );
+            if (!sharedModule) {
+              checked.push(groupName);
+              // A declared channel may be registered by a helper the module
+              // calls; a registration the group never declared always fails.
+              assert.deepEqual(
+                sorted(foreign),
+                [],
+                `Lazy IPC group "${groupName}" does not declare channels that ${specifier} registers`,
+              );
+            }
+          }
+        }
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      calleeName(node.expression) === "registerBotSurfaceLazyGroups"
+    ) {
+      const optionsArg = node.arguments[0] ? unwrapConstAssertion(node.arguments[0]) : undefined;
+      if (optionsArg && ts.isObjectLiteralExpression(optionsArg)) {
+        for (const property of optionsArg.properties) {
+          if (!ts.isPropertyAssignment(property) || !ts.isIdentifier(property.name)) continue;
+          const groupIdentifier = botSurfacePropertyToGroup[property.name.text];
+          if (groupIdentifier) {
+            checkTypedGroupLoader(groupIdentifier, property.initializer);
           }
         }
       }
@@ -1588,8 +1891,22 @@ test("each single-module lazy IPC group declares every channel its handler modul
     ts.forEachChild(node, visit);
   };
   visit(indexSource);
-  assert.ok(checked.includes("providers"), `the providers group was not checked (checked: ${checked.join(", ")})`);
-  assert.ok(checked.includes("subagents"), `the subagents group was not checked (checked: ${checked.join(", ")})`);
+  for (const expectedGroup of [
+    "providers",
+    "subagents",
+    "scheduled-tasks",
+    "bot-workspace-chats",
+    "bot-routines",
+    "bots-read",
+    "bots",
+    "bot-bubbles",
+    "bot-computers",
+  ]) {
+    assert.ok(
+      checked.includes(expectedGroup),
+      `the ${expectedGroup} group was not checked (checked: ${checked.join(", ")})`,
+    );
+  }
 });
 
 test("every live renderer-facing handler is covered by an INVOKE_PREFIX", () => {
@@ -1731,18 +2048,27 @@ test("every Quick Chat preload invoke and notification channel exists in live ma
 });
 
 test("every Bot bubble overlay preload channel exists in live main inventory", () => {
-  const missingHandlers = [...BOT_BUBBLES_INVOKE_CHANNELS].filter((channel) => !inventory.handlers.has(channel));
-  assert.deepEqual(missingHandlers, [], "Bot bubble overlay invoke channels missing from main handlers");
+  const missingHandlers = [...BOT_BUBBLES_INVOKE_CHANNELS].filter(
+    (channel) => !inventory.handlers.has(channel),
+  );
+  assert.deepEqual(
+    missingHandlers,
+    [],
+    "Bot bubble overlay invoke channels missing from main handlers",
+  );
   const missingNotifications = [...BOT_BUBBLES_NOTIFICATION_CHANNELS].filter(
     (channel) => !inventory.notifications.has(channel),
   );
-  assert.deepEqual(missingNotifications, [], "Bot bubble overlay notification channels missing from main notification sites");
+  assert.deepEqual(
+    missingNotifications,
+    [],
+    "Bot bubble overlay notification channels missing from main notification sites",
+  );
 });
 
 test("handler inventory registers every deferred subsystem surface", () => {
   for (const requiredPrefix of [
     "subagents:",
-    "telegram:",
     "browser:",
     "devices:",
     "designCanvas:",
@@ -1772,9 +2098,12 @@ test("lazy IPC forwarder registers channels synchronously and loads the module o
 
   let loaderCalls = 0;
   const group = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "demo",
-    ["demo:alpha", "demo:beta"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "demo",
+      channels: ["demo:alpha", "demo:beta"],
+      policies: { "demo:alpha": "main-window", "demo:beta": "main-window" },
+    },
     async () => {
       loaderCalls += 1;
       await Promise.resolve();
@@ -1811,9 +2140,12 @@ test("lazy IPC forwarder rejects channel drift and retries after transient loade
   };
 
   const mismatched = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "mismatched",
-    ["mismatch:expected"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "mismatched",
+      channels: ["mismatch:expected"],
+      policies: { "mismatch:expected": "main-window" },
+    },
     async () => () => {
       registerHandle("mismatch:unexpected", () => "wrong");
     },
@@ -1826,9 +2158,12 @@ test("lazy IPC forwarder rejects channel drift and retries after transient loade
 
   let attempts = 0;
   const recoverable = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "recoverable",
-    ["recoverable:ping"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "recoverable",
+      channels: ["recoverable:ping"],
+      policies: { "recoverable:ping": "main-window" },
+    },
     async () => {
       attempts += 1;
       if (attempts === 1) throw new Error("transient load failure");
@@ -1910,9 +2245,12 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   let untouchedImports = 0;
 
   const inFlightGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "goals",
-    ["chats:goal:set"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "goals",
+      channels: ["chats:goal:set"],
+      policies: { "chats:goal:set": "main-window" },
+    },
     async () => {
       await importGate;
       registry.register("goalLoop", {
@@ -1931,9 +2269,12 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   );
 
   const untouchedGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "untouched",
-    ["untouched:ping"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "untouched",
+      channels: ["untouched:ping"],
+      policies: { "untouched:ping": "main-window" },
+    },
     async () => {
       untouchedImports += 1;
       return () => {
@@ -1990,9 +2331,12 @@ test("closing lazy IPC groups fences already-loaded groups against new invokes w
   });
 
   const botsGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "bots",
-    ["bots:send", "bots:resume"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "bots",
+      channels: ["bots:send", "bots:resume"],
+      policies: { "bots:send": "main-window", "bots:resume": "main-window" },
+    },
     async () => () => {
       registerHandle("bots:send", async (_event, mode) => {
         sendCalls += 1;
@@ -2032,10 +2376,7 @@ test("closing lazy IPC groups fences already-loaded groups against new invokes w
     async () => await registered.get("bots:resume")?.({}),
     /closed for shutdown/u,
   );
-  await assert.rejects(
-    async () => await botsGroup.load(),
-    /closed for shutdown/u,
-  );
+  await assert.rejects(async () => await botsGroup.load(), /closed for shutdown/u);
   assert.equal(sendCalls, 2);
   assert.equal(resumeCalls, 0);
 
@@ -2060,9 +2401,12 @@ test("closing a lazy IPC group right as its loader resolves still prevents handl
 
   let dispatched = 0;
   const group = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "race",
-    ["race:run"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "race",
+      channels: ["race:run"],
+      policies: { "race:run": "main-window" },
+    },
     async () => {
       await importGate;
       return () => {
@@ -2115,8 +2459,46 @@ test("lazy LLM lifecycle client serializes chat export against concurrent export
   secondExport?.();
 });
 
+test("lazy LLM lifecycle client forwards drainPostTurnSettlement once llmClient is loaded", async () => {
+  const drainedChats: string[] = [];
+  let isLoaded = false;
+  const loadedClient: LoadedLlmLifecyclePort = {
+    isChatBusy: () => false,
+    isChatOwnedByInactiveRenderer: () => false,
+    waitForChatIdle: async () => true,
+    cancelChat: async () => undefined,
+    drainPostTurnSettlement: async (id) => {
+      drainedChats.push(id);
+    },
+    cancelWorkspaceAndSettle: async () => undefined,
+    forgetDeletedChat: async () => undefined,
+    resetChatWorkspaceSession: async () => undefined,
+    beginChatDeletion: () => () => undefined,
+    beginChatWorkspaceChange: () => () => undefined,
+    beginChatCopy: () => () => undefined,
+    beginChatExport: () => () => undefined,
+    beginChatTurn: () => null,
+    abandonChatTurn: () => false,
+  };
+  const lifecycle = createLazyLlmLifecycleClient({
+    peekLlmClient: () => (isLoaded ? loadedClient : undefined),
+    forgetScratch: async () => undefined,
+  });
+
+  // Unloaded: resolves cleanly without loading llmClient.
+  await lifecycle.drainPostTurnSettlement("chat-before-load");
+  assert.equal(drainedChats.length, 0);
+
+  isLoaded = true;
+  await lifecycle.drainPostTurnSettlement("chat-after-load");
+  assert.deepEqual(drainedChats, ["chat-after-load"]);
+});
+
 test("every desktop IPC client and preload method has an active renderer caller or valid allowlist exemption", () => {
-  assert.ok(desktopReachability.defined.size > 250, "desktop IPC method scan found too few methods");
+  assert.ok(
+    desktopReachability.defined.size > 250,
+    "desktop IPC method scan found too few methods",
+  );
   assert.deepEqual(
     desktopReachability.staleAllowlist,
     [],
@@ -2157,7 +2539,10 @@ test("caller reachability fails on uncalled ipc.ts, bot-peers-api.ts, or preload
   const allowlistedIpcReport = evaluateDesktopIpcReachability(
     { ...desktopIpcSources, ipc: mutatedIpc },
     rendererCallerSources,
-    { ...DESKTOP_IPC_CALLER_ALLOWLIST, "mutatedTestApi.orphanAction": "intentional test exemption" },
+    {
+      ...DESKTOP_IPC_CALLER_ALLOWLIST,
+      "mutatedTestApi.orphanAction": "intentional test exemption",
+    },
   );
   assert.deepEqual(allowlistedIpcReport.uncalled, []);
   assert.deepEqual(allowlistedIpcReport.staleAllowlist, []);
@@ -2521,7 +2906,7 @@ function verifySharedIpcTypeContracts(): true {
     parentPath: "",
     depth: 0,
     kind: "file",
-    // @ts-expect-error filesystemDevice is main-only on WorkspaceFileEntry
+    // @ts-expect-error -- filesystemDevice is main-only on WorkspaceFileEntry
     filesystemDevice: "dev-1",
   };
   const _badFileInode: RendererWorkspaceFileEntry = {
@@ -2530,7 +2915,7 @@ function verifySharedIpcTypeContracts(): true {
     parentPath: "",
     depth: 0,
     kind: "file",
-    // @ts-expect-error filesystemInode is main-only on WorkspaceFileEntry
+    // @ts-expect-error -- filesystemInode is main-only on WorkspaceFileEntry
     filesystemInode: "ino-1",
   };
   const _goodMainFile: MainWorkspaceFileEntry = {
@@ -2549,7 +2934,7 @@ function verifySharedIpcTypeContracts(): true {
     role: "assistant",
     content: "hi",
     createdAt: 1,
-    // @ts-expect-error pi protocol payload is main-only on ChatMessage
+    // @ts-expect-error -- pi protocol payload is main-only on ChatMessage
     pi: {},
   };
   const _goodMainMessage: Pick<MainChatMessage, "id" | "pi"> = { id: "msg-1", pi: undefined };
@@ -2560,7 +2945,7 @@ function verifySharedIpcTypeContracts(): true {
     title: "Chat",
     createdAt: 1,
     updatedAt: 2,
-    // @ts-expect-error preview is main-only on ChatMeta
+    // @ts-expect-error -- preview is main-only on ChatMeta
     preview: "secret preview",
   };
   const _badChatMetaRevision: RendererChatMeta = {
@@ -2568,7 +2953,7 @@ function verifySharedIpcTypeContracts(): true {
     title: "Chat",
     createdAt: 1,
     updatedAt: 2,
-    // @ts-expect-error summaryRevision is main-only on ChatMeta
+    // @ts-expect-error -- summaryRevision is main-only on ChatMeta
     summaryRevision: "rev-1",
   };
   const _goodMainMeta: MainChatMeta = {
@@ -2587,7 +2972,7 @@ function verifySharedIpcTypeContracts(): true {
     createdAt: 1,
     updatedAt: 2,
     messages: [],
-    // @ts-expect-error firstMessageCommit is main-only on Chat
+    // @ts-expect-error -- firstMessageCommit is main-only on Chat
     firstMessageCommit: { turnId: "t1", fingerprint: "fp" },
   };
   const _badMainChatRecovery: MainChat = {
@@ -2596,7 +2981,7 @@ function verifySharedIpcTypeContracts(): true {
     createdAt: 1,
     updatedAt: 2,
     messages: [],
-    // @ts-expect-error imageArtifactRecoveryPending is renderer-only on Chat
+    // @ts-expect-error -- imageArtifactRecoveryPending is renderer-only on Chat
     imageArtifactRecoveryPending: true,
   };
 
@@ -2615,17 +3000,17 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badTaskBot: RendererScheduledTask = {
     ..._baseTask,
-    // @ts-expect-error botId is main-only on ScheduledTask
+    // @ts-expect-error -- botId is main-only on ScheduledTask
     botId: "bot-1",
   };
   const _badTaskFingerprint: RendererScheduledTask = {
     ..._baseTask,
-    // @ts-expect-error providerFingerprint is main-only on ScheduledTask
+    // @ts-expect-error -- providerFingerprint is main-only on ScheduledTask
     providerFingerprint: "fp-1",
   };
   const _badTaskFires: RendererScheduledTask = {
     ..._baseTask,
-    // @ts-expect-error pendingRoutineFires is main-only on ScheduledTask
+    // @ts-expect-error -- pendingRoutineFires is main-only on ScheduledTask
     pendingRoutineFires: [],
   };
   const _goodMainTask: MainScheduledTask = {
@@ -2646,12 +3031,12 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badRunReason: RendererScheduledRun = {
     ..._baseRun,
-    // @ts-expect-error reason is main-only on ScheduledRun
+    // @ts-expect-error -- reason is main-only on ScheduledRun
     reason: "duplicate",
   };
   const _badRunFingerprint: RendererScheduledRun = {
     ..._baseRun,
-    // @ts-expect-error fingerprint is main-only on ScheduledRun
+    // @ts-expect-error -- fingerprint is main-only on ScheduledRun
     fingerprint: "fp-run",
   };
   const _goodMainRun: MainScheduledRun = {
@@ -2669,17 +3054,17 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badInputFingerprint: RendererScheduledTaskInput = {
     ..._baseTaskInput,
-    // @ts-expect-error providerFingerprint is main-only on ScheduledTaskInput
+    // @ts-expect-error -- providerFingerprint is main-only on ScheduledTaskInput
     providerFingerprint: "fp-1",
   };
   const _badInputOriginChat: RendererScheduledTaskInput = {
     ..._baseTaskInput,
-    // @ts-expect-error originChatId is main-only on ScheduledTaskInput
+    // @ts-expect-error -- originChatId is main-only on ScheduledTaskInput
     originChatId: "chat-1",
   };
   const _badInputBot: RendererScheduledTaskInput = {
     ..._baseTaskInput,
-    // @ts-expect-error botId is main-only on ScheduledTaskInput
+    // @ts-expect-error -- botId is main-only on ScheduledTaskInput
     botId: "bot-1",
   };
   const _goodMainInput: MainScheduledTaskInput = {
@@ -2698,17 +3083,17 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badStartMessages: RendererChatStartParams = {
     ..._baseStartParams,
-    // @ts-expect-error messages is main-only on ChatStartParams
+    // @ts-expect-error -- messages is main-only on ChatStartParams
     messages: [],
   };
   const _badStartUnattended: RendererChatStartParams = {
     ..._baseStartParams,
-    // @ts-expect-error unattended Assistant mode is main-only on ChatStartParams
+    // @ts-expect-error -- unattended Assistant mode is main-only on ChatStartParams
     mode: "assistant-unattended",
   };
   const _badStartAutomation: RendererChatStartParams = {
     ..._baseStartParams,
-    // @ts-expect-error automation Assistant mode is main-only on ChatStartParams
+    // @ts-expect-error -- automation Assistant mode is main-only on ChatStartParams
     mode: "assistant-automation",
   };
   const _goodMainStart: MainChatStartParams = {

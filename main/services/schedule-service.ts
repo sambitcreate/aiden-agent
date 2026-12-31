@@ -17,11 +17,14 @@ const lazyDefaultScheduleExecution: ScheduleExecution = {
   claimRoutineExecution: async (task, trigger) =>
     (await scheduleExecutionModule.load()).scheduleExecution.claimRoutineExecution(task, trigger),
   recordInLandingChat: async (task, card, options) =>
-    (await scheduleExecutionModule.load()).scheduleExecution.recordInLandingChat(task, card, options),
+    (await scheduleExecutionModule.load()).scheduleExecution.recordInLandingChat(
+      task,
+      card,
+      options,
+    ),
   run: async (task, runId, trigger) =>
     (await scheduleExecutionModule.load()).scheduleExecution.run(task, runId, trigger),
-  cancel: (taskId) =>
-    scheduleExecutionModule.peek()?.scheduleExecution.cancel(taskId) ?? false,
+  cancel: (taskId) => scheduleExecutionModule.peek()?.scheduleExecution.cancel(taskId) ?? false,
   cancelAll: () => {
     scheduleExecutionModule.peek()?.scheduleExecution.cancelAll();
   },
@@ -40,7 +43,9 @@ export function createScheduleService(
       // A saved, removed or switched task may start or stop a trigger's watch.
       void import("./scheduled-task-triggers-main.js")
         .then(({ rearmScheduledTaskTriggers }) => rearmScheduledTaskTriggers(payload))
-        .catch((error: unknown) => logger.warn("schedule", "Could not re-arm task triggers.", error));
+        .catch((error: unknown) =>
+          logger.warn("schedule", "Could not re-arm task triggers.", error),
+        );
     },
     pausedAfterFailures: async (task, error) => {
       await execution.recordInLandingChat(task, {
@@ -53,7 +58,11 @@ export function createScheduleService(
       // Same checks as a run: the task's project folder, then the reviewed root, file and workspace identities.
       const folder = await execution.taskWorkspaceFolder(task);
       const { assertScheduledScriptBinding } = await import("./schedule-script.js");
-      await assertScheduledScriptBinding(task.scriptBinding, folder ?? null, scheduledTaskScriptName(task));
+      await assertScheduledScriptBinding(
+        task.scriptBinding,
+        folder ?? null,
+        scheduledTaskScriptName(task),
+      );
     },
     warn: (message) => logger.warn("schedule", message),
     error: (message, cause) => logger.error("schedule", message, cause),
@@ -61,6 +70,4 @@ export function createScheduleService(
 }
 
 export const scheduleService = createScheduleService();
-export type ScheduleService = ReturnType<typeof createScheduleService>;
-
 loadedSubsystems.registerLoadedSubsystem?.("scheduleService", scheduleService);

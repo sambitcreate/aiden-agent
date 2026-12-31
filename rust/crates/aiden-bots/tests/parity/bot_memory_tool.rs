@@ -429,6 +429,7 @@ fn the_memory_tools_are_declared_as_electron_declares_them() {
     assert_eq!(declared(recall), golden["recall"].to_string());
 }
 
+/// ts: renderBotMemorySection filters stale cannot-schedule entries once scheduling is enabled
 /// rust-only: old notes saying it can't schedule stay out of the prompt while the Bot can, and out of
 /// the usage it shows (bot-memory/prompt.ts:46-56)
 #[test]

@@ -272,7 +272,7 @@ fn everything(device_type: DeviceType) -> Options {
     }
 }
 
-// rust-only: main's "a fully wired host keeps desktop serverCapabilities within the shipped 64-entry budget while phones keep their opt-ins"
+/// ts: a fully wired host keeps desktop serverCapabilities within the shipped 64-entry budget while phones keep their opt-ins
 #[tokio::test]
 async fn a_fully_wired_host_keeps_a_desktops_capabilities_within_the_shipped_budget() {
     let phone_only = [

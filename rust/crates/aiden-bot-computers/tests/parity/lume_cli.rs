@@ -57,7 +57,7 @@ fn every_operation_names_aiden_s_storage_clone_names_it_as_source_and_destinatio
     assert!(!clone.iter().any(|a| a == "--storage"));
 }
 
-/// ts: run is detached and headless with the shared folder tagged read-write
+/// ts: run is detached and headless without host audio or clipboard devices, with the shared folder tagged read-write
 #[test]
 fn run_is_detached_and_headless_with_the_shared_folder_tagged_read_write() {
     let bot_vm = bot_computer_vm_name("bot-ada").unwrap();

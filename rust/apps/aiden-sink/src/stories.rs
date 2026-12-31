@@ -19,7 +19,6 @@ use aiden_ui::components::overlay::{
     self, AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers,
     MenuItem, MenuTone,
 };
-use aiden_ui::components::settings::{self, Chrome, FieldLayout};
 use aiden_ui::components::shell::{self, SidebarLimits, SplitView};
 use aiden_ui::components::text::{self, BadgeColor, Ink, Step};
 use aiden_ui::components::toast_view;
@@ -32,6 +31,7 @@ use crate::page::{PageOverlay, PageState, WORST};
 use crate::variant::Variant;
 
 mod banners;
+mod settings_page;
 
 /// The case card's width in points; the reference shots pin the React case to the same width.
 pub const CASE_WIDTH: f32 = 560.0;
@@ -112,9 +112,9 @@ pub static STORIES: &[Story] = &[
     case("dialog", "Dialog: plain, busy, confirm off; destructive alert", 120.0, dialog_case),
     case("toasts", "Toasts", 120.0, toasts_case),
     case("sidebar-rows", "Sidebar rows: rest, selected, trailing", 260.0, sidebar_rows),
-    case("datatable-disclosure", "DataTable, Disclosure", 260.0, datatable_disclosure),
+    case("datatable-disclosure", "DataTable, Disclosure, Collapsible", 300.0, datatable_disclosure),
     case("command-list", "Command list in a popover, as the pickers use it", 120.0, command_case),
-    case("settings-page", "Settings page", 1420.0, settings_page),
+    case("settings-page", "Settings page", 1420.0, settings_page::settings_page),
     open("dialog-open", "Dialog: plain, busy, confirm off; destructive alert", 600.0, dialog_case, dialog_overlay),
     open("alert-open", "Dialog: plain, busy, confirm off; destructive alert", 600.0, dialog_case, alert_overlay),
     open(
@@ -173,6 +173,7 @@ pub struct SinkState {
     pub choice_card: String,
     pub slider: f64,
     pub disclosure_open: bool,
+    pub composed_open: bool,
     pub banner_details: BannerNoticeDetailsUi,
     pub folds: [bool; 2],
     pub toasts: ToastStack,
@@ -229,6 +230,7 @@ impl SinkState {
             choice_card: "ask".into(),
             slider: 40.0,
             disclosure_open: false,
+            composed_open: false,
             banner_details: BannerNoticeDetailsUi::default(),
             folds: [false, true],
             toasts,
@@ -1008,6 +1010,20 @@ fn datatable_disclosure(s: &SinkState, p: &Pal, t: &Type) -> El {
         vec![s.page.pick("Fast", WORST.long_model).to_owned(), s.page.pick("1,204", WORST.huge_count).to_owned()],
         vec!["Deep".to_owned(), "88,310".to_owned()],
     ];
+    // `Collapsible`: any button opens the content.
+    let mut composed = col().items_start().child(
+        btn("composed-disclosure", "Composed disclosure")
+            .variant(ButtonVariant::Transparent)
+            .size(Size::Small)
+            .icon(&lucide::CHEVRON_RIGHT)
+            .on_press(|s: &mut SinkState, _: &mut Tx| s.composed_open = !s.composed_open)
+            .build(p, t)
+            .expanded(s.composed_open),
+    );
+    if s.composed_open {
+        let content = "Trigger and content can sit in different sections.";
+        composed = composed.child(text::styled(content, Step::Small, Ink::Secondary, p, t));
+    }
     wrap(vec![
         data::data_table("Models", &columns, &rows, p, t).w_full(),
         data::disclosure(
@@ -1019,6 +1035,7 @@ fn datatable_disclosure(s: &SinkState, p: &Pal, t: &Type) -> El {
             p,
             t,
         ),
+        composed,
     ])
 }
 
@@ -1027,220 +1044,6 @@ fn command_case(s: &SinkState, p: &Pal, t: &Type) -> El {
         btn("open-command", "Open command list").on_press(opens(PageOverlay::Command)).build(p, t),
         s.page.shows(PageOverlay::Command),
     )])
-}
-
-fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
-    let chrome = Chrome::Settings;
-    let group = settings::field_set_with(
-        "group",
-        "Group",
-        settings::FieldSetHead {
-            hint: Some(overlay::info_hint_trigger("group-hint", "this group", false, p)),
-            action: Some(
-                btn("group-action", "Group action").size(Size::Small).variant(ButtonVariant::Muted).build(p, t),
-            ),
-        },
-        None,
-        vec![
-            settings::field(
-                "trailing-switch",
-                "Trailing switch",
-                Some("A row with a direct switch keeps it on the right."),
-                controls::switch("trailing-switch-control", "Trailing switch", true, |_: &mut SinkState| {}, p),
-                FieldLayout::Trailing,
-                chrome,
-                p,
-                t,
-            ),
-            settings::field_with(
-                "text-field",
-                "Text field",
-                Some(overlay::info_hint_trigger("text-field-hint", "text field", false, p)),
-                None,
-                field::input(
-                    "text-field-input",
-                    "Text field",
-                    &s.settings_text,
-                    |s: &mut SinkState| &mut s.settings_text,
-                    s.page.pick("Value", WORST.long_model),
-                    (false, false),
-                    no_focus(),
-                    p,
-                    t,
-                ),
-                FieldLayout::Split,
-                chrome,
-                p,
-                t,
-            ),
-            settings::field(
-                "disabled-row",
-                "Disabled row",
-                Some("Controls show their disabled state."),
-                dim(controls::switch("disabled-row-control", "Disabled row", false, |_: &mut SinkState| {}, p)),
-                FieldLayout::Trailing,
-                chrome,
-                p,
-                t,
-            ),
-            settings::field(
-                "vertical-row",
-                "Vertical row",
-                Some("Editors and lists stack under the label."),
-                field::textarea(
-                    "vertical-row-input",
-                    "Vertical row",
-                    &s.settings_notes,
-                    |s: &mut SinkState| &mut s.settings_notes,
-                    "Notes",
-                    (false, false),
-                    Density::Default,
-                    no_focus(),
-                    p,
-                    t,
-                ),
-                FieldLayout::Vertical,
-                chrome,
-                p,
-                t,
-            ),
-        ],
-        chrome,
-        p,
-        t,
-    );
-    let row_buttons = settings::field_set(
-        "row-buttons",
-        "Interactive row buttons",
-        None,
-        vec![
-            settings::field_row_button(
-                "workspace-memory",
-                Some(rune::icon(&aiden_icons::MEMORY_CARD, 16.0)),
-                s.page.pick("Workspace memory", WORST.long_name),
-                Some(s.page.pick("Inset focus ring and flush row hover inside a grouped card.", WORST.long_path)),
-                Some((
-                    row()
-                        .items_center()
-                        .gap(8.0)
-                        .child(text::badge("Active", BadgeColor::Green, true, p, t))
-                        .child(text::glyph(&lucide::CHEVRON_RIGHT, 16.0, p.text3).a11y_hidden()),
-                    "Active",
-                )),
-                |_: &mut SinkState| {},
-                p,
-                t,
-            ),
-            dim(settings::field_row_button(
-                "disabled-row-button",
-                Some(rune::icon(&lucide::FLASK_CONICAL, 16.0)),
-                "Disabled row button",
-                Some("Disabled rows dim cleanly without losing layout."),
-                None,
-                |_: &mut SinkState| {},
-                p,
-                t,
-            )),
-        ],
-        chrome,
-        p,
-        t,
-    );
-    let fold = |key: &str, title: &str, summary: &str, badge: Option<(&str, BadgeColor)>, i: usize, body: El| {
-        settings::settings_disclosure(
-            key,
-            title,
-            Some(summary),
-            badge,
-            s.folds[i],
-            body,
-            move |s: &mut SinkState| s.folds[i] = !s.folds[i],
-            Chrome::Settings,
-            p,
-            t,
-        )
-    };
-    stack(
-        24.0,
-        vec![
-            col().gap(4.0).children([
-                text::heading(s.page.pick("Settings page", "Narrow 360px Settings container"), 1, Step::Heading1, p, t),
-                text::styled(
-                    s.page.pick("The shared heading, grouped cards, rows and folds.", WORST.long_path),
-                    Step::Regular,
-                    Ink::Secondary,
-                    p,
-                    t,
-                ),
-            ]),
-            // `SettingsPageTabs` for the first tabbed page (Subagents), as the React sink picks it.
-            controls::tabs(
-                "subagents-tabs",
-                "Subagents",
-                &[
-                    Choice::new("models", "Models & Scope"),
-                    Choice::new("agents", "Agents"),
-                    Choice::new("watchdog", "Watchdog & Verification"),
-                ],
-                "models",
-                |_: &mut SinkState, _: &str| {},
-                p,
-                t,
-            ),
-            col().role("tabpanel").label("Models & Scope").child(inline_metadata("Panel for subagentModels", p, t)),
-            group,
-            row_buttons,
-            fold(
-                "folded-group",
-                "Folded group",
-                "Two reference rows inside",
-                None,
-                0,
-                settings::field(
-                    "inside-fold",
-                    "Inside the fold",
-                    None,
-                    btn("fold-action", "Action").size(Size::Small).build(p, t),
-                    FieldLayout::Trailing,
-                    chrome,
-                    p,
-                    t,
-                ),
-            ),
-            fold(
-                "badge-fold",
-                "Fold with a badge",
-                "Opens by default",
-                Some(("Needs attention", BadgeColor::Warning)),
-                1,
-                settings::field(
-                    "visible-row",
-                    "Visible row",
-                    None,
-                    controls::switch("visible-row-control", "Visible row", false, |_: &mut SinkState| {}, p),
-                    FieldLayout::Trailing,
-                    chrome,
-                    p,
-                    t,
-                ),
-            ),
-            col().mt(8.0).gap(4.0).children([
-                row().items_center().gap(6.0).children([
-                    text::heading("Custom page heading", 1, Step::Heading1, p, t),
-                    overlay::info_hint_trigger("page-hint", "custom page heading", false, p),
-                    el().grow(1.0),
-                    btn("page-action", "Page action").size(Size::Small).variant(ButtonVariant::Muted).build(p, t),
-                ]),
-                text::styled(
-                    "Pages with their own hint or trailing actions share this layout.",
-                    Step::Small,
-                    Ink::Secondary,
-                    p,
-                    t,
-                ),
-            ]),
-        ],
-    )
 }
 
 // ---- rune-only open overlays ----

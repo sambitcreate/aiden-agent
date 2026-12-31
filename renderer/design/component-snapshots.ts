@@ -6,7 +6,10 @@
 // the canvas unmounts.
 
 import * as React from "react";
-import { readAppliedAppearanceScheme, subscribeAppliedAppearanceScheme } from "../lib/appearance-runtime";
+import {
+  readAppliedAppearanceScheme,
+  subscribeAppliedAppearanceScheme,
+} from "../lib/appearance-runtime";
 import { designCanvasApi } from "../lib/ipc-design";
 import type { DesignBoardSnapshot, DesignBoardStatus } from "../shared/design-app";
 import type { DesignAppSaved } from "../shared/design-canvas/app-saved";
@@ -47,7 +50,10 @@ function saveKey(workspaceId: string, appRoot: string): string {
   return `${workspaceId}\u0000${appRoot}`;
 }
 
-function recordBoardSave(saved: Pick<DesignAppSaved, "workspaceId" | "appRoot">, now = Date.now()): void {
+function recordBoardSave(
+  saved: Pick<DesignAppSaved, "workspaceId" | "appRoot">,
+  now = Date.now(),
+): void {
   const key = saveKey(saved.workspaceId, saved.appRoot);
   const prev = boardSaveGenerations.get(key) ?? EMPTY_SAVE_STATE;
   boardSaveGenerations.set(key, { gen: prev.gen + 1, lastSavedAt: now });
@@ -131,7 +137,9 @@ export function useAppliedAppearanceScheme(): "light" | "dark" {
 
 /** Run key identifying one running board process instance, or null when not running. */
 export function boardRunKeyFor(board: DesignBoardStatus | undefined): string | null {
-  return board && board.phase === "running" && board.origin ? `${board.origin}#${board.since}` : null;
+  return board && board.phase === "running" && board.origin
+    ? `${board.origin}#${board.since}`
+    : null;
 }
 
 export interface ComponentSnapshotTarget {
@@ -247,7 +255,8 @@ export interface UseComponentSnapshotsInput {
   chatId: string;
   workspaceId: string;
   frames: readonly DesignFrame[];
-  viewport: { x: number; y: number; zoom: number };
+  viewport?: { x: number; y: number; zoom: number };
+  getViewport?: () => { x: number; y: number; zoom: number };
   view: { w: number; h: number };
   live: ReadonlySet<string>;
   boardSnapshot: DesignBoardSnapshot | null | undefined;
@@ -280,7 +289,10 @@ function snapshotDataUrlFingerprint(stableKey: string, dataUrl: string): Snapsho
   return { stableKey, length: dataUrl.length, hashA: hashA >>> 0, hashB: hashB >>> 0 };
 }
 
-function sameSnapshotFingerprint(a: SnapshotFingerprint | undefined, b: SnapshotFingerprint): boolean {
+function sameSnapshotFingerprint(
+  a: SnapshotFingerprint | undefined,
+  b: SnapshotFingerprint,
+): boolean {
   return (
     a !== undefined &&
     a.stableKey === b.stableKey &&
@@ -291,7 +303,12 @@ function sameSnapshotFingerprint(a: SnapshotFingerprint | undefined, b: Snapshot
 }
 
 function matchesRenderedMetadata(
-  res: { origin: string; viewport: { width: number; height: number }; appScheme: "light" | "dark"; frameDark: boolean },
+  res: {
+    origin: string;
+    viewport: { width: number; height: number };
+    appScheme: "light" | "dark";
+    frameDark: boolean;
+  },
   target: ComponentSnapshotTarget,
 ): boolean {
   return (
@@ -310,6 +327,7 @@ function matchesRenderedMetadata(
  */
 export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
   isSkipped: (frameId: string, key: string) => boolean;
+  notifyViewportChange: () => void;
 } {
   const cache = input.cache ?? designFrameSnapshots;
   const api = input.api ?? designCanvasApi;
@@ -352,6 +370,7 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
   const rescheduleNeededRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const sessionTokenRef = React.useRef(0);
+  const scheduleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [skipVersion, setSkipVersion] = React.useState(0);
   const [scheduleTick, setScheduleTick] = React.useState(0);
@@ -366,11 +385,16 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     if (mountedRef.current) setSkipVersion((n) => n + 1);
   }, []);
 
+  const readViewport = React.useCallback((): { x: number; y: number; zoom: number } => {
+    const cur = latestRef.current;
+    return cur.getViewport?.() ?? cur.viewport ?? { x: 0, y: 0, zoom: 1 };
+  }, []);
+
   const computeTargets = React.useCallback((): ComponentSnapshotTarget[] => {
     const cur = latestRef.current;
     return selectOffLiveComponentTargets({
       frames: cur.frames,
-      viewport: cur.viewport,
+      viewport: readViewport(),
       view: cur.view,
       live: cur.live,
       boardSnapshot: cur.boardSnapshot,
@@ -384,7 +408,7 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
       enabled: cur.enabled,
       hidden: cur.hidden,
     });
-  }, []);
+  }, [readViewport]);
 
   /**
    * Computes whether `frameId` is currently still off-live, visible, running,
@@ -393,18 +417,22 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
   const currentTargetState = React.useCallback(
     (frameId: string, expectedKey: string): ComponentSnapshotTarget | null => {
       const cur = latestRef.current;
-      if (!cur.enabled || cur.hidden || !(cur.viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return null;
+      const viewport = readViewport();
+      if (!cur.enabled || cur.hidden || !(viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return null;
       if (cur.live.has(frameId)) return null;
-      const frame = cur.frames.find((candidate) => candidate.id === frameId && candidate.kind === "component" && !candidate.hidden);
+      const frame = cur.frames.find(
+        (candidate) =>
+          candidate.id === frameId && candidate.kind === "component" && !candidate.hidden,
+      );
       if (!frame) return null;
       const appRoot = frame.appRoot ?? ".";
       const board = boardStatusFor(cur.boardSnapshot, appRoot);
       const boardRunKey = boardRunKeyFor(board);
       if (!boardRunKey || !board?.origin) return null;
-      const left = Math.max(0, frame.x * cur.viewport.zoom + cur.viewport.x);
-      const top = Math.max(0, frame.y * cur.viewport.zoom + cur.viewport.y);
-      const right = Math.min(cur.view.w, (frame.x + frame.w) * cur.viewport.zoom + cur.viewport.x);
-      const bottom = Math.min(cur.view.h, (frame.y + frame.h) * cur.viewport.zoom + cur.viewport.y);
+      const left = Math.max(0, frame.x * viewport.zoom + viewport.x);
+      const top = Math.max(0, frame.y * viewport.zoom + viewport.y);
+      const right = Math.min(cur.view.w, (frame.x + frame.w) * viewport.zoom + viewport.x);
+      const bottom = Math.min(cur.view.h, (frame.y + frame.h) * viewport.zoom + viewport.y);
       const visible = Math.max(0, right - left) * Math.max(0, bottom - top);
       if (visible <= 0) return null;
       const viewportBox = frame.viewport ?? COMPONENT_DEFAULT_VIEWPORT;
@@ -440,7 +468,7 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         order: 0,
       };
     },
-    [],
+    [readViewport],
   );
 
   const runBatch = React.useCallback(
@@ -462,7 +490,8 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           const rKey = targetRetryKey(target.frameId, target.key);
           const after = retryAfterRef.current.get(rKey) ?? 0;
           if (after > nowTs) return false;
-          if (target.saveGen > 0 && target.lastSavedAt + COMPONENT_SNAPSHOT_SAVE_SETTLE_MS > nowTs) return false;
+          if (target.saveGen > 0 && target.lastSavedAt + COMPONENT_SNAPSHOT_SAVE_SETTLE_MS > nowTs)
+            return false;
           return true;
         });
 
@@ -494,7 +523,12 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           const rKey = targetRetryKey(target.frameId, target.key);
           const chatId = latestRef.current.chatId;
           const stamp = cacheRef.current.stamp(target.frameId);
-          const active = { frameId: target.frameId, key: target.key, chatId, locallyCanceled: false };
+          const active = {
+            frameId: target.frameId,
+            key: target.key,
+            chatId,
+            locallyCanceled: false,
+          };
           inFlightRef.current = active;
 
           let res;
@@ -520,7 +554,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               const count = (mismatchRetriesRef.current.get(rKey) ?? 0) + 1;
               mismatchRetriesRef.current.set(rKey, count);
               if (count <= 1) {
-                retryAfterRef.current.set(rKey, clockRef.current() + COMPONENT_SNAPSHOT_DEBOUNCE_MS);
+                retryAfterRef.current.set(
+                  rKey,
+                  clockRef.current() + COMPONENT_SNAPSHOT_DEBOUNCE_MS,
+                );
               } else {
                 markSkipped(target.frameId, target.key);
               }
@@ -534,7 +571,13 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               target.saveGen > 0 &&
               sameSnapshotFingerprint(prevCaptured, nextFingerprint);
 
-            const stored = cacheRef.current.set(target.frameId, target.key, res.dataUrl, stamp, "offscreen");
+            const stored = cacheRef.current.set(
+              target.frameId,
+              target.key,
+              res.dataUrl,
+              stamp,
+              "offscreen",
+            );
             if (stored) {
               capturedKeyRef.current.set(target.frameId, target.key);
             }
@@ -569,7 +612,11 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
 
           // For a 1-shot save recheck, keep the already-cached snapshot on per-card failures.
           if (isForcedRecheck) {
-            if (res.error === "app-not-running" || res.error === "live-off" || res.error === "unavailable") {
+            if (
+              res.error === "app-not-running" ||
+              res.error === "live-off" ||
+              res.error === "unavailable"
+            ) {
               stoppedOnTransientBoard = true;
               break;
             }
@@ -588,7 +635,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               const count = (cancelRetriesRef.current.get(rKey) ?? 0) + 1;
               cancelRetriesRef.current.set(rKey, count);
               if (count <= COMPONENT_SNAPSHOT_MAX_RETRIES) {
-                retryAfterRef.current.set(rKey, clockRef.current() + COMPONENT_SNAPSHOT_RETRY_BACKOFF_MS);
+                retryAfterRef.current.set(
+                  rKey,
+                  clockRef.current() + COMPONENT_SNAPSHOT_RETRY_BACKOFF_MS,
+                );
               } else {
                 markSkipped(target.frameId, target.key);
               }
@@ -598,7 +648,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               const count = (timeoutRetriesRef.current.get(rKey) ?? 0) + 1;
               timeoutRetriesRef.current.set(rKey, count);
               if (count <= COMPONENT_SNAPSHOT_MAX_TIMEOUT_RETRIES) {
-                retryAfterRef.current.set(rKey, clockRef.current() + COMPONENT_SNAPSHOT_TIMEOUT_RETRY_MS);
+                retryAfterRef.current.set(
+                  rKey,
+                  clockRef.current() + COMPONENT_SNAPSHOT_TIMEOUT_RETRY_MS,
+                );
               } else {
                 markSkipped(target.frameId, target.key);
               }
@@ -620,7 +673,11 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           if (rescheduleNeededRef.current) {
             rescheduleNeededRef.current = false;
             bumpSchedule();
-          } else if (sessionTokenRef.current === sessionToken && !stoppedOnTransientBoard && computeTargets().length > 0) {
+          } else if (
+            sessionTokenRef.current === sessionToken &&
+            !stoppedOnTransientBoard &&
+            computeTargets().length > 0
+          ) {
             bumpSchedule();
           }
         }
@@ -629,14 +686,15 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     [bumpSchedule, computeTargets, currentTargetState, markSkipped],
   );
 
-  // Cancel in-flight capture or pending recheck timer/force entry immediately if its
-  // target entered live, changed key, dropped off-screen, or zoomed out.
-  React.useEffect(() => {
+  const cancelStaleCaptures = React.useCallback(() => {
+    const curChatId = latestRef.current.chatId;
     const active = inFlightRef.current;
     if (active && !active.locallyCanceled) {
-      if (active.chatId !== input.chatId || !currentTargetState(active.frameId, active.key)) {
+      if (active.chatId !== curChatId || !currentTargetState(active.frameId, active.key)) {
         active.locallyCanceled = true;
-        void apiRef.current.cancelComponentSnapshots(active.chatId, [active.frameId]).catch(() => undefined);
+        void apiRef.current
+          .cancelComponentSnapshots(active.chatId, [active.frameId])
+          .catch(() => undefined);
       }
     }
     for (const [frameId, entry] of recheckTimersRef.current) {
@@ -650,23 +708,17 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         forceRecaptureRef.current.delete(frameId);
       }
     }
-  }, [
-    input.chatId,
-    input.workspaceId,
-    input.frames,
-    input.viewport,
-    input.view,
-    input.live,
-    input.boardSnapshot,
-    input.appScheme,
-    input.saveVersion,
-    input.enabled,
-    input.hidden,
-    currentTargetState,
-  ]);
+  }, [currentTargetState]);
 
-  // Schedule debounced + save-settled batch capture whenever eligible targets exist.
-  React.useEffect(() => {
+  const clearScheduleTimer = React.useCallback(() => {
+    if (scheduleTimerRef.current !== null) {
+      clearTimeout(scheduleTimerRef.current);
+      scheduleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleCaptures = React.useCallback(() => {
+    clearScheduleTimer();
     const targets = computeTargets();
     if (targets.length === 0) return;
 
@@ -684,10 +736,40 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     }
 
     const sessionToken = sessionTokenRef.current;
-    const timer = setTimeout(() => {
+    scheduleTimerRef.current = setTimeout(() => {
+      scheduleTimerRef.current = null;
       void runBatch(sessionToken);
     }, minWait);
-    return () => clearTimeout(timer);
+  }, [clearScheduleTimer, computeTargets, runBatch]);
+
+  const notifyViewportChange = React.useCallback(() => {
+    cancelStaleCaptures();
+    scheduleCaptures();
+  }, [cancelStaleCaptures, scheduleCaptures]);
+
+  // Cancel in-flight capture or pending recheck timer/force entry immediately if its
+  // target entered live, changed key, dropped off-screen, or zoomed out.
+  React.useEffect(() => {
+    cancelStaleCaptures();
+  }, [
+    input.chatId,
+    input.workspaceId,
+    input.frames,
+    input.viewport,
+    input.view,
+    input.live,
+    input.boardSnapshot,
+    input.appScheme,
+    input.saveVersion,
+    input.enabled,
+    input.hidden,
+    cancelStaleCaptures,
+  ]);
+
+  // Schedule debounced + save-settled batch capture whenever eligible targets exist.
+  React.useEffect(() => {
+    scheduleCaptures();
+    return clearScheduleTimer;
   }, [
     input.chatId,
     input.workspaceId,
@@ -702,40 +784,52 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     input.hidden,
     skipVersion,
     scheduleTick,
-    computeTargets,
-    runBatch,
+    scheduleCaptures,
+    clearScheduleTimer,
   ]);
 
   // Cancel all captures for this sender when switching chats/workspaces or unmounting.
   React.useEffect(() => {
     mountedRef.current = true;
     const chatId = input.chatId;
+    const recheckTimers = recheckTimersRef.current;
+    const skipped = skippedRef.current;
+    const capturedKey = capturedKeyRef.current;
+    const forceRecapture = forceRecaptureRef.current;
+    const cancelRetries = cancelRetriesRef.current;
+    const timeoutRetries = timeoutRetriesRef.current;
+    const mismatchRetries = mismatchRetriesRef.current;
+    const retryAfter = retryAfterRef.current;
+    const rechecked = recheckedRef.current;
+    const lastCaptured = lastCapturedRef.current;
     return () => {
       sessionTokenRef.current += 1;
+      clearScheduleTimer();
       if (inFlightRef.current) {
         inFlightRef.current.locallyCanceled = true;
         inFlightRef.current = null;
       }
-      for (const entry of recheckTimersRef.current.values()) clearTimeout(entry.timer);
-      recheckTimersRef.current.clear();
-      skippedRef.current.clear();
-      capturedKeyRef.current.clear();
-      forceRecaptureRef.current.clear();
-      cancelRetriesRef.current.clear();
-      timeoutRetriesRef.current.clear();
-      mismatchRetriesRef.current.clear();
-      retryAfterRef.current.clear();
-      recheckedRef.current.clear();
-      lastCapturedRef.current.clear();
+      for (const entry of recheckTimers.values()) clearTimeout(entry.timer);
+      recheckTimers.clear();
+      skipped.clear();
+      capturedKey.clear();
+      forceRecapture.clear();
+      cancelRetries.clear();
+      timeoutRetries.clear();
+      mismatchRetries.clear();
+      retryAfter.clear();
+      rechecked.clear();
+      lastCaptured.clear();
       void apiRef.current.cancelComponentSnapshots(chatId).catch(() => undefined);
     };
-  }, [input.chatId, input.workspaceId]);
+  }, [input.chatId, input.workspaceId, clearScheduleTimer]);
 
   React.useEffect(
     () => () => {
       mountedRef.current = false;
+      clearScheduleTimer();
     },
-    [],
+    [clearScheduleTimer],
   );
 
   const isSkipped = React.useCallback(
@@ -746,5 +840,5 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     [skipVersion],
   );
 
-  return { isSkipped };
+  return { isSkipped, notifyViewportChange };
 }

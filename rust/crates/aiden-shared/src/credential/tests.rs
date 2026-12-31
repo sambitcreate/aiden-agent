@@ -163,7 +163,7 @@ fn files(folder: &Path, found: &mut Vec<PathBuf>) {
 }
 
 /// Source code, documents and settings have no credential in them, except for the lines of [`DATA`]. So this app
-/// hides there what main hides and nothing else.
+/// hides there what main hides and nothing else. The two may name the mask itself differently.
 #[test]
 fn ordinary_files_look_as_they_do_in_main() {
     let mut paths = Vec::new();
@@ -185,7 +185,8 @@ fn ordinary_files_look_as_they_do_in_main() {
             }
             if shown != main {
                 let differ = main.lines().zip(shown.lines()).filter(|(main, shown)| {
-                    main != shown && !DATA.iter().any(|data| main.contains(data) && !shown.contains(data))
+                    let same = shows_no_more(shown, main) && shows_no_more(main, shown);
+                    !same && !DATA.iter().any(|data| main.contains(data) && !shown.contains(data))
                 });
                 failures
                     .extend(differ.map(|(main, shown)| format!("{name} [{surface}]\n  main {main}\n  here {shown}")));

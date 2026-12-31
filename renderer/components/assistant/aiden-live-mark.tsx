@@ -1,4 +1,5 @@
 import * as React from "react";
+import "../gemini-live/gemini-live.css";
 import type { ActivityMark } from "../../shared/activity-marks";
 import { AidenActivityMark } from "../aiden-activity-mark";
 

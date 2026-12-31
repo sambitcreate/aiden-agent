@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// rust-only: v0.75.0 "marker-shaped silent lookalikes stay silent while genuine short reports surface"
+/// ts: marker-shaped silent lookalikes stay silent while genuine short reports surface
 #[test]
 fn marker_shaped_silent_lookalikes_stay_silent_while_genuine_short_reports_surface() {
     let h = Harness::new(None, false, false);

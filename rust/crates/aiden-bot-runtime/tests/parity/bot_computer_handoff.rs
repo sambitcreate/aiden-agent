@@ -227,7 +227,7 @@ impl Setup {
     }
 }
 
-/// main: Open takes the computer over, stops the screen helper and aiden-bot processes, then opens Chromium
+/// ts: Open takes the computer over, stops the screen helper and aiden-bot processes, then opens Chromium
 #[tokio::test]
 async fn open_takes_the_computer_over_stops_what_the_bot_left_running_then_opens_the_site() {
     let h = Setup::new(Options::default());
@@ -455,7 +455,7 @@ fn sh(script: &str, path: &str) -> std::process::Output {
         .unwrap()
 }
 
-/// main: Linux open script launches Chromium detached on DISPLAY=:0 with quoted URL and fails closed when missing
+/// ts: Linux open script launches Chromium detached on DISPLAY=:0 with quoted URL and fails closed when missing
 #[tokio::test]
 async fn the_open_script_starts_chromium_on_the_guests_desktop_with_the_url_as_one_argument() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -626,7 +626,7 @@ impl SharedSetup {
     }
 }
 
-/// main: two Bots sharing one VM keep person sign-in control until both sign-in cards settle
+/// ts: two Bots sharing one VM keep person sign-in control until both sign-in cards settle
 #[tokio::test]
 async fn a_shared_computer_stays_with_the_person_until_both_bots_cards_settle() {
     let h = SharedSetup::new();
@@ -651,7 +651,7 @@ async fn a_shared_computer_stays_with_the_person_until_both_bots_cards_settle() 
     assert_eq!(h.control.controller(BEN), BotComputerController::Bot);
 }
 
-/// main: reassigning a Bot off a shared VM while its sign-in card is open still releases the original VM when the card settles
+/// ts: reassigning a Bot off a shared VM while its sign-in card is open still releases the original VM when the card settles
 #[tokio::test]
 async fn moving_a_bot_while_its_card_is_open_still_gives_back_the_computer_it_was_on() {
     let h = SharedSetup::new();
@@ -667,7 +667,7 @@ async fn moving_a_bot_while_its_card_is_open_still_gives_back_the_computer_it_wa
     assert_eq!(h.control.controller(BEN), BotComputerController::Bot, "Ben isn't locked out");
 }
 
-/// main: mid-boot withdrawal never takes over, mid-boot reassignment tracks the new scope, and Open again releases the previous scope
+/// ts: mid-boot withdrawal never takes over, mid-boot reassignment tracks the new scope, and Open again releases the previous scope
 #[tokio::test]
 async fn what_changes_while_the_computer_starts_decides_which_one_is_held() {
     let h = SharedSetup::new();

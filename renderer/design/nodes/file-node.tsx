@@ -11,19 +11,41 @@ import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
 import { ReadyForDevBadge } from "./ready-for-dev-badge";
 import { cn } from "../../lib/ui-utils";
-import { parseDesignBridgeMessage, postToDesignPage, type DesignBridgeCommand, type DesignBridgeMessage } from "../../shared/design-canvas/bridge-messages";
+import {
+  parseDesignBridgeMessage,
+  postToDesignPage,
+  type DesignBridgeCommand,
+  type DesignBridgeMessage,
+} from "../../shared/design-canvas/bridge-messages";
 import { PageTextBar } from "./page-text-bar";
-import { designTweakState, withDesignTweakQuery, type DesignTweakState } from "../../shared/design-canvas/tweaks";
+import {
+  designTweakState,
+  withDesignTweakQuery,
+  type DesignTweakState,
+} from "../../shared/design-canvas/tweaks";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
 import { designUrl } from "../../shared/design-canvas/url";
 import type { DesignNode } from "../canvas-adapter-core";
 import { useFrameSnapshot } from "../frame-snapshots";
-import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
+import {
+  deliverFrameEvent,
+  deliverFrameReply,
+  registerFrameProbe,
+  type FrameProbe,
+} from "../frame-probe";
 import { pageGeometry } from "../frame-geometry";
 import {
   DESIGN_DEFAULT_WIDTH,
   DESIGN_FRAME_HEADER_PX,
-  useDesignNodeContext,
+  useDesignNodeActions,
+  useDesignNodeEntered,
+  useDesignNodeFileLastChangedAt,
+  useDesignNodeFrameVersion,
+  useDesignNodeGrant,
+  useDesignNodeLive,
+  useDesignNodePageEditing,
+  useDesignNodeUnresolvedCommentCount,
+  useDesignNodeVisible,
   withVersion,
 } from "./design-node-context";
 import { DesignNodeResizer, FrameSkeleton, MissingFrame, useRetiringFrame } from "./frame-parts";
@@ -89,7 +111,10 @@ export function FileFrame({
   const tweakKey = JSON.stringify(tweaks);
   const [boot, setBoot] = React.useState(() => ({ address, tweakKey }));
   if (boot.address !== address) setBoot({ address, tweakKey });
-  const src = address === null ? null : withDesignTweakQuery(address, JSON.parse(boot.tweakKey) as DesignTweakState);
+  const src =
+    address === null
+      ? null
+      : withDesignTweakQuery(address, JSON.parse(boot.tweakKey) as DesignTweakState);
   const tweaksRef = React.useRef(tweaks);
   const editable = entered && onEditMessage !== undefined;
   const editRef = React.useRef({ editable, onEditMessage });
@@ -148,14 +173,27 @@ export function FileFrame({
         deliverFrameEvent(frameId, { type: "scroll", x: message.x, y: message.y });
         return;
       }
-      if (message && (message.type === "inspected" || message.type === "measured" || message.type === "picked" || message.type === "anchors")) {
-        deliverFrameReply(frameId, `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}`, message);
+      if (
+        message &&
+        (message.type === "inspected" ||
+          message.type === "measured" ||
+          message.type === "picked" ||
+          message.type === "anchors")
+      ) {
+        deliverFrameReply(
+          frameId,
+          `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}`,
+          message,
+        );
         return;
       }
       if (!message || (message.type !== "ready" && message.type !== "resize")) return;
       if (message.type === "ready") {
         pageLoads.current += 1;
-        deliverFrameEvent(frameId, { type: "ready", pageKey: `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}` });
+        deliverFrameEvent(frameId, {
+          type: "ready",
+          pageKey: `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}`,
+        });
       }
       reportedFor.current = iframeRef.current?.getAttribute("src") ?? null;
       clearMissingTimer();
@@ -192,7 +230,10 @@ export function FileFrame({
 
   React.useEffect(() => {
     if (!showIframe) return;
-    postToDesignPage(iframeRef.current?.contentWindow, { type: "set-tweaks", ...(JSON.parse(tweakKey) as DesignTweakState) });
+    postToDesignPage(iframeRef.current?.contentWindow, {
+      type: "set-tweaks",
+      ...(JSON.parse(tweakKey) as DesignTweakState),
+    });
   }, [showIframe, tweakKey]);
 
   React.useEffect(() => {
@@ -252,7 +293,14 @@ export function FileFrame({
       </div>
     );
   } else if (snapshot) {
-    body = <img src={snapshot} alt={frame.title} draggable={false} className="block h-full w-full object-cover object-top" />;
+    body = (
+      <img
+        src={snapshot}
+        alt={frame.title}
+        draggable={false}
+        className="block h-full w-full object-cover object-top"
+      />
+    );
   } else {
     body = <FrameSkeleton title={frame.title} />;
   }
@@ -266,7 +314,11 @@ export function FileFrame({
         flush
         status={
           <>
-            <ReadyForDevBadge frame={frame} lastSavedAtMs={lastSavedAtMs} openComments={openComments} />
+            <ReadyForDevBadge
+              frame={frame}
+              lastSavedAtMs={lastSavedAtMs}
+              openComments={openComments}
+            />
             <span>{docHeight === null ? `${designWidth}` : `${designWidth} × ${docHeight}`}</span>
           </>
         }
@@ -281,38 +333,57 @@ export function FileFrame({
   );
 }
 
-export function FileNode({ id, data, selected }: NodeProps<DesignNode>) {
-  const canvas = useDesignNodeContext();
+export const FileNode = React.memo(function FileNode({
+  id,
+  data,
+  selected,
+}: NodeProps<DesignNode>) {
+  const {
+    enter,
+    markMissing,
+    remove,
+    onPageEdit,
+    pageEditCommand,
+    pageEditFinish,
+    pageEditComment,
+  } = useDesignNodeActions();
   const { frame } = data;
-  const version = canvas.frameVersionOf(frame);
+  const grant = useDesignNodeGrant();
+  const live = useDesignNodeLive(id);
+  const canvasVisible = useDesignNodeVisible();
+  const entered = useDesignNodeEntered(id);
+  const version = useDesignNodeFrameVersion(frame);
+  const lastSavedAtMs = useDesignNodeFileLastChangedAt(frame.path);
+  const openComments = useDesignNodeUnresolvedCommentCount(id);
+  const pageEditingElement = useDesignNodePageEditing(id);
   return (
     <>
       <DesignNodeResizer selected={selected} />
       <FileFrame
         frame={frame}
-        grant={canvas.grant}
+        grant={grant}
         selected={selected}
-        live={canvas.live.has(id)}
-        canvasVisible={canvas.visible}
-        entered={canvas.entered === id}
+        live={live}
+        canvasVisible={canvasVisible}
+        entered={entered}
         version={version}
-        onEnter={() => canvas.enter(id)}
-        onMissing={() => canvas.markMissing(id, version)}
-        onRemove={() => canvas.remove(id)}
+        onEnter={() => enter(id)}
+        onMissing={() => markMissing(id, version)}
+        onRemove={() => remove(id)}
         titleSlot={<FrameTitle frame={frame} />}
         actions={<FrameActions frame={frame} />}
-        onEditMessage={(message) => canvas.onPageEdit(id, message)}
-        lastSavedAtMs={canvas.fileLastChangedAt?.(frame.path) ?? null}
-        openComments={canvas.unresolvedCommentCount?.(id) ?? 0}
+        onEditMessage={(message) => onPageEdit(id, message)}
+        lastSavedAtMs={lastSavedAtMs}
+        openComments={openComments}
       />
-      {canvas.pageEditing?.frameId === id ? (
+      {pageEditingElement ? (
         <PageTextBar
-          tag={canvas.pageEditing.element.tag}
-          onCommand={canvas.pageEditCommand}
-          onDone={() => canvas.pageEditFinish(false)}
-          onComment={canvas.pageEditComment}
+          tag={pageEditingElement.tag}
+          onCommand={pageEditCommand}
+          onDone={() => pageEditFinish(false)}
+          onComment={pageEditComment}
         />
       ) : null}
     </>
   );
-}
+});

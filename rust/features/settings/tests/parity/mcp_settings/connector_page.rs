@@ -4,6 +4,7 @@
 
 use super::*;
 
+/// ts: connector detail folds Advanced in SettingsDisclosure with live summary, opens when hidden, and keeps Remove outside
 /// main: connector detail folds Advanced in SettingsDisclosure with live summary, opens when hidden,
 /// and keeps Remove outside (mcp-settings.test.tsx:218)
 #[test]
@@ -39,6 +40,7 @@ fn connector_detail_folds_advanced_in_settings_disclosure_with_live_summary_open
     assert!(role_named(&h, "radio", "On demand").is_none());
 }
 
+/// ts: opening a connector detail inside SettingsPage renders one h1, hides tabs, focuses heading, and resets on sidebar re-select
 /// main: opening a connector detail inside SettingsPage renders one h1, hides tabs, focuses heading,
 /// and resets on sidebar re-select (mcp-settings.test.tsx:2351)
 #[test]

@@ -25,7 +25,7 @@
       "children": [
         {
           "role": "StaticText",
-          "name": "Add your profile and a model connection, then review Aiden's core features.",
+          "name": "Personalize your profile and theme, connect a model provider, and choose your starter workspace approvals.",
           "states": [],
           "children": []
         }
@@ -37,45 +37,13 @@
       "states": [],
       "children": [
         {
-          "role": "generic",
-          "name": "",
-          "states": [],
-          "children": []
-        },
-        {
-          "role": "generic",
+          "role": "sectionheader",
           "name": "",
           "states": [],
           "children": [
             {
-              "role": "heading",
-              "name": "Set up Aiden",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Set up Aiden",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "paragraph",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Add your profile and one model connection. You can change either later in Settings.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
               "role": "list",
-              "name": "Setup progress",
+              "name": "Setup steps",
               "states": [],
               "children": [
                 {
@@ -91,7 +59,7 @@
                     },
                     {
                       "role": "StaticText",
-                      "name": "Your name",
+                      "name": "Identity & Theme",
                       "states": [],
                       "children": []
                     }
@@ -129,44 +97,13 @@
                     },
                     {
                       "role": "StaticText",
-                      "name": "Finish setup",
+                      "name": "Project & Safety",
                       "states": [],
                       "children": []
                     }
                   ]
                 }
               ]
-            }
-          ]
-        },
-        {
-          "role": "sectionheader",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "Step ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "1",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": " of ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "3",
-              "states": [],
-              "children": []
             }
           ]
         },
@@ -187,41 +124,26 @@
                   "children": []
                 }
               ]
-            }
-          ]
-        },
-        {
-          "role": "sectionfooter",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "button",
-              "name": "Back",
-              "states": [
-                "disabled"
-              ],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Back",
-                  "states": [],
-                  "children": []
-                }
-              ]
             },
             {
-              "role": "button",
-              "name": "Next",
-              "states": [
-                "disabled"
-              ],
+              "role": "sectionfooter",
+              "name": "",
+              "states": [],
               "children": [
                 {
-                  "role": "StaticText",
-                  "name": "Next",
-                  "states": [],
-                  "children": []
+                  "role": "button",
+                  "name": "Continue",
+                  "states": [
+                    "disabled"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Continue",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             }

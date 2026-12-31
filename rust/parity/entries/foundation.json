@@ -10,8 +10,8 @@
       "rust/crates/aiden-json/tests/parity/bounded_json.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "8e1eb835c4dc7db5a8daf0eb051cd3d27facbe238cd072b50a9573e6ef005f38"
+      "commit": "c99113fb02",
+      "sha256": "d6834e7ba4b783807785950cb4355211f54f921483c03218217f22a579b21916"
     }
   },
   {
@@ -25,8 +25,8 @@
       "rust/crates/aiden-shared/tests/parity/provider_failure.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "7d662395f4e857e71aaf77c13d69964cf446db348813a38053f49dd1e7d9bb90"
+      "commit": "c99113fb02",
+      "sha256": "b529be1e7ce4a85a636a5dbbdf56d2f6a36fc1675ab0f2eff35cf18520d4de52"
     }
   },
   {
@@ -40,8 +40,8 @@
       "rust/crates/aiden-json/tests/parity/guards.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "00b68b1cb880f9f9335a8bbd43c250de59a60d37848ca5a94d2c1636584fb30b"
+      "commit": "c99113fb02",
+      "sha256": "58828456a40f6d51448a8359c77489066e4d24a5b55799d354ec5332bb45bc69"
     }
   },
   {
@@ -55,8 +55,8 @@
       "rust/crates/aiden-shared/tests/parity/assistant_turn_stats.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "29bcbf104e8970ef8f0f125230a36d93936e6ee90dba06928300c6338bb87b41"
+      "commit": "c99113fb02",
+      "sha256": "7793c6d64d07da5f8d166befcf2c73731a2b973de241f0688453b81cf7cfda60"
     }
   },
   {
@@ -85,8 +85,8 @@
       "rust/crates/aiden-protocol/tests/parity/chat_message_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9f34b2ad5a71f161f1ee19de7081b851e7cdc38c0664b5d55c8f04a5b73b56f8"
+      "commit": "c99113fb02",
+      "sha256": "bb42e8e9928289cbe01e015a0b108e946099ec78898c12fc0bd72b39c9190ee8"
     }
   },
   {
@@ -115,8 +115,8 @@
       "rust/crates/aiden-shared/tests/parity/tool_approval_preview.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "8f0c6a0e0ce1c8ea717d3c98a059600f5544f3360deb81bba0d90517ace0b0bf"
+      "commit": "c99113fb02",
+      "sha256": "85a7194bf0ac0cd095bba4d56ea9fb2d8820be7753a44b50c0edd299da3855c9"
     }
   },
   {
@@ -130,8 +130,8 @@
       "rust/crates/aiden-shared/tests/parity/window_chrome.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "02fb1a3b1e71d0afe1ecb8b2957ad1bd4a5b2238046afb3d16c4ea9a81bb97b3"
+      "commit": "c99113fb02",
+      "sha256": "e25aff5c4274c450f5970e91170f2b26303ee952b17c5e1e011937e474fb354f"
     }
   }
 ]

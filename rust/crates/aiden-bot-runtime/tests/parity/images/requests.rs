@@ -1,5 +1,7 @@
 //! rust-only: the media-trimming cases of `main/services/bot-runtime/bot-extension.test.ts` as of
-//! main `c4eed4f557` (#1147); this checkout's TypeScript does not have them yet.
+//! main `c4eed4f557` (#1147).
+//!
+//! port-of: main/services/bot-runtime/bot-extension.test.ts
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -79,6 +81,7 @@ async fn last_request(reads: usize, image_input: bool) -> (String, Vec<String>) 
     (Value::Array(request).to_string(), images)
 }
 
+/// ts: bot beforeRequest applies unified media trimming across user attachments and non-screenshot tool images
 /// rust-only: bot beforeRequest applies unified media trimming across user attachments and
 /// non-screenshot tool images. Main cuts the person's image too while the Bot works on their message
 /// (screenshot-trimming.ts:98-120), which is wrong (ELECTRON-DEFECTS.md)
@@ -89,8 +92,7 @@ async fn a_bots_request_counts_the_persons_image_with_every_tool_image() {
     assert!(!request.contains(OLDER_USER_IMAGE_NOTE) && request.contains(OLDER_TOOL_IMAGE_NOTE), "{request}");
 }
 
-/// rust-only: bot beforeRequest still trims inline tool images for a Bot switched to a text-only
-/// model
+/// ts: bot beforeRequest still trims inline tool images for a Bot switched to a text-only model
 #[tokio::test]
 async fn a_text_only_bot_keeps_the_image_reference_and_trims_tool_images() {
     let (request, images) = last_request(9, false).await;

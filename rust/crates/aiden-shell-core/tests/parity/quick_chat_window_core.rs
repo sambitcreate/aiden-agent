@@ -107,7 +107,7 @@ fn should_hide_quick_chat_on_blur_hides_state_1_respects_suppression_and_honors_
     }));
 }
 
-/// ts: isTrustedQuickChatSender enforces webContentsId, main frame, and exact URL
+/// ts: isTrustedAuxSender enforces webContentsId, main frame, and exact URL
 #[test]
 fn is_trusted_quick_chat_sender_enforces_web_contents_id_main_frame_and_exact_url() {
     let url = "file:///app/build/renderer/quick-chat.html";

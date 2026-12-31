@@ -3,16 +3,21 @@
 //!
 //! checks the rules a script can check: brain icons, focus treatments on text entry, overlay DOM
 //! sniffing, governed endpoints, source-grep tests, literal motion curves, default-session owners,
-//! loopback listeners, local structural guards, shared IPC contracts, and the renderer colour /
-//! status-border / focus-ring unification rules. A line that needs an exception takes
+//! loopback listeners, local structural guards and body readers, shared IPC contracts, the remote
+//! protocol barrel, Settings paths and description lengths, and the renderer colour / status-border /
+//! focus-ring unification rules. The React hook rules stay with the TypeScript checker
+//! ([`react_rules`]). A line that needs an exception takes
 //! `// check-aiden-rules: allow <rule> <why>` on or above it; whole files or per-file budgets live
-//! in `scripts/aiden-rules-allowlist.json`. There is deliberately no `--update`.
+//! in `scripts/aiden-rules-allowlist.json`. A budget (`max`) is an upper bound: a loose one is a notice,
+//! never a problem. There is deliberately no `--update`.
 
 #![allow(clippy::expect_used, reason = "the regular expressions are compile-time constants")]
 
 pub mod lexer;
 mod rules;
 pub mod rune_rules;
+mod settings_and_protocol_rules;
+mod shared_ipc_contracts;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -44,6 +49,8 @@ pub struct Problem {
 pub struct CheckResult {
     /// Problems, sorted like the TS checker.
     pub problems: Vec<Problem>,
+    /// Budgets that can be lowered or removed; they never fail the check.
+    pub notices: Vec<Problem>,
     /// Inline allowances honored.
     pub allowances: usize,
     /// Allowlist entries in force.
@@ -63,6 +70,12 @@ pub struct AllowlistEntry {
     pub max: Option<i64>,
     /// Whether the JSON carried a `max` key (valid or not).
     pub max_present: bool,
+}
+
+/// The rules only `scripts/check-aiden-rules.mjs` holds.
+#[must_use]
+pub fn react_rules() -> &'static [&'static str] {
+    &rules::REACT_RULES
 }
 
 /// Parse the allowlist JSON (an array of entries).
@@ -115,7 +128,7 @@ fn is_relevant_file(file: &str) -> bool {
     });
     RELEVANT.is_match(file)
         && !SKIPPED_DIR.is_match(file)
-        && !["packages/cli/dist/", "docs/", "gui/"].iter().any(|prefix| file.starts_with(prefix))
+        && !["packages/cli/dist/", "docs/", "gui/", "website/"].iter().any(|prefix| file.starts_with(prefix))
 }
 
 fn is_text_rule_file(file: &str) -> bool {
@@ -239,27 +252,36 @@ pub fn check_aiden_rules(
             }
         }
     }
+    let mut notices = Vec::new();
     for (key, (line, entry, at)) in &entries {
+        if rules::REACT_RULES.contains(&entry.rule.as_str()) {
+            continue;
+        }
         let count = counts.get(key).copied().unwrap_or(0);
-        if count == 0 {
+        if let Some(max) = entry.max {
+            let step = match count {
+                0 => "remove entry".to_owned(),
+                count if (count as i64) < max => format!("lower max to {count}"),
+                _ => continue,
+            };
+            let hits = if count == 0 { " has no hits" } else { "" };
+            notices.push(Problem {
+                line: *line,
+                message: format!("allowlist budget can tighten — {step} ({} {}{hits})", entry.rule, entry.file),
+                ..at.clone()
+            });
+        } else if count == 0 {
             problems.push(Problem {
                 line: *line,
                 message: format!("stale allowlist entry — remove it ({} {} has no hits)", entry.rule, entry.file),
-                ..at.clone()
-            });
-        } else if let Some(max) = entry.max
-            && (count as i64) < max
-        {
-            problems.push(Problem {
-                line: *line,
-                message: format!("stale allowlist entry — lower max to {count} ({} {})", entry.rule, entry.file),
                 ..at.clone()
             });
         }
     }
 
     problems.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)).then(a.rule.cmp(b.rule)));
-    CheckResult { problems, allowances, allowlist_count: allowlist.len() }
+    notices.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)).then(a.rule.cmp(b.rule)));
+    CheckResult { problems, notices, allowances, allowlist_count: allowlist.len() }
 }
 
 fn git(repo: &Repo, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -326,6 +348,7 @@ pub fn check_repo(repo: &Repo) -> Result<CheckResult, String> {
 
 fn merge_check_results(dst: &mut CheckResult, src: CheckResult) {
     dst.problems.extend(src.problems);
+    dst.notices.extend(src.notices);
     dst.allowances += src.allowances;
     dst.allowlist_count += src.allowlist_count;
     dst.problems.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)).then(a.rule.cmp(b.rule)));
@@ -454,11 +477,14 @@ fn collect_index_ipc_context_files(
         .filter(|(path, mode)| is_regular_mode(mode) && !deleted.contains(path) && is_relevant_file(path))
         .map(|(path, _)| path)
         .collect();
-    let mut queue: Vec<String> = rules::unified_main_ipc_files().iter().map(|file| (*file).to_owned()).collect();
+    let mut queue: Vec<String> =
+        shared_ipc_contracts::unified_main_ipc_files().iter().map(|file| (*file).to_owned()).collect();
     let mut regular_sorted: Vec<&String> = regular.iter().collect();
     regular_sorted.sort();
-    queue.extend(regular_sorted.into_iter().filter(|file| rules::is_shared_ipc_contract(file)).cloned());
-    queue.extend(loaded.keys().filter(|file| rules::is_shared_ipc_contract(file)).map(|file| (*file).to_owned()));
+    queue.extend(regular_sorted.into_iter().filter(|file| shared_ipc_contracts::is_shared_ipc_contract(file)).cloned());
+    queue.extend(
+        loaded.keys().filter(|file| shared_ipc_contracts::is_shared_ipc_contract(file)).map(|file| (*file).to_owned()),
+    );
     let exists = |path: &str| regular.contains(path) || (loaded.contains_key(path) && !deleted.contains(path));
 
     let mut context = Vec::new();
@@ -478,7 +504,7 @@ fn collect_index_ipc_context_files(
             context.push((file.clone(), text.clone()));
             text
         };
-        for target in rules::star_reexport_targets(&file, &text, &exists) {
+        for target in shared_ipc_contracts::star_reexport_targets(&file, &text, &exists) {
             if !visited.contains(&target) {
                 queue.push(target);
             }

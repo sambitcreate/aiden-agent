@@ -15,6 +15,59 @@
           "children": [
             {
               "role": "option",
+              "name": "Approvals Review how this workspace's chats ask before acting.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Approvals",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review how this workspace's chats ask before acting.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open Aiden Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open Aiden",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
               "name": "Ask a side question Ask about this chat without adding a message to its history.",
               "states": [],
               "children": [
@@ -112,6 +165,25 @@
             },
             {
               "role": "option",
+              "name": "Connectors Connect apps and tool servers, and check their status.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Connectors",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Connect apps and tool servers, and check their status.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
               "name": "Copy latest response Copy the latest assistant response.",
               "states": [],
               "children": [
@@ -145,6 +217,74 @@
                   "name": "Delete this chat after you confirm.",
                   "states": [],
                   "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open in editor Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open in editor",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle Environment Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle Environment",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             },
@@ -245,6 +385,59 @@
             },
             {
               "role": "option",
+              "name": "Connect a provider Open provider connections.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Connect a provider",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open provider connections.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Sign out of a provider Unavailable: There is no authenticated provider to sign out.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Sign out of a provider",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "There is no authenticated provider to sign out.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
               "name": "Choose model Open the current model selector.",
               "states": [],
               "children": [
@@ -302,6 +495,131 @@
             },
             {
               "role": "option",
+              "name": "Manage providers Review providers and model catalogs.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Manage providers",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review providers and model catalogs.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle Quick View Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle Quick View",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Search chats Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Search chats",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Open code review Open the workspace Review destination.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open code review",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open the workspace Review destination.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Session details Review stored details for this Aiden chat.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Session details",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Review stored details for this Aiden chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
               "name": "Open Settings Open Aiden settings.",
               "states": [],
               "children": [
@@ -316,6 +634,127 @@
                   "name": "Open Aiden settings.",
                   "states": [],
                   "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle sidebar Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle sidebar",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Manage skills Open configured and discovered skills.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Manage skills",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Open configured and discovered skills.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Toggle terminal Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Toggle terminal",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Change appearance Unavailable: This app action is unavailable right now.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Change appearance",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This app action is unavailable right now.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             },

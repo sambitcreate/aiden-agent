@@ -159,6 +159,7 @@ fn seeded_provider_is_loopback_with_images_and_tools() {
     assert_eq!(provider["supportsTools"], true);
 }
 
+/// ts: computer_shell running as the desktop user instead of aiden-bot fails the run
 /// Rust-only: fails acceptance if computer_shell runs as lume instead of aiden-bot
 #[test]
 fn a_shell_that_runs_as_the_admin_user_or_off_linux_fails_the_run() {

@@ -18,17 +18,12 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { SettingsPageHeading } from "./settings-page";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { LIST_SEARCH_THRESHOLD, ListSearchField } from "../list-search-field";
 import { FolderGit2, Plus, Trash2 } from "lucide-react";
-import { skillsApi } from "../../lib/ipc";
-import {
-  queryKeys,
-  useDiscoveredSkills,
-  useSkills,
-  useWorkspaces,
-  useSettings,
-} from "../../lib/queries";
+import { skillsApi } from "../../lib/ipc-settings";
+import { queryKeys, useDiscoveredSkills, useWorkspaces, useSettings } from "../../lib/queries";
+import { useSkills } from "../../lib/queries-settings";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import type { Skill } from "../../lib/types";
 import { resolveSkillCatalogWorkspaceId } from "../../lib/skill-catalog-workspace";
@@ -56,7 +51,7 @@ export function SkillsSettings() {
   const qc = useQueryClient();
   const skills = useSkills();
   const settings = useSettings();
-  const { saving: globalSaving, save: saveGlobal } = useSettingsSave({ guard: "state" });
+  const globalSave = useSettingsSave();
   const globallyEnabled = settings.data?.skillsEnabled !== false;
   const [editing, setEditing] = React.useState<Skill | null>(null);
   const [removing, setRemoving] = React.useState<Skill | null>(null);
@@ -72,7 +67,7 @@ export function SkillsSettings() {
     ]);
 
   const setGlobalEnabled = (enabled: boolean) =>
-    saveGlobal({ skillsEnabled: enabled }, "Couldn’t update skills settings.", {
+    globalSave.save({ skillsEnabled: enabled }, "Couldn’t update skills settings.", {
       afterSave: invalidate,
     });
 
@@ -101,32 +96,39 @@ export function SkillsSettings() {
 
   return (
     <div>
-      <SettingsPageHeading
-        title="Skills"
-        description="Reusable instruction sets the assistant can invoke as tools when a task matches."
-        actions={
-          <Button
-            className="shrink-0"
-            variant="filled"
-            size="small"
-            onClick={() => setEditing(newSkill())}
-          >
-            <Plus className="size-4" />
-            New skill
-          </Button>
-        }
-      />
+      <div className="mb-5 flex items-center justify-between gap-4 px-1">
+        <Text as="h2" variant="heading2">
+          Skills
+        </Text>
+        <Button
+          className="shrink-0"
+          variant="filled"
+          size="small"
+          onClick={() => setEditing(newSkill())}
+        >
+          <Plus className="size-4" />
+          New skill
+        </Button>
+      </div>
+
+      <SettingsSaveBanner save={globalSave} className="mb-4" />
 
       <FieldSet>
         <Field
           label="Use skills globally"
-          description="Allow configured and discovered skills in chats, Bots, Telegram, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept."
+          hint={
+            <InfoHint topic="using skills globally">
+              Saved skills and individual choices are kept when turned off.
+            </InfoHint>
+          }
+          description="Allow skills in chats, Bots, and scheduled tasks. Turning this off stops active replies."
           orientation="horizontal"
         >
           <Switch
             aria-label="Use skills globally"
             checked={globallyEnabled}
-            disabled={globalSaving || !settings.data}
+            disabled={!settings.data}
+            aria-busy={globalSave.saving}
             onCheckedChange={setGlobalEnabled}
           />
         </Field>
@@ -149,7 +151,12 @@ export function SkillsSettings() {
               {i > 0 ? <Separator className="mx-4 w-auto" /> : null}
               <div className="flex items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <Text variant="strong" truncate title={s.name || "Untitled skill"} className="block">
+                  <Text
+                    variant="strong"
+                    truncate
+                    title={s.name || "Untitled skill"}
+                    className="block"
+                  >
                     {s.name || "Untitled skill"}
                   </Text>
                   <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
@@ -185,7 +192,9 @@ export function SkillsSettings() {
           title="Built-in and discovered skills"
           hint={
             <InfoHint topic="discovered skills">
-              Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents, .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code plugins named plugin:name.
+              Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents,
+              .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code
+              plugins named plugin:name.
             </InfoHint>
           }
           action={

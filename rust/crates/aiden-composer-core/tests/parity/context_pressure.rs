@@ -213,8 +213,7 @@ fn a_prompt_cache_window_survives_parsing_and_a_malformed_one_is_dropped_without
     }
 }
 
-/// rust-only: v0.75.0 context-pressure.test.ts: optional compacted boolean round-trips, stays
-/// backward-compatible when absent, and rejects non-booleans
+/// ts: optional compacted boolean round-trips, stays backward-compatible when absent, and rejects non-booleans
 #[test]
 fn optional_compacted_boolean_round_trips_and_rejects_non_booleans() {
     let without = parse_chat_context_pressure(&pressure()).unwrap();

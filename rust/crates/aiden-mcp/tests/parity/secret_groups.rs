@@ -3,6 +3,8 @@
 //!
 //! The registry is process-wide and these tests run in parallel, so each uses its own server id
 //! and its own secret values.
+//!
+//! port-of: main/services/subagents/subagent-mcp-credential-core.test.ts
 
 use std::collections::BTreeMap;
 
@@ -107,7 +109,7 @@ fn rotated_oauth_tokens_replace_the_retired_ones() {
     clear_mcp_server_registered_secrets(id);
 }
 
-// rust-only: main's "extractMcpServerSecrets extracts secret env vars, headers, URL credentials, and OAuth tokens while excluding OS profile vars"
+/// ts: extractMcpServerSecrets extracts secret env vars, headers, URL credentials, and OAuth tokens while excluding OS profile vars
 #[test]
 fn server_secrets_come_from_env_headers_urls_and_oauth_tokens_but_not_os_profile_vars() {
     let env = McpServer::from_value(&json!({ "id": "env", "transport": "stdio", "env": {
@@ -150,7 +152,7 @@ fn server_secrets_come_from_env_headers_urls_and_oauth_tokens_but_not_os_profile
     assert_eq!(values, ["oauth-access-4444", "oauth-refresh-5555"]);
 }
 
-// rust-only: main's "only secret-intent MCP config values register so ordinary prose stays intact"
+/// ts: only secret-intent MCP config values register so ordinary prose stays intact
 #[test]
 fn only_secret_intent_config_values_register_so_ordinary_prose_stays_intact() {
     let config: Value = json!({

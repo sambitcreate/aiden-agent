@@ -65,6 +65,7 @@ import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AidenChatTest {
     @Test
     fun adjacentRecordingAndImageKeepCallOrder() {
@@ -1039,9 +1040,12 @@ class AidenChatTest {
             "\"timestamp\":\"2026-10-05T10:00:00Z\",\"type\":\"agents_update\",\"terminal\":false,\"payload\":$roster}\n\n"
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private val macRunJson by lazy { Json(json) { explicitNulls = false } }
+
     /** A run the Mac started: its opening replay, then a connection that stays open. */
     private fun macRunRoute(path: String): MockResponse? = when (path) {
-        "/chats/chat-mac" -> MockResponse().setBody(Json(json) { explicitNulls = false }.encodeToString(foreignRunChat()))
+        "/chats/chat-mac" -> MockResponse().setBody(macRunJson.encodeToString(foreignRunChat()))
         "/runs/run-mac/events" -> runFeed("").setHeadersDelay(5, TimeUnit.SECONDS)
         else -> null
     }
@@ -4029,7 +4033,7 @@ class AidenChatTest {
         assertTrue(resolved!!.canRespond)
         assertTrue(resolved.hasRequiredWriteCapability)
         assertFalse(resolved.hostCanAllow)
-        assertFalse(resolved!!.canAllow)
+        assertFalse(resolved.canAllow)
 
         assertNull(AidenPendingApprovalResolution.resolve(null, "stream-1", "chat-1", now = now))
         assertNull(AidenPendingApprovalResolution.resolve(valid, "stream-2", "chat-1", now = now))

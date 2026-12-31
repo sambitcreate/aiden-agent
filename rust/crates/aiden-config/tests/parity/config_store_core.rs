@@ -242,7 +242,7 @@ fn launching_the_app_does_not_destroy_a_portable_file_with_a_json_typo() {
     assert!(!store.writable());
 }
 
-/// rust-only: managedWorktree preserves sourceWorkspaceId and parses legacy records without it
+/// ts: managedWorktree preserves sourceWorkspaceId and parses legacy records without it
 #[test]
 fn a_managed_worktree_keeps_its_source_workspace_id_and_legacy_records_read_without_one() {
     let (base, store) = harness(None);

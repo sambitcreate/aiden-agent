@@ -352,7 +352,7 @@ async fn within<F: std::future::Future>(future: F, ms: u64) -> Option<F::Output>
     tokio::time::timeout(Duration::from_millis(ms), future).await.ok()
 }
 
-/// ts: the run a call serves decides how long it waits for Give back, and a routine or Telegram run waits once across both tools
+/// ts: the run a call serves decides how long it waits for Give back, and an unattended run waits once across both tools
 #[tokio::test]
 async fn the_run_a_call_serves_decides_how_long_it_waits_for_give_back_and_a_routine_or_telegram_run_waits_once_across_both_tools()
  {

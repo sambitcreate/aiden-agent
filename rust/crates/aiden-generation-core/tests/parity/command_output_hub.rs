@@ -1,4 +1,6 @@
 //! rust-only: the cases of `main/services/command-output-hub.test.ts` as of main #1157.
+//!
+//! port-of: main/services/command-output-hub.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -39,7 +41,7 @@ fn stats(live: usize, finished: usize, subscribers: usize) -> CommandOutputHubSt
     CommandOutputHubStats { live, finished, subscribers }
 }
 
-// rust-only: main's "unsubscribed running commands buffer bounded tails and emit zero frames"
+/// ts: unsubscribed running commands buffer bounded tails and emit zero frames
 #[test]
 fn a_command_that_nobody_watches_is_kept_and_sends_nothing() {
     let hub = CommandOutputHub::default();
@@ -51,7 +53,7 @@ fn a_command_that_nobody_watches_is_kept_and_sends_nothing() {
     assert_eq!(hub.stats(), stats(1, 0, 0));
 }
 
-// rust-only: main's "subscribing delivers immediate bounded replace frame then coalesces appends on interval"
+/// ts: subscribing delivers immediate bounded replace frame then coalesces appends on interval
 #[test]
 fn a_panel_opens_with_the_tail_and_then_gets_joined_pieces() {
     let hub = CommandOutputHub::default();
@@ -89,7 +91,7 @@ fn a_panel_opens_with_the_tail_and_then_gets_joined_pieces() {
     assert_eq!(panel.seen().len(), 2);
 }
 
-// rust-only: main's "command output redacts env secrets, tokens, URL credentials, and multiline PEM blocks BEFORE truncation and emission"
+/// ts: command output redacts env secrets, tokens, URL credentials, and multiline PEM blocks BEFORE truncation and emission
 #[test]
 fn secrets_are_masked_before_the_tail_is_cut_or_sent() {
     let hub = CommandOutputHub::new(CommandOutputHubOptions { max_tail_bytes: 128, ..Default::default() });
@@ -128,7 +130,7 @@ fn secrets_are_masked_before_the_tail_is_cut_or_sent() {
     assert!(snapshot.text.len() <= 128);
 }
 
-// rust-only: main's "split-chunk bare token triggers retroactive redaction rewrite without leaking or faking truncation"
+/// ts: split-chunk bare token triggers retroactive redaction rewrite without leaking or faking truncation
 #[test]
 fn a_token_that_arrives_in_two_pieces_is_replaced() {
     let hub = CommandOutputHub::default();
@@ -151,7 +153,7 @@ fn a_token_that_arrives_in_two_pieces_is_replaced() {
     assert_eq!(snapshot.text, "found [REDACTED]\nfound [REDACTED]\n");
 }
 
-// rust-only: main's "flooding above 16 KiB triggers replace frame with truncated: true and applies 500 ms backoff"
+/// ts: flooding above 16 KiB triggers replace frame with truncated: true and applies 500 ms backoff
 #[test]
 fn a_flood_is_sent_as_the_whole_tail_and_slows_the_next_frame() {
     assert_eq!(MAX_COMMAND_TAIL_BYTES, 64 * 1024);
@@ -183,7 +185,7 @@ fn a_flood_is_sent_as_the_whole_tail_and_slows_the_next_frame() {
     assert_eq!((kind, text.len(), truncated, finished), (Replace, 32 * 1024, true, true));
 }
 
-// rust-only: main's "multiple subscribers in the same document do not collide and clean up independently or by owner"
+/// ts: multiple subscribers in the same document do not collide and clean up independently or by owner
 #[test]
 fn two_panels_of_one_window_are_independent() {
     let hub = CommandOutputHub::default();
@@ -208,7 +210,7 @@ fn two_panels_of_one_window_are_independent() {
     assert_eq!(hub.stats().subscribers, 0);
 }
 
-// rust-only: main's "LRU eviction notifies live subscribers explicitly and reports evicted vs unavailable without leaking"
+/// ts: LRU eviction notifies live subscribers explicitly and reports evicted vs unavailable without leaking
 #[test]
 fn the_oldest_commands_give_way_and_say_so() {
     assert_eq!((MAX_LIVE_COMMANDS, MAX_FINISHED_COMMANDS), (64, 16));
@@ -247,7 +249,7 @@ fn the_oldest_commands_give_way_and_say_so() {
     assert!(recent.finished);
 }
 
-// rust-only: main's "waiting subscriber settles cleanly when releaseStream ends a generation without begin()"
+/// ts: waiting subscriber settles cleanly when releaseStream ends a generation without begin()
 #[test]
 fn a_panel_that_waits_ends_with_the_generation() {
     let hub = CommandOutputHub::default();
@@ -264,7 +266,7 @@ fn a_panel_that_waits_ends_with_the_generation() {
     assert_eq!(panel.seen(), [(Unavailable, String::new(), false, true)]);
 }
 
-// rust-only: main's "closing a subscribed window removes its subscriber and clears timers"
+/// ts: closing a subscribed window removes its subscriber and clears timers
 #[test]
 fn a_closed_window_gets_nothing_more() {
     let hub = CommandOutputHub::default();
@@ -279,7 +281,7 @@ fn a_closed_window_gets_nothing_more() {
     assert!(panel.seen().is_empty());
 }
 
-// rust-only: main's "rebindOwner and releaseStream clean up old window subscribers and timers"
+/// ts: rebindOwner and releaseStream clean up old window subscribers and timers
 #[test]
 fn another_window_can_take_over_a_running_command() {
     // Entries have no owner in Rust: every window belongs to the same process and user.

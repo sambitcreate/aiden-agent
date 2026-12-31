@@ -1,0 +1,10 @@
+{
+  "id": "k3-konwinski-repo-issue",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-swe",
+  "title": "Localize and fix 3 SQL engine bugs from a symptom-only issue report",
+  "prompt": "This project uses Python 3 standard library only. Read `ISSUE.md` carefully—it reports three user-facing query bugs in the `queryforge` SQL engine without pointing to specific files or lines. All existing tests in `tests/` currently pass (`python3 -m unittest discover -s tests`).\n\nLocalize and fix all three root causes across `queryforge/` so that the reported behaviors (and general edge cases around them) work cleanly while keeping all existing tests passing. Do NOT modify or add files under `tests/`.",
+  "timeoutSec": 360,
+  "verifyTimeoutSec": 60
+}

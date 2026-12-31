@@ -12,16 +12,17 @@ export default defineConfig(({ command }) => {
     assetsInclude: ["**/*.wasm"],
     define: { __APP_DISPLAY_NAME__: JSON.stringify(appDisplayName) },
     build: {
+      target: "chrome134",
       outDir: "build/renderer",
       emptyOutDir: true,
       // Hidden maps: emitted for release symbolication (uploaded as a CI
       // artifact) but never referenced from the shipped bundles, and the
       // packager excludes every *.map file from app.asar.
       sourcemap: "hidden",
-      // The write-pty trampoline is 112 bytes. Vite's default 4kb inline
-      // limit would emit it as a data: URL; Chromium then fetches that URL
-      // under CSP connect-src 'self', which fails. Keep wasm as real files.
-      assetsInlineLimit: (filePath) => (filePath.endsWith(".wasm") ? false : undefined),
+      // Emit every asset (including small SVGs and the write-pty .wasm trampoline)
+      // as a separate file rather than base64 data: URIs so CSS/JS chunks stay
+      // lean and Chromium CSP connect-src 'self' never blocks data: fetches.
+      assetsInlineLimit: 0,
       rollupOptions: {
         input: {
           "main-window": resolve(import.meta.dirname, "main-window.html"),

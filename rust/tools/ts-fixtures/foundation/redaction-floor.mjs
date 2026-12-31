@@ -74,10 +74,10 @@ forms.push(
 // Names that only the filter of saved helper text knows, also in JSON inside a string.
 const savedNames = ["STORAGE_KEY", "anon_key", "otp", "publishable_key", "recovery_codes", "wallet_key", "private_key", "botToken"];
 const savedForms = [
-  (name, value) => `body: {\"${name}\":\"${value}\"}`, (name, value) => `body: {\"${name}\": \"${value} (cut)`,
+  (name, value) => `body: {"${name}":"${value}"}`, (name, value) => `body: {"${name}": "${value} (cut)`,
   (name, value) => `{"a":"${name}:\n  ${value}\nuser: bob"}`, (name, value) => `{"a":"${name}: |\n  ${value}\nuser: bob"}`,
-  (name, value) => `\\\"${name}\\\":\\\"${value}\\\"`, (name, value) => `{\"${name}\":[\"${value}\"]}`,
-  (name, value) => `\`${name}\`: ${value}`, (name, value) => `\`${name}\`: ${value}`, (name, value) => `${name}\: ${value}`,
+  (name, value) => `\\"${name}\\":\\"${value}\\"`, (name, value) => `{"${name}":["${value}"]}`,
+  (name, value) => `\`${name}\`: ${value}`, (name, value) => `\`${name}\`: ${value}`, (name, value) => `${name}: ${value}`,
 ];
 for (const name of savedNames) for (const form of savedForms) forms.push(form(name, "q7Zp0-xW3vN"), form(name, "pferd9"));
 

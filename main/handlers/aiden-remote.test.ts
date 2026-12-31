@@ -35,7 +35,14 @@ test("Remote approval IPC identifiers are bounded and path-safe", () => {
 test("Tailscale takeover IPC accepts only one exact opaque review token", () => {
   const token = "A".repeat(32);
   assert.equal(parseAidenRemoteTakeoverToken(token), token);
-  for (const invalid of [undefined, null, "A".repeat(31), "A".repeat(33), `${"A".repeat(31)}+`, { token }]) {
+  for (const invalid of [
+    undefined,
+    null,
+    "A".repeat(31),
+    "A".repeat(33),
+    `${"A".repeat(31)}+`,
+    { token },
+  ]) {
     assert.throws(() => parseAidenRemoteTakeoverToken(invalid), /invalid/iu);
   }
 });
@@ -43,8 +50,8 @@ test("Tailscale takeover IPC accepts only one exact opaque review token", () => 
 test("Remote approval IPC is bound to the current main-frame document across awaits", async () => {
   const source = await readFile(new URL("./aiden-remote.ts", import.meta.url), "utf8");
   const approvalHandlers = source.slice(
-    source.indexOf('ipcMain.handle("remote:getPendingApproval"'),
-    source.indexOf('ipcMain.handle("remote:setEnabled"'),
+    source.indexOf('"remote:getPendingApproval": {'),
+    source.indexOf('"remote:setEnabled": {'),
   );
   assert.match(approvalHandlers, /rendererDocumentOwner\(/u);
   assert.match(approvalHandlers, /owner\.isDestroyed\(\)/u);
@@ -53,15 +60,15 @@ test("Remote approval IPC is bound to the current main-frame document across awa
 
 test("saved endpoint repair is an explicit IPC action", async () => {
   const source = await readFile(new URL("./aiden-remote.ts", import.meta.url), "utf8");
-  assert.match(source, /ipcMain\.handle\("remote:moveToAvailablePort"/u);
+  assert.match(source, /"remote:moveToAvailablePort": \{/u);
   assert.match(source, /service\.moveToAvailablePort\(\)/u);
 });
 
 test("pairing TLS probe failures resolve as a structured IPC outcome", async () => {
   const source = await readFile(new URL("./aiden-remote.ts", import.meta.url), "utf8");
   const handler = source.slice(
-    source.indexOf('ipcMain.handle("remote:beginPairing"'),
-    source.indexOf('ipcMain.handle("remote:closePairing"'),
+    source.indexOf('"remote:beginPairing": {'),
+    source.indexOf('"remote:closePairing": {'),
   );
   assert.match(handler, /AidenRemoteTlsEndpointError/u);
   assert.match(handler, /ok: false as const/u);
@@ -70,7 +77,10 @@ test("pairing TLS probe failures resolve as a structured IPC outcome", async () 
 
 test("guided setup IPC binds the acknowledgement to its live document and settings", async () => {
   const source = await readFile(new URL("./aiden-remote.ts", import.meta.url), "utf8");
-  const handler = source.slice(source.indexOf('ipcMain.handle("remote:setupPairing"'), source.indexOf('ipcMain.handle("remote:beginPairing"'));
+  const handler = source.slice(
+    source.indexOf('"remote:setupPairing": {'),
+    source.indexOf('"remote:beginPairing": {'),
+  );
   assert.match(handler, /rendererDocumentOwner/u);
   assert.match(handler, /parseAidenRemoteTransport\(transport\)/u);
   assert.match(handler, /typeof review.enabled !== "boolean"/u);
@@ -109,12 +119,21 @@ test("turning Remote on loads the devices handler group so paired devices can re
       captured.set("devices:get-state", () => null);
       return captured;
     },
+    beforeLoad: () => undefined,
   };
   const registered: string[] = [];
   const groupFor = (name: string) =>
-    createLazyIpcGroup(ports, name, ["devices:get-state"], async () => () => {
-      registered.push(name);
-    });
+    createLazyIpcGroup(
+      ports,
+      {
+        name,
+        channels: ["devices:get-state"],
+        policies: { "devices:get-state": "main-window" },
+      },
+      async () => () => {
+        registered.push(name);
+      },
+    );
   const groups = [groupFor("chats"), groupFor("devices")];
 
   await loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: false });
@@ -122,7 +141,11 @@ test("turning Remote on loads the devices handler group so paired devices can re
 
   await loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: true });
   await loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: true });
-  assert.deepEqual(registered, ["devices"], "Only the devices group registers, once, however often Remote is enabled");
+  assert.deepEqual(
+    registered,
+    ["devices"],
+    "Only the devices group registers, once, however often Remote is enabled",
+  );
   assert.equal(groups[1]?.isLoaded(), true);
   assert.equal(groups[0]?.isLoaded(), false);
 });

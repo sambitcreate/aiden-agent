@@ -1,6 +1,8 @@
 //! rust-only: what `run_command` reports while it runs, as of main #1157 (`coding-tools.test.ts`).
 //! `coding_tools.rs` holds the other cases; masking is the hub's (`aiden-generation-core`), so
 //! the case about it is in the desktop's `turns/command_output.rs`, where the tool and the hub meet.
+//!
+//! port-of: main/services/coding-tools.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +12,7 @@ use aiden_tools::bounded_shell::ShellOutputStream;
 use aiden_tools::coding::{CodingToolsOptions, build_coding_tools};
 use aiden_tools::seam::ToolCall;
 
-// rust-only: main's "run_command streams stdout/stderr chunks via onUpdate before exit"
+/// ts: run_command streams stdout/stderr chunks via onUpdate before exit
 #[test]
 fn run_command_reports_both_streams_under_its_call_id() {
     let dir = tempfile::tempdir().unwrap();

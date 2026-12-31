@@ -2,7 +2,7 @@
 // dictation pill. Type-only imports keep this module parser-free so the pill
 // chunk does not pull in the rest of `ipc.ts`.
 
-import type { AppSettings, VoiceProvider } from "./types";
+import type { AppSettings, EngineStatus, LocalVoiceModel, VoiceProvider } from "./types";
 import type { VoiceProviderResolution } from "../shared/voice-provider";
 import type { AnthropicThinkingLevel } from "../shared/anthropic-thinking";
 import type { GoogleThinkingLevel } from "../shared/google-thinking";
@@ -63,8 +63,10 @@ export const settingsApi = {
     invoke<AppSettings>("settings:setGoogleThinking", modelId, level),
   setCodexThinking: (modelId: string, level: CodexThinkingLevel) =>
     invoke<AppSettings>("settings:setCodexThinking", modelId, level),
-  setCompactionModelBudget: (modelKey: string, budget: import("../shared/compaction").CompactionModelBudget | null) =>
-    invoke<AppSettings>("settings:setCompactionModelBudget", modelKey, budget),
+  setCompactionModelBudget: (
+    modelKey: string,
+    budget: import("../shared/compaction").CompactionModelBudget | null,
+  ) => invoke<AppSettings>("settings:setCompactionModelBudget", modelKey, budget),
   setAnthropicThinking: (modelId: string, level: AnthropicThinkingLevel) =>
     invoke<AppSettings>("settings:setAnthropicThinking", modelId, level),
   setProviderThinking: (
@@ -102,7 +104,8 @@ export const voiceApi = {
   localLiveStart: (modelId: string) =>
     invoke<{ sessionId: string; streaming?: boolean } | null>("voice:localLiveStart", modelId),
   /** Native-order PCM16 samples captured since the last push. */
-  localLivePush: (sessionId: string, pcm: ArrayBuffer) => invoke<void>("voice:localLivePush", sessionId, pcm),
+  localLivePush: (sessionId: string, pcm: ArrayBuffer) =>
+    invoke<void>("voice:localLivePush", sessionId, pcm),
   localLiveStop: (sessionId: string) => invoke<void>("voice:localLiveStop", sessionId),
   streamStart: () => invoke<{ sessionId: string }>("voice:streamStart"),
   streamPush: (sessionId: string, pcmBase64: string) =>
@@ -164,7 +167,10 @@ export const dictationHistoryApi = {
   list: () => invoke<DictationHistoryItem[]>("dictation:historyList"),
   /** The saved recording for playback and conversion, or null when none was kept. */
   audio: (id: string) =>
-    invoke<{ bytes: Uint8Array; mimeType: "audio/wav" | "audio/webm" } | null>("dictation:historyAudio", id),
+    invoke<{ bytes: Uint8Array; mimeType: "audio/wav" | "audio/webm" } | null>(
+      "dictation:historyAudio",
+      id,
+    ),
   /**
    * Re-transcribe with the provider resolved now and copy the text. A WebM
    * recording may come with a 16 kHz mono WAV decoded here for providers that
@@ -179,3 +185,22 @@ export const dictationHistoryApi = {
   clear: () => invoke<void>("dictation:historyClear"),
   onChanged: (handler: () => void) => onNotification("dictation:history-changed", handler),
 };
+
+/** On-device (sherpa-onnx / Parakeet) engine + model management. */
+export const localVoiceApi = {
+  status: () => invoke<EngineStatus>("localVoice:status"),
+  /** Preload the on-device model so the first transcription starts faster. */
+  warm: (modelId: string) => invoke<void>("localVoice:warm", modelId),
+  listModels: () => invoke<LocalVoiceModel[]>("localModels:list"),
+  downloadModel: (id: string) => invoke<void>("localModels:download", id),
+  cancelDownload: (id: string) => invoke<boolean>("localModels:cancel", id),
+  deleteModel: (id: string) => invoke<void>("localModels:delete", id),
+};
+
+export interface ModelDownloadProgress {
+  id: string;
+  downloaded: number;
+  total: number;
+  percentage: number;
+  phase: "download" | "verify" | "extract";
+}

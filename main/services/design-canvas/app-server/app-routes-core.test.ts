@@ -17,8 +17,12 @@ import {
   scanTsTokens,
 } from "./app-routes-core.js";
 
-function rows(convention: Parameters<typeof routeFromFile>[0], table: Array<[string, string | null]>): void {
-  for (const [path, expected] of table) assert.equal(routeFromFile(convention, path), expected, `${convention} ${path}`);
+function rows(
+  convention: Parameters<typeof routeFromFile>[0],
+  table: Array<[string, string | null]>,
+): void {
+  for (const [path, expected] of table)
+    assert.equal(routeFromFile(convention, path), expected, `${convention} ${path}`);
 }
 
 test("next-app: page files, groups dropped, private, slots and intercepts skipped", () => {
@@ -82,13 +86,30 @@ test("tanstack (single file): flat dots, index, params, pathless and groups", ()
 });
 
 test("tanstack (whole tree): a layout with children counts once, a leaf route.tsx stays", () => {
-  assert.deepEqual(routesFromFiles("tanstack", ["src/routes/posts.tsx", "src/routes/posts.index.tsx", "src/routes/posts.$postId.tsx"]), [
-    "/posts",
-    "/posts/[postId]",
-  ]);
+  assert.deepEqual(
+    routesFromFiles("tanstack", [
+      "src/routes/posts.tsx",
+      "src/routes/posts.index.tsx",
+      "src/routes/posts.$postId.tsx",
+    ]),
+    ["/posts", "/posts/[postId]"],
+  );
   assert.deepEqual(routesFromFiles("tanstack", ["src/routes/dashboard/route.tsx"]), ["/dashboard"]);
-  assert.deepEqual(routesFromFiles("tanstack", ["src/routes/dashboard/route.tsx", "src/routes/dashboard/stats.tsx"]), ["/dashboard/stats"]);
-  assert.deepEqual(routesFromFiles("tanstack", ["src/routes/__root.tsx", "src/routes/index.tsx", "src/routes/about.tsx"]), ["/", "/about"]);
+  assert.deepEqual(
+    routesFromFiles("tanstack", [
+      "src/routes/dashboard/route.tsx",
+      "src/routes/dashboard/stats.tsx",
+    ]),
+    ["/dashboard/stats"],
+  );
+  assert.deepEqual(
+    routesFromFiles("tanstack", [
+      "src/routes/__root.tsx",
+      "src/routes/index.tsx",
+      "src/routes/about.tsx",
+    ]),
+    ["/", "/about"],
+  );
 });
 
 test("react-router-flat: Remix's documented flat route names", () => {
@@ -107,10 +128,14 @@ test("react-router-flat: Remix's documented flat route names", () => {
     ["app/routes/dashboard/chart.tsx", null],
     ["app/root.tsx", null],
   ]);
-  assert.deepEqual(routesFromFiles("react-router-flat", ["app/routes/concerts.tsx", "app/routes/concerts.$city.tsx", "app/routes/concerts._index.tsx"]), [
-    "/concerts/[city]",
-    "/concerts",
-  ]);
+  assert.deepEqual(
+    routesFromFiles("react-router-flat", [
+      "app/routes/concerts.tsx",
+      "app/routes/concerts.$city.tsx",
+      "app/routes/concerts._index.tsx",
+    ]),
+    ["/concerts/[city]", "/concerts"],
+  );
 });
 
 test("astro: page files, endpoints and _ files skipped", () => {
@@ -143,7 +168,14 @@ test("conventionsFor maps framework ids to conventions, none for the rest", () =
 const values = (tokens: ReturnType<typeof scanTsTokens>) => tokens?.map((token) => token.value);
 
 test("scanTsTokens skips comments and keeps strings whole", () => {
-  assert.deepEqual(values(scanTsTokens('route("a//b", "x.tsx") // route("evil", "y")')), ["route", "(", "a//b", ",", "x.tsx", ")"]);
+  assert.deepEqual(values(scanTsTokens('route("a//b", "x.tsx") // route("evil", "y")')), [
+    "route",
+    "(",
+    "a//b",
+    ",",
+    "x.tsx",
+    ")",
+  ]);
   assert.deepEqual(values(scanTsTokens('/* route("c", "z") */')), []);
   assert.deepEqual(scanTsTokens('"a*/b"'), [{ kind: "str", value: "a*/b" }]);
   assert.deepEqual(scanTsTokens("'it\\'s'"), [{ kind: "str", value: "it's" }]);
@@ -175,7 +207,11 @@ function fastest(run: () => unknown): number {
  * timed as 64 runs (and the result scaled back), so neither side is below the timer's resolution,
  * and both sizes run once first, so neither pays for the first compile.
  */
-function growth(size: number, make: (size: number) => string, read: (text: string) => unknown): number {
+function growth(
+  size: number,
+  make: (size: number) => string,
+  read: (text: string) => unknown,
+): number {
   const small = make(size);
   const large = make(size * 64);
   read(small);
@@ -198,9 +234,17 @@ test("scanTsTokens and the readers stay linear on hostile text", () => {
   // 700 and 44 800: under the 50 000-token cap, so the cap doesn't stop the work early.
   const cases: Array<[string, (size: number) => string, (text: string) => unknown]> = [
     ["scanTsTokens", parens, (text) => scanTsTokens(text, Number.POSITIVE_INFINITY)],
-    ["scanTsTokens, nested templates", (size) => "`${".repeat(size), (text) => scanTsTokens(text, Number.POSITIVE_INFINITY)],
+    [
+      "scanTsTokens, nested templates",
+      (size) => "`${".repeat(size),
+      (text) => scanTsTokens(text, Number.POSITIVE_INFINITY),
+    ],
     ["parseReactRouterConfig", parens, (text) => parseReactRouterConfig(`export default [${text}`)],
-    ["parseTanStackRouteTree", parens, (text) => parseTanStackRouteTree(`export interface FileRoutesByFullPath {${text}`)],
+    [
+      "parseTanStackRouteTree",
+      parens,
+      (text) => parseTanStackRouteTree(`export interface FileRoutesByFullPath {${text}`),
+    ],
   ];
   for (const [name, make, read] of cases) {
     const ratio = growth(700, make, read);
@@ -232,8 +276,19 @@ export interface FileRoutesByTo {
 `;
 
 test("parseTanStackRouteTree reads FileRoutesByFullPath's keys only", () => {
-  assert.deepEqual(parseTanStackRouteTree(ROUTE_TREE), ["/", "/about", "/posts/[postId]", "/posts", "/files/[...splat]"]);
-  assert.equal(parseTanStackRouteTree("/* export interface FileRoutesByFullPath { '/x': 1 } */ export const a = 1"), null);
+  assert.deepEqual(parseTanStackRouteTree(ROUTE_TREE), [
+    "/",
+    "/about",
+    "/posts/[postId]",
+    "/posts",
+    "/files/[...splat]",
+  ]);
+  assert.equal(
+    parseTanStackRouteTree(
+      "/* export interface FileRoutesByFullPath { '/x': 1 } */ export const a = 1",
+    ),
+    null,
+  );
   assert.equal(parseTanStackRouteTree("export const routeTree = {}"), null);
 });
 
@@ -245,27 +300,61 @@ export default [
   ...prefix("blog", [route(":slug", "routes/post.tsx")]),
 ] satisfies RouteConfig;`;
   assert.deepEqual(parseReactRouterConfig(config), { routes: ["/", "/about", "/blog/[slug]"] });
-  assert.deepEqual(parseReactRouterConfig('export default [layout("l.tsx", [prefix("a", [route(":id", "r.tsx")])])];'), {
-    routes: ["/a/[id]"],
-  });
   assert.deepEqual(
-    parseReactRouterConfig('export default [route("dashboard", "d.tsx", { id: "dash" }, [index("i.tsx"), route("settings/:tab?", "s.tsx")]), route("*", "404.tsx")];'),
+    parseReactRouterConfig(
+      'export default [layout("l.tsx", [prefix("a", [route(":id", "r.tsx")])])];',
+    ),
+    {
+      routes: ["/a/[id]"],
+    },
+  );
+  assert.deepEqual(
+    parseReactRouterConfig(
+      'export default [route("dashboard", "d.tsx", { id: "dash" }, [index("i.tsx"), route("settings/:tab?", "s.tsx")]), route("*", "404.tsx")];',
+    ),
     { routes: ["/dashboard", "/dashboard/settings/[[...tab]]", "/[...splat]"] },
   );
 });
 
 test("parseReactRouterConfig: depth cap, flat routes and code it can't read", () => {
-  const nested = (levels: number) => `export default [${'layout("l.tsx", ['.repeat(levels)}index("i.tsx")${"])".repeat(levels)}];`;
+  const nested = (levels: number) =>
+    `export default [${'layout("l.tsx", ['.repeat(levels)}index("i.tsx")${"])".repeat(levels)}];`;
   assert.deepEqual(parseReactRouterConfig(nested(15)), { routes: ["/"] });
   assert.equal(parseReactRouterConfig(nested(17)), null);
-  assert.deepEqual(parseReactRouterConfig('import { flatRoutes } from "@react-router/fs-routes";\nexport default flatRoutes() satisfies RouteConfig;'), {
-    flat: true,
-  });
-  assert.deepEqual(parseReactRouterConfig('export default [route("/", "home.tsx"), ...(await flatRoutes())] satisfies RouteConfig;'), { flat: true, mixed: true });
-  assert.deepEqual(parseReactRouterConfig('export default [...prefix("admin", [...(await flatRoutes())])] satisfies RouteConfig;'), { flat: true, mixed: true });
-  assert.deepEqual(parseReactRouterConfig("export default [...(await flatRoutes())] satisfies RouteConfig;"), { flat: true });
-  assert.equal(parseReactRouterConfig("export default pages.map((page) => route(page, `routes/${page}.tsx`)) satisfies RouteConfig;"), null);
-  assert.equal(parseReactRouterConfig("const routes = [index('a.tsx')];\nexport default routes;"), null);
+  assert.deepEqual(
+    parseReactRouterConfig(
+      'import { flatRoutes } from "@react-router/fs-routes";\nexport default flatRoutes() satisfies RouteConfig;',
+    ),
+    {
+      flat: true,
+    },
+  );
+  assert.deepEqual(
+    parseReactRouterConfig(
+      'export default [route("/", "home.tsx"), ...(await flatRoutes())] satisfies RouteConfig;',
+    ),
+    { flat: true, mixed: true },
+  );
+  assert.deepEqual(
+    parseReactRouterConfig(
+      'export default [...prefix("admin", [...(await flatRoutes())])] satisfies RouteConfig;',
+    ),
+    { flat: true, mixed: true },
+  );
+  assert.deepEqual(
+    parseReactRouterConfig("export default [...(await flatRoutes())] satisfies RouteConfig;"),
+    { flat: true },
+  );
+  assert.equal(
+    parseReactRouterConfig(
+      "export default pages.map((page) => route(page, `routes/${page}.tsx`)) satisfies RouteConfig;",
+    ),
+    null,
+  );
+  assert.equal(
+    parseReactRouterConfig("const routes = [index('a.tsx')];\nexport default routes;"),
+    null,
+  );
   assert.equal(parseReactRouterConfig('export default [route(name, "x.tsx")];'), null);
 });
 
@@ -284,13 +373,27 @@ test("parseReactRouterConfig: code after the default export's literal makes it u
     assert.equal(parseReactRouterConfig(config), null, config);
   }
   // A type annotation, a semicolon or nothing, and the next statement are all fine.
-  assert.deepEqual(parseReactRouterConfig('export default [index("a.tsx")] as RouteConfig'), { routes: ["/"] });
-  assert.deepEqual(parseReactRouterConfig('export default [index("a.tsx")] satisfies Route.Config[]\nexport const x = 1;'), { routes: ["/"] });
-  assert.deepEqual(parseReactRouterConfig("export default await flatRoutes() satisfies RouteConfig;"), { flat: true });
+  assert.deepEqual(parseReactRouterConfig('export default [index("a.tsx")] as RouteConfig'), {
+    routes: ["/"],
+  });
+  assert.deepEqual(
+    parseReactRouterConfig(
+      'export default [index("a.tsx")] satisfies Route.Config[]\nexport const x = 1;',
+    ),
+    { routes: ["/"] },
+  );
+  assert.deepEqual(
+    parseReactRouterConfig("export default await flatRoutes() satisfies RouteConfig;"),
+    { flat: true },
+  );
 });
 
 test("mergeRouteList: / first, then static, then by depth and name", () => {
-  const list = mergeRouteList({ appRoot: ".", framework: "next", discovered: { patterns: ["/blog/[slug]", "/about", "/", "/a/b"], truncated: false } });
+  const list = mergeRouteList({
+    appRoot: ".",
+    framework: "next",
+    discovered: { patterns: ["/blog/[slug]", "/about", "/", "/a/b"], truncated: false },
+  });
   assert.equal(list.source, "discovered");
   assert.equal(list.framework, "next");
   assert.deepEqual(
@@ -319,7 +422,11 @@ test("mergeRouteList: params fill a single-parameter pattern right after it", ()
 });
 
 test("mergeRouteList: config routes replace discovery", () => {
-  const list = mergeRouteList({ appRoot: "web", discovered: { patterns: ["/about"], truncated: true }, config: { routes: ["/", "/pricing"] } });
+  const list = mergeRouteList({
+    appRoot: "web",
+    discovered: { patterns: ["/about"], truncated: true },
+    config: { routes: ["/", "/pricing"] },
+  });
   assert.equal(list.source, "config");
   assert.equal(list.truncated, false);
   assert.deepEqual(

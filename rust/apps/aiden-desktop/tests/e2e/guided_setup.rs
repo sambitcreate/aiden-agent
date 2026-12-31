@@ -5,7 +5,8 @@ use aiden_e2e::{AppHarness, E2E_PROFILE_NAME, Options};
 use aiden_feature_approvals::{Decision, PendingApproval, ReplyState};
 use aiden_feature_onboarding::view::NAME_KEY;
 
-/// ts: onboarding groups connection methods and validates custom setup
+/// ts: onboarding applies live theme on Step 1, organizes 4 provider groups on Step 2, and validates custom setup
+/// rust-only: a case main had until v0.75.0, "onboarding groups connection methods and validates custom setup"
 #[test]
 fn onboarding_groups_connection_methods_and_validates_custom_setup() {
     install_memory_keyring_for_test();
@@ -38,7 +39,8 @@ fn onboarding_groups_connection_methods_and_validates_custom_setup() {
     assert!(app.role("heading", "Connect your AI").is_some(), "returned to Connect your AI");
 }
 
-/// ts: skipping provider setup leaves a route to Providers
+/// ts: skipping provider setup configures starter approvals, persists Get started dismissal, and leaves a route to Providers
+/// rust-only: a case main had until v0.75.0, "skipping provider setup leaves a route to Providers"
 #[test]
 fn skipping_provider_setup_leaves_a_route_to_providers() {
     install_memory_keyring_for_test();
@@ -208,7 +210,7 @@ fn computer_control_respects_platform_support_and_explains_access_before_enablin
     );
 }
 
-/// ts: the feature tour ${botComputers ? "introduces" : "leaves out"} Bot computers on ${host}
+/// ts: Capability Studio ${botComputers ? "introduces" : "leaves out"} Bot computers on ${host}
 #[test]
 fn the_feature_tour_introduces_or_leaves_out_bot_computers_by_host() {
     install_memory_keyring_for_test();
@@ -309,7 +311,7 @@ fn assert_inside(inner: [f32; 4], outer: [f32; 4], what: &str) {
     );
 }
 
-/// ts: feature gallery reveals complete descriptions through keyboard focus at narrow widths
+/// ts: Capability Studio supports search, category filtering, and unclipped always-visible descriptions across widths
 #[test]
 fn feature_gallery_reveals_complete_descriptions_through_keyboard_focus_at_narrow_widths() {
     use aiden_feature_onboarding::gallery::{
@@ -382,7 +384,7 @@ fn model_freedom_renders_platform_accurate_providers_and_classifier_disclosures(
     }
 }
 
-/// ts: feature tour explains image and classifier disclosure on rendered cards
+/// ts: Capability Studio explains image and classifier disclosure on rendered cards at rest
 #[test]
 fn feature_tour_explains_image_and_classifier_disclosure_on_rendered_cards() {
     let mut app = feature_tour(aiden_core::Platform::current());

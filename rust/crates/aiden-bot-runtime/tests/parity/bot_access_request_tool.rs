@@ -680,7 +680,7 @@ async fn whole_mac_offers_allow_once_only() {
     );
 }
 
-/// ts: unattended routine, Telegram, Bot request/reply and joined runs raise issues without cards
+/// ts: unattended routine, Bot request/reply and joined runs raise issues without cards
 #[tokio::test]
 async fn unattended_routine_telegram_bot_request_reply_and_joined_runs_raise_issues_without_cards() {
     for request_ids in [

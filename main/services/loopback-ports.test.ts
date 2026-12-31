@@ -44,11 +44,20 @@ test("an updater feed URL on loopback registers its port, and nothing else does"
   remove();
   assert.equal(aidenLoopbackPorts.has(61_234), false);
 
-  for (const feed of ["https://updates.example.com/feed", "http://10.0.0.2:61235", "http://127.0.0.1", "not a url", ""]) {
+  for (const feed of [
+    "https://updates.example.com/feed",
+    "http://10.0.0.2:61235",
+    "http://127.0.0.1",
+    "not a url",
+    "",
+  ]) {
     registerLoopbackUrlPort(() => feed);
   }
   assert.equal(aidenLoopbackPorts.has(61_235), false);
-  assert.deepEqual([...aidenLoopbackPorts.snapshot()].filter((port) => port === 80 || port === 443), []);
+  assert.deepEqual(
+    [...aidenLoopbackPorts.snapshot()].filter((port) => port === 80 || port === 443),
+    [],
+  );
   assert.doesNotThrow(() =>
     registerLoopbackUrlPort(() => {
       throw new Error("no native updater on this platform");

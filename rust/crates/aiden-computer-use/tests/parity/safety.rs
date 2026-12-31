@@ -911,7 +911,7 @@ fn normalized(args: &Value) -> Value {
     Value::Object(normalize_computer_use_args(args).unwrap())
 }
 
-/// rust-only: #1245: list_windows accepts pid/app filters, list_apps accepts running_only, and key accepts repeat
+/// ts: list_windows accepts pid/app filters, list_apps accepts running_only, and key accepts repeat
 #[test]
 fn list_windows_accepts_filters_list_apps_accepts_running_only_and_key_accepts_repeat() {
     for (input, expected) in [
@@ -958,7 +958,7 @@ fn list_windows_accepts_filters_list_apps_accepts_running_only_and_key_accepts_r
     assert_eq!(err.message, "window_id is not valid for list_windows.");
 }
 
-/// rust-only: #1245: capture validates query, max_depth, and 32-bit pid cap; list_windows validates on_screen_only and pid cap
+/// ts: capture validates query, max_depth, and 32-bit pid cap; list_windows validates on_screen_only and pid cap
 #[test]
 fn capture_validates_query_max_depth_and_the_pid_cap_and_list_windows_validates_on_screen_only() {
     const MAX_PID: i64 = 2_147_483_647;

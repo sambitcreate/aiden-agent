@@ -8,7 +8,8 @@ const files = process.argv.slice(3);
 const optionsFor = (name: string | undefined): RunDesignMdWorkerOptions => {
   if (name === "explicit-execargv") return { execArgv: ["--import", "tsx"] };
   // The positive control: a worker that calls http.request under the trap.
-  if (name === "calls-network") return { workerUrl: new URL("./calls-network.mjs", import.meta.url) };
+  if (name === "calls-network")
+    return { workerUrl: new URL("./calls-network.mjs", import.meta.url) };
   return {};
 };
 const outcomes = [];

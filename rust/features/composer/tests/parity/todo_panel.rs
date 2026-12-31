@@ -125,6 +125,7 @@ fn fail_closed_state_uses_a_floating_warning_chip() {
     assert_eq!(status.info.role, "status", "announced politely");
 }
 
+/// ts: freezes in-progress activity mark when the chat is idle
 /// rust-only (`#1093` UI-29): in-progress activity marks freeze when the chat is idle.
 #[test]
 fn freezes_in_progress_activity_mark_when_the_chat_is_idle() {

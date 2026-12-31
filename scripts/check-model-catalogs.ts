@@ -5,7 +5,10 @@
 
 import { appendFile } from "node:fs/promises";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { isSelectableGoogleCatalogModel, GOOGLE_PROVIDER_ID } from "../renderer/shared/google-provider.ts";
+import {
+  isSelectableGoogleCatalogModel,
+  GOOGLE_PROVIDER_ID,
+} from "../renderer/shared/google-provider.ts";
 import { readBoundedBody } from "../main/shared/bounded-body.ts";
 import {
   AIDEN_PI_CATALOG_USER_AGENT,
@@ -78,11 +81,16 @@ async function main(): Promise<void> {
       ...(await Promise.all(
         batch.map(async (provider) => {
           const live = await fetchLive(provider.id);
-          const bundled = selectable(provider.id, provider.getModels().map((model) => model.id));
+          const bundled = selectable(
+            provider.id,
+            provider.getModels().map((model) => model.id),
+          );
           return checkProviderCatalog(
             provider.id,
             bundled,
-            live.kind === "models" ? { kind: "models", ids: selectable(provider.id, live.ids) } : live,
+            live.kind === "models"
+              ? { kind: "models", ids: selectable(provider.id, live.ids) }
+              : live,
           );
         }),
       )),
@@ -92,13 +100,18 @@ async function main(): Promise<void> {
   process.stdout.write(report.markdown);
   if (process.env.GITHUB_ACTIONS === "true") {
     for (const warning of report.warnings) {
-      process.stdout.write(`::warning title=Model catalog behind::${warning.replace(/\r?\n/gu, " ")}\n`);
+      process.stdout.write(
+        `::warning title=Model catalog behind::${warning.replace(/\r?\n/gu, " ")}\n`,
+      );
     }
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, report.markdown);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, report.markdown);
   }
 }
 
 // Advisory only: a network problem or an outdated list never fails the run.
 main().catch((error: unknown) => {
-  process.stdout.write(`Model catalog check could not run: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stdout.write(
+    `Model catalog check could not run: ${error instanceof Error ? error.message : String(error)}\n`,
+  );
 });

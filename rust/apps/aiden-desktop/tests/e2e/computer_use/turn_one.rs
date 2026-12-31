@@ -1,7 +1,6 @@
 //! port-of: renderer/main/chat-transition.test.tsx
 //!
-//! rust-only: cases that main #1245 added to `renderer/main/chat-transition.test.tsx`; the
-//! TypeScript in this tree does not have them yet.
+//! Cases that main #1245 added to `renderer/main/chat-transition.test.tsx`.
 //!
 //! A chat's first turn keeps its answer and its waiting approval card when the chat's new
 //! workspace arrives, or when Quick Chat hands it to the main window (#1245).
@@ -83,7 +82,7 @@ fn chat_workspace(app: &AppHarness, chat_id: &str) -> Option<String> {
     chat.get("workspaceId").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// rust-only: #1245: first send in a No workspace draft does not detach its own live generation when the new workspace arrives
+/// ts: first send in a No workspace draft does not detach its own live generation when the new workspace arrives
 #[test]
 fn a_no_workspace_first_send_keeps_its_answer_and_its_approval_card_when_the_workspace_arrives() {
     let (mut app, driver) = launched();
@@ -111,7 +110,7 @@ fn a_no_workspace_first_send_keeps_its_answer_and_its_approval_card_when_the_wor
     assert!(result.contains("Finder"), "the answered card still reaches its call: {result}");
 }
 
-/// rust-only: #1245: workspace arriving while isStartingGeneration is true does not detach or abandon the send
+/// ts: workspace arriving while isStartingGeneration is true does not detach or abandon the send
 #[test]
 fn a_workspace_that_arrives_between_save_and_start_does_not_abandon_the_send() {
     let (mut app, _driver) = launched();
@@ -128,7 +127,7 @@ fn a_workspace_that_arrives_between_save_and_start_does_not_abandon_the_send() {
     assert_eq!(turn.state().error, None);
 }
 
-/// rust-only: #1245: Quick Chat handoff with a mismatched active workspace syncs workspace without detaching the handed-off stream
+/// ts: Quick Chat handoff with a mismatched active workspace syncs workspace without detaching the handed-off stream
 #[test]
 fn a_quick_chat_handoff_keeps_the_answer_and_its_approval_card() {
     let (mut app, _driver) = launched();
@@ -178,7 +177,7 @@ fn a_quick_chat_handoff_keeps_the_answer_and_its_approval_card() {
     assert!(!result.contains("denied") && !result.contains("unavailable"), "the answer still counts: {result}");
 }
 
-/// rust-only: #1245: switching chats while chatsApi.setGoal is pending abandons the turn instead of starting a stale generation
+/// ts: switching chats while chatsApi.setGoal is pending abandons the turn instead of starting a stale generation
 #[test]
 fn leaving_a_chat_before_its_goal_is_set_starts_no_answer() {
     let (mut app, _driver) = launched();

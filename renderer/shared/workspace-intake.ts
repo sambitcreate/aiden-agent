@@ -90,7 +90,8 @@ export type ParsedCloneUrl =
 
 const INVALID_URL = "Enter an https:// or SSH repository URL, or owner/repo for GitHub.";
 const REPO_NAME = /^[A-Za-z0-9._-]+$/u;
-const HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/u;
+const HOST =
+  /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/u;
 const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/u;
 const SCP_LIKE = /^([A-Za-z0-9._-]+)@([^:/\s]+):(.+)$/u;
 const SCP_PATH = /^[A-Za-z0-9._~/-]+$/u;
@@ -130,7 +131,7 @@ export function parseCloneUrl(value: unknown): ParsedCloneUrl {
   if (typed.length > WORKSPACE_CLONE_URL_MAX_LENGTH) {
     return { ok: false, reason: "That repository URL is too long." };
   }
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- reject whitespace and control characters in workspace slugs
   if (/[\s\u0000-\u001f\u007f]/u.test(typed)) {
     return { ok: false, reason: "Repository URLs cannot contain spaces or control characters." };
   }

@@ -1,11 +1,22 @@
-import { AIDEN_UI_CATALOG, AIDEN_UI_ICONS, type ListShape, type PropKind } from "../../renderer/shared/aiden-ui/catalog.js";
+import {
+  AIDEN_UI_CATALOG,
+  AIDEN_UI_ICONS,
+  type ListShape,
+  type PropKind,
+} from "../../renderer/shared/aiden-ui/catalog.js";
 import { AIDEN_UI_LIMITS } from "../../renderer/shared/aiden-ui/types.js";
 
 /**
  * On-demand design guidance for inline visuals, returned by the
  * `visualize_guide` tool so the system prompt stays short.
  */
-export const GENERATIVE_UI_GUIDE_MODULES = ["catalog", "design", "html", "charts", "interactive"] as const;
+export const GENERATIVE_UI_GUIDE_MODULES = [
+  "catalog",
+  "design",
+  "html",
+  "charts",
+  "interactive",
+] as const;
 export type GenerativeUiGuideModule = (typeof GENERATIVE_UI_GUIDE_MODULES)[number];
 
 /** The catalog guide's worked example; a test keeps it compiling cleanly. */
@@ -34,8 +45,15 @@ function describeKind(kind: PropKind, list: ListShape | undefined): string {
 function catalogReference(): string {
   return Object.entries(AIDEN_UI_CATALOG)
     .map(([name, entry]) => {
-      const props = Object.entries(entry.props).map(([prop, kind]) => `${prop}: ${describeKind(kind, entry.lists?.[prop])}`);
-      const children = entry.children === "nodes" ? "components" : entry.children === "text" ? "text" : "no children";
+      const props = Object.entries(entry.props).map(
+        ([prop, kind]) => `${prop}: ${describeKind(kind, entry.lists?.[prop])}`,
+      );
+      const children =
+        entry.children === "nodes"
+          ? "components"
+          : entry.children === "text"
+            ? "text"
+            : "no children";
       return `- \`${name}\` — ${props.length ? props.join(", ") : "no props"}; ${children}`;
     })
     .join("\n");
@@ -54,23 +72,23 @@ function catalogGuide(inlineVisuals: boolean): string {
           "- Prefer `render_ui`: it draws with Aiden's own components, looks native, follows the theme, and works without scripts. Use `render_artifact` only for custom drawing or scripting (canvas, simulations, 3D, Plotly).",
         ]
       : []),
-    "- Start with `<Visual title=\"…\">`. Elements are JSX-like and must come from the catalog below. HTML elements, `className`, `style`, and `on…` handlers are dropped and reported back to you.",
-    "- Prop values: `\"text\"`, `{3}`, `{true}`, a bare flag (`stacked`), `{expression}`, or a constant literal like `{[{value:\"a\",label:\"A\"}]}`.",
+    '- Start with `<Visual title="…">`. Elements are JSX-like and must come from the catalog below. HTML elements, `className`, `style`, and `on…` handlers are dropped and reported back to you.',
+    '- Prop values: `"text"`, `{3}`, `{true}`, a bare flag (`stacked`), `{expression}`, or a constant literal like `{[{value:"a",label:"A"}]}`.',
     `- Data: put JSON in \`<Data name="data">{…}</Data>\` and read it as \`$data\`. It holds up to ${AIDEN_UI_LIMITS.dataBytes / 1024} KiB. Keep numbers in data and let the components format them.`,
-    "- Expressions: `$name`, `$a.b`, `$a[$key]`, literals, `+` (adds numbers, joins text), `== != < <= > >=`, `&& || !`, `test ? a : b`, and `fmt(value, \"currency\"|\"percent\"|\"number\"|\"date\")`, `len(x)`, `sum(list, \"field\")`, `max(list, \"field\")`, `min(…)`, `round(x, digits)`, `filter(list, \"field\", value)`, `sort(list, \"field\", \"asc\"|\"desc\")`. There is no `-`, `*`, `/`, method call, or arrow function: precompute values into data.",
-    "- Local state: declare keys in `<Visual state={{tab: \"a\"}}>`, bind inputs with `bind=\"tab\"`, and change state with `action={setState(\"tab\", \"b\")}`. Show parts conditionally with `<If test={$tab == \"a\"}>` and repeat with `<Each in={$data.rows} as=\"row\">…{$row.name}…</Each>`.",
+    '- Expressions: `$name`, `$a.b`, `$a[$key]`, literals, `+` (adds numbers, joins text), `== != < <= > >=`, `&& || !`, `test ? a : b`, and `fmt(value, "currency"|"percent"|"number"|"date")`, `len(x)`, `sum(list, "field")`, `max(list, "field")`, `min(…)`, `round(x, digits)`, `filter(list, "field", value)`, `sort(list, "field", "asc"|"desc")`. There is no `-`, `*`, `/`, method call, or arrow function: precompute values into data.',
+    '- Local state: declare keys in `<Visual state={{tab: "a"}}>`, bind inputs with `bind="tab"`, and change state with `action={setState("tab", "b")}`. Show parts conditionally with `<If test={$tab == "a"}>` and repeat with `<Each in={$data.rows} as="row">…{$row.name}…</Each>`.',
     inlineVisuals
-      ? "- Actions: `sendPrompt(\"…\")` sends a visible follow-up message as the user (phrase it as their message), `setState`, `openUrl(\"https://…\")` (Aiden asks before opening), `copy(\"…\")`."
-      : "- Actions: `sendPrompt(\"…\")` asks Aiden in the chat beside the page (phrase it as the person's message), `compose(\"…\")` puts text in the composer for the person to edit and send, `run(\"actionName\", value…)` runs one of the page's declared actions, `setState`, `openUrl(\"https://…\")` (Aiden asks before opening), `copy(\"…\")`.",
+      ? '- Actions: `sendPrompt("…")` sends a visible follow-up message as the user (phrase it as their message), `setState`, `openUrl("https://…")` (Aiden asks before opening), `copy("…")`.'
+      : '- Actions: `sendPrompt("…")` asks Aiden in the chat beside the page (phrase it as the person\'s message), `compose("…")` puts text in the composer for the person to edit and send, `run("actionName", value…)` runs one of the page\'s declared actions, `setState`, `openUrl("https://…")` (Aiden asks before opening), `copy("…")`.',
     ...(inlineVisuals
       ? [
-          "- Width: `layout` defaults to the reading column (about 690px); pass `layout: \"wide\"` (before `markup`) to span the chat pane for dashboards and wide tables. Everything reflows with the window.",
+          '- Width: `layout` defaults to the reading column (about 690px); pass `layout: "wide"` (before `markup`) to span the chat pane for dashboards and wide tables. Everything reflows with the window.',
         ]
       : [
-          "- Width: a page is a reading column by default; pass `layout: \"wide\"` to workspace_artifact for dashboards and wide tables. Everything reflows with the window.",
+          '- Width: a page is a reading column by default; pass `layout: "wide"` to workspace_artifact for dashboards and wide tables. Everything reflows with the window.',
         ]),
     inlineVisuals
-      ? "- Keep it compact, sentence case, and keep the takeaway in your prose too. Repairs Aiden made come back in the tool result: if one changed what you meant, redraw with the same title, which replaces the visual in place. For a small fix, redraw with edits (exact { old, new } replacements of the markup you last drew) instead of the whole markup."
+      ? "- Keep it compact, sentence case, and keep the takeaway in your prose too. Repairs Aiden made come back in the tool result: if one changed what you meant, redraw with the same title, which replaces the visual in place. For a small fix, redraw with edits (exact { old, new } replacements of the markup you last drew) instead of the whole markup. To check a complex visual, call `preview_visual` with its title once: it returns a picture and the measured height. Fix what it shows with one redraw; do not preview again and again."
       : "- Keep it compact and sentence case. Repairs Aiden made come back in the tool result: if one changed what you meant, save the page again with workspace_artifact operation update and the page's id.",
     "",
     "Components:",
@@ -91,7 +109,8 @@ const MODULES: Record<Exclude<GenerativeUiGuideModule, "catalog">, string> = {
 - Width: by default a visual fills the reading column (about 690px, narrower in small windows). Pass \`layout: "wide"\` (before \`html\`, so the draft streams at the right width) to span the chat pane instead (up to about 1280px) for dashboards, UI mockups, multi-panel layouts, and wide tables. Width follows the window in both, so lay out with flex/grid and percentages, never a fixed page width, and cap text line lengths yourself in wide visuals.
 - Use Aiden's kit classes so the visual matches the app: \`.aiden-card\` (borderless surface), \`.aiden-stack\` / \`.aiden-row\` / \`.aiden-grid\` (layout), \`.aiden-stat\` with \`.aiden-stat-label\` and \`.aiden-stat-value\`, \`.aiden-table\`, \`.aiden-badge\` (neutral) or \`.aiden-badge[data-color=green|red|blue|warning]\`, \`.aiden-callout[data-color=…]\`, \`.aiden-btn\` (neutral) or \`.aiden-btn[data-variant=accent|muted|transparent|destructive]\`, \`.aiden-tabs\` with \`[role=tab][aria-selected]\`, \`.aiden-input\`, \`.aiden-muted\`.
 - Use theme tokens instead of hard-coded colors: \`var(--text-primary)\`, \`var(--text-secondary)\`, \`var(--surface-well)\`, \`var(--accent)\`, \`var(--status-green)\` and their \`-surface\` fills, \`var(--chart-1)\` … \`var(--chart-8)\` for series. They follow light and dark mode live.
-- Keep it compact (usually under ~600px tall), use sentence case, and never put essential information only in color.`,
+- Keep it compact (usually under ~600px tall), use sentence case, and never put essential information only in color.
+- To check a complex visual (custom layout, canvas, many parts), call \`preview_visual\` with its title once after drawing it: it returns a picture, the measured height and any errors its page logged. Fix what it shows with one redraw under the same title; do not preview again and again.`,
   html: `## HTML structure
 - Send an HTML fragment, not a full page: one root element, then an inline \`<style>\`, the markup, and an inline \`<script>\` last.
 - No network: no CDN scripts, fonts, images, or fetch calls. Chart.js (\`Chart\`), Plotly (\`Plotly\`), and KaTeX (\`katex\`) are already loaded.
@@ -110,7 +129,9 @@ const MODULES: Record<Exclude<GenerativeUiGuideModule, "catalog">, string> = {
 };
 
 export function isGenerativeUiGuideModule(value: unknown): value is GenerativeUiGuideModule {
-  return typeof value === "string" && (GENERATIVE_UI_GUIDE_MODULES as readonly string[]).includes(value);
+  return (
+    typeof value === "string" && (GENERATIVE_UI_GUIDE_MODULES as readonly string[]).includes(value)
+  );
 }
 
 export interface GenerativeUiGuideOptions {
@@ -124,7 +145,9 @@ export function generativeUiGuide(
 ): string {
   const inlineVisuals = options.inlineVisuals !== false;
   const unique = GENERATIVE_UI_GUIDE_MODULES.filter((module) => modules.includes(module));
-  return unique.map((module) => (module === "catalog" ? catalogGuide(inlineVisuals) : MODULES[module])).join("\n\n");
+  return unique
+    .map((module) => (module === "catalog" ? catalogGuide(inlineVisuals) : MODULES[module]))
+    .join("\n\n");
 }
 
 /**
@@ -142,7 +165,8 @@ export function visualizeGuideLoadNotes(
   const unique = GENERATIVE_UI_GUIDE_MODULES.filter((module) => modules.includes(module));
   return unique.map((module) => ({
     key: `visualize_guide:${module}:${module === "catalog" && !inlineVisuals ? "pages" : "visuals"}`,
-    heading: "Their guide follows. You have read it now, so do not call visualize_guide for these parts.",
+    heading:
+      "Their guide follows. You have read it now, so do not call visualize_guide for these parts.",
     text: () => generativeUiGuide([module], { inlineVisuals }),
   }));
 }

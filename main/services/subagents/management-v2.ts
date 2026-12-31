@@ -1,3 +1,4 @@
+import type { SubagentManagementRequestV2 } from "../../../renderer/shared/subagent-management-v2.js";
 import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
 import { hasExactKeys, isRecord } from "../../shared/guards.js";
 import { SUBAGENT_AUTHORITY_VERSION } from "./authority-v2.js";
@@ -6,12 +7,7 @@ import { normalizeSubagentModelText } from "./model-text.js";
 export const MAX_SUBAGENT_MANAGEMENT_WAIT_MS = 30_000;
 export const MAX_SUBAGENT_STEERING_CHARS = 8_000;
 
-export type SubagentManagementRequestV2 =
-  | { version: 2; action: "status" | "stop" | "retry" | "detach"; runId: string }
-  | { version: 2; action: "wait"; runId: string; timeoutMs: number }
-  | { version: 2; action: "steer" | "resume"; runId: string; instruction: string }
-  | { version: 2; action: "discard_worktree"; runId: string; confirmed: true }
-  | { version: 2; action: "resume_workflow"; workflowId: string };
+export type { SubagentManagementRequestV2 };
 
 function base(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || value.version !== SUBAGENT_AUTHORITY_VERSION) {

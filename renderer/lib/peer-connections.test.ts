@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createHostFreezeNoticeTracker,
   mergePeerHostStatus,
   mintPeerPairingAttemptId,
   peerDiscoveredRows,
+  peerHostFreezeNotice,
   peerHostPresentation,
   peerLocalNameError,
   peerPairingOutcomeCopy,
@@ -30,7 +32,11 @@ function host(overrides: Partial<PeerHostView> = {}): PeerHostView {
   };
 }
 
-function status(state: PeerSupervisorState, generation = 1, hostId = "install_studio"): PeerHostStatus {
+function status(
+  state: PeerSupervisorState,
+  generation = 1,
+  hostId = "install_studio",
+): PeerHostStatus {
   return { hostId, generation, state, feed: "off", stale: false };
 }
 
@@ -66,16 +72,27 @@ test("only re-pairing is offered once access was revoked or the identity changed
     assert.equal(view.needsRepair, true);
     assert.equal(view.canReconnect, false, reason);
   }
-  const protocol = peerHostPresentation(host(), status({ kind: "blocked", reason: "protocol" }), NOW);
+  const protocol = peerHostPresentation(
+    host(),
+    status({ kind: "blocked", reason: "protocol" }),
+    NOW,
+  );
   assert.equal(protocol.needsRepair, false, "a version mismatch is fixed by updating, not pairing");
   assert.equal(protocol.canReconnect, true);
 });
 
 test("before the first status, the registry state decides and a live status overrides it", () => {
   assert.equal(peerHostPresentation(host({ state: "connected" }), undefined, NOW).tone, "green");
-  assert.equal(peerHostPresentation(host({ state: "unavailable" }), undefined, NOW).canReconnect, true);
   assert.equal(
-    peerHostPresentation(host({ state: "connected" }), status({ kind: "connecting", attempt: 1 }), NOW).label,
+    peerHostPresentation(host({ state: "unavailable" }), undefined, NOW).canReconnect,
+    true,
+  );
+  assert.equal(
+    peerHostPresentation(
+      host({ state: "connected" }),
+      status({ kind: "connecting", attempt: 1 }),
+      NOW,
+    ).label,
     "Connecting",
   );
 });
@@ -88,12 +105,16 @@ test("status broadcasts never move a host back to an older generation", () => {
   let statuses = mergePeerHostStatus(undefined, newer);
   statuses = mergePeerHostStatus(statuses, older);
   statuses = mergePeerHostStatus(statuses, other);
-  assert.equal(statuses.find((entry) => entry.hostId === "install_studio")?.state.kind, "connected");
+  assert.equal(
+    statuses.find((entry) => entry.hostId === "install_studio")?.state.kind,
+    "connected",
+  );
   assert.equal(statuses.length, 2);
 
   const later = status({ kind: "blocked", reason: "auth" }, 6);
   assert.equal(
-    mergePeerHostStatus(statuses, later).find((entry) => entry.hostId === "install_studio")?.state.kind,
+    mergePeerHostStatus(statuses, later).find((entry) => entry.hostId === "install_studio")?.state
+      .kind,
     "blocked",
   );
 });
@@ -115,15 +136,27 @@ test("a cancelled attempt needs no message and every other ending explains itsel
   assert.match(peerPairingOutcomeCopy({ status: "closed" })?.message ?? "", /setup code/u);
   assert.match(peerPairingOutcomeCopy({ status: "unsupported" })?.message ?? "", /setup code/u);
   assert.equal(
-    peerPairingOutcomeCopy({ status: "failed", message: "A different device answered this request." })?.message,
+    peerPairingOutcomeCopy({
+      status: "failed",
+      message: "A different device answered this request.",
+    })?.message,
     "A different device answered this request.",
   );
 });
 
 test("a rate limit names a readable wait", () => {
-  assert.match(peerPairingOutcomeCopy({ status: "rate_limited", retryAfterSeconds: 1 })?.message ?? "", /1 second\./u);
-  assert.match(peerPairingOutcomeCopy({ status: "rate_limited", retryAfterSeconds: 45 })?.message ?? "", /45 seconds/u);
-  assert.match(peerPairingOutcomeCopy({ status: "rate_limited", retryAfterSeconds: 90 })?.message ?? "", /2 minutes/u);
+  assert.match(
+    peerPairingOutcomeCopy({ status: "rate_limited", retryAfterSeconds: 1 })?.message ?? "",
+    /1 second\./u,
+  );
+  assert.match(
+    peerPairingOutcomeCopy({ status: "rate_limited", retryAfterSeconds: 45 })?.message ?? "",
+    /45 seconds/u,
+  );
+  assert.match(
+    peerPairingOutcomeCopy({ status: "rate_limited", retryAfterSeconds: 90 })?.message ?? "",
+    /2 minutes/u,
+  );
 });
 
 test("discovered devices offer a request only when it can be answered, and never pair twice", () => {
@@ -173,13 +206,20 @@ test("attempt IDs are fresh and accepted by main", () => {
   assert.notEqual(mintPeerPairingAttemptId(), first);
 });
 
-
 test("connection recovery names the failing step and suggests actions for the route it could have used", () => {
   const backoff = status({ kind: "backoff", attempt: 2, retryAt: NOW + 5_000 });
-  const dns = peerHostPresentation(host({ activeRouteKind: "tailscale" }), { ...backoff, failure: "dns" }, NOW);
+  const dns = peerHostPresentation(
+    host({ activeRouteKind: "tailscale" }),
+    { ...backoff, failure: "dns" },
+    NOW,
+  );
   assert.match(dns.detail!, /resolve.*address/);
   assert.match(dns.detail!, /Tailscale.*same tailnet/);
-  const network = peerHostPresentation(host({ activeRouteKind: "lan" }), { ...backoff, failure: "network" }, NOW);
+  const network = peerHostPresentation(
+    host({ activeRouteKind: "lan" }),
+    { ...backoff, failure: "network" },
+    NOW,
+  );
   assert.match(network.detail!, /no network route/);
   assert.match(network.detail!, /Local Network permission/);
   const refused = peerHostPresentation(host(), { ...backoff, failure: "refused" }, NOW);
@@ -197,4 +237,120 @@ test("connection recovery names the failing step and suggests actions for the ro
   const mixed = peerHostPresentation(twoRoutes, { ...backoff, failure: "network" }, NOW);
   assert.match(mixed.detail!, /same network or Tailscale/);
   assert.doesNotMatch(mixed.detail!, /Local Network permission|same tailnet/);
+});
+
+test("host freeze notice distinguishes CPU overload from a busy Aiden main process and enforces 5-minute freshness", () => {
+  const studio = host({ id: "install_studio", name: "Studio Mac" });
+  const overload = peerHostFreezeNotice(
+    studio,
+    {
+      detectedAt: new Date(NOW - 30_000).toISOString(),
+      durationMs: 6_400,
+      loadAverage: 10.5,
+      cpuCount: 8,
+    },
+    NOW,
+  );
+  assert.ok(overload);
+  assert.equal(overload.cause, "cpu_overload");
+  assert.equal(overload.key, `install_studio:${new Date(NOW - 30_000).toISOString()}`);
+  assert.match(overload.description, /6\.4 seconds/u);
+  assert.match(overload.description, /CPU was overloaded/u);
+
+  const busy = peerHostFreezeNotice(
+    studio,
+    {
+      detectedAt: new Date(NOW - 10_000).toISOString(),
+      durationMs: 5_500,
+      loadAverage: 2.1,
+      cpuCount: 8,
+    },
+    NOW,
+  );
+  assert.ok(busy);
+  assert.equal(busy.cause, "main_process_busy");
+  assert.match(busy.description, /Aiden main process was busy/u);
+
+  // Omitted loadAverage (e.g. Windows) falls back to main_process_busy without bogus zero load.
+  const windows = peerHostFreezeNotice(
+    studio,
+    {
+      detectedAt: new Date(NOW - 10_000).toISOString(),
+      durationMs: 5_200,
+      cpuCount: 8,
+    },
+    NOW,
+  );
+  assert.ok(windows);
+  assert.equal(windows.cause, "main_process_busy");
+  assert.doesNotMatch(windows.description, /load 0/u);
+
+  // Below 5000 ms or older than 5 minutes produces no notice.
+  assert.equal(
+    peerHostFreezeNotice(
+      studio,
+      { detectedAt: new Date(NOW - 5_000).toISOString(), durationMs: 4_999, cpuCount: 8 },
+      NOW,
+    ),
+    null,
+  );
+  assert.equal(
+    peerHostFreezeNotice(
+      studio,
+      {
+        detectedAt: new Date(NOW - 5 * 60 * 1_000 - 1).toISOString(),
+        durationMs: 6_000,
+        cpuCount: 8,
+      },
+      NOW,
+    ),
+    null,
+  );
+});
+
+test("host freeze tracker emits at most one warning per (hostId, detectedAt) key", () => {
+  const tracker = createHostFreezeNoticeTracker();
+  const studio = host({ id: "install_studio", name: "Studio Mac" });
+  const lab = host({ id: "install_lab", name: "Lab Linux" });
+  const detectedAt = new Date(NOW - 20_000).toISOString();
+  const stall = { detectedAt, durationMs: 5_500, loadAverage: 12.0, cpuCount: 8 };
+
+  const connectedStatus: PeerHostStatus = {
+    ...status({ kind: "connected", since: NOW }, 2, studio.id),
+    feed: "live",
+    lastEventLoopStall: stall,
+  };
+
+  // First reconnect surfaces the notice.
+  const first = tracker.collect([studio, lab], [connectedStatus], NOW);
+  assert.equal(first.length, 1);
+  assert.equal(first[0]?.key, `${studio.id}:${detectedAt}`);
+
+  // Repeated status updates with the same (hostId, detectedAt) are deduplicated.
+  assert.deepEqual(tracker.collect([studio, lab], [connectedStatus], NOW + 5_000), []);
+
+  // A different host with the same timestamp or a new timestamp on the same host is emitted once.
+  const labStatus: PeerHostStatus = {
+    ...status({ kind: "connected", since: NOW }, 1, lab.id),
+    feed: "live",
+    lastEventLoopStall: stall,
+  };
+  const second = tracker.collect([studio, lab], [connectedStatus, labStatus], NOW + 10_000);
+  assert.equal(second.length, 1);
+  assert.equal(second[0]?.hostId, lab.id);
+
+  const laterDetectedAt = new Date(NOW + 15_000).toISOString();
+  const laterStatus: PeerHostStatus = {
+    ...connectedStatus,
+    generation: 3,
+    lastEventLoopStall: { detectedAt: laterDetectedAt, durationMs: 7_000, cpuCount: 8 },
+  };
+  const third = tracker.collect([studio, lab], [laterStatus, labStatus], NOW + 20_000);
+  assert.equal(third.length, 1);
+  assert.equal(third[0]?.key, `${studio.id}:${laterDetectedAt}`);
+
+  // peerHostPresentation surfaces the freeze detail on a connected live host.
+  const presentation = peerHostPresentation(studio, laterStatus, NOW + 20_000);
+  assert.equal(presentation.label, "Ready");
+  assert.match(presentation.detail ?? "", /Aiden main process was busy/u);
 });

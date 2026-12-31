@@ -32,7 +32,6 @@ function paddedPngBytes(size: number): Buffer {
   return bytes;
 }
 
-
 async function temporaryFile(name: string, contents: Uint8Array): Promise<string> {
   const directory = await tempDirs.create("aiden-attachments-");
   const filePath = path.join(directory, name);

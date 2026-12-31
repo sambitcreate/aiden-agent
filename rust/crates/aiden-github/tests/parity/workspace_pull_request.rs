@@ -1,4 +1,6 @@
 //! rust-only: the cases of `main/services/github/pull-request-port-main.test.ts` as of main #1129.
+//!
+//! port-of: main/services/github/pull-request-port-main.test.ts
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -174,6 +176,7 @@ fn merge(number: u64, head: &str, auto: bool) -> MergePullRequest {
 }
 
 // port: "pull-request-port-main revalidates bot-only threads live (no stale cache) and blocks cross-PR/cross-repo IDOR"
+/// ts: pull-request-port-main revalidates bot-only threads live (no stale cache) and blocks cross-PR/cross-repo IDOR
 #[test]
 fn a_thread_is_checked_again_before_every_answer() {
     let github = FakeGitHub::new();
@@ -204,6 +207,7 @@ fn a_thread_is_checked_again_before_every_answer() {
 }
 
 // port: "pull-request-port-main binds mergePullRequest and rerunFailedJobs strictly to current branch PR"
+/// ts: pull-request-port-main binds mergePullRequest and rerunFailedJobs strictly to current branch PR
 #[test]
 fn merging_and_rerunning_stay_on_the_branch_pull_request() {
     let github = FakeGitHub::new();

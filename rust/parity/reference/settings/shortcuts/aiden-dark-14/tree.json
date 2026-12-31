@@ -247,6 +247,19 @@
                 },
                 {
                   "role": "button",
+                  "name": "Notifications",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Notifications",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
                   "name": "Experiments",
                   "states": [],
                   "children": [

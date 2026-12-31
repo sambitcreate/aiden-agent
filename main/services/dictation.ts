@@ -20,12 +20,22 @@ import {
   type PasteDeps,
 } from "./dictation-paste.js";
 import { DictationCoordinator } from "./dictation-coordinator.js";
-import { applyDictationDictionary, parseDictationDictionary } from "../../renderer/shared/dictation-dictionary.js";
-import { resolveDictationActivationMode, resolveDictationLinuxPasteMethod } from "../../renderer/shared/dictation-preferences.js";
+import {
+  applyDictationDictionary,
+  parseDictationDictionary,
+} from "../../renderer/shared/dictation-dictionary.js";
+import {
+  resolveDictationActivationMode,
+  resolveDictationLinuxPasteMethod,
+} from "../../renderer/shared/dictation-preferences.js";
 import { createPressVoiceCheck } from "./dictation-voice-check.js";
 import { resolveDictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
 
-import { activeLinuxDictationHoldShortcut, initLinuxDictationSessionLost, subscribeLinuxDictationRelease } from "./shortcut.js";
+import {
+  activeLinuxDictationHoldShortcut,
+  initLinuxDictationSessionLost,
+  subscribeLinuxDictationRelease,
+} from "./shortcut.js";
 
 let lastPressAt = 0;
 // One resolution per press, shared by the provider check and the warm-up.
@@ -41,7 +51,10 @@ const secureInput = createSecureInputPrefetch({
 });
 
 function canAutoPaste(): boolean {
-  return dictationPlatformBehavior().accessibilityPaste && systemPreferences.isTrustedAccessibilityClient(false);
+  return (
+    dictationPlatformBehavior().accessibilityPaste &&
+    systemPreferences.isTrustedAccessibilityClient(false)
+  );
 }
 
 function livePasteDeps(): PasteDeps {
@@ -51,8 +64,7 @@ function livePasteDeps(): PasteDeps {
     // Delivery must never steal focus with a native permission prompt. Users
     // grant paste access explicitly from Settings; otherwise we copy safely.
     isAccessibilityTrusted: () =>
-      behavior.accessibilityPaste &&
-      systemPreferences.isTrustedAccessibilityClient(false),
+      behavior.accessibilityPaste && systemPreferences.isTrustedAccessibilityClient(false),
     isSecureInputActive: behavior.accessibilityPaste
       ? () => secureInput.isSecureInputActive()
       : async () => false,
@@ -65,7 +77,9 @@ function livePasteDeps(): PasteDeps {
 
 async function deliverTranscript(text: string) {
   if (dictationPlatformBehavior().linuxPaste) {
-    const method = resolveDictationLinuxPasteMethod((await configStore.getSettings()).dictationLinuxPasteMethod);
+    const method = resolveDictationLinuxPasteMethod(
+      (await configStore.getSettings()).dictationLinuxPasteMethod,
+    );
     return (await import("./dictation-paste-linux.js")).linuxPaster().deliver(text, method);
   }
   if (!dictationPlatformBehavior().accessibilityPaste) {
@@ -112,7 +126,10 @@ const coordinator = new DictationCoordinator({
   },
   onTiming: (timing) => logger.info("dictation", "Dictation timing", timing),
   applyDictionary: async (text) =>
-    applyDictationDictionary(text, parseDictationDictionary((await configStore.getSettings()).dictationDictionary)),
+    applyDictationDictionary(
+      text,
+      parseDictationDictionary((await configStore.getSettings()).dictationDictionary),
+    ),
   shouldCleanup: async () => (await configStore.getSettings()).dictationCleanup === true,
   cleanupTranscript: cleanupDictationTranscript,
   ...(process.platform === "linux" ? { startReleaseWatch: subscribeLinuxDictationRelease } : {}),
@@ -128,12 +145,15 @@ const coordinator = new DictationCoordinator({
       : null,
   getHistoryPolicy: async () => resolveDictationHistoryPolicy(await configStore.getSettings()),
   // Loaded on first use so the store never costs anything at startup.
-  recordHistory: async (record) => (await import("./dictation-history.js")).recordDictationHistory(record),
+  recordHistory: async (record) =>
+    (await import("./dictation-history.js")).recordDictationHistory(record),
 });
 
 // A portal can disappear before the queued press has installed its release watcher.
 // Queue cancellation behind that press so no recording survives lost ownership.
-initLinuxDictationSessionLost(() => { void coordinator.cancel(); });
+initLinuxDictationSessionLost(() => {
+  void coordinator.cancel();
+});
 
 /** Hotkey callback (fire-and-forget). Debounced against OS key chatter. */
 export function toggleDictation(): void {
@@ -144,12 +164,20 @@ export function toggleDictation(): void {
 }
 
 /** Pill finished transcribing. */
-export async function handleDictationResult(text: unknown, operationId: unknown, capture?: unknown): Promise<void> {
+export async function handleDictationResult(
+  text: unknown,
+  operationId: unknown,
+  capture?: unknown,
+): Promise<void> {
   await coordinator.result(text, operationId, capture);
 }
 
 /** Pill reports a capture/transcription failure. */
-export async function handleDictationError(message: unknown, operationId: unknown, capture?: unknown): Promise<void> {
+export async function handleDictationError(
+  message: unknown,
+  operationId: unknown,
+  capture?: unknown,
+): Promise<void> {
   await coordinator.error(message, operationId, capture);
 }
 

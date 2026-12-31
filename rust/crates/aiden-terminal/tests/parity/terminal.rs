@@ -821,6 +821,7 @@ fn a_closed_pty_reads_as_idle() {
     assert_eq!(pty.check_foreground_command_now(), None);
 }
 
+/// ts: foregroundTimer pauses when no owner window is active and resumes/polls promptly on restore or write
 /// rust-only: a case main added after this port (cc6c7e7e6a): foregroundTimer pauses when no owner window is active and resumes/polls promptly on restore or write
 ///
 /// `pty/watch.rs` has the readings one by one.

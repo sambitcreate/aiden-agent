@@ -1,5 +1,3 @@
-/* global console, process */
-
 import { readFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";
@@ -9,6 +7,10 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
+import { verifyNativeHelper } from "./native-helpers.mjs";
+import { OPENCODE_PTY_EXECUTABLE, opencodePtyTargetSpec } from "./opencode-pty-pins.mjs";
+import { SOURCE_MODEL_CATALOG } from "./prepare-packaged-model-catalog.mjs";
+import { sha256File } from "./vendor-opencode-pty.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
   DESIGN_MD_BUILD_FILE_RULES,
@@ -22,6 +24,7 @@ import {
   verifyPackagedMainBundle,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
+  verifyPackagedSqlitePreflightWorker,
   verifyPackagedSpeechResources,
   verifyPackagedSlimness,
   verifyPackagedSubagentInferenceWorker,
@@ -37,11 +40,11 @@ export const REQUIRED_HELPERS = Object.freeze([
   "aiden-global-shortcuts-portal",
   "aiden-secret-service-authority",
   "aiden-worktree-remover",
-  "aiden-bot-inbox-writer",
   "aiden-lease-flock",
   "aiden-subagent-run-store",
   "aiden-subagent-file-mutator",
   "aiden-subagent-shell-runner",
+  OPENCODE_PTY_EXECUTABLE,
 ]);
 /** A root-run shell script, so it is outside the ELF/glibc checks of REQUIRED_HELPERS. */
 const LINUX_PACKAGE_INSTALL_HELPER = "aiden-package-install";
@@ -52,14 +55,39 @@ const REQUIRED_GENERATIVE_UI_LIBRARY_FILES = Object.freeze([
   "katex.min.css",
 ]);
 
-async function assertAbsent(file) {
+async function assertAbsent(
+  file,
+  message = `Linux package contains a macOS-only artifact: ${file}`,
+) {
   try {
     await access(file);
   } catch (error) {
     if (error?.code === "ENOENT") return;
     throw error;
   }
-  throw new Error(`Linux package contains a macOS-only artifact: ${file}`);
+  throw new Error(message);
+}
+
+export async function verifyLinuxPackageUpdateHelper(
+  root,
+  resources = path.join(root, "resources"),
+) {
+  let packageType = "";
+  try {
+    packageType = readFileSync(path.join(resources, "package-type"), "utf8").trim();
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const helper = path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER);
+  if (packageType === "pacman") {
+    await assertAbsent(
+      helper,
+      `Arch/pacman package must not ship ${LINUX_PACKAGE_INSTALL_HELPER}: ${helper}`,
+    );
+    return;
+  }
+  // Root runs this to install DEB/RPM updates; it must ship executable.
+  await assertRegularFile(helper, { executable: true });
 }
 
 async function containsNativeModule(directory) {
@@ -85,8 +113,7 @@ async function nativeModules(directory) {
       if (entry.isDirectory()) pending.push(candidate);
       else if (
         entry.isFile() &&
-        (entry.name.endsWith(".node") ||
-          /\.so(?:\.[0-9]+)*$/u.test(entry.name)) &&
+        (entry.name.endsWith(".node") || /\.so(?:\.[0-9]+)*$/u.test(entry.name)) &&
         (await isElfFile(candidate))
       ) {
         result.push(candidate);
@@ -117,17 +144,10 @@ async function isElfFile(file) {
   }
 }
 
-export function assertGlibcSymbolBaseline(
-  file,
-  symbolTable,
-  maximum = MAXIMUM_GLIBC_VERSION,
-) {
+export function assertGlibcSymbolBaseline(file, symbolTable, maximum = MAXIMUM_GLIBC_VERSION) {
   for (const match of symbolTable.matchAll(/GLIBC_(\d+)\.(\d+)/gu)) {
     const version = [Number(match[1]), Number(match[2])];
-    if (
-      version[0] > maximum[0] ||
-      (version[0] === maximum[0] && version[1] > maximum[1])
-    ) {
+    if (version[0] > maximum[0] || (version[0] === maximum[0] && version[1] > maximum[1])) {
       throw new Error(
         `${file} requires GLIBC_${version.join(".")}; Linux packages must remain compatible with GLIBC_${maximum.join(".")}.`,
       );
@@ -158,9 +178,7 @@ async function verifyActiveNodePty(resources, architecture) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
-  throw new Error(
-    `No Linux ${architecture} node-pty native module was found under ${root}.`,
-  );
+  throw new Error(`No Linux ${architecture} node-pty native module was found under ${root}.`);
 }
 
 /**
@@ -193,7 +211,12 @@ export async function verifyLinuxSpeechEngine(appAsar, architecture) {
       throw new Error(`Packaged Linux speech engine file is empty: ${entryPath}`);
     }
   }
-  const engine = path.join(`${appAsar}.unpacked`, "node_modules", "@transcribe-cpp", `linux-${architecture}-cpu-vulkan`);
+  const engine = path.join(
+    `${appAsar}.unpacked`,
+    "node_modules",
+    "@transcribe-cpp",
+    `linux-${architecture}-cpu-vulkan`,
+  );
   const cpuBackends = (await readdir(engine)).filter((name) => /^libggml-cpu-.+\.so$/u.test(name));
   if (cpuBackends.length === 0) {
     throw new Error(`The Linux speech engine has no CPU backend under ${engine}.`);
@@ -223,14 +246,19 @@ export function assertLinuxBuildConfiguration(packageJson) {
   }
   const files = new Set((build.files ?? []).filter((entry) => typeof entry === "string"));
   for (const rule of DESIGN_MD_BUILD_FILE_RULES) {
-    if (!files.has(rule)) throw new Error(`build.files must leave out the DESIGN.md CLI files: ${rule} is missing.`);
+    if (!files.has(rule))
+      throw new Error(`build.files must leave out the DESIGN.md CLI files: ${rule} is missing.`);
   }
   // Design mode's design app template (3d, S105): shared extraResources, with
   // its dotfiles named, because a packed template without .npmrc would run
   // its dependencies' install scripts.
-  const template = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-app-template");
+  const template = (build.extraResources ?? []).find(
+    (entry) => entry?.from === "resources/design-app-template",
+  );
   if (!template || template.to !== "design-app-template") {
-    throw new Error("build.extraResources must copy resources/design-app-template to design-app-template.");
+    throw new Error(
+      "build.extraResources must copy resources/design-app-template to design-app-template.",
+    );
   }
   for (const dotfile of [".npmrc", ".gitignore"]) {
     if (!(template.filter ?? []).includes(dotfile)) {
@@ -239,17 +267,19 @@ export function assertLinuxBuildConfiguration(packageJson) {
   }
   // Design mode v2 Phase 6b (S421, m3): bundled Next.js board runner resources
   // must ship with `.npmrc` explicitly listed so install scripts stay off.
-  const boardRunner = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-board-runner");
+  const boardRunner = (build.extraResources ?? []).find(
+    (entry) => entry?.from === "resources/design-board-runner",
+  );
   if (!boardRunner || boardRunner.to !== "design-board-runner") {
-    throw new Error("build.extraResources must copy resources/design-board-runner to design-board-runner.");
+    throw new Error(
+      "build.extraResources must copy resources/design-board-runner to design-board-runner.",
+    );
   }
   if (!(boardRunner.filter ?? []).includes(".npmrc")) {
     throw new Error("The design board runner's extraResources filter must name .npmrc.");
   }
   if (build.toolsets?.appimage !== "1.0.3") {
-    throw new Error(
-      "Linux AppImage packages must use the pinned static runtime toolset.",
-    );
+    throw new Error("Linux AppImage packages must use the pinned static runtime toolset.");
   }
   const debDependencies = new Set(build.deb?.depends ?? []);
   for (const dependency of [
@@ -266,9 +296,7 @@ export function assertLinuxBuildConfiguration(packageJson) {
       throw new Error(`RPM package dependency ${dependency} is missing.`);
     }
   }
-  const helperDestinations = new Set(
-    (linux.extraFiles ?? []).map((entry) => entry.to),
-  );
+  const helperDestinations = new Set((linux.extraFiles ?? []).map((entry) => entry.to));
   for (const helper of [...REQUIRED_HELPERS, LINUX_PACKAGE_INSTALL_HELPER]) {
     if (!helperDestinations.has(`Helpers/${helper}`)) {
       throw new Error(`Linux package config is missing ${helper}.`);
@@ -289,7 +317,10 @@ export function assertLinuxBuildConfiguration(packageJson) {
     if (!(build.asarUnpack ?? []).some((pattern) => pattern.includes(prefix))) {
       throw new Error(`Linux ${label} native packages are not unpacked.`);
     }
-    const excluded = (build.files ?? []).find((pattern) => typeof pattern === "string" && pattern.startsWith("!") && pattern.includes(prefix));
+    const excluded = (build.files ?? []).find(
+      (pattern) =>
+        typeof pattern === "string" && pattern.startsWith("!") && pattern.includes(prefix),
+    );
     if (excluded) {
       throw new Error(`Linux ${label} native packages are left out of the package: ${excluded}`);
     }
@@ -297,11 +328,7 @@ export function assertLinuxBuildConfiguration(packageJson) {
   if (!(build.asarUnpack ?? []).includes(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY)) {
     throw new Error(`build.asarUnpack must include ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}.`);
   }
-  if (
-    (build.extraResources ?? []).some((entry) =>
-      String(entry.from).includes("computer-use"),
-    )
-  ) {
+  if ((build.extraResources ?? []).some((entry) => String(entry.from).includes("computer-use"))) {
     throw new Error("Computer Use resources must not be global package resources.");
   }
   if (
@@ -324,7 +351,9 @@ export async function discoverLinuxPackage(
   releaseDirectory = path.join(repositoryRoot, "release", "linux-development"),
 ) {
   const candidates = [];
-  for (const entry of await readdir(releaseDirectory, { withFileTypes: true })) {
+  for (const entry of await readdir(releaseDirectory, {
+    withFileTypes: true,
+  })) {
     if (entry.isDirectory() && /^linux(?:-[a-z0-9]+)?-unpacked$/u.test(entry.name)) {
       candidates.push(path.join(releaseDirectory, entry.name));
     }
@@ -373,8 +402,7 @@ export async function verifyLinuxPackage(appDirectory) {
       executable: true,
     });
   }
-  // Root runs this to install DEB/RPM updates; it must ship executable.
-  await assertRegularFile(path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER), { executable: true });
+  await verifyLinuxPackageUpdateHelper(root, resources);
   for (const forbidden of [
     path.join(root, "Helpers", "CuaDriver.app"),
     path.join(root, "Helpers", "Aiden Foundation Models Helper.app"),
@@ -391,10 +419,13 @@ export async function verifyLinuxPackage(appDirectory) {
 
   verifyPackagedRendererCsp(asar);
   await verifyPackagedMainBundle(asar);
-  await verifyPackagedModelCatalogResources(asar);
+  await verifyPackagedModelCatalogResources(asar, {
+    expectedSourcePath: SOURCE_MODEL_CATALOG,
+  });
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);
+  await verifyPackagedSqlitePreflightWorker(asar);
   await verifyPackagedDesignMdLinter(asar);
   await verifyPackagedDesignBoardRunner(asar);
   await verifyPackagedSpeechResources(resources);
@@ -402,6 +433,23 @@ export async function verifyLinuxPackage(appDirectory) {
   await verifyPackagedDesignBoardRunnerResources(resources);
 
   const architecture = process.arch === "arm64" ? "arm64" : "x64";
+  const opencodePtyPath = path.join(root, "Helpers", OPENCODE_PTY_EXECUTABLE);
+  const opencodeSpec = opencodePtyTargetSpec("linux", architecture);
+  if (opencodeSpec) {
+    if (!verifyNativeHelper(opencodePtyPath, "linux", architecture)) {
+      throw new Error(
+        `Packaged ${OPENCODE_PTY_EXECUTABLE} failed Linux ${architecture} ELF verification: ${opencodePtyPath}`,
+      );
+    }
+    const actualHash = await sha256File(opencodePtyPath);
+    if (actualHash !== opencodeSpec.binarySha256) {
+      throw new Error(
+        `Packaged ${OPENCODE_PTY_EXECUTABLE} SHA-256 mismatch: expected ${opencodeSpec.binarySha256}, received ${actualHash}`,
+      );
+    }
+  }
+  await assertRegularFile(path.join(resources, "terminal", "opencode-pty-artifact.json"));
+  await assertRegularFile(path.join(resources, "terminal", "LICENSE.opencode-pty.md"));
   const unpackedModules = path.join(resources, "app.asar.unpacked", "node_modules");
   await verifyActiveNodePty(resources, architecture);
   const sherpa = path.join(unpackedModules, `sherpa-onnx-linux-${architecture}`);
@@ -418,9 +466,7 @@ export async function verifyLinuxPackage(appDirectory) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === modulePath) {
-  const packageJson = JSON.parse(
-    readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
-  );
+  const packageJson = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8"));
   assertLinuxBuildConfiguration(packageJson);
   let appDirectory;
   if (process.argv[2]) {

@@ -980,7 +980,11 @@ test("validated view snapshots are frozen, parsed once across live merges, and r
   ]);
   const activeRequest = captureSubagentDetailRequest(
     owner.chatId,
-    { runId: activeValidated.runId, generationId: activeValidated.generationId, snapshot: activeValidated },
+    {
+      runId: activeValidated.runId,
+      generationId: activeValidated.generationId,
+      snapshot: activeValidated,
+    },
     owner.workspaceId,
   );
   assert.equal(

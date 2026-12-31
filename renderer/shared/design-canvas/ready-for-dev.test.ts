@@ -75,24 +75,65 @@ test("canMarkReadyForDev allows only app, component, and file frames", () => {
   assert.equal(canMarkReadyForDev("app"), true);
   assert.equal(canMarkReadyForDev("component"), true);
   assert.equal(canMarkReadyForDev("file"), true);
-  for (const kind of ["note", "shape", "group", "styles", "artifact", "image", "connector", "stroke", "text", "frame"] as const) {
+  for (const kind of [
+    "note",
+    "shape",
+    "group",
+    "styles",
+    "artifact",
+    "image",
+    "connector",
+    "stroke",
+    "text",
+    "frame",
+  ] as const) {
     assert.equal(canMarkReadyForDev(kind), false, kind);
   }
 });
 
 test("readyForDevFingerprint ignores canvas position, scale, and title, but tracks rendered settings", () => {
   const base = appFrame();
-  const moved: DesignFrame = { ...base, x: 999, y: -400, w: 320, h: 236, scale: 0.25, title: "Renamed", label: "v2" };
+  const moved: DesignFrame = {
+    ...base,
+    x: 999,
+    y: -400,
+    w: 320,
+    h: 236,
+    scale: 0.25,
+    title: "Renamed",
+    label: "v2",
+  };
   assert.equal(readyForDevFingerprint(base), readyForDevFingerprint(moved));
-  assert.notEqual(readyForDevFingerprint(base), readyForDevFingerprint({ ...base, route: "/billing" }));
-  assert.notEqual(readyForDevFingerprint(base), readyForDevFingerprint({ ...base, viewport: { width: 390, height: 844 } }));
-  assert.notEqual(readyForDevFingerprint(base), readyForDevFingerprint({ ...base, colorScheme: "dark" }));
-  assert.notEqual(readyForDevFingerprint(base), readyForDevFingerprint({ ...base, appRoot: "admin" }));
+  assert.notEqual(
+    readyForDevFingerprint(base),
+    readyForDevFingerprint({ ...base, route: "/billing" }),
+  );
+  assert.notEqual(
+    readyForDevFingerprint(base),
+    readyForDevFingerprint({ ...base, viewport: { width: 390, height: 844 } }),
+  );
+  assert.notEqual(
+    readyForDevFingerprint(base),
+    readyForDevFingerprint({ ...base, colorScheme: "dark" }),
+  );
+  assert.notEqual(
+    readyForDevFingerprint(base),
+    readyForDevFingerprint({ ...base, appRoot: "admin" }),
+  );
 
   const comp = componentFrame();
-  assert.notEqual(readyForDevFingerprint(comp), readyForDevFingerprint({ ...comp, exportName: "Secondary" }));
-  assert.notEqual(readyForDevFingerprint(comp), readyForDevFingerprint({ ...comp, componentFile: "src/Other.canvas.tsx" }));
-  assert.notEqual(readyForDevFingerprint(comp), readyForDevFingerprint({ ...comp, colorScheme: "dark" }));
+  assert.notEqual(
+    readyForDevFingerprint(comp),
+    readyForDevFingerprint({ ...comp, exportName: "Secondary" }),
+  );
+  assert.notEqual(
+    readyForDevFingerprint(comp),
+    readyForDevFingerprint({ ...comp, componentFile: "src/Other.canvas.tsx" }),
+  );
+  assert.notEqual(
+    readyForDevFingerprint(comp),
+    readyForDevFingerprint({ ...comp, colorScheme: "dark" }),
+  );
 
   const file = fileFrame();
   assert.equal(
@@ -100,26 +141,48 @@ test("readyForDevFingerprint ignores canvas position, scale, and title, but trac
     readyForDevFingerprint({ ...file, tweaks: { density: "compact", accent: "blue" } }),
     "tweak key order does not change fingerprint",
   );
-  assert.notEqual(readyForDevFingerprint(file), readyForDevFingerprint({ ...file, designWidth: 390 }));
+  assert.notEqual(
+    readyForDevFingerprint(file),
+    readyForDevFingerprint({ ...file, designWidth: 390 }),
+  );
   assert.notEqual(readyForDevFingerprint(file), readyForDevFingerprint({ ...file, dark: true }));
-  assert.notEqual(readyForDevFingerprint(file), readyForDevFingerprint({ ...file, tweaks: { accent: "red", density: "compact" } }));
+  assert.notEqual(
+    readyForDevFingerprint(file),
+    readyForDevFingerprint({ ...file, tweaks: { accent: "red", density: "compact" } }),
+  );
 });
 
 test("parseReadyForDev validates fields and drops malformed payloads", () => {
-  const valid = parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: "app|.|/|1280x800|light" });
-  assert.deepEqual(valid, { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: "app|.|/|1280x800|light" });
+  const valid = parseReadyForDev({
+    markedAt: "2026-12-04T12:00:00.000Z",
+    markedBy: "person",
+    fingerprint: "app|.|/|1280x800|light",
+  });
+  assert.deepEqual(valid, {
+    markedAt: "2026-12-04T12:00:00.000Z",
+    markedBy: "person",
+    fingerprint: "app|.|/|1280x800|light",
+  });
   assert.deepEqual(parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "aiden" }), {
     markedAt: "2026-12-04T12:00:00.000Z",
     markedBy: "aiden",
   });
   const longFp = "x".repeat(DESIGN_READY_FOR_DEV_LIMITS.fingerprintChars + 50);
   assert.equal(
-    parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: longFp })?.fingerprint?.length,
+    parseReadyForDev({
+      markedAt: "2026-12-04T12:00:00.000Z",
+      markedBy: "person",
+      fingerprint: longFp,
+    })?.fingerprint?.length,
     DESIGN_READY_FOR_DEV_LIMITS.fingerprintChars,
   );
   // A malformed fingerprint drops only the fingerprint, keeping the valid approval stamp.
   assert.deepEqual(
-    parseReadyForDev({ markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person", fingerprint: "bad\nline" }),
+    parseReadyForDev({
+      markedAt: "2026-12-04T12:00:00.000Z",
+      markedBy: "person",
+      fingerprint: "bad\nline",
+    }),
     { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "person" },
   );
   assert.deepEqual(
@@ -162,7 +225,9 @@ test("hashed fingerprint detects tweak changes past 512 chars and survives newli
 
 test("copyFrames and duplicatePage strip readyForDev from unreviewed copies while preserving originals", () => {
   const base = appFrame();
-  const ready = appFrame({ readyForDev: createReadyForDev(base, "person", new Date("2026-12-04T12:00:00.000Z")) });
+  const ready = appFrame({
+    readyForDev: createReadyForDev(base, "person", new Date("2026-12-04T12:00:00.000Z")),
+  });
   const doc = { ...emptyDesignCanvas(), frames: [ready] };
 
   let next = 0;
@@ -188,12 +253,15 @@ test("readyForDevStatus detects clean ready, config-changed, code-saved, and ope
 
   const approvedAt = new Date("2026-12-04T12:00:00.000Z");
   const stamped = appFrame({ readyForDev: createReadyForDev(unmarked, "person", approvedAt) });
-  assert.deepEqual(readyForDevStatus(stamped, { lastSavedAtMs: approvedAt.getTime() - 1000, openComments: 0 }), {
-    state: "ready",
-    markedAt: "2026-12-04T12:00:00.000Z",
-    markedBy: "person",
-    reasons: [],
-  });
+  assert.deepEqual(
+    readyForDevStatus(stamped, { lastSavedAtMs: approvedAt.getTime() - 1000, openComments: 0 }),
+    {
+      state: "ready",
+      markedAt: "2026-12-04T12:00:00.000Z",
+      markedBy: "person",
+      reasons: [],
+    },
+  );
 
   const moved = { ...stamped, x: 500, y: 500, title: "Still Ready" };
   assert.equal(readyForDevStatus(moved).state, "ready");

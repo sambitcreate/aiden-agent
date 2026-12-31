@@ -30,7 +30,11 @@ function asIsolatedWorld<T>(window: PageWindow, body: () => T): T {
   const saved = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
   const values = [window, window.document, window.MouseEvent, window.CustomEvent];
   names.forEach((name, index) =>
-    Object.defineProperty(globalThis, name, { value: values[index], configurable: true, writable: true }),
+    Object.defineProperty(globalThis, name, {
+      value: values[index],
+      configurable: true,
+      writable: true,
+    }),
   );
   try {
     return body();
@@ -59,8 +63,18 @@ function withReactFibers(window: PageWindow): { app: Element; button: Element; i
   };
   const sectionFiber = { tag: 5, type: "section", stateNode: section, return: heroFiber };
   (section as unknown as Record<string, unknown>)["__reactFiber$t"] = sectionFiber;
-  (button as unknown as Record<string, unknown>)["__reactFiber$t"] = { tag: 5, type: "button", stateNode: button, return: sectionFiber };
-  (input as unknown as Record<string, unknown>)["__reactFiber$t"] = { tag: 5, type: "input", stateNode: input, return: heroFiber };
+  (button as unknown as Record<string, unknown>)["__reactFiber$t"] = {
+    tag: 5,
+    type: "button",
+    stateNode: button,
+    return: sectionFiber,
+  };
+  (input as unknown as Record<string, unknown>)["__reactFiber$t"] = {
+    tag: 5,
+    type: "input",
+    stateNode: input,
+    return: heroFiber,
+  };
   return { app, button, input };
 }
 
@@ -69,7 +83,12 @@ const FIXTURE = `<main id="app"><section id="hero"><button id="cta">Go</button><
 test("the page's world gets only the framework inspector, never Grab's controls, and the isolated runtime installs once", () => {
   const window = page(FIXTURE);
   window.eval(browserGrabInspectorScript(browserGrabRuntimeSource, "aiden-grab-test"));
-  for (const name of ["__aidenGrabStart", "__aidenGrabNext", "__aidenGrabResume", "__aidenGrabStop"]) {
+  for (const name of [
+    "__aidenGrabStart",
+    "__aidenGrabNext",
+    "__aidenGrabResume",
+    "__aidenGrabStop",
+  ]) {
     assert.equal(window[name], undefined, name);
   }
 
@@ -77,7 +96,12 @@ test("the page's world gets only the framework inspector, never Grab's controls,
   isolated.eval(browserGrabRuntimeScript(browserGrabRuntimeSource));
   const start = isolated.__aidenGrabStart;
   assert.equal(typeof start, "function");
-  assert.equal(isolated.eval(browserGrabStartScript({ accent: { bg: "#000000", fg: "#ffffff" }, inspectorChannel: "c" })), true);
+  assert.equal(
+    isolated.eval(
+      browserGrabStartScript({ accent: { bg: "#000000", fg: "#ffffff" }, inspectorChannel: "c" }),
+    ),
+    true,
+  );
   // Installing again for the same document keeps the running session's runtime.
   isolated.eval(browserGrabRuntimeScript(browserGrabRuntimeSource));
   assert.equal(isolated.__aidenGrabStart, start);
@@ -92,7 +116,10 @@ test("the framework bridge reads component names and props from the page's world
   asIsolatedWorld(window, () => {
     const bridge = new FrameworkBridge("aiden-grab-a");
     assert.equal(bridge.componentName(button), "LandingHero");
-    assert.equal(bridge.componentName(window.document.getElementById("plain") as unknown as Element), null);
+    assert.equal(
+      bridge.componentName(window.document.getElementById("plain") as unknown as Element),
+      null,
+    );
 
     const inspected = bridge.inspect(button, false);
     assert.equal(inspected.react?.componentName, "LandingHero");
@@ -100,7 +127,6 @@ test("the framework bridge reads component names and props from the page's world
     assert.equal(inspected.react?.props?.variant, "primary");
     // A credential target's props carry no contents.
     assert.notEqual(bridge.inspect(input, true).react?.props?.value, "typed-secret");
-
 
     // Another session's channel, and a disposed one, get no answers.
     const stranger = new FrameworkBridge("aiden-grab-b");
@@ -116,8 +142,15 @@ test("an answer the bridge did not ask for is ignored", () => {
   window.eval(browserGrabInspectorScript(browserGrabRuntimeSource, "aiden-grab-c"));
   asIsolatedWorld(window, () => {
     const bridge = new FrameworkBridge("aiden-grab-c");
-    window.document.dispatchEvent(new window.CustomEvent("aiden-grab-c:reply", { detail: JSON.stringify("Forged") as unknown as object }));
-    assert.equal(bridge.componentName(window.document.getElementById("plain") as unknown as Element), null);
+    window.document.dispatchEvent(
+      new window.CustomEvent("aiden-grab-c:reply", {
+        detail: JSON.stringify("Forged") as unknown as object,
+      }),
+    );
+    assert.equal(
+      bridge.componentName(window.document.getElementById("plain") as unknown as Element),
+      null,
+    );
     bridge.dispose();
   });
 });

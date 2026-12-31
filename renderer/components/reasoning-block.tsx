@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/ui-utils";
+import { useScrollAreaContentGrowth } from "./ui";
 import { latestReasoningLine, reduceReasoningDisclosure } from "../lib/reasoning-disclosure";
 import { useStickySectionCollapse } from "../lib/sticky-section";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
@@ -17,7 +18,9 @@ interface ReasoningBlockProps {
 
 /** Folding motion is opt-in on the document, like the CSS that eases it. */
 function disclosureMotionAllowed(): boolean {
-  return typeof document !== "undefined" && document.documentElement.dataset.reduceMotion === "false";
+  return (
+    typeof document !== "undefined" && document.documentElement.dataset.reduceMotion === "false"
+  );
 }
 
 /**
@@ -27,7 +30,7 @@ function disclosureMotionAllowed(): boolean {
  * thoughts never moves the transcript. Opening it is the reader's choice, and
  * the reasoning then flows at full height under a sticky header.
  */
-export function ReasoningBlock({
+export const ReasoningBlock = React.memo(function ReasoningBlock({
   content,
   streaming = false,
   active = false,
@@ -38,8 +41,10 @@ export function ReasoningBlock({
   const expanded = phase === "open";
   const readable = Boolean(content.trim());
   const regionLabel = label === "Thinking" ? "Model reasoning" : label;
-  const { sectionRef, headerRef, noteCollapse, restoreAfterCollapse } =
-    useStickySectionCollapse<HTMLElement, HTMLButtonElement>();
+  const { sectionRef, headerRef, noteCollapse, restoreAfterCollapse } = useStickySectionCollapse<
+    HTMLElement,
+    HTMLButtonElement
+  >();
 
   // The live line keeps its last text once thinking ends so it can fade out
   // in place; stored reasoning never showed one.
@@ -52,6 +57,18 @@ export function ReasoningBlock({
   React.useLayoutEffect(() => {
     if (!expanded) restoreAfterCollapse();
   }, [expanded, restoreAfterCollapse]);
+
+  const notifyContentGrew = useScrollAreaContentGrowth();
+  const previousStreamedContentRef = React.useRef("");
+  React.useLayoutEffect(() => {
+    if (!expanded || !streaming) {
+      previousStreamedContentRef.current = content;
+      return;
+    }
+    if (content === previousStreamedContentRef.current) return;
+    previousStreamedContentRef.current = content;
+    notifyContentGrew?.();
+  }, [content, expanded, notifyContentGrew, streaming]);
 
   React.useEffect(() => {
     if (phase !== "closing") return;
@@ -82,7 +99,12 @@ export function ReasoningBlock({
         }}
         className="transcript-sticky-header flex h-9 w-full items-center gap-2.5 rounded-card px-3 text-left text-small-strong text-secondary outline-none transition-[background-color,color,box-shadow] duration-(--motion-duration) ease-standard enabled:hover:text-primary focus-visible:outline-none disabled:cursor-default"
       >
-        <span ref={active ? pauseWhenUnseen : undefined} className={cn("shrink-0", active && "agent-thinking-shimmer")}>{label}</span>
+        <span
+          ref={active ? pauseWhenUnseen : undefined}
+          className={cn("shrink-0", active && "agent-thinking-shimmer")}
+        >
+          {label}
+        </span>
         <span
           aria-hidden="true"
           className={cn(
@@ -111,7 +133,10 @@ export function ReasoningBlock({
           className="reasoning-body"
           data-state={phase}
           onTransitionEnd={(event) => {
-            if (event.target === event.currentTarget && event.propertyName === "grid-template-rows") {
+            if (
+              event.target === event.currentTarget &&
+              event.propertyName === "grid-template-rows"
+            ) {
               dispatchPhase({ type: "closed" });
             }
           }}
@@ -125,4 +150,4 @@ export function ReasoningBlock({
       ) : null}
     </section>
   );
-}
+});

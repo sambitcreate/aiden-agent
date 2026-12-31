@@ -4,7 +4,24 @@ import { compileVccInWorker } from "./pi-vcc/worker-client.js";
 import { VccError } from "./pi-vcc/errors.js";
 import { writeDiagnosticEvent } from "./diagnostic-journal.js";
 import { type AgentMessage, type ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { DEFAULT_COMPACTION_SETTINGS, CompactionError, calculateContextTokens, compact, createBranchSummaryMessage, createCompactionSummaryMessage, estimateContextTokens, estimateTokens, prepareCompaction, shouldCompact, uuidv7, TODO_CONTEXT, withAbortSignal, type CompactionSettings, type CompactionPreparation, type CompactResult } from "./pi-legacy-harness.js";
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  CompactionError,
+  calculateContextTokens,
+  compact,
+  createBranchSummaryMessage,
+  createCompactionSummaryMessage,
+  estimateContextTokens,
+  estimateTokens,
+  prepareCompaction,
+  shouldCompact,
+  uuidv7,
+  TODO_CONTEXT,
+  withAbortSignal,
+  type CompactionSettings,
+  type CompactionPreparation,
+  type CompactResult,
+} from "./pi-legacy-harness.js";
 import {
   isContextOverflow,
   isRetryableAssistantError,
@@ -15,6 +32,7 @@ import {
   type Models,
   type RetryCallbacks,
   type RetryPolicy,
+  type ToolCall,
   type Usage,
   type UserMessage,
   normalizeContext,
@@ -27,8 +45,26 @@ import {
   MODEL_CALL_TIMEOUT_MAX_RETRIES,
   modelCallRetryDelayMs,
 } from "./model-call-retry.js";
+import {
+  classifyMediaRejection,
+  MAX_MEDIA_RECOVERY_RETRIES,
+  MediaLimitStore,
+  mediaRouteForModel,
+  type MediaRouteKey,
+} from "./media-limit.js";
+import {
+  measureInlineMedia,
+  SCREENSHOT_TOOL_NOTES,
+  trimScreenshots,
+  type ScreenshotTrimLimits,
+} from "./screenshot-trimming.js";
 import { modelRetainsSystemUpdates, retainedTailSystemTokens } from "./generation-context.js";
-import { memoryFactLinesInBranch, withoutMemoryFacts, withoutMemoryFactsBranch, withoutStatedMemoryFacts } from "./chat-frozen-state.js";
+import {
+  memoryFactLinesInBranch,
+  withoutMemoryFacts,
+  withoutMemoryFactsBranch,
+  withoutStatedMemoryFacts,
+} from "./chat-frozen-state.js";
 import {
   memoryFactLinesIn,
   sideCallContinuation,
@@ -36,7 +72,10 @@ import {
   type ApprovedMemoryFacts,
   type SideCallPrefix,
 } from "./side-call-prefix.js";
-import type { CompactionPrecomputeSnapshot, CompactionPrecomputes } from "./compaction-precompute.js";
+import type {
+  CompactionPrecomputeSnapshot,
+  CompactionPrecomputes,
+} from "./compaction-precompute.js";
 import { isUsageLimitFailure } from "./usage-limit-core.js";
 import type { PiSessionEntry, PiSessionPort } from "./pi-session-port.js";
 
@@ -74,6 +113,8 @@ export type PiCompactionEvent =
 export interface PiCompactionCheckResult {
   compacted: boolean;
   shouldRetry: boolean;
+  /** True when staged media recovery tightened learned media bounds for a retry. */
+  mediaRecovery?: boolean;
   /** The checked assistant was removed from the durable branch. */
   assistantAbandoned?: boolean;
   /** Pi-reconstructed state to install on the live Agent after compaction. */
@@ -110,7 +151,10 @@ export interface PiCompactionCoordinatorOptions {
    * summary instructions (a chat's PreCompact hooks). It must bound its own
    * wait; a throw or no text adds none, and the local engine only observes.
    */
-  summaryInstructions?: (reason: PiCompactionReason, signal: AbortSignal) => Promise<string | undefined>;
+  summaryInstructions?: (
+    reason: PiCompactionReason,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   /**
    * Whether `summaryInstructions` can add anything now (the chat has a
    * PreCompact hook). Without it, a set `summaryInstructions` counts as
@@ -159,14 +203,22 @@ export interface PiCompactionCoordinatorOptions {
     /** Share of the trigger at which one starts. Defaults to 0.8. */
     fraction?: number;
   };
+  /** In-memory store for learned per-route and per-session media limits. */
+  mediaLimits?: MediaLimitStore;
+  /** Session/chat identifier scoping learned fallback media bounds. */
+  mediaSessionId?: string;
 }
 
 /**
  * The instruction a cached-prefix summary appends as the last user message.
  * It asks for Pi's checkpoint format and for no memory fact; the reply is
- * still filtered before anything is stored.
+ * still filtered before anything is stored. With `tailShortened`, few or none
+ * of the latest messages are kept, so the summary has to cover them.
  */
-export function cachedPrefixSummaryInstruction(customInstructions?: string): string {
+export function cachedPrefixSummaryInstruction(
+  customInstructions?: string,
+  tailShortened = false,
+): string {
   const lines = [
     "Stop here and write a checkpoint summary of this conversation so far, for another assistant that will continue the work. Do not answer or continue the conversation and do not call any tool: reply with the summary only.",
     "",
@@ -176,8 +228,8 @@ export function cachedPrefixSummaryInstruction(customInstructions?: string): str
     "[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]",
     "",
     "## Constraints & Preferences",
-    "- [Any constraints, preferences, or requirements mentioned by user]",
-    "- [Or \"(none)\" if none were mentioned]",
+    "- [Any constraints, preferences, reply language, or requirements mentioned or used by the user]",
+    '- [Or "(none)" if none were mentioned]',
     "",
     "## Progress",
     "### Done",
@@ -197,9 +249,13 @@ export function cachedPrefixSummaryInstruction(customInstructions?: string): str
     "",
     "## Critical Context",
     "- [Any data, examples, or references needed to continue]",
-    "- [Or \"(none)\" if not applicable]",
+    '- [Or "(none)" if not applicable]',
     "",
-    "Keep each section concise. Preserve exact file paths, function names, and error messages. Include what any earlier summary in the conversation records. The latest messages stay in the conversation word for word after this summary.",
+    `Keep each section concise. Preserve exact file paths, function names, and error messages. Note and preserve the user's reply language so the continuing assistant responds in the same language. Include what any earlier summary in the conversation records. ${
+      tailShortened
+        ? "Most of the latest messages are removed too, so also record what they asked for, did and found."
+        : "The latest messages stay in the conversation word for word after this summary."
+    }`,
     "",
     "Do not restate memory: leave out every `[memory:...]` line and every fact from the person's saved memory. The assistant is told the current memory separately.",
   ];
@@ -214,12 +270,19 @@ function checkpointFileLists(fileOps: CachedPrefixSummaryRequest["fileOps"]) {
   const modifiedFiles = [...modified].sort();
   const sections: string[] = [];
   if (readFiles.length > 0) sections.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
-  if (modifiedFiles.length > 0) sections.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
-  return { readFiles, modifiedFiles, text: sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "" };
+  if (modifiedFiles.length > 0)
+    sections.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
+  return {
+    readFiles,
+    modifiedFiles,
+    text: sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "",
+  };
 }
 
 function memoryKeyOf(lines: readonly string[]): string {
-  return createHash("sha256").update(JSON.stringify([...lines].sort())).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify([...lines].sort()))
+    .digest("hex");
 }
 
 /** Hash of the messages a request built from the journal would send. */
@@ -272,6 +335,8 @@ export interface CachedPrefixSummaryRequest {
   reserveTokens: number;
   signal: AbortSignal;
   customInstructions?: string;
+  /** The kept tail was cut short, so the summary must cover the latest messages too. */
+  tailShortened?: boolean;
   /** The facts the chat may be told now; any approved fact sends the isolated request instead. */
   approvedMemoryFacts?: ApprovedMemoryFacts;
   complete(...args: Parameters<Models["completeSimple"]>): Promise<AssistantMessage>;
@@ -293,7 +358,9 @@ export interface CachedPrefixSummary {
  * approved facts cannot be read, and when it would not fit, fails, is cut
  * off or calls a tool. Throws when `signal` aborts.
  */
-export async function summaryOnCachedPrefix(request: CachedPrefixSummaryRequest): Promise<CachedPrefixSummary | undefined> {
+export async function summaryOnCachedPrefix(
+  request: CachedPrefixSummaryRequest,
+): Promise<CachedPrefixSummary | undefined> {
   const { prefix, model, signal } = request;
   if (memoryFactLinesIn(prefix.context).length > 0) return undefined;
   try {
@@ -304,14 +371,23 @@ export async function summaryOnCachedPrefix(request: CachedPrefixSummaryRequest)
   const maxTokens = Math.min(Math.floor(0.8 * request.reserveTokens), model.maxTokens);
   const instruction: UserMessage = {
     role: "user",
-    content: [{ type: "text", text: cachedPrefixSummaryInstruction(request.customInstructions) }],
+    content: [
+      {
+        type: "text",
+        text: cachedPrefixSummaryInstruction(request.customInstructions, request.tailShortened),
+      },
+    ],
     timestamp: Date.now(),
   };
   const inputTokens = calculateContextTokens(prefix.response.usage) + estimateTokens(instruction);
   if (maxTokens <= 0 || inputTokens + maxTokens > model.contextWindow) return undefined;
   // The summary is never continued, so it writes the short cache even
   // when the parent paid for a longer one.
-  const continuation = sideCallContinuation(prefix, [instruction], { signal, maxTokens, cacheRetention: "short" });
+  const continuation = sideCallContinuation(prefix, [instruction], {
+    signal,
+    maxTokens,
+    cacheRetention: "short",
+  });
   let reply: AssistantMessage;
   try {
     reply = await request.complete(model, continuation.context, continuation.options);
@@ -351,7 +427,9 @@ export class CompactionSummaryBudgetError extends Error {
     readonly safetyTokens: number,
     readonly contextWindowTokens: number,
   ) {
-    super("Compaction summary exceeds the selected model context window; use a larger-context model to compact this history.");
+    super(
+      "Compaction summary exceeds the selected model context window; use a larger-context model to compact this history.",
+    );
   }
 
   get overBudgetTokens(): number {
@@ -389,13 +467,21 @@ export function compactionFailureDiagnosticFields(input: {
   const budget = error instanceof CompactionSummaryBudgetError ? error : budgetFailure;
   return {
     compactionReason: input.reason,
-    compactionFailure: input.sessionFailed ? "journal" :
-      error instanceof CompactionSummaryBudgetError ? "summary-budget" :
-        error instanceof CompactionError && error.code === "summarization_failed" ? "summary-provider" :
-          error instanceof VccError ? "local-compiler" :
-            hostFailure === "inference" ? "host-inference" :
-              hostFailure === "policy" ? "host-policy" :
-                budgetFailure ? "budget-recovery" : "other",
+    compactionFailure: input.sessionFailed
+      ? "journal"
+      : error instanceof CompactionSummaryBudgetError
+        ? "summary-budget"
+        : error instanceof CompactionError && error.code === "summarization_failed"
+          ? "summary-provider"
+          : error instanceof VccError
+            ? "local-compiler"
+            : hostFailure === "inference"
+              ? "host-inference"
+              : hostFailure === "policy"
+                ? "host-policy"
+                : budgetFailure
+                  ? "budget-recovery"
+                  : "other",
     ...(budget ? budgetDiagnosticFields(budget) : {}),
     ...(recoveryStage ? { recoveryStage } : {}),
     ...(error instanceof VccError ? { localCompilerCause: error.code } : {}),
@@ -477,6 +563,479 @@ function estimatedMessageTokens(messages: readonly AgentMessage[]): number {
   return messages.reduce((total, message) => total + estimateTokens(message), 0);
 }
 
+const SUMMARY_TOOL_ARG_MAX_CHARS = 2_000;
+const SUMMARY_TOOL_ARGS_TOTAL_BUDGET_CHARS = 4_000;
+const SUMMARY_TOOL_ARG_MAX_DEPTH = 8;
+/** Pi's summary request quotes at most this much of each tool result. */
+const SUMMARY_TOOL_RESULT_MAX_CHARS = 2_000;
+const SUMMARY_TOOL_ARG_SHORT_SCALAR_MAX_CHARS = 160;
+const PRIORITY_SUMMARY_ARG_KEYS = new Set([
+  "path",
+  "file",
+  "filePath",
+  "command",
+  "url",
+  "name",
+  "id",
+]);
+
+export interface BoundableCompactionPreparation {
+  messagesToSummarize: AgentMessage[];
+  turnPrefixMessages: AgentMessage[];
+  retainedTail: AgentMessage[];
+  isSplitTurn: boolean;
+  fileOps: CompactionPreparation["fileOps"];
+  settings: Pick<CompactionSettings, "reserveTokens" | "keepRecentTokens">;
+}
+
+function isRetainedTailTurnStart(message: AgentMessage | undefined): boolean {
+  const role = message?.role;
+  return role === "user" || role === "bashExecution" || role === "branchSummary";
+}
+
+/**
+ * True when cutting `tail` at `cutIndex` would leave a `toolResult` at or after
+ * `cutIndex` whose matching `toolCall` belongs to an `assistant` moved before
+ * `cutIndex` (even if `system`, `custom`, `branchSummary`, or `user` sits in
+ * between).
+ */
+function orphansToolResultAt(tail: readonly AgentMessage[], cutIndex: number): boolean {
+  const droppedToolCallIds = new Set<string>();
+  for (let index = 0; index < cutIndex; index += 1) {
+    const message = tail[index];
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part.type === "toolCall" && typeof part.id === "string" && part.id.length > 0) {
+        droppedToolCallIds.add(part.id);
+      }
+    }
+  }
+  if (droppedToolCallIds.size === 0) return false;
+  for (let index = cutIndex; index < tail.length; index += 1) {
+    const message = tail[index];
+    if (message?.role === "toolResult" && droppedToolCallIds.has(message.toolCallId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a summary request would quote this tool result in full. */
+function summaryQuotesToolResultInFull(message: Extract<AgentMessage, { role: "toolResult" }>) {
+  let chars = 0;
+  for (const part of message.content) {
+    if (part.type !== "text") return false;
+    chars += part.text.length;
+  }
+  return chars <= SUMMARY_TOOL_RESULT_MAX_CHARS;
+}
+
+/**
+ * The first message of `tail` that bounding must keep because the model has
+ * not answered it: input after its last completed reply, or that reply itself
+ * when its tool calls are still open or their unread results are too large for
+ * a summary to quote. A failed, cut-off or stopped reply answers nothing; an
+ * overflow retry resends the prompt before it. `tail.length` when every
+ * message was answered.
+ */
+function unansweredInputStart(tail: readonly AgentMessage[]): number {
+  let answered = tail.length - 1;
+  for (; answered >= 0; answered -= 1) {
+    const message = tail[answered];
+    if (
+      message?.role === "assistant" &&
+      (message.stopReason === "stop" || message.stopReason === "toolUse")
+    )
+      break;
+  }
+  let start = tail.length;
+  for (let index = answered + 1; index < tail.length; index += 1) {
+    if (isRetainedTailTurnStart(tail[index]) || tail[index]?.role === "custom") {
+      start = index;
+      break;
+    }
+  }
+  const reply = tail[answered];
+  if (reply?.role !== "assistant") return start;
+  const openCalls = new Set(
+    reply.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : [])),
+  );
+  for (const message of tail.slice(answered + 1)) {
+    if (message.role !== "toolResult") continue;
+    openCalls.delete(message.toolCallId);
+    if (!summaryQuotesToolResultInFull(message)) return answered;
+  }
+  return openCalls.size > 0 || orphansToolResultAt(tail, start) ? answered : start;
+}
+
+function extractAidenFileOpsFromMessage(
+  message: AgentMessage,
+  fileOps: CompactionPreparation["fileOps"],
+): void {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+  for (const part of message.content) {
+    if (part.type !== "toolCall") continue;
+    const path =
+      part.arguments &&
+      typeof part.arguments === "object" &&
+      typeof part.arguments.path === "string"
+        ? part.arguments.path
+        : undefined;
+    if (!path) continue;
+    if (part.name === "read" || part.name === "read_file") fileOps.read.add(path);
+    else if (part.name === "write" || part.name === "write_file") fileOps.written.add(path);
+    else if (part.name === "edit" || part.name === "edit_file") fileOps.edited.add(path);
+  }
+}
+
+/**
+ * Preserve Pi's defaults when both budgets fit. Small custom/local models
+ * otherwise get a non-positive trigger or retain their entire input while
+ * repeatedly adding summary checkpoints, so bound infeasible pairs (and, with
+ * `always`, every pair) to the window.
+ */
+export function feasibleCompactionBudgets<
+  T extends Pick<CompactionSettings, "reserveTokens" | "keepRecentTokens">,
+>(settings: T, contextWindow: number, always = false): T {
+  if (
+    !always &&
+    settings.reserveTokens < contextWindow &&
+    settings.keepRecentTokens <= contextWindow - settings.reserveTokens
+  )
+    return settings;
+  const reserveTokens = Math.min(settings.reserveTokens, Math.floor(contextWindow / 4));
+  const keepRecentTokens = Math.min(
+    settings.keepRecentTokens,
+    Math.floor((contextWindow - reserveTokens) / 2),
+  );
+  return { ...settings, reserveTokens, keepRecentTokens };
+}
+
+function maxRetainedTailTokensForModel(
+  contextWindow: number,
+  settings: Pick<CompactionSettings, "reserveTokens" | "keepRecentTokens">,
+): number {
+  const usableWindow = Math.max(0, contextWindow - settings.reserveTokens);
+  // Small models clamp `keepRecentTokens` to `usableWindow / 2`, so a normal
+  // cut point can land slightly above 50%. Cap at 65% of the usable window (or
+  // 2x `keepRecentTokens` on larger windows) to catch truly oversized tails
+  // without perturbing ordinary cuts.
+  return Math.min(
+    Math.floor(usableWindow * 0.65),
+    Math.max(settings.keepRecentTokens * 2, Math.min(2_000, Math.floor(usableWindow * 0.4))),
+  );
+}
+
+/**
+ * Legacy cut selection includes the boundary message that crosses
+ * `keepRecentTokens`, so a single oversized assistant step (for example long
+ * reasoning plus a large file write) can pin most of the model window in
+ * `retainedTail`. Advance past oversized messages to the earliest valid suffix
+ * that fits. When none fits, summarize everything the model already answered,
+ * but never input it has not answered yet.
+ */
+export function boundPreparationRetainedTail<T extends BoundableCompactionPreparation>(
+  preparation: T,
+  model: Pick<Model<Api>, "contextWindow"> & { compat?: unknown },
+): T {
+  const tail = preparation.retainedTail;
+  if (tail.length === 0) return preparation;
+  const retainsSystemUpdates = modelRetainsSystemUpdates(model);
+  const measureTail = (messages: readonly AgentMessage[]) =>
+    estimatedMessageTokens(messages) + retainedTailSystemTokens(messages, { retainsSystemUpdates });
+  const maxTailTokens = maxRetainedTailTokensForModel(model.contextWindow, preparation.settings);
+  if (measureTail(tail) <= maxTailTokens) return preparation;
+
+  const latestCut = unansweredInputStart(tail);
+  const lastCandidate = Math.min(latestCut, tail.length - 1);
+  let cutIndex = -1;
+  // Prefer clean turn boundaries: a cut inside a turn needs its own summary of
+  // the turn's earlier part. A turn not split yet is only worth one when a fair
+  // share of recent work survives.
+  for (let index = 1; index <= lastCandidate; index += 1) {
+    if (!isRetainedTailTurnStart(tail[index])) continue;
+    if (orphansToolResultAt(tail, index)) continue;
+    if (measureTail(tail.slice(index)) <= maxTailTokens) {
+      cutIndex = index;
+      break;
+    }
+  }
+  if (cutIndex < 0) {
+    for (let index = 1; index <= lastCandidate; index += 1) {
+      if (tail[index]?.role === "toolResult") continue;
+      if (orphansToolResultAt(tail, index)) continue;
+      const keptTokens = measureTail(tail.slice(index));
+      if (keptTokens > maxTailTokens) continue;
+      if (preparation.isSplitTurn || keptTokens >= preparation.settings.keepRecentTokens / 4)
+        cutIndex = index;
+      break;
+    }
+  }
+  if (cutIndex < 0) cutIndex = latestCut;
+  const moved = tail.slice(0, cutIndex);
+  // System messages alone add nothing to a summary.
+  if (moved.every((message) => message.role === "system")) return preparation;
+  const keptTail = tail.slice(cutIndex);
+  const fileOps: CompactionPreparation["fileOps"] = {
+    read: new Set(preparation.fileOps.read),
+    written: new Set(preparation.fileOps.written),
+    edited: new Set(preparation.fileOps.edited),
+  };
+  for (const message of moved) extractAidenFileOpsFromMessage(message, fileOps);
+
+  const firstKept = keptTail[0];
+  if (!firstKept || isRetainedTailTurnStart(firstKept)) {
+    return {
+      ...preparation,
+      messagesToSummarize: [
+        ...preparation.messagesToSummarize,
+        ...preparation.turnPrefixMessages,
+        ...moved,
+      ],
+      turnPrefixMessages: [],
+      retainedTail: keptTail,
+      isSplitTurn: false,
+      fileOps,
+    };
+  }
+
+  let lastTurnStartInMoved = -1;
+  for (let index = moved.length - 1; index >= 0; index -= 1) {
+    if (isRetainedTailTurnStart(moved[index])) {
+      lastTurnStartInMoved = index;
+      break;
+    }
+  }
+  if (lastTurnStartInMoved >= 0) {
+    return {
+      ...preparation,
+      messagesToSummarize: [
+        ...preparation.messagesToSummarize,
+        ...preparation.turnPrefixMessages,
+        ...moved.slice(0, lastTurnStartInMoved),
+      ],
+      turnPrefixMessages: moved.slice(lastTurnStartInMoved),
+      retainedTail: keptTail,
+      isSplitTurn: true,
+      fileOps,
+    };
+  }
+  if (preparation.isSplitTurn) {
+    return {
+      ...preparation,
+      turnPrefixMessages: [...preparation.turnPrefixMessages, ...moved],
+      retainedTail: keptTail,
+      fileOps,
+    };
+  }
+  return {
+    ...preparation,
+    messagesToSummarize: [...preparation.messagesToSummarize, ...moved],
+    turnPrefixMessages: [],
+    retainedTail: keptTail,
+    isSplitTurn: false,
+    fileOps,
+  };
+}
+
+function clipSummaryToolArgString(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const omitted = value.length - maxChars;
+  const half = Math.floor(maxChars / 2);
+  return `${value.slice(0, half)}\n[... ${omitted} characters omitted ...]\n${value.slice(-half)}`;
+}
+
+function isShortScalarSummaryArg(value: unknown): boolean {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return true;
+  return typeof value === "string" && value.length <= SUMMARY_TOOL_ARG_SHORT_SCALAR_MAX_CHARS;
+}
+
+function estimateScalarSummaryArgChars(value: unknown): number {
+  if (typeof value === "string") return value.length + 2;
+  if (typeof value === "number") return String(value).length;
+  if (typeof value === "boolean") return value ? 4 : 5;
+  if (value === null) return 4;
+  return 16;
+}
+
+function boundSummaryToolArgValue(
+  value: unknown,
+  depth: number,
+  ancestors: WeakSet<object>,
+  budget: { remaining: number },
+): { value: unknown; changed: boolean } {
+  if (depth > SUMMARY_TOOL_ARG_MAX_DEPTH) {
+    budget.remaining -= 26;
+    return { value: "[nested content omitted]", changed: true };
+  }
+  if (typeof value === "string") {
+    const allowed = Math.min(SUMMARY_TOOL_ARG_MAX_CHARS, Math.max(64, budget.remaining));
+    if (value.length <= allowed) {
+      budget.remaining -= value.length + 2;
+      return { value, changed: false };
+    }
+    const clipped = clipSummaryToolArgString(value, allowed);
+    budget.remaining -= clipped.length + 2;
+    return { value: clipped, changed: true };
+  }
+  if (typeof value === "bigint") {
+    const allowed = Math.min(SUMMARY_TOOL_ARG_MAX_CHARS, Math.max(64, budget.remaining));
+    const text = clipSummaryToolArgString(value.toString(), allowed);
+    budget.remaining -= text.length + 2;
+    return { value: text, changed: true };
+  }
+  if (typeof value === "function" || typeof value === "symbol") {
+    budget.remaining -= 18;
+    return { value: "[unserializable]", changed: true };
+  }
+  if (value === null || typeof value !== "object") {
+    budget.remaining -= estimateScalarSummaryArgChars(value);
+    return { value, changed: false };
+  }
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    budget.remaining -= 26;
+    return { value: "[binary payload omitted]", changed: true };
+  }
+  if (ancestors.has(value)) {
+    budget.remaining -= 12;
+    return { value: "[circular]", changed: true };
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      budget.remaining -= 2;
+      let changed = false;
+      const next: unknown[] = [];
+      for (let index = 0; index < value.length; index += 1) {
+        if (budget.remaining <= 0) {
+          const omitted = value.length - index;
+          next.push(`[... ${omitted} more ${omitted === 1 ? "item" : "items"} omitted ...]`);
+          changed = true;
+          break;
+        }
+        const item = boundSummaryToolArgValue(value[index], depth + 1, ancestors, budget);
+        if (item.changed) changed = true;
+        next.push(item.value);
+        budget.remaining -= 2;
+      }
+      return changed ? { value: next, changed: true } : { value, changed: false };
+    }
+
+    budget.remaining -= 2;
+    const entries = Object.entries(value as Record<string, unknown>);
+    const reserved = new Set<string>();
+    if (depth === 0) {
+      // Reserve budget for short scalar keys (priority keys like `path` first)
+      // so an earlier huge array or thousands of sibling keys never evicts them.
+      let reserveCap = Math.min(1_000, Math.max(0, Math.floor(budget.remaining / 2)));
+      const tryReserve = (key: string, item: unknown) => {
+        if (reserved.has(key) || !isShortScalarSummaryArg(item)) return;
+        const cost = key.length + 4 + estimateScalarSummaryArgChars(item);
+        if (cost <= reserveCap && cost <= budget.remaining) {
+          reserved.add(key);
+          reserveCap -= cost;
+          budget.remaining -= cost;
+        }
+      };
+      for (const [key, item] of entries) {
+        if (PRIORITY_SUMMARY_ARG_KEYS.has(key)) tryReserve(key, item);
+      }
+      for (const [key, item] of entries) {
+        if (reserveCap < 10) break;
+        tryReserve(key, item);
+      }
+    }
+    let changed = false;
+    let omittedKeys = 0;
+    const nextEntries: Array<[string, unknown]> = [];
+    for (const [key, item] of entries) {
+      if (reserved.has(key)) {
+        nextEntries.push([key, item]);
+        continue;
+      }
+      if (budget.remaining <= 0) {
+        omittedKeys += 1;
+        changed = true;
+        continue;
+      }
+      budget.remaining -= key.length + 4;
+      const bounded = boundSummaryToolArgValue(item, depth + 1, ancestors, budget);
+      if (bounded.changed) changed = true;
+      nextEntries.push([key, bounded.value]);
+    }
+    if (omittedKeys > 0) {
+      let markerKey = "...";
+      if (Object.prototype.hasOwnProperty.call(value, markerKey)) {
+        markerKey = "__omitted__";
+        let suffix = 1;
+        while (Object.prototype.hasOwnProperty.call(value, markerKey)) {
+          markerKey = `__omitted_${suffix}__`;
+          suffix += 1;
+        }
+      }
+      nextEntries.push([
+        markerKey,
+        `[${omittedKeys} more ${omittedKeys === 1 ? "key" : "keys"} omitted]`,
+      ]);
+    }
+    return changed
+      ? { value: Object.fromEntries(nextEntries), changed: true }
+      : { value, changed: false };
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function boundSummaryToolCallArgs(args: unknown): {
+  value: ToolCall["arguments"];
+  changed: boolean;
+} {
+  if (args === null || args === undefined) {
+    return { value: {}, changed: true };
+  }
+  const budget = { remaining: SUMMARY_TOOL_ARGS_TOTAL_BUDGET_CHARS };
+  const ancestors = new WeakSet<object>();
+  if (typeof args !== "object" || Array.isArray(args)) {
+    const bounded = boundSummaryToolArgValue(args, 1, ancestors, budget);
+    return { value: { value: bounded.value as ToolCall["arguments"][string] }, changed: true };
+  }
+  const bounded = boundSummaryToolArgValue(args, 0, ancestors, budget);
+  if (bounded.value && typeof bounded.value === "object" && !Array.isArray(bounded.value)) {
+    return { value: bounded.value as ToolCall["arguments"], changed: bounded.changed };
+  }
+  return { value: { value: bounded.value as ToolCall["arguments"][string] }, changed: true };
+}
+
+/**
+ * Isolated LLM summarization serializes assistant thinking blocks and tool call
+ * arguments verbatim. Strip raw thinking and bound oversized tool-call
+ * arguments in the summary copy so one large reasoning/file-write step does not
+ * blow the summary prompt budget. Never mutates the journal or retained tail.
+ */
+export function compactMessagesForLlmSummary(messages: readonly AgentMessage[]): AgentMessage[] {
+  return messages.map((message) => {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) return message;
+    let changed = false;
+    const nextContent: typeof message.content = [];
+    for (const part of message.content) {
+      if (part.type === "thinking") {
+        changed = true;
+        continue;
+      }
+      if (part.type === "toolCall") {
+        const bounded = boundSummaryToolCallArgs(part.arguments);
+        if (bounded.changed) {
+          changed = true;
+          nextContent.push({ ...part, arguments: bounded.value });
+          continue;
+        }
+      }
+      nextContent.push(part);
+    }
+    return changed ? { ...message, content: nextContent } : message;
+  });
+}
+
 function withoutRetryableAssistantTail(messages: readonly AgentMessage[]): AgentMessage[] {
   const tail = messages[messages.length - 1];
   return tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "length")
@@ -491,10 +1050,14 @@ function withoutRetryableAssistantTail(messages: readonly AgentMessage[]): Agent
  */
 export class PiCompactionCoordinator {
   private readonly settings: CompactionSettings;
+  private readonly mediaLimits: MediaLimitStore;
+  private readonly mediaSessionId: string;
+  private readonly mediaRoute: MediaRouteKey;
   private overflowRecoveryAttempted = false;
   /** Retries in the current run of failures; any answer that succeeds in between starts over. */
   private providerRetries = 0;
   private timeoutRetries = 0;
+  private mediaRetries = 0;
   /**
    * When the failure behind the last retry started. A later answer means the
    * run moved on; timestamps survive compaction, unlike transcript positions.
@@ -503,28 +1066,14 @@ export class PiCompactionCoordinator {
   private activeAbortController?: AbortController;
 
   constructor(private readonly options: PiCompactionCoordinatorOptions) {
-    this.settings = {
-      ...DEFAULT_COMPACTION_SETTINGS,
-      ...options.settings,
-    };
-    // Preserve Pi's defaults when both budgets fit. Small custom/local models
-    // otherwise get a non-positive trigger or retain their entire input while
-    // repeatedly adding summary checkpoints. Use the existing VCC bounds for
-    // those infeasible pairs across every coordinator surface.
-    if (
-      options.engine === "vcc" ||
-      this.settings.reserveTokens >= options.model.contextWindow ||
-      this.settings.keepRecentTokens > options.model.contextWindow - this.settings.reserveTokens
-    ) {
-      this.settings.reserveTokens = Math.min(
-        this.settings.reserveTokens,
-        Math.floor(options.model.contextWindow / 4),
-      );
-      this.settings.keepRecentTokens = Math.min(
-        this.settings.keepRecentTokens,
-        Math.floor((options.model.contextWindow - this.settings.reserveTokens) / 2),
-      );
-    }
+    this.mediaLimits = options.mediaLimits ?? new MediaLimitStore();
+    this.mediaSessionId = options.mediaSessionId ?? "default";
+    this.mediaRoute = mediaRouteForModel(options.model);
+    this.settings = feasibleCompactionBudgets(
+      { ...DEFAULT_COMPACTION_SETTINGS, ...options.settings },
+      options.model.contextWindow,
+      options.engine === "vcc",
+    );
     if (this.settings.enabled && this.settings.reserveTokens < 2) {
       throw new Error("The selected model has insufficient output reserve for compaction.");
     }
@@ -539,15 +1088,19 @@ export class PiCompactionCoordinator {
    * and the journal's context still ends at the prefix's reply, so the
    * continuation covers everything the next request would send.
    */
-  private async usablePrefix(contextMessages?: readonly AgentMessage[]): Promise<SideCallPrefix | undefined> {
-    if (!this.options.cachedPrefix || compactionEngineFrom(this.options.engine) === "vcc") return undefined;
+  private async usablePrefix(
+    contextMessages?: readonly AgentMessage[],
+  ): Promise<SideCallPrefix | undefined> {
+    if (!this.options.cachedPrefix || compactionEngineFrom(this.options.engine) === "vcc")
+      return undefined;
     let prefix: SideCallPrefix | undefined;
     try {
       prefix = await this.options.cachedPrefix();
     } catch {
       return undefined;
     }
-    if (!prefix?.response.usage || prefix.modelKey !== sideCallModelKey(this.options.model)) return undefined;
+    if (!prefix?.response.usage || prefix.modelKey !== sideCallModelKey(this.options.model))
+      return undefined;
     let messages: readonly AgentMessage[];
     try {
       messages = contextMessages ?? (await this.options.session.buildContext()).messages;
@@ -596,6 +1149,7 @@ export class PiCompactionCoordinator {
     prefix: SideCallPrefix,
     preparation: CompactionPreparation,
     signal: AbortSignal,
+    tailShortened: boolean,
     customInstructions?: string,
   ): Promise<CompactResult | undefined> {
     const result = await summaryOnCachedPrefix({
@@ -605,8 +1159,10 @@ export class PiCompactionCoordinator {
       reserveTokens: this.settings.reserveTokens,
       signal,
       customInstructions,
+      tailShortened,
       approvedMemoryFacts: this.options.approvedMemoryFacts ?? prefix.approvedMemoryFacts,
-      complete: (model, context, options) => this.options.models.completeSimple(model, context, options),
+      complete: (model, context, options) =>
+        this.options.models.completeSimple(model, context, options),
     });
     if (!result) return undefined;
     return {
@@ -632,9 +1188,11 @@ export class PiCompactionCoordinator {
     if (snapshot.modelKey !== sideCallModelKey(this.options.model)) return false;
     if (branch.length < snapshot.branchIds.length) return false;
     if (snapshot.branchIds.some((id, index) => branch[index]?.id !== id)) return false;
-    if (branch.slice(snapshot.branchIds.length).some((entry) => entry.type === "compaction")) return false;
+    if (branch.slice(snapshot.branchIds.length).some((entry) => entry.type === "compaction"))
+      return false;
     if (messages.length < snapshot.contextLength) return false;
-    if (contextKeyOf(messages.slice(0, snapshot.contextLength)) !== snapshot.contextKey) return false;
+    if (contextKeyOf(messages.slice(0, snapshot.contextLength)) !== snapshot.contextKey)
+      return false;
     return (await this.memoryKey()) === snapshot.memoryKey;
   }
 
@@ -671,8 +1229,16 @@ export class PiCompactionCoordinator {
       return;
     }
     const prepared = prepareCompaction(branch, this.settings);
-    const preparation = prepared.ok ? prepared.value : undefined;
-    if (!preparation || ![...preparation.messagesToSummarize, ...preparation.turnPrefixMessages].some((message) => message.role !== "system")) {
+    const preparation =
+      prepared.ok && prepared.value
+        ? boundPreparationRetainedTail(prepared.value, this.options.model)
+        : undefined;
+    if (
+      !preparation ||
+      ![...preparation.messagesToSummarize, ...preparation.turnPrefixMessages].some(
+        (message) => message.role !== "system",
+      )
+    ) {
       return;
     }
     let messages: readonly AgentMessage[];
@@ -694,7 +1260,14 @@ export class PiCompactionCoordinator {
       memoryKey,
       overheadTokens: this.requestOverheadTokens(prefix),
     };
-    precompute.registry.start(precompute.chatKey, snapshot, (signal) => this.cachedSummary(prefix, preparation, signal));
+    precompute.registry.start(precompute.chatKey, snapshot, (signal) =>
+      this.cachedSummary(
+        prefix,
+        preparation,
+        signal,
+        prepared.ok && preparation !== prepared.value,
+      ),
+    );
   }
 
   /**
@@ -710,12 +1283,17 @@ export class PiCompactionCoordinator {
     try {
       if (this.precomputes()) {
         const branch = await this.options.session.getBranch();
-        usable = await this.appendedSince(snapshot, branch, (await this.options.session.buildContext(branch)).messages);
+        usable = await this.appendedSince(
+          snapshot,
+          branch,
+          (await this.options.session.buildContext(branch)).messages,
+        );
       }
     } catch {
       usable = false;
     }
-    if (!usable && precompute.registry.current(precompute.chatKey) === snapshot) precompute.registry.discard(precompute.chatKey);
+    if (!usable && precompute.registry.current(precompute.chatKey) === snapshot)
+      precompute.registry.discard(precompute.chatKey);
   }
 
   /**
@@ -726,9 +1304,11 @@ export class PiCompactionCoordinator {
   private requestOverheadTokens(prefix: SideCallPrefix): number {
     const messages = [...prefix.context.messages, prefix.response];
     const counted = prefix.response.usage ? calculateContextTokens(prefix.response.usage) : 0;
-    const estimated = estimatedMessageTokens(messages) + retainedTailSystemTokens(messages, {
-      retainsSystemUpdates: modelRetainsSystemUpdates(this.options.model),
-    });
+    const estimated =
+      estimatedMessageTokens(messages) +
+      retainedTailSystemTokens(messages, {
+        retainsSystemUpdates: modelRetainsSystemUpdates(this.options.model),
+      });
     return Math.max(0, counted - estimated);
   }
 
@@ -763,9 +1343,11 @@ export class PiCompactionCoordinator {
     ];
     const { trigger, start } = this.precomputeThresholds();
     const keep = this.settings.keepRecentTokens;
-    const tailTokens = estimatedMessageTokens(retainedTail) + retainedTailSystemTokens(retainedTail, {
-      retainsSystemUpdates: modelRetainsSystemUpdates(this.options.model),
-    });
+    const tailTokens =
+      estimatedMessageTokens(retainedTail) +
+      retainedTailSystemTokens(retainedTail, {
+        retainsSystemUpdates: modelRetainsSystemUpdates(this.options.model),
+      });
     if (tailTokens > keep + Math.min(keep, Math.max(0, trigger - start))) return undefined;
     const summaryTokens = estimateTokens(
       createCompactionSummaryMessage(taken.result.summary, preparation.tokensBefore, Date.now()),
@@ -776,8 +1358,7 @@ export class PiCompactionCoordinator {
 
   private isCurrentModel(message: AssistantMessage): boolean {
     return (
-      message.provider === this.options.model.provider &&
-      message.model === this.options.model.id
+      message.provider === this.options.model.provider && message.model === this.options.model.id
     );
   }
 
@@ -809,10 +1390,23 @@ export class PiCompactionCoordinator {
   }
 
   /** Tokens sent after a known usage anchor that the anchor's usage cannot include. */
-  private retainedSystemTokensAfter(messages: readonly AgentMessage[], anchorIndex: number): number {
+  private retainedSystemTokensAfter(
+    messages: readonly AgentMessage[],
+    anchorIndex: number,
+  ): number {
     return retainedTailSystemTokens(messages.slice(anchorIndex + 1), {
       retainsSystemUpdates: modelRetainsSystemUpdates(this.options.model),
     });
+  }
+
+  private projectMedia(
+    messages: readonly AgentMessage[],
+    limits: ScreenshotTrimLimits,
+  ): readonly AgentMessage[] {
+    if (!this.options.model.input.includes("image")) {
+      return [];
+    }
+    return trimScreenshots(messages, SCREENSHOT_TOOL_NOTES, limits);
   }
 
   private resetProviderRetries(): void {
@@ -824,6 +1418,7 @@ export class PiCompactionCoordinator {
   /** Pi resets overflow recovery when a new user prompt enters the agent; retries start over too. */
   beginPrompt(): void {
     this.overflowRecoveryAttempted = false;
+    this.mediaRetries = 0;
     this.resetProviderRetries();
   }
 
@@ -890,7 +1485,11 @@ export class PiCompactionCoordinator {
     }
     if (!previousAssistant) return { compacted: false, shouldRetry: false };
     if (!this.isCurrentModel(previousAssistant)) {
-      return shouldCompact(this.transcriptEstimateTokens(context.messages), this.options.model.contextWindow, this.settings)
+      return shouldCompact(
+        this.transcriptEstimateTokens(context.messages),
+        this.options.model.contextWindow,
+        this.settings,
+      )
         ? this.run("threshold", false)
         : { compacted: false, shouldRetry: false };
     }
@@ -905,7 +1504,10 @@ export class PiCompactionCoordinator {
       : 0;
     let contextTokens =
       directContextTokens +
-      this.retainedSystemTokensAfter(context.messages, context.messages.lastIndexOf(previousAssistant));
+      this.retainedSystemTokensAfter(
+        context.messages,
+        context.messages.lastIndexOf(previousAssistant),
+      );
     if (previousAssistant.stopReason === "error" || directContextTokens === 0) {
       const estimate = estimateContextTokens(context.messages);
       if (estimate.lastUsageIndex === null) {
@@ -920,9 +1522,10 @@ export class PiCompactionCoordinator {
       ) {
         return { compacted: false, shouldRetry: false };
       }
-      contextTokens = usageMessage?.role === "assistant" && !this.isCurrentModel(usageMessage)
-        ? this.transcriptEstimateTokens(context.messages)
-        : this.anchoredEstimateTokens(context.messages, estimate);
+      contextTokens =
+        usageMessage?.role === "assistant" && !this.isCurrentModel(usageMessage)
+          ? this.transcriptEstimateTokens(context.messages)
+          : this.anchoredEstimateTokens(context.messages, estimate);
     }
     if (!shouldCompact(contextTokens, this.options.model.contextWindow, this.settings)) {
       return { compacted: false, shouldRetry: false };
@@ -941,7 +1544,6 @@ export class PiCompactionCoordinator {
       startsBackgroundSummary?: boolean;
     } = {},
   ): Promise<PiCompactionCheckResult> {
-    if (!this.settings.enabled) return { compacted: false, shouldRetry: false };
     if (!options.includeAborted && assistantMessage.stopReason === "aborted") {
       return { compacted: false, shouldRetry: false };
     }
@@ -957,7 +1559,7 @@ export class PiCompactionCoordinator {
         failureCode: "session-failed",
       };
     }
-    const compactionEntry = latestCompaction(branch);
+    const compactionEntry = this.settings.enabled ? latestCompaction(branch) : undefined;
     if (
       compactionEntry &&
       this.isCurrentModel(assistantMessage) &&
@@ -973,7 +1575,82 @@ export class PiCompactionCoordinator {
     if (assistantMessage.stopReason !== "error" && assistantMessage.stopReason !== "length") {
       this.overflowRecoveryAttempted = false;
     }
-    if (assistantMessage.stopReason !== "error") this.resetProviderRetries();
+    if (assistantMessage.stopReason !== "error") {
+      this.mediaRetries = 0;
+      this.resetProviderRetries();
+    }
+    // Staged media recovery runs before full text compaction or provider_failed:
+    // tighten learned media bounds and retry only when the next projected
+    // request actually drops inline images or bytes.
+    const mediaRejection =
+      sameModel && options.allowProviderRetry !== false
+        ? classifyMediaRejection(assistantMessage)
+        : undefined;
+    if (mediaRejection) {
+      let liveMessages = options.liveMessages;
+      if (!liveMessages) {
+        try {
+          liveMessages = (await sessionOperation(() => this.options.session.buildContext()))
+            .messages;
+        } catch (error) {
+          return {
+            compacted: false,
+            shouldRetry: false,
+            errorMessage: error instanceof Error ? error.message : "Pi journal read failed.",
+            failureCode: "session-failed",
+          };
+        }
+      }
+      const retryMessages = withoutRetryableAssistantTail(liveMessages);
+      const currentLimits = this.mediaLimits.limitsFor(this.mediaSessionId, this.mediaRoute);
+      const before = measureInlineMedia(this.projectMedia(retryMessages, currentLimits));
+      if (before.imageCount === 0) {
+        // A 413 that still arrives with every image already trimmed out was
+        // caused by the text body (or context), not the images: restore the
+        // route byte bound so later turns keep their images.
+        if (mediaRejection.kind === "payload-too-large") {
+          this.mediaLimits.restoreRouteBytes(this.mediaRoute);
+        }
+      } else if (this.mediaRetries < MAX_MEDIA_RECOVERY_RETRIES) {
+        const snapshot = this.mediaLimits.snapshot();
+        const nextLimits = this.mediaLimits.recordRejection(
+          this.mediaSessionId,
+          this.mediaRoute,
+          mediaRejection,
+          before,
+        );
+        const after = measureInlineMedia(this.projectMedia(retryMessages, nextLimits));
+        if (after.imageCount < before.imageCount || after.totalBytes < before.totalBytes) {
+          this.mediaRetries += 1;
+          writeDiagnosticEvent({
+            level: "info",
+            area: "generation",
+            event: "generation-degraded",
+            outcome: "recovered",
+            fields: {
+              accepted: after.imageCount,
+              rejected: before.imageCount - after.imageCount,
+              attempts: this.mediaRetries,
+              message:
+                mediaRejection.kind === "payload-too-large"
+                  ? "Media payload recovery trimmed inline images."
+                  : "Media count recovery trimmed inline images.",
+            },
+          });
+          return {
+            compacted: false,
+            shouldRetry: true,
+            mediaRecovery: true,
+            messages: retryMessages,
+            retryDelayMs: 0,
+          };
+        }
+        this.mediaLimits.restore(snapshot);
+      }
+    }
+    // Compaction-disabled sessions still get staged media recovery above, but
+    // no full compaction, overflow retry, or provider retry below.
+    if (!this.settings.enabled) return { compacted: false, shouldRetry: false };
     // Output below the current cap does not prove context overflow: the cap
     // may have changed since this response, or the provider may enforce less.
     // Let detected overflow or measured context pressure drive compaction.
@@ -1082,7 +1759,11 @@ export class PiCompactionCoordinator {
     if (!sameModel) {
       try {
         const context = await sessionOperation(() => this.options.session.buildContext());
-        return shouldCompact(this.transcriptEstimateTokens(context.messages), contextWindow, this.settings)
+        return shouldCompact(
+          this.transcriptEstimateTokens(context.messages),
+          contextWindow,
+          this.settings,
+        )
           ? this.run("threshold", false)
           : { compacted: false, shouldRetry: false };
       } catch (error) {
@@ -1123,13 +1804,15 @@ export class PiCompactionCoordinator {
         ) {
           return { compacted: false, shouldRetry: false };
         }
-        contextTokens = usageMessage?.role === "assistant" && !this.isCurrentModel(usageMessage)
-          ? this.transcriptEstimateTokens(context.messages)
-          : this.anchoredEstimateTokens(context.messages, estimate);
+        contextTokens =
+          usageMessage?.role === "assistant" && !this.isCurrentModel(usageMessage)
+            ? this.transcriptEstimateTokens(context.messages)
+            : this.anchoredEstimateTokens(context.messages, estimate);
       }
     }
 
-    if (shouldCompact(contextTokens, contextWindow, this.settings)) return this.run("threshold", false);
+    if (shouldCompact(contextTokens, contextWindow, this.settings))
+      return this.run("threshold", false);
     if (options.startsBackgroundSummary !== false && assistantMessage.stopReason === "stop") {
       // A failed precompute only means the next boundary compacts as before.
       await this.startPrecompute(contextTokens).catch(() => undefined);
@@ -1153,17 +1836,30 @@ export class PiCompactionCoordinator {
       const branch = await this.options.session.getBranch();
       const preparationResult = prepareCompaction(branch, this.settings);
       if (!preparationResult.ok) throw preparationResult.error;
-      const preparation = preparationResult.value;
-      if (!preparation) return { compacted: false, shouldRetry: false };
-      if (
-        requireEffectiveInput &&
+      const rawPreparation = preparationResult.value;
+      if (!rawPreparation) return { compacted: false, shouldRetry: false };
+      const preparation = boundPreparationRetainedTail(rawPreparation, this.options.model);
+      const hasEffectiveInput = (candidate: CompactionPreparation) =>
+        candidate.messagesToSummarize.some(
+          (message) => engine === "vcc" || message.role !== "system",
+        ) ||
+        candidate.turnPrefixMessages.some(
+          (message) => engine === "vcc" || message.role !== "system",
+        );
+      if (requireEffectiveInput) {
         // LLM serialization omits system messages. A system-only prepared
-        // conversation cannot reduce pressure or preserve additional evidence.
+        // conversation cannot reduce pressure or preserve additional evidence,
+        // unless bounding an oversized tail cleanly cut at a newer turn start.
         // VCC and explicit manual/overflow operations keep their own semantics.
-        !preparation.messagesToSummarize.some((message) => engine === "vcc" || message.role !== "system") &&
-        !preparation.turnPrefixMessages.some((message) => engine === "vcc" || message.role !== "system")
-      ) {
-        return { compacted: false, shouldRetry: false };
+        const rawHadEffectiveInput = hasEffectiveInput(rawPreparation);
+        const boundedCutAtNewerTurn =
+          preparation !== rawPreparation &&
+          preparation.retainedTail.length > 0 &&
+          isRetainedTailTurnStart(preparation.retainedTail[0]) &&
+          hasEffectiveInput(preparation);
+        if (!rawHadEffectiveInput && !boundedCutAtNewerTurn) {
+          return { compacted: false, shouldRetry: false };
+        }
       }
 
       const abortController = new AbortController();
@@ -1186,15 +1882,19 @@ export class PiCompactionCoordinator {
       ];
       // A background summary that no longer fits, or states a fact, is
       // dropped without a word, and this compaction runs as usual.
-      let precomputed = reason === "threshold" ? await this.takePrecomputed(branch, preparation) : undefined;
+      let precomputed =
+        reason === "threshold" ? await this.takePrecomputed(branch, preparation) : undefined;
       if (precomputed) {
         const kept = withoutStatedMemoryFacts(precomputed.summary, facts);
-        precomputed = kept.restated || !kept.text.trim() ? undefined : { ...precomputed, summary: kept.text };
+        precomputed =
+          kept.restated || !kept.text.trim() ? undefined : { ...precomputed, summary: kept.text };
       }
       let customInstructions: string | undefined;
       if (!precomputed) {
         try {
-          customInstructions = (await this.options.summaryInstructions?.(reason, abortController.signal))?.trim() || undefined;
+          customInstructions =
+            (await this.options.summaryInstructions?.(reason, abortController.signal))?.trim() ||
+            undefined;
         } catch {
           customInstructions = undefined;
         }
@@ -1208,12 +1908,20 @@ export class PiCompactionCoordinator {
         messagesToSummarize: withoutMemoryFacts(preparation.messagesToSummarize),
         turnPrefixMessages: withoutMemoryFacts(preparation.turnPrefixMessages),
       };
+      const llmSummaryPreparation: CompactionPreparation = {
+        ...summaryPreparation,
+        messagesToSummarize: compactMessagesForLlmSummary(summaryPreparation.messagesToSummarize),
+        turnPrefixMessages: compactMessagesForLlmSummary(summaryPreparation.turnPrefixMessages),
+      };
       const compileLocal = async (): Promise<CompactResult> => {
         const local = await (this.options.compileVcc ?? compileVccInWorker)(
           {
             branch: withoutMemoryFactsBranch(branch),
             // The compiler matches the tail against the branch, so both lose the same lines.
-            preparation: { ...summaryPreparation, retainedTail: withoutMemoryFacts(preparation.retainedTail) },
+            preparation: {
+              ...summaryPreparation,
+              retainedTail: withoutMemoryFacts(preparation.retainedTail),
+            },
             contextWindow: this.options.model.contextWindow,
           },
           abortController.signal,
@@ -1241,9 +1949,18 @@ export class PiCompactionCoordinator {
       let result: CompactResult;
       // Overflow recovery keeps Pi's isolated request: the prefix it would
       // continue is the one that no longer fits.
-      const prefix = precomputed || engine === "vcc" || reason === "overflow" ? undefined : await this.usablePrefix();
+      const prefix =
+        precomputed || engine === "vcc" || reason === "overflow"
+          ? undefined
+          : await this.usablePrefix();
       const cached = prefix
-        ? await this.cachedSummary(prefix, preparation, abortController.signal, customInstructions)
+        ? await this.cachedSummary(
+            prefix,
+            preparation,
+            abortController.signal,
+            preparation !== rawPreparation,
+            customInstructions,
+          )
         : undefined;
       if (precomputed) {
         result = precomputed;
@@ -1253,13 +1970,16 @@ export class PiCompactionCoordinator {
         result = cached;
       } else {
         try {
-          result = await summarize(summaryPreparation);
+          result = await summarize(llmSummaryPreparation);
         } catch (error) {
           if (!(error instanceof CompactionSummaryBudgetError)) throw error;
           budgetFailure = error;
           writeDiagnosticEvent({
-            level: "warn", area: "generation", event: "compaction-budget-exceeded",
-            outcome: "degraded", fields: {
+            level: "warn",
+            area: "generation",
+            event: "compaction-budget-exceeded",
+            outcome: "degraded",
+            fields: {
               compactionReason: reason,
               compactionFailure: "summary-budget",
               ...budgetDiagnosticFields(error),
@@ -1278,18 +1998,29 @@ export class PiCompactionCoordinator {
               abortController.signal,
               customInstructions,
             );
-          const reduceChannel = async (channel: RecoveryChannel, messages: AgentMessage[]): Promise<AgentMessage[]> => {
+          const reduceChannel = async (
+            channel: RecoveryChannel,
+            messages: AgentMessage[],
+            rawMessages: AgentMessage[],
+          ): Promise<AgentMessage[]> => {
             // A channel whose own Pi request already fits stays raw.
-            if (messages.length === 0 || await spareTokensFor(channel, messages) >= 0) return messages;
+            if (messages.length === 0 || (await spareTokensFor(channel, messages)) >= 0)
+              return messages;
             // Budget the reduction against the complete request Pi will send
             // for this channel: its prompt, the preserved prior checkpoint,
             // output allowance and safety reserve all come out of the window.
             let contentBudget = await spareTokensFor(channel, [recoveryMessage("")]);
-            for (let attempt = 0; attempt < RECOVERY_REDUCTION_ATTEMPTS && contentBudget > 0; attempt += 1) {
+            for (
+              let attempt = 0;
+              attempt < RECOVERY_REDUCTION_ATTEMPTS && contentBudget > 0;
+              attempt += 1
+            ) {
+              // Feed the unclipped channel into VCC so its encoded-payload
+              // scrubber sees complete base64 runs and data URIs intact.
               const local = await (this.options.compileVcc ?? compileVccInWorker)(
                 recoveryChannelInput(
-                  messages,
-                  preparation,
+                  rawMessages,
+                  summaryPreparation,
                   contentBudget + preparation.settings.reserveTokens,
                 ),
                 abortController.signal,
@@ -1303,12 +2034,24 @@ export class PiCompactionCoordinator {
             }
             throw new VccError("insufficient_reduction");
           };
-          const messagesToSummarize = await reduceChannel("history", summaryPreparation.messagesToSummarize);
+          const messagesToSummarize = await reduceChannel(
+            "history",
+            llmSummaryPreparation.messagesToSummarize,
+            summaryPreparation.messagesToSummarize,
+          );
           const turnPrefixMessages = preparation.isSplitTurn
-            ? await reduceChannel("turn-prefix", summaryPreparation.turnPrefixMessages)
-            : summaryPreparation.turnPrefixMessages;
+            ? await reduceChannel(
+                "turn-prefix",
+                llmSummaryPreparation.turnPrefixMessages,
+                summaryPreparation.turnPrefixMessages,
+              )
+            : llmSummaryPreparation.turnPrefixMessages;
           recoveryStage = "semantic-summary";
-          result = await summarize({ ...summaryPreparation, messagesToSummarize, turnPrefixMessages });
+          result = await summarize({
+            ...llmSummaryPreparation,
+            messagesToSummarize,
+            turnPrefixMessages,
+          });
           recoveryStage = "checkpoint";
         }
       }
@@ -1375,6 +2118,9 @@ export class PiCompactionCoordinator {
         });
         return { compacted: false, shouldRetry: false };
       }
+      // Learned media bounds survive compaction: a retained tail keeps its
+      // inline images, so clearing the bounds would re-learn the same 413 after
+      // every threshold compaction.
       const messages = willRetry
         ? withoutRetryableAssistantTail(context.messages)
         : context.messages;
@@ -1390,8 +2136,11 @@ export class PiCompactionCoordinator {
       };
       if (budgetFailure) {
         writeDiagnosticEvent({
-          level: "info", area: "generation", event: "compaction-budget-recovered",
-          outcome: "recovered", fields: {
+          level: "info",
+          area: "generation",
+          event: "compaction-budget-recovered",
+          outcome: "recovered",
+          fields: {
             compactionReason: reason,
             compactionFailure: "summary-budget",
             ...budgetDiagnosticFields(budgetFailure),
@@ -1416,9 +2165,17 @@ export class PiCompactionCoordinator {
       const aborted = this.activeAbortController?.signal.aborted === true;
       if (!aborted) {
         writeDiagnosticEvent({
-          level: "warn", area: "generation", event: "compaction-failed",
-          outcome: "failed", fields: compactionFailureDiagnosticFields({
-            error, reason, sessionFailed, hostFailure, budgetFailure, recoveryStage,
+          level: "warn",
+          area: "generation",
+          event: "compaction-failed",
+          outcome: "failed",
+          fields: compactionFailureDiagnosticFields({
+            error,
+            reason,
+            sessionFailed,
+            hostFailure,
+            budgetFailure,
+            recoveryStage,
           }),
         });
       }
@@ -1477,7 +2234,9 @@ export function createPiCompactionModels(
   // The registry's own transport carries no cache breakpoints, so a summary
   // through it gets the same ones as the chat's turns: it then reads the
   // turn's cached system blocks instead of writing one unsplit block.
-  const registeredStream = withPromptCacheBreakpoints(runtime.models.streamSimple.bind(runtime.models));
+  const registeredStream = withPromptCacheBreakpoints(
+    runtime.models.streamSimple.bind(runtime.models),
+  );
   const streamSimple: Models["streamSimple"] = (model, context, options) => {
     const stream = runtime.models.getModel(model.provider, model.id)
       ? registeredStream(model, context, options)
@@ -1525,10 +2284,13 @@ function summaryRequestTokens(...[model, context, options]: Parameters<Models["c
     return Buffer.byteLength(nonAscii, "utf8") - nonAscii.length / 4;
   };
   const systemPrompt = context.systemPrompt ?? "";
-  const inputTokens = Math.ceil(systemPrompt.length / 4 + unicodeAllowance(systemPrompt)) +
+  const inputTokens =
+    Math.ceil(systemPrompt.length / 4 + unicodeAllowance(systemPrompt)) +
     context.messages.reduce((total, message) => {
-      const text = typeof message.content === "string" ? message.content : message.content
-        .flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+      const text =
+        typeof message.content === "string"
+          ? message.content
+          : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
       return total + estimateTokens(message) + Math.ceil(unicodeAllowance(text));
     }, 0);
   const outputTokens = options?.maxTokens ?? model.maxTokens;
@@ -1586,21 +2348,30 @@ async function summaryRequestSpareTokens(
 /** Fail closed on estimated summary overflow before provider I/O. */
 function boundedCompactionModels(models: Models): Models {
   const assertFits = (...args: Parameters<Models["completeSimple"]>) => {
-    const { inputTokens, outputTokens, safetyTokens, contextWindow } = summaryRequestTokens(...args);
+    const { inputTokens, outputTokens, safetyTokens, contextWindow } = summaryRequestTokens(
+      ...args,
+    );
     if (inputTokens + outputTokens + safetyTokens > contextWindow) {
-      throw new CompactionSummaryBudgetError(inputTokens, outputTokens, safetyTokens, contextWindow);
+      throw new CompactionSummaryBudgetError(
+        inputTokens,
+        outputTokens,
+        safetyTokens,
+        contextWindow,
+      );
     }
   };
   return new Proxy(models, {
     get(target, property) {
-      if (property === "completeSimple") return (...args: Parameters<Models["completeSimple"]>) => {
-        assertFits(...args);
-        return models.completeSimple(...args);
-      };
-      if (property === "streamSimple") return (...args: Parameters<Models["streamSimple"]>) => {
-        assertFits(...args);
-        return models.streamSimple(...args);
-      };
+      if (property === "completeSimple")
+        return (...args: Parameters<Models["completeSimple"]>) => {
+          assertFits(...args);
+          return models.completeSimple(...args);
+        };
+      if (property === "streamSimple")
+        return (...args: Parameters<Models["streamSimple"]>) => {
+          assertFits(...args);
+          return models.streamSimple(...args);
+        };
       const value = Reflect.get(target, property, target) as unknown;
       return typeof value === "function" ? value.bind(target) : value;
     },

@@ -2,14 +2,17 @@
 
 use tokio::sync::oneshot;
 
-use super::{ScheduleRuntime, TURN_POLICIES, TurnFinish, lock};
+use super::{ScheduleRuntime, TurnFinish};
 use crate::app::App;
+use crate::turn_audience::ScheduledTurn;
 
 /// A scheduled turn in flight, by the chat it runs in.
 pub(super) struct PendingTurn {
     pub(super) task_id: String,
     pub(super) stream_id: String,
     finished: oneshot::Sender<TurnFinish>,
+    /// The turn's tool policy holds until its end is handed over.
+    _policy: Option<ScheduledTurn>,
 }
 
 impl ScheduleRuntime {
@@ -21,7 +24,8 @@ impl ScheduleRuntime {
         stream_id: String,
         finished: oneshot::Sender<TurnFinish>,
     ) {
-        self.pending.insert(chat_id.to_owned(), PendingTurn { task_id, stream_id, finished });
+        let turn = PendingTurn { task_id, stream_id, finished, _policy: self.started_policy.take() };
+        self.pending.insert(chat_id.to_owned(), turn);
     }
 
     /// The chat and stream of each turn `task_id`'s runs wait for.
@@ -38,7 +42,6 @@ pub(crate) fn turn_settled(app: &mut App, chat_id: &str, stream_id: &str, finish
         return;
     }
     if let Some(pending) = app.scheduled.runtime.pending.remove(chat_id) {
-        lock(&TURN_POLICIES).remove(chat_id);
         drop(pending.finished.send(finish));
     }
 }
@@ -58,7 +61,6 @@ pub(crate) fn poll(app: &mut App) -> bool {
         .collect();
     for chat_id in &gone {
         if let Some(pending) = app.scheduled.runtime.pending.remove(chat_id) {
-            lock(&TURN_POLICIES).remove(chat_id);
             let error = app
                 .turns
                 .turn_errors

@@ -23,7 +23,7 @@
       "children": [
         {
           "role": "StaticText",
-          "name": "Add your profile and a model connection, then review Aiden's core features.",
+          "name": "Personalize your profile and theme, connect a model provider, and choose your starter workspace approvals.",
           "states": [],
           "children": []
         }
@@ -35,45 +35,13 @@
       "states": [],
       "children": [
         {
-          "role": "generic",
-          "name": "",
-          "states": [],
-          "children": []
-        },
-        {
-          "role": "generic",
+          "role": "sectionheader",
           "name": "",
           "states": [],
           "children": [
             {
-              "role": "heading",
-              "name": "Set up Aiden",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Set up Aiden",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "paragraph",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Add your profile and one model connection. You can change either later in Settings.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
               "role": "list",
-              "name": "Setup progress",
+              "name": "Setup steps",
               "states": [],
               "children": [
                 {
@@ -83,7 +51,7 @@
                   "children": [
                     {
                       "role": "StaticText",
-                      "name": "Your name",
+                      "name": "Identity & Theme",
                       "states": [],
                       "children": []
                     }
@@ -115,44 +83,13 @@
                     },
                     {
                       "role": "StaticText",
-                      "name": "Finish setup",
+                      "name": "Project & Safety",
                       "states": [],
                       "children": []
                     }
                   ]
                 }
               ]
-            }
-          ]
-        },
-        {
-          "role": "sectionheader",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "Step ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "3",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": " of ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "3",
-              "states": [],
-              "children": []
             }
           ]
         },
@@ -163,20 +100,175 @@
           "children": [
             {
               "role": "heading",
-              "name": "Finish setup",
-              "states": [],
+              "name": "Project folder & safety",
+              "states": [
+                "focused"
+              ],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "Finish setup",
+                  "name": "Project folder & safety",
                   "states": [],
                   "children": []
                 }
               ]
             },
             {
-              "role": "group",
-              "name": "Share anonymous usage and crash data",
+              "role": "paragraph",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Configure your starter chat. Future folders follow",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " ",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Settings → Approvals & Automation → Approvals",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": " unless customized.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "Project folder (optional)",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "No folder selected (general chat)",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
+              "name": "Choose folder…",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose folder…",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "Starter workspace approvals",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "radiogroup",
+              "name": "Starter workspace approvals",
+              "states": [],
+              "children": [
+                {
+                  "role": "radio",
+                  "name": "Auto Recommended A model approves routine actions and asks you about the rest.",
+                  "states": [
+                    "checked"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Auto",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Recommended",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "A model approves routine actions and asks you about the rest.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Ask Asks before sending, spending or changing anything.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Ask",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Asks before sending, spending or changing anything.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Never ask Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Never ask",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "radio",
+                  "name": "Chat only Chat without reading files or running commands in this workspace.",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Chat only",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "Chat without reading files or running commands in this workspace.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "sectionfooter",
+              "name": "",
               "states": [],
               "children": [
                 {
@@ -185,186 +277,32 @@
                   "states": [],
                   "children": [
                     {
-                      "role": "StaticText",
-                      "name": "Share anonymous usage and crash data",
+                      "role": "button",
+                      "name": "Back",
                       "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "paragraph",
-                  "name": "",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Turned off by your environment (DO_NOT_TRACK or AIDEN_ANALYTICS)",
-                      "states": [],
-                      "children": []
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Back",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
                     }
                   ]
                 },
                 {
                   "role": "button",
-                  "name": "What’s sent",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "What’s sent",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "switch",
-                  "name": "Share anonymous usage and crash data",
-                  "states": [
-                    "disabled"
-                  ],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "group",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "DisclosureTriangle",
-                  "name": "Explore Aiden’s features",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Explore Aiden’s features",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              "role": "group",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "DisclosureTriangle",
-                  "name": "Other features and privacy",
-                  "states": [
-                    "expanded",
-                    "focused"
-                  ],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Other features and privacy",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "paragraph",
-                  "name": "",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Phone and tablet access starts off. After setup, choose Connect a device in Settings → Connections; Aiden must stay running, and Tailscale is optional. Paired computers can switch between verified local-network and Tailscale routes. If delivery is uncertain, review the saved request before choosing Retry.",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "paragraph",
-                  "name": "",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Read aloud is separate and off by default. Configure it later in Settings → Voice & Speech → Text to Speech. Pressing the speaker sends the latest response text to Google, even for local-model replies; Google charges may apply. Paired phones and tablets use this ",
-                      "states": [],
-                      "children": []
-                    },
-                    {
-                      "role": "StaticText",
-                      "name": "Mac",
-                      "states": [],
-                      "children": []
-                    },
-                    {
-                      "role": "StaticText",
-                      "name": "’s setup; they cannot enable or configure Read aloud themselves. This setup screen does not send speech requests.",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "paragraph",
-                  "name": "",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Settings → Context & Limits also offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "paragraph",
-                  "name": "",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Image generation uses its own keys, added later in Settings → Image Generation. The connection you choose here is never used for images.",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "role": "sectionfooter",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "button",
-              "name": "Back",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Back",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "button",
-              "name": "Start using Aiden",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
                   "name": "Start using Aiden",
                   "states": [],
-                  "children": []
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Start using Aiden",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             }

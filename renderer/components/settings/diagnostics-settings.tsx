@@ -1,9 +1,9 @@
 import * as React from "react";
 import { FileArchive, FolderOpen, Loader2, ShieldAlert, Trash2 } from "lucide-react";
 
-import { diagnosticsApi } from "../../lib/ipc";
+import { diagnosticsApi } from "../../lib/ipc-diagnostics";
 import { quarantinedChatsNotice, type DiagnosticSupportStatusView } from "../../shared/diagnostics";
-import { AlertDialog, Button, Field, FieldSet, toast } from "../ui";
+import { AlertDialog, Button, Field, FieldSet, SettingsDisclosure, toast } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { UsageDataSettings } from "../usage-data";
 
@@ -17,7 +17,8 @@ function formatBytes(bytes: number): string {
 }
 
 function statusDescription(status: DiagnosticSupportStatusView | null, failed: boolean): string {
-  if (failed) return "Aiden could not inspect local diagnostic storage. Existing app data is unaffected.";
+  if (failed)
+    return "Aiden could not inspect local diagnostic storage. Existing app data is unaffected.";
   if (!status) return "Checking the bounded, device-local diagnostic journal…";
   const range = status.oldestAt
     ? ` Oldest retained event: ${new Date(status.oldestAt).toLocaleDateString()}.`
@@ -66,7 +67,8 @@ export function DiagnosticsSettings() {
     setAction("export");
     try {
       const result = await diagnosticsApi.export(includeCrashDumps);
-      if (result.exported) toast.success("Diagnostics exported. Aiden did not send the file anywhere.");
+      if (result.exported)
+        toast.success("Diagnostics exported. Aiden did not send the file anywhere.");
     } catch {
       toast.error("Aiden could not build a privacy-safe diagnostics export.");
     } finally {
@@ -107,17 +109,34 @@ export function DiagnosticsSettings() {
   };
 
   const busy = action !== null;
+  const storageSummary = loadFailed
+    ? "Storage unavailable"
+    : !status
+      ? "Checking local storage…"
+      : `${formatBytes(status.retainedBytes)} across ${status.fileCount} ${status.fileCount === 1 ? "file" : "files"}`;
+  const crashCaptureSummary = status?.diagnosticMode.enabled
+    ? "Crash capture active"
+    : "Crash capture off";
+  const diagnosticsSummary = `${storageSummary} · ${crashCaptureSummary}`;
+  const diagnosticsNeedsAttention = Boolean(
+    loadFailed || status?.diagnosticMode.enabled || status?.sinkFailed || status?.droppedWrites,
+  );
   return (
     <>
       <UsageDataSettings />
-      <FieldSet title="Diagnostics">
-        <Field
-          label="Local evidence"
-          description={statusDescription(status, loadFailed)}
-        >
+      <SettingsDisclosure
+        title="Diagnostics"
+        summary={diagnosticsSummary}
+        defaultOpen={diagnosticsNeedsAttention}
+      >
+        <Field label="Local evidence" description={statusDescription(status, loadFailed)}>
           <div className="flex flex-wrap justify-end gap-2 @max-[540px]:justify-start">
             <Button size="small" variant="filled" disabled={busy} onClick={() => void reveal()}>
-              {action === "reveal" ? <Loader2 className="motion-safe:animate-spin" /> : <FolderOpen />}
+              {action === "reveal" ? (
+                <Loader2 className="motion-safe:animate-spin" />
+              ) : (
+                <FolderOpen />
+              )}
               Reveal
             </Button>
             <Button
@@ -126,14 +145,23 @@ export function DiagnosticsSettings() {
               disabled={busy}
               onClick={() => void exportDiagnostics(false)}
             >
-              {action === "export" ? <Loader2 className="motion-safe:animate-spin" /> : <FileArchive />}
+              {action === "export" ? (
+                <Loader2 className="motion-safe:animate-spin" />
+              ) : (
+                <FileArchive />
+              )}
               Export…
             </Button>
           </div>
         </Field>
         <Field
           label="Crash capture"
-          hint={<InfoHint topic="crash capture">Dumps stay on this device and are never uploaded automatically. Aiden keeps at most three, for seven days.</InfoHint>}
+          hint={
+            <InfoHint topic="crash capture">
+              Dumps stay on this device and are never uploaded automatically. Aiden keeps at most
+              three, for seven days.
+            </InfoHint>
+          }
           description={
             status?.diagnosticMode.enabled
               ? `Active until Aiden restarts. ${status.diagnosticMode.crashDumpCount} local crash dump${status.diagnosticMode.crashDumpCount === 1 ? "" : "s"} retained.`
@@ -160,11 +188,27 @@ export function DiagnosticsSettings() {
               disabled={busy || status?.diagnosticMode.enabled}
               onClick={() => setConfirmation("mode")}
             >
-              {action === "mode" ? <Loader2 className="motion-safe:animate-spin" /> : <ShieldAlert />}
+              {action === "mode" ? (
+                <Loader2 className="motion-safe:animate-spin" />
+              ) : (
+                <ShieldAlert />
+              )}
               {status?.diagnosticMode.enabled ? "Active until restart" : "Enable…"}
             </Button>
           </div>
         </Field>
+        {status?.sinkFailed || status?.droppedWrites ? (
+          <p
+            role="status"
+            className="relative px-4 py-3 text-small text-secondary before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator"
+          >
+            Some diagnostic evidence could not be retained. Product data and normal app behavior are
+            unaffected.
+          </p>
+        ) : null}
+      </SettingsDisclosure>
+
+      <FieldSet>
         <Field
           label="Delete diagnostic data"
           description="Removes journals, aggregates, and crash dumps only. Chats, settings, credentials, projects, and models stay untouched."
@@ -182,18 +226,13 @@ export function DiagnosticsSettings() {
             </Button>
           </div>
         </Field>
-        {status?.sinkFailed || status?.droppedWrites ? (
-          <p role="status" className="relative px-4 py-3 text-small text-secondary before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator">
-            Some diagnostic evidence could not be retained. Product data and normal app behavior are unaffected.
-          </p>
-        ) : null}
       </FieldSet>
 
       <AlertDialog
         open={confirmation === "delete"}
         onOpenChange={(open) => setConfirmation(open ? "delete" : null)}
         title="Delete local diagnostic data?"
-        description="This permanently removes Aiden’s bounded local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, projects, or downloaded models."
+        description="Removes local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, or models."
         confirmLabel={action === "delete" ? "Deleting…" : "Delete diagnostic data"}
         confirmVariant="destructive"
         busy={action === "delete"}
@@ -205,7 +244,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "dump-export"}
         onOpenChange={(open) => setConfirmation(open ? "dump-export" : null)}
         title="Include sensitive crash dumps?"
-        description="Memory dumps can contain prompts, workspace content, credentials, or other in-memory data. The export stays local and Aiden will not upload it."
+        description="Memory dumps can contain prompts, workspace content, or credentials. Exports stay local and are never uploaded."
         confirmLabel={action === "export" ? "Exporting…" : "Include & export"}
         busy={action === "export"}
         keepOpenOnConfirm
@@ -216,7 +255,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "mode"}
         onOpenChange={(open) => setConfirmation(open ? "mode" : null)}
         title="Enable local crash capture?"
-        description="Crash memory may contain sensitive content. Dumps stay on this device, are never uploaded automatically, retain at most three files for seven days, and capture turns off when Aiden restarts."
+        description="May contain sensitive data. Dumps stay local (3 max, 7 days), are never uploaded automatically, and stop on restart."
         confirmLabel={action === "mode" ? "Enabling…" : "Enable until restart"}
         busy={action === "mode"}
         keepOpenOnConfirm

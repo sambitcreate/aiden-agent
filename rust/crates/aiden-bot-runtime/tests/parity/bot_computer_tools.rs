@@ -826,7 +826,7 @@ async fn a_bot_is_offered_its_computer_only_when_it_has_one_and_a_routine_run_is
     }
 }
 
-/// ts: on a routine or Telegram run, a computer the person keeps is given up after one bounded wait, though the tools are built for an attended turn
+/// ts: on a routine or retired-channel run, a computer the person keeps is given up after one bounded wait, though the tools are built for an attended turn
 #[tokio::test]
 async fn on_a_routine_or_telegram_run_a_computer_the_person_keeps_is_given_up_after_one_bounded_wait_though_the_tools_are_built_for_an_attended_turn()
  {

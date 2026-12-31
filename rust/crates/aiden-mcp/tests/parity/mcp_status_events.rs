@@ -239,6 +239,7 @@ fn a_same_count_rediscovery_with_different_tools_is_pushed_with_a_new_inventory_
     assert_eq!(events.lock().unwrap().len(), pushes);
 }
 
+/// ts: the tool list keeps each server's read-only hint so Settings can group tools, and a changed hint is a new revision
 /// rust-only
 #[test]
 fn read_only_tool_grouping_survives_inventory_and_changes_tools_revision() {
@@ -271,6 +272,7 @@ fn read_only_tool_grouping_survives_inventory_and_changes_tools_revision() {
     assert_ne!(rev_read, rev_write, "changing readOnly updates toolsRevision");
 }
 
+/// ts: hydrate populates last-known tool summaries without claiming connected state or overwriting live inventory
 /// Main #1155: last-known tools never claim a connection or replace a live list.
 #[test]
 fn hydrated_tools_keep_the_state_and_never_replace_a_live_list() {

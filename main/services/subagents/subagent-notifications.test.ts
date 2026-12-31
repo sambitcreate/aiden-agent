@@ -7,9 +7,7 @@ import {
   createSubagentNotificationService,
 } from "./subagent-notifications.js";
 
-function backgroundSnapshot(
-  overrides: Partial<SubagentRunSnapshotV2> = {},
-): SubagentRunSnapshotV2 {
+function backgroundSnapshot(overrides: Partial<SubagentRunSnapshotV2> = {}): SubagentRunSnapshotV2 {
   return {
     version: 2,
     runId: "run-bg-1",
@@ -75,10 +73,7 @@ test("buildSubagentNotificationPayload emits only sanitized single-line label an
     buildSubagentNotificationPayload(backgroundSnapshot({ execution: "foreground" })),
     null,
   );
-  assert.equal(
-    buildSubagentNotificationPayload(backgroundSnapshot({ state: "running" })),
-    null,
-  );
+  assert.equal(buildSubagentNotificationPayload(backgroundSnapshot({ state: "running" })), null);
   assert.equal(
     buildSubagentNotificationPayload(backgroundSnapshot({ state: "completed", finishedAt: 3_000 })),
     null,

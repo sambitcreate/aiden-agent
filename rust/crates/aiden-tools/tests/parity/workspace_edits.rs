@@ -1,8 +1,7 @@
 //! port-of: main/services/coding-tools.test.ts
 //!
 //! `edit_file`, `write_file`, `read_file` on a folder, `grep`'s options and long command output (main
-//! has that in `bounded-shell-command.test.ts`). The titles after "v0.75:" are main's; those files are
-//! older on this branch, so they are not `/// ts:` yet.
+//! has that in `bounded-shell-command.test.ts`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,7 +65,7 @@ fn run(tool: &ToolSpec, args: Value, signal: Option<&AbortSignal>) -> Result<Str
     tool.call(&ToolCall::new("call", args), signal).map(|result| result.first_text().unwrap().to_owned())
 }
 
-/// v0.75: edit_file supports atomic batched edits[], JSON-stringified edits, replace_all, fuzzy match, CRLF/BOM preservation, and bounded diff
+/// ts: edit_file supports atomic batched edits[], JSON-stringified edits, replace_all, fuzzy match, CRLF/BOM preservation, and bounded diff
 #[test]
 fn edit_file_takes_a_list_all_or_nothing_and_keeps_the_rest_of_the_file() {
     let folder = Folder::new();
@@ -194,7 +193,7 @@ fn the_diff_shows_the_change_with_a_line_around_it_and_counts_what_it_cuts() {
     assert_eq!((lines[20], lines[21]), ("+new 17", "… (12 more changed lines)"));
 }
 
-/// v0.75: parallel edit_file calls on the same file serialize cleanly without SHA-256 conflict and respect abort-while-queued
+/// ts: parallel edit_file calls on the same file serialize cleanly without SHA-256 conflict and respect abort-while-queued
 #[test]
 fn edits_of_one_file_run_one_after_the_other_and_a_waiting_one_can_be_cancelled() {
     let folder = Folder::new();
@@ -271,7 +270,7 @@ fn a_write_waits_for_an_edit_of_the_same_real_file() {
     assert_eq!(folder.read("real/a.txt"), "written\n");
 }
 
-/// v0.75: edit_file suppresses diff snippet for .env and read-fenced files
+/// ts: edit_file suppresses diff snippet for .env and read-fenced files
 #[test]
 fn an_edit_of_a_secret_file_answers_without_its_lines() {
     let folder = Folder::new();
@@ -297,7 +296,7 @@ fn an_edit_of_a_secret_file_answers_without_its_lines() {
     assert_eq!(edit(&fenced, "fenced.txt", "x", "y"), "Edited fenced.txt.");
 }
 
-/// v0.75: read_file supports offset/limit pagination, 2000-line cap, directory listing, and includeSearchTools false
+/// ts: read_file supports offset/limit pagination, 2000-line cap, directory listing, and includeSearchTools false
 #[test]
 fn read_file_pages_through_a_file_and_lists_a_folder() {
     let folder = Folder::new();
@@ -328,7 +327,7 @@ fn read_file_pages_through_a_file_and_lists_a_folder() {
     assert!(read(json!({"path": "out"})).unwrap_err().contains("outside the workspace folder"));
 }
 
-/// v0.75: grep supports PCRE inline flags, ignore_case, glob filtering, and context lines
+/// ts: grep supports PCRE inline flags, ignore_case, glob filtering, and context lines
 #[test]
 fn grep_takes_flags_a_file_filter_and_context_lines() {
     let folder = Folder::new();
@@ -398,7 +397,7 @@ fn a_grep_glob_matches_the_file_name_or_with_a_slash_the_path() {
     assert_eq!(folder.call("grep", long).unwrap_err(), "Search pattern must be at most 1000 characters.");
 }
 
-/// v0.75: run_command guidance stays compact and includeRunCommandDescription false omits description from schema
+/// ts: run_command guidance stays compact and includeRunCommandDescription false omits description from schema
 #[test]
 fn the_guidance_for_a_command_s_description_is_short_and_offered() {
     assert!(RUN_COMMAND_DESCRIPTION_GUIDANCE.len() <= 100, "{}", RUN_COMMAND_DESCRIPTION_GUIDANCE.len());

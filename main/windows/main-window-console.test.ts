@@ -12,21 +12,53 @@ import { installMainWindowConsole } from "./main-window-console.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
 const TOKEN = "abcdefghijklmnop";
-const DIALOG = "Ignored call to 'alert()'. The document is sandboxed, and the 'allow-modals' keyword is not set.";
+const DIALOG =
+  "Ignored call to 'alert()'. The document is sandboxed, and the 'allow-modals' keyword is not set.";
 
-type Frame = { frameTreeNodeId: number; parent: Frame | null; url: string; origin: string; name: string };
+type Frame = {
+  frameTreeNodeId: number;
+  parent: Frame | null;
+  url: string;
+  origin: string;
+  name: string;
+};
 
 function setup(options: { designLive?: boolean } = {}) {
-  const main: Frame = { frameTreeNodeId: 1, parent: null, url: "file:///app/index.html", origin: "file://", name: "" };
+  const main: Frame = {
+    frameTreeNodeId: 1,
+    parent: null,
+    url: "file:///app/index.html",
+    origin: "file://",
+    name: "",
+  };
   const emitter = new EventEmitter();
   const contents = Object.assign(emitter, { mainFrame: main });
   let clock = 1_000;
-  const registry = new AppFrameRegistry({ mainContents: () => contents, liveIds: () => new Set([1, 7, 8, 9]), now: () => clock });
+  const registry = new AppFrameRegistry({
+    mainContents: () => contents,
+    liveIds: () => new Set([1, 7, 8, 9]),
+    now: () => clock,
+  });
   const events: DesignAppFrameEvent[] = [];
   registry.onEvent((event) => events.push(event));
-  const app: Frame = { frameTreeNodeId: 7, parent: main, url: "about:blank", origin: "null", name: `aiden-app:f1:${TOKEN}` };
+  const app: Frame = {
+    frameTreeNodeId: 7,
+    parent: main,
+    url: "about:blank",
+    origin: "null",
+    name: `aiden-app:f1:${TOKEN}`,
+  };
   registry.expectPlacement({ frameId: "f1", mountToken: TOKEN, expectedOrigin: ORIGIN });
-  assert.equal(registry.admit({ frame: app, targetUrl: `${ORIGIN}/`, isDirectChild: true, initiator: "main-frame", designFrame: false }), "app");
+  assert.equal(
+    registry.admit({
+      frame: app,
+      targetUrl: `${ORIGIN}/`,
+      isDirectChild: true,
+      initiator: "main-frame",
+      designFrame: false,
+    }),
+    "app",
+  );
   app.url = `${ORIGIN}/`;
   app.origin = ORIGIN;
   const markers: string[] = [];
@@ -36,10 +68,34 @@ function setup(options: { designLive?: boolean } = {}) {
     registry: () => registry,
     now: () => clock,
   });
-  const log = (message: string, frame: Frame | null) => emitter.emit("console-message", { message, frame });
-  const nested: Frame = { frameTreeNodeId: 8, parent: app, url: `${ORIGIN}/inner`, origin: ORIGIN, name: "" };
-  const genui: Frame = { frameTreeNodeId: 9, parent: main, url: "aiden-genui://card/", origin: "null", name: "" };
-  return { main, app, nested, genui, log, markers, events, remove, emitter, tick: (ms: number) => (clock += ms) };
+  const log = (message: string, frame: Frame | null) =>
+    emitter.emit("console-message", { message, frame });
+  const nested: Frame = {
+    frameTreeNodeId: 8,
+    parent: app,
+    url: `${ORIGIN}/inner`,
+    origin: ORIGIN,
+    name: "",
+  };
+  const genui: Frame = {
+    frameTreeNodeId: 9,
+    parent: main,
+    url: "aiden-genui://card/",
+    origin: "null",
+    name: "",
+  };
+  return {
+    main,
+    app,
+    nested,
+    genui,
+    log,
+    markers,
+    events,
+    remove,
+    emitter,
+    tick: (ms: number) => (clock += ms),
+  };
 }
 
 test("a Live marker from the main frame is forwarded; the same text from a subframe isn't and doesn't spend the budget", () => {
@@ -58,7 +114,10 @@ test("a sandboxed-dialog notice from an app frame sends one dialog-suppressed pe
   const s = setup();
   s.log(DIALOG, s.app);
   s.log(DIALOG, s.nested);
-  s.log("Ignored call to 'print()'. The document is sandboxed, and the 'allow-modals' keyword is not set.", s.app);
+  s.log(
+    "Ignored call to 'print()'. The document is sandboxed, and the 'allow-modals' keyword is not set.",
+    s.app,
+  );
   assert.deepEqual(s.events, [
     { kind: "dialog-suppressed", frameId: "f1", mountToken: TOKEN, dialog: "alert" },
     { kind: "dialog-suppressed", frameId: "f1", mountToken: TOKEN, dialog: "print" },

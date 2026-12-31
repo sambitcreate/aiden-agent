@@ -10,22 +10,197 @@
  * metadata is stale whenever its OS guard is free, even if the PID was reused.
  */
 
-import { ensurePrivateDirectory, hardenPrivateFile } from "../../../main/services/private-storage.ts";
+import {
+  ensurePrivateDirectory,
+  hardenPrivateFile,
+} from "../../../main/services/private-storage.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { open, readFile, rename, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { assertDaemonSocketPathFits, daemonSocket } from "./daemon-control.ts";
-import { acquireLease, atomicJson, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
+import { acquireLease, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
 import { tryAcquireProcessLifetimeLock } from "../../../main/services/process-lifetime-lock.ts";
-import { watchMcpProcessGroupRecords } from "../../../main/services/mcp-stdio-transport.js";
+import {
+  watchMcpProcessGroupRecords,
+  type McpProcessGroupRecord,
+} from "../../../main/services/mcp-stdio-transport.js";
 import { listObservedProcesses } from "../../../main/shared/process-group.js";
-import { decideServeStopDeadline, decideServeStopStart, type ServeOwnerObservation, type ServeProcessClass } from "./serve-ownership.ts";
+import {
+  decideServeStopDeadline,
+  decideServeStopStart,
+  type ServeOwnerObservation,
+  type ServeProcessClass,
+} from "./serve-ownership.ts";
 
 const SERVE_LOCK = "serve.lock";
 const SERVE_LOG = "serve.log";
+const SERVE_LOG_BACKUP = "serve.log.1";
 const START_LOCK = "serve-start";
 const MCP_GROUPS = "mcp-groups.json";
+
+/** Rotate serve.log once it exceeds 10 MiB, retaining one bounded backup (`serve.log.1`). */
+export const SERVE_LOG_MAX_BYTES = 10 * 1024 * 1024;
+const SERVE_LOG_COPY_CHUNK_BYTES = 64 * 1024;
+
+function writeLogTailBackup(
+  sourceFd: number,
+  backupPath: string,
+  size: number,
+  maxBytes: number,
+): void {
+  const bytesToCopy = Math.min(size, maxBytes);
+  const startOffset = size - bytesToCopy;
+  const temp = `${backupPath}.${randomUUID()}.tmp`;
+  try {
+    const destFd = openSync(temp, "wx", 0o600);
+    try {
+      if (process.platform !== "win32") fchmodSync(destFd, 0o600);
+      const buffer = Buffer.allocUnsafe(Math.min(SERVE_LOG_COPY_CHUNK_BYTES, bytesToCopy));
+      let offset = startOffset;
+      let remaining = bytesToCopy;
+      while (remaining > 0) {
+        const readLength = Math.min(buffer.length, remaining);
+        const bytesRead = readSync(sourceFd, buffer, 0, readLength, offset);
+        if (bytesRead <= 0) break;
+        let written = 0;
+        while (written < bytesRead) {
+          written += writeSync(destFd, buffer, written, bytesRead - written);
+        }
+        offset += bytesRead;
+        remaining -= bytesRead;
+      }
+    } finally {
+      closeSync(destFd);
+    }
+    renameSync(temp, backupPath);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function fdAppendFlag(fd: number): boolean | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const info = readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+    const match = /^flags:\s*([0-7]+)/mu.exec(info);
+    if (!match) return undefined;
+    return (Number.parseInt(match[1]!, 8) & constants.O_APPEND) !== 0;
+  } catch {
+    return undefined;
+  }
+}
+
+function stdioTargetsLog(logStat: { dev: number; ino: number }, trustedAppend: boolean): boolean {
+  let matched = false;
+  for (const fd of [1, 2]) {
+    try {
+      const stat = fstatSync(fd);
+      if (stat.dev === logStat.dev && stat.ino === logStat.ino) {
+        matched = true;
+        const appendFlag = fdAppendFlag(fd);
+        if (appendFlag === false) return false;
+        if (appendFlag === undefined && !trustedAppend) return false;
+      }
+    } catch {
+      /* fd closed or unavailable */
+    }
+  }
+  return matched;
+}
+
+/**
+ * Bound `<agentDir>/serve.log` to `maxBytes` plus one `serve.log.1` backup.
+ * At daemon startup (`copyTruncate: false`), rotates via rename (up to 2x
+ * `maxBytes`) or tail-copy when larger. While running (`copyTruncate: true`),
+ * verifies via fd that stdio points at `serve.log` in append mode (verified
+ * via `/proc/self/fdinfo` on Linux, or `trustedAppend: true` for daemon/launchd
+ * `O_APPEND` descriptors; `forceCopyTruncate` is for tests), copies at most the
+ * trailing `maxBytes` into `serve.log.1`, and truncates the verified fd in
+ * place so inherited `O_APPEND` descriptors keep writing from offset 0 without
+ * creating NUL-byte sparse loops on non-append shell redirections (`>`).
+ * Best-effort: never throws.
+ */
+export function rotateServeLogIfNeeded(
+  agentDir: string,
+  options: {
+    maxBytes?: number;
+    copyTruncate?: boolean;
+    forceCopyTruncate?: boolean;
+    trustedAppend?: boolean;
+  } = {},
+): boolean {
+  const maxBytes = options.maxBytes ?? SERVE_LOG_MAX_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) return false;
+  const log = join(agentDir, SERVE_LOG);
+  const backup = join(agentDir, SERVE_LOG_BACKUP);
+  try {
+    const preStat = lstatSync(log);
+    if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.size <= maxBytes) return false;
+    const openFlags =
+      (options.copyTruncate ? constants.O_RDWR : constants.O_RDONLY) |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0);
+    let fd: number | undefined = openSync(log, openFlags);
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.nlink !== 1 ||
+        (typeof process.getuid === "function" && stat.uid !== process.getuid()) ||
+        stat.size <= maxBytes
+      ) {
+        return false;
+      }
+      if (options.copyTruncate) {
+        if (!options.forceCopyTruncate && !stdioTargetsLog(stat, options.trustedAppend === true)) {
+          return false;
+        }
+        if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
+          fchmodSync(fd, 0o600);
+        }
+        writeLogTailBackup(fd, backup, stat.size, maxBytes);
+        ftruncateSync(fd, 0);
+        return true;
+      }
+      if (stat.size <= maxBytes * 2) {
+        if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
+          fchmodSync(fd, 0o600);
+        }
+        closeSync(fd);
+        fd = undefined;
+        renameSync(log, backup);
+        return true;
+      }
+      writeLogTailBackup(fd, backup, stat.size, maxBytes);
+      closeSync(fd);
+      fd = undefined;
+      rmSync(log, { force: true });
+      return true;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
 
 interface ServeOwner {
   protocol?: string;
@@ -43,11 +218,16 @@ export const DETACHED_SERVE_ENV = "AIDEN_SERVE_DETACHED";
 
 function processGroupId(pid: number): number | undefined {
   try {
-    const out = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+    const out = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+    });
     // A hung ps times out with a null status: the group is unknown.
     const pgid = out.status === 0 ? Number(out.stdout.trim()) : NaN;
     return Number.isSafeInteger(pgid) && pgid > 0 ? pgid : undefined;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }
 
 export interface ObservedProcess {
@@ -70,30 +250,160 @@ export interface RecordedMcpGroup {
   survivors?: readonly RecordedMcpGroupSurvivor[];
 }
 
+async function readServeOwnerAsync(lock: string): Promise<ServeOwner | undefined> {
+  try {
+    return JSON.parse(await readFile(join(lock, "owner.json"), "utf8")) as ServeOwner;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Publishes the serving process's live stdio MCP process groups beside its lease
  * owner, including kernel start-ID incarnation proof for any survivors captured
  * when a wrapper leader exited. Each server leads its own group, outside the
  * daemon's, and a SIGKILL skips the daemon's own cleanup, so a forced `serve stop`
- * ends them from here. Stop recording before releasing the lease.
+ * ends them from here.
+ *
+ * Changes coalesce into one async fsync+rename of `mcp-groups.json` while a
+ * snapshot is pending, and the listener returns a promise resolving after that
+ * snapshot is durably renamed so transport lifecycle points can await it. The
+ * returned async stop function flushes any pending snapshot, awaits an in-flight
+ * rename, and surfaces write errors; await it before releasing the lease.
  */
-export function recordServeMcpGroups(agentDir: string): () => void {
+export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
   const lock = join(agentDir, SERVE_LOCK);
-  return watchMcpProcessGroupRecords((records) => {
-    // Never recreate a lease directory that was already released.
-    if (!existsSync(lock)) return;
-    const owner = serveOwner(agentDir);
-    const token = owner?.pid === process.pid && typeof owner.token === "string" ? owner.token : undefined;
+  const target = join(lock, MCP_GROUPS);
+  let accepting = true;
+  let scheduled = false;
+  let activeFlush: Promise<void> | undefined;
+  let pendingRecords: readonly McpProcessGroupRecord[] | undefined;
+  let pendingPromise: Promise<void> | undefined;
+  let pendingWaiters: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+  let lastError: unknown;
+  let stopped: Promise<void> | undefined;
+
+  const writeSnapshot = async (records: readonly McpProcessGroupRecord[]): Promise<void> => {
+    const owner = await readServeOwnerAsync(lock);
+    const token =
+      owner?.pid === process.pid && typeof owner.token === "string" ? owner.token : undefined;
     const groups = records.map((record) => record.pgid);
-    try {
-      atomicJson(join(lock, MCP_GROUPS), {
+    const payload = `${JSON.stringify(
+      {
         pid: process.pid,
         ...(token ? { token } : {}),
         groups,
         groupRecords: records,
+      },
+      null,
+      2,
+    )}\n`;
+    const temporary = `${target}.${randomUUID()}.tmp`;
+    let createdTemporary = false;
+    try {
+      // Never mkdir `lock`: opening directly fails closed if the lease directory was released.
+      const handle = await open(temporary, "wx", 0o600);
+      createdTemporary = true;
+      try {
+        await handle.writeFile(payload, "utf8");
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, target);
+      createdTemporary = false;
+      try {
+        const parent = await open(lock, "r");
+        try {
+          await parent.sync();
+        } finally {
+          await parent.close();
+        }
+      } catch {
+        /* best effort directory sync */
+      }
+    } catch (error) {
+      // A released serve.lock directory is not recreated and needs no snapshot.
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw error;
+    } finally {
+      if (createdTemporary) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+      }
+    }
+  };
+
+  const drain = (): Promise<void> | undefined => {
+    if (activeFlush) return activeFlush;
+    if (!pendingPromise) return undefined;
+    const run = (async () => {
+      try {
+        while (pendingPromise) {
+          const records = pendingRecords!;
+          const waiters = pendingWaiters;
+          pendingRecords = undefined;
+          pendingWaiters = [];
+          pendingPromise = undefined;
+          try {
+            await writeSnapshot(records);
+            lastError = undefined;
+            for (const waiter of waiters) waiter.resolve();
+          } catch (error) {
+            lastError = error;
+            for (const waiter of waiters) waiter.reject(error);
+          }
+        }
+      } finally {
+        activeFlush = undefined;
+      }
+    })();
+    activeFlush = run;
+    return run;
+  };
+
+  const unsubscribe = watchMcpProcessGroupRecords((records) => {
+    if (!accepting) return Promise.resolve();
+    pendingRecords = records;
+    if (!pendingPromise) {
+      pendingPromise = new Promise<void>((resolve, reject) => {
+        pendingWaiters.push({ resolve, reject });
       });
-    } catch { /* best effort */ }
+    }
+    if (!activeFlush && !scheduled) {
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        void drain();
+      });
+    }
+    return pendingPromise;
   });
+
+  return () => {
+    if (stopped) return stopped;
+    accepting = false;
+    unsubscribe();
+    stopped = (async () => {
+      for (;;) {
+        if (activeFlush) {
+          await activeFlush;
+          continue;
+        }
+        const run = drain();
+        if (run) {
+          await run;
+          continue;
+        }
+        break;
+      }
+      if (lastError !== undefined) {
+        const error = lastError;
+        lastError = undefined;
+        throw error;
+      }
+    })();
+    return stopped;
+  };
 }
 
 function isDescendantOfAny(
@@ -189,7 +499,11 @@ export function selectDaemonMcpGroups(
     for (const member of members) {
       if (daemonUid !== undefined && member.uid !== daemonUid) continue;
       if (typeof member.startId !== "string" || member.startId.length === 0) continue;
-      if (validSurvivors.some((survivor) => survivor.pid === member.pid && survivor.startId === member.startId)) {
+      if (
+        validSurvivors.some(
+          (survivor) => survivor.pid === member.pid && survivor.startId === member.startId,
+        )
+      ) {
         verifiedSurvivorPids.add(member.pid);
       }
     }
@@ -211,9 +525,10 @@ function parseRecordedMcpGroups(
       if (!item || typeof item !== "object") continue;
       const raw = item as { pgid?: unknown; leaderStartId?: unknown; survivors?: unknown };
       if (!validPid(raw.pgid) || raw.pgid === daemonPid) continue;
-      const leaderStartId = typeof raw.leaderStartId === "string" && raw.leaderStartId.length > 0
-        ? raw.leaderStartId
-        : undefined;
+      const leaderStartId =
+        typeof raw.leaderStartId === "string" && raw.leaderStartId.length > 0
+          ? raw.leaderStartId
+          : undefined;
       const survivors: RecordedMcpGroupSurvivor[] = [];
       if (Array.isArray(raw.survivors)) {
         for (const survivor of raw.survivors) {
@@ -244,18 +559,32 @@ function parseRecordedMcpGroups(
  * children and incarnation-verified orphaned grandchild servers whose wrapper exited.
  */
 function daemonMcpGroups(agentDir: string, pid: number, owner?: ServeOwner): number[] {
-  let recorded: { pid?: unknown; token?: unknown; groups?: unknown; groupRecords?: unknown } | undefined;
+  let recorded:
+    | { pid?: unknown; token?: unknown; groups?: unknown; groupRecords?: unknown }
+    | undefined;
   try {
-    recorded = readJson<{ pid?: unknown; token?: unknown; groups?: unknown; groupRecords?: unknown } | undefined>(
-      join(agentDir, SERVE_LOCK, MCP_GROUPS),
-      undefined,
-    );
-  } catch { return []; }
-  if (recorded?.pid !== pid || (!Array.isArray(recorded.groups) && !Array.isArray(recorded.groupRecords))) return [];
-  if (typeof recorded.token === "string" && typeof owner?.token === "string" && recorded.token !== owner.token) return [];
+    recorded = readJson<
+      { pid?: unknown; token?: unknown; groups?: unknown; groupRecords?: unknown } | undefined
+    >(join(agentDir, SERVE_LOCK, MCP_GROUPS), undefined);
+  } catch {
+    return [];
+  }
+  if (
+    recorded?.pid !== pid ||
+    (!Array.isArray(recorded.groups) && !Array.isArray(recorded.groupRecords))
+  )
+    return [];
+  if (
+    typeof recorded.token === "string" &&
+    typeof owner?.token === "string" &&
+    recorded.token !== owner.token
+  )
+    return [];
   const wanted = parseRecordedMcpGroups(recorded, pid);
   if (!wanted.length) return [];
-  const processes = listObservedProcesses({ exactStartIdForPgids: new Set(wanted.map((entry) => entry.pgid)) });
+  const processes = listObservedProcesses({
+    exactStartIdForPgids: new Set(wanted.map((entry) => entry.pgid)),
+  });
   if (!processes) return [];
   return selectDaemonMcpGroups(pid, wanted, processes, {
     daemonUid: typeof process.getuid === "function" ? process.getuid() : undefined,
@@ -290,11 +619,18 @@ function processCommandLine(pid: number): string | undefined {
   try {
     const proc = `/proc/${pid}/cmdline`;
     if (existsSync(proc)) return readFileSync(proc, "utf8").replaceAll("\0", " ");
-  } catch { /* fall through to ps */ }
+  } catch {
+    /* fall through to ps */
+  }
   try {
-    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2_000,
+    });
     if (out.status === 0 && out.stdout) return out.stdout;
-  } catch { /* ps unavailable */ }
+  } catch {
+    /* ps unavailable */
+  }
   return undefined;
 }
 
@@ -309,13 +645,21 @@ function cliEntryCandidates(): string[] {
   if (argv1) {
     const resolved = resolve(argv1);
     candidates.add(resolved);
-    try { candidates.add(realpathSync(resolved)); } catch { /* keep resolved */ }
+    try {
+      candidates.add(realpathSync(resolved));
+    } catch {
+      /* keep resolved */
+    }
     // A process launched with a relative entry (e.g. `node --test
     // tests/x.mjs`) shows the relative spelling in its cmdline.
     const relativeEntry = relative(process.cwd(), resolved);
     if (relativeEntry && !relativeEntry.startsWith("..") && relativeEntry !== resolved) {
       candidates.add(relativeEntry);
-      try { candidates.add(relative(process.cwd(), realpathSync(resolved))); } catch { /* keep */ }
+      try {
+        candidates.add(relative(process.cwd(), realpathSync(resolved)));
+      } catch {
+        /* keep */
+      }
     }
   }
   return [...candidates];
@@ -361,34 +705,51 @@ function classifyPid(pid: number, owner?: ServeOwner): ServeProcessClass {
   // happens to have `cli.js serve` among its arguments is not ours.
   const argv0 = command.split(/\s/, 1)[0] ?? "";
   const runtimeArgv0 = RUNTIME_ARGV0.test(argv0);
-  const matches = (suffix: string): boolean => candidates.some((candidate) => {
-    const found = command.match(new RegExp(`(?:^|\\s)${escapeRegExp(candidate)}${suffix}`));
-    return !!found && (found.index === 0 || runtimeArgv0);
-  });
+  const matches = (suffix: string): boolean =>
+    candidates.some((candidate) => {
+      const found = command.match(new RegExp(`(?:^|\\s)${escapeRegExp(candidate)}${suffix}`));
+      return !!found && (found.index === 0 || runtimeArgv0);
+    });
   if (matches("\\s+serve(?:\\s|$)")) return "daemon";
   return matches("(?:\\s|$)") ? "aiden" : "foreign";
 }
 
 function sameOwner(current: ServeOwner | undefined, expected: ServeOwner): boolean {
-  return current?.pid === expected.pid && current?.startedAt === expected.startedAt &&
-    current?.token === expected.token && current?.protocol === expected.protocol;
+  return (
+    current?.pid === expected.pid &&
+    current?.startedAt === expected.startedAt &&
+    current?.token === expected.token &&
+    current?.protocol === expected.protocol
+  );
 }
 
 /** Cleanup owns the same permanent guard as the daemon. Re-evaluate after taking it. */
 function clearServeArtifacts(agentDir: string, expected?: ServeOwner): boolean {
   ensurePrivateDirectory(agentDir, "reject");
   const lock = join(agentDir, SERVE_LOCK);
-  const release = tryAcquireProcessLifetimeLock(leaseGuardPath(join(agentDir, "serve")), cliLeaseHelperPath());
+  const release = tryAcquireProcessLifetimeLock(
+    leaseGuardPath(join(agentDir, "serve")),
+    cliLeaseHelperPath(),
+  );
   if (!release) return false;
   try {
     const current = serveOwner(agentDir);
     if (expected && !sameOwner(current, expected)) return false;
-    if (current && current.protocol !== "flock-v1" && validPid(current.pid) && pidAlive(current.pid) && classifyPid(current.pid, current) !== "foreign") return false;
+    if (
+      current &&
+      current.protocol !== "flock-v1" &&
+      validPid(current.pid) &&
+      pidAlive(current.pid) &&
+      classifyPid(current.pid, current) !== "foreign"
+    )
+      return false;
     if (!existsSync(lock)) return false;
     rmSync(lock, { recursive: true, force: true });
     rmSync(daemonSocket(agentDir), { force: true });
     return true;
-  } finally { release(); }
+  } finally {
+    release();
+  }
 }
 
 /**
@@ -403,13 +764,18 @@ export function recoverStaleServeLease(agentDir: string): boolean {
   return clearServeArtifacts(agentDir);
 }
 
-export function daemonStatus(agentDir: string): { running: boolean; pid?: number; startedAt?: number; socket: string; log: string } {
+export function daemonStatus(agentDir: string): {
+  running: boolean;
+  pid?: number;
+  startedAt?: number;
+  socket: string;
+  log: string;
+} {
   recoverStaleServeLease(agentDir);
   const owner = serveOwner(agentDir);
   const socket = daemonSocket(agentDir);
-  const klass = owner && validPid(owner.pid) && pidAlive(owner.pid)
-    ? classifyPid(owner.pid, owner)
-    : undefined;
+  const klass =
+    owner && validPid(owner.pid) && pidAlive(owner.pid) ? classifyPid(owner.pid, owner) : undefined;
   const running = !!klass && klass !== "foreign" && klass !== "aiden" && existsSync(socket);
   return {
     running,
@@ -420,26 +786,53 @@ export function daemonStatus(agentDir: string): { running: boolean; pid?: number
   };
 }
 
-async function waitForSocket(agentDir: string, child: Pick<ChildProcess, "pid" | "exitCode" | "once">, timeoutMs: number): Promise<void> {
+async function waitForSocket(
+  agentDir: string,
+  child: Pick<ChildProcess, "pid" | "exitCode" | "once">,
+  timeoutMs: number,
+): Promise<void> {
   const socket = daemonSocket(agentDir);
   const deadline = Date.now() + timeoutMs;
   let exited = false;
-  child.once("exit", () => { exited = true; });
+  child.once("exit", () => {
+    exited = true;
+  });
   // A spawn 'error' without 'exit' must not burn the whole timeout.
-  child.once("error", () => { exited = true; });
+  child.once("error", () => {
+    exited = true;
+  });
   while (Date.now() < deadline) {
     if (exited || child.exitCode !== null) {
-      throw new Error(`The daemon exited during startup (code ${child.exitCode ?? "unknown"}). See ${join(agentDir, SERVE_LOG)}.`);
+      throw new Error(
+        `The daemon exited during startup (code ${child.exitCode ?? "unknown"}). See ${join(agentDir, SERVE_LOG)}.`,
+      );
     }
-    if (existsSync(socket) && serveOwner(agentDir)?.pid === child.pid && await new Promise<boolean>((resolveReady) => {
-      const connection = createConnection(socket);
-      const timer = setTimeout(() => { connection.destroy(); resolveReady(false); }, 250);
-      connection.once("connect", () => { clearTimeout(timer); connection.destroy(); resolveReady(true); });
-      connection.once("error", () => { clearTimeout(timer); resolveReady(false); });
-    })) return;
+    if (
+      existsSync(socket) &&
+      serveOwner(agentDir)?.pid === child.pid &&
+      (await new Promise<boolean>((resolveReady) => {
+        const connection = createConnection(socket);
+        const timer = setTimeout(() => {
+          connection.destroy();
+          resolveReady(false);
+        }, 250);
+        connection.once("connect", () => {
+          clearTimeout(timer);
+          connection.destroy();
+          resolveReady(true);
+        });
+        connection.once("error", () => {
+          clearTimeout(timer);
+          resolveReady(false);
+        });
+      }))
+    )
+      return;
     await new Promise((resolveWait) => setTimeout(resolveWait, 150));
   }
-  throw new Error(`The daemon did not open its control socket within ${Math.round(timeoutMs / 1000)}s. See ${join(agentDir, SERVE_LOG)}.`);
+  throw new Error(
+    `The daemon did not open its control socket within ${Math.round(timeoutMs / 1000)}s. See ${join(agentDir, SERVE_LOG)}.`,
+  );
 }
 
 /**
@@ -461,11 +854,16 @@ function acquireStartLease(agentDir: string): () => void {
  * Spawn `aiden serve` detached and wait for its control socket. Remote is on
  * unless `remote` is false; the child never opens a startup pairing window.
  */
-export async function startDaemon(agentDir: string, options: { remote?: boolean; timeoutMs?: number } = {}): Promise<{ pid: number; log: string }> {
+export async function startDaemon(
+  agentDir: string,
+  options: { remote?: boolean; timeoutMs?: number } = {},
+): Promise<{ pid: number; log: string }> {
   // The control socket is a filesystem path — on Windows it becomes a named
   // pipe with no file, so readiness polling and PID classification cannot work.
   if (process.platform === "win32") {
-    throw new Error("`aiden serve --daemon` is not supported on Windows; run `aiden serve` in the foreground instead.");
+    throw new Error(
+      "`aiden serve --daemon` is not supported on Windows; run `aiden serve` in the foreground instead.",
+    );
   }
   assertDaemonSocketPathFits(agentDir);
   ensurePrivateDirectory(agentDir, "reject");
@@ -475,19 +873,31 @@ export async function startDaemon(agentDir: string, options: { remote?: boolean;
     if (daemonStatus(agentDir).running) throw new Error("The Aiden daemon is already running.");
     // The child removes a leftover socket after it acquires the serve lease.
     const entry = process.argv[1];
-    if (!entry) throw new Error("Cannot determine the Aiden CLI entry point for a background daemon.");
+    if (!entry)
+      throw new Error("Cannot determine the Aiden CLI entry point for a background daemon.");
     const log = join(agentDir, SERVE_LOG);
     hardenPrivateFile(log);
+    rotateServeLogIfNeeded(agentDir);
     const logFd = openSync(log, "a", 0o600);
     let child: ChildProcess;
     try {
-      child = spawn(process.execPath, [
-        ...(entry.endsWith(".ts") || entry.endsWith(".mts") ? ["--experimental-strip-types"] : []),
-        resolve(entry),
-        "serve",
-        ...(options.remote === false ? ["--no-remote"] : []),
-        "--no-pair",
-      ], { detached: true, stdio: ["ignore", logFd, logFd], env: { ...process.env, [DETACHED_SERVE_ENV]: "1" } });
+      child = spawn(
+        process.execPath,
+        [
+          ...(entry.endsWith(".ts") || entry.endsWith(".mts")
+            ? ["--experimental-strip-types"]
+            : []),
+          resolve(entry),
+          "serve",
+          ...(options.remote === false ? ["--no-remote"] : []),
+          "--no-pair",
+        ],
+        {
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+          env: { ...process.env, [DETACHED_SERVE_ENV]: "1" },
+        },
+      );
     } catch (error) {
       closeSync(logFd);
       throw error;
@@ -501,8 +911,15 @@ export async function startDaemon(agentDir: string, options: { remote?: boolean;
     // The child is detached (its own process group) — signal the group so
     // early-spawned grandchildren (workers, MCP servers) are not orphaned.
     const killTree = (signal: "SIGTERM" | "SIGKILL"): void => {
-      try { process.kill(-childPid, signal); }
-      catch { try { child.kill(signal); } catch { /* already gone */ } }
+      try {
+        process.kill(-childPid, signal);
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          /* already gone */
+        }
+      }
     };
     try {
       await waitForSocket(agentDir, child, options.timeoutMs ?? 20_000);
@@ -527,7 +944,10 @@ export async function startDaemon(agentDir: string, options: { remote?: boolean;
  * the wait is stuck: it is then SIGKILLed, with its process group when
  * startDaemon spawned it detached, and with its recorded stdio MCP server groups.
  */
-export async function stopDaemon(agentDir: string, timeoutMs = 15_000): Promise<{ stopped: boolean; pid?: number; forced?: true }> {
+export async function stopDaemon(
+  agentDir: string,
+  timeoutMs = 15_000,
+): Promise<{ stopped: boolean; pid?: number; forced?: true }> {
   recoverStaleServeLease(agentDir);
   const owner = serveOwner(agentDir);
   if (!owner || !validPid(owner.pid)) {
@@ -540,13 +960,17 @@ export async function stopDaemon(agentDir: string, timeoutMs = 15_000): Promise<
     case "clear_stale":
       // A dead owner, or a PID recycled by an unrelated process that is never signalled.
       clearServeArtifacts(agentDir, owner);
-      throw new Error(`The Aiden daemon was not running; cleared the stale lock left by PID ${pid}.`);
+      throw new Error(
+        `The Aiden daemon was not running; cleared the stale lock left by PID ${pid}.`,
+      );
     case "refuse_aiden":
-      throw new Error(`PID ${pid} is a running Aiden command, not the daemon — its lock releases when the command exits.`);
+      throw new Error(
+        `PID ${pid} is a running Aiden command, not the daemon — its lock releases when the command exits.`,
+      );
     case "refuse_unverified":
       throw new Error(
         `Cannot verify that PID ${pid} is the Aiden daemon; refusing to signal it. ` +
-        `If it is, run kill ${pid} and remove ${join(agentDir, SERVE_LOCK)}.`,
+          `If it is, run kill ${pid} and remove ${join(agentDir, SERVE_LOCK)}.`,
       );
     case "signal":
   }
@@ -563,7 +987,8 @@ export async function stopDaemon(agentDir: string, timeoutMs = 15_000): Promise<
   const deadline = Date.now() + timeoutMs;
   let polls = 0;
   while (Date.now() < deadline) {
-    if (!existsSync(join(agentDir, SERVE_LOCK)) && !existsSync(daemonSocket(agentDir))) return { stopped: true, pid };
+    if (!existsSync(join(agentDir, SERVE_LOCK)) && !existsSync(daemonSocket(agentDir)))
+      return { stopped: true, pid };
     if (!sameOwner(serveOwner(agentDir), owner)) return { stopped: true, pid };
     if (!pidAlive(pid) || (polls % 10 === 9 && classifyPid(pid, owner) === "foreign")) {
       clearServeArtifacts(agentDir, owner);
@@ -581,7 +1006,9 @@ export async function stopDaemon(agentDir: string, timeoutMs = 15_000): Promise<
   }
   if (atDeadline === "unconfirmed") {
     // The PID is alive but cannot be shown to be this daemon, so nothing may suggest signalling it.
-    throw new Error(`Could not confirm that PID ${pid} is still the Aiden daemon ${Math.round(timeoutMs / 1000)}s after asking it to stop. Check what that process is before acting on it; its lock stays at ${join(agentDir, SERVE_LOCK)}.`);
+    throw new Error(
+      `Could not confirm that PID ${pid} is still the Aiden daemon ${Math.round(timeoutMs / 1000)}s after asking it to stop. Check what that process is before acting on it; its lock stays at ${join(agentDir, SERVE_LOCK)}.`,
+    );
   }
   if (atDeadline === "force") {
     // A background daemon leads its own process group; killing the group also
@@ -591,14 +1018,27 @@ export async function stopDaemon(agentDir: string, timeoutMs = 15_000): Promise<
     // a group of their own, which the daemon recorded, and are killed as well.
     const mcpGroups = daemonMcpGroups(agentDir, pid, owner);
     const ownGroup = owner.detached === true && processGroupId(pid) === pid;
-    try { process.kill(ownGroup ? -pid : pid, "SIGKILL"); } catch { /* already gone */ }
-    for (const group of mcpGroups) { try { process.kill(-group, "SIGKILL"); } catch { /* already gone */ } }
+    try {
+      process.kill(ownGroup ? -pid : pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    for (const group of mcpGroups) {
+      try {
+        process.kill(-group, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
     const killDeadline = Date.now() + 5_000;
-    while (pidAlive(pid) && Date.now() < killDeadline) await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+    while (pidAlive(pid) && Date.now() < killDeadline)
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
   }
   if (!pidAlive(pid)) {
     clearServeArtifacts(agentDir, owner);
     return { stopped: true, pid, forced: true };
   }
-  throw new Error(`The Aiden daemon (PID ${pid}) did not stop within ${Math.round(timeoutMs / 1000)}s — try kill -9 ${pid} and remove ${join(agentDir, SERVE_LOCK)}.`);
+  throw new Error(
+    `The Aiden daemon (PID ${pid}) did not stop within ${Math.round(timeoutMs / 1000)}s — try kill -9 ${pid} and remove ${join(agentDir, SERVE_LOCK)}.`,
+  );
 }

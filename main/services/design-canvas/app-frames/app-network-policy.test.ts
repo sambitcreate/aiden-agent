@@ -21,14 +21,26 @@ import {
 const OWN = new Set([9222, 9229, 9333, 4143, 7777, 6001, 6002]);
 const APP = "http://127.0.0.1:5173";
 
-type Frame = { frameTreeNodeId: number; parent: Frame | null; url: string; origin: string; isMainFrame: boolean };
+type Frame = {
+  frameTreeNodeId: number;
+  parent: Frame | null;
+  url: string;
+  origin: string;
+  isMainFrame: boolean;
+};
 
 function frame(id: number, parent: Frame | null, url: string, origin = new URL(url).origin): Frame {
   return { frameTreeNodeId: id, parent, url, origin, isMainFrame: false };
 }
 
 function world(rendererOrigin = "file://") {
-  const main: Frame = { frameTreeNodeId: 1, parent: null, url: "file:///app/main-window.html", origin: "file://", isMainFrame: true };
+  const main: Frame = {
+    frameTreeNodeId: 1,
+    parent: null,
+    url: "file:///app/main-window.html",
+    origin: "file://",
+    isMainFrame: true,
+  };
   let clock = 0;
   const registry = new AppFrameRegistry({
     mainContents: () => ({}),
@@ -38,9 +50,17 @@ function world(rendererOrigin = "file://") {
     schedule: () => undefined,
   });
   const admit = (f: Frame, token = "t".repeat(16)) => {
-    registry.expectPlacement({ frameId: `f${f.frameTreeNodeId}`, mountToken: token, expectedOrigin: APP });
+    registry.expectPlacement({
+      frameId: `f${f.frameTreeNodeId}`,
+      mountToken: token,
+      expectedOrigin: APP,
+    });
     const result = registry.admit({
-      frame: { frameTreeNodeId: f.frameTreeNodeId, name: `aiden-app:f${f.frameTreeNodeId}:${token}`, url: "about:blank" },
+      frame: {
+        frameTreeNodeId: f.frameTreeNodeId,
+        name: `aiden-app:f${f.frameTreeNodeId}:${token}`,
+        url: "about:blank",
+      },
       targetUrl: `${APP}/`,
       isDirectChild: true,
       initiator: "main-frame",
@@ -57,7 +77,8 @@ function world(rendererOrigin = "file://") {
       walks += 1;
       return registry.appContext(f, inMain);
     },
-    isAppOrigin: (origin) => origin === APP || origin === "http://localhost:5173" || origin === "http://[::1]:5173",
+    isAppOrigin: (origin) =>
+      origin === APP || origin === "http://localhost:5173" || origin === "http://[::1]:5173",
     isExportContents: (id) => exported.has(id),
     rendererOrigin,
     ownPorts: OWN,
@@ -72,8 +93,18 @@ function world(rendererOrigin = "file://") {
     tick: (ms: number) => {
       clock += ms;
     },
-    fromApp: (url: string, f: Frame = app): AppRequest => ({ url, frame: f, inMainWindow: true, webContentsId: 2 }),
-    frameless: (url: string, initiatorOrigin?: string): AppRequest => ({ url, frame: null, initiatorOrigin, inMainWindow: false }),
+    fromApp: (url: string, f: Frame = app): AppRequest => ({
+      url,
+      frame: f,
+      inMainWindow: true,
+      webContentsId: 2,
+    }),
+    frameless: (url: string, initiatorOrigin?: string): AppRequest => ({
+      url,
+      frame: null,
+      initiatorOrigin,
+      inMainWindow: false,
+    }),
   };
 }
 
@@ -166,14 +197,27 @@ test("a destroyed frame (throwing reads) in the main window is cancelled", () =>
     origin: "",
     isMainFrame: false,
   } as AppFrameRef;
-  assert.equal(appRequestVerdict({ url: "https://example.com/", frame: destroyed, inMainWindow: true }, w.context), "cancel");
-  assert.equal(appRequestVerdict({ url: "https://example.com/", frame: destroyed, inMainWindow: false }, w.context), "untouched");
+  assert.equal(
+    appRequestVerdict(
+      { url: "https://example.com/", frame: destroyed, inMainWindow: true },
+      w.context,
+    ),
+    "cancel",
+  );
+  assert.equal(
+    appRequestVerdict(
+      { url: "https://example.com/", frame: destroyed, inMainWindow: false },
+      w.context,
+    ),
+    "untouched",
+  );
 });
 
 test("D3 rows N1–N11: frameless requests by initiator", () => {
   for (const renderer of ["file://", "http://127.0.0.1:4143"]) {
     const w = world(renderer);
-    const v = (url: string, initiator?: string) => appRequestVerdict(w.frameless(url, initiator), w.context);
+    const v = (url: string, initiator?: string) =>
+      appRequestVerdict(w.frameless(url, initiator), w.context);
     assert.equal(v("https://example.com/", APP), "cancel"); // N1
     assert.equal(v("https://example.com/b", "http://localhost:5173"), "cancel"); // N2
     assert.equal(v("https://example.com/k", "http://[::1]:5173"), "cancel"); // N3
@@ -183,7 +227,11 @@ test("D3 rows N1–N11: frameless requests by initiator", () => {
     assert.equal(v("https://example.com/", "http://127.0.0.1:9999"), "cancel"); // N7
     assert.equal(v("https://example.com/"), "cancel"); // N8
     assert.equal(v("https://allowed.example/updates/latest.yml"), "untouched"); // N9
-    assert.equal(v("https://allowed.example/updates/../secret"), "cancel", "dot-segment traversal cannot escape allowlisted prefix");
+    assert.equal(
+      v("https://allowed.example/updates/../secret"),
+      "cancel",
+      "dot-segment traversal cannot escape allowlisted prefix",
+    );
     assert.equal(v("https://api.example.com/", renderer), "untouched"); // N10
     // N11: non-network schemes are untouched only for Aiden's renderer or no initiator.
     assert.equal(v("aiden-design://grant/x", renderer), "untouched");
@@ -195,7 +243,8 @@ test("D3 rows N1–N11: frameless requests by initiator", () => {
 test("a worker of an app page gets the app rule for every scheme, so it can't reach Aiden's own schemes or files", () => {
   for (const renderer of ["file://", "http://127.0.0.1:4143"]) {
     const w = world(renderer);
-    const v = (url: string, initiator?: string) => appRequestVerdict(w.frameless(url, initiator), w.context);
+    const v = (url: string, initiator?: string) =>
+      appRequestVerdict(w.frameless(url, initiator), w.context);
     for (const initiator of [APP, "null", "http://127.0.0.1:9999"]) {
       for (const url of [
         "aiden-design://grant/design/a.html",
@@ -210,22 +259,64 @@ test("a worker of an app page gets the app rule for every scheme, so it can't re
         assert.equal(v(url, initiator), "cancel", `${initiator} → ${url}`);
       }
       assert.equal(v("data:text/plain,x", initiator), "allow", `${initiator} → data:`);
-      assert.equal(v("blob:http://127.0.0.1:5173/0d6c", initiator), "allow", `${initiator} → loopback blob`);
+      assert.equal(
+        v("blob:http://127.0.0.1:5173/0d6c", initiator),
+        "allow",
+        `${initiator} → loopback blob`,
+      );
     }
   }
 });
 
 test("D3 rows E1, E2 and M1–M4", () => {
   const w = world();
-  const exp = (url: string): AppRequest => ({ url, frame: null, webContentsId: 501, inMainWindow: false });
+  const exp = (url: string): AppRequest => ({
+    url,
+    frame: null,
+    webContentsId: 501,
+    inMainWindow: false,
+  });
   assert.equal(appRequestVerdict(exp("http://127.0.0.1:5173/pricing"), w.context), "allow"); // E1
-  assert.equal(appRequestVerdict(exp("https://fonts.googleapis.com/css2?family=Inter"), w.context), "cancel"); // E2
-  assert.equal(appRequestVerdict({ url: "https://api.openai.com/v1/x", frame: w.main, inMainWindow: true }, w.context), "untouched"); // M1
-  assert.equal(appRequestVerdict({ url: "http://127.0.0.1:5173/", frame: w.main, inMainWindow: true }, w.context), "untouched"); // M2
+  assert.equal(
+    appRequestVerdict(exp("https://fonts.googleapis.com/css2?family=Inter"), w.context),
+    "cancel",
+  ); // E2
+  assert.equal(
+    appRequestVerdict(
+      { url: "https://api.openai.com/v1/x", frame: w.main, inMainWindow: true },
+      w.context,
+    ),
+    "untouched",
+  ); // M1
+  assert.equal(
+    appRequestVerdict(
+      { url: "http://127.0.0.1:5173/", frame: w.main, inMainWindow: true },
+      w.context,
+    ),
+    "untouched",
+  ); // M2
   const fileFrame = frame(30, w.main, "aiden-design://grant/design/a.html");
-  assert.equal(appRequestVerdict({ url: "https://example.com/", frame: fileFrame, inMainWindow: true }, w.context), "untouched"); // M3
-  const quickChatMain = { frameTreeNodeId: 90, parent: null, url: "file:///q.html", origin: "file://", isMainFrame: false };
-  assert.equal(appRequestVerdict({ url: "https://example.com/", frame: quickChatMain, inMainWindow: false }, w.context), "untouched"); // M4
+  assert.equal(
+    appRequestVerdict(
+      { url: "https://example.com/", frame: fileFrame, inMainWindow: true },
+      w.context,
+    ),
+    "untouched",
+  ); // M3
+  const quickChatMain = {
+    frameTreeNodeId: 90,
+    parent: null,
+    url: "file:///q.html",
+    origin: "file://",
+    isMainFrame: false,
+  };
+  assert.equal(
+    appRequestVerdict(
+      { url: "https://example.com/", frame: quickChatMain, inMainWindow: false },
+      w.context,
+    ),
+    "untouched",
+  ); // M4
 });
 
 test("isAppLoopback normalizes before it compares", () => {
@@ -258,14 +349,23 @@ test("the cancel cache skips the walk for a repeated cancel and never caches an 
 test("a cancelled blob or about URL never makes the cache cancel an allowed one", () => {
   const w = world();
   w.context.cache = new AppCancelCache({ now: () => 0 });
-  const exp = (url: string): AppRequest => ({ url, frame: null, webContentsId: 501, inMainWindow: false });
+  const exp = (url: string): AppRequest => ({
+    url,
+    frame: null,
+    webContentsId: 501,
+    inMainWindow: false,
+  });
   assert.equal(appRequestVerdict(w.fromApp("blob:https://example.com/1"), w.context), "cancel");
   assert.equal(appRequestVerdict(w.fromApp("blob:http://127.0.0.1:5173/2"), w.context), "allow");
   assert.equal(appRequestVerdict(w.fromApp("about:evil"), w.context), "cancel");
   assert.equal(appRequestVerdict(w.fromApp("about:blank"), w.context), "allow");
   assert.equal(appRequestVerdict(w.fromApp("about:srcdoc"), w.context), "allow");
   assert.equal(appRequestVerdict(exp("blob:https://example.com/1"), w.context), "cancel");
-  assert.equal(appRequestVerdict(exp("blob:http://127.0.0.1:5173/2"), w.context), "allow", "an export window too");
+  assert.equal(
+    appRequestVerdict(exp("blob:http://127.0.0.1:5173/2"), w.context),
+    "allow",
+    "an export window too",
+  );
 });
 
 test("10 000 cancels from one frame stay cheap, and another request is still decided quickly", () => {
@@ -277,7 +377,13 @@ test("10 000 cancels from one frame stay cheap, and another request is still dec
     appRequestVerdict(w.fromApp(`https://example.com/${i}`), w.context);
     if (i % 1000 === 0) {
       const t = performance.now();
-      assert.equal(appRequestVerdict({ url: "https://api.example.com/", frame: w.main, inMainWindow: true }, w.context), "untouched");
+      assert.equal(
+        appRequestVerdict(
+          { url: "https://api.example.com/", frame: w.main, inMainWindow: true },
+          w.context,
+        ),
+        "untouched",
+      );
       worst = Math.max(worst, performance.now() - t);
     }
   }
@@ -288,20 +394,29 @@ test("10 000 cancels from one frame stay cheap, and another request is still dec
 test("appSetCookie makes app cookies SameSite=None and Secure, keeping the rest", () => {
   assert.equal(appSetCookie("sid=1"), "sid=1; SameSite=None; Secure");
   assert.equal(appSetCookie("sid=1; SameSite=Lax"), "sid=1; SameSite=None; Secure");
-  assert.equal(appSetCookie("sid=1; samesite=STRICT; Path=/"), "sid=1; Path=/; SameSite=None; Secure");
+  assert.equal(
+    appSetCookie("sid=1; samesite=STRICT; Path=/"),
+    "sid=1; Path=/; SameSite=None; Secure",
+  );
   assert.equal(appSetCookie("sid=1; Secure; SameSite=Lax"), "sid=1; Secure; SameSite=None");
   assert.equal(
     appSetCookie("sid=1; Max-Age=60; Path=/; HttpOnly; Domain=localhost"),
     "sid=1; Max-Age=60; Path=/; HttpOnly; Domain=localhost; SameSite=None; Secure",
   );
-  assert.equal(appSetCookie("sid=1; Partitioned; Secure"), "sid=1; Partitioned; Secure; SameSite=None");
+  assert.equal(
+    appSetCookie("sid=1; Partitioned; Secure"),
+    "sid=1; Partitioned; Secure; SameSite=None",
+  );
 });
 
 test("appResponseHeaders strips frame-blocking and reporting headers and narrows connect-src", () => {
   const doc = appResponseHeaders(
     {
       "x-frame-options": ["DENY"],
-      "Content-Security-Policy": ["frame-ancestors 'none'; script-src 'self'", "frame-ancestors 'self'"],
+      "Content-Security-Policy": [
+        "frame-ancestors 'none'; script-src 'self'",
+        "frame-ancestors 'self'",
+      ],
       "Report-To": ["{}"],
       nel: ["{}"],
       "Reporting-Endpoints": ['e="https://x/r"'],
@@ -322,14 +437,25 @@ test("appResponseHeaders strips frame-blocking and reporting headers and narrows
     sources.filter((source) => source.includes("[")),
     [],
   );
-  for (const source of ["'self'", "http://localhost:*", "http://127.0.0.1:*", "ws://localhost:*", "ws://127.0.0.1:*", "data:", "blob:"]) {
+  for (const source of [
+    "'self'",
+    "http://localhost:*",
+    "http://127.0.0.1:*",
+    "ws://localhost:*",
+    "ws://127.0.0.1:*",
+    "data:",
+    "blob:",
+  ]) {
     assert.ok(sources.includes(source), source);
   }
   assert.deepEqual(doc["Set-Cookie"], ["sid=1; SameSite=None; Secure"]);
   assert.deepEqual(doc["X-DNS-Prefetch-Control"], ["off"]);
   assert.deepEqual(doc["Content-Type"], ["text/html"]);
 
-  const image = appResponseHeaders({ "Content-Type": ["image/png"], NEL: ["{}"] }, { appOrigin: true, resourceType: "image", exportMainFrame: false });
+  const image = appResponseHeaders(
+    { "Content-Type": ["image/png"], NEL: ["{}"] },
+    { appOrigin: true, resourceType: "image", exportMainFrame: false },
+  );
   assert.deepEqual(image, { "Content-Type": ["image/png"] });
 
   const otherLoopback = appResponseHeaders(
@@ -340,6 +466,13 @@ test("appResponseHeaders strips frame-blocking and reporting headers and narrows
   assert.deepEqual(otherLoopback["Set-Cookie"], ["a=1"]);
   assert.equal(otherLoopback["Report-To"], undefined);
 
-  const exported = appResponseHeaders({}, { appOrigin: true, resourceType: "mainFrame", exportMainFrame: true });
-  assert.ok(exported["Content-Security-Policy"]!.includes("sandbox allow-scripts allow-same-origin allow-forms"));
+  const exported = appResponseHeaders(
+    {},
+    { appOrigin: true, resourceType: "mainFrame", exportMainFrame: true },
+  );
+  assert.ok(
+    exported["Content-Security-Policy"]!.includes(
+      "sandbox allow-scripts allow-same-origin allow-forms",
+    ),
+  );
 });

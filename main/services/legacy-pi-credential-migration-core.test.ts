@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { listProvidersWithSafeLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
+import {
+  createLegacyPiCredentialMigrationGate,
+  listProvidersWithSafeLegacyPiCredentialMigration,
+} from "./legacy-pi-credential-migration-core.js";
 
 for (const unsafeShape of [
   "malformed",
@@ -78,4 +81,67 @@ test("every Pi credential consumer uses the centralized safe migration gate", as
     assert.match(source, /listProvidersWithLegacyPiCredentialMigration/u, relative);
     assert.doesNotMatch(source, /\.migrateLegacyApiKeys\(/u, relative);
   }
+});
+
+test("migration gate latches once complete, skips listProviders when omitted, and resets cleanly", async () => {
+  const gate = createLegacyPiCredentialMigrationGate();
+  let listCalls = 0;
+  let readyCalls = 0;
+  let migrateCalls = 0;
+  let forceObserved = false;
+  let ready = false;
+  let complete = false;
+
+  const deps = {
+    listProviders: async () => {
+      listCalls += 1;
+      return [{ id: "openai" }];
+    },
+    migrationReady: async () => {
+      readyCalls += 1;
+      return ready;
+    },
+    migrate: async (force: boolean) => {
+      migrateCalls += 1;
+      forceObserved = force;
+      return complete;
+    },
+  };
+
+  // Deferred check must not latch done.
+  assert.deepEqual(await gate.run(deps, { includeProviders: false }), []);
+  assert.equal(listCalls, 0);
+  assert.equal(readyCalls, 1);
+  assert.equal(migrateCalls, 0);
+  assert.equal(gate.isDone(), false);
+
+  // Incomplete check (e.g. locked keychain) must not latch done.
+  ready = true;
+  await gate.run(deps, { includeProviders: false });
+  assert.equal(migrateCalls, 1);
+  assert.equal(gate.isDone(), false);
+
+  // Complete check latches done and short-circuits subsequent turns.
+  complete = true;
+  await gate.run(deps, { includeProviders: false });
+  assert.equal(migrateCalls, 2);
+  assert.equal(gate.isDone(), true);
+
+  await gate.run(deps, { includeProviders: false });
+  assert.equal(listCalls, 0);
+  assert.equal(readyCalls, 3);
+  assert.equal(migrateCalls, 2);
+
+  // includeProviders: true still returns providers while skipping migration when latched.
+  assert.deepEqual(await gate.run(deps), [{ id: "openai" }]);
+  assert.equal(listCalls, 1);
+  assert.equal(migrateCalls, 2);
+
+  // Reset clears the latch and forces a fresh migration check.
+  gate.reset();
+  assert.equal(gate.isDone(), false);
+  await gate.run(deps, { includeProviders: false });
+  assert.equal(migrateCalls, 3);
+  assert.equal(forceObserved, true);
+  assert.equal(gate.isDone(), true);
 });

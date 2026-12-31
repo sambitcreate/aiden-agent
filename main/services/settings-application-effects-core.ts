@@ -4,7 +4,6 @@ import type { AppSettings } from "./types.js";
 export interface SettingsEffects {
   invalidateSkills(): void;
   revokeBotSkills(): void;
-  refreshCommands(): Promise<void>;
   reconfigureIdleUnload(): Promise<void>;
   /** Apply a new dictation History window or audio policy now; `off` deletes everything. Never awaited. */
   applyDictationHistory(): void;
@@ -25,7 +24,10 @@ export function createSettingsApplicationEffects(effects: SettingsEffects) {
     if (patch.computerUseAlwaysAllow === false) await effects.revokeComputerUseGrants();
     if (patch.aidenLiveEnabled === false) await effects.stopLiveSessions();
     if (patch.localVoiceIdleUnloadMinutes !== undefined) await effects.reconfigureIdleUnload();
-    if (patch.dictationHistoryRetention !== undefined || patch.dictationHistoryAudio !== undefined) {
+    if (
+      patch.dictationHistoryRetention !== undefined ||
+      patch.dictationHistoryAudio !== undefined
+    ) {
       effects.applyDictationHistory();
     }
     if (localVoicePreloadRelevant(patch)) effects.preloadLocalVoice();
@@ -35,7 +37,6 @@ export function createSettingsApplicationEffects(effects: SettingsEffects) {
     if (patch.skillsEnabled !== undefined) {
       effects.invalidateSkills();
       effects.revokeBotSkills();
-      await effects.refreshCommands();
     }
     if (patch.appearance) effects.publishAppearance(saved);
     effects.publishControls();

@@ -835,7 +835,7 @@ async fn mac_pin_folder_uses_o_nofollow_any_and_not_o_nofollow() {
     (pin.close)().await;
 }
 
-/// ts: darwin: a folder swapped for another between the open and the watch is caught by verifyAfter and the watch closed
+/// rust-only: a case main had until v0.75.0, "darwin: a folder swapped for another between the open and the watch is caught by verifyAfter and the watch closed"
 #[tokio::test]
 async fn darwin_swapped_folder_caught_by_verify_after() {
     let (_g, ws) = workspace(&[("apps/web/DESIGN.md", f(DOC))]);
@@ -1418,7 +1418,7 @@ async fn confined_folder_enoent_link_and_eacces_handling() {
     h.watcher.close_all();
 }
 
-/// ts: darwin: macPinFolder on a real temp folder pins it, and on a real folder whose parent is a link gives an ELOOP refusal
+/// rust-only: a case main had until v0.75.0, "darwin: macPinFolder on a real temp folder pins it, and on a real folder whose parent is a link gives an ELOOP refusal"
 #[tokio::test]
 async fn darwin_mac_pin_folder_real_and_symlink_parent() {
     let (_g, ws) = workspace(&[("real/inner/x.txt", f("")), ("linked", link("real"))]);

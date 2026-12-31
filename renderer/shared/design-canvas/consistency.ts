@@ -22,7 +22,13 @@ import {
   type TokenSource,
 } from "./design-tokens.js";
 
-export const CONSISTENCY_LIMITS = { frames: 12, concurrent: 4, groups: 80, drifts: 40, examples: 3 } as const;
+export const CONSISTENCY_LIMITS = {
+  frames: 12,
+  concurrent: 4,
+  groups: 80,
+  drifts: 40,
+  examples: 3,
+} as const;
 
 export type CheckedFrame = {
   frameId: string;
@@ -34,7 +40,14 @@ export type CheckedFrame = {
   /** The set this frame is judged against (its own variables and scheme); the app root's set when absent. */
   tokenSet?: TokenSet;
 };
-export type SkippedReason = "not-live" | "zoomed-out" | "stopped" | "error" | "over-limit" | "no-reply" | "not-app";
+export type SkippedReason =
+  | "not-live"
+  | "zoomed-out"
+  | "stopped"
+  | "error"
+  | "over-limit"
+  | "no-reply"
+  | "not-app";
 export type SkippedFrame = { frameId: string; title: string; reason: SkippedReason };
 export type OffScaleExample = ScanExample & { frameId: string; route: string };
 export type OffScaleGroup = {
@@ -61,7 +74,11 @@ export type ConsistencyResults = {
   frameRoutes?: Readonly<Record<string, string>>;
 };
 
-function judge(property: ScanProperty, value: string, set: TokenSet): { judgement: Judgement; source: TokenSource } | null {
+function judge(
+  property: ScanProperty,
+  value: string,
+  set: TokenSet,
+): { judgement: Judgement; source: TokenSource } | null {
   const cls = SCAN_PROPERTY_CLASS[property];
   const scale = set.scales[cls];
   if (cls === "color") {
@@ -73,8 +90,19 @@ function judge(property: ScanProperty, value: string, set: TokenSet): { judgemen
 }
 
 /** An off-scale group's identity (S281): where, what, and how it was judged. */
-export function offScaleKey(group: Pick<OffScaleGroup, "appRoot" | "property" | "value" | "source"> & { nearest?: { name: string; text: string } }): string {
-  return [group.appRoot, group.property, group.value, group.source, group.nearest?.name ?? "", group.nearest?.text ?? ""].join("\u0000");
+export function offScaleKey(
+  group: Pick<OffScaleGroup, "appRoot" | "property" | "value" | "source"> & {
+    nearest?: { name: string; text: string };
+  },
+): string {
+  return [
+    group.appRoot,
+    group.property,
+    group.value,
+    group.source,
+    group.nearest?.name ?? "",
+    group.nearest?.text ?? "",
+  ].join("\u0000");
 }
 
 /** The check's results: merged, judged, sorted by count and capped (S224). */
@@ -99,7 +127,13 @@ export function consistencyResults(input: {
       const judged = judge(group.property, group.value, set);
       if (!judged || judged.judgement.on) continue;
       const nearest = judged.judgement.nearest;
-      const key = offScaleKey({ appRoot: frame.appRoot, property: group.property, value: group.value, source: judged.source, nearest });
+      const key = offScaleKey({
+        appRoot: frame.appRoot,
+        property: group.property,
+        value: group.value,
+        source: judged.source,
+        nearest,
+      });
       let entry = merged.get(key);
       if (!entry) {
         entry = {
@@ -146,7 +180,9 @@ export function consistencyResults(input: {
 }
 
 function sourcesOf(sets: ReadonlyMap<string, TokenSet>): string {
-  const lines = [...sets].map(([root, set]) => (sets.size > 1 ? `${root}: ${tokenSourcesLine(set)}` : tokenSourcesLine(set)));
+  const lines = [...sets].map(([root, set]) =>
+    sets.size > 1 ? `${root}: ${tokenSourcesLine(set)}` : tokenSourcesLine(set),
+  );
   return lines.join("; ");
 }
 

@@ -1,10 +1,4 @@
-import type {
-  Api,
-  ImageContent,
-  Message,
-  Model,
-  TextContent,
-} from "@earendil-works/pi-ai";
+import type { Api, ImageContent, Message, Model, TextContent } from "@earendil-works/pi-ai";
 import { SkillInvocationError } from "../../renderer/shared/slash-commands.js";
 import type { ChatMessage, ChatStartParams } from "./types.js";
 import { visionAttachmentAlias } from "./vision-attachment-reference.js";
@@ -14,6 +8,30 @@ import {
   withoutGrabbedElementThumbnails,
   type GrabbedElementContextV1,
 } from "../../renderer/shared/browser-element-grab.js";
+import { DEFAULT_MAX_PDF_TEXT_CHARS, extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
+
+const MAX_REMEMBERED_PDF_FILENAMES = 256;
+const rememberedPdfFilenames = new Map<string, string>();
+
+function pdfDataKey(base64: string): string {
+  if (base64.length <= 160) return base64;
+  return `${base64.length}:${base64.slice(0, 80)}:${base64.slice(-80)}`;
+}
+
+/** Remember a PDF attachment's filename by its base64 fingerprint for payload/fallback rehydration. */
+export function rememberPdfFilename(base64: string, filename: string): void {
+  const key = pdfDataKey(base64);
+  rememberedPdfFilenames.delete(key);
+  rememberedPdfFilenames.set(key, filename);
+  while (rememberedPdfFilenames.size > MAX_REMEMBERED_PDF_FILENAMES) {
+    rememberedPdfFilenames.delete(rememberedPdfFilenames.keys().next().value!);
+  }
+}
+
+/** Look up the remembered filename for a base64-encoded PDF part, if any. */
+export function lookupPdfFilename(base64: string): string | undefined {
+  return rememberedPdfFilenames.get(pdfDataKey(base64));
+}
 
 const ZERO_USAGE = {
   input: 0,
@@ -33,6 +51,7 @@ function userMessage(
   includeTextAttachments = true,
   grabbedElements?: readonly GrabbedElementContextV1[],
   includeGrabbedElements = true,
+  supportsPdf = false,
 ): Message {
   const hasGrabbedText = includeGrabbedElements && Boolean(grabbedElements?.length);
   if (!attachments?.length && !hasGrabbedText) return { role: "user", content, timestamp };
@@ -40,16 +59,22 @@ function userMessage(
   const nonGrabAttachments = withoutGrabbedElementThumbnails(attachmentList);
   const parts: (TextContent | ImageContent)[] = [];
   const textFiles = includeTextAttachments
-    ? attachmentList.filter(
-        (attachment) => attachment.kind === "text" && attachment.text,
-      )
+    ? attachmentList.filter((attachment) => attachment.kind === "text" && attachment.text)
     : [];
   const textPrefix = textFiles
-    .map(
-      (attachment) =>
-        `Attached file: ${attachment.name}\n\`\`\`\n${attachment.text}\n\`\`\``,
-    )
+    .map((attachment) => `Attached file: ${attachment.name}\n\`\`\`\n${attachment.text}\n\`\`\``)
     .join("\n\n");
+  const readableDocuments = nonGrabAttachments.filter(
+    (attachment) => attachment.kind === "document" && Boolean(attachment.data),
+  );
+  for (const doc of readableDocuments) {
+    if (doc.data) rememberPdfFilename(doc.data, doc.name);
+  }
+  const extractedDocuments = supportsPdf
+    ? ""
+    : readableDocuments
+        .map((attachment) => extractPdfTextFromBase64ForPrompt(attachment.data!, attachment.name))
+        .join("\n\n");
   const readableImagesById = new Map(
     attachmentList
       .filter((attachment) => attachment.kind === "image" && Boolean(attachment.data))
@@ -78,20 +103,41 @@ function userMessage(
     ? ""
     : nonGrabAttachments
         .filter((attachment) => attachment.kind === "image" && attachment.data)
-        .map((attachment) =>
-          `Attached image reference: ${visionAttachmentAlias(attachment)} (${attachment.name}).`,
+        .map(
+          (attachment) =>
+            `Attached image reference: ${visionAttachmentAlias(attachment)} (${attachment.name}).`,
         )
         .join("\n");
-  // An image whose stored file is gone is named, so the model knows the
-  // person shared one even though it can no longer be shown.
+  // An image or document whose stored file is gone is named, so the model knows
+  // the person shared one even though it can no longer be shown.
   const unavailableImages = nonGrabAttachments
     .filter((attachment) => attachment.kind === "image" && !attachment.data)
     .map((attachment) => `[Image unavailable: ${attachment.name}]`)
     .join("\n");
+  const unavailableDocuments = nonGrabAttachments
+    .filter((attachment) => attachment.kind === "document" && !attachment.data)
+    .map((attachment) => `[Document unavailable: ${attachment.name}]`)
+    .join("\n");
   const combinedText = (
     contentFirst
-      ? [content, textPrefix, grabbedText, imageReferences, unavailableImages]
-      : [textPrefix, grabbedText, content, imageReferences, unavailableImages]
+      ? [
+          content,
+          textPrefix,
+          extractedDocuments,
+          grabbedText,
+          imageReferences,
+          unavailableImages,
+          unavailableDocuments,
+        ]
+      : [
+          textPrefix,
+          extractedDocuments,
+          grabbedText,
+          content,
+          imageReferences,
+          unavailableImages,
+          unavailableDocuments,
+        ]
   )
     .filter(Boolean)
     .join("\n\n");
@@ -117,6 +163,17 @@ function userMessage(
           type: "image",
           data: thumb.data,
           mimeType: thumb.mimeType,
+        });
+      }
+    }
+  }
+  if (supportsPdf) {
+    for (const attachment of readableDocuments) {
+      if (attachment.data) {
+        parts.push({
+          type: "image",
+          data: attachment.data,
+          mimeType: attachment.mimeType,
         });
       }
     }
@@ -164,21 +221,84 @@ export function chatUserTextWithAttachments(
   return [textPrefix, grabbedText, content].filter(Boolean).join("\n\n");
 }
 
+export interface DraftAttachmentDescriptor {
+  id: string;
+  name: string;
+  kind: "image" | "text" | "document";
+  mimeType: string;
+  textLength?: number;
+}
+
+/**
+ * Rebuild draft attachment descriptors into the shape `draftUserPiMessage`
+ * consumes. Images and native PDFs are priced flat; text attachments and
+ * non-PDF-model document fallbacks are priced by bounded character count.
+ */
+export function draftAttachmentsForProjection(
+  attachments: readonly DraftAttachmentDescriptor[] | undefined,
+  supportsPdf = false,
+): {
+  attachments: Parameters<typeof draftUserPiMessage>[1];
+  extraTextChars: number;
+} {
+  let extraTextChars = 0;
+  const normalized = attachments?.map((attachment) => {
+    const textLength = attachment.textLength ?? 0;
+    if (attachment.kind === "document" && !supportsPdf) {
+      const fallbackChars =
+        attachment.textLength !== undefined
+          ? Math.min(attachment.textLength, DEFAULT_MAX_PDF_TEXT_CHARS)
+          : DEFAULT_MAX_PDF_TEXT_CHARS;
+      if (fallbackChars > 1) {
+        extraTextChars += fallbackChars - 1;
+      }
+      return {
+        id: attachment.id,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        kind: "text" as const,
+        size: fallbackChars,
+        text: fallbackChars > 0 ? "x" : "",
+      };
+    }
+    const isBinary = attachment.kind === "image" || attachment.kind === "document";
+    if (!isBinary && textLength > 1) {
+      extraTextChars += textLength - 1;
+    }
+    return {
+      id: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      kind: attachment.kind,
+      size: textLength,
+      ...(isBinary ? { data: "x" } : { text: textLength > 0 ? "x" : "" }),
+    };
+  });
+  return { attachments: normalized, extraTextChars };
+}
+
 /** Shape a not-yet-sent draft exactly as the next request will carry it. */
 export function draftUserPiMessage(
   content: string,
   attachments: ChatStartParams["messages"][number]["attachments"],
   supportsImages: boolean,
   grabbedElements?: readonly GrabbedElementContextV1[],
+  supportsPdf = false,
 ): Message {
-  return userMessage(content, attachments, supportsImages, Date.now(), false, true, grabbedElements);
+  return userMessage(
+    content,
+    attachments,
+    supportsImages,
+    Date.now(),
+    false,
+    true,
+    grabbedElements,
+    true,
+    supportsPdf,
+  );
 }
 
-function assistantTextMessage(
-  content: string,
-  model: Model<Api>,
-  timestamp: number,
-): Message {
+function assistantTextMessage(content: string, model: Model<Api>, timestamp: number): Message {
   return {
     role: "assistant",
     content: [{ type: "text", text: content }],
@@ -191,11 +311,12 @@ function assistantTextMessage(
   };
 }
 
-/** Rehydrate Aiden chat history using the generation's exact Pi image gate. */
+/** Rehydrate Aiden chat history using the generation's exact Pi image & PDF gates. */
 export function toPiMessages(
   params: ChatStartParams,
   model: Model<Api>,
   supportsImages: boolean,
+  supportsPdf = false,
 ): Message[] {
   const now = Date.now();
   return params.messages.map((message): Message => {
@@ -211,6 +332,8 @@ export function toPiMessages(
       false,
       true,
       message.grabbedElements,
+      true,
+      supportsPdf,
     );
   });
 }
@@ -226,6 +349,7 @@ export function chatMessageToPiMessage(
   model: Model<Api>,
   supportsImages: boolean,
   currentTurnContent?: string,
+  supportsPdf = false,
 ): Message {
   if (message.role === "user" && currentTurnContent !== undefined) {
     return userMessage(
@@ -237,6 +361,7 @@ export function chatMessageToPiMessage(
       false,
       message.grabbedElements,
       false,
+      supportsPdf,
     );
   }
   if (message.role === "assistant") {
@@ -260,5 +385,7 @@ export function chatMessageToPiMessage(
     false,
     true,
     message.role === "user" ? message.grabbedElements : undefined,
+    true,
+    supportsPdf,
   );
 }

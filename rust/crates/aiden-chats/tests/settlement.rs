@@ -1,6 +1,8 @@
 //! Behavioral tests for B-35 constant-size delta settlement & coalesced `index.json` writes
 //! (`main/services/chat-store-core.test.ts`, `main/services/visible-chat-projection.test.ts`,
 //! `renderer/lib/chat-settlement.test.ts`, origin/main `#1165`).
+//!
+//! port-of: renderer/lib/chat-settlement.test.ts
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -120,6 +122,7 @@ fn visible_projection_builds_constant_size_settlement_without_private_pi_or_imag
     assert_eq!(ChatTurnSettlement::from_object(&wire), Some(settlement));
 }
 
+/// ts: applyChatTurnSettlement appends assistant message and updates metadata in O(1)
 #[test]
 fn apply_chat_turn_settlement_moves_the_head_and_refuses_a_chat_that_diverged() {
     let cached = obj(json!({

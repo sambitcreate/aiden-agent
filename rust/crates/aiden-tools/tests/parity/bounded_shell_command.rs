@@ -118,7 +118,7 @@ fn the_deadline_still_stops_a_command_that_never_exits() {
     assert!(clock.monotonic() - started < Duration::from_secs(5));
 }
 
-// rust-only: main's "onChunk streams UTF-8 decoded stdout and stderr before process exit"
+/// ts: onChunk streams UTF-8 decoded stdout and stderr before process exit
 #[test]
 fn chunks_are_whole_characters_and_arrive_before_the_command_ends() {
     // The command ends only once the first line was seen, so it cannot arrive after the end.

@@ -50,17 +50,17 @@ chat in the main window.
   change settings, read a chat back to the caller, or trigger network or
   analytics traffic. Opening the app from a rejected malformed link merely
   focuses Aiden.
-- Development runs do not register the OS `aiden://` handler by default, so
-  they do not steal links from an installed Aiden Agent. Set
+- Development runs (`npm run dev`) do not register the OS `aiden://` handler by
+  default, so they do not steal links from an installed Aiden Agent. Set
   `AIDEN_DEV_DEEP_LINK_PROTOCOL=1` only when a development or E2E run
   intentionally needs the OS handler; see [Development and architecture](development.md).
 
 ## Privacy and security
 
 Because the OS URL handler can be invoked by any local app or web page, Aiden
-treats every incoming URL as untrusted input. Validation happens before any
-navigation: invalid URLs are logged and dropped with no navigation side effect,
-and well-formed links are checked against the local chat and workspace stores
-before a route is chosen. The link carries only a chat ID, and nothing about
-the chat is returned to the app or page that opened it. See
-[Privacy and trust](privacy.md).
+treats every incoming URL as untrusted input. Validation happens in the main
+process before any renderer navigation: invalid URLs are logged and dropped
+with no navigation side effect, and well-formed links are checked against the
+local chat and workspace stores before a route is chosen. The link carries only
+a chat ID, and nothing about the chat is returned to the app or page that
+opened it. See [Privacy and trust](privacy.md).

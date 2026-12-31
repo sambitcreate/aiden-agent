@@ -1,3 +1,5 @@
+//! port-of: renderer/components/turn-deck.test.tsx
+
 #![allow(clippy::expect_used, reason = "tests fail loudly")]
 
 use aiden_rune_test::Harness;
@@ -67,6 +69,7 @@ fn the_line_that_tells_the_turn_is_not_drawn() {
     assert!(h.is_blank([0.0, 604.0, 960.0, 32.0]));
 }
 
+/// ts: ArrowUp and ArrowDown step turns only in chat focus, never in inputs or sidebars
 #[test]
 fn turn_deck_navigates_with_keyboard_rail_peeks_work_trace_and_outcome_review() {
     let mut h = Harness::mount(multi_turn_host(), |s, cx| crate::view(s, cx), (960.0, 640.0), false);
@@ -123,6 +126,7 @@ fn turn_deck_navigates_with_keyboard_rail_peeks_work_trace_and_outcome_review() 
     assert!(h.by_key("turn-card-turn-u1").is_some(), "dot click jumps to turn 0");
 }
 
+/// ts: TurnDeck mounts only the active turn card and steps magnetically on wheel & dot click
 #[test]
 fn turn_deck_wheel_steps_and_absorbs_trackpad_momentum() {
     let mut h = Harness::mount(multi_turn_host(), |s, cx| crate::view(s, cx), (960.0, 640.0), false);
@@ -334,6 +338,7 @@ fn turn_deck_renders_image_only_reply_and_tools_only_inspect_work_trigger() {
     assert!(h.by_key("message:a1-attachments").is_some(), "image-only reply renders its attachments block");
 }
 
+/// ts: sending a new prompt auto-snaps from tail to the new turn card
 /// M3: starting a new live run while viewing an older card automatically jumps to the live card.
 #[test]
 fn turn_deck_jumps_to_live_card_when_new_run_starts_from_older_card() {

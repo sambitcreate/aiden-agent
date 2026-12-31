@@ -7,60 +7,65 @@ import { createPortableConfigStores } from "./portable-config-core.js";
 import { aidenConfigDir } from "./aiden-config-dir.js";
 import { invalidateChangedMcpConfigurationLeases } from "./mcp-config-lease.js";
 import { invalidateBotRuntimeInventoryAuthority } from "./bot-runtime-inventory-lease.js";
+import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import {
   invalidateChangedBotPortableAuthority,
   invalidateChangedBotProviderModelAuthority,
   invalidateChangedBotSettingsAuthority,
 } from "./bot-runtime-inventory-publication.js";
 
-export const configStores = createPortableConfigStores(
-  () => aidenConfigDir(),
-  undefined,
-  {
-    beforePortableExternalCacheCommit: (previous, next) => {
-      invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
-      if (!previous) return;
-      invalidateChangedMcpConfigurationLeases(
-        previous.mcpServers,
-        next.mcpServers,
-      );
-    },
-    beforePortableWritePublish: (previous, next) => {
-      invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
-      if (!previous) return;
-      invalidateChangedMcpConfigurationLeases(
-        previous.mcpServers,
-        next.mcpServers,
-      );
-    },
-    afterPortableWritePublish: (previous, next) =>
-      invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
-    beforeSettingsExternalCacheCommit: (previous, next) =>
-      invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
-    beforeSettingsWritePublish: (previous, next) =>
-      invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
-    afterSettingsWritePublish: (previous, next) =>
-      invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
-    beforeProviderModelExternalCacheCommit: (previous, next) =>
-      invalidateChangedBotProviderModelAuthority(
-        previous,
-        next,
-        invalidateBotRuntimeInventoryAuthority,
-      ),
-    beforeProviderModelWritePublish: (previous, next) =>
-      invalidateChangedBotProviderModelAuthority(
-        previous,
-        next,
-        invalidateBotRuntimeInventoryAuthority,
-      ),
-    afterProviderModelWritePublish: (previous, next) =>
-      invalidateChangedBotProviderModelAuthority(
-        previous,
-        next,
-        invalidateBotRuntimeInventoryAuthority,
-      ),
+const portableWriteObservers = new Set<() => void>();
+
+/** Observe app-authored publishes to `~/.aiden/config.json` (e.g. to suppress fs.watch self-echoes). */
+export function registerPortableWriteObserver(listener: () => void): () => void {
+  portableWriteObservers.add(listener);
+  return () => {
+    portableWriteObservers.delete(listener);
+  };
+}
+
+export const configStores = createPortableConfigStores(() => aidenConfigDir(), undefined, {
+  beforePortableExternalCacheCommit: (previous, next) => {
+    resetLegacyPiCredentialMigration();
+    invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
+    if (!previous) return;
+    invalidateChangedMcpConfigurationLeases(previous.mcpServers, next.mcpServers);
   },
-);
+  beforePortableWritePublish: (previous, next) => {
+    invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
+    if (!previous) return;
+    invalidateChangedMcpConfigurationLeases(previous.mcpServers, next.mcpServers);
+  },
+  afterPortableWritePublish: (previous, next) => {
+    resetLegacyPiCredentialMigration();
+    invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
+    for (const listener of portableWriteObservers) listener();
+  },
+  beforeSettingsExternalCacheCommit: (previous, next) =>
+    invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
+  beforeSettingsWritePublish: (previous, next) =>
+    invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
+  afterSettingsWritePublish: (previous, next) =>
+    invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),
+  beforeProviderModelExternalCacheCommit: (previous, next) =>
+    invalidateChangedBotProviderModelAuthority(
+      previous,
+      next,
+      invalidateBotRuntimeInventoryAuthority,
+    ),
+  beforeProviderModelWritePublish: (previous, next) =>
+    invalidateChangedBotProviderModelAuthority(
+      previous,
+      next,
+      invalidateBotRuntimeInventoryAuthority,
+    ),
+  afterProviderModelWritePublish: (previous, next) =>
+    invalidateChangedBotProviderModelAuthority(
+      previous,
+      next,
+      invalidateBotRuntimeInventoryAuthority,
+    ),
+});
 
 /**
  * Re-read the portable file from disk. Resolves true when its contents changed,

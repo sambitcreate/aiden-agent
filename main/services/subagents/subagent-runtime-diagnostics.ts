@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { redactMultilineCredentialBlocks, sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
+import {
+  redactMultilineCredentialBlocks,
+  sanitizeSubagentText,
+} from "../../../renderer/shared/subagent-safe-text.js";
 import { redactDevLogSecrets } from "../dev-log.js";
 import {
   appendSubagentRuntimeFailureLine,
@@ -46,8 +49,8 @@ export {
 
 const MAX_FIELD_CHARS = 240;
 const MAX_DETAIL_CHARS = 1_024;
-const ANSI_ESCAPE_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]/gu; // eslint-disable-line no-control-regex
-const CONTROL_CHARACTER_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu; // eslint-disable-line no-control-regex
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]/gu; // eslint-disable-line no-control-regex -- strip ANSI escapes from diagnostic output
+const CONTROL_CHARACTER_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu; // eslint-disable-line no-control-regex -- strip control characters from diagnostic output
 
 export function createSubagentDiagnosticId(): string {
   return `SA-${randomUUID()}`;
@@ -69,10 +72,15 @@ export function sanitizeSubagentDiagnosticText(value: string): string {
     const controlSafe = redactMultilineCredentialBlocks(value.replace(ANSI_ESCAPE_PATTERN, ""));
     // Inspect control-bearing lines first so a sensitive line cannot erase
     // unrelated loader evidence. Then retain the full multiline assignment pass.
-    const inspected = controlSafe.split("\n").map((line) =>
-      line.replace(CONTROL_CHARACTER_PATTERN, " ") !== line ? sanitizeSubagentText(line) : line,
-    ).join("\n");
-    const normalized = redactDevLogSecrets(sanitizeSubagentText(inspected).replace(CONTROL_CHARACTER_PATTERN, " "));
+    const inspected = controlSafe
+      .split("\n")
+      .map((line) =>
+        line.replace(CONTROL_CHARACTER_PATTERN, " ") !== line ? sanitizeSubagentText(line) : line,
+      )
+      .join("\n");
+    const normalized = redactDevLogSecrets(
+      sanitizeSubagentText(inspected).replace(CONTROL_CHARACTER_PATTERN, " "),
+    );
     return normalized
       .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/giu, "[REDACTED URL]")
       .replace(/\bfile:\/\/\/[^\s"'<>]+/giu, "[REDACTED PATH]")

@@ -9,6 +9,8 @@
 //!   keeping persisted values without rolling back.
 //! - Renders a soft-red `Callout` (`role="alert"`) with Retry and Dismiss buttons and no
 //!   decorative borders or duplicate error toasts.
+//!
+//! port-of: renderer/lib/use-settings-save.test.tsx
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -424,6 +426,7 @@ mod tests {
 
     use super::*;
 
+    /// ts: useSettingsSave applies optimistic updates immediately and serializes rapid writes in FIFO order without disabling controls
     #[test]
     fn fifo_queue_runs_writes_in_order() {
         let mut state = SettingsSaveState::default();
@@ -442,6 +445,7 @@ mod tests {
         assert!(state.error().is_none());
     }
 
+    /// ts: useSettingsSave rolls back only failed keys, preserves concurrent updates from other groups, and supports Retry and Dismiss via SettingsSaveBanner
     #[test]
     fn unrelated_success_preserves_earlier_key_failure_and_retry_replays_only_current() {
         let mut state = SettingsSaveState::default();
@@ -475,6 +479,7 @@ mod tests {
         assert!(!state.can_retry());
     }
 
+    /// ts: a post-persistence effect failure keeps the saved value and surfaces a partially applied error
     #[test]
     fn partial_apply_error_sets_partial_title_and_persisted_flag() {
         let mut state = SettingsSaveState::default();

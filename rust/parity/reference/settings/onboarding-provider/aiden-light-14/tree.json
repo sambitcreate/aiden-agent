@@ -1,9 +1,7 @@
 {
   "role": "dialog",
   "name": "Set up Aiden",
-  "states": [
-    "focused"
-  ],
+  "states": [],
   "children": [
     {
       "role": "heading",
@@ -25,7 +23,7 @@
       "children": [
         {
           "role": "StaticText",
-          "name": "Add your profile and a model connection, then review Aiden's core features.",
+          "name": "Personalize your profile and theme, connect a model provider, and choose your starter workspace approvals.",
           "states": [],
           "children": []
         }
@@ -37,45 +35,13 @@
       "states": [],
       "children": [
         {
-          "role": "generic",
-          "name": "",
-          "states": [],
-          "children": []
-        },
-        {
-          "role": "generic",
+          "role": "sectionheader",
           "name": "",
           "states": [],
           "children": [
             {
-              "role": "heading",
-              "name": "Set up Aiden",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Set up Aiden",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
-              "role": "paragraph",
-              "name": "",
-              "states": [],
-              "children": [
-                {
-                  "role": "StaticText",
-                  "name": "Add your profile and one model connection. You can change either later in Settings.",
-                  "states": [],
-                  "children": []
-                }
-              ]
-            },
-            {
               "role": "list",
-              "name": "Setup progress",
+              "name": "Setup steps",
               "states": [],
               "children": [
                 {
@@ -85,7 +51,7 @@
                   "children": [
                     {
                       "role": "StaticText",
-                      "name": "Your name",
+                      "name": "Identity & Theme",
                       "states": [],
                       "children": []
                     }
@@ -123,53 +89,22 @@
                     },
                     {
                       "role": "StaticText",
-                      "name": "Finish setup",
+                      "name": "Project & Safety",
                       "states": [],
                       "children": []
                     }
                   ]
                 }
               ]
-            }
-          ]
-        },
-        {
-          "role": "sectionheader",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "Step ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "2",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": " of ",
-              "states": [],
-              "children": []
-            },
-            {
-              "role": "StaticText",
-              "name": "3",
-              "states": [],
-              "children": []
             },
             {
               "role": "button",
-              "name": "Set up later",
+              "name": "Skip provider",
               "states": [],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "Set up later",
+                  "name": "Skip provider",
                   "states": [],
                   "children": []
                 }
@@ -185,7 +120,9 @@
             {
               "role": "heading",
               "name": "Connect your AI",
-              "states": [],
+              "states": [
+                "focused"
+              ],
               "children": [
                 {
                   "role": "StaticText",
@@ -202,7 +139,33 @@
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "Choose something you already use.",
+                  "name": "Sign in, paste an API key, or connect a local model server.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "Privacy & billing notes",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Privacy & billing notes",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "heading",
+              "name": "Saved",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Saved",
                   "states": [],
                   "children": []
                 }
@@ -215,12 +178,6 @@
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "Use this connection: ",
-                  "states": [],
-                  "children": []
-                },
-                {
-                  "role": "StaticText",
                   "name": "OpenAI",
                   "states": [],
                   "children": []
@@ -228,19 +185,13 @@
               ]
             },
             {
-              "role": "button",
-              "name": "I have an account Sign in with ChatGPT or another service.",
+              "role": "heading",
+              "name": "Sign in",
               "states": [],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "I have an account",
-                  "states": [],
-                  "children": []
-                },
-                {
-                  "role": "StaticText",
-                  "name": "Sign in with ChatGPT or another service.",
+                  "name": "Sign in",
                   "states": [],
                   "children": []
                 }
@@ -248,18 +199,31 @@
             },
             {
               "role": "button",
-              "name": "I have an API key Use a key from your AI provider.",
+              "name": "ChatGPT Sign in with OpenAI or Codex",
               "states": [],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "I have an API key",
+                  "name": "ChatGPT",
                   "states": [],
                   "children": []
                 },
                 {
                   "role": "StaticText",
-                  "name": "Use a key from your AI provider.",
+                  "name": "Sign in with OpenAI or Codex",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "heading",
+              "name": "API keys",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "API keys",
                   "states": [],
                   "children": []
                 }
@@ -267,66 +231,164 @@
             },
             {
               "role": "button",
-              "name": "I run a local model Connect LM Studio or Ollama.",
+              "name": "Anthropic API key Use Claude with your API key",
               "states": [],
               "children": [
                 {
                   "role": "StaticText",
-                  "name": "I run a local model",
+                  "name": "Anthropic API key",
                   "states": [],
                   "children": []
                 },
                 {
                   "role": "StaticText",
-                  "name": "Connect LM Studio or Ollama.",
+                  "name": "Use Claude with your API key",
                   "states": [],
                   "children": []
                 }
               ]
             },
             {
-              "role": "group",
+              "role": "button",
+              "name": "OpenAI API key Use GPT models with your API key",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "OpenAI API key",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Use GPT models with your API key",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "heading",
+              "name": "Local & private models",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Local & private models",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "LM Studio Use models running in LM Studio",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "LM Studio",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Use models running in LM Studio",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "Ollama Use models running in Ollama",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Ollama",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Use models running in Ollama",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "More providers & custom endpoints Tailscale, OpenAI-compatible servers, and additional providers",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "More providers & custom endpoints",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Tailscale, OpenAI-compatible servers, and additional providers",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "sectionfooter",
               "name": "",
               "states": [],
               "children": [
                 {
-                  "role": "DisclosureTriangle",
-                  "name": "Advanced connection Custom endpoints, Tailscale servers, and other setup methods",
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "button",
+                      "name": "Back",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Back",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
                   "states": [],
                   "children": [
                     {
                       "role": "StaticText",
-                      "name": "Advanced connection",
-                      "states": [],
-                      "children": []
-                    },
-                    {
-                      "role": "StaticText",
-                      "name": "Custom endpoints, Tailscale servers, and other setup methods",
+                      "name": "Choose a model connection to continue.",
                       "states": [],
                       "children": []
                     }
                   ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "role": "sectionfooter",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "button",
-              "name": "Back",
-              "states": [],
-              "children": [
+                },
                 {
-                  "role": "StaticText",
-                  "name": "Back",
-                  "states": [],
-                  "children": []
+                  "role": "button",
+                  "name": "Continue",
+                  "states": [
+                    "disabled"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Continue",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             }

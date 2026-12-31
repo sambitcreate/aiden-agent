@@ -41,14 +41,9 @@ export {
 
 export const SUBMIT_RESULT_TOOL_NAME = "submit_result" as const;
 
-export const SUBAGENT_STRUCTURED_OUTPUT_STATUSES = [
-  "valid",
-  "missing",
-  "invalid",
-] as const;
+export const SUBAGENT_STRUCTURED_OUTPUT_STATUSES = ["valid", "missing", "invalid"] as const;
 
-export type SubagentStructuredOutputStatus =
-  (typeof SUBAGENT_STRUCTURED_OUTPUT_STATUSES)[number];
+export type SubagentStructuredOutputStatus = (typeof SUBAGENT_STRUCTURED_OUTPUT_STATUSES)[number];
 
 const OUTPUT_SCHEMA_DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
 const DANGEROUS_OBJECT_KEYS: ReadonlySet<string> = new Set([
@@ -85,11 +80,7 @@ function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function defineSafeProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown,
-): void {
+function defineSafeProperty(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, {
     value,
     enumerable: true,
@@ -243,9 +234,7 @@ function canonicalJson(value: unknown, depth = 0): string {
   if (isRecord(value)) {
     const entries = Object.keys(value)
       .sort()
-      .map(
-        (key) => `${JSON.stringify(key)}:${canonicalJson(value[key], depth + 1)}`,
-      );
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key], depth + 1)}`);
     return `{${entries.join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
@@ -266,9 +255,7 @@ function deepFreezeJson<T>(value: T, depth = 0): Readonly<T> {
 }
 
 /** Deterministic 64-hex SHA-256 digest of a validated JSON schema's canonical form. */
-export function subagentOutputSchemaDigest(
-  schema: Readonly<Record<string, unknown>>,
-): string {
+export function subagentOutputSchemaDigest(schema: Readonly<Record<string, unknown>>): string {
   return createHash("sha256").update(canonicalJson(schema)).digest("hex");
 }
 
@@ -282,9 +269,7 @@ export interface ValidatedSubagentOutputSchema {
  * (`<= 16 KiB`, zero regex keywords, local `#/$defs` only, bounded cost).
  * Throws a concise descriptive error on any violation.
  */
-export function validateAndFreezeSubagentOutputSchema(
-  raw: unknown,
-): ValidatedSubagentOutputSchema {
+export function validateAndFreezeSubagentOutputSchema(raw: unknown): ValidatedSubagentOutputSchema {
   const cloned = safeCloneJsonData(raw, "outputSchema");
   if (!cloned.ok) {
     throw new Error(`Invalid subagent outputSchema: ${cloned.error}`);
@@ -323,9 +308,7 @@ function redactStructuredString(
   },
 ): string {
   const stripped = raw.replace(
-    options.isKey
-      ? DISALLOWED_CONTROL_AND_BIDI_KEY_CHARS
-      : DISALLOWED_CONTROL_AND_BIDI_VALUE_CHARS,
+    options.isKey ? DISALLOWED_CONTROL_AND_BIDI_KEY_CHARS : DISALLOWED_CONTROL_AND_BIDI_VALUE_CHARS,
     options.isKey ? " " : "",
   );
   if (stripped.length === 0) return "";
@@ -347,10 +330,7 @@ function redactStructuredString(
   }
   if (options.forBackgroundReport && !options.isKey) {
     if (!jsonLeafRoundTripsSafely(safe)) {
-      safe = sanitizeSubagentText(safe).replace(
-        INLINE_REDACTED_ASSIGNMENT,
-        REDACTED_CREDENTIAL,
-      );
+      safe = sanitizeSubagentText(safe).replace(INLINE_REDACTED_ASSIGNMENT, REDACTED_CREDENTIAL);
       if (!jsonLeafRoundTripsSafely(safe)) {
         safe = REDACTED_CREDENTIAL;
       }
@@ -473,10 +453,7 @@ export interface SubagentStructuredOutputCollector {
 }
 
 function sanitizeValidationFeedback(message: string): string {
-  const cleaned = redactStructuredString(message, { isKey: false }).replace(
-    /[\r\n]+/gu,
-    " ",
-  );
+  const cleaned = redactStructuredString(message, { isKey: false }).replace(/[\r\n]+/gu, " ");
   return cleaned.trim().slice(0, 500) || "The submitted result does not match outputSchema.";
 }
 
@@ -537,10 +514,7 @@ export function createSubagentStructuredOutputCollector(
         return { ok: false, error };
       };
 
-      if (
-        !isPlainJsonObject(rawParams) ||
-        !hasExactKeys(rawParams, ["result"])
-      ) {
+      if (!isPlainJsonObject(rawParams) || !hasExactKeys(rawParams, ["result"])) {
         return recordFailure('submit_result requires an object with exactly one key: "result".');
       }
       const resultDescriptor = Object.getOwnPropertyDescriptor(rawParams, "result");
@@ -558,9 +532,7 @@ export function createSubagentStructuredOutputCollector(
 
       const checked = checkResult(validated.schema, cloned.value);
       if (!checked.ok) {
-        return recordFailure(
-          checked.error.replace(/\bresult_schema\b/gu, "outputSchema"),
-        );
+        return recordFailure(checked.error.replace(/\bresult_schema\b/gu, "outputSchema"));
       }
 
       const redacted = redactStructuredOutputValue(cloned.value);
@@ -570,10 +542,7 @@ export function createSubagentStructuredOutputCollector(
       } catch {
         return recordFailure("Submitted result could not be serialized as JSON.");
       }
-      if (
-        Buffer.byteLength(serialized, "utf8") > RESULT_MAX_BYTES ||
-        !isStorableResult(redacted)
-      ) {
+      if (Buffer.byteLength(serialized, "utf8") > RESULT_MAX_BYTES || !isStorableResult(redacted)) {
         return recordFailure(
           `Submitted result exceeds the ${RESULT_MAX_BYTES / 1024} KiB limit after safety redaction. Send a shorter result.`,
         );
@@ -697,8 +666,7 @@ export function formatBackgroundStructuredReport(
   }
 
   // Never clip JSON mid-object masquerading as valid JSON.
-  const omissionNote =
-    `Verified structured JSON output (${byteSize.toLocaleString("en-US")} bytes) exceeded the ${maxChars.toLocaleString("en-US")}-character inline background report cap and was omitted rather than truncated mid-JSON.`;
+  const omissionNote = `Verified structured JSON output (${byteSize.toLocaleString("en-US")} bytes) exceeded the ${maxChars.toLocaleString("en-US")}-character inline background report cap and was omitted rather than truncated mid-JSON.`;
   if (!cleanSummary) {
     return { report: omissionNote.slice(0, maxChars), reportTruncated: true };
   }

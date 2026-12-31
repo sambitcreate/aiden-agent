@@ -8,7 +8,11 @@ import test from "node:test";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { parse as parseAcorn } from "acorn";
 import { build } from "esbuild";
-import { assertNoEmptyMainChunks, cleanMainBuildOutput, electronBuildOptions } from "./build-electron.mjs";
+import {
+  assertNoEmptyMainChunks,
+  cleanMainBuildOutput,
+  electronBuildOptions,
+} from "./build-electron.mjs";
 
 const ENTRY_FIXTURE = `export class SessionLedger {
   record(entry: string) {
@@ -145,10 +149,7 @@ test("production split main bundle keeps names and symbolicates entry and lazy c
   assert.ok(development.chunks.length >= 1, "development build emits split chunks");
   assert.ok(production.chunks.length >= 1, "production build emits split chunks");
   for (const jsFile of ["index.js", ...production.chunks]) {
-    assert.ok(
-      production.files.includes(`${jsFile}.map`),
-      `expected external map for ${jsFile}`,
-    );
+    assert.ok(production.files.includes(`${jsFile}.map`), `expected external map for ${jsFile}`);
   }
 
   const developmentCode = await readFile(development.indexFile, "utf8");
@@ -195,13 +196,8 @@ test("production split main bundle keeps names and symbolicates entry and lazy c
   assert.ok(entryFrame, `stack names the bundled entry file: ${entryStack}`);
   assert.match(entryStack, /at (?:Module\.)?describeFailure /u, "stack frames keep function names");
 
-  const entryMap = new SourceMap(
-    JSON.parse(await readFile(`${production.indexFile}.map`, "utf8")),
-  );
-  const entryOriginal = entryMap.findEntry(
-    Number(entryFrame[1]) - 1,
-    Number(entryFrame[2]) - 1,
-  );
+  const entryMap = new SourceMap(JSON.parse(await readFile(`${production.indexFile}.map`, "utf8")));
+  const entryOriginal = entryMap.findEntry(Number(entryFrame[1]) - 1, Number(entryFrame[2]) - 1);
   assert.equal(path.basename(entryOriginal.originalSource), "entry.ts");
   assert.match(
     ENTRY_FIXTURE.split("\n")[entryOriginal.originalLine],
@@ -262,13 +258,19 @@ test("a shared pure re-export module fails the main build instead of shipping an
     const root = path.join(directory, name);
     await mkdir(root, { recursive: true });
     await Promise.all([
-      writeFile(path.join(root, "source.ts"), "export function clean(value: string) { return value.trim(); }\n"),
+      writeFile(
+        path.join(root, "source.ts"),
+        "export function clean(value: string) { return value.trim(); }\n",
+      ),
       writeFile(path.join(root, "reexport.ts"), 'export { clean } from "./source.ts";\n'),
       writeFile(
         path.join(root, "a.ts"),
         `import { clean } from "./${lazyImportSource}";\nexport const a = () => clean(" a ");\n`,
       ),
-      writeFile(path.join(root, "b.ts"), 'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n'),
+      writeFile(
+        path.join(root, "b.ts"),
+        'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n',
+      ),
       writeFile(
         path.join(root, "entry.ts"),
         [
@@ -281,12 +283,20 @@ test("a shared pure re-export module fails the main build instead of shipping an
       ),
     ]);
     const outdir = path.join(root, "out");
-    await build({ ...main, entryPoints: [path.join(root, "entry.ts")], outdir, logLevel: "silent" });
+    await build({
+      ...main,
+      entryPoints: [path.join(root, "entry.ts")],
+      outdir,
+      logLevel: "silent",
+    });
     return outdir;
   };
 
   const viaReexport = await buildGraph("reexport", "reexport.ts");
-  assert.throws(() => assertNoEmptyMainChunks(viaReexport), /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u);
+  assert.throws(
+    () => assertNoEmptyMainChunks(viaReexport),
+    /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u,
+  );
 
   const direct = await buildGraph("direct", "source.ts");
   assert.doesNotThrow(() => assertNoEmptyMainChunks(direct));
@@ -315,6 +325,8 @@ test("worker and preload bundles remain standalone outfiles while main startup g
   assert.deepEqual(standaloneOutfiles, [
     { outfile: "build/main/pi-vcc-worker.js", splitting: false },
     { outfile: "build/main/design-md-lint-worker.js", splitting: false },
+    { outfile: "build/main/sqlite-preflight-worker.js", splitting: false },
+    { outfile: "build/main/memory-fts-indexer-worker.js", splitting: false },
     { outfile: "build/main/design-board-runner.mjs", splitting: false },
     { outfile: "build/main/subagent-inference-worker.js", splitting: false },
     { outfile: "build/main/subagent-inference-worker-runtime.js", splitting: false },
@@ -384,6 +396,8 @@ test("worker and preload bundles remain standalone outfiles while main startup g
 
   for (const forbiddenStartupExternal of [
     "typebox",
+    "ajv",
+    "ajv-formats",
     "@agentclientprotocol/sdk",
     "@earendil-works/pi-ai/providers/all",
     "@modelcontextprotocol/sdk",
@@ -405,15 +419,75 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     .map(([name]) => name);
   assert.equal(
     openapiChunks.length,
-    1,
-    `expected protocol/aiden-remote/v1/openapi.json in a single on-demand chunk, found: ${openapiChunks.join(", ")}`,
+    0,
+    `expected protocol/aiden-remote/v1/openapi.json not to be bundled in main process, found: ${openapiChunks.join(", ")}`,
   );
-  assert.notEqual(openapiChunks[0], "index.js");
+
+  const peerValidatorChunks = [...codeByFile.entries()]
+    .filter(([, code]) => code.includes("urn:aiden:peer"))
+    .map(([name]) => name);
   assert.equal(
-    startupChunks.has(openapiChunks[0]),
-    false,
-    `expected OpenAPI chunk ${openapiChunks[0]} to stay out of the pre-window startup graph`,
+    peerValidatorChunks.length,
+    1,
+    `expected modular peer validators in a single on-demand chunk, found: ${peerValidatorChunks.join(", ")}`,
   );
+  assert.notEqual(peerValidatorChunks[0], "index.js");
+  assert.equal(
+    startupChunks.has(peerValidatorChunks[0]),
+    false,
+    `expected peer validator chunk ${peerValidatorChunks[0]} to stay out of the pre-window startup graph`,
+  );
+
+  const forbiddenStartupParserMarkers = [
+    "htmlDecodeTree",
+    "require_decode_data_html",
+    "SNAPSHOT_MARKDOWN_PARSER",
+    "remarkParse",
+  ];
+  for (const chunkName of startupChunks) {
+    const code = codeByFile.get(chunkName);
+    for (const marker of forbiddenStartupParserMarkers) {
+      assert.equal(
+        code.includes(marker),
+        false,
+        `expected ${marker} to stay out of pre-window startup chunk ${chunkName}`,
+      );
+    }
+  }
+  const lazyParserChunks = [...codeByFile.entries()]
+    .filter(
+      ([name, code]) =>
+        !startupChunks.has(name) &&
+        (code.includes("htmlDecodeTree") || code.includes("remarkParse")),
+    )
+    .map(([name]) => name);
+  assert.ok(
+    lazyParserChunks.length > 0,
+    "expected entities/remark parser markers to remain present in lazy non-startup chunks",
+  );
+
+  for (const [label, marker] of [
+    ["app bridge source", "__aidenAppBridge"],
+    ["app network policy", "design-live frameless-cancel"],
+    ["retired design-system offer cleanup", "design-system-offers.json"],
+    ["aiden-design protocol wiring", "__aiden/bridge.js"],
+  ]) {
+    const markerChunks = [...codeByFile.entries()]
+      .filter(([, code]) => code.includes(marker))
+      .map(([name]) => name);
+    assert.ok(
+      markerChunks.length >= 1,
+      `expected ${label} marker (${marker}) in at least one emitted chunk`,
+    );
+    for (const chunkName of markerChunks) {
+      assert.notEqual(chunkName, "index.js", `expected ${label} out of index.js`);
+      assert.equal(
+        startupChunks.has(chunkName),
+        false,
+        `expected ${label} chunk ${chunkName} to stay out of the pre-window startup graph`,
+      );
+    }
+  }
 });
 
 test(

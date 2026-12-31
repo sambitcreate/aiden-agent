@@ -1,5 +1,3 @@
-/* global process, URL */
-
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
@@ -11,9 +9,7 @@ if (!scriptName || process.argv.length !== 3) {
 }
 
 const projectRoot = fileURLToPath(new URL("../", import.meta.url));
-const packageJson = JSON.parse(
-  await readFile(new URL("../package.json", import.meta.url), "utf8"),
-);
+const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const registeredCommand = packageJson.scripts?.[scriptName];
 if (typeof registeredCommand !== "string") {
   throw new Error(`Unknown package script: ${scriptName}`);

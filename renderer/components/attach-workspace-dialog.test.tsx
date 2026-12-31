@@ -5,10 +5,7 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Toaster } from "./ui";
 import type { Chat, Workspace } from "../lib/types";
-import {
-  attachableProjectWorkspaces,
-  AttachWorkspaceDialog,
-} from "./attach-workspace-dialog";
+import { attachableProjectWorkspaces, AttachWorkspaceDialog } from "./attach-workspace-dialog";
 import { emptyDesignCanvas } from "../shared/design-canvas/schema";
 import {
   DESIGN_CANVAS_SAVE_DELAY_MS,
@@ -18,11 +15,40 @@ import {
 import { hasRefusedDesignCanvas } from "../design/design-refused-store";
 
 const WORKSPACES: Workspace[] = [
-  { id: "default", name: "No workspace", folderPath: "/tmp/nows", permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 50 },
-  { id: "assistant", name: "Assistant", folderPath: "/tmp/asst", permission: "ask", createdAt: 1, updatedAt: 40 },
+  {
+    id: "default",
+    name: "No workspace",
+    folderPath: "/tmp/nows",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 50,
+  },
+  {
+    id: "assistant",
+    name: "Assistant",
+    folderPath: "/tmp/asst",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 40,
+  },
   { id: "folderless", name: "Folderless", permission: "ask", createdAt: 1, updatedAt: 30 },
-  { id: "ws-alpha", name: "Alpha", folderPath: "/Users/me/alpha", permission: "ask", createdAt: 1, updatedAt: 20 },
-  { id: "ws-beta", name: "Beta", folderPath: "/Users/me/beta", permission: "ask", createdAt: 1, updatedAt: 100 },
+  {
+    id: "ws-alpha",
+    name: "Alpha",
+    folderPath: "/Users/me/alpha",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 20,
+  },
+  {
+    id: "ws-beta",
+    name: "Beta",
+    folderPath: "/Users/me/beta",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 100,
+  },
 ];
 
 afterEach(() => {
@@ -46,7 +72,14 @@ test("AttachWorkspaceDialog attaches immediately when scratch folder is empty", 
       entries: [],
     }),
     "chats:attachToWorkspace": () => ({
-      chat: { id: "chat-1", title: "Quick", workspaceId: "ws-beta", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+      chat: {
+        id: "chat-1",
+        title: "Quick",
+        workspaceId: "ws-beta",
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [],
+      } satisfies Chat,
       copiedPaths: [],
       oldWorkspaceId: "nows-1",
     }),
@@ -57,10 +90,14 @@ test("AttachWorkspaceDialog attaches immediately when scratch folder is empty", 
   render(
     <AttachWorkspaceDialog
       open
-      onOpenChange={(next) => { if (!next) closed = true; }}
+      onOpenChange={(next) => {
+        if (!next) closed = true;
+      }}
       chatId="chat-1"
       workspaces={WORKSPACES}
-      onAttached={(_result, target) => { attachedTo = target?.id ?? "no-workspace"; }}
+      onAttached={(_result, target) => {
+        attachedTo = target?.id ?? "no-workspace";
+      }}
     />,
   );
 
@@ -75,7 +112,10 @@ test("AttachWorkspaceDialog attaches immediately when scratch folder is empty", 
 
   assert.deepEqual(calls, [
     { channel: "chats:inspectAttachFiles", args: ["chat-1"] },
-    { channel: "chats:attachToWorkspace", args: [{ chatId: "chat-1", targetWorkspaceId: "ws-beta" }] },
+    {
+      channel: "chats:attachToWorkspace",
+      args: [{ chatId: "chat-1", targetWorkspaceId: "ws-beta" }],
+    },
   ]);
   assert.equal(attachedTo, "ws-beta");
   assert.equal(closed, true);
@@ -93,7 +133,14 @@ test("AttachWorkspaceDialog shows scratch-file preflight and respects Trash vs C
     "chats:attachToWorkspace": (input) => {
       attachCalls.push(input);
       return {
-        chat: { id: "chat-1", title: "Quick", workspaceId: "ws-alpha", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+        chat: {
+          id: "chat-1",
+          title: "Quick",
+          workspaceId: "ws-alpha",
+          createdAt: 1,
+          updatedAt: 2,
+          messages: [],
+        } satisfies Chat,
         copiedPaths: [],
         oldWorkspaceId: "nows-1",
       };
@@ -129,9 +176,21 @@ test("AttachWorkspaceDialog shows scratch-file preflight and respects Trash vs C
 
 test("AttachWorkspaceDialog says so when the chat's canvas was too large to bring along", async () => {
   installBotTestIpc({
-    "chats:inspectAttachFiles": () => ({ hasFiles: false, totalBytes: 0, truncated: false, entries: [] }),
+    "chats:inspectAttachFiles": () => ({
+      hasFiles: false,
+      totalBytes: 0,
+      truncated: false,
+      entries: [],
+    }),
     "chats:attachToWorkspace": () => ({
-      chat: { id: "chat-1", title: "Quick", workspaceId: "ws-beta", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+      chat: {
+        id: "chat-1",
+        title: "Quick",
+        workspaceId: "ws-beta",
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [],
+      } satisfies Chat,
       copiedPaths: [],
       oldWorkspaceId: "nows-1",
       canvasCarried: false,
@@ -140,7 +199,13 @@ test("AttachWorkspaceDialog says so when the chat's canvas was too large to brin
   render(
     <>
       <Toaster />
-      <AttachWorkspaceDialog open onOpenChange={() => undefined} chatId="chat-1" workspaces={WORKSPACES} onAttached={() => undefined} />
+      <AttachWorkspaceDialog
+        open
+        onOpenChange={() => undefined}
+        chatId="chat-1"
+        workspaces={WORKSPACES}
+        onAttached={() => undefined}
+      />
     </>,
   );
   await act(async () => {
@@ -152,7 +217,14 @@ test("AttachWorkspaceDialog says so when the chat's canvas was too large to brin
 test("from a project workspace the dialog moves the chat: No workspace first, the current workspace left out, no file step", async () => {
   const calls = installBotTestIpc({
     "chats:attachToWorkspace": () => ({
-      chat: { id: "chat-1", title: "Parser", workspaceId: "nows-7", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+      chat: {
+        id: "chat-1",
+        title: "Parser",
+        workspaceId: "nows-7",
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [],
+      } satisfies Chat,
       copiedPaths: [],
       oldWorkspaceId: "ws-alpha",
     }),
@@ -165,7 +237,9 @@ test("from a project workspace the dialog moves the chat: No workspace first, th
       chatId="chat-1"
       workspaces={WORKSPACES}
       sourceWorkspace={WORKSPACES.find((ws) => ws.id === "ws-alpha")!}
-      onAttached={(_result, target) => { targets.push(target?.id ?? null); }}
+      onAttached={(_result, target) => {
+        targets.push(target?.id ?? null);
+      }}
     />,
   );
 
@@ -191,7 +265,14 @@ test("AttachWorkspaceDialog blocks moving a chat while its workspace has a refus
     "designCanvas:get": () => doc,
     "designCanvas:save": () => ({ ok: false, reason: "invalid", issues: ["too large"] }),
     "chats:attachToWorkspace": () => ({
-      chat: { id: "chat-1", title: "Parser", workspaceId: "ws-beta", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+      chat: {
+        id: "chat-1",
+        title: "Parser",
+        workspaceId: "ws-beta",
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [],
+      } satisfies Chat,
       copiedPaths: [],
       oldWorkspaceId: "ws-alpha",
     }),
@@ -211,7 +292,18 @@ test("AttachWorkspaceDialog blocks moving a chat while its workspace has a refus
       ...current,
       frames: [
         ...current.frames,
-        { id: "oversized", kind: "note", title: "oversized", x: 0, y: 0, w: 200, h: 120, text: "x", pageId: "page-1", createdBy: "person" },
+        {
+          id: "oversized",
+          kind: "note",
+          title: "oversized",
+          x: 0,
+          y: 0,
+          w: 200,
+          h: 120,
+          text: "x",
+          pageId: "page-1",
+          createdBy: "person",
+        },
       ],
     }));
   });
@@ -230,7 +322,9 @@ test("AttachWorkspaceDialog blocks moving a chat while its workspace has a refus
       chatId="chat-1"
       workspaces={WORKSPACES}
       sourceWorkspace={WORKSPACES.find((ws) => ws.id === "ws-alpha")!}
-      onAttached={(_result, target) => { targets.push(target?.id ?? null); }}
+      onAttached={(_result, target) => {
+        targets.push(target?.id ?? null);
+      }}
     />,
   );
 

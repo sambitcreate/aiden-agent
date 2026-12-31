@@ -2,11 +2,13 @@ import {
   hostIdentifier,
   LOCAL_HOST_ID,
   MAX_PEER_HOSTS,
+  type PeerHostEventLoopStall,
   type PeerHostView,
 } from "../../renderer/shared/peer-host.js";
 import {
   assertPeerPairingExpiry,
   decryptPeerPairing,
+  PEER_MAX_CAPABILITIES,
   peerRecord,
   peerStrings,
   peerDisplayName,
@@ -26,6 +28,7 @@ import {
   requestPeerPairing,
 } from "./peer-pairing-client.js";
 import { PeerLanAddresses, peerLanAddresses } from "./peer-lan-addresses.js";
+import { PeerRoutePolicy } from "./peer-route-policy.js";
 import { parsePeerRoutes, peerRoute, type PeerRoute } from "./peer-routes.js";
 import {
   createPeerAgent,
@@ -33,10 +36,12 @@ import {
   PeerTransportError,
   validatePeerTrust,
   type PeerBinary,
+  type PeerJsonResponse,
   type PeerRequest,
   type PeerStreamEnd,
   type PeerTrust,
 } from "./peer-transport.js";
+import { PeerGetEtagCache } from "./peer-get-etag-cache.js";
 import {
   AIDEN_REMOTE_BOT_ACTIVITY_FEATURE,
   AIDEN_REMOTE_BOT_DURABLE_SESSION_FEATURE,
@@ -44,6 +49,7 @@ import {
   AIDEN_REMOTE_CHAT_QUESTION_PROMPTS_FEATURE,
   AIDEN_REMOTE_CHAT_SKILLS_FEATURE,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
+  parseAidenRemoteEventLoopStall,
   AIDEN_REMOTE_HOST_EVENTS_FEATURE,
   AIDEN_REMOTE_RUN_CONTROL_FEATURE,
   AIDEN_REMOTE_RUN_STREAMS_FEATURE,
@@ -82,7 +88,12 @@ function isRetryableLanTlsIdentityError(
 }
 
 function routeHost(host: StoredPeerHost, route: PeerRoute): StoredPeerHost {
-  return { ...host, endpoint: route.endpoint, serverSpkiSha256: route.serverSpkiSha256, caCertificateDerBase64: route.caCertificateDerBase64 };
+  return {
+    ...host,
+    endpoint: route.endpoint,
+    serverSpkiSha256: route.serverSpkiSha256,
+    caCertificateDerBase64: route.caCertificateDerBase64,
+  };
 }
 
 /**
@@ -117,11 +128,10 @@ export interface PeerHostStorage {
 
 export interface PeerClient {
   json(input: PeerRequest): Promise<unknown>;
+  /** Optional metadata-bearing JSON call used for conditional GET ETag caching. */
+  jsonResponse?(input: PeerRequest): Promise<PeerJsonResponse>;
   /** Resolves when the stream ends cleanly; `void` means the server ended it (`eof`). */
-  events(
-    input: PeerRequest,
-    onFrame: (frame: string) => void,
-  ): Promise<PeerStreamEnd | void>;
+  events(input: PeerRequest, onFrame: (frame: string) => void): Promise<PeerStreamEnd | void>;
   binary?(input: PeerRequest): Promise<PeerBinary>;
 }
 
@@ -147,7 +157,9 @@ export interface PeerClient {
  * folder access cards and plans this Mac answers, instead of the host's
  * "open it on that Mac" notice.
  */
-const NEGOTIATED_GRANTS: ReadonlyArray<readonly [grant: string, feature: string | null, call?: "own_call"]> = [
+const NEGOTIATED_GRANTS: ReadonlyArray<
+  readonly [grant: string, feature: string | null, call?: "own_call"]
+> = [
   ["tasks:read", AIDEN_REMOTE_CHAT_TASKS_FEATURE],
   ["agents:read", AIDEN_REMOTE_CHAT_AGENTS_FEATURE],
   ["questions:respond", AIDEN_REMOTE_CHAT_QUESTION_PROMPTS_FEATURE],
@@ -175,6 +187,7 @@ const NEGOTIATED_GRANTS: ReadonlyArray<readonly [grant: string, feature: string 
  * announces a few more from making this Mac refuse the whole connection.
  */
 export const PEER_MAX_SERVER_FEATURES = 64;
+export { PEER_MAX_CAPABILITIES };
 export const PEER_UNARY_PER_HOST = 8;
 export const PEER_UNARY_TOTAL = 32;
 export const PEER_STREAMS_PER_HOST = 17;
@@ -201,13 +214,9 @@ function failed(message: string): PeerPairingOutcomeError {
   return new PeerPairingOutcomeError({ status: "failed", message });
 }
 
-function sameStrings(
-  left: readonly string[],
-  right: readonly string[],
-): boolean {
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
   return (
-    left.length === right.length &&
-    [...left].sort().join("\n") === [...right].sort().join("\n")
+    left.length === right.length && [...left].sort().join("\n") === [...right].sort().join("\n")
   );
 }
 
@@ -218,11 +227,7 @@ export function parseStoredPeerHosts(value: unknown): StoredPeerHost[] {
   return value.map((item) => {
     const record = peerRecord(item);
     const id = hostIdentifier(record.id);
-    if (
-      ids.has(id) ||
-      id === LOCAL_HOST_ID ||
-      typeof record.enabled !== "boolean"
-    )
+    if (ids.has(id) || id === LOCAL_HOST_ID || typeof record.enabled !== "boolean")
       throw new Error("Invalid paired-host identity.");
     ids.add(id);
     const credential = peerText(record.credential, 43);
@@ -235,10 +240,7 @@ export function parseStoredPeerHosts(value: unknown): StoredPeerHost[] {
         ...(record.caCertificateDerBase64 === undefined
           ? {}
           : {
-              caCertificateDerBase64: peerText(
-                record.caCertificateDerBase64,
-                8192,
-              ),
+              caCertificateDerBase64: peerText(record.caCertificateDerBase64, 8192),
             }),
       }),
       id,
@@ -246,10 +248,12 @@ export function parseStoredPeerHosts(value: unknown): StoredPeerHost[] {
       enabled: record.enabled,
       name: storedPeerName(record.name),
       deviceId: hostIdentifier(record.deviceId),
-      capabilities: peerStrings(record.capabilities),
+      capabilities: peerStrings(record.capabilities, PEER_MAX_CAPABILITIES),
       features: peerStrings(record.features, PEER_MAX_SERVER_FEATURES),
       ...(record.routes === undefined ? {} : { routes: parsePeerRoutes(record.routes) }),
-      ...(record.suppressedRoutes === undefined ? {} : { suppressedRoutes: peerStrings(record.suppressedRoutes, 2) }),
+      ...(record.suppressedRoutes === undefined
+        ? {}
+        : { suppressedRoutes: peerStrings(record.suppressedRoutes, 2) }),
     };
   });
 }
@@ -270,16 +274,21 @@ export class PeerHostRegistry {
   private agents = new Map<string, https.Agent>();
   private negotiated = new Set<string>();
   private listeners = new Set<() => void>();
-  private stateOverride:
-    | ((id: string) => PeerHostView["state"] | undefined)
-    | undefined;
+  private stateOverride: ((id: string) => PeerHostView["state"] | undefined) | undefined;
   private states = new Map<string, PeerHostView["state"]>();
+  private lastEventLoopStalls = new Map<string, PeerHostEventLoopStall>();
   private activeRoutes = new Map<string, PeerRoute>();
-  private routeSwitchedAt = new Map<string, number>();
+  /**
+   * Shared route policy state. `PeerHostManager` reads this instance for
+   * schedule delays and wake resets; this registry is the sole writer for
+   * probe/connect outcomes so failures are counted once and re-pair clears it.
+   */
+  readonly routePolicy = new PeerRoutePolicy();
   private epochs = new Map<string, number>();
   private verified = new Set<string>();
   private pairings = new Map<string, AbortController>();
   private repins = new Map<string, Promise<StoredPeerHost | null>>();
+  private readonly getCache = new PeerGetEtagCache();
   private closed = false;
   private queued = 0;
   constructor(
@@ -301,17 +310,13 @@ export class PeerHostRegistry {
     },
   ) {}
 
-  private bootstrap(
-    ...args: Parameters<PeerBootstrapFactory>
-  ): ReturnType<PeerBootstrapFactory> {
+  private bootstrap(...args: Parameters<PeerBootstrapFactory>): ReturnType<PeerBootstrapFactory> {
     return (this.options.bootstrap ?? createPeerBootstrapTransport)(...args);
   }
 
   private locked<T>(work: () => Promise<T>): Promise<T> {
-    if (this.closed)
-      return Promise.reject(new Error("Device connections are closed."));
-    if (this.queued >= 64)
-      return Promise.reject(new Error("Too many pending device operations."));
+    if (this.closed) return Promise.reject(new Error("Device connections are closed."));
+    if (this.queued >= 64) return Promise.reject(new Error("Too many pending device operations."));
     this.queued++;
     const run = this.tail
       .then(() => {
@@ -325,8 +330,7 @@ export class PeerHostRegistry {
     return run;
   }
   private async load(): Promise<StoredPeerHost[]> {
-    if (!this.hosts)
-      this.hosts = parseStoredPeerHosts(await this.options.storage.load());
+    if (!this.hosts) this.hosts = parseStoredPeerHosts(await this.options.storage.load());
     return this.hosts;
   }
   private get lanAddresses(): PeerLanAddresses {
@@ -348,8 +352,14 @@ export class PeerHostRegistry {
     if (hostId === undefined) return new PeerTransport(trust, lookup);
     // A request admitted before a re-pin must not pool a socket on the old key.
     const stored = this.hosts?.find((host) => host.id === hostId);
-    const liveTrust = stored && [stored, ...(stored.routes ?? [])].find((route) => route.endpoint === trust.endpoint);
-    if (liveTrust && (liveTrust.serverSpkiSha256 !== trust.serverSpkiSha256 || liveTrust.caCertificateDerBase64 !== trust.caCertificateDerBase64))
+    const liveTrust =
+      stored &&
+      [stored, ...(stored.routes ?? [])].find((route) => route.endpoint === trust.endpoint);
+    if (
+      liveTrust &&
+      (liveTrust.serverSpkiSha256 !== trust.serverSpkiSha256 ||
+        liveTrust.caCertificateDerBase64 !== trust.caCertificateDerBase64)
+    )
       return new PeerTransport(trust, lookup);
     const poolId = `${hostId}:${trust.endpoint}:${trust.serverSpkiSha256}:${trust.caCertificateDerBase64 ?? "system"}`;
     let agent = this.agents.get(poolId);
@@ -373,28 +383,43 @@ export class PeerHostRegistry {
   }
   private invalidate(id: string): void {
     this.clearVerification(id);
+    this.getCache.clearHost(id);
     this.negotiated.delete(id);
     this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1);
     for (const controller of this.active.get(id) ?? []) controller.abort();
     for (const controller of this.streams.get(id) ?? []) controller.abort();
     this.active.delete(id);
     this.streams.delete(id);
-    for (const [key, agent] of this.agents) if (key.startsWith(`${id}:`)) { agent.destroy(); this.agents.delete(key); }
+    for (const [key, agent] of this.agents)
+      if (key.startsWith(`${id}:`)) {
+        agent.destroy();
+        this.agents.delete(key);
+      }
     this.activeRoutes.delete(id);
-    this.routeSwitchedAt.delete(id);
+    this.routePolicy.clear(id);
   }
   private clearVerification(id: string): void {
     for (const key of this.verified) if (key.startsWith(`${id}:`)) this.verified.delete(key);
+    this.getCache.clearHost(id);
   }
 
   private routes(host: StoredPeerHost): PeerRoute[] {
     const advertised = host.routes?.find((route) => route.endpoint === host.endpoint);
-    const paired = { ...peerRoute(host, "paired"), ...(advertised?.addresses ? { addresses: advertised.addresses } : {}) };
-    const learned = (host.routes ?? []).filter((route) => route.id !== paired.id && !host.suppressedRoutes?.includes(route.id));
+    const paired = {
+      ...peerRoute(host, "paired"),
+      ...(advertised?.addresses ? { addresses: advertised.addresses } : {}),
+    };
+    const learned = (host.routes ?? []).filter(
+      (route) => route.id !== paired.id && !host.suppressedRoutes?.includes(route.id),
+    );
     return [paired, ...learned].sort((a, b) => Number(a.kind !== "lan") - Number(b.kind !== "lan"));
   }
 
-  private async learnRoutes(id: string, routes: PeerRoute[], current: () => boolean): Promise<void> {
+  private async learnRoutes(
+    id: string,
+    routes: PeerRoute[],
+    current: () => boolean,
+  ): Promise<void> {
     await this.locked(async () => {
       if (!current()) return;
       const hosts = await this.load();
@@ -405,9 +430,12 @@ export class PeerHostRegistry {
       // still useful. New observations replace trust for that endpoint; explicit
       // user suppression remains authoritative and the stored slots stay bounded.
       const observed = new Set(routes.map((route) => route.id));
-      const merged = [...routes, ...(host.routes ?? []).filter((route) => !observed.has(route.id))].slice(0, 2);
+      const merged = [
+        ...routes,
+        ...(host.routes ?? []).filter((route) => !observed.has(route.id)),
+      ].slice(0, 2);
       if (JSON.stringify(host.routes) === JSON.stringify(merged)) return;
-      const next = hosts.map((entry) => entry.id === id ? { ...entry, routes: merged } : entry);
+      const next = hosts.map((entry) => (entry.id === id ? { ...entry, routes: merged } : entry));
       await this.options.storage.save(next, current);
       this.hosts = next;
       this.notify();
@@ -423,9 +451,13 @@ export class PeerHostRegistry {
     await this.locked(async () => {
       const hosts = await this.load();
       const host = hosts.find((entry) => entry.id === id);
-      if (!host || !this.routes(host).some((route) => route.id === routeId && route.origin === "learned")) throw new Error("Only a learned route can be removed.");
+      if (
+        !host ||
+        !this.routes(host).some((route) => route.id === routeId && route.origin === "learned")
+      )
+        throw new Error("Only a learned route can be removed.");
       const suppressedRoutes = [...new Set([...(host.suppressedRoutes ?? []), routeId])].slice(-2);
-      const next = hosts.map((entry) => entry.id === id ? { ...entry, suppressedRoutes } : entry);
+      const next = hosts.map((entry) => (entry.id === id ? { ...entry, suppressedRoutes } : entry));
       await this.options.storage.save(next);
       this.hosts = next;
       if (this.activeRoutes.get(id)?.id === routeId) this.invalidate(id);
@@ -437,7 +469,9 @@ export class PeerHostRegistry {
     await this.locked(async () => {
       const hosts = await this.load();
       if (!hosts.some((entry) => entry.id === id)) throw new Error("Unknown paired device.");
-      const next = hosts.map((entry) => entry.id === id ? { ...entry, suppressedRoutes: [] } : entry);
+      const next = hosts.map((entry) =>
+        entry.id === id ? { ...entry, suppressedRoutes: [] } : entry,
+      );
       await this.options.storage.save(next);
       this.hosts = next;
       this.notify();
@@ -461,10 +495,14 @@ export class PeerHostRegistry {
     };
   }
   /** Once a supervisor is attached, it owns each enabled host's coarse state. */
-  attachConnectionState(
-    state: (id: string) => PeerHostView["state"] | undefined,
-  ): void {
+  attachConnectionState(state: (id: string) => PeerHostView["state"] | undefined): void {
     this.stateOverride = state;
+  }
+
+  /** Latest noticeable host-freeze summary observed during capability negotiation, if any. */
+  lastEventLoopStall(id: string): PeerHostEventLoopStall | undefined {
+    const stall = this.lastEventLoopStalls.get(id);
+    return stall ? { ...stall } : undefined;
   }
 
   private async verify(
@@ -476,17 +514,20 @@ export class PeerHostRegistry {
     const verificationKey = `${host.id}:${host.endpoint}:${host.serverSpkiSha256}:${host.caCertificateDerBase64 ?? "system"}`;
     if (this.verified.has(verificationKey)) return;
     // Only completed verification is shared. Concurrent callers retain independent cancellation.
-    const server = peerRecord(
-      await client.json({
-        path: "/server",
-        credential: host.credential,
-        signal,
-        timeoutMs: 5_000,
-      }),
-    );
+    const rawServer = await client.json({
+      path: "/server",
+      credential: host.credential,
+      signal,
+      timeoutMs: 5_000,
+    });
     if (!current()) throw new Error("Device operation was superseded.");
-    if (server.protocolVersion !== 1)
-      throw new PeerTransportError("unsupported_protocol");
+    let server: Record<string, unknown>;
+    try {
+      server = peerRecord(rawServer);
+    } catch {
+      throw new PeerTransportError("invalid_response");
+    }
+    if (server.protocolVersion !== 1) throw new PeerTransportError("unsupported_protocol");
     if (server.instanceId !== host.id) {
       // The pinned key answered as another installation: never re-pin or retry this.
       throw new PeerTransportError("identity_changed", undefined, undefined, undefined, {
@@ -494,11 +535,18 @@ export class PeerHostRegistry {
         retryableIdentity: false,
       });
     }
-    const capabilities = peerStrings(server.capabilities);
-    const features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
-    const advertised = Array.isArray(server.serverCapabilities)
-      ? peerStrings(server.serverCapabilities)
-      : undefined;
+    let capabilities: string[];
+    let features: string[];
+    let advertised: string[] | undefined;
+    try {
+      capabilities = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
+      features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
+      advertised = Array.isArray(server.serverCapabilities)
+        ? peerStrings(server.serverCapabilities, PEER_MAX_CAPABILITIES)
+        : undefined;
+    } catch {
+      throw new PeerTransportError("invalid_response");
+    }
     await this.refreshGrants(host.id, capabilities, features, current);
     if (features.includes("peer-routes-v1") && server.peerRoutes !== undefined) {
       // Route hints are optional: a malformed one is ignored, never a reason to drop the host.
@@ -509,9 +557,15 @@ export class PeerHostRegistry {
         hinted = undefined;
       }
       if (hinted) {
-        const routes = hinted.map((route) => route.endpoint === host.endpoint
-          ? { ...route, serverSpkiSha256: host.serverSpkiSha256, caCertificateDerBase64: host.caCertificateDerBase64 }
-          : route);
+        const routes = hinted.map((route) =>
+          route.endpoint === host.endpoint
+            ? {
+                ...route,
+                serverSpkiSha256: host.serverSpkiSha256,
+                caCertificateDerBase64: host.caCertificateDerBase64,
+              }
+            : route,
+        );
         await this.learnRoutes(host.id, routes, current);
       }
     }
@@ -553,17 +607,24 @@ export class PeerHostRegistry {
           body: { accepts },
         }),
       );
-      if (current())
+      if (current()) {
+        const stall = parseAidenRemoteEventLoopStall(upgraded.lastEventLoopStall);
+        if (stall) this.lastEventLoopStalls.set(host.id, stall);
+        else this.lastEventLoopStalls.delete(host.id);
         await this.refreshGrants(
           host.id,
-          peerStrings(upgraded.capabilities),
+          peerStrings(upgraded.capabilities, PEER_MAX_CAPABILITIES),
           features,
           current,
         );
+      }
     } catch (error) {
       // An older host without the route, or a refusal, leaves the existing grants in place.
       // A lost answer is tried again on the next reconnect.
-      const answered = error instanceof PeerTransportError && error.code === "request_failed" && (error.status ?? 500) < 500;
+      const answered =
+        error instanceof PeerTransportError &&
+        error.code === "request_failed" &&
+        (error.status ?? 500) < 500;
       if (!answered) this.negotiated.delete(host.id);
       // A credential the host no longer takes fails the connection like any other call,
       // so the Mac asks to pair again instead of sending on with it.
@@ -583,8 +644,7 @@ export class PeerHostRegistry {
     const stored = this.hosts?.find((entry) => entry.id === id);
     if (
       !stored ||
-      (sameStrings(stored.capabilities, capabilities) &&
-        sameStrings(stored.features, features))
+      (sameStrings(stored.capabilities, capabilities) && sameStrings(stored.features, features))
     )
       return;
     await this.locked(async () => {
@@ -606,21 +666,22 @@ export class PeerHostRegistry {
       name: host.name,
       enabled: host.enabled,
       state: host.enabled
-        ? (this.stateOverride?.(host.id) ??
-          this.states.get(host.id) ??
-          "disconnected")
+        ? (this.stateOverride?.(host.id) ?? this.states.get(host.id) ?? "disconnected")
         : "disabled",
       features: [...host.features],
       capabilities: [...host.capabilities],
-      routes: this.routes(host).map((route) => ({ id: route.id, kind: route.kind, origin: route.origin, active: active?.id === route.id })),
+      routes: this.routes(host).map((route) => ({
+        id: route.id,
+        kind: route.kind,
+        origin: route.origin,
+        active: active?.id === route.id,
+      })),
       ...(active ? { activeRouteKind: active.kind } : {}),
       hasSuppressedRoutes: Boolean(host.suppressedRoutes?.length),
     };
   }
   list(): Promise<PeerHostView[]> {
-    return this.locked(async () =>
-      (await this.load()).map((host) => this.view(host)),
-    );
+    return this.locked(async () => (await this.load()).map((host) => this.view(host)));
   }
 
   /** Link a pairing to its caller's signal; the registry's close aborts it too. */
@@ -657,10 +718,7 @@ export class PeerHostRegistry {
       } catch {
         throw failed("Unlock secure storage before pairing devices.");
       }
-      if (
-        instanceId === (await this.options.localInstanceId()) ||
-        instanceId === LOCAL_HOST_ID
-      )
+      if (instanceId === (await this.options.localInstanceId()) || instanceId === LOCAL_HOST_ID)
         throw failed("This is the current Aiden installation.");
       attempt.assertCurrent();
       const replacing = options.replaceHostId !== undefined;
@@ -705,7 +763,7 @@ export class PeerHostRegistry {
     attempt.assertCurrent();
     if (server.instanceId !== input.instanceId || server.protocolVersion !== 1)
       throw failed("The paired server identity changed.");
-    const serverGrants = peerStrings(server.capabilities);
+    const serverGrants = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
     const paired = parseStoredPeerHosts([
       {
         id: input.instanceId,
@@ -800,7 +858,7 @@ export class PeerHostRegistry {
           instanceId: pairing.instanceId,
           deviceId: exchange.deviceId,
           credential: peerText(exchange.credential, 43),
-          grants: peerStrings(exchange.capabilities),
+          grants: peerStrings(exchange.capabilities, PEER_MAX_CAPABILITIES),
         },
         attempt,
         options,
@@ -872,8 +930,7 @@ export class PeerHostRegistry {
       reportAnalyticsEvent("peer_mac_paired", { method: "discovery" });
       return host;
     } catch (error) {
-      if (!attempt.current())
-        throw new PeerPairingOutcomeError({ status: "cancelled" });
+      if (!attempt.current()) throw new PeerPairingOutcomeError({ status: "cancelled" });
       throw error instanceof PeerPairingOutcomeError
         ? error
         : new PeerPairingOutcomeError(peerPairingFailure(error));
@@ -920,9 +977,7 @@ export class PeerHostRegistry {
         pairing = decryptPeerPairing(
           envelope,
           input.code,
-          input.instanceId === undefined
-            ? input.endpoint
-            : { instanceId: input.instanceId },
+          input.instanceId === undefined ? input.endpoint : { instanceId: input.instanceId },
         );
       } catch {
         throw new PeerPairingOutcomeError({ status: "invalid_code" });
@@ -964,11 +1019,8 @@ export class PeerHostRegistry {
   setEnabled(id: string, enabled: boolean): Promise<void> {
     return this.locked(async () => {
       const hosts = await this.load();
-      if (!hosts.some((host) => host.id === id))
-        throw new Error("Unknown paired device.");
-      const next = hosts.map((host) =>
-        host.id === id ? { ...host, enabled } : host,
-      );
+      if (!hosts.some((host) => host.id === id)) throw new Error("Unknown paired device.");
+      const next = hosts.map((host) => (host.id === id ? { ...host, enabled } : host));
       await this.options.storage.save(next);
       this.hosts = next;
       this.invalidate(id);
@@ -983,6 +1035,7 @@ export class PeerHostRegistry {
       this.hosts = next;
       this.invalidate(id);
       this.states.delete(id);
+      this.lastEventLoopStalls.delete(id);
       this.epochs.delete(id);
       this.notify();
     });
@@ -1007,8 +1060,15 @@ export class PeerHostRegistry {
       try {
         await this.run(id, admitted, signal, async () => undefined);
         const latest = this.hosts?.find((entry) => entry.id === id);
-        this.activeRoutes.set(id, latest ? this.routes(latest).find((candidate) => candidate.id === route.id) ?? route : route);
-        this.routeSwitchedAt.set(id, this.options.now?.() ?? Date.now());
+        const resolvedRoute = latest
+          ? (this.routes(latest).find((candidate) => candidate.id === route.id) ?? route)
+          : route;
+        this.activeRoutes.set(id, resolvedRoute);
+        this.routePolicy.recordConnectedRoute(
+          id,
+          resolvedRoute.kind,
+          this.options.now?.() ?? Date.now(),
+        );
         connected = true;
         this.notify();
         break;
@@ -1067,15 +1127,22 @@ export class PeerHostRegistry {
       throw (fallbackBlocked ? pairedError : lastError) ?? new PeerTransportError("unavailable");
     }
     const host = this.hosts?.find((entry) => entry.id === id);
-    if (!host?.enabled)
-      throw new Error("This device is disabled or unavailable.");
+    if (!host?.enabled) throw new Error("This device is disabled or unavailable.");
     return this.view(host);
   }
 
   /** Bounded identity check that leaves healthy streams and their cursors intact. */
   async probe(id: string, signal?: AbortSignal): Promise<void> {
     const credentialIdentity = await this.credentialIdentity(id);
-    const server = peerRecord(await this.request(id, { path: "/server", timeoutMs: 5_000, signal }));
+    const rawServer = await this.request(id, { path: "/server", timeoutMs: 5_000, signal });
+    let server: Record<string, unknown>;
+    try {
+      server = peerRecord(rawServer);
+    } catch {
+      this.states.set(id, "unavailable");
+      this.clearVerification(id);
+      throw new PeerTransportError("invalid_response");
+    }
     if (server.protocolVersion !== 1) {
       this.states.set(id, "unavailable");
       this.clearVerification(id);
@@ -1089,9 +1156,21 @@ export class PeerHostRegistry {
         retryableIdentity: false,
       });
     }
-    const current = () => !signal?.aborted && !this.closed && this.hosts?.some((host) => host.id === id && host.deviceId === credentialIdentity) === true;
-    const features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
-    await this.refreshGrants(id, peerStrings(server.capabilities), features, current);
+    const current = () =>
+      !signal?.aborted &&
+      !this.closed &&
+      this.hosts?.some((host) => host.id === id && host.deviceId === credentialIdentity) === true;
+    let capabilities: string[];
+    let features: string[];
+    try {
+      capabilities = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
+      features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
+    } catch {
+      this.states.set(id, "unavailable");
+      this.clearVerification(id);
+      throw new PeerTransportError("invalid_response");
+    }
+    await this.refreshGrants(id, capabilities, features, current);
     if (features.includes("peer-routes-v1") && server.peerRoutes !== undefined) {
       let hinted: ReturnType<typeof parsePeerRoutes> | undefined;
       try {
@@ -1103,35 +1182,66 @@ export class PeerHostRegistry {
     }
   }
 
-  /** A fallback checks a better route at most once per 30 seconds; failures do not disturb it. */
-  async preferReachableRoute(id: string, signal?: AbortSignal): Promise<boolean> {
+  /**
+   * A fallback checks a better route subject to PeerRoutePolicy floor and
+   * failed-switch cooldown; failures do not disturb it. Aborted probes and
+   * wake resets are not new LAN failures.
+   */
+  async preferReachableRoute(
+    id: string,
+    signal?: AbortSignal,
+    options: { countUnreachable?: boolean } = {},
+  ): Promise<boolean> {
     const active = this.activeRoutes.get(id);
-    if (!active || active.kind === "lan" || (this.options.now?.() ?? Date.now()) - (this.routeSwitchedAt.get(id) ?? 0) < 30_000) return false;
+    const now = this.options.now?.() ?? Date.now();
+    if (signal?.aborted || !active || active.kind === "lan" || !this.routePolicy.canProbe(id, now))
+      return false;
     const host = (await this.load()).find((entry) => entry.id === id);
     const preferred = host && this.routes(host).find((route) => route.kind === "lan");
     if (!host || !preferred) return false;
-    this.routeSwitchedAt.set(id, this.options.now?.() ?? Date.now());
+    if (signal?.aborted) return false;
+    this.routePolicy.recordProbeStart(id, now);
     if (preferred.addresses?.length) this.lanAddresses.rememberAll(id, preferred.addresses);
     try {
-      const server = peerRecord(await this.client(preferred, undefined, id).json({ path: "/server", credential: host.credential, timeoutMs: 3_000, signal }));
-      return server.protocolVersion === 1 && server.instanceId === id;
+      const server = peerRecord(
+        await this.client(preferred, undefined, id).json({
+          path: "/server",
+          credential: host.credential,
+          timeoutMs: 3_000,
+          signal,
+        }),
+      );
+      if (signal?.aborted) return false;
+      const reachable = server.protocolVersion === 1 && server.instanceId === id;
+      if (reachable) this.routePolicy.recordSwitchAttempt(id);
+      else if (options.countUnreachable !== false) this.routePolicy.recordUnreachable(id);
+      return reachable;
     } catch (error) {
-      if (preferred.addresses?.length && error instanceof PeerTransportError && error.code === "identity_changed")
+      if (signal?.aborted) return false;
+      if (options.countUnreachable !== false) this.routePolicy.recordUnreachable(id);
+      if (
+        preferred.addresses?.length &&
+        error instanceof PeerTransportError &&
+        error.code === "identity_changed"
+      )
         this.lanAddresses.forget(id);
       return false;
     }
   }
 
-  private admit(id: string, partition: PeerRequestPartition, credentialIdentity?: string): Promise<Admitted> {
+  private admit(
+    id: string,
+    partition: PeerRequestPartition,
+    credentialIdentity?: string,
+  ): Promise<Admitted> {
     return this.locked(async () => {
-      const found = (await this.load()).find(
-        (candidate) => candidate.id === hostIdentifier(id),
-      );
+      const found = (await this.load()).find((candidate) => candidate.id === hostIdentifier(id));
       if (this.closed) throw new Error("Device connections are closed.");
-      if (!found?.enabled)
-        throw new Error("This device is disabled or unavailable.");
+      if (!found?.enabled) throw new Error("This device is disabled or unavailable.");
       if (credentialIdentity !== undefined && found.deviceId !== credentialIdentity)
-        throw new Error("The saved request belongs to an earlier pairing. Its delivery must be checked before sending again.");
+        throw new Error(
+          "The saved request belongs to an earlier pairing. Its delivery must be checked before sending again.",
+        );
       const pool = partition === "stream" ? this.streams : this.active;
       const pending = pool.get(id) ?? new Set<AbortController>();
       const total = [...pool.values()].reduce((sum, set) => sum + set.size, 0);
@@ -1144,7 +1254,9 @@ export class PeerHostRegistry {
       pending.add(controller);
       pool.set(id, pending);
       return {
-        host: this.activeRoutes.has(id) ? routeHost(found, this.activeRoutes.get(id)!) : { ...found },
+        host: this.activeRoutes.has(id)
+          ? routeHost(found, this.activeRoutes.get(id)!)
+          : { ...found },
         epoch: this.epochs.get(id) ?? 0,
         controller,
         pool,
@@ -1156,20 +1268,14 @@ export class PeerHostRegistry {
     id: string,
     admitted: Admitted,
     signal: AbortSignal | undefined,
-    work: (
-      host: StoredPeerHost,
-      client: PeerClient,
-      current: () => boolean,
-    ) => Promise<T>,
+    work: (host: StoredPeerHost, client: PeerClient, current: () => boolean) => Promise<T>,
   ): Promise<T> {
     const { host, epoch, controller, pool } = admitted;
     const abort = () => controller.abort();
     if (signal?.aborted) abort();
     signal?.addEventListener("abort", abort, { once: true });
     const current = () =>
-      !this.closed &&
-      !controller.signal.aborted &&
-      (this.epochs.get(id) ?? 0) === epoch;
+      !this.closed && !controller.signal.aborted && (this.epochs.get(id) ?? 0) === epoch;
     let attempt = host;
     try {
       for (let retried = false; ; retried = true) {
@@ -1241,13 +1347,11 @@ export class PeerHostRegistry {
     }
     return pending;
   }
-  private async confirmRepin(
-    snapshot: StoredPeerHost,
-  ): Promise<StoredPeerHost | null> {
+  private async confirmRepin(snapshot: StoredPeerHost): Promise<StoredPeerHost | null> {
     const stored = this.hosts?.find((entry) => entry.id === snapshot.id);
-    const route = stored && this.routes(stored).find((candidate) => candidate.endpoint === snapshot.endpoint);
-    if (!stored?.enabled || !route || route.caCertificateDerBase64 !== undefined)
-      return null;
+    const route =
+      stored && this.routes(stored).find((candidate) => candidate.endpoint === snapshot.endpoint);
+    if (!stored?.enabled || !route || route.caCertificateDerBase64 !== undefined) return null;
     // Another request already confirmed the renewed key.
     if (route.serverSpkiSha256 !== snapshot.serverSpkiSha256) return routeHost(stored, route);
     const session = this.bootstrap({ endpoint: route.endpoint, mode: "webpki" });
@@ -1269,23 +1373,35 @@ export class PeerHostRegistry {
     return this.locked(async () => {
       const hosts = await this.load();
       const latest = hosts.find((entry) => entry.id === stored.id);
-      const latestRoute = latest && this.routes(latest).find((candidate) => candidate.id === route.id);
+      const latestRoute =
+        latest && this.routes(latest).find((candidate) => candidate.id === route.id);
       if (
         !latest?.enabled ||
-        !latestRoute || latestRoute.caCertificateDerBase64 !== undefined ||
+        !latestRoute ||
+        latestRoute.caCertificateDerBase64 !== undefined ||
         latest.credential !== stored.credential ||
         latestRoute.serverSpkiSha256 !== route.serverSpkiSha256
       )
         return null;
       const updatedRoute = { ...latestRoute, serverSpkiSha256: observed };
-      const updated = latest.endpoint === route.endpoint
-        ? { ...latest, serverSpkiSha256: observed }
-        : { ...latest, routes: latest.routes?.map((candidate) => candidate.id === route.id ? updatedRoute : candidate) };
+      const updated =
+        latest.endpoint === route.endpoint
+          ? { ...latest, serverSpkiSha256: observed }
+          : {
+              ...latest,
+              routes: latest.routes?.map((candidate) =>
+                candidate.id === route.id ? updatedRoute : candidate,
+              ),
+            };
       const next = hosts.map((entry) => (entry.id === updated.id ? updated : entry));
       await this.options.storage.save(next);
       this.hosts = next;
       // Pooled sockets were pinned to the old key; in-flight work keeps its epoch.
-      for (const [key, agent] of this.agents) if (key.startsWith(`${updated.id}:`)) { agent.destroy(); this.agents.delete(key); }
+      for (const [key, agent] of this.agents)
+        if (key.startsWith(`${updated.id}:`)) {
+          agent.destroy();
+          this.agents.delete(key);
+        }
       this.clearVerification(updated.id);
       this.activeRoutes.set(updated.id, updatedRoute);
       try {
@@ -1306,41 +1422,70 @@ export class PeerHostRegistry {
     id: string,
     input: Omit<PeerRequest, "credential">,
     onFrame?: (frame: string) => void,
-    options: { partition?: PeerRequestPartition; binary?: boolean; credentialIdentity?: string } = {},
+    options: {
+      partition?: PeerRequestPartition;
+      binary?: boolean;
+      credentialIdentity?: string;
+    } = {},
   ): Promise<unknown> {
     const admitted = await this.admit(id, options.partition ?? "unary", options.credentialIdentity);
-    return this.run(
-      id,
-      admitted,
-      input.signal,
-      async (host, client, current) => {
-        const request = {
-          ...input,
-          credential: host.credential,
-          signal: admitted.controller.signal,
-        };
-        if (onFrame) {
-          const end = await client.events(request, (frame) => {
-            if (current()) onFrame(frame);
-          });
-          return end ?? ({ reason: "eof" } satisfies PeerStreamEnd);
+    return this.run(id, admitted, input.signal, async (host, client, current) => {
+      const request = {
+        ...input,
+        credential: host.credential,
+        signal: admitted.controller.signal,
+      };
+      if (onFrame) {
+        const end = await client.events(request, (frame) => {
+          if (current()) onFrame(frame);
+        });
+        return end ?? ({ reason: "eof" } satisfies PeerStreamEnd);
+      }
+      if (options.binary) {
+        if (!client.binary) throw new PeerTransportError("invalid_response");
+        return client.binary(request);
+      }
+      const cacheableGet =
+        (input.method ?? "GET") === "GET" &&
+        input.body === undefined &&
+        input.rawBody === undefined &&
+        input.ifNoneMatch === undefined &&
+        typeof client.jsonResponse === "function";
+      if (!cacheableGet) return client.json(request);
+      const cached = this.getCache.get(id, input.path);
+      const result = await client.jsonResponse!({
+        ...request,
+        ...(cached ? { ifNoneMatch: cached.etag } : {}),
+      });
+      if (result.notModified) {
+        if (!cached) throw new PeerTransportError("invalid_response", 304);
+        if (current()) {
+          this.getCache.set(
+            id,
+            input.path,
+            result.etag ?? cached.etag,
+            cached.payload,
+            cached.bytes,
+          );
         }
-        if (options.binary) {
-          if (!client.binary) throw new PeerTransportError("invalid_response");
-          return client.binary(request);
+        return this.getCache.clonePayload(cached);
+      }
+      if (current()) {
+        if (result.etag !== undefined && result.value !== undefined) {
+          this.getCache.set(id, input.path, result.etag, result.value, result.bytes);
+        } else {
+          this.getCache.delete(id, input.path);
         }
-        return client.json(request);
-      },
-    );
+      }
+      return result.value;
+    });
   }
 
   /**
    * Pinned trust and credential for an enabled host, for main's simulator relay
    * upstream. Callers must never pass either to a renderer.
    */
-  relayTarget(
-    id: string,
-  ): Promise<{ trust: PeerTrust; credential: string } | null> {
+  relayTarget(id: string): Promise<{ trust: PeerTrust; credential: string } | null> {
     return this.locked(async () => {
       const found = (await this.load()).find((host) => host.id === id);
       if (!found?.enabled) return null;
@@ -1369,5 +1514,6 @@ export class PeerHostRegistry {
       this.invalidate(id);
     for (const agent of this.agents.values()) agent.destroy();
     this.agents.clear();
+    this.getCache.clearAll();
   }
 }

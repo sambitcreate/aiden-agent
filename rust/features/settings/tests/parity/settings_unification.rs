@@ -240,6 +240,7 @@ fn render_all_pages_at_width(width: f32) {
     }
 }
 
+/// ts: all Settings pages fit narrow and wide windows
 /// Component check (TS: all Settings pages fit narrow and wide windows; Telegram toggles stay on the right).
 #[test]
 fn all_settings_pages_fit_narrow_and_wide_windows() {

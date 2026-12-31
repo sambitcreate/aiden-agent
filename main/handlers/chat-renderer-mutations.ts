@@ -74,7 +74,12 @@ export interface RendererChatMutationDeps {
     ReturnType<typeof createChatStore>,
     "get" | "appendMessage" | "setComputerUsePendingContinue"
   > &
-    Partial<Pick<ReturnType<typeof createChatStore>, "getWithImageReferences">>;
+    Partial<
+      Pick<
+        ReturnType<typeof createChatStore>,
+        "getWithImageReferences" | "removeTrailingUserMessage"
+      >
+    >;
   chatApplicationService: Pick<
     ReturnType<typeof createChatApplicationService>,
     "rename" | "setModelSelection" | "setDesignMode" | "remove"
@@ -84,14 +89,20 @@ export interface RendererChatMutationDeps {
   /** Tells every window a chat's design mode changed (`chats:design-mode-changed`). */
   broadcastDesignModeChanged(change: ChatDesignModeChange): void;
   chatTitleService: {
-    renameWithFoundationModels(chatId: string, options: { rejectFeatureOwned?: boolean }): Promise<unknown>;
+    renameWithFoundationModels(
+      chatId: string,
+      options: { rejectFeatureOwned?: boolean },
+    ): Promise<unknown>;
   };
   botApplicationService: { deleteChat(input: { botId: string; chatId: string }): Promise<unknown> };
   hostPlatformCapabilities(): { bots: boolean };
   closeDeviceSessionsForChat(chatId: string): void;
   /** Sending in a snoozed chat brings it back: `wake` clears only a snooze. */
   chatTriage?: { wake(chatId: string): Promise<unknown> };
-  rendererDocumentOwner(event: IpcMainInvokeEvent, invalidRequest: () => Error): RendererDocumentOwner;
+  rendererDocumentOwner(
+    event: IpcMainInvokeEvent,
+    invalidRequest: () => Error,
+  ): RendererDocumentOwner;
   llmClient: {
     requiresAppendReconciliation(ownerId: string): boolean;
     beginChatTurn(chatId: string, turnId: string, ownerId: string): ChatTurnLease | null;
@@ -101,7 +112,9 @@ export interface RendererChatMutationDeps {
   unresolvedGuiArtifactMessage(chatId: string): Promise<string | undefined>;
   artifactRecoveryMessage(unresolved: string, recoveredMessage: string): string;
   workspaceMutationGate: Pick<WorkspaceMutationGate, "admit">;
-  skillRegistry: { resolveFresh: Parameters<typeof commitSkillInvocationForAppend>[1]["resolveFresh"] };
+  skillRegistry: {
+    resolveFresh: Parameters<typeof commitSkillInvocationForAppend>[1]["resolveFresh"];
+  };
   assertChatAccess?: (event: IpcMainInvokeEvent, chatId: string) => void;
   onChatRemoved?: (event: IpcMainInvokeEvent, chatId: string) => void;
   /**
@@ -169,7 +182,12 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
       ),
 
     /** Turn design mode on or off for one chat, then tell every window. */
-    setDesignMode: async (event: IpcMainInvokeEvent, id: unknown, enabled: unknown, source: unknown) => {
+    setDesignMode: async (
+      event: IpcMainInvokeEvent,
+      id: unknown,
+      enabled: unknown,
+      source: unknown,
+    ) => {
       const chatId = asString(id, "id");
       if (typeof enabled !== "boolean") throw new Error('Expected a boolean for "enabled".');
       if (!designModeEnabled()) throw new Error("Design mode is not available.");
@@ -182,13 +200,18 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
       });
       // The store only resolves once the chat holds exactly this value.
       broadcastDesignModeChanged({ chatId, designMode: enabled });
-      if (wasOn === false && enabled) reportAnalyticsEvent("design_mode_entered", { source: designModeEntrySource(source) });
+      if (wasOn === false && enabled)
+        reportAnalyticsEvent("design_mode_entered", { source: designModeEntrySource(source) });
       else if (wasOn === true && !enabled) reportAnalyticsEvent("design_mode_exited", {});
       // The designApp:* channels' guard: a Bot's or a feature-owned chat never starts an app.
       if (chatRunsDesignApps(chat) && wasOn === false && enabled && deps.designApp?.enabled()) {
         try {
           const owner = rendererDocumentOwner(event, () => new Error("Active renderer required."));
-          deps.designApp.entered({ chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId), owner });
+          deps.designApp.entered({
+            chatId,
+            workspaceId: persistedChatWorkspaceId(chat.workspaceId),
+            owner,
+          });
         } catch {
           // A subframe or a window already gone starts nothing; the toggle itself succeeded.
         }
@@ -204,9 +227,10 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
       const chatId = asString(id, "id");
       deps.assertChatAccess?.(event, chatId);
       const chat = await getChatWithReferences(chatId);
-      const result = chat?.botId && hostPlatformCapabilities().bots
-        ? await botApplicationService.deleteChat({ botId: chat.botId, chatId })
-        : await chatApplicationService.remove(chatId, { rejectFeatureOwned: true });
+      const result =
+        chat?.botId && hostPlatformCapabilities().bots
+          ? await botApplicationService.deleteChat({ botId: chat.botId, chatId })
+          : await chatApplicationService.remove(chatId, { rejectFeatureOwned: true });
       // The chat's read marker and triage entry go in the deletion itself
       // (chatApplicationService.remove), shared with Remote and Bot deletes.
       closeDeviceSessionsForChat(chatId);
@@ -236,17 +260,14 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
       deps.assertChatAccess?.(event, chatId);
       const owner = rendererDocumentOwner(
         event,
-        () =>
-          new Error("Chat messages require the active application document."),
+        () => new Error("Chat messages require the active application document."),
       );
       if (llmClient.requiresAppendReconciliation(owner.documentId)) {
         throw new Error(appendReconciliationFailureMessage("blocked"));
       }
       const turn = llmClient.beginChatTurn(chatId, turnId, owner.documentId);
       if (!turn) {
-        throw new Error(
-          "Wait for the previous response to finish saving before sending again.",
-        );
+        throw new Error("Wait for the previous response to finish saving before sending again.");
       }
       turn.onReleased(owner.onInvalidated(turn.release));
       try {
@@ -277,9 +298,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
             throw new Error("This chat is no longer available.");
           }
           if (!turn.isActive()) {
-            throw new Error(
-              "This message turn expired before it could be saved.",
-            );
+            throw new Error("This message turn expired before it could be saved.");
           }
           const workspaceId = authoritativeChat
             ? persistedChatWorkspaceId(authoritativeChat.workspaceId)
@@ -301,8 +320,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
             });
           }
           const userMessageId = randomUUID();
-          const isCurrent = () =>
-            turn.isActive() && workspaceAdmission?.signal.aborted !== true;
+          const isCurrent = () => turn.isActive() && workspaceAdmission?.signal.aborted !== true;
           const append = (skill?: {
             provenance: {
               version: 1;
@@ -354,13 +372,9 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
                 },
                 {
                   resolveFresh: (resolvedWorkspaceId, invocationId) =>
-                    skillRegistry.resolveFresh(
-                      resolvedWorkspaceId,
-                      invocationId,
-                    ),
+                    skillRegistry.resolveFresh(resolvedWorkspaceId, invocationId),
                   isCurrent,
-                  prepareLease: (prepared) =>
-                    turn.prepareSkillInvocation(prepared),
+                  prepareLease: (prepared) => turn.prepareSkillInvocation(prepared),
                   append,
                 },
               )
@@ -369,7 +383,9 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
           if (grabbedElements?.length) {
             reportAnalyticsEvent("browser_grab_sent", {
               count_bucket: countBucket(grabbedElements.length),
-              with_screenshot: grabbedElements.some((element) => Boolean(element.thumbnailAttachmentId)),
+              with_screenshot: grabbedElements.some((element) =>
+                Boolean(element.thumbnailAttachmentId),
+              ),
             });
           }
           // The person wrote in it, so a snoozed chat is back. Never blocks
@@ -389,6 +405,24 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
           turn.settleAsyncWork();
         }
       })();
+    },
+
+    takeBackUserMessage: async (event: IpcMainInvokeEvent, id: unknown, messageId: unknown) => {
+      const chatId = asString(id, "id");
+      const targetMessageId = asString(messageId, "messageId");
+      deps.assertChatAccess?.(event, chatId);
+      const owner = rendererDocumentOwner(
+        event,
+        () => new Error("Chat messages require the active application document."),
+      );
+      if (!chatStore.removeTrailingUserMessage) {
+        throw new Error("Taking back messages is not supported by this chat store.");
+      }
+      const chat = await chatStore.removeTrailingUserMessage(chatId, targetMessageId, {
+        rejectFeatureOwned: true,
+        isCurrent: () => !owner.isDestroyed(),
+      });
+      return chat ? chatForRenderer(chat) : null;
     },
   };
 }

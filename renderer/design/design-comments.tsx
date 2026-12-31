@@ -6,7 +6,13 @@
 // the draft being written, the comment that is open, how far each live page
 // is scrolled, and which bridge requests are on their way.
 
-import { useReactFlow, useStore, ViewportPortal, type Node, type ReactFlowInstance } from "@xyflow/react";
+import {
+  useReactFlow,
+  useStore,
+  ViewportPortal,
+  type Node,
+  type ReactFlowInstance,
+} from "@xyflow/react";
 import { Check, Eraser, Mic, PenLine, Trash2, X } from "lucide-react";
 import * as React from "react";
 import { Button, Textarea, toast } from "../components/ui";
@@ -36,10 +42,26 @@ import {
   type DesignLocated,
   type DesignPageElement,
 } from "../shared/design-canvas/comments";
-import type { DesignCanvas, DesignComment, DesignCommentAnchor, DesignFrame } from "../shared/design-canvas/schema";
+import type {
+  DesignCanvas,
+  DesignComment,
+  DesignCommentAnchor,
+  DesignFrame,
+} from "../shared/design-canvas/schema";
 import type { DesignNode } from "./canvas-adapter-core";
-import { commentNumbers, elementPlace, marksFromCanvas, marksOnCanvas, pinPlace, type FrameScroll } from "./comment-geometry";
-import { forgetCommentCrops, publishDesignCommentTray, rememberCommentCrop } from "./comment-tray-store";
+import {
+  commentNumbers,
+  elementPlace,
+  marksFromCanvas,
+  marksOnCanvas,
+  pinPlace,
+  type FrameScroll,
+} from "./comment-geometry";
+import {
+  forgetCommentCrops,
+  publishDesignCommentTray,
+  rememberCommentCrop,
+} from "./comment-tray-store";
 import { frameProbe, frameScroll, onAnyFrameEvent, requestFromFrame } from "./frame-probe";
 import { isEscapeKey } from "../lib/dismiss-key";
 
@@ -55,7 +77,9 @@ const CROP_SIZE = { w: 520, h: 360 } as const;
 
 type Mutation = (doc: DesignCanvas) => DesignCanvas;
 type Stroke = [number, number][];
-type Picked = Extract<DesignBridgeMessage, { type: "picked" }> | Extract<AppBridgeMessage, { type: "picked" }>;
+type Picked =
+  | Extract<DesignBridgeMessage, { type: "picked" }>
+  | Extract<AppBridgeMessage, { type: "picked" }>;
 type Anchors = Extract<DesignBridgeMessage, { type: "anchors" }>;
 
 export type CommentDraft = {
@@ -87,17 +111,31 @@ type CommentsInput = {
 };
 
 /** Where a pin goes: a saved comment, or a draft's place. */
-type PinSource = Pick<DesignComment, "frameId" | "x" | "y"> & { anchor?: Omit<DesignCommentAnchor, "commentId"> };
+type PinSource = Pick<DesignComment, "frameId" | "x" | "y"> & {
+  anchor?: Omit<DesignCommentAnchor, "commentId">;
+};
 
 /** A stand-in comment for placing a pin that is not saved yet. */
 function asPinComment(id: string, source: PinSource): DesignComment {
-  const comment: DesignComment = { id, pageId: "", x: source.x, y: source.y, note: "", state: "open", anchorState: "anchored", createdAt: "" };
+  const comment: DesignComment = {
+    id,
+    pageId: "",
+    x: source.x,
+    y: source.y,
+    note: "",
+    state: "open",
+    anchorState: "anchored",
+    createdAt: "",
+  };
   if (source.frameId !== undefined) comment.frameId = source.frameId;
   if (source.anchor) comment.anchor = { ...source.anchor, commentId: id };
   return comment;
 }
 
-export function frameIframe(wrapper: HTMLElement | null, frameId: string): HTMLIFrameElement | null {
+export function frameIframe(
+  wrapper: HTMLElement | null,
+  frameId: string,
+): HTMLIFrameElement | null {
   if (!wrapper) return null;
   for (const iframe of wrapper.querySelectorAll<HTMLIFrameElement>("iframe[data-frame-id]")) {
     if (iframe.getAttribute("data-frame-id") === frameId) return iframe;
@@ -109,7 +147,18 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-export function useDesignComments({ chatId, doc, pageId, showPage, change, flush, flow, wrapper, live, versionOf }: CommentsInput) {
+export function useDesignComments({
+  chatId,
+  doc,
+  pageId,
+  showPage,
+  change,
+  flush,
+  flow,
+  wrapper,
+  live,
+  versionOf,
+}: CommentsInput) {
   const [active, setActiveState] = React.useState(false);
   const [draft, setDraft] = React.useState<CommentDraft | null>(null);
   const [openId, setOpenId] = React.useState<string | null>(null);
@@ -132,8 +181,9 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   const commentHome = React.useCallback(
     (place: DesignCommentPlace) => ({
       pageId:
-        (place.frameId !== undefined ? docRef.current.frames.find((entry) => entry.id === place.frameId)?.pageId : undefined) ??
-        pageRef.current,
+        (place.frameId !== undefined
+          ? docRef.current.frames.find((entry) => entry.id === place.frameId)?.pageId
+          : undefined) ?? pageRef.current,
       chatId,
     }),
     [chatId],
@@ -187,7 +237,11 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
         }));
       if (!hasPage(frame) || items.length === 0) return { lost: 0 };
       const version = versionOfRef.current(frame.path);
-      const reply = await requestFromFrame<Anchors>(frameId, { type: "locate", requestId: crypto.randomUUID(), items }, LOCATE_TIMEOUT_MS);
+      const reply = await requestFromFrame<Anchors>(
+        frameId,
+        { type: "locate", requestId: crypto.randomUUID(), items },
+        LOCATE_TIMEOUT_MS,
+      );
       if (reply?.type !== "anchors") return { lost: 0 };
       const latest = docRef.current;
       const plain: Record<string, DesignLocated> = {};
@@ -203,12 +257,20 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
         }
         // App-frame comments never resolve by themselves: an app run has no file version (S125).
         const sentAt = sentVersions.current.get(comment.id);
-        const changedSince = frame.kind === "file" && comment.state === "sent" && sentAt !== undefined && version > sentAt;
+        const changedSince =
+          frame.kind === "file" &&
+          comment.state === "sent" &&
+          sentAt !== undefined &&
+          version > sentAt;
         (changedSince ? resolving : plain)[comment.id] = located;
       }
       const at = new Date().toISOString();
       change(
-        (doc) => applyAnchorReport(applyAnchorReport(doc, frameId, plain), frameId, resolving, { resolveSent: true, at }),
+        (doc) =>
+          applyAnchorReport(applyAnchorReport(doc, frameId, plain), frameId, resolving, {
+            resolveSent: true,
+            at,
+          }),
         { record: false },
       );
       return { lost };
@@ -232,7 +294,9 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
       if (!hasPage(frame)) return;
       if (event.type === "ready") {
-        setScroll((current) => (current.has(frameId) ? new Map(current).set(frameId, { x: 0, y: 0 }) : current));
+        setScroll((current) =>
+          current.has(frameId) ? new Map(current).set(frameId, { x: 0, y: 0 }) : current,
+        );
         void locate(frameId);
       } else if (event.type === "scroll") {
         setScroll((current) => new Map(current).set(frameId, { x: event.x, y: event.y }));
@@ -261,14 +325,24 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
    * doesn't resolve leaves the element without it (S125).
    */
   const pickAt = React.useCallback(
-    async (frame: DesignFrame, clientX: number, clientY: number, wide: boolean): Promise<Picked | null> => {
+    async (
+      frame: DesignFrame,
+      clientX: number,
+      clientY: number,
+      wide: boolean,
+    ): Promise<Picked | null> => {
       const point = frameProbe(frame.id)?.pagePoint(clientX, clientY);
       if (!point) return null;
       const started = Date.now();
-      const picked = await requestFromFrame<Picked>(frame.id, { type: "pick-at", requestId: crypto.randomUUID(), x: point[0], y: point[1], wide }, PICK_TIMEOUT_MS);
+      const picked = await requestFromFrame<Picked>(
+        frame.id,
+        { type: "pick-at", requestId: crypto.randomUUID(), x: point[0], y: point[1], wide },
+        PICK_TIMEOUT_MS,
+      );
       if (picked?.type !== "picked") return null;
       const source = "source" in picked ? picked.source : undefined;
-      if (!picked.element || (frame.kind !== "app" && frame.kind !== "component") || !source?.path) return picked;
+      if (!picked.element || (frame.kind !== "app" && frame.kind !== "component") || !source?.path)
+        return picked;
       const left = Math.max(0, PICK_TIMEOUT_MS - (Date.now() - started));
       let cap: ReturnType<typeof setTimeout> | undefined;
       const resolved = await Promise.race([
@@ -288,7 +362,8 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
         }),
       ]).finally(() => clearTimeout(cap));
       if (!resolved) return picked;
-      const sourcePath = resolved.line !== undefined ? `${resolved.path}:${resolved.line}` : resolved.path;
+      const sourcePath =
+        resolved.line !== undefined ? `${resolved.path}:${resolved.line}` : resolved.path;
       return { ...picked, element: { ...picked.element, sourcePath } } as Picked;
     },
     [chatId],
@@ -307,7 +382,9 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   const openComment = (id: string | null) => {
     setDrawing(false);
     const comment = id ? docRef.current.comments.find((entry) => entry.id === id) : undefined;
-    const frame = comment?.frameId ? docRef.current.frames.find((entry) => entry.id === comment.frameId) : undefined;
+    const frame = comment?.frameId
+      ? docRef.current.frames.find((entry) => entry.id === comment.frameId)
+      : undefined;
     setStrokes(comment ? marksOnCanvas(frame, comment.marks) : []);
     setOpenId(id);
   };
@@ -355,12 +432,24 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
               frameId: frame.id,
               x,
               y,
-              anchor: { selector, text, tag, rect, point: picked.point, ...(sourcePath ? { sourcePath } : {}), ...(html ? { html } : {}) },
+              anchor: {
+                selector,
+                text,
+                tag,
+                rect,
+                point: picked.point,
+                ...(sourcePath ? { sourcePath } : {}),
+                ...(html ? { html } : {}),
+              },
             },
             label: `${frame.title} › ${elementLabel(picked.element)}`,
           });
         } else {
-          startDraft({ id: crypto.randomUUID(), place: { frameId: frame.id, x, y }, label: frame.title });
+          startDraft({
+            id: crypto.randomUUID(),
+            place: { frameId: frame.id, x, y },
+            label: frame.title,
+          });
         }
       });
       return true;
@@ -385,17 +474,22 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   // Comments on an element of a page the person is editing words in: the
   // text bar's Comment opens the box there; an edit only Aiden can make is
   // queued there with the edit as its note.
-  const commentOnElement = React.useCallback((frameId: string, element: DesignPageElement, options: { origin?: "inspect" } = {}) => {
-    const frame = docRef.current.frames.find((entry) => entry.id === frameId);
-    if (!frame) return;
-    startDraftRef.current({
-      id: crypto.randomUUID(),
-      place: elementPlace(frame, element, frameScroll(frameId)),
-      label: `${frame.title} › ${elementLabel(element)}`,
-      ...(options.origin ? { origin: options.origin } : {}),
-    });
-  }, []);
-  const captureSpotRef = React.useRef<(id: string, place: PinSource) => Promise<void>>(async () => undefined);
+  const commentOnElement = React.useCallback(
+    (frameId: string, element: DesignPageElement, options: { origin?: "inspect" } = {}) => {
+      const frame = docRef.current.frames.find((entry) => entry.id === frameId);
+      if (!frame) return;
+      startDraftRef.current({
+        id: crypto.randomUUID(),
+        place: elementPlace(frame, element, frameScroll(frameId)),
+        label: `${frame.title} › ${elementLabel(element)}`,
+        ...(options.origin ? { origin: options.origin } : {}),
+      });
+    },
+    [],
+  );
+  const captureSpotRef = React.useRef<(id: string, place: PinSource) => Promise<void>>(
+    async () => undefined,
+  );
   const queueOnElement = React.useCallback(
     (frameId: string, element: DesignPageElement, note: string): boolean => {
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
@@ -405,7 +499,14 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       const home = commentHome(place);
       let added = false;
       change((latest) => {
-        const next = addComment(latest, { id, place, note, createdAt: new Date().toISOString(), queued: true, ...home });
+        const next = addComment(latest, {
+          id,
+          place,
+          note,
+          createdAt: new Date().toISOString(),
+          queued: true,
+          ...home,
+        });
         added = next !== null;
         return next ?? latest;
       });
@@ -425,7 +526,14 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       const home = commentHome(place);
       let added = false;
       change((latest) => {
-        const next = addComment(latest, { id, place, note, createdAt: new Date().toISOString(), queued: true, ...home });
+        const next = addComment(latest, {
+          id,
+          place,
+          note,
+          createdAt: new Date().toISOString(),
+          queued: true,
+          ...home,
+        });
         added = next !== null;
         return next ?? latest;
       });
@@ -501,7 +609,10 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
           ? { frameId: comment.frameId, commentId: comment.id, selector: comment.anchor.selector }
           : null;
       })();
-  const highlightKey = highlighted && live.has(highlighted.frameId) ? `${highlighted.frameId}\n${highlighted.commentId}\n${highlighted.selector ?? ""}` : "";
+  const highlightKey =
+    highlighted && live.has(highlighted.frameId)
+      ? `${highlighted.frameId}\n${highlighted.commentId}\n${highlighted.selector ?? ""}`
+      : "";
   React.useEffect(() => {
     if (!highlightKey) return;
     const [frameId, commentId, selector] = highlightKey.split("\n") as [string, string, string];
@@ -514,7 +625,14 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   const captureSpot = async (commentId: string, comment: PinSource): Promise<void> => {
     const region = wrapper.current?.getBoundingClientRect();
     const instance = flow.current;
-    if (!region || !instance || region.width < 1 || region.height < 1 || document.visibilityState === "hidden") return;
+    if (
+      !region ||
+      !instance ||
+      region.width < 1 ||
+      region.height < 1 ||
+      document.visibilityState === "hidden"
+    )
+      return;
     setCapturing(true);
     try {
       await nextFrame();
@@ -541,12 +659,22 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     const current = draft;
     const createdAt = new Date().toISOString();
     let added = true;
-    const frame = current.place.frameId ? docRef.current.frames.find((entry) => entry.id === current.place.frameId) : undefined;
+    const frame = current.place.frameId
+      ? docRef.current.frames.find((entry) => entry.id === current.place.frameId)
+      : undefined;
     const marks = marksFromCanvas(frame, strokes);
     const home = commentHome(current.place);
     setDrawing(false);
     change((latest) => {
-      const next = addComment(latest, { id: current.id, place: current.place, note, createdAt, queued, marks, ...home });
+      const next = addComment(latest, {
+        id: current.id,
+        place: current.place,
+        note,
+        createdAt,
+        queued,
+        marks,
+        ...home,
+      });
       if (!next) {
         added = false;
         return latest;
@@ -559,16 +687,21 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     }
     setDraft(null);
     // design_point_used (S127): a comment saved from the inspector's Comment.
-    if (current.origin === "inspect") void designCanvasApi.designPointUsed(chatId, "comment").catch(() => undefined);
+    if (current.origin === "inspect")
+      void designCanvasApi.designPointUsed(chatId, "comment").catch(() => undefined);
     await captureSpot(current.id, current.place);
   };
 
   const saveComment = async (id: string, note: string, queued: boolean) => {
     const comment = docRef.current.comments.find((entry) => entry.id === id);
-    const frame = comment?.frameId ? docRef.current.frames.find((entry) => entry.id === comment.frameId) : undefined;
+    const frame = comment?.frameId
+      ? docRef.current.frames.find((entry) => entry.id === comment.frameId)
+      : undefined;
     const marks = marksFromCanvas(frame, strokes);
     setDrawing(false);
-    change((latest) => setCommentQueued(editComment(latest, id, { note, marks }), id, queued, chatId));
+    change((latest) =>
+      setCommentQueued(editComment(latest, id, { note, marks }), id, queued, chatId),
+    );
     // The picture is taken with the marks still on screen and the box hidden.
     if (comment && queued) await captureSpot(id, comment);
     openComment(null);
@@ -602,13 +735,19 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       queued.length === 0
         ? null
         : {
-            comments: queued.map((comment) => ({ id: comment.id, label: commentLabel(doc, comment), note: comment.note })),
+            comments: queued.map((comment) => ({
+              id: comment.id,
+              label: commentLabel(doc, comment),
+              note: comment.note,
+            })),
             block: (pictures) => designCommentsBlock(doc, queued, pictures),
             remove: (id) => change((latest) => setCommentQueued(latest, id, false)),
             markSent: async (ids) => {
               for (const id of ids) {
                 const comment = docRef.current.comments.find((entry) => entry.id === id);
-                const frame = comment?.frameId ? docRef.current.frames.find((entry) => entry.id === comment.frameId) : undefined;
+                const frame = comment?.frameId
+                  ? docRef.current.frames.find((entry) => entry.id === comment.frameId)
+                  : undefined;
                 sentVersions.current.set(id, versionOfRef.current(frame?.path));
               }
               const sentAt = new Date().toISOString();
@@ -709,7 +848,19 @@ type LayerProps = {
 const BOX_SPACE = { w: 340, h: 200 } as const;
 type BoxSide = { left: boolean; up: boolean };
 
-function CommentLayer({ doc, pageId, scroll, draft, openId, capturing, strokes, drawing, onDraw, onStrokes, ...actions }: LayerProps) {
+function CommentLayer({
+  doc,
+  pageId,
+  scroll,
+  draft,
+  openId,
+  capturing,
+  strokes,
+  drawing,
+  onDraw,
+  onStrokes,
+  ...actions
+}: LayerProps) {
   const zoom = useStore((state) => state.transform[2]) || 1;
   const panX = useStore((state) => state.transform[0]);
   const panY = useStore((state) => state.transform[1]);
@@ -726,12 +877,11 @@ function CommentLayer({ doc, pageId, scroll, draft, openId, capturing, strokes, 
     };
   };
   const comments = doc.comments.filter(
-    (comment) => comment.pageId === pageId && (comment.state !== "resolved" || comment.id === openId),
+    (comment) =>
+      comment.pageId === pageId && (comment.state !== "resolved" || comment.id === openId),
   );
   const open = openId ? comments.find((comment) => comment.id === openId) : undefined;
-  const draftPlace = draft
-    ? pinPlace(doc, asPinComment(draft.id, draft.place), scroll)
-    : null;
+  const draftPlace = draft ? pinPlace(doc, asPinComment(draft.id, draft.place), scroll) : null;
   const at = (x: number, y: number): React.CSSProperties => ({
     position: "absolute",
     left: 0,
@@ -744,20 +894,39 @@ function CommentLayer({ doc, pageId, scroll, draft, openId, capturing, strokes, 
   // Saved marks of the other comments on the page, drawn faintly.
   const others = comments.flatMap((comment) => {
     if (comment.id === openId || !comment.marks || comment.state === "resolved") return [];
-    const frame = comment.frameId ? doc.frames.find((entry) => entry.id === comment.frameId) : undefined;
-    return marksOnCanvas(frame, comment.marks).map((stroke, index) => ({ key: `${comment.id}-${index}`, stroke }));
+    const frame = comment.frameId
+      ? doc.frames.find((entry) => entry.id === comment.frameId)
+      : undefined;
+    return marksOnCanvas(frame, comment.marks).map((stroke, index) => ({
+      key: `${comment.id}-${index}`,
+      stroke,
+    }));
   });
 
   return (
     <ViewportPortal>
       <div data-design-comments="" className="contents">
-        <svg aria-hidden className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1">
+        <svg
+          aria-hidden
+          className="pointer-events-none absolute left-0 top-0 overflow-visible"
+          width="1"
+          height="1"
+        >
           {others.map(({ key, stroke }) => (
-            <polyline key={key} points={stroke.map(([x, y]) => `${x},${y}`).join(" ")} className="design-mark design-mark-quiet" />
+            <polyline
+              key={key}
+              points={stroke.map(([x, y]) => `${x},${y}`).join(" ")}
+              className="design-mark design-mark-quiet"
+            />
           ))}
-          {(draft || openId) && strokes.map((stroke, index) => (
-            <polyline key={index} points={stroke.map(([x, y]) => `${x},${y}`).join(" ")} className="design-mark" />
-          ))}
+          {(draft || openId) &&
+            strokes.map((stroke, index) => (
+              <polyline
+                key={index}
+                points={stroke.map(([x, y]) => `${x},${y}`).join(" ")}
+                className="design-mark"
+              />
+            ))}
         </svg>
         {drawing ? <DrawSurface strokes={strokes} onStrokes={onStrokes} /> : null}
         {comments.map((comment) => {
@@ -815,7 +984,13 @@ function CommentLayer({ doc, pageId, scroll, draft, openId, capturing, strokes, 
 }
 
 /** Takes the pointer while the pen is on: each drag adds a stroke, in canvas units. */
-function DrawSurface({ strokes, onStrokes }: { strokes: Stroke[]; onStrokes(strokes: Stroke[]): void }) {
+function DrawSurface({
+  strokes,
+  onStrokes,
+}: {
+  strokes: Stroke[];
+  onStrokes(strokes: Stroke[]): void;
+}) {
   const flow = useReactFlow();
   const current = React.useRef<Stroke | null>(null);
   const base = React.useRef<Stroke[]>(strokes);
@@ -890,7 +1065,11 @@ function CommentPin({
         open && "scale-110",
       )}
     >
-      {state === "resolved" ? <Check aria-hidden className="size-3.5" /> : number > 0 ? number : null}
+      {state === "resolved" ? (
+        <Check aria-hidden className="size-3.5" />
+      ) : number > 0 ? (
+        number
+      ) : null}
     </button>
   );
 }
@@ -961,9 +1140,19 @@ function CommentBox({
         <span className="min-w-0 flex-1 truncate text-small text-secondary" title={label}>
           {label}
         </span>
-        {comment?.state === "sent" ? <span className="shrink-0 text-small text-secondary">Sent to Aiden</span> : null}
-        {comment?.state === "resolved" ? <span className="shrink-0 text-small text-secondary">Resolved</span> : null}
-        <Button variant="transparent" size="small" iconOnly aria-label="Close comment" onClick={onClose}>
+        {comment?.state === "sent" ? (
+          <span className="shrink-0 text-small text-secondary">Sent to Aiden</span>
+        ) : null}
+        {comment?.state === "resolved" ? (
+          <span className="shrink-0 text-small text-secondary">Resolved</span>
+        ) : null}
+        <Button
+          variant="transparent"
+          size="small"
+          iconOnly
+          aria-label="Close comment"
+          onClick={onClose}
+        >
           <X />
         </Button>
       </div>
@@ -994,7 +1183,9 @@ function CommentBox({
       {comment?.reply ? (
         <section aria-label="Aiden's reply" className="mt-2 rounded-button bg-control px-2 py-1.5">
           <p className="text-small text-secondary">Aiden</p>
-          <p className="whitespace-pre-wrap break-words text-regular text-primary">{comment.reply.text}</p>
+          <p className="whitespace-pre-wrap break-words text-regular text-primary">
+            {comment.reply.text}
+          </p>
         </section>
       ) : null}
       <div className="mt-2 flex items-center gap-1">
@@ -1021,21 +1212,39 @@ function CommentBox({
               <PenLine />
             </Button>
             {pen.hasMarks ? (
-              <Button variant="transparent" size="small" iconOnly aria-label="Clear marks" title="Clear marks" onClick={pen.onClear}>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                aria-label="Clear marks"
+                title="Clear marks"
+                onClick={pen.onClear}
+              >
                 <Eraser />
               </Button>
             ) : null}
           </>
         ) : null}
         {comment && onDelete ? (
-          <Button variant="transparent" size="small" iconOnly aria-label="Delete comment" onClick={onDelete}>
+          <Button
+            variant="transparent"
+            size="small"
+            iconOnly
+            aria-label="Delete comment"
+            onClick={onDelete}
+          >
             <Trash2 />
           </Button>
         ) : null}
         <div className="flex-1" />
         {editable ? (
           <>
-            <Checkbox checked={queued} onCheckedChange={setQueued} label="Send to Aiden" className="mr-1" />
+            <Checkbox
+              checked={queued}
+              onCheckedChange={setQueued}
+              label="Send to Aiden"
+              className="mr-1"
+            />
             <Button variant="accent" size="small" disabled={!note.trim()} onClick={save}>
               Save
             </Button>
@@ -1057,9 +1266,12 @@ function CommentBox({
 /** The comment box's microphone: the same voice input as the composer. */
 function CommentMic({ onText }: { onText(text: string): void }) {
   const settings = useSettings();
-  const voice = useVoiceRecorder((heard) => {
-    if (heard.trim()) onText(heard.trim());
-  }, { model: settings.data?.voiceModel });
+  const voice = useVoiceRecorder(
+    (heard) => {
+      if (heard.trim()) onText(heard.trim());
+    },
+    { model: settings.data?.voiceModel },
+  );
   const busy = voice.recording || voice.transcribing;
   return (
     <Button

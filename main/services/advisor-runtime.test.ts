@@ -44,7 +44,6 @@ const response: AssistantMessage = {
 
 const scope = {
   usageSource: "chat",
-  interactionSurface: "desktop",
   bot: false,
   child: false,
   rendererOwner: true,
@@ -122,9 +121,8 @@ function fixture() {
   };
 }
 
-test("advisor includes attended Assistant but excludes unattended, Telegram, Bot, and child", () => {
+test("advisor includes attended Assistant but excludes unattended, Bot, and child", () => {
   assert.equal(advisorAllowedForGeneration(scope), true);
-  assert.equal(advisorAllowedForGeneration({ ...scope, interactionSurface: "telegram" }), false);
   assert.equal(advisorAllowedForGeneration({ ...scope, mode: "assistant" }), true);
   assert.equal(advisorAllowedForGeneration({ ...scope, mode: "assistant-unattended" }), false);
   assert.equal(advisorAllowedForGeneration({ ...scope, mode: "assistant-automation" }), false);
@@ -254,7 +252,9 @@ test("when the chooser follows the turn, system is the same with or without it a
       },
     }),
   );
-  const withoutChooser = await fixtureValue.advisor.extensionForGeneration(input({ chooserByTurn: true }));
+  const withoutChooser = await fixtureValue.advisor.extensionForGeneration(
+    input({ chooserByTurn: true }),
+  );
   assert.ok(withChooser && withoutChooser?.tools?.[0]);
   assert.equal(withChooser.systemPrompt, withoutChooser.systemPrompt);
   assert.deepEqual(
@@ -268,8 +268,14 @@ test("when the chooser follows the turn, system is the same with or without it a
 
   const result = await withoutChooser.tools[0].execute("advisor-no-chooser", {});
   assert.equal(result.details?.status, "blocked");
-  assert.match(result.content[0]?.type === "text" ? result.content[0].text : "", /chooser cannot be shown/u);
-  assert.doesNotMatch(result.content[0]?.type === "text" ? result.content[0].text : "", /did not choose/u);
+  assert.match(
+    result.content[0]?.type === "text" ? result.content[0].text : "",
+    /chooser cannot be shown/u,
+  );
+  assert.doesNotMatch(
+    result.content[0]?.type === "text" ? result.content[0].text : "",
+    /did not choose/u,
+  );
   assert.equal(asked, false);
   assert.equal(fixtureValue.getResolveCalls(), 0);
   assert.deepEqual(fixtureValue.events, []);
@@ -667,14 +673,40 @@ test("unreported usage receives the dispatched attempt identity and persistence 
     preparedId = attemptId;
     return prepare(attemptId, providerId, modelId);
   };
-  value.runtime.streams.streamSimple = () => { throw new Error("No response"); };
+  value.runtime.streams.streamSimple = () => {
+    throw new Error("No response");
+  };
   value.dependencies.recordUnreportedUsage = async (_runtime, status, attemptId) => {
     recorded = { status, attemptId };
     throw new Error("Persistence unavailable");
   };
   const extension = await value.advisor.extensionForGeneration(input());
-  await extension!.tools![0].execute("failed-call", { providerId: candidate.providerId, modelId: candidate.modelId });
+  await extension!.tools![0].execute("failed-call", {
+    providerId: candidate.providerId,
+    modelId: candidate.modelId,
+  });
   assert.deepEqual(recorded, { status: "failed", attemptId: preparedId });
   assert.ok(preparedId);
   assert.equal(value.events.includes("usage_recorded"), false);
+});
+
+test("per-turn listCandidates override skips redundant dependency catalog loads", async () => {
+  const value = fixture();
+  let depCalls = 0;
+  let overrideCalls = 0;
+  value.dependencies.listCandidates = async () => {
+    depCalls += 1;
+    return [candidate];
+  };
+  const extension = await value.advisor.extensionForGeneration(
+    input({
+      listCandidates: async () => {
+        overrideCalls += 1;
+        return [candidate];
+      },
+    }),
+  );
+  assert.ok(extension);
+  assert.equal(overrideCalls, 1);
+  assert.equal(depCalls, 0);
 });

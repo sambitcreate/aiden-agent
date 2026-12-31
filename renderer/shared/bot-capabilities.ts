@@ -33,7 +33,9 @@ export const BOT_CAPABILITY_LIMITS = {
 } as const;
 
 /** The Full Access and Custom summaries; Full names the computer the Bot runs on. */
-export function botAccessSummaries(platform: string | null | undefined = runtimeComputerPlatform()) {
+export function botAccessSummaries(
+  platform: string | null | undefined = runtimeComputerPlatform(),
+) {
   return {
     full: `Can use your ${localComputerNoun(platform)}, shell, enabled connections, and skills.`,
     custom: "Uses only the access you select. This chat can reduce it further.",
@@ -41,7 +43,9 @@ export function botAccessSummaries(platform: string | null | undefined = runtime
 }
 
 /** The whole-computer file scope's label: "Full Mac" on macOS, "Full computer" elsewhere. */
-export function botFullComputerLabel(platform: string | null | undefined = runtimeComputerPlatform()): string {
+export function botFullComputerLabel(
+  platform: string | null | undefined = runtimeComputerPlatform(),
+): string {
   return `Full ${localComputerNoun(platform)}`;
 }
 
@@ -59,6 +63,13 @@ export interface BotModelSelection {
  * it apart by this label; main names it with the same constant.
  */
 export const BOT_WEB_SEARCH_CAPABILITY_LABEL = "Web search";
+
+/**
+ * The Schedules capability's label. Catalog options carry opaque HMAC-minted
+ * ids (`bc_other_...`), so UI and settings-change ports resolve Schedules by
+ * this shared label; main names it with the same constant.
+ */
+export const BOT_SCHEDULES_CAPABILITY_LABEL = "Schedules";
 
 export interface BotCapabilityOption {
   /** Opaque, main-minted grant id. It is not a provider/server/skill id. */
@@ -271,15 +282,19 @@ function parseUniqueOpaqueIds(value: unknown, maximum: number, label: string): s
 export function parseBotCustomSelection(value: unknown): BotCustomSelection {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, [], [
-      "providerId",
-      "modelId",
-      "fileScopeIds",
-      "shellEnabled",
-      "connectionIds",
-      "skillIds",
-      "otherCapabilityIds",
-    ]) ||
+    !hasExactKeys(
+      value,
+      [],
+      [
+        "providerId",
+        "modelId",
+        "fileScopeIds",
+        "shellEnabled",
+        "connectionIds",
+        "skillIds",
+        "otherCapabilityIds",
+      ],
+    ) ||
     Object.keys(value).length !== 7 ||
     !isBoundedBotText(value.providerId, BOT_CAPABILITY_LIMITS.providerIdChars) ||
     !isBoundedBotText(value.modelId, BOT_CAPABILITY_LIMITS.modelIdChars) ||
@@ -338,15 +353,19 @@ export function parseBotAccessUpdate(value: unknown): BotAccessUpdate {
     const hasProviderId = Object.prototype.hasOwnProperty.call(value, "providerId");
     const hasModelId = Object.prototype.hasOwnProperty.call(value, "modelId");
     if (
-      !hasExactKeys(value, [], [
-        "accessMode",
-        "catalogRevision",
-        "confirmedForeground",
-        "providerId",
-        "modelId",
-        "webSearchEnabled",
-        "visionModel",
-      ]) ||
+      !hasExactKeys(
+        value,
+        [],
+        [
+          "accessMode",
+          "catalogRevision",
+          "confirmedForeground",
+          "providerId",
+          "modelId",
+          "webSearchEnabled",
+          "visionModel",
+        ],
+      ) ||
       value.confirmedForeground !== true ||
       hasProviderId !== hasModelId ||
       (hasProviderId &&
@@ -456,7 +475,9 @@ export function cloneBotCustomSelection(selection: BotCustomSelection): BotCusto
   };
 }
 
-export function botFileScopeSelectionGuidance(platform: string | null | undefined = runtimeComputerPlatform()): string {
+export function botFileScopeSelectionGuidance(
+  platform: string | null | undefined = runtimeComputerPlatform(),
+): string {
   return `Choose ${botFullComputerLabel(platform)}, Bot folder, approved locations with the Bot folder, or Files Off.`;
 }
 
@@ -614,12 +635,15 @@ export function validateSelectionAgainstCatalog(
   }
   requireOptions(selection.fileScopeIds, catalog.fileScopes, "file scope");
   requireOptions(selection.connectionIds, catalog.connections, "connection");
-  const skillsToValidate = catalog.skillsEnabled === false
-    ? selection.skillIds.filter((id) => !options.retainedSkillIds?.includes(id))
-    : selection.skillIds;
+  const skillsToValidate =
+    catalog.skillsEnabled === false
+      ? selection.skillIds.filter((id) => !options.retainedSkillIds?.includes(id))
+      : selection.skillIds;
   // Even a malformed disabled catalog cannot authorize a new skill grant.
   if (catalog.skillsEnabled === false && skillsToValidate.length > 0) {
-    throw new BotCapabilityValidationError("Skills are disabled. Only saved skill grants may be retained.");
+    throw new BotCapabilityValidationError(
+      "Skills are disabled. Only saved skill grants may be retained.",
+    );
   }
   requireOptions(skillsToValidate, catalog.skills, "skill");
   requireOptions(selection.otherCapabilityIds, catalog.otherCapabilities, "capability");

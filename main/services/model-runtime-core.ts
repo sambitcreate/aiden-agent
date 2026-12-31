@@ -24,10 +24,12 @@ import {
 } from "./generation-runtime.js";
 import { withOpenCodeSessionAttribution } from "./opencode-session-attribution.js";
 import { withoutMessageThreads } from "./pi-message-threads.js";
+import { withNativePdfDocumentStreams } from "./pi-provider-compatibility.js";
 import { withPromptCacheBreakpoints } from "./prompt-cache-breakpoints.js";
 import type { RuntimeModelLimits } from "./models-catalog-core.js";
 import type { StoredProvider } from "./types.js";
 import { customModelThinkingLevels } from "../../renderer/shared/custom-model-options.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const openaiStreams = openAICompletionsApi();
@@ -57,18 +59,19 @@ export function buildModel(
   limits: RuntimeModelLimits,
 ): Model<Api> {
   const options = provider.modelMetadata?.[modelId]?.overrides;
-  const effortLevels = provider.kind === "openai" && limits.reasoning
-    ? customModelThinkingLevels(options)
+  const effortLevels =
+    provider.kind === "openai" && limits.reasoning ? customModelThinkingLevels(options) : undefined;
+  const customThinkingMap = effortLevels
+    ? {
+        off: effortLevels.includes("off") ? "none" : null,
+        minimal: null,
+        low: effortLevels.includes("low") ? "low" : null,
+        medium: effortLevels.includes("medium") ? "medium" : null,
+        high: effortLevels.includes("high") ? "high" : null,
+        xhigh: effortLevels.includes("xhigh") ? "xhigh" : null,
+        max: effortLevels.includes("max") ? "max" : null,
+      }
     : undefined;
-  const customThinkingMap = effortLevels ? {
-    off: effortLevels.includes("off") ? "none" : null,
-    minimal: null,
-    low: effortLevels.includes("low") ? "low" : null,
-    medium: effortLevels.includes("medium") ? "medium" : null,
-    high: effortLevels.includes("high") ? "high" : null,
-    xhigh: effortLevels.includes("xhigh") ? "xhigh" : null,
-    max: effortLevels.includes("max") ? "max" : null,
-  } : undefined;
   const thinkingCompat =
     provider.kind === "anthropic" && limits.forceAdaptiveThinking
       ? { forceAdaptiveThinking: true }
@@ -86,9 +89,10 @@ export function buildModel(
         : undefined;
   // A listed custom endpoint routes the chat's requests by the chat id, as
   // api.openai.com does by default.
-  const cacheAffinity = provider.kind === "openai"
-    ? customEndpointCacheAffinity(resolveRuntimeBaseUrl(provider))
-    : undefined;
+  const cacheAffinity =
+    provider.kind === "openai"
+      ? customEndpointCacheAffinity(resolveRuntimeBaseUrl(provider))
+      : undefined;
   return {
     id: modelId,
     name: modelId,
@@ -96,7 +100,7 @@ export function buildModel(
     provider: provider.id,
     baseUrl: resolveRuntimeBaseUrl(provider),
     reasoning: limits.reasoning,
-    input: limits.input,
+    input: limits.input as Model<Api>["input"],
     cost: ZERO_COST,
     contextWindow: limits.contextWindow,
     maxTokens: limits.maxTokens,
@@ -134,23 +138,57 @@ export function withPinnedBotProviderAuth(
   providerStream: ProviderStreams["streamSimple"],
   deferred?: Pick<ProviderStreams, "fetchDeferred" | "cancelDeferred">,
 ): ResolvedModelRuntime {
-  const pinnedOptions = <T extends { apiKey?: string; headers?: ProviderHeaders; env?: Record<string, string> }>(model: Model<Api>, options?: T) => {
-    if (model.provider !== runtime.model.provider || model.id !== runtime.model.id) throw new Error("Pinned Bot provider auth cannot be reused for another model.");
-    return { model: auth.auth.baseUrl ? { ...model, baseUrl: auth.auth.baseUrl } : model, options: { ...options, apiKey: auth.auth.apiKey, headers: { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) }, env: { ...(options?.env ?? {}), ...(auth.env ?? {}) } } };
+  const pinnedOptions = <
+    T extends { apiKey?: string; headers?: ProviderHeaders; env?: Record<string, string> },
+  >(
+    model: Model<Api>,
+    options?: T,
+  ) => {
+    if (model.provider !== runtime.model.provider || model.id !== runtime.model.id)
+      throw new Error("Pinned Bot provider auth cannot be reused for another model.");
+    return {
+      model: auth.auth.baseUrl ? { ...model, baseUrl: auth.auth.baseUrl } : model,
+      options: {
+        ...options,
+        apiKey: auth.auth.apiKey,
+        headers: { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) },
+        env: { ...(options?.env ?? {}), ...(auth.env ?? {}) },
+      },
+    };
   };
   const models = new Proxy(runtime.models, {
     get(target, property) {
-      if (property === "getAuth") return (async (model) => {
-        // Pi accepts either a provider id or a model. A provider lookup still
-        // refers to this one admitted runtime; it cannot open ambient auth.
-        if (typeof model === "string") {
-          if (model !== runtime.model.provider) throw new Error("Pinned Bot provider auth cannot be reused for another provider.");
-        } else if (model.provider !== runtime.model.provider || model.id !== runtime.model.id || !("contextWindow" in model)) throw new Error("Pinned Bot provider auth cannot be reused for another model.");
-        return { ...auth, auth: { ...auth.auth }, ...(auth.env ? { env: { ...auth.env } } : {}) };
-      }) as Models["getAuth"];
-      if (property === "fetchDeferred") return (async (model, handle, options) => { if (!deferred?.fetchDeferred) throw new Error("This pinned Bot provider does not support deferred responses."); const pinned = pinnedOptions(model, options); return deferred.fetchDeferred(pinned.model, handle, pinned.options).result(); }) as Models["fetchDeferred"];
-      if (property === "cancelDeferred") return (async (model, handle, options) => { if (!deferred?.cancelDeferred) throw new Error("This pinned Bot provider does not support deferred cancellation."); const pinned = pinnedOptions(model, options); await deferred.cancelDeferred(pinned.model, handle, pinned.options); }) as Models["cancelDeferred"];
-      const value = Reflect.get(target, property, target) as unknown; return typeof value === "function" ? value.bind(target) : value;
+      if (property === "getAuth")
+        return (async (model) => {
+          // Pi accepts either a provider id or a model. A provider lookup still
+          // refers to this one admitted runtime; it cannot open ambient auth.
+          if (typeof model === "string") {
+            if (model !== runtime.model.provider)
+              throw new Error("Pinned Bot provider auth cannot be reused for another provider.");
+          } else if (
+            model.provider !== runtime.model.provider ||
+            model.id !== runtime.model.id ||
+            !("contextWindow" in model)
+          )
+            throw new Error("Pinned Bot provider auth cannot be reused for another model.");
+          return { ...auth, auth: { ...auth.auth }, ...(auth.env ? { env: { ...auth.env } } : {}) };
+        }) as Models["getAuth"];
+      if (property === "fetchDeferred")
+        return (async (model, handle, options) => {
+          if (!deferred?.fetchDeferred)
+            throw new Error("This pinned Bot provider does not support deferred responses.");
+          const pinned = pinnedOptions(model, options);
+          return deferred.fetchDeferred(pinned.model, handle, pinned.options).result();
+        }) as Models["fetchDeferred"];
+      if (property === "cancelDeferred")
+        return (async (model, handle, options) => {
+          if (!deferred?.cancelDeferred)
+            throw new Error("This pinned Bot provider does not support deferred cancellation.");
+          const pinned = pinnedOptions(model, options);
+          await deferred.cancelDeferred(pinned.model, handle, pinned.options);
+        }) as Models["cancelDeferred"];
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
     },
   });
   return {
@@ -158,26 +196,33 @@ export function withPinnedBotProviderAuth(
     models,
     streams: {
       // The bare provider stream skips the runtime's wrapper, so the pinned
-      // stream adds the same breakpoints itself.
-      streamSimple: withPromptCacheBreakpoints((model, context, options) =>
-        lazyStream(model, async () => {
-          if (model.provider !== runtime.model.provider || model.id !== runtime.model.id) {
-            throw new Error("Pinned Bot provider auth cannot be reused for another model.");
-          }
-          const requestModel = auth.auth.baseUrl ? { ...model, baseUrl: auth.auth.baseUrl } : model;
-          let headers =
-            auth.auth.headers || options?.headers
-              ? { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) }
-              : undefined;
-          const env =
-            auth.env || options?.env ? { ...(options?.env ?? {}), ...(auth.env ?? {}) } : undefined;
-          return providerStream(requestModel, context, {
-            ...options,
-            apiKey: auth.auth.apiKey,
-            headers,
-            env,
-          });
-        })),
+      // stream adds the same breakpoints and native PDF transforms itself.
+      streamSimple: withNativePdfDocumentStreams(
+        withPromptCacheBreakpoints((model, context, options) =>
+          lazyStream(model, async () => {
+            if (model.provider !== runtime.model.provider || model.id !== runtime.model.id) {
+              throw new Error("Pinned Bot provider auth cannot be reused for another model.");
+            }
+            const requestModel = auth.auth.baseUrl
+              ? { ...model, baseUrl: auth.auth.baseUrl }
+              : model;
+            const headers =
+              auth.auth.headers || options?.headers
+                ? { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) }
+                : undefined;
+            const env =
+              auth.env || options?.env
+                ? { ...(options?.env ?? {}), ...(auth.env ?? {}) }
+                : undefined;
+            return providerStream(requestModel, context, {
+              ...options,
+              apiKey: auth.auth.apiKey,
+              headers,
+              env,
+            });
+          }),
+        ),
+      ),
     },
   };
 }
@@ -216,7 +261,9 @@ export async function resolveModelRuntimeWith(
       models: dependencies.codex.models,
       apiKey: undefined,
       headers: undefined,
-      streams: { streamSimple: dependencies.codex.streamSimple },
+      streams: {
+        streamSimple: dependencies.codex.streamSimple,
+      },
       prepareIsolatedStream: dependencies.codex.prepareIsolatedStream,
     };
   }
@@ -232,7 +279,9 @@ export async function resolveModelRuntimeWith(
         `Model "${modelId}" is not available through Pi's ${nativeProvider.label} provider. Choose another model and try again.`,
       );
     }
-    const model = withoutMessageThreads(withOpenCodeSessionAttribution(resolvedModel, conversationId));
+    const model = withoutMessageThreads(
+      withOpenCodeSessionAttribution(resolvedModel, conversationId),
+    );
     return {
       provider: nativeProvider,
       model,
@@ -240,7 +289,11 @@ export async function resolveModelRuntimeWith(
       apiKey: undefined,
       headers: undefined,
       // The breakpoints Pi leaves unused, on every request this runtime sends.
-      streams: { streamSimple: withPromptCacheBreakpoints(dependencies.native.streamSimple) },
+      streams: {
+        streamSimple: withNativePdfDocumentStreams(
+          withPromptCacheBreakpoints(dependencies.native.streamSimple),
+        ),
+      },
     };
   }
 
@@ -255,14 +308,15 @@ export async function resolveModelRuntimeWith(
   const storedApiKey = provider.needsKey ? await dependencies.getApiKey(provider) : null;
   const apiKey = resolveRuntimeApiKey(provider, storedApiKey);
   if (provider.needsKey && !apiKey) {
-    throw new Error(`No API key set for ${provider.label}. Add one in Settings → Providers.`);
+    throw new Error(
+      `No API key set for ${provider.label}. Add one in ${settingsPathLabel("providers")}.`,
+    );
   }
 
   const limits = await dependencies.resolveRuntimeLimits(provider, modelId);
-  const model = withoutMessageThreads(withOpenCodeSessionAttribution(
-    buildModel(provider, modelId, limits),
-    conversationId,
-  ));
+  const model = withoutMessageThreads(
+    withOpenCodeSessionAttribution(buildModel(provider, modelId, limits), conversationId),
+  );
   const headers = resolveRuntimeHeaders(provider);
   const models = createModels();
   models.setProvider(
@@ -292,6 +346,10 @@ export async function resolveModelRuntimeWith(
     headers,
     // Custom endpoints now use the same Pi provider/auth/model composition as
     // built-ins; the compat adapter is only the provider's API implementation.
-    streams: { streamSimple: withPromptCacheBreakpoints(models.streamSimple.bind(models)) },
+    streams: {
+      streamSimple: withNativePdfDocumentStreams(
+        withPromptCacheBreakpoints(models.streamSimple.bind(models)),
+      ),
+    },
   };
 }

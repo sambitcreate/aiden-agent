@@ -1,12 +1,23 @@
 import "./bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test, { afterEach } from "node:test";
-import { cleanup, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import { installBotTestIpc } from "./bots/test-dom";
 import { mountWithBotRouter } from "./bots/test-providers";
 import { botFixture } from "./bots/test-fixtures";
-import { BotsView } from "./bots-view";
+import { BOT_SECRET_SERVICE_GUIDANCE } from "../shared/bot-secret-service-errors";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotsView } = await import("./bots-view");
 afterEach(cleanup);
 import {
   BOT_CANONICAL_PHOTO_CACHE_MAX_BYTES,
@@ -239,9 +250,34 @@ test("Bots is a stable sidebar destination and bot rosters do not open the termi
   assert.match(layout, /pathname\.startsWith\("\/bots"\) && !params\.chatId/u);
 });
 
-
 test("an old allowed deep link opens Settings → Approvals instead", async () => {
   installBotTestIpc({ "bots:get": () => botFixture({ id: "bot:a" }) });
-  const { router } = await mountWithBotRouter(<BotsView />, { initialPath: "/bots/bot%3Aa?page=allowed" });
+  const { router } = await mountWithBotRouter(<BotsView />, {
+    initialPath: "/bots/bot%3Aa?page=allowed",
+  });
   await waitFor(() => assert.equal(router.state.location.href, "/settings?section=approvals"));
+});
+
+test("BotsView surfaces safe Secret Service guidance and hides raw internal errors", async () => {
+  const lockedMessage = BOT_SECRET_SERVICE_GUIDANCE["secret-service-locked"];
+  installBotTestIpc({
+    "bots:list": () => {
+      throw new Error(`Error invoking remote method 'bots:list': Error: ${lockedMessage}`);
+    },
+  });
+  await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
+  assert.ok(await screen.findByText(lockedMessage));
+  // The guidance asks for a restart, so the page offers no Try again that can't deliver it.
+  assert.equal(screen.queryByRole("button", { name: "Try again" }), null);
+  cleanup();
+
+  installBotTestIpc({
+    "bots:list": () => {
+      throw new Error("Error invoking remote method 'bots:list': Error: ENOENT /run/user/1000/bus");
+    },
+  });
+  await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
+  assert.ok(await screen.findByText("Check that Aiden finished starting, then try again."));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
+  assert.equal(screen.queryByText(/\/run\/user/u), null);
 });

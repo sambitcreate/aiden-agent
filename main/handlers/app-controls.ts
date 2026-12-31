@@ -1,6 +1,9 @@
 import { aidenAppNavigation } from "../services/aiden-app-navigation.js";
 import { thisComputerLabel } from "../../renderer/shared/computer-noun.js";
-import { ipcMain } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
+import { tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { APP_CONTROL_IPC_GROUP } from "./core-lazy-groups.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { chatStore } from "../services/chat-store.js";
 import { appControlsService } from "../services/app-controls-main.js";
@@ -48,25 +51,34 @@ async function ownedPanel(event: Electron.IpcMainInvokeEvent, chatId: unknown, p
   };
   return { panel, context };
 }
+const identity = (value: unknown) => value;
+
 export function registerAppControlHandlers(): void {
-  ipcMain.handle("settings:controls:navigation-ack", (event, requestId: unknown, status: unknown) =>
-    aidenAppNavigation.acknowledge(
-      requestId,
-      status,
-      rendererDocumentOwner(event, () => new Error("Active renderer required.")),
-    ),
-  );
-  ipcMain.handle("settings:controls:get", async (event, chatId: unknown, panelId: unknown) => {
-    const { panel, context } = await ownedPanel(event, chatId, panelId);
-    return appControlsService.snapshot(panel.topic, context);
-  });
-  ipcMain.handle(
-    "settings:controls:apply",
-    async (event, chatId: unknown, panelId: unknown, operation: unknown) => {
-      const { panel, context } = await ownedPanel(event, chatId, panelId);
-      const snapshot = await appControlsService.snapshot(panel.topic, context);
-      context.allowedControls = new Set(snapshot.rows.map((row) => row.id));
-      return appControlsService.apply(operation, context);
+  bindTrustedIpcGroup(APP_CONTROL_IPC_GROUP, createTrustedIpc(), {
+    "settings:controls:navigation-ack": {
+      decode: tupleArgs(identity, identity),
+      handle: (event, requestId, status) =>
+        aidenAppNavigation.acknowledge(
+          requestId,
+          status,
+          rendererDocumentOwner(event, () => new Error("Active renderer required.")),
+        ),
     },
-  );
+    "settings:controls:get": {
+      decode: tupleArgs(identity, identity),
+      handle: async (event, chatId, panelId) => {
+        const { panel, context } = await ownedPanel(event, chatId, panelId);
+        return appControlsService.snapshot(panel.topic, context);
+      },
+    },
+    "settings:controls:apply": {
+      decode: tripleArgs(identity, identity, identity),
+      handle: async (event, chatId, panelId, operation) => {
+        const { panel, context } = await ownedPanel(event, chatId, panelId);
+        const snapshot = await appControlsService.snapshot(panel.topic, context);
+        context.allowedControls = new Set(snapshot.rows.map((row) => row.id));
+        return appControlsService.apply(operation, context);
+      },
+    },
+  });
 }

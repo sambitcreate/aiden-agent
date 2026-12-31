@@ -70,13 +70,19 @@ export function createFolderMemoryMoves(deps: FolderMemoryMovesDeps) {
       // later change of this workspace started from it (a change begins only
       // from the folder the record holds). A later change that started
       // anywhere else proves this one never landed.
-      const landed = current === move.to
-        || pending.slice(index + 1).some((later) => later.workspaceId === move.workspaceId && later.from === move.to);
+      const landed =
+        current === move.to ||
+        pending
+          .slice(index + 1)
+          .some((later) => later.workspaceId === move.workspaceId && later.from === move.to);
       if (!landed) continue;
       try {
         await deps.moveScope(move.from, move.to);
       } catch (error) {
-        deps.logError("Could not move a workspace's memory to its new folder; will retry on next launch.", error);
+        deps.logError(
+          "Could not move a workspace's memory to its new folder; will retry on next launch.",
+          error,
+        );
         remaining.push(move);
         // Later moves of this workspace depend on this one landing first.
         blocked.add(move.workspaceId);
@@ -113,7 +119,10 @@ export function createFolderMemoryMoves(deps: FolderMemoryMovesDeps) {
             }
             await settleLocked();
           }).catch((error: unknown) => {
-            deps.logError("Could not finish moving a workspace's memory; will retry on next launch.", error);
+            deps.logError(
+              "Could not finish moving a workspace's memory; will retry on next launch.",
+              error,
+            );
           });
         },
       };
@@ -136,11 +145,14 @@ export function parseFolderMemoryMoves(value: unknown): FolderMemoryMove[] {
   if (!Array.isArray(moves)) return [];
   return moves.flatMap((entry: unknown) => {
     const move = entry as Partial<Record<keyof FolderMemoryMove, unknown>> | null;
-    return move
-      && typeof move.workspaceId === "string" && move.workspaceId
-      && typeof move.from === "string" && move.from
-      && typeof move.to === "string" && move.to
-      && move.from !== move.to
+    return move &&
+      typeof move.workspaceId === "string" &&
+      move.workspaceId &&
+      typeof move.from === "string" &&
+      move.from &&
+      typeof move.to === "string" &&
+      move.to &&
+      move.from !== move.to
       ? [{ workspaceId: move.workspaceId, from: move.from, to: move.to }]
       : [];
   });

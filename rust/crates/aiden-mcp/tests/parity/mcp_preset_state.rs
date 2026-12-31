@@ -169,6 +169,7 @@ fn removed_presets_reopen_as_custom_drafts_so_save_is_not_origin_locked() {
     ));
 }
 
+/// ts: a saved connector's tile shows approval first, then its card or live status
 /// rust-only
 #[test]
 fn tile_status_puts_launch_approval_first_and_follows_preset_or_live_status() {

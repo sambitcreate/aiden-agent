@@ -25,7 +25,7 @@ use pretty_assertions::assert_eq;
 
 use crate::{mount, texts};
 
-/// ts: local onboarding reuses canonical intent and never applies another choice's hidden URL
+/// ts: local onboarding reuses canonical intent and overrides URL only when edited
 #[test]
 fn local_onboarding_reuses_canonical_intent_and_never_applies_another_choices_hidden_url() {
     let mut metadata = BTreeMap::new();
@@ -77,7 +77,7 @@ fn local_discovery_preserves_a_still_usable_default_before_transient_recommendat
     );
 }
 
-/// ts: onboarding keeps navigation fixed while its content scrolls
+/// rust-only: a case main had until v0.75.0, "onboarding keeps navigation fixed while its content scrolls"
 #[test]
 fn onboarding_keeps_navigation_fixed_while_its_content_scrolls() {
     // Behavioural form of the source grep: the panel is min(600, h−60) tall, only the content
@@ -111,7 +111,7 @@ fn onboarding_keeps_navigation_fixed_while_its_content_scrolls() {
     assert!(h.focused().is_some_and(|k| k.ends_with(&heading_key(Step::Tour))));
 }
 
-/// ts: profile onboarding keeps Web Search default-on without a first-run toggle
+/// rust-only: a case main had until v0.75.0, "profile onboarding keeps Web Search default-on without a first-run toggle"
 #[test]
 fn profile_onboarding_keeps_web_search_default_on_without_a_first_run_toggle() {
     // Step 1 (Identity & Theme) offers name, theme and usage data — never a Web Search switch.
@@ -121,7 +121,7 @@ fn profile_onboarding_keeps_web_search_default_on_without_a_first_run_toggle() {
     assert!(!texts(&h).iter().any(|t| t.contains("Web Search")));
 }
 
-/// ts: provider onboarding explains separate opt-in and cloud speech privacy without network setup
+/// rust-only: a case main had until v0.75.0, "provider onboarding explains separate opt-in and cloud speech privacy without network setup"
 #[test]
 fn provider_onboarding_explains_separate_opt_in_and_cloud_speech_privacy_without_network_setup() {
     let mut host = FakeOnboardingHost::new();
@@ -220,7 +220,7 @@ fn gallery_text(h: &Harness<GalleryState>) -> String {
     h.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ")
 }
 
-/// ts: the final step is a complete grouped bento gallery with hover descriptions
+/// ts: the capability bento gallery renders grouped shipped capabilities with always-visible descriptions
 #[test]
 fn the_final_step_is_a_complete_grouped_bento_gallery_with_hover_descriptions() {
     let features = onboarding_features();
@@ -456,21 +456,21 @@ fn the_command_palette_tile_draws_the_shortcuts_of_the_platform_it_runs_on() {
     assert!(!linux.chars().any(|c| matches!(c, '⌘' | '⇧' | '⌥')), "Linux must not show Mac glyphs");
 }
 
-/// ts: Connectors onboarding discloses service-supplied tool guidance
+/// rust-only: a case main had until v0.75.0, "Connectors onboarding discloses service-supplied tool guidance"
 #[test]
 fn connectors_onboarding_discloses_service_supplied_tool_guidance() {
     let presentation = gallery_text(&mount_gallery(onboarding_features(), Platform::MacOs));
     assert!(presentation.contains("Connected services may also provide guidance for using those tools."));
 }
 
-/// ts: Connectors tour explains connected-service resource reads
+/// rust-only: a case main had until v0.75.0, "Connectors tour explains connected-service resource reads"
 #[test]
 fn connectors_tour_explains_connected_service_resource_reads() {
     let presentation = gallery_text(&mount_gallery(onboarding_features(), Platform::MacOs));
     assert!(presentation.contains("read the resources they share"));
 }
 
-/// ts: blocked form filling is not advertised as a shipped tour feature
+/// rust-only: a case main had until v0.75.0, "blocked form filling is not advertised as a shipped tour feature"
 #[test]
 fn blocked_form_filling_is_not_advertised_as_a_shipped_tour_feature() {
     let features = onboarding_features();
@@ -479,21 +479,21 @@ fn blocked_form_filling_is_not_advertised_as_a_shipped_tour_feature() {
     assert!(!presentation.contains("form fill"));
 }
 
-/// ts: workspace tour discloses AGENTS instruction loading and refresh
+/// rust-only: a case main had until v0.75.0, "workspace tour discloses AGENTS instruction loading and refresh"
 #[test]
 fn workspace_tour_discloses_agents_instruction_loading_and_refresh() {
     let presentation = gallery_text(&mount_gallery(onboarding_features(), Platform::MacOs));
     assert!(presentation.contains("global and workspace AGENTS.md guidance, refreshing it between model turns"));
 }
 
-/// ts: feature tour introduces native folder browsing and source previews
+/// rust-only: a case main had until v0.75.0, "feature tour introduces native folder browsing and source previews"
 #[test]
 fn feature_tour_introduces_native_folder_browsing_and_source_previews() {
     let presentation = gallery_text(&mount_gallery(onboarding_features(), Platform::MacOs));
     assert!(presentation.contains("On your phone, expand folders on demand and preview source before editing."));
 }
 
-/// ts: the Bot computers tile shows only where a Bot can have its own macOS computer
+/// ts: the Bot computers tile shows only where a Bot can have its own Linux computer
 #[test]
 fn the_bot_computers_tile_shows_only_where_a_bot_can_have_its_own_macos_computer() {
     let tiles = |host: HostCapabilities| -> Vec<&'static str> {
@@ -607,6 +607,7 @@ fn narrow_tour_gallery_tiles_fit_within_600px_viewport() {
     );
 }
 
+/// ts: Step 1 live appearance mode and theme presets update the live window and persist settings without network calls
 /// rust-only (`#1047` UI-18): Step 1 renders Identity & Theme with appearance mode and all 10 presets.
 #[test]
 fn step_one_identity_and_theme_switches_mode_and_theme_presets() {
@@ -636,6 +637,7 @@ fn step_one_identity_and_theme_switches_mode_and_theme_presets() {
     assert!(h.state().calls.contains(&FakeCall::SetAppearancePreset(PresetId::Dusk)));
 }
 
+/// ts: Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Never ask to picked workspace with semantic warning, and supports Cmd+Enter
 /// rust-only (`#1047` UI-18): Step 3 configures optional folder and starter workspace approvals.
 #[test]
 fn step_three_project_folder_and_starter_workspace_approvals_apply_on_finish() {
@@ -690,6 +692,7 @@ fn step_three_project_folder_and_starter_workspace_approvals_apply_on_finish() {
     assert!(h.state().calls.contains(&FakeCall::OpenNewChatInWorkspace("ws-picked".to_owned())));
 }
 
+/// ts: Step 3 names no Bot access until the notice is read, and finishing before then accepts nothing
 /// rust-only (`#1047` B-43): Step 3 never claims Full access or accepts it when the Bot access
 /// notice is unread/failed or when review-first was previously chosen.
 #[test]
@@ -806,6 +809,7 @@ fn get_started_strip_actions_capabilities_dialog_and_dismissal() {
     assert!(h.state().calls.contains(&FakeCall::DismissGetStarted));
 }
 
+/// ts: finishing setup still closes when Bot access can't be saved, and a host without Bots accepts nothing
 /// rust-only (`#1047` B-43 / M4): When accepting Full access fails on finish, onboarding shows a
 /// non-blocking toast (`BOT_ACCESS_SAVE_FAILED`) instead of failing silently.
 #[test]

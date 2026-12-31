@@ -21,6 +21,13 @@ pub const CUA_DRIVER_SIGNING_TEAM_ID: &str = "YCK386LBJ7";
 /// First-party Computer Use broker inside `CuaDriver.app` (`scripts/computer-use-signing-pins.mjs:6`).
 pub const CUA_DRIVER_HELPER_EXECUTABLE: &str = "aiden-cua-broker";
 
+/// Pinned Linux arm64 `cua-driver` for Bot computers, its SHA-256 (`scripts/computer-use-signing-pins.mjs`).
+pub const CUA_DRIVER_LINUX_ARM64_SHA256: &str = "e4efa6c995d5d040758e21df2e2e11d6c2cd3cf8fea2c30aa96d3e83503df243";
+/// Its exact size in bytes.
+pub const CUA_DRIVER_LINUX_ARM64_BYTES: u64 = 34_385_040;
+/// Where the app looks for it, under `Contents/Resources` (`main/services/computer-use/binary.ts:306-310`).
+pub const LINUX_GUEST_DRIVER: &str = "bot-computers/cua-driver-linux-arm64/cua-driver";
+
 /// Pinned `lume.app` bundle identifier (`scripts/bot-computers-lume-pins.mjs:22`).
 pub const LUME_BUNDLE_IDENTIFIER: &str = "com.trycua.lume";
 /// Pinned `lume` binary SHA-256 (`scripts/bot-computers-lume-pins.mjs:25`).
@@ -41,6 +48,10 @@ pub struct VendorPins {
     pub cua_driver_identifier: String,
     /// Expected Apple Team ID of `cua-driver`.
     pub cua_driver_team_id: String,
+    /// Expected SHA-256 hex digest of the Linux `cua-driver` a Bot computer gets.
+    pub linux_guest_driver_sha256: String,
+    /// Expected exact byte size of that file.
+    pub linux_guest_driver_bytes: u64,
     /// Expected SHA-256 hex digest of `lume.app/Contents/MacOS/lume`.
     pub lume_binary_sha256: String,
     /// Expected exact byte size of `lume.app/Contents/MacOS/lume`.
@@ -59,6 +70,8 @@ impl VendorPins {
             cua_driver_sha256: CUA_DRIVER_BINARY_SHA256.to_owned(),
             cua_driver_identifier: CUA_DRIVER_SIGNING_IDENTIFIER.to_owned(),
             cua_driver_team_id: CUA_DRIVER_SIGNING_TEAM_ID.to_owned(),
+            linux_guest_driver_sha256: CUA_DRIVER_LINUX_ARM64_SHA256.to_owned(),
+            linux_guest_driver_bytes: CUA_DRIVER_LINUX_ARM64_BYTES,
             lume_binary_sha256: LUME_BINARY_SHA256.to_owned(),
             lume_binary_bytes: LUME_BINARY_BYTES,
             lume_bundle_id: LUME_BUNDLE_IDENTIFIER.to_owned(),
@@ -229,7 +242,7 @@ fn run_checked(runner: &dyn CommandRunner, bin: &str, args: &[String], label: &s
     if out.code == Some(0) { Ok(()) } else { Err(format!("{label} failed (exit {:?})", out.code)) }
 }
 
-/// Verify pinned upstream vendor artifacts (`cua-driver` binary + `lume.app` bundle) for regular
+/// Verify pinned upstream vendor artifacts (both `cua-driver` binaries + `lume.app` bundle) for regular
 /// non-symlink files, exact SHA-256/byte size, upstream Apple Team ID designated requirements,
 /// and Lume's virtualization/vm.networking entitlements (`scripts/sign-macos.mjs:57-111`).
 /// Without `all_required` a vendor app that is not in the bundle is passed over: `package macos`
@@ -244,6 +257,10 @@ pub fn verify_pinned_vendors(
     let is_there = |name: &str| all_required || std::fs::symlink_metadata(helpers.join(name)).is_ok();
     if is_there("CuaDriver.app") {
         verify_pinned_cua_driver(&helpers, pins, runner)?;
+    }
+    let guest = app_bundle.join("Contents/Resources").join(LINUX_GUEST_DRIVER);
+    if all_required || std::fs::symlink_metadata(&guest).is_ok() {
+        verify_pinned_guest_driver(&guest, pins)?;
     }
     if is_there("lume.app") { verify_pinned_lume(&helpers, pins, runner) } else { Ok(()) }
 }
@@ -271,6 +288,25 @@ fn verify_pinned_cua_driver(helpers: &Path, pins: &VendorPins, runner: &dyn Comm
         cua_driver.to_string_lossy().into_owned(),
     ];
     run_checked(runner, CODESIGN_BIN, &cua_args, "verify pinned cua-driver")
+}
+
+fn verify_pinned_guest_driver(guest: &Path, pins: &VendorPins) -> Result<(), String> {
+    // Linux code, so it has no Apple signature: size and SHA-256 are the whole check.
+    let guest_meta = std::fs::symlink_metadata(guest)
+        .map_err(|_| format!("missing pinned Linux guest cua-driver: {}", guest.display()))?;
+    if !guest_meta.file_type().is_file() {
+        return Err(format!("packaged Linux guest cua-driver is not a regular file: {}", guest.display()));
+    }
+    let guest_sha = sha256_file_hex(guest)?;
+    if guest_meta.len() != pins.linux_guest_driver_bytes || guest_sha != pins.linux_guest_driver_sha256 {
+        return Err(format!(
+            "pinned Linux guest cua-driver mismatch: expected {} bytes / {}, got {} bytes / {guest_sha}",
+            pins.linux_guest_driver_bytes,
+            pins.linux_guest_driver_sha256,
+            guest_meta.len()
+        ));
+    }
+    Ok(())
 }
 
 fn verify_pinned_lume(helpers: &Path, pins: &VendorPins, runner: &dyn CommandRunner) -> Result<(), String> {

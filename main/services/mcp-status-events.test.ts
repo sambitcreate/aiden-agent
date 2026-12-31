@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GenerationBoundConnectionCache } from "./generation-bound-connection-cache.js";
-import { McpLiveStatusRegistry, recordMcpConnectionLifecycle, type McpLiveStatus } from "./mcp-status-events.js";
+import {
+  McpLiveStatusRegistry,
+  recordMcpConnectionLifecycle,
+  type McpLiveStatus,
+} from "./mcp-status-events.js";
 
 function observed() {
   const registry = new McpLiveStatusRegistry();
@@ -34,12 +38,30 @@ test("a connection's lifecycle is pushed as connecting, connected, then closed o
 test("a failed connect reports its error; a transport loss after connecting reports closed", async () => {
   const { registry, cache } = observed();
   await assert.rejects(
-    cache.getOrConnect("docs", () => ({ id: 1 }), async () => { throw new Error("401 Unauthorized"); }, noop),
+    cache.getOrConnect(
+      "docs",
+      () => ({ id: 1 }),
+      async () => {
+        throw new Error("401 Unauthorized");
+      },
+      noop,
+    ),
   );
-  assert.deepEqual(registry.get("docs"), { serverId: "docs", state: "failed", error: "401 Unauthorized" });
+  assert.deepEqual(registry.get("docs"), {
+    serverId: "docs",
+    state: "failed",
+    error: "401 Unauthorized",
+  });
 
   let lose = () => undefined as void;
-  await cache.getOrConnect("docs", () => ({ id: 2 }), async (_value, _current, onClosed) => { lose = onClosed; }, noop);
+  await cache.getOrConnect(
+    "docs",
+    () => ({ id: 2 }),
+    async (_value, _current, onClosed) => {
+      lose = onClosed;
+    },
+    noop,
+  );
   assert.equal(registry.get("docs")?.state, "connected");
   lose();
   assert.equal(registry.get("docs")?.state, "closed");
@@ -51,7 +73,10 @@ test("a superseded attempt is closed, never reported as a failure", async () => 
   const attempt = cache.getOrConnect(
     "docs",
     () => ({ id: 1 }),
-    () => new Promise<void>((_resolve, reject) => { release = () => reject(new Error("aborted")); }),
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        release = () => reject(new Error("aborted"));
+      }),
     noop,
   );
   await new Promise((resolve) => setImmediate(resolve));
@@ -77,7 +102,10 @@ test("a rejected refresh marks the server as needing sign-in until a sign-in suc
   registry.clearAuthFailure("linear");
   assert.equal(registry.needsSignIn("linear"), false);
   assert.equal(registry.get("linear")?.needsSignIn, undefined);
-  assert.deepEqual(events.map((event) => Boolean(event.needsSignIn)), [false, true, true, false]);
+  assert.deepEqual(
+    events.map((event) => Boolean(event.needsSignIn)),
+    [false, true, true, false],
+  );
 });
 
 test("a background sign-in redirect flags only a server that had a stored sign-in", () => {
@@ -129,4 +157,90 @@ test("a same-count rediscovery with different tools is pushed with a new invento
   const pushes = events.length;
   registry.inventory("docs", { toolCount: 1, resources: false, tools: [{ name: "new_tool" }] });
   assert.equal(events.length, pushes);
+});
+
+test("the tool list keeps each server's read-only hint so Settings can group tools, and a changed hint is a new revision", () => {
+  const registry = new McpLiveStatusRegistry();
+  const events: McpLiveStatus[] = [];
+  registry.subscribe((status) => events.push(status));
+  registry.inventory("docs", {
+    toolCount: 3,
+    resources: false,
+    tools: [
+      { name: "search", annotations: { readOnlyHint: true } },
+      { name: "write", annotations: { readOnlyHint: false } },
+      { name: "delete_repository", annotations: { readOnlyHint: true } },
+      { name: "unknown", annotations: { readOnlyHint: "yes" } },
+    ],
+  });
+  assert.deepEqual(
+    registry.tools("docs"),
+    [
+      { name: "search", readOnly: true },
+      { name: "write", readOnly: false },
+      { name: "delete_repository", readOnly: false },
+      { name: "unknown" },
+    ],
+    "a declared read never relaxes a tool whose name says it writes",
+  );
+  const first = events[events.length - 1]!.toolsRevision;
+  registry.inventory("docs", {
+    toolCount: 3,
+    resources: false,
+    tools: [
+      { name: "search", annotations: { readOnlyHint: false } },
+      { name: "write", annotations: { readOnlyHint: false } },
+      { name: "unknown" },
+    ],
+  });
+  assert.notEqual(events[events.length - 1]!.toolsRevision, first);
+});
+
+test("hydrate populates last-known tool summaries without claiming connected state or overwriting live inventory", () => {
+  const registry = new McpLiveStatusRegistry();
+  const events: McpLiveStatus[] = [];
+  registry.subscribe((status) => events.push(status));
+
+  // Startup hydration before connect reports closed, never connected.
+  registry.hydrate("docs", {
+    toolCount: 2,
+    resources: true,
+    tools: [{ name: "search", title: "Search" }, { name: "read" }],
+  });
+  assert.equal(registry.get("docs")?.state, "closed");
+  assert.equal(registry.get("docs")?.toolCount, 2);
+  assert.equal(registry.get("docs")?.resources, true);
+  assert.deepEqual(registry.tools("docs"), [{ name: "search", title: "Search" }, { name: "read" }]);
+
+  // Connecting preserves the hydrated tool summary.
+  registry.connecting("docs");
+  assert.equal(registry.get("docs")?.state, "connecting");
+  assert.equal(registry.get("docs")?.toolCount, 2);
+
+  // Hydrating a server that is already connecting keeps connecting state.
+  registry.connecting("github");
+  registry.hydrate("github", {
+    toolCount: 1,
+    resources: false,
+    tools: [{ name: "list_prs" }],
+  });
+  assert.equal(registry.get("github")?.state, "connecting");
+  assert.equal(registry.get("github")?.toolCount, 1);
+  assert.deepEqual(registry.tools("github"), [{ name: "list_prs" }]);
+
+  // Hydrating an already-connected server is a no-op and never downgrades state or tools.
+  registry.inventory("docs", {
+    toolCount: 1,
+    resources: false,
+    tools: [{ name: "live_tool" }],
+  });
+  const countBefore = events.length;
+  registry.hydrate("docs", {
+    toolCount: 5,
+    resources: true,
+    tools: [{ name: "stale_tool" }],
+  });
+  assert.equal(events.length, countBefore);
+  assert.equal(registry.get("docs")?.state, "connected");
+  assert.deepEqual(registry.tools("docs"), [{ name: "live_tool" }]);
 });

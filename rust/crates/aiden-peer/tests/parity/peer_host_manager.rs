@@ -1853,7 +1853,7 @@ async fn unavailable_alternate_discovery_stops_after_its_two_bounded_collection_
     h.close();
 }
 
-/// ts: a registry change during a preferred-route check keeps one 30-second check per tick
+/// ts: a registry change during a preferred-route check keeps one backed-off check chain per generation
 #[tokio::test]
 async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_check_per_tick() {
     let timers = FakeTimers::new(1_000_000);
@@ -1984,7 +1984,7 @@ async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_ch
     manager.close();
 }
 
-/// ts: a paired private-CA .local host retries TLS collisions via backoff, Reconnect and wake without concurrent loops, while /server instance mismatches stay terminal
+/// ts: a paired private-CA .local host retries TLS collisions via backoff, Reconnect, wake and local feed resume without concurrent loops, while /server instance mismatches stay terminal
 #[tokio::test]
 async fn a_paired_private_ca_local_host_retries_tls_collisions_via_backoff_reconnect_and_wake_without_concurrent_loops_while_server_instance_mismatches_stay_terminal()
  {

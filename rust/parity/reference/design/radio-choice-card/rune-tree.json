@@ -44,7 +44,10 @@
   },
   {
     "role": "radio",
-    "name": "Managed by organization Unavailable in this profile."
+    "name": "Managed by organization Unavailable in this profile.",
+    "states": [
+      "disabled"
+    ]
   },
   {
     "role": "text",

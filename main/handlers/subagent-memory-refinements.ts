@@ -13,7 +13,7 @@ import type {
   SubagentRefinementView,
 } from "../../renderer/shared/subagent-agents.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
-import { isValidCustomAgentName } from "../services/subagents/agent-definition-core.js";
+import { isValidCustomAgentName } from "../services/subagents/custom-agent-name.js";
 import { SUBAGENT_MEMORY_MAX_ENTRIES } from "../services/subagents/agent-memory-store.js";
 import { isValidRefinementRevisionId } from "../services/subagents/agent-refinement-store.js";
 import type { SubagentMemoryRefinementsService } from "../services/subagents/agent-refinement-service.js";
@@ -25,7 +25,7 @@ import {
 const MAX_WORKSPACE_ID_CHARS = 128;
 const MAX_ENTRY_ID_CHARS = 64;
 const MAX_MEMORY_CONTENT_CHARS = 1_000;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- reject control characters in memory refinement inputs
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/u;
 
 function invalidRequest(): never {
@@ -190,7 +190,10 @@ export function registerSubagentMemoryRefinementHandlers<Event>(
       ) {
         invalidRequest();
       }
-      if (typeof rawRequest.text !== "string" || rawRequest.text.length > MAX_SUBAGENT_REFINEMENT_CHARS * 2) {
+      if (
+        typeof rawRequest.text !== "string" ||
+        rawRequest.text.length > MAX_SUBAGENT_REFINEMENT_CHARS * 2
+      ) {
         invalidRequest();
       }
       let summary: string | undefined;
@@ -217,7 +220,10 @@ export function registerSubagentMemoryRefinementHandlers<Event>(
   handle(
     "subagents:refinements:rollback",
     async (_event, rawRequest: unknown): Promise<SubagentRefinementMutationResponse> => {
-      if (!isRecord(rawRequest) || !hasExactKeys(rawRequest, ["agentName", "scope", "revisionId"])) {
+      if (
+        !isRecord(rawRequest) ||
+        !hasExactKeys(rawRequest, ["agentName", "scope", "revisionId"])
+      ) {
         invalidRequest();
       }
       if (!isValidRefinementRevisionId(rawRequest.revisionId)) invalidRequest();

@@ -15,14 +15,15 @@ export function hostIdentifier(value: unknown): string {
 }
 
 export function hostResourceKey(ref: HostResource): string {
-  return JSON.stringify([
-    hostIdentifier(ref.hostId),
-    hostIdentifier(ref.resourceId),
-  ]);
+  return JSON.stringify([hostIdentifier(ref.hostId), hostIdentifier(ref.resourceId)]);
 }
 
 export type PeerConnectionState =
-  "disabled" | "disconnected" | "connecting" | "connected" | "unavailable";
+  | "disabled"
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "unavailable";
 
 export interface PeerHostView {
   id: string;
@@ -32,7 +33,12 @@ export interface PeerHostView {
   features: string[];
   capabilities: string[];
   activeRouteKind?: "lan" | "tailscale";
-  routes?: { id: string; kind: "lan" | "tailscale"; origin: "paired" | "learned"; active: boolean }[];
+  routes?: {
+    id: string;
+    kind: "lan" | "tailscale";
+    origin: "paired" | "learned";
+    active: boolean;
+  }[];
   hasSuppressedRoutes?: boolean;
 }
 
@@ -50,6 +56,14 @@ export type PeerSupervisorState =
 /** `unsupported` means the host or this device lacks the host feed grant or feature. */
 export type PeerFeedState = "off" | "unsupported" | "syncing" | "live";
 
+/** Recent noticeable main-process stall reported by a remote host on reconnect. */
+export interface PeerHostEventLoopStall {
+  detectedAt: string;
+  durationMs: number;
+  loadAverage?: number;
+  cpuCount: number;
+}
+
 export interface PeerHostStatus {
   hostId: string;
   /** Increments on every transition; renderers drop older statuses. */
@@ -62,6 +76,8 @@ export interface PeerHostStatus {
   lastSyncedAt?: number;
   /** Sanitized transport category; never includes an endpoint or credential. */
   failure?: "timeout" | "dns" | "refused" | "network" | "tls" | "unreachable" | "invalid_response";
+  /** Latest noticeable stall (>= 5 s within the last 5 min) reported by the remote host. */
+  lastEventLoopStall?: PeerHostEventLoopStall;
 }
 
 /** One run's state as the host feed reports it. */
@@ -225,7 +241,10 @@ export interface PeerDiscoveryState {
   scanning: boolean;
   devices: PeerDiscoveredDevice[];
   /** A status read failed during this scan; absent when Tailscale is missing or readable. */
-  tailscale?: { status: "unavailable"; reason: "invalid-response" | "timed-out" | "command-failed" };
+  tailscale?: {
+    status: "unavailable";
+    reason: "invalid-response" | "timed-out" | "command-failed";
+  };
 }
 
 /** Why a pairing attempt ended without a paired host. */

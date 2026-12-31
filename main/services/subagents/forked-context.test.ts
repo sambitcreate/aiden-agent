@@ -4,6 +4,7 @@ import { createModels, type Api, type Model } from "@earendil-works/pi-ai";
 import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import { SubagentRuntimeRegistry } from "./child-agent-runtime.js";
+import { measureInlineMedia } from "../screenshot-trimming.js";
 import {
   MAX_FORK_CONTEXT_MESSAGES,
   captureLiveSubagentContext,
@@ -471,7 +472,9 @@ async function childCompactingAfterItsReply(options: { botHelper?: boolean } = {
     },
     ...Array.from({ length: 4 }, () => (context: unknown) => {
       record(context);
-      return fauxAssistantMessage("## Goal\nchild checkpoint\n\n## Next Steps\n1. Report the findings.");
+      return fauxAssistantMessage(
+        "## Goal\nchild checkpoint\n\n## Next Steps\n1. Report the findings.",
+      );
     }),
   ]);
   // A documented five-minute lifetime, so the child's ledger keeps its request.
@@ -494,11 +497,17 @@ async function childCompactingAfterItsReply(options: { botHelper?: boolean } = {
   };
   const registry = new SubagentRuntimeRegistry();
   const child = registry.create({
-    authority: { generationId: "child-prefix-generation", chatId: "child-prefix-chat", workspaceId: "child-prefix-workspace" },
+    authority: {
+      generationId: "child-prefix-generation",
+      chatId: "child-prefix-chat",
+      workspaceId: "child-prefix-workspace",
+    },
     groupId: "child-prefix",
     runtime: modelRuntime,
     ...(options.botHelper ? { transformRuntime: (runtime: ResolvedModelRuntime) => runtime } : {}),
-    compactionModelOverrides: { "aiden-child-prefix/child-prefix": { reserveTokens: 2_048, keepRecentTokens: 1_024 } },
+    compactionModelOverrides: {
+      "aiden-child-prefix/child-prefix": { reserveTokens: 2_048, keepRecentTokens: 1_024 },
+    },
     thinkingLevel: "high",
     systemPrompt: "Complete one bounded child task.",
     tools: [],
@@ -527,6 +536,85 @@ test("a Bot helper child's compaction keeps the isolated summary request", async
   assert.equal(outcome.kind, "completed", JSON.stringify(outcome));
   assert.ok(requests.length >= 2, "the reply crosses the trigger, so a summary is requested");
   const [turn, summary] = requests as [RecordedRequest, RecordedRequest];
-  assert.notDeepEqual(summary.messages[0], turn.messages[0], "the summary has its own system prompt");
+  assert.notDeepEqual(
+    summary.messages[0],
+    turn.messages[0],
+    "the summary has its own system prompt",
+  );
   assert.match(JSON.stringify(summary.messages[0]), /context summarization assistant/u);
+});
+
+test("a subagent child stages media recovery after an image-count rejection", async () => {
+  const provider = `aiden-child-media-${Math.random().toString(36).slice(2)}`;
+  const core = createFauxCore({
+    provider,
+    models: [
+      { id: "child-vision", input: ["text", "image"], contextWindow: 16_000, maxTokens: 2_000 },
+    ],
+  });
+  const seenImageCounts: number[] = [];
+  core.setResponses([
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "Request may contain at most 2 images.",
+      });
+    },
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("Recovered child answer.");
+    },
+  ]);
+  const model = core.getModel();
+  const modelRuntime: ResolvedModelRuntime = {
+    models: createModels(),
+    provider: {
+      id: model.provider,
+      kind: "openai",
+      label: "Child media provider",
+      baseUrl: model.baseUrl,
+      models: [model.id],
+      needsKey: false,
+      deployment: "hosted",
+    },
+    model,
+    apiKey: undefined,
+    headers: undefined,
+    streams: { streamSimple: core.streamSimple },
+  };
+  const registry = new SubagentRuntimeRegistry();
+  const child = registry.create({
+    authority: {
+      generationId: "child-media-generation",
+      chatId: "child-media-chat",
+      workspaceId: "child-media-workspace",
+    },
+    groupId: `child-media-${Math.random().toString(36).slice(2)}`,
+    runtime: modelRuntime,
+    thinkingLevel: "off",
+    systemPrompt: "Complete one bounded child task.",
+    tools: [],
+    initialMessages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Four mockups" },
+          ...Array.from({ length: 4 }, (_, index) => ({
+            type: "image" as const,
+            data: `child-img-${index}`,
+            mimeType: "image/png",
+          })),
+        ],
+        timestamp: 1,
+      },
+    ],
+  });
+  const outcome = await child.prompt("Continue with the review.");
+  assert.equal(outcome.kind, "completed", JSON.stringify(outcome));
+  assert.deepEqual(
+    seenImageCounts,
+    [4, 2],
+    "the child retry sends the trimmed request instead of repeating the same images",
+  );
 });

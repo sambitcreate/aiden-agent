@@ -14,7 +14,11 @@ import path from "node:path";
 import { isPathInside } from "../../../shared/path-containment.js";
 import { detectWebApp, readBounded } from "../app-server/app-detect.js";
 import type { WebAppDetection } from "../app-server/app-server-core.js";
-import { describedRoots, isSafeWorkspaceRelativePath, type CanvasConfig } from "../canvas-config.js";
+import {
+  describedRoots,
+  isSafeWorkspaceRelativePath,
+  type CanvasConfig,
+} from "../canvas-config.js";
 import { isCredentialTarget } from "./credential-paths.js";
 
 export const DESIGN_MD_NAME = "DESIGN.md";
@@ -122,7 +126,10 @@ function linkFields(realRoot: string, check: EntryCheck): { targetFile?: string 
  * 5b (S238): for an override whose folder is missing, the nearest folder above
  * it that exists and the name of the segment below it that doesn't yet.
  */
-async function overrideWaitFor(realRoot: string, override: string): Promise<{ folder: string; name: string } | undefined> {
+async function overrideWaitFor(
+  realRoot: string,
+  override: string,
+): Promise<{ folder: string; name: string } | undefined> {
   let child = parentFolder(override);
   while (child !== ".") {
     const folder = parentFolder(child);
@@ -152,12 +159,17 @@ export async function locateDesignMd(
 
   const override = config?.apps.find((entry) => entry.root === appRoot && entry.designMd)?.designMd;
   if (override !== undefined) {
-    if (!isSafeWorkspaceRelativePath(override, { extension: ".md" })) return { invalid: "unsafe-path" };
+    if (!isSafeWorkspaceRelativePath(override, { extension: ".md" }))
+      return { invalid: "unsafe-path" };
     const folder = await realFolder(realRoot, parentFolder(override));
     if (folder === false) return { invalid: "outside-workspace" };
-    const check = folder === null ? "skip" : await checkEntry(realRoot, path.join(folder, path.posix.basename(override)));
+    const check =
+      folder === null
+        ? "skip"
+        : await checkEntry(realRoot, path.join(folder, path.posix.basename(override)));
     if (check === "outside") return { invalid: "outside-workspace" };
-    if (check !== "skip") return { path: override, source: "config", searched: [], ...linkFields(realRoot, check) };
+    if (check !== "skip")
+      return { path: override, source: "config", searched: [], ...linkFields(realRoot, check) };
     const overrideWait = folder === null ? await overrideWaitFor(realRoot, override) : undefined;
     return { missing: true, searched: [override], ...(overrideWait ? { overrideWait } : {}) };
   }
@@ -181,8 +193,14 @@ export async function locateDesignMd(
     const check = await checkEntry(realRoot, path.join(real, DESIGN_MD_NAME));
     if (check === "outside") return { invalid: "outside-workspace" };
     if (check === "skip") continue;
-    const source: DesignMdSource = folder === "." ? "workspace" : folder === appRoot ? "app" : "ancestor";
-    return { path: joinRelative(folder, DESIGN_MD_NAME), source, searched: searched.slice(0, -1), ...linkFields(realRoot, check) };
+    const source: DesignMdSource =
+      folder === "." ? "workspace" : folder === appRoot ? "app" : "ancestor";
+    return {
+      path: joinRelative(folder, DESIGN_MD_NAME),
+      source,
+      searched: searched.slice(0, -1),
+      ...linkFields(realRoot, check),
+    };
   }
   return { missing: true, searched };
 }
@@ -237,5 +255,7 @@ export function createDesignAppRoots(
     const roots = safe.slice(0, MAX_RESOLVED_ROOTS);
     return { roots, more: all.length - roots.length };
   };
-  return Object.assign(appRoots, { invalidate: (workspaceRoot: string) => void cache.delete(path.resolve(workspaceRoot)) });
+  return Object.assign(appRoots, {
+    invalidate: (workspaceRoot: string) => void cache.delete(path.resolve(workspaceRoot)),
+  });
 }

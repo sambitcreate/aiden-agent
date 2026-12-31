@@ -1,5 +1,7 @@
 //! Workspace terminal history persistence and control-sequence sanitization
 //! (`main/services/terminal-history.ts`).
+//!
+//! port-of: main/services/terminal-history.test.ts
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -541,6 +543,7 @@ impl TerminalHistoryStore {
 mod tests {
     use super::*;
 
+    /// ts: TerminalHistoryStore appends small chunks incrementally and compacts once disk exceeds 2x maxChars
     /// rust-only (`capHistory` once the uncapped tail doubles): the on-disk log a live session
     /// appends to stays bounded, keeping the newest output.
     #[test]

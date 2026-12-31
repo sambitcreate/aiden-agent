@@ -8,7 +8,10 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 /** What the offer stored in userData: its log, and the log's HMAC key beside it. */
-export const RETIRED_DESIGN_SYSTEM_OFFER_FILES: readonly string[] = Object.freeze(["design-system-offers.json", "design-system-offers.json.key"]);
+export const RETIRED_DESIGN_SYSTEM_OFFER_FILES: readonly string[] = Object.freeze([
+  "design-system-offers.json",
+  "design-system-offers.json.key",
+]);
 
 /**
  * Removes the retired files from `userDataDir` (default: Aiden's userData).
@@ -17,7 +20,10 @@ export const RETIRED_DESIGN_SYSTEM_OFFER_FILES: readonly string[] = Object.freez
  */
 export async function cleanUpRetiredDesignSystemOffers(
   userDataDir?: string,
-  options: { removeFile?: (filePath: string) => Promise<void>; onFailure?: (file: string, error: unknown) => void } = {},
+  options: {
+    removeFile?: (filePath: string) => Promise<void>;
+    onFailure?: (file: string, error: unknown) => void;
+  } = {},
 ): Promise<string[]> {
   const failed: string[] = [];
   let directory = userDataDir;

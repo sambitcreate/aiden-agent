@@ -14,7 +14,7 @@ use aiden_markdown::highlight::{
     resolve_highlight_language_for_path,
 };
 
-/// ts: common fence labels resolve to a supported grammar
+/// rust-only: a case main had until v0.75.0, "common fence labels resolve to a supported grammar"
 #[test]
 fn common_fence_labels_resolve_to_a_supported_grammar() {
     assert_eq!(resolve_highlight_language(Some("TSX")), Some("typescript"));
@@ -24,7 +24,7 @@ fn common_fence_labels_resolve_to_a_supported_grammar() {
     assert_eq!(resolve_highlight_language(Some("python")), Some("python"));
 }
 
-/// rust-only: v0.75.0 "common fence labels and file paths resolve to supported grammars"
+/// ts: common fence labels and file paths resolve to supported grammars
 #[test]
 fn common_fence_labels_and_file_paths_resolve_to_supported_grammars() {
     assert_eq!(GRAMMARS.len(), 39);
@@ -69,7 +69,7 @@ fn unlabeled_and_unknown_fences_stay_plain_text() {
     assert_eq!(langs.highlight_code("+++[>+<-]", "brainfuck"), None);
 }
 
-/// ts: a grammar highlights only after it loads and notifies subscribers once
+/// rust-only: a case main had until v0.75.0, "a grammar highlights only after it loads and notifies subscribers once"
 #[test]
 fn a_grammar_highlights_only_after_it_loads_and_notifies_subscribers_once() {
     let code = "const answer: number = 42;";
@@ -93,7 +93,7 @@ fn a_grammar_highlights_only_after_it_loads_and_notifies_subscribers_once() {
     assert!(html.contains(r#"<span class="hljs-number">42</span>"#), "{html}");
 }
 
-/// ts: highlighted output escapes markup in the source
+/// rust-only: a case main had until v0.75.0, "highlighted output escapes markup in the source"
 #[test]
 fn highlighted_output_escapes_markup_in_the_source() {
     let mut langs = HighlightLanguages::new();
@@ -103,7 +103,7 @@ fn highlighted_output_escapes_markup_in_the_source() {
     assert!(html.contains("&lt;"), "{html}");
 }
 
-/// ts: embedded grammars load with their host so HTML highlights inline scripts
+/// rust-only: a case main had until v0.75.0, "embedded grammars load with their host so HTML highlights inline scripts"
 #[test]
 fn embedded_grammars_load_with_their_host_so_html_highlights_inline_scripts() {
     let mut langs = HighlightLanguages::new();

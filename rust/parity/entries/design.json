@@ -10,8 +10,8 @@
       "rust/crates/aiden-ui/tests/parity/aiden_activity_mark.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "e40d399336e5d5cb8bdeac4ab72d212f01bb2af1c59513acd956795e53928ec8"
+      "commit": "c99113fb02",
+      "sha256": "6c97e53beed727c10d5f04a2fe4e5fc0f8bf032da7969d2a761016e404505ff7"
     }
   },
   {
@@ -25,9 +25,60 @@
       "rust/crates/aiden-ui/tests/parity/ui_info_hint.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "0cf028d8b788966cd968bc089e1a754c157eadcaeaeb43ad25f1092bacd29731"
-    }
+      "commit": "c99113fb02",
+      "sha256": "0ce6b29062d8b53252d91006c6721b477b44d9f9af85bb697de89bad0f7bb528"
+    },
+    "excludedCases": [
+      {
+        "title": "pressing outside closes an open hint",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_ui::parity::ui_info_hint::pressing_inside_a_clicked_hint_keeps_it_open_and_moving_elsewhere_closes_it"
+        ]
+      },
+      {
+        "title": "DismissHoverSurfaces closes an open pinned hint, clears pinned state, and allows reopening",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Escape that cancels an input method composition keeps the hint open",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "closing a focused hint falls back to the app focus root when its trigger cannot take focus",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "focus inside a hint unmounted by a covered surface falls back to the app focus root",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "programmatic focus restoration does not open the hint",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "touch pointerEnter does not open the hint on hover",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "unmounting clears a pending hover-close timer",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "unmounting clears a pending hover-open timer",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/ui-primitives.test.tsx",
@@ -40,9 +91,35 @@
       "rust/crates/aiden-ui/tests/parity/ui_primitives.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "22b0d9f151007049af490fb1fb315858fc7b54c3b71c5bc45efaa00034b92a4b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "66c2e0663b0380d0cce70c96fd072905e7a7b02481fed2ef9efb8f6571bcb9da"
+    },
+    "excludedCases": [
+      {
+        "title": "Collapsible reports toggles to its controller and follows controlled open",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "Field keeps interactive and composite labels as groups without nested labels",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "Field static markup labels the group once without treating zero registered controls as single",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "Field wires label, id, and merged description via context for single controls and falls back to div for groups",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/appearance-intent.test.ts",
@@ -55,8 +132,8 @@
       "rust/crates/aiden-theme/tests/parity/appearance_intent.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "61e4f06fdfd78d8796675da16d1425fea7a9468c87fc9d5e45785c2edbe22555"
+      "commit": "c99113fb02",
+      "sha256": "711e283cde7cfbb85d4766a5b9c9a844db22e26aa433aeec13d5bd5403bb6ba9"
     },
     "excludedCases": [
       {
@@ -78,8 +155,8 @@
       "rust/crates/aiden-ui/tests/parity/button_appearance_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "150837a4c2c80e11c1a7e7a55bd3ee8617cff944cec7708d71e9ca247c8a9a00"
+      "commit": "c99113fb02",
+      "sha256": "99af46af206b92916a359348c5367a1062509a19e3046eec449f5a530f0eea65"
     },
     "excludedCases": [
       {
@@ -102,8 +179,8 @@
       "rust/apps/aiden-desktop/tests/e2e/dialog_motion.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f221a93def6236cda06556413292341fd8f19e526fcdf50f05ac01b51b8d7c72"
+      "commit": "c99113fb02",
+      "sha256": "2cf37d1ddf07fc6f92a5ca1e0936612d2180be32265a98bf5bf13115436b8f5d"
     }
   },
   {
@@ -117,9 +194,17 @@
       "rust/crates/aiden-ui/tests/parity/focus_return.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b83e5a913e1bee954256010d60558d20bd7183bf23efb7cf51fa542bfacd33a0"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7d1af7d896327cc89b79c2077f9bec521187f465a94cb984c7d94ff4bca808aa"
+    },
+    "excludedCases": [
+      {
+        "title": "PopoverContent and SelectContent keep focus on an outside control that took focus while closing",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/input-modality.test.ts",
@@ -132,8 +217,8 @@
       "rust/crates/aiden-ui/tests/parity/input_modality.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9f91e05281ba5952547933077eaec6c1125f24e31666a3293ea4e7352d0f9796"
+      "commit": "c99113fb02",
+      "sha256": "84180dd2af07ae011b703f727787040928aedc80ce6549ff721aae0184830562"
     }
   },
   {
@@ -147,8 +232,8 @@
       "rust/crates/aiden-ui/tests/parity/layer_stack.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "4b2f601f49676139b03e8ac8fd59fd00b8c3bcab2ed31ec847e8f4dafc06f6c9"
+      "commit": "c99113fb02",
+      "sha256": "ec89bb500326696a3f666703ea5094ce0bf32bb0986e18dfef1558d66aa3ee4e"
     }
   },
   {
@@ -192,8 +277,8 @@
       "rust/crates/aiden-ui/tests/parity/text_entry_focus_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "0ed8fa4af140bcd210eefa407e8758e88f61ef45807bd85adabdcdca2d4d737f"
+      "commit": "c99113fb02",
+      "sha256": "785a0053c58bca16b36bcd64c70cf87c9b513fc8d5de13c52459c1e9dc777598"
     }
   },
   {
@@ -207,8 +292,8 @@
       "rust/crates/aiden-ui/tests/parity/use_presence.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "166ff9f8fed1161fc986416cc5cb3af55938367b7edeaabb2aa1ec61478b608f"
+      "commit": "c99113fb02",
+      "sha256": "79fa201d0795e1f386fa192eaaa8deb81c32a1e74d081008b056e56f306a6261"
     }
   },
   {
@@ -223,8 +308,8 @@
       "rust/crates/aiden-ui/tests/parity/appearance.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f2593c2e8f59a30d92e43f01b3fb6f1c921def07af26180f51fd92490d77220c"
+      "commit": "c99113fb02",
+      "sha256": "989e580a3be7804301885b736e63361fc33be5df9bf632242038adb25bd3d9c7"
     },
     "excludedCases": [
       {

@@ -37,8 +37,10 @@ export interface SubagentControlMainRegistrationV2 extends SubagentControlRegist
   currentSnapshot?(): SubagentRunSnapshotV2;
 }
 
-export interface SubagentRetryPreparationMainV2
-  extends Omit<SubagentRetryPreparationV2, "registration"> {
+export interface SubagentRetryPreparationMainV2 extends Omit<
+  SubagentRetryPreparationV2,
+  "registration"
+> {
   registration: SubagentControlMainRegistrationV2;
 }
 
@@ -48,9 +50,7 @@ export type SubagentRetryPreparationAdapterV2 = (
 
 export interface SubagentBackgroundControlDelegateV2 {
   hasRun(runId: string): Promise<boolean>;
-  trackedRun(
-    runId: string,
-  ):
+  trackedRun(runId: string):
     | {
         chatId: string;
         workspaceId: string;
@@ -98,9 +98,7 @@ export interface SubagentControlMainOptionsV2 {
  * lifecycle registers document ownership once; IPC callers can only present a
  * run ID and chat ID, never an authority revision or owner tuple.
  */
-export type SubagentDetachHandlerV2 = (
-  runId: string,
-) => Promise<{
+export type SubagentDetachHandlerV2 = (runId: string) => Promise<{
   readonly sourceSnapshot: SubagentRunSnapshotV2;
   readonly snapshot: SubagentRunSnapshotV2;
 }>;
@@ -158,10 +156,7 @@ export class SubagentControlMainV2 {
         });
         return {
           ...prepared,
-          registration: this.wrapRegistration(
-            prepared.registration,
-            settle,
-          ),
+          registration: this.wrapRegistration(prepared.registration, settle),
         };
       },
     });
@@ -180,7 +175,8 @@ export class SubagentControlMainV2 {
   }
 
   installBackgroundControl(delegate: SubagentBackgroundControlDelegateV2): () => void {
-    if (this.backgroundControl) throw new Error("Subagent background control is already installed.");
+    if (this.backgroundControl)
+      throw new Error("Subagent background control is already installed.");
     this.backgroundControl = delegate;
     return () => {
       if (this.backgroundControl === delegate) this.backgroundControl = undefined;
@@ -309,9 +305,7 @@ export class SubagentControlMainV2 {
    * document and authority revision stay private. `terminal` is true once the
    * run has finished; its binding may linger until it is evicted.
    */
-  trackedRun(
-    runId: string,
-  ):
+  trackedRun(runId: string):
     | {
         chatId: string;
         workspaceId: string;
@@ -528,12 +522,7 @@ export class SubagentControlMainV2 {
               updatedAt: currentRegistered.updatedAt,
             };
       const updated = this.registry.recordWorktreeDiscarded(owner, synchronizedSnapshot);
-      this.remember(
-        updated,
-        binding.ownerDocumentId,
-        binding.settle,
-        binding.currentSnapshot,
-      );
+      this.remember(updated, binding.ownerDocumentId, binding.settle, binding.currentSnapshot);
       await binding.settle();
       return {
         version: 2,
@@ -582,16 +571,8 @@ export class SubagentControlMainV2 {
         if (!pendingRetry || pendingRetry.runId !== result.snapshot.runId) {
           throw new Error("Subagent retry durability is unavailable.");
         }
-        this.remember(
-          result.sourceSnapshot,
-          binding.ownerDocumentId,
-          binding.settle,
-        );
-        this.remember(
-          result.snapshot,
-          pendingRetry.ownerDocumentId,
-          pendingRetry.settle,
-        );
+        this.remember(result.sourceSnapshot, binding.ownerDocumentId, binding.settle);
+        this.remember(result.snapshot, pendingRetry.ownerDocumentId, pendingRetry.settle);
         await binding.settle();
         await pendingRetry.settle();
       } else if (result.action !== "resume_workflow") {
@@ -652,9 +633,7 @@ export class SubagentControlMainV2 {
       updatedAt: snapshot.updatedAt,
       terminal: TERMINAL_STATES.has(snapshot.state),
       settle,
-      ...(retainedCurrentSnapshot
-        ? { currentSnapshot: retainedCurrentSnapshot }
-        : {}),
+      ...(retainedCurrentSnapshot ? { currentSnapshot: retainedCurrentSnapshot } : {}),
     });
   }
 }

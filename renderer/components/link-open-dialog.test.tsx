@@ -30,7 +30,7 @@ test("shows the host and full URL and remembers by default", () => {
   assert.ok(dialog.textContent?.includes("https://docs.example.com/guide?x=1"));
   const remember = screen.getByRole("checkbox", { name: "Remember my choice" });
   assert.equal(remember.getAttribute("aria-checked"), "true");
-  assert.ok(screen.getByText("You can change this in Settings → Appearance."));
+  assert.ok(screen.getByText("You can change this in Settings → Preferences → Appearance."));
   fireEvent.click(screen.getByRole("button", { name: "Open in Aiden browser" }));
   assert.deepEqual(choices, [{ target: "browser", remember: true }]);
 });
@@ -63,7 +63,10 @@ test("without the panel only the system browser is offered", () => {
 test("copy link copies the URL without choosing", async () => {
   installBotTestIpc();
   const written: string[] = [];
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void written.push(text) } });
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => void written.push(text) },
+  });
   const { choices } = setup();
   fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
   await Promise.resolve();

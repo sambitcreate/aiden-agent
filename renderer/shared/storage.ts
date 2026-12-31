@@ -55,7 +55,8 @@ export const STORAGE_CATEGORIES: readonly StorageCategoryDefinition[] = [
   {
     id: "browser",
     label: "Browser data",
-    description: "What the built-in browser and Bots’ browsers saved: sign-ins, site data and cached pages.",
+    description:
+      "What the built-in browser and Bots’ browsers saved: sign-ins, site data and cached pages.",
     action: { kind: "clear-browser-cache" },
   },
   {
@@ -73,7 +74,8 @@ export const STORAGE_CATEGORIES: readonly StorageCategoryDefinition[] = [
   {
     id: "snapshots",
     label: "Removed worktree snapshots",
-    description: "Local snapshots captured when removing a worktree with changes, kept on disk for manual recovery only (no in-app restore).",
+    description:
+      "Local snapshots captured when removing a worktree with changes, kept on disk for manual recovery only (no in-app restore).",
   },
   {
     id: "other",
@@ -123,6 +125,7 @@ export interface StorageItem {
  */
 export type StorageProtectionReason =
   | "unknown-git-state"
+  | "unchecked-git-state"
   | "active"
   | "terminal"
   | "changing"
@@ -135,6 +138,7 @@ export type StorageProtectionReason =
 
 export const STORAGE_PROTECTION_COPY: Readonly<Record<StorageProtectionReason, string>> = {
   "unknown-git-state": "Aiden couldn’t read its Git state",
+  "unchecked-git-state": "Aiden didn’t check its Git state because the scan stopped early",
   active: "A chat is using it right now",
   terminal: "A terminal is open in it",
   changing: "Aiden is changing it right now",
@@ -192,6 +196,8 @@ export interface StorageWorktreeFacts {
   terminalOpen?: boolean;
   changing: boolean;
   gitStateKnown: boolean;
+  /** True when the scan's budget stopped before Git was checked (not a failed read). */
+  gitStateSkipped?: boolean;
   /** Scheduled tasks that run in this workspace; null when they could not be read. */
   routineCount: number | null;
 }
@@ -204,7 +210,9 @@ export interface StorageWorktreeFacts {
 export function worktreeProtectionReason(
   facts: StorageWorktreeFacts,
 ): StorageProtectionReason | null {
-  if (!facts.gitStateKnown) return "unknown-git-state";
+  if (!facts.gitStateKnown) {
+    return facts.gitStateSkipped ? "unchecked-git-state" : "unknown-git-state";
+  }
   if (facts.routineCount === null) return "unknown-routines";
   if (facts.active) return "active";
   if (facts.terminalOpen) return "terminal";

@@ -8,7 +8,10 @@ import {
   type AidenRemoteLiveVoiceCredential,
   type AidenRemoteLiveVoiceOptions,
 } from "./aiden-remote-live-voice.js";
-import { parseAidenRemoteLiveVoiceEvent, type AidenRemoteLiveVoiceEvent } from "./aiden-remote-live-voice-protocol.js";
+import {
+  parseAidenRemoteLiveVoiceEvent,
+  type AidenRemoteLiveVoiceEvent,
+} from "./aiden-remote-live-voice-protocol.js";
 
 class FakeProtocol {
   started = false;
@@ -43,7 +46,11 @@ interface Harness {
   keys: string[];
 }
 
-function harness(overrides: Partial<AidenRemoteLiveVoiceOptions> & { credential?: () => Promise<AidenRemoteLiveVoiceCredential> } = {}): Harness {
+function harness(
+  overrides: Partial<AidenRemoteLiveVoiceOptions> & {
+    credential?: () => Promise<AidenRemoteLiveVoiceCredential>;
+  } = {},
+): Harness {
   let now = 1_000_000;
   let tick: (() => void) | null = null;
   const protocols: FakeProtocol[] = [];
@@ -90,7 +97,13 @@ function harness(overrides: Partial<AidenRemoteLiveVoiceOptions> & { credential?
 
 function authority(deviceId = "device-a"): AidenRemoteLiveVoiceAuthority & { revoke(): void } {
   let current = true;
-  return { deviceId, current: () => current, revoke: () => { current = false; } };
+  return {
+    deviceId,
+    current: () => current,
+    revoke: () => {
+      current = false;
+    },
+  };
 }
 
 function lastOf<T>(list: readonly T[]): T | undefined {
@@ -101,7 +114,11 @@ function chunks(count: number): Uint8Array {
   return new Uint8Array(1_280 * count).map((_, index) => index % 251);
 }
 
-function drain(service: AidenRemoteLiveVoiceService, who: AidenRemoteLiveVoiceAuthority, sessionId: string) {
+function drain(
+  service: AidenRemoteLiveVoiceService,
+  who: AidenRemoteLiveVoiceAuthority,
+  sessionId: string,
+) {
   const subscription = service.subscribe(who, sessionId, () => {});
   return {
     take(): AidenRemoteLiveVoiceEvent[] {
@@ -117,15 +134,27 @@ function drain(service: AidenRemoteLiveVoiceService, who: AidenRemoteLiveVoiceAu
 describe("AidenRemoteLiveVoiceService", () => {
   it("reports why Live is unavailable without opening a session", async () => {
     const off = harness({ enabled: () => false });
-    assert.deepEqual(await off.service.status(), { available: false, reason: "disabled", message: "Aiden Live is turned off on your computer." });
+    assert.deepEqual(await off.service.status(), {
+      available: false,
+      reason: "disabled",
+      message: "Aiden Live is turned off on your computer.",
+    });
     const oauth = harness({ credential: async () => ({ reason: "google_oauth_unsupported" }) });
     const status = await oauth.service.status();
     assert.equal(status.available, false);
     assert.equal(status.available === false && status.reason, "google_oauth_unsupported");
     await assert.rejects(oauth.service.start(authority(), {}), { code: "capability_denied" });
     assert.equal(oauth.protocols.length, 0);
-    const throwing = harness({ credential: async () => { throw new Error("keychain locked"); } });
-    assert.deepEqual(await throwing.service.status(), { available: false, reason: "unavailable", message: "Live is unavailable on your computer right now." });
+    const throwing = harness({
+      credential: async () => {
+        throw new Error("keychain locked");
+      },
+    });
+    assert.deepEqual(await throwing.service.status(), {
+      available: false,
+      reason: "unavailable",
+      message: "Live is unavailable on your computer right now.",
+    });
   });
 
   it("starts a call only from an empty request and connects with the computer's own key", async () => {
@@ -156,7 +185,11 @@ describe("AidenRemoteLiveVoiceService", () => {
     const bytesPerSecond = sent.reduce((sum, chunk) => sum + chunk.byteLength, 0);
     assert.ok(bytesPerSecond <= 38_400, `${bytesPerSecond} bytes in one second`);
     h.advance(2_000);
-    assert.equal(h.protocols[0]!.audio.length, 6, "only the newest 240 ms of a 2 s backlog reaches the provider");
+    assert.equal(
+      h.protocols[0]!.audio.length,
+      6,
+      "only the newest 240 ms of a 2 s backlog reaches the provider",
+    );
 
     // A phone flooding four times faster than real time still stays under the ceiling.
     for (let second = 0; second < 3; second += 1) {
@@ -166,7 +199,10 @@ describe("AidenRemoteLiveVoiceService", () => {
         h.advance(100);
       }
       const inSecond = h.protocols[0]!.audio.length - before;
-      assert.ok(inSecond > 0 && inSecond <= 29, `sent ${inSecond} chunks in second ${second + 1} of a flood`);
+      assert.ok(
+        inSecond > 0 && inSecond <= 29,
+        `sent ${inSecond} chunks in second ${second + 1} of a flood`,
+      );
     }
   });
 
@@ -203,14 +239,22 @@ describe("AidenRemoteLiveVoiceService", () => {
     const h = harness();
     const who = authority();
     const { sessionId } = await h.service.start(who, {});
-    assert.throws(() => h.service.sendAudio(who, sessionId, new Uint8Array(1_000)), { code: "invalid_request" });
-    assert.throws(() => h.service.sendAudio(who, sessionId, chunks(11)), { code: "invalid_request" });
-    assert.throws(() => h.service.sendAudio(who, sessionId, new Uint8Array(0)), { code: "invalid_request" });
+    assert.throws(() => h.service.sendAudio(who, sessionId, new Uint8Array(1_000)), {
+      code: "invalid_request",
+    });
+    assert.throws(() => h.service.sendAudio(who, sessionId, chunks(11)), {
+      code: "invalid_request",
+    });
+    assert.throws(() => h.service.sendAudio(who, sessionId, new Uint8Array(0)), {
+      code: "invalid_request",
+    });
   });
 
   it("holds audio that arrives before the session opens until it is ready", async () => {
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const protocols: FakeProtocol[] = [];
     const h = harness({
       createProtocol: ({ onEvent }) => {
@@ -224,7 +268,11 @@ describe("AidenRemoteLiveVoiceService", () => {
     const { sessionId } = await h.service.start(who, {});
     h.service.sendAudio(who, sessionId, chunks(2));
     h.advance(200);
-    assert.equal(protocols[0]!.audio.length, 0, "nothing is sent before the provider session opens");
+    assert.equal(
+      protocols[0]!.audio.length,
+      0,
+      "nothing is sent before the provider session opens",
+    );
     release();
     await h.settle();
     h.advance(200);
@@ -247,11 +295,17 @@ describe("AidenRemoteLiveVoiceService", () => {
     emit({ type: "turn", state: "turn_complete" });
     const captions = events.take().filter((event) => event.type === "caption");
     const finals = captions.filter((event) => event.final);
-    assert.deepEqual(finals.map((event) => [event.line, event.role, event.text]), [
-      [1, "user", "What's on my calendar today?"],
-      [2, "model", "You have two meetings."],
-    ]);
-    assert.ok(captions.every((event, index) => index === 0 || event.line >= captions[index - 1]!.line), "lines only move forward");
+    assert.deepEqual(
+      finals.map((event) => [event.line, event.role, event.text]),
+      [
+        [1, "user", "What's on my calendar today?"],
+        [2, "model", "You have two meetings."],
+      ],
+    );
+    assert.ok(
+      captions.every((event, index) => index === 0 || event.line >= captions[index - 1]!.line),
+      "lines only move forward",
+    );
   });
 
   it("drops queued reply audio when the person speaks over it", async () => {
@@ -264,7 +318,10 @@ describe("AidenRemoteLiveVoiceService", () => {
     emit({ type: "audio", pcm: new Uint8Array(4_800), sampleRate: 24_000 });
     emit({ type: "playback_flush" });
     const events = drain(h.service, who, sessionId).take();
-    assert.deepEqual(events.map((event) => event.type), ["interrupted"]);
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ["interrupted"],
+    );
   });
 
   it("ends a phone's earlier call when it starts another", async () => {
@@ -278,7 +335,9 @@ describe("AidenRemoteLiveVoiceService", () => {
     assert.equal(h.protocols[0]!.stopped, "cancelled");
     assert.deepEqual(lastOf(firstEvents.take()), { type: "ended", reason: "replaced" });
     assert.equal(h.service.activeCount, 1);
-    assert.throws(() => h.service.sendAudio(who, first.sessionId, chunks(1)), { code: "stream_gone" });
+    assert.throws(() => h.service.sendAudio(who, first.sessionId, chunks(1)), {
+      code: "stream_gone",
+    });
   });
 
   it("caps how many calls the computer holds at once", async () => {
@@ -305,7 +364,12 @@ describe("AidenRemoteLiveVoiceService", () => {
     const call = await revoked.service.start(who, {});
     await revoked.settle();
     const events = drain(revoked.service, who, call.sessionId);
-    revoked.protocols[0]!.emit({ type: "caption", direction: "input", final: true, text: "private words" });
+    revoked.protocols[0]!.emit({
+      type: "caption",
+      direction: "input",
+      final: true,
+      text: "private words",
+    });
     who.revoke();
     revoked.advance(AIDEN_REMOTE_LIVE_VOICE_PACE_MS);
     // Nothing queued before the revocation reaches the revoked device; only the end does.
@@ -338,7 +402,11 @@ describe("AidenRemoteLiveVoiceService", () => {
     restarting.service.endAll();
     assert.deepEqual(lastOf(beforeEvents.take()), { type: "ended", reason: "host_stopped" });
     const after = await restarting.service.start(caller, {});
-    assert.notEqual(after.sessionId, before.sessionId, "a server restart ends calls but admits new ones");
+    assert.notEqual(
+      after.sessionId,
+      before.sessionId,
+      "a server restart ends calls but admits new ones",
+    );
 
     const host = harness();
     const guest = authority();
@@ -358,10 +426,20 @@ describe("AidenRemoteLiveVoiceService", () => {
     const events = drain(switched.service, who, call.sessionId);
     enabled = false;
     await switched.service.recheckAvailability();
-    assert.deepEqual(lastOf(events.take()), { type: "ended", reason: "host_stopped", message: "Aiden Live is turned off on your computer." });
+    assert.deepEqual(lastOf(events.take()), {
+      type: "ended",
+      reason: "host_stopped",
+      message: "Aiden Live is turned off on your computer.",
+    });
     assert.equal(switched.protocols[0]!.stopped, "cancelled");
-    assert.throws(() => switched.service.sendAudio(who, call.sessionId, chunks(1)), { code: "stream_gone" });
-    assert.throws(() => switched.service.sendFrame(who, call.sessionId, new Uint8Array([0xff, 0xd8, 0xff, 0xd9])), { code: "stream_gone" });
+    assert.throws(() => switched.service.sendAudio(who, call.sessionId, chunks(1)), {
+      code: "stream_gone",
+    });
+    assert.throws(
+      () =>
+        switched.service.sendFrame(who, call.sessionId, new Uint8Array([0xff, 0xd8, 0xff, 0xd9])),
+      { code: "stream_gone" },
+    );
 
     // Without any Settings hook, the pacing timer notices a removed key within seconds.
     let credential: AidenRemoteLiveVoiceCredential = { apiKey: "local-test-key" };
@@ -401,7 +479,9 @@ describe("AidenRemoteLiveVoiceService", () => {
     const who = authority();
     const { sessionId } = await h.service.start(who, {});
     let woken = 0;
-    const first = h.service.subscribe(who, sessionId, () => { woken += 1; });
+    const first = h.service.subscribe(who, sessionId, () => {
+      woken += 1;
+    });
     const second = h.service.subscribe(who, sessionId, () => {});
     assert.equal(woken, 1, "the older reader is woken so it can finish");
     assert.deepEqual(first.pull(), { events: [], end: true });
@@ -411,7 +491,9 @@ describe("AidenRemoteLiveVoiceService", () => {
 
   it("reports a failed start with fixed text and never the provider's own words", async () => {
     const h = harness({
-      createProtocol: () => { throw new Error("upstream said: key AIza-secret rejected"); },
+      createProtocol: () => {
+        throw new Error("upstream said: key AIza-secret rejected");
+      },
       describeStartError: () => "The Google API key on your computer is not valid for Live.",
     });
     const who = authority();
@@ -419,14 +501,22 @@ describe("AidenRemoteLiveVoiceService", () => {
     const reader = drain(h.service, who, sessionId);
     await h.settle();
     const ended = lastOf(reader.take());
-    assert.deepEqual(ended, { type: "ended", reason: "failed", message: "The Google API key on your computer is not valid for Live." });
+    assert.deepEqual(ended, {
+      type: "ended",
+      reason: "failed",
+      message: "The Google API key on your computer is not valid for Live.",
+    });
 
     const failing = harness();
     const caller = authority();
     const call = await failing.service.start(caller, {});
     await failing.settle();
     const failingReader = drain(failing.service, caller, call.sessionId);
-    failing.protocols[0]!.emit({ type: "error", code: "transport_error", message: "socket text with secrets" } as GeminiLiveProtocolEvent);
+    failing.protocols[0]!.emit({
+      type: "error",
+      code: "transport_error",
+      message: "socket text with secrets",
+    } as GeminiLiveProtocolEvent);
     const failed = lastOf(failingReader.take());
     assert.equal(failed?.type, "ended");
     assert.ok(failed?.type === "ended" && !String(failed.message).includes("secrets"));
@@ -437,13 +527,23 @@ describe("AidenRemoteLiveVoiceService", () => {
     const who = authority();
     const { sessionId } = await h.service.start(who, {});
     await h.settle();
-    assert.throws(() => h.service.sendFrame(who, sessionId, new Uint8Array([1, 2, 3, 4])), { code: "invalid_request" });
+    assert.throws(() => h.service.sendFrame(who, sessionId, new Uint8Array([1, 2, 3, 4])), {
+      code: "invalid_request",
+    });
     h.service.sendFrame(who, sessionId, new Uint8Array([0xff, 0xd8, 0x00, 0xff, 0xd9]));
     assert.equal(h.protocols[0]!.frames.length, 1);
     const blind = harness({ camera: () => false });
     const viewer = authority();
     const blindCall = await blind.service.start(viewer, {});
     assert.equal(blindCall.camera, false);
-    assert.throws(() => blind.service.sendFrame(viewer, blindCall.sessionId, new Uint8Array([0xff, 0xd8, 0xff, 0xd9])), { code: "capability_denied" });
+    assert.throws(
+      () =>
+        blind.service.sendFrame(
+          viewer,
+          blindCall.sessionId,
+          new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+        ),
+      { code: "capability_denied" },
+    );
   });
 });

@@ -10,8 +10,8 @@
       "rust/crates/aiden-devices/tests/parity/android_device_actions.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "35c707843f9f5fea702aa63e27133bb2c814e09903a4ad53f28c316b0e32636b"
+      "commit": "c99113fb02",
+      "sha256": "e2248c4b1785e22f508d65a5f3f85bcfb73d9d8af390af85975b30804a3ccdba"
     }
   },
   {
@@ -25,8 +25,8 @@
       "rust/crates/aiden-devices/tests/parity/android_device_features.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ca21c347219c355c2173bd5cbd362066d01754ce61a52489bdc7ff619ff64ac9"
+      "commit": "c99113fb02",
+      "sha256": "445ad8d5b093dfffdc0542981a5673baf9e97313a8ab685693b37f332004acce"
     },
     "reason": "All 19 cases pass 1:1 on the real DeviceFeatures and AndroidEraseDeps; aiden-desktop routes Android erase, recording and paste through them, and the Android e2e exercises paste, logcat and erase."
   },
@@ -41,8 +41,8 @@
       "rust/crates/aiden-devices/tests/parity/device_actions.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "25071bf8406bb0bb432de19f0b29e0f074220be40535e48de68359599266f73f"
+      "commit": "c99113fb02",
+      "sha256": "40d0e9ed4b04289cbce2fd49324fac75a8c268e7cddb44b4b9c066a45e4b4f8e"
     }
   },
   {
@@ -56,8 +56,8 @@
       "rust/crates/aiden-devices/tests/parity/device_feature_actions.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "6cc3817e8d71e5e726532b5e59f3c894d2fd524a445efe6e25367102fe1b0559"
+      "commit": "c99113fb02",
+      "sha256": "57f61f4885000e3649b9084cdc599df437e36f5dd532911b63fa829844a6c279"
     }
   },
   {
@@ -71,8 +71,8 @@
       "rust/crates/aiden-devices/tests/parity/device_feature_ipc.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "f34a0bd389cf7f385bb7e4fac9494210570372f39a9840c6fee68dbf394e061d"
+      "commit": "c99113fb02",
+      "sha256": "be4d35c1e43a623ce4b0ba052e24970f4733dc49b7d25907da2f817c3bb6bd7d"
     },
     "reason": "All TS cases pass 1:1 in device_feature_ipc.rs; aiden-desktop registers the feature IPC router and dispatches every channel through dispatch_device_feature_ipc."
   },
@@ -87,8 +87,8 @@
       "rust/crates/aiden-devices/tests/parity/device_features.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "bc224e734b9c6f57ba56769c64a5d6876ea628936462760aaec2c2f53aad2a99"
+      "commit": "c99113fb02",
+      "sha256": "1238268e066abd53c1f7302427d5b39b8efcb227f40ac32fe68f83b229df9fa7"
     },
     "reason": "All 12 cases pass 1:1 on the real DeviceFeatures; aiden-desktop mounts it with the production HostFeatureRunner, clipboard, files, hub client, recording deps and AndroidEraseDeps. DeviceFeatures::stop() still has no API deadline, so desktop quit bounds the wait by interrupting the worker and terminating running device commands once the budget runs out."
   },
@@ -103,8 +103,8 @@
       "rust/crates/aiden-devices/tests/parity/device_hub_proxy.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "16e45b1bbc7434de171d27e3d3673fbfed0008cad0f13cb2a129c56d0a75d0e4"
+      "commit": "c99113fb02",
+      "sha256": "3e2a7b72ca36d2f976507ee52a03b313656f41d7c35289951351ad42388f97bd"
     }
   },
   {
@@ -118,8 +118,8 @@
       "rust/crates/aiden-devices/tests/parity/device_ipc.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "0bd23bb287d82324c33d325424dbbcb3cd91c7207fa747501b7662efd64803a4"
+      "commit": "c99113fb02",
+      "sha256": "84329ddf141f3d40274b7a9a042c63c5a4b29946c892d75b0d8d17b677b9ce8c"
     },
     "reason": "All TS cases pass 1:1 in device_ipc.rs; aiden-desktop registers the devices IPC router in its worker and every device command runs through dispatch_device_ipc_document."
   },
@@ -134,8 +134,8 @@
       "rust/crates/aiden-devices/tests/parity/device_recording.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "7ea7707363600f6c8b9f3e4f94b72f8b33bfb20d3d2429cd3ca3024880faa21e"
+      "commit": "c99113fb02",
+      "sha256": "4b477e2b5a5f1043cd81a602789d819824554958bca748d7158a63c097876f8c"
     }
   },
   {
@@ -152,8 +152,8 @@
       "rust/crates/aiden-devices/tests/parity/device_save_path.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "3dc161e5e216743d174063f3e33cb205067a0a7ae10931d56a2264fdbcf12e60"
+      "commit": "c99113fb02",
+      "sha256": "ed54fa7f8f750e9e99117bd7c0779ec25889744c421d99bba48e074d35d9959c"
     }
   },
   {
@@ -167,8 +167,8 @@
       "rust/crates/aiden-devices/tests/parity/device_service_ssh.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "4c1deb896470baf48de0eabb99c13f296d537a2d2e39cf6ca9a0981deb4c4e48"
+      "commit": "c99113fb02",
+      "sha256": "57ba9b6a28e56053f51b9b4145ab9c6017bb878473fc4bb8658a99ae0a65ac1c"
     }
   },
   {
@@ -182,8 +182,8 @@
       "rust/crates/aiden-devices/tests/parity/device_service.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9b4d11a66e88398c51df661c5c4fdbd27d6a30d4f2ee5f232641687b34524f52"
+      "commit": "c99113fb02",
+      "sha256": "1b6800e10017ea85e8e59ee8f9fb0218132c94c92517330090649cf81dd4f7e9"
     },
     "reason": "All 53 TS cases pass 1:1 in aiden-devices; aiden-desktop calls DeviceServiceView::close_session/close_chat before queueing close jobs and posts view.state(), and aiden-remote-server's relay uses DeviceServiceView::hub_origin. The aiden_remote_simulators parity cases cover the relay."
   },
@@ -198,8 +198,8 @@
       "rust/crates/aiden-devices/tests/parity/device_tool_maintenance.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "8c7cfcdf73c58aee94bee2bae99e24158497869a3510dbb51824fcde21cf1b2d"
+      "commit": "c99113fb02",
+      "sha256": "55d623a23ea988ec015747c5cd4683c216f0fb614314f85c0cb72d1678e01bcb"
     }
   },
   {
@@ -213,8 +213,8 @@
       "rust/crates/aiden-devices/tests/parity/device_toolchain.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "1d3d3fb43f463d4de83f8b8967efa26c7976ee72e3c6c29b47ac5f2ef3e452e9"
+      "commit": "c99113fb02",
+      "sha256": "6cdb7d11ef43f0b65ba1da3a301cb9b0adfbf8de8160eb98f48855c730b5af61"
     }
   },
   {
@@ -231,8 +231,8 @@
       "rust/crates/aiden-devices/tests/parity/device_tools.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "a7fb7306537c26227bcd69e832de8bdce2f20a73790f993f500348add65f5b84"
+      "commit": "c99113fb02",
+      "sha256": "1a02ab83e03476ce80654d00c8a7dab30282f61a724265deba3f8200f59b0e3d"
     }
   },
   {
@@ -261,9 +261,17 @@
       "rust/crates/aiden-devices/tests/parity/local_device_host.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ad8646f2b96e12bcb3b7c9d36a684e6843af6e39695196f0d704634e834a45b3"
-    }
+      "commit": "c99113fb02",
+      "sha256": "20e880bd85e0cd6a2fcb945fcaf85a9ec9481dca2370495361374c105466f8d3"
+    },
+    "excludedCases": [
+      {
+        "title": "a helper command that cannot spawn rejects its promise so callers' .catch sees it",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/devices/local-ssh-target.test.ts",
@@ -276,8 +284,8 @@
       "rust/crates/aiden-devices/tests/parity/local_ssh_target.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "e93ae32a6b15b4f5e51e29f383f176095cadd7866cac02006a691bea2de7345d"
+      "commit": "c99113fb02",
+      "sha256": "8f624073691a20673e0d580872fda531283d12f797a1b2567832482d225ad89a"
     }
   },
   {
@@ -291,8 +299,8 @@
       "rust/crates/aiden-devices/tests/parity/mjpeg_still_frame.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "daac359918aba46cfbbd2a85ebc555b16ccb25451fac019f2a5b91d457d720f6"
+      "commit": "c99113fb02",
+      "sha256": "b37bd737b3d5388908716130c2b0e38d45aef09ffc02c08d6cc6e218b47be191"
     }
   },
   {
@@ -306,9 +314,27 @@
       "rust/crates/aiden-devices/tests/parity/ssh_device_host.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "0f5c39d364c3d13af8c769c461873c3c9f33c9f20820c12d85291e32a7b4f654"
-    }
+      "commit": "c99113fb02",
+      "sha256": "f17e2f9acf92eb49db8a7064784fabc1d04cf51a6e8e5e334a5f5e8b5ab87600"
+    },
+    "excludedCases": [
+      {
+        "title": "runSshCommand appends the timeout note to stderr in order and terminates the child",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "runSshCommand rejects its promise when ssh cannot spawn, so the host's .catch reports it",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "runSshCommand tolerates stdin write errors when a child exits before draining stdin",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/devices/ssh-device-script.test.ts",
@@ -324,8 +350,8 @@
       "rust/crates/aiden-devices/tests/parity/ssh_device_script.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "75e933c6e5d1f7c810a7f40676febb6de90e453eb052bd716f5fcdbf518861bf"
+      "commit": "c99113fb02",
+      "sha256": "071bc6fdeeefe42e6f0d50daf56af7fd4d60be727885a2fedb080bf9c738a169"
     }
   },
   {
@@ -339,8 +365,8 @@
       "rust/crates/aiden-devices/tests/parity/ssh_host_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "76e4e0e8b95b114264d80a263df0b0cb5fd168e771379c7d8849f27a1fe5f1fb"
+      "commit": "c99113fb02",
+      "sha256": "7e93bfe8c530698b4b8628eff21a374d7baaad3aba65f1a826dd9cfca694bd72"
     }
   },
   {
@@ -359,6 +385,15 @@
     }
   },
   {
+    "ts": "renderer/components/device-viewport-canvas.test.tsx",
+    "area": "devices",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending",
+    "reason": "New in v0.75.0. Not compared with the Rust app by the sync with v0.75.0."
+  },
+  {
     "ts": "renderer/components/devices-panel.test.tsx",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
@@ -369,8 +404,8 @@
       "rust/features/devices/tests/parity/devices_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "4f24ed20d8e07ed069780026116224c98a7cf4e0857dea09538161c4b7b8a901"
+      "commit": "c99113fb02",
+      "sha256": "ebc2894f8357f27e9b36049a67d7c9b9e958520e91b301ac07fc8c6268c022a4"
     }
   },
   {
@@ -384,8 +419,8 @@
       "rust/crates/aiden-devices/tests/parity/shared_devices.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "fa1648a1884e52e5333ba2255f846876188e102146f782ab6bbadc6b603b085a"
+      "commit": "c99113fb02",
+      "sha256": "8d44f940cd5a6541bac548d5685e47fdc6a0f6c19b4767fb787bf421fa69f2c9"
     }
   }
 ]

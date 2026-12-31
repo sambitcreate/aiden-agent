@@ -119,7 +119,7 @@ fn seqs(events: &[SessionBotLiveEvent]) -> Vec<u64> {
     events.iter().map(|event| event.seq).collect()
 }
 
-/// rust-only: main v0.75\'s "coalesces rapid partial and activity updates within one window with contiguous seq numbers"
+/// ts: coalesces rapid partial and activity updates within one window with contiguous seq numbers
 #[tokio::test(start_paused = true)]
 async fn a_burst_of_text_and_activity_is_one_event_each_without_a_gap() {
     let stream = Stream::new(None, None, false);
@@ -146,7 +146,7 @@ async fn a_burst_of_text_and_activity_is_one_event_each_without_a_gap() {
     stream.projection.close(None).await;
 }
 
-/// rust-only: main v0.75\'s "flushes pending partial before lifecycle events and flushes partial clear immediately"
+/// ts: flushes pending partial before lifecycle events and flushes partial clear immediately
 #[tokio::test(start_paused = true)]
 async fn the_end_of_a_turn_waits_for_no_window_and_loses_no_text() {
     let mut stream = Stream::new(Some(5_000), None, false);
@@ -196,7 +196,7 @@ async fn stop_and_a_new_subscriber_get_the_held_text_and_a_closed_feed_sends_not
     drop((subscription, second));
 }
 
-/// rust-only: main v0.75\'s "slow local IPC subscriber exceeding maxPendingBytes collapses to a single fresh snapshot"
+/// ts: slow local IPC subscriber exceeding maxPendingBytes collapses to a single fresh snapshot
 #[tokio::test(start_paused = true)]
 async fn a_slow_subscriber_over_its_bytes_gets_one_snapshot_and_goes_on() {
     let stream = Stream::new(Some(0), Some(2_048), true);

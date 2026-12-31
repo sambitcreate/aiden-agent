@@ -10,8 +10,8 @@
       "rust/crates/aiden-analytics/tests/parity/analytics_handlers.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9d3ad5dfaa8a290885cdc497ecead5e634a733f3017d999eb80d609b7224abde"
+      "commit": "c99113fb02",
+      "sha256": "5b8957c6daa184bd109c6cf440e484a5346e95a7557d4079972b7ca05d3d3c39"
     }
   },
   {
@@ -25,8 +25,8 @@
       "rust/crates/aiden-analytics/tests/parity/analytics_consent.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9fa704bd38b5deb88f2dba3dde2b086fd828c4bc1a6f62ff96133653ce3d5b39"
+      "commit": "c99113fb02",
+      "sha256": "4c883262873426004f3525c1219329f6d7506a94ef49b10cf00d61750a8fdaec"
     }
   },
   {
@@ -40,8 +40,8 @@
       "rust/crates/aiden-analytics/tests/parity/analytics_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a2fc85237f266c66fbdfcec59c04657c8593c63c02795190fd9ddc6684945a40"
+      "commit": "c99113fb02",
+      "sha256": "8bfe7405d4b3459f94803385087108b1a9eabcf340bc04785b1f90bac8fe05a0"
     },
     "reason": "captureException/captureSanitizedException, $exception_list and the outgoing guard exception path run on the real AnalyticsCore used by AnalyticsService; frames come from aiden-analytics::sanitize."
   },
@@ -56,8 +56,8 @@
       "rust/crates/aiden-analytics/tests/parity/analytics_docs.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "85518d1b28f90ce53f9e07c64cb0d92b4419aa764b590726aed552b5520d3699"
+      "commit": "c99113fb02",
+      "sha256": "bfb4465cfe5cba590c5af22fc48eedc3b46a28cc5a6fceb8fac4f80924281db3"
     }
   },
   {
@@ -71,8 +71,8 @@
       "rust/crates/aiden-analytics/tests/parity/analytics_service.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "5b119391c96b8e9657496d1bfc96fc02a094e0cf62db82bb9dd9c45f51a21253"
+      "commit": "c99113fb02",
+      "sha256": "5faba711932ff9a66bf03220dfb0052b3e5171fb87f9ae9963d97d9524eafcef"
     },
     "reason": "the threaded consent queue parks settings writes, startup transport creation and opt-out sends like the TS promises; AnalyticsService drives the desktop/server analytics path."
   },
@@ -87,8 +87,8 @@
       "rust/crates/aiden-git/tests/parity/generation_git_context.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "6f3e58e00c068ee34881c13f2c3f6e7bd08b17a6e1cd23677803afc5c957ada3"
+      "commit": "c99113fb02",
+      "sha256": "0738003bce135da3d39507cbe7e6c07bf58facd96ac66526c39c56dd892bfd5e"
     }
   },
   {
@@ -102,8 +102,8 @@
       "rust/crates/aiden-git/tests/parity/git_executable.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "45725a77937bd3adf8a8de8dd0fc7c3727750d5b7e68b405d1d321758734cf84"
+      "commit": "c99113fb02",
+      "sha256": "ba1c6779e06828f9600a555b71893149c3d327766b67794d6d37e03a95e4b31b"
     }
   },
   {
@@ -118,16 +118,44 @@
     ],
     "rust": [
       "rust/crates/aiden-git/tests/parity/git.rs",
-      "rust/crates/aiden-git/tests/parity/git_mutations.rs",
       "rust/crates/aiden-git/tests/parity/git_managed_worktrees.rs",
+      "rust/crates/aiden-git/tests/parity/git_mutations.rs",
       "rust/crates/aiden-git/tests/parity/git_read_cache.rs",
+      "rust/crates/aiden-git/tests/parity/worktree_states.rs",
       "rust/crates/aiden-worktrees/tests/parity/git_native_remover_recovery.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a79797eb7e7337b4c1cf8e470a5c813d5395d1651f0ae0593ee12e019f2291a9"
+      "commit": "c99113fb02",
+      "sha256": "cd7e2f15e18e7d10d42d42b910284ebfa2b77240b6d33b45cba938680d4cc5a6"
     },
-    "reason": "Every case is ported: mutations, review/commit/push, managed-worktree journals and recovery, the display-read caches (shared flights, identity validation, cancellation, root replacement, late publications), and the review statistics budget with the fs seams the TS suite injects (ReviewFsHooks: canonicalize/lstat/readlink/after-snapshot; signature and publication observers)."
+    "reason": "Every case is ported: mutations, review/commit/push, managed-worktree journals and recovery, the display-read caches (shared flights, identity validation, cancellation, root replacement, late publications), and the review statistics budget with the fs seams the TS suite injects (ReviewFsHooks: canonicalize/lstat/readlink/after-snapshot; signature and publication observers).",
+    "excludedCases": [
+      {
+        "title": "GitService comparisonDiff verifies refs directly, handles renames, and detects stale commits",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "GitService diff uses lightweight snapshots without numstat/var storms and preserves stale_snapshot",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "GitService hashes cold untracked review files in a single pass and batches operation blockers",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "GitService inspectPushCapability batches remote config for dotted remotes and excludes pushurl-only entries",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "GitService invalidates remote hints on remote set-head and shares branches ref query",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/shared/app-update.test.ts",
@@ -155,8 +183,8 @@
       "rust/crates/aiden-analytics/tests/parity/analytics_build_config.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a68797ab4cb9c1225bfb05782bde0266c0e952470d319281c402195ba23e1961"
+      "commit": "c99113fb02",
+      "sha256": "107c5e79dca0abe542a6fbb9df61cc1fdf90e8e553fe0548e709688aa657b190"
     }
   }
 ]

@@ -1,6 +1,8 @@
 //! Behavioral oracles for `aiden run` (#1231, #1232), after main's `packages/cli/tests/run.test.mjs`:
 //! the shipped binary as a real process against a loopback provider. What it prints, how it exits,
 //! and what it leaves behind.
+//!
+//! port-of: packages/cli/tests/run.test.mjs
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -309,7 +311,7 @@ fn refuse_prompt() -> Value {
     hook_decision("UserPromptSubmit", &json!({ "decision": "block", "reason": "Not this task." }))
 }
 
-/// rust-only: #1231: a run prints only the answer, exits 0 and leaves nothing behind
+/// ts: a run prints only the answer, exits 0 and leaves nothing behind
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_prints_only_the_answer_exits_0_and_leaves_nothing_behind() {
     let sandbox = Sandbox::new(vec![run_shell("echo made > made.txt"), reply("The file is ready.")]);
@@ -350,7 +352,7 @@ async fn a_run_and_its_commands_are_not_held_to_a_low_open_file_limit() {
     assert!(limit.trim().parse::<u64>().unwrap() > 256, "the raised limit reaches the command: {limit}");
 }
 
-/// rust-only: #1231: --json prints the session, its messages and one final result
+/// ts: --json prints the session, its messages and one final result
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn json_prints_the_session_its_messages_and_one_final_result() {
     let sandbox = Sandbox::new(vec![run_shell("echo hi"), reply("All done.")]);
@@ -401,7 +403,7 @@ async fn a_run_retries_a_passing_provider_failure_and_fails_on_a_lasting_one() {
     assert_eq!(lasting.provider.request_bodies().len(), 2);
 }
 
-/// rust-only: #1231: a run that does not finish its answer exits 1 and says why
+/// ts: a run that does not finish its answer exits 1 and says why
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_that_does_not_finish_its_answer_exits_1_and_says_why() {
     type Case = (fn() -> StepFn, &'static str);
@@ -423,7 +425,7 @@ async fn a_run_that_does_not_finish_its_answer_exits_1_and_says_why() {
     }
 }
 
-/// rust-only: #1231: an AGENTS.md too long to use whole is reported once
+/// ts: an AGENTS.md too long to use whole is reported once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_md_too_long_to_use_whole_is_reported_once() {
     let sandbox = Sandbox::new(vec![call_tool("list_dir", json!({ "path": "." })), reply("Done.")]);
@@ -436,7 +438,7 @@ async fn an_agents_md_too_long_to_use_whole_is_reported_once() {
     assert!((1_000..1_700).contains(&used), "{used} of 40000 lines were sent");
 }
 
-/// rust-only: #1231: bad input is refused before any request
+/// ts: bad input is refused before any request
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bad_input_is_refused_before_any_request() {
     let sandbox = Sandbox::new(Vec::new());
@@ -475,7 +477,7 @@ async fn bad_input_is_refused_before_any_request() {
     sandbox.assert_nothing_left();
 }
 
-/// rust-only: #1231: --thinking reaches the provider, and --help needs no task
+/// ts: --thinking reaches the provider, and --help needs no task
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thinking_reaches_the_provider_and_help_needs_no_task() {
     let sandbox = Sandbox::new(Vec::new());
@@ -501,7 +503,7 @@ async fn thinking_reaches_the_provider_and_help_needs_no_task() {
     assert!(help.stdout.starts_with("Usage: aiden run --provider"), "{}", help.stdout);
 }
 
-/// rust-only: #1231: --command-timeout stops a long command and tells the model the limit
+/// ts: --command-timeout stops a long command and tells the model the limit
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn command_timeout_stops_a_long_command_and_tells_the_model_the_limit() {
     let sandbox = Sandbox::new(vec![run_shell("sleep 30"), reply("It timed out.")]);
@@ -529,7 +531,7 @@ fn journal_roles(state: &Path) -> Vec<String> {
     roles
 }
 
-/// rust-only: #1231: --state-dir keeps the session journal
+/// ts: --state-dir keeps the session journal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn state_dir_keeps_the_session_journal() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -542,7 +544,7 @@ async fn state_dir_keeps_the_session_journal() {
     sandbox.assert_nothing_left();
 }
 
-/// rust-only: #1231: --state-dir keeps a readable journal however the run was ended
+/// ts: --state-dir keeps a readable journal however the run was ended
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn state_dir_keeps_a_readable_journal_however_the_run_was_ended() {
     for signal in [Signal::TERM, Signal::KILL] {
@@ -557,7 +559,7 @@ async fn state_dir_keeps_a_readable_journal_however_the_run_was_ended() {
     }
 }
 
-/// rust-only: #1231: SIGTERM ends a run at any point with 143 and nothing left running
+/// ts: SIGTERM ends a run at any point with 143 and nothing left running
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigterm_while_the_run_waits_for_its_task() {
     let sandbox = Sandbox::new(Vec::new());
@@ -600,7 +602,7 @@ async fn sigterm_while_a_command_runs() {
     sandbox.assert_nothing_left();
 }
 
-/// rust-only: #1231: SIGINT and SIGHUP exit with their own codes
+/// ts: SIGINT and SIGHUP exit with their own codes
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigint_and_sighup_exit_with_their_own_codes() {
     for (signal, code) in [(Signal::INT, 130), (Signal::HUP, 129)] {
@@ -628,6 +630,7 @@ async fn stop_twice(sandbox: &Sandbox, label: &str) {
     sandbox.assert_nothing_left();
 }
 
+/// ts: a second signal exits at once and leaves nothing behind
 /// rust-only: #1231: a second signal exits at once and leaves nothing behind (while a command runs)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_signal_kills_the_command() {
@@ -642,7 +645,7 @@ async fn a_second_signal_kills_an_approved_hook() {
     stop_twice(&sandbox, "the hook").await;
 }
 
-/// rust-only: #1231: a server the task leaves in the background outlives the run
+/// ts: a server the task leaves in the background outlives the run
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_the_task_leaves_in_the_background_outlives_the_run() {
     let sandbox = Sandbox::new(vec![run_shell("sleep 60 > /dev/null 2>&1 & echo $! > pid"), reply("It is up.")]);
@@ -653,7 +656,7 @@ async fn a_server_the_task_leaves_in_the_background_outlives_the_run() {
     kill_process(Pid::from_raw(server).unwrap(), Signal::KILL).unwrap();
 }
 
-/// rust-only: #1231: a signal while an MCP server connects still ends in order
+/// ts: a signal while an MCP server connects still ends in order
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_signal_while_an_mcp_server_connects_still_ends_in_order() {
     let sandbox = Sandbox::new(Vec::new());
@@ -676,7 +679,7 @@ async fn a_signal_while_an_mcp_server_connects_still_ends_in_order() {
     assert_eq!(sandbox.provider.request_count(), 0);
 }
 
-/// rust-only: #1231: a run leaves retired MCP servers in the profile's list
+/// ts: a run leaves retired MCP servers in the profile's list
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_leaves_retired_mcp_servers_in_the_profiles_list() {
     let sandbox = Sandbox::new(Vec::new());
@@ -695,7 +698,7 @@ fn keep_little(sandbox: &Sandbox) {
     atomic_json(&sandbox.agent_dir.join("settings.json"), &settings).unwrap();
 }
 
-/// rust-only: #1231: a full context is summarized only when the run goes on
+/// ts: a full context is summarized only when the run goes on
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_context_is_not_summarized_after_the_final_answer() {
     let list = call_tool("list_dir", json!({ "path": "." }));
@@ -733,7 +736,7 @@ async fn a_full_context_is_summarized_before_a_stop_hooks_next_request() {
     assert!(last.contains("A summary.") && last.contains("Check it once more."), "{last}");
 }
 
-/// rust-only: #1231: a run offers no tools that draw for a person
+/// ts: a run offers no tools that draw for a person
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_offers_no_tools_that_draw_for_a_person() {
     let sandbox = Sandbox::new(vec![call_tool("render_ui", json!({ "title": "T", "markup": "x" })), reply("Done.")]);
@@ -744,7 +747,7 @@ async fn a_run_offers_no_tools_that_draw_for_a_person() {
     assert!(aiden_json::to_string(&sandbox.request(1)).contains("Unknown tool: render_ui"));
 }
 
-/// rust-only: #1231: a signal while the result is still being read ends the run as that signal
+/// ts: a signal while the result is still being read ends the run as that signal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_signal_while_the_result_is_still_being_read_ends_the_run_as_that_signal() {
     for args in [&MODEL[..], &JSON[..]] {
@@ -764,7 +767,7 @@ async fn a_signal_while_the_result_is_still_being_read_ends_the_run_as_that_sign
     }
 }
 
-/// rust-only: #1231: a reader that closes early makes the run fail, not pass
+/// ts: a reader that closes early makes the run fail, not pass
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reader_that_closes_early_makes_the_run_fail_not_pass() {
     let sandbox = Sandbox::new(vec![run_shell("sleep 60")]);
@@ -775,7 +778,7 @@ async fn a_reader_that_closes_early_makes_the_run_fail_not_pass() {
     sandbox.assert_nothing_left();
 }
 
-/// rust-only: #1231: an answer nobody is there to read is a failure
+/// ts: an answer nobody is there to read is a failure
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_nobody_is_there_to_read_is_a_failure() {
     let sandbox = Sandbox::new(Vec::new());
@@ -786,6 +789,7 @@ async fn an_answer_nobody_is_there_to_read_is_a_failure() {
     sandbox.assert_nothing_left();
 }
 
+/// ts: the person's approved hooks still guard a run
 /// rust-only: #1231: the person's approved hooks still guard a run (a hook that asks is refused at once)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_that_asks_is_refused_at_once() {
@@ -831,7 +835,7 @@ async fn hooks_that_cannot_be_used_fail_the_run() {
     }
 }
 
-/// rust-only: #1231: file tools can't change the profile's trust files from a folder above it
+/// ts: file tools can't change the profile's trust files from a folder above it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_tools_cannot_change_the_profiles_trust_files_from_a_folder_above_it() {
     let files = [
@@ -852,7 +856,7 @@ async fn file_tools_cannot_change_the_profiles_trust_files_from_a_folder_above_i
     }
 }
 
-/// rust-only: #1231: a run neither reads nor writes memory
+/// ts: a run neither reads nor writes memory
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_neither_reads_nor_writes_memory() {
     let sandbox = Sandbox::new(Vec::new());
@@ -880,6 +884,7 @@ async fn a_run_neither_reads_nor_writes_memory() {
     assert_eq!(snapshot(&root), before);
 }
 
+/// ts: a run never loads the analytics client, with consent on file
 /// rust-only: #1231: a run sends no analytics, with consent on file
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_sends_no_analytics_with_consent_on_file() {
@@ -894,7 +899,7 @@ async fn a_run_sends_no_analytics_with_consent_on_file() {
     assert_eq!(snapshot(&sandbox.agent_dir), before);
 }
 
-/// rust-only: #1231: runs work beside a server on the same profile and beside each other
+/// ts: runs work beside a server on the same profile and beside each other
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runs_work_beside_a_server_on_the_same_profile_and_beside_each_other() {
     let sandbox = Sandbox::new(Vec::new());

@@ -26,7 +26,7 @@ fn active() -> GoalView {
     }
 }
 
-/// rust-only (a main v0.74 title): a goal that settles on its own is announced with its reason
+/// ts: a goal that settles on its own is announced with its reason
 #[test]
 fn a_goal_that_settles_on_its_own_is_announced_with_its_reason() {
     let settled = |status, cause, reason: Option<&str>| {
@@ -47,7 +47,7 @@ fn a_goal_that_settles_on_its_own_is_announced_with_its_reason() {
     assert_eq!(settled(GoalStatus::Done, None, Some("Done")).body, "Make the test suite pass");
 }
 
-/// rust-only (a main v0.74 title): an active goal and the person's own pause say nothing
+/// ts: an active goal and the person's own pause say nothing
 #[test]
 fn an_active_goal_and_the_persons_own_pause_say_nothing() {
     assert_eq!(settled_goal_notification(&active()), None);

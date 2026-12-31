@@ -40,15 +40,23 @@ export function resolveDictationActivationMode(
  * - `auto`: put it on the clipboard and send Ctrl+V.
  * - `ctrl-shift-v`: Ctrl+Shift+V, the paste keys most terminals use.
  * - `shift-insert`: Shift+Insert, also offered on the primary selection.
+ * - `super-v`: Super+V, used by Omarchy and other universal-paste setups.
  * - `type`: type it with a keystroke tool, leaving the clipboard alone.
  * - `copy`: only copy it.
  */
-export type DictationLinuxPasteMethod = "auto" | "ctrl-shift-v" | "shift-insert" | "type" | "copy";
+export type DictationLinuxPasteMethod =
+  | "auto"
+  | "ctrl-shift-v"
+  | "shift-insert"
+  | "super-v"
+  | "type"
+  | "copy";
 
 export const DICTATION_LINUX_PASTE_METHODS: readonly DictationLinuxPasteMethod[] = [
   "auto",
   "ctrl-shift-v",
   "shift-insert",
+  "super-v",
   "type",
   "copy",
 ];
@@ -60,6 +68,7 @@ export function isDictationLinuxPasteMethod(value: unknown): value is DictationL
     value === "auto" ||
     value === "ctrl-shift-v" ||
     value === "shift-insert" ||
+    value === "super-v" ||
     value === "type" ||
     value === "copy"
   );

@@ -3,9 +3,20 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { joinAppVariant, placeAppVariant, variantRootOf, type AppVariantInput } from "./app-variants.js";
+import {
+  joinAppVariant,
+  placeAppVariant,
+  variantRootOf,
+  type AppVariantInput,
+} from "./app-variants.js";
 import { DESIGN_FRAME_GAP } from "./placement.js";
-import { DESIGN_CANVAS_LIMITS, DESIGN_FIRST_PAGE_ID, emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "./schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  DESIGN_FIRST_PAGE_ID,
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "./schema.js";
 
 const PAGE = DESIGN_FIRST_PAGE_ID;
 
@@ -46,7 +57,10 @@ function input(id: string, extra: Partial<AppVariantInput> = {}): AppVariantInpu
   };
 }
 
-function placed(result: ReturnType<typeof placeAppVariant>): { doc: DesignCanvas; frameId: string } {
+function placed(result: ReturnType<typeof placeAppVariant>): {
+  doc: DesignCanvas;
+  frameId: string;
+} {
   assert.ok(!("error" in result), `expected a placement, got ${JSON.stringify(result)}`);
   return result;
 }
@@ -100,7 +114,17 @@ test("a variant whose original is gone is its own root", () => {
   const orphan = appFrame("v1", { variantOf: "gone" });
   assert.equal(variantRootOf(canvas(orphan), orphan).id, "v1");
   // A variantOf naming a frame that isn't an app frame doesn't count either.
-  const note: DesignFrame = { id: "n", kind: "note", title: "Note", pageId: PAGE, x: 0, y: 0, w: 240, h: 160, createdBy: "person" };
+  const note: DesignFrame = {
+    id: "n",
+    kind: "note",
+    title: "Note",
+    pageId: PAGE,
+    x: 0,
+    y: 0,
+    w: 240,
+    h: 160,
+    createdBy: "person",
+  };
   const pointing = appFrame("v2", { variantOf: "n" });
   assert.equal(variantRootOf(canvas(note, pointing), pointing).id, "v2");
 });
@@ -110,9 +134,22 @@ test("a locked original, a locked group and a full page are refused", () => {
   const lockedDoc = canvas(locked);
   assert.deepEqual(placeAppVariant(lockedDoc, locked, input("v1")), { error: "locked" });
 
-  const group: DesignFrame = { id: "g", kind: "group", title: "G", pageId: PAGE, x: 0, y: 0, w: 1000, h: 600, createdBy: "person", locked: true };
+  const group: DesignFrame = {
+    id: "g",
+    kind: "group",
+    title: "G",
+    pageId: PAGE,
+    x: 0,
+    y: 0,
+    w: 1000,
+    h: 600,
+    createdBy: "person",
+    locked: true,
+  };
   const grouped = appFrame("a", { groupId: "g" });
-  assert.deepEqual(placeAppVariant(canvas(group, grouped), grouped, input("v1")), { error: "locked-group" });
+  assert.deepEqual(placeAppVariant(canvas(group, grouped), grouped, input("v1")), {
+    error: "locked-group",
+  });
 
   const original = appFrame("a");
   const filler = Array.from({ length: DESIGN_CANVAS_LIMITS.framesPerPage - 1 }, (_, index) => ({
@@ -152,14 +189,36 @@ function joined(result: ReturnType<typeof joinAppVariant>): { doc: DesignCanvas;
 }
 
 const inside = (outer: DesignFrame, inner: DesignFrame) =>
-  outer.x <= inner.x && inner.x + inner.w <= outer.x + outer.w && outer.y <= inner.y && inner.y + inner.h <= outer.y + outer.h;
+  outer.x <= inner.x &&
+  inner.x + inner.w <= outer.x + outer.w &&
+  outer.y <= inner.y &&
+  inner.y + inner.h <= outer.y + outer.h;
 
 test("5c: joinAppVariant moves an outside /pricing-v2 frame right of the set into its group and sets variantOf", () => {
-  const group: DesignFrame = { id: "g", kind: "group", title: "/pricing", pageId: PAGE, x: 60, y: 140, w: 900, h: 400, createdBy: "person" };
+  const group: DesignFrame = {
+    id: "g",
+    kind: "group",
+    title: "/pricing",
+    pageId: PAGE,
+    x: 60,
+    y: 140,
+    w: 900,
+    h: 400,
+    createdBy: "person",
+  };
   const original = appFrame("a", { groupId: "g" });
-  const view = appFrame("phone", { groupId: "g", variantOf: "a", route: "/pricing", x: 484, w: 98, h: 247 });
+  const view = appFrame("phone", {
+    groupId: "g",
+    variantOf: "a",
+    route: "/pricing",
+    x: 484,
+    w: 98,
+    h: 247,
+  });
   const outside = appFrame("d", { route: "/pricing-v2", x: 3000, y: 3000 });
-  const { doc, joined: didJoin } = joined(joinAppVariant(canvas(group, original, view, outside), original, "d", JOIN));
+  const { doc, joined: didJoin } = joined(
+    joinAppVariant(canvas(group, original, view, outside), original, "d", JOIN),
+  );
   assert.equal(didJoin, true);
   const moved = doc.frames.find((frame) => frame.id === "d")!;
   assert.equal(moved.variantOf, "a");
@@ -175,13 +234,21 @@ test("5c (S370): joinAppVariant never moves a frame the person placed", () => {
   const theirs = appFrame("d", { route: "/pricing-v2", x: 3000, y: 3000, createdBy: "person" });
   const before = canvas(original, theirs);
   assert.deepEqual(joinAppVariant(before, original, "d", JOIN), { error: "person" });
-  assert.deepEqual(before.frames.find((frame) => frame.id === "d"), theirs);
+  assert.deepEqual(
+    before.frames.find((frame) => frame.id === "d"),
+    theirs,
+  );
 });
 
 test("5c: joinAppVariant makes a new group of the given id and createdBy around the original and the joined frame when there is none", () => {
   const original = appFrame("a");
   const outside = appFrame("d", { route: "/pricing-v2", x: -2000, y: 900 });
-  const { doc } = joined(joinAppVariant(canvas(original, outside), original, "d", { groupId: "new-group", createdBy: "person" }));
+  const { doc } = joined(
+    joinAppVariant(canvas(original, outside), original, "d", {
+      groupId: "new-group",
+      createdBy: "person",
+    }),
+  );
   const group = doc.frames.find((frame) => frame.id === "new-group")!;
   assert.equal(group.kind, "group");
   assert.equal(group.createdBy, "person");
@@ -191,7 +258,10 @@ test("5c: joinAppVariant makes a new group of the given id and createdBy around 
     assert.equal(member.groupId, "new-group", id);
     assert.ok(inside(group, member), `the group holds ${id}`);
   }
-  assert.equal(doc.frames.find((frame) => frame.id === "d")!.x, original.x + original.w + DESIGN_FRAME_GAP);
+  assert.equal(
+    doc.frames.find((frame) => frame.id === "d")!.x,
+    original.x + original.w + DESIGN_FRAME_GAP,
+  );
 });
 
 test("5c: joining the original to itself, or a frame already in the set, answers joined: false and changes nothing", () => {
@@ -209,10 +279,22 @@ test("5c: joining the original to itself, or a frame already in the set, answers
 
 test("5c: a frame leaving another unlocked group refits that group; leaving a locked group refuses locked-group", () => {
   const original = appFrame("a");
-  const old: DesignFrame = { id: "old", kind: "group", title: "Old", pageId: PAGE, x: 2968, y: 2952, w: 800, h: 400, createdBy: "aiden" };
+  const old: DesignFrame = {
+    id: "old",
+    kind: "group",
+    title: "Old",
+    pageId: PAGE,
+    x: 2968,
+    y: 2952,
+    w: 800,
+    h: 400,
+    createdBy: "aiden",
+  };
   const stays = appFrame("stay", { route: "/about", groupId: "old", x: 3000, y: 3000 });
   const leaving = appFrame("d", { route: "/pricing-v2", groupId: "old", x: 3400, y: 3000 });
-  const { doc } = joined(joinAppVariant(canvas(original, old, stays, leaving), original, "d", JOIN));
+  const { doc } = joined(
+    joinAppVariant(canvas(original, old, stays, leaving), original, "d", JOIN),
+  );
   const refit = doc.frames.find((frame) => frame.id === "old")!;
   // Aiden's group is fitted to the one member left: 32 in from its sides.
   assert.equal(refit.w, stays.w + 64);
@@ -234,7 +316,18 @@ test("5c: a locked original or set group refuses, and the document is unchanged"
   assert.deepEqual(joinAppVariant(lockedDoc, locked, "d", JOIN), { error: "locked" });
   assert.deepEqual(lockedDoc, lockedBefore);
 
-  const group: DesignFrame = { id: "g", kind: "group", title: "G", pageId: PAGE, x: 0, y: 0, w: 1000, h: 600, createdBy: "person", locked: true };
+  const group: DesignFrame = {
+    id: "g",
+    kind: "group",
+    title: "G",
+    pageId: PAGE,
+    x: 0,
+    y: 0,
+    w: 1000,
+    h: 600,
+    createdBy: "person",
+    locked: true,
+  };
   const grouped = appFrame("a", { groupId: "g" });
   const groupDoc = canvas(group, grouped, outside);
   const groupBefore = structuredClone(groupDoc);
@@ -245,11 +338,19 @@ test("5c: a locked original or set group refuses, and the document is unchanged"
 test("5c: on a page one frame below the cap with no set group, the join still fits (the frame already exists)", () => {
   const original = appFrame("a");
   const outside = appFrame("d", { route: "/pricing-v2", x: 3000 });
-  const filler = Array.from({ length: DESIGN_CANVAS_LIMITS.framesPerPage - 3 }, (_, index) => ({ ...appFrame(`f${index}`), x: index * 400, y: 2000 }));
+  const filler = Array.from({ length: DESIGN_CANVAS_LIMITS.framesPerPage - 3 }, (_, index) => ({
+    ...appFrame(`f${index}`),
+    x: index * 400,
+    y: 2000,
+  }));
   const doc = canvas(original, outside, ...filler);
   assert.equal(doc.frames.length, DESIGN_CANVAS_LIMITS.framesPerPage - 1);
   const { doc: next } = joined(joinAppVariant(doc, original, "d", JOIN));
-  assert.equal(next.frames.length, DESIGN_CANVAS_LIMITS.framesPerPage, "only the new group was added");
+  assert.equal(
+    next.frames.length,
+    DESIGN_CANVAS_LIMITS.framesPerPage,
+    "only the new group was added",
+  );
   // A full page has no room for the new group.
   const full = canvas(original, outside, ...filler, { ...appFrame("one-more"), x: 0, y: 4000 });
   assert.deepEqual(joinAppVariant(full, original, "d", JOIN), { error: "page-full" });

@@ -51,6 +51,7 @@
 - [One task from a script (`aiden run`)](../packages/cli/README.md#run-one-task)
 - [CLI durable Bots](cli-durable-bots.md)
 - [Aiden MCP server (Apps using Aiden)](aiden-mcp-server.md)
+- [MCP Apps (interactive tool results)](mcp/mcp-apps.md)
 - [Composio access](composio.md)
 - [Google Antigravity ACP provider](antigravity.md)
 - [Simulator devices](devices.md)

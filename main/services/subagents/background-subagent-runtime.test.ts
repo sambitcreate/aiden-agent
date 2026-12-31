@@ -25,6 +25,7 @@ import {
 } from "./background-subagent-coordinator-v2.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
 import {
+  createBackgroundSubagentReadinessGate,
   createBackgroundSubagentRuntimeV2,
   type BackgroundSubagentLaunchInputV2,
 } from "./background-subagent-runtime-core.js";
@@ -394,9 +395,21 @@ test("runtime registry excludes background children from abortGeneration and has
   // abortGeneration cancels foreground ONLY; background survives
   registry.abortGeneration("gen-1");
   assert.equal(fgChild.agent.signal?.aborted ?? true, true);
-  assert.equal(registry.hasLiveChatChildren("chat-1"), false, "background child does not hold chat turn");
-  assert.equal(registry.hasChatChildren("chat-1"), true, "background child still counted for chat deletion");
-  assert.equal(registry.hasWorkspaceChildren("ws-1"), true, "background child still counted for workspace revoke");
+  assert.equal(
+    registry.hasLiveChatChildren("chat-1"),
+    false,
+    "background child does not hold chat turn",
+  );
+  assert.equal(
+    registry.hasChatChildren("chat-1"),
+    true,
+    "background child still counted for chat deletion",
+  );
+  assert.equal(
+    registry.hasWorkspaceChildren("ws-1"),
+    true,
+    "background child still counted for workspace revoke",
+  );
 
   fgRelease.resolve();
   await fgPrompt;
@@ -507,7 +520,10 @@ test("background lifecycle keeps 8k fullTask in memory, persists <=240 preview, 
 
   const lifecycle = new BackgroundSubagentLifecycleV2(dispatcher.background!, {}, () => ++clock);
   const auth = makeAuthority();
-  const longTask = `Investigate ${"module-details ".repeat(600)}`.slice(0, MAX_BACKGROUND_TASK_CHARS_V2);
+  const longTask = `Investigate ${"module-details ".repeat(600)}`.slice(
+    0,
+    MAX_BACKGROUND_TASK_CHARS_V2,
+  );
   assert.equal(longTask.length, MAX_BACKGROUND_TASK_CHARS_V2);
 
   // Reject >8,000 char tasks fail-closed
@@ -544,10 +560,7 @@ test("background lifecycle keeps 8k fullTask in memory, persists <=240 preview, 
     authorityRevision: auth.authorityRevision,
     expectedRevision: revision,
   });
-  assert.equal(
-    parseBackgroundSubagentManagementRequestV2(chatProof(1)).ownerDocumentId,
-    undefined,
-  );
+  assert.equal(parseBackgroundSubagentManagementRequestV2(chatProof(1)).ownerDocumentId, undefined);
 
   let run = await lifecycle.transition(chatProof(1), "starting", "Starting");
   run = await lifecycle.transition(chatProof(run.snapshot.revision), "running", "Running");
@@ -838,7 +851,11 @@ test("background tool assembly allows read-only depth-1 and fails closed on writ
       currentAuthority: () => readOnlyAuth,
     },
     {
-      webHost: { toolForAuthority: () => { throw new Error("unexpected web"); } },
+      webHost: {
+        toolForAuthority: () => {
+          throw new Error("unexpected web");
+        },
+      },
       mcpHost: {} as never,
     },
   );
@@ -857,7 +874,11 @@ test("background tool assembly allows read-only depth-1 and fails closed on writ
         authority: readOnlyAuth,
       },
       {
-        webHost: { toolForAuthority: () => { throw new Error("unused"); } },
+        webHost: {
+          toolForAuthority: () => {
+            throw new Error("unused");
+          },
+        },
         mcpHost: {} as never,
       },
     ),
@@ -888,7 +909,11 @@ test("background tool assembly allows read-only depth-1 and fails closed on writ
           shellEnabled: true,
         },
         {
-          webHost: { toolForAuthority: () => { throw new Error("unused"); } },
+          webHost: {
+            toolForAuthority: () => {
+              throw new Error("unused");
+            },
+          },
           mcpHost: {} as never,
         },
       ),
@@ -919,7 +944,6 @@ test("foreground persistence wires live steer callback through SubagentControlMa
   const childRunning = deferred();
   const childRelease = deferred();
 
-  let projector!: SubagentEventProjector;
   const persistence = createForegroundSubagentPersistenceV2({
     store: store as never,
     generationId: "gen-fg-1",
@@ -944,7 +968,7 @@ test("foreground persistence wires live steer callback through SubagentControlMa
     now: () => ++clock,
   });
 
-  projector = new SubagentEventProjector({
+  const projector: SubagentEventProjector = new SubagentEventProjector({
     generationId: "gen-fg-1",
     chatId: "chat-fg-1",
     workspaceId: "ws-fg-1",
@@ -993,7 +1017,11 @@ test("foreground persistence wires live steer callback through SubagentControlMa
             prompt: async () => {
               childRunning.resolve();
               await childRelease.promise;
-              return { kind: "completed", finalMessage: assistantMsg(makeModel(), "Done"), attempts: 1 };
+              return {
+                kind: "completed",
+                finalMessage: assistantMsg(makeModel(), "Done"),
+                attempts: 1,
+              };
             },
             steer: (instruction) => {
               receivedSteers.push(instruction);
@@ -1057,14 +1085,20 @@ test("production retry preparation enforces reusableAuthority:false, mints fresh
       control: controls,
       getChat: async (chatId) =>
         chatAvailable
-          ? { id: chatId, workspaceId: "ws-retry-1", providerId: "test-provider", model: "test-model" }
+          ? {
+              id: chatId,
+              workspaceId: "ws-retry-1",
+              providerId: "test-provider",
+              model: "test-model",
+            }
           : null,
-      getWorkspace: async (workspaceId) => ({
-        id: workspaceId,
-        name: "WS",
-        folderPath: "/tmp",
-        permission: workspacePermission,
-      }) as never,
+      getWorkspace: async (workspaceId) =>
+        ({
+          id: workspaceId,
+          name: "WS",
+          folderPath: "/tmp",
+          permission: workspacePermission,
+        }) as never,
       validateWorkspace: async () => {},
       resolveRuntime: async () =>
         makeRuntime(() => {
@@ -1145,18 +1179,14 @@ test("production retry preparation enforces reusableAuthority:false, mints fresh
   assert.ok(receivedAuthority.expiresAt > clock);
 });
 
-
 test("background lifecycle projects >160-char multiline env-bearing warning into snapshot-safe activity without dropping terminalReport or corrupting timed_out", async () => {
   let clock = 5_000;
   const storage = new MemoryFileStorage();
   storage.seed(committedEmptyV2Db());
-  const v2Store = createSubagentRunStoreV2(
-    async () => "/tmp/bg-unsafe-activity-test",
-    {
-      storageFactory: () => storage,
-      now: () => ++clock,
-    },
-  );
+  const v2Store = createSubagentRunStoreV2(async () => "/tmp/bg-unsafe-activity-test", {
+    storageFactory: () => storage,
+    now: () => ++clock,
+  });
   await v2Store.initialize();
 
   const terminalDone = deferred<void>();
@@ -1271,7 +1301,11 @@ test("manageForChat retries across concurrent queued->starting->running revision
     ),
   ]);
 
-  assert.equal(stopOutcome.status, "fulfilled", "stop must succeed despite concurrent revision bumps");
+  assert.equal(
+    stopOutcome.status,
+    "fulfilled",
+    "stop must succeed despite concurrent revision bumps",
+  );
   if (stopOutcome.status === "fulfilled") {
     assert.equal(stopOutcome.value.action, "stop");
   }
@@ -1497,7 +1531,11 @@ test("retry preparation preserves implementer write capability, rejects ACP prov
   });
   assert.ok(preparedNotStarted.registration.snapshot.runId === "run-orphan-check");
   assert.equal(reserveCalls, 0, "reserveRun must be deferred until start()");
-  assert.equal(upserts.length, 0, "upsert must not write orphan records before registration succeeds");
+  assert.equal(
+    upserts.length,
+    0,
+    "upsert must not write orphan records before registration succeeds",
+  );
   assert.equal(releaseCalls, 0);
 
   // 3a + 3c: Live implementer retry retains workspaceWrite=true AND terminalizes cleanly with sanitized markdown/warnings.
@@ -1511,7 +1549,11 @@ test("retry preparation preserves implementer write capability, rejects ACP prov
   await until("retry terminalized in store", () =>
     upserts.some((snap) => snap.runId === retried.snapshot.runId && snap.state === "completed"),
   );
-  assert.equal(implementerAuthority?.capabilities.workspaceWrite, true, "implementer retry must retain workspaceWrite");
+  assert.equal(
+    implementerAuthority?.capabilities.workspaceWrite,
+    true,
+    "implementer retry must retain workspaceWrite",
+  );
   const finalSnap = [...upserts].reverse().find((snap) => snap.runId === retried.snapshot.runId);
   assert.ok(finalSnap);
   assert.equal(finalSnap.state, "completed", "retried run must never stall in running");
@@ -1630,7 +1672,11 @@ test("resumed background runs cannot read or discard an ancestor run's retained 
     { chatId: "chat-wt-iso", workspaceId: "ws-wt-iso" },
     "run-resumed-b",
   );
-  assert.equal(diffTarget.diff, "diff for run-resumed-b", "resumed run must not fall back to ancestor worktree");
+  assert.equal(
+    diffTarget.diff,
+    "diff for run-resumed-b",
+    "resumed run must not fall back to ancestor worktree",
+  );
 
   // Explicitly detached run C carries worktreeOwnerRunId="run-ancestor-wt" with matching branch -> allowed.
   const detachedAuth = makeAuthority({
@@ -1846,7 +1892,11 @@ test("background-retry-resume-v2 wires Full-mode write+shell approval brokers, c
     } as never,
     new AbortController().signal,
   );
-  assert.equal(blockedWrite?.block, true, "write broker must block when live permission drops below full");
+  assert.equal(
+    blockedWrite?.block,
+    true,
+    "write broker must block when live permission drops below full",
+  );
 });
 
 test("foreground discard_worktree synchronizes SubagentControlMainV2 registry revision for subsequent status calls", async () => {
@@ -1913,6 +1963,60 @@ test("foreground discard_worktree synchronizes SubagentControlMainV2 registry re
     { version: 2, action: "status", runId: "run-fg-discard-sync" },
   );
   assert.equal(status.action, "status");
-  assert.equal(status.snapshot.revision, 4, "registry status must reflect bumped post-discard revision");
+  assert.equal(
+    status.snapshot.revision,
+    4,
+    "registry status must reflect bumped post-discard revision",
+  );
   assert.equal(status.snapshot.worktreeSummary?.disposition, "discarded");
+});
+
+test("createBackgroundSubagentReadinessGate retries startup reconciliation after a transient failure and runs once after success", async () => {
+  let installs = 0;
+  let inits = 0;
+  let reconciles = 0;
+  let failNextReconcile = true;
+
+  const gate = createBackgroundSubagentReadinessGate({
+    installControls: () => {
+      installs += 1;
+    },
+    initializeStore: async () => {
+      inits += 1;
+    },
+    reconcileStartup: async () => {
+      reconciles += 1;
+      if (failNextReconcile) {
+        failNextReconcile = false;
+        throw new Error("transient startup reconcile error");
+      }
+    },
+  });
+
+  await assert.rejects(() => gate.ensureReady(), /transient startup reconcile error/u);
+  assert.equal(reconciles, 1);
+
+  // Subsequent caller must retry startup reconciliation rather than skipping it.
+  await gate.ensureReady();
+  assert.equal(reconciles, 2);
+  assert.equal(inits, 2);
+
+  // Once succeeded, later callers reuse the ready promise without re-running reconciliation.
+  await gate.ensureReady();
+  assert.equal(reconciles, 2);
+  assert.equal(inits, 2);
+  assert.equal(installs, 3);
+
+  // Pre-marked startup reconciliation is skipped cleanly.
+  let skippedReconciles = 0;
+  const preReconciled = createBackgroundSubagentReadinessGate({
+    installControls: () => {},
+    initializeStore: async () => {},
+    reconcileStartup: async () => {
+      skippedReconciles += 1;
+    },
+  });
+  preReconciled.noteStartupReconciled();
+  await preReconciled.ensureReady();
+  assert.equal(skippedReconciles, 0);
 });

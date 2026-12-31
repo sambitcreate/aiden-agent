@@ -1,5 +1,3 @@
-/* global Buffer */
-
 import { createServer } from "node:http";
 
 export const SUBAGENT_PACKAGED_SOAK_SCHEMA_VERSION = 1;
@@ -341,7 +339,8 @@ async function readJsonRequest(request) {
   let bytes = 0;
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > MAX_REQUEST_BYTES) throw new Error("Packaged subagent soak request exceeded 4 MiB.");
+    if (bytes > MAX_REQUEST_BYTES)
+      throw new Error("Packaged subagent soak request exceeded 4 MiB.");
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -411,13 +410,13 @@ export async function startSubagentPackagedSoakModel({ capability }) {
         });
         let closed = false;
         const observeAbort = () => {
-          if (closed) return;
+          if (closed || response.writableEnded) return;
           closed = true;
           evidence.childAborts += 1;
           resolveChildAborted();
         };
-        request.once("aborted", observeAbort);
-        response.once("close", observeAbort);
+        if (response.destroyed && !response.writableEnded) observeAbort();
+        else response.once("close", observeAbort);
         return;
       }
 

@@ -1,7 +1,7 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/generation-core/settlement.mjs",
-    "tsCommit": "bdb4b26c6",
+    "tsCommit": "c99113fb0",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures generation-core`."
   },
@@ -5010,8 +5010,11 @@
   ],
   "notificationChannels": [
     "settings:controls-changed",
+    "app:proposals:changed",
     "chat:approvalRules:changed",
     "app:config-externally-changed",
+    "memory:changed",
+    "skills:changed",
     "app:command",
     "app:navigate",
     "app:update-state",
@@ -5019,6 +5022,7 @@
     "assistant-live:event",
     "chat:approval",
     "chat:artifact",
+    "mcp:apps:changed",
     "chat:context-pressure",
     "chat:delta",
     "chat:done",
@@ -5032,6 +5036,8 @@
     "chat:subagent-escalations",
     "chat:subagents",
     "chat:timeline",
+    "chat:timeline-step",
+    "chat:command-output",
     "chat:todo",
     "chat:tool",
     "analytics:sending-changed",

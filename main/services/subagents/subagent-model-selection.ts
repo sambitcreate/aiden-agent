@@ -15,13 +15,14 @@ import type {
 } from "../../../renderer/shared/ipc-settings-usage-contracts.js";
 import type { SubagentModelSelectionSource } from "../../../renderer/shared/subagent-runs.js";
 import { hasExactKeys, isPlainObject } from "../../shared/guards.js";
-import { isValidCustomAgentName } from "./agent-definition-core.js";
+import { isValidCustomAgentName } from "./custom-agent-name.js";
 import { isSubagentRole, type SubagentRole } from "./capability-profile.js";
 import { canDispatchSubagentModel } from "./eligibility.js";
 import {
   parseSubagentModelResponseAliasesLenient,
   parseSubagentModelResponseAliasesStrict,
-} from "./subagent-model-verification.js";
+} from "./subagent-model-response-aliases.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 /** The tool schema lists at most this many models, parent first. */
 export const MAX_SUBAGENT_MODEL_CHOICES = 6;
@@ -105,7 +106,9 @@ export interface SubagentModelToolOptions {
   efforts: readonly GenerationThinkingLevel[];
 }
 
-export function subagentModelKey(candidate: Pick<SubagentModelCandidate, "providerId" | "modelId">): string {
+export function subagentModelKey(
+  candidate: Pick<SubagentModelCandidate, "providerId" | "modelId">,
+): string {
   return `${candidate.providerId}/${candidate.modelId}`;
 }
 
@@ -265,7 +268,9 @@ function parseModelScopeStrict(raw: unknown): SubagentModelScopeSetting {
   const scope: SubagentModelScopeSetting = { mode: raw.mode };
   if (raw.patterns !== undefined) {
     if (!Array.isArray(raw.patterns) || raw.patterns.length > MAX_MODEL_SCOPE_PATTERNS) {
-      throw new Error(`modelScope.patterns must be a list of at most ${MAX_MODEL_SCOPE_PATTERNS} patterns.`);
+      throw new Error(
+        `modelScope.patterns must be a list of at most ${MAX_MODEL_SCOPE_PATTERNS} patterns.`,
+      );
     }
     const deduped: string[] = [];
     const seen = new Set<string>();
@@ -350,7 +355,9 @@ export function parseSubagentModelSettings(value: unknown): SubagentModelSetting
  * Rejects unknown keys, prototype-pollution keys, invalid types, control/bidi
  * chars, and out-of-bounds arrays/maps. Returns `undefined` when empty or `null`.
  */
-export function parseSubagentModelSettingsStrict(value: unknown): SubagentModelSettings | undefined {
+export function parseSubagentModelSettingsStrict(
+  value: unknown,
+): SubagentModelSettings | undefined {
   if (value === null || value === undefined) return undefined;
   if (!isPlainObject(value)) {
     throw new Error("Invalid subagentModels settings payload.");
@@ -518,9 +525,7 @@ export function requestableSubagentModels(policy: SubagentModelPolicy): Subagent
       .filter((candidate) => canDispatchSubagentModel(candidate.providerId))
       .map((candidate) => [subagentModelKey(candidate), candidate]),
   );
-  const sliderKeys = new Set(
-    (policy.sliderModels ?? []).filter(isSubagentModelKey),
-  );
+  const sliderKeys = new Set((policy.sliderModels ?? []).filter(isSubagentModelKey));
   const scope = policy.settings?.modelScope;
   const scopeStrict = scope?.mode === "selected" && scope.strict === true;
 
@@ -582,7 +587,9 @@ export function requestableSubagentModels(policy: SubagentModelPolicy): Subagent
 }
 
 /** Undefined when only the parent model is allowed, so the schema hides both fields. */
-export function subagentModelToolOptions(policy: SubagentModelPolicy): SubagentModelToolOptions | undefined {
+export function subagentModelToolOptions(
+  policy: SubagentModelPolicy,
+): SubagentModelToolOptions | undefined {
   const models = requestableSubagentModels(policy);
   if (
     models.length === 0 ||
@@ -634,16 +641,14 @@ export function planSubagentModel(
     policy.overridesAllowed && request.customAgentName
       ? policy.settings?.customAgents?.[request.customAgentName]
       : undefined;
-  const roleOverride = policy.overridesAllowed
-    ? policy.settings?.roles?.[request.role]
-    : undefined;
+  const roleOverride = policy.overridesAllowed ? policy.settings?.roles?.[request.role] : undefined;
   const role: SubagentModelRoleSetting | undefined =
     customOverride || roleOverride
       ? {
-          ...(customOverride?.model ?? roleOverride?.model
+          ...((customOverride?.model ?? roleOverride?.model)
             ? { model: customOverride?.model ?? roleOverride?.model }
             : {}),
-          ...(customOverride?.effort ?? roleOverride?.effort
+          ...((customOverride?.effort ?? roleOverride?.effort)
             ? { effort: customOverride?.effort ?? roleOverride?.effort }
             : {}),
           ...(customOverride?.locked === true || roleOverride?.locked === true
@@ -651,9 +656,10 @@ export function planSubagentModel(
             : {}),
         }
       : undefined;
-  const roleLabel = customOverride && request.customAgentName
-    ? `custom agent "${request.customAgentName}"`
-    : request.role;
+  const roleLabel =
+    customOverride && request.customAgentName
+      ? `custom agent "${request.customAgentName}"`
+      : request.role;
   const locked = role?.locked === true;
 
   if (request.model !== undefined && !locked) {
@@ -664,7 +670,8 @@ export function planSubagentModel(
         error:
           requestable.length === 0
             ? "No connected models match the configured subagent model scope."
-            : requestable.length < 2 && subagentModelKey(requestable[0]!) === subagentModelKey(policy.parent)
+            : requestable.length < 2 &&
+                subagentModelKey(requestable[0]!) === subagentModelKey(policy.parent)
               ? "Subagent model overrides are not available for this response; omit model to use the current model."
               : `Model ${request.model} is not available for subagents. Available models: ${availableList(requestable)}.`,
       };
@@ -673,7 +680,8 @@ export function planSubagentModel(
   if (request.effort !== undefined && !policy.overridesAllowed) {
     return {
       ok: false,
-      error: "Subagent effort overrides are not available for this response; omit effort to use the current setting.",
+      error:
+        "Subagent effort overrides are not available for this response; omit effort to use the current setting.",
     };
   }
   if (request.effort !== undefined && !locked) {
@@ -686,7 +694,10 @@ export function planSubagentModel(
     }
   }
 
-  const configured = (key: string | undefined, label: string): SubagentModelCandidate | undefined => {
+  const configured = (
+    key: string | undefined,
+    label: string,
+  ): SubagentModelCandidate | undefined => {
     if (key === undefined) return undefined;
     const candidate = connected.get(key);
     if (!candidate) {
@@ -715,7 +726,9 @@ export function planSubagentModel(
       effortSource = "role_locked";
     }
     if (request.model !== undefined || request.effort !== undefined) {
-      warnings.push(`The ${roleLabel} role is locked by settings; requested model and effort were ignored.`);
+      warnings.push(
+        `The ${roleLabel} role is locked by settings; requested model and effort were ignored.`,
+      );
     }
   } else {
     const explicit =
@@ -723,10 +736,10 @@ export function planSubagentModel(
         ? undefined
         : requestable.find((entry) => subagentModelKey(entry) === request.model);
     const configuredModel = policy.overridesAllowed
-      ? configured(role?.model, `Configured ${roleLabel}`) ??
+      ? (configured(role?.model, `Configured ${roleLabel}`) ??
         (role?.model === undefined
           ? configured(policy.settings?.defaultModel, "Configured default")
-          : undefined)
+          : undefined))
       : undefined;
     if (explicit) {
       candidate = explicit;
@@ -736,7 +749,7 @@ export function planSubagentModel(
       modelSource = "configured";
     }
     const configuredEffort = policy.overridesAllowed
-      ? role?.effort ?? policy.settings?.defaultEffort
+      ? (role?.effort ?? policy.settings?.defaultEffort)
       : undefined;
     if (request.effort !== undefined) {
       effort = request.effort;
@@ -755,7 +768,7 @@ export function planSubagentModel(
     if (!matchesModelScope(scope, chosenKey, parentKey, sliderKeys)) {
       return {
         ok: false,
-        error: `Model ${chosenKey} is outside the strict subagent model scope. Update Settings → Subagents → Models & Scope or allow "inherit".`,
+        error: `Model ${chosenKey} is outside the strict subagent model scope. Update ${settingsPathLabel("subagentModels")} or allow "inherit".`,
       };
     }
   }
@@ -767,7 +780,10 @@ export function planSubagentModel(
     // A different model starts from its own default, never the parent's effort.
     effortSource = modelSource;
   }
-  return { ok: true, value: { candidate, modelSource, effort, effortSource, strictEffort, warnings } };
+  return {
+    ok: true,
+    value: { candidate, modelSource, effort, effortSource, strictEffort, warnings },
+  };
 }
 
 /**
@@ -814,7 +830,10 @@ export function finalizeSubagentModel(
       .filter(withinCeiling)
       .sort((left, right) => effortRank(right) - effortRank(left))[0];
     if (!capped) {
-      return { ok: false, error: `${label} has no effort within the subagent ceiling (${ceiling}).` };
+      return {
+        ok: false,
+        error: `${label} has no effort within the subagent ceiling (${ceiling}).`,
+      };
     }
     warnings.push(`Effort ${effort} exceeds the subagent ceiling; using ${capped}.`);
     effort = capped;

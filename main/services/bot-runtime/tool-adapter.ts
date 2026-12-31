@@ -17,7 +17,14 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { EntryRecord, SubmissionRecord, ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
+import type {
+  EntryRecord,
+  SubmissionRecord,
+  ToolExecutionApi,
+  ToolExecutionResult,
+  ToolRegistration,
+} from "@earendil-works/pi-durable";
+import { CommandOutputRedactor } from "../../shared/command-output-redaction.js";
 
 export type DurableTool = ToolRegistration;
 export type ToolReplay = "safe" | "unsafe";
@@ -41,7 +48,7 @@ export interface BotToolCall {
   /** Append a display/bookkeeping entry to the calling conversation. */
   appendEntry(kind: string, data: JsonValue): Promise<void>;
   /** Atomic metadata write using this task's conversation, without reopening a host or scheduling input. */
-  appendEntryOnce?(requestId:string,kind:string,data:JsonValue):Promise<void>;
+  appendEntryOnce?(requestId: string, kind: string, data: JsonValue): Promise<void>;
   /**
    * The tool task's memo: the first `candidate` for `name` is stored and
    * returned on every later call of the same task, including after a restart.
@@ -53,7 +60,7 @@ export interface BotToolCall {
   /**
    * Request ids of the inputs the calling run serves (one per input; `undefined` for one without),
    * when the registry reads them. Preparation may precede this run, so a tool that acts
-   * differently on routine or Telegram runs asks here.
+   * differently on routine runs asks here.
    */
   runRequestIds?(): Promise<readonly (string | undefined)[]>;
 }
@@ -61,7 +68,12 @@ export interface BotToolCall {
 export interface AdaptOptions {
   assertRunActive?(api: ToolExecutionApi, context: Context): Promise<void>;
   prepareExecution?(api: ToolExecutionApi, context: Context, args: unknown): Promise<void>;
-  admitEffect?<T>(api: ToolExecutionApi, context: Context, args: unknown, start: () => Promise<T>): Promise<BotEffectAdmission<T>>;
+  admitEffect?<T>(
+    api: ToolExecutionApi,
+    context: Context,
+    args: unknown,
+    start: () => Promise<T>,
+  ): Promise<BotEffectAdmission<T>>;
   reauthorize?(api: ToolExecutionApi, context: Context, args: unknown): Promise<void>;
   settled?(api: ToolExecutionApi): void;
   replay: ToolReplay;
@@ -74,11 +86,21 @@ export interface AdaptOptions {
 
 const ENTRY_PAGE = 500;
 
-function callApi(api: ToolExecutionApi, context: Context, signal: AbortSignal, opts: AdaptOptions, args: unknown): BotToolCall {
+function callApi(
+  api: ToolExecutionApi,
+  context: Context,
+  signal: AbortSignal,
+  opts: AdaptOptions,
+  args: unknown,
+): BotToolCall {
   const runRequestIds = opts.runRequestIds;
   return {
-    ...(opts.assertRunActive ? {assertRunActive: () => opts.assertRunActive!(api, context)} : {}),
-    ...(opts.admitEffect ? { admitEffect: <T>(start: () => Promise<T>) => opts.admitEffect!(api, context, args, start) } : {}),
+    ...(opts.assertRunActive ? { assertRunActive: () => opts.assertRunActive!(api, context) } : {}),
+    ...(opts.admitEffect
+      ? {
+          admitEffect: <T>(start: () => Promise<T>) => opts.admitEffect!(api, context, args, start),
+        }
+      : {}),
     ...(opts.reauthorize ? { reauthorize: () => opts.reauthorize!(api, context, args) } : {}),
     ...(runRequestIds === undefined ? {} : { runRequestIds: () => runRequestIds(api, context) }),
     ...(opts.runInputIds ? { runInputIds: () => opts.runInputIds!(api, context) } : {}),
@@ -91,18 +113,40 @@ function callApi(api: ToolExecutionApi, context: Context, signal: AbortSignal, o
         const entries: EntryRecord[] = [];
         let cursor: Parameters<typeof tx.scanEntries>[2];
         do {
-          const page = await tx.scanEntries({ conversationId: api.conversationId }, ENTRY_PAGE, cursor);
+          const page = await tx.scanEntries(
+            { conversationId: api.conversationId },
+            ENTRY_PAGE,
+            cursor,
+          );
           entries.push(...page.items);
           cursor = page.next;
         } while (cursor !== undefined);
         return entries;
       }, context),
     submissions: (requestIds) =>
-      api.commit((tx) => Promise.all(requestIds.map((requestId) => tx.submissionByRequest(api.conversationId, requestId))), context),
+      api.commit(
+        (tx) =>
+          Promise.all(
+            requestIds.map((requestId) => tx.submissionByRequest(api.conversationId, requestId)),
+          ),
+        context,
+      ),
     appendEntry: async (kind, data) => {
       await api.commit((tx) => tx.appendEntry(api.conversationId, { kind, data }), context);
     },
-    appendEntryOnce: async (requestId,kind,data) => {await api.commit(async tx=>{if(await tx.submissionByRequest(api.conversationId,requestId))return;const submission=await tx.createSubmission({conversationId:api.conversationId,requestId,type:"write",status:"queued"}),entry=await tx.appendEntry(api.conversationId,{kind,data});await tx.placeSubmission(submission.id,entry.id);},context);},
+    appendEntryOnce: async (requestId, kind, data) => {
+      await api.commit(async (tx) => {
+        if (await tx.submissionByRequest(api.conversationId, requestId)) return;
+        const submission = await tx.createSubmission({
+            conversationId: api.conversationId,
+            requestId,
+            type: "write",
+            status: "queued",
+          }),
+          entry = await tx.appendEntry(api.conversationId, { kind, data });
+        await tx.placeSubmission(submission.id, entry.id);
+      }, context);
+    },
     memo: (name, candidate) => api.memo(name, candidate, context),
   };
 }
@@ -139,14 +183,41 @@ function linkedSignal(context: Context): { signal: AbortSignal; dispose(): void 
   return { signal: controller.signal, dispose: () => parent.removeEventListener("abort", onAbort) };
 }
 
+function commandOutputChunk(details: unknown): { text: string; redacted: boolean } | undefined {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+  const record = details as Record<string, unknown>;
+  if (record.kind !== "command_output_chunk" || typeof record.text !== "string") return undefined;
+  return { text: record.text, redacted: record.redacted === true };
+}
+
 /**
- * Forward `onUpdate` snapshots as appended output. Aiden tools report the
- * whole partial result each time, so only the new suffix is appended; a
- * snapshot that does not extend the previous one starts a new line.
+ * Forward `onUpdate` updates as appended output.
+ *
+ * Most Aiden tools report cumulative partial snapshots, so only the new suffix
+ * is appended (starting a new line if a snapshot does not extend the previous
+ * one). `run_command` emits incremental `command_output_chunk` deltas, which
+ * are redacted (unless already stamped `redacted: true` upstream) and appended
+ * verbatim without synthetic newlines or per-chunk `api.details()` writes.
  */
 function createUpdateForwarder(api: ToolExecutionApi, context: Context) {
   let shown = "";
+  let chunkRedactor: CommandOutputRedactor | null = null;
   return (partial: AgentToolResult<unknown>) => {
+    const chunk = commandOutputChunk(partial.details);
+    if (chunk !== undefined) {
+      if (chunk.text.length > 0) {
+        if (chunk.redacted) {
+          api.output(chunk.text);
+        } else {
+          chunkRedactor ??= new CommandOutputRedactor();
+          const redacted = chunkRedactor.push(chunk.text);
+          if (redacted.kind !== "noop" && redacted.text.length > 0) {
+            api.output(redacted.text);
+          }
+        }
+      }
+      return;
+    }
     const text = textOf(partial);
     if (text.length > 0 && text !== shown) {
       if (text.startsWith(shown)) {
@@ -175,7 +246,12 @@ export function adaptAidenTool(tool: AgentTool, opts: AdaptOptions): DurableTool
         await opts.prepareExecution?.(api, context, args);
         const target = opts.bind ? opts.bind(callApi(api, context, signal, opts, args)) : tool;
         await opts.assertRunActive?.(api, context);
-        const result = await target.execute(api.callId, args, signal, createUpdateForwarder(api, context));
+        const result = await target.execute(
+          api.callId,
+          args,
+          signal,
+          createUpdateForwarder(api, context),
+        );
         const details = toJson(result.details);
         return {
           output: result.content,

@@ -417,6 +417,7 @@ async fn a_cached_summary_extends_the_parents_last_request_at_short_retention() 
     assert!(after[0].carries("List the workspace files."), "the next request reads the summary");
 }
 
+/// ts: asks the summary to cover the latest messages only when their tail was cut short
 /// rust-only: main's "asks the summary to cover the latest messages only when their tail was cut
 /// short". The last turn is about ten tokens: over the first tail limit, within the second.
 #[tokio::test]
@@ -1150,7 +1151,7 @@ async fn deleting_the_chat_aborts_its_background_summary() {
     assert!(!chat_compaction_precomputes().has(chat));
 }
 
-/// rust-only: v0.75.0: cachedPrefixSummaryInstruction instructs preserving the user's reply language
+/// ts: cachedPrefixSummaryInstruction instructs preserving the user's reply language
 /// (pi-compaction-core.ts:231, 254)
 #[test]
 fn the_summary_instruction_keeps_the_reply_language() {

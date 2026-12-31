@@ -26,6 +26,6 @@ export function secureStorageIsSafe(
 
 export function secureStorageUnavailableMessage(platform: NodeJS.Platform): string {
   return platform === "linux"
-    ? "Secure storage is unavailable. Start or unlock GNOME Keyring, KWallet, or another Secret Service provider, then restart Aiden."
+    ? "Secure storage is unavailable. Start or unlock GNOME Keyring (libsecret), KWallet, or another Secret Service provider, then restart Aiden. On Hyprland or other tiling Wayland compositors, ensure gnome-keyring-daemon is running on your session D-Bus (or launch with --password-store=gnome-libsecret)."
     : "Secure storage is unavailable on this system.";
 }

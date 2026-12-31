@@ -3,8 +3,7 @@
 //! The pool that file reads wait in, and the v0.75 cases for `foreground-read-scope.ts` (#1171):
 //! file and image reads stop after their time, wait for a place, and one stuck read holds up only
 //! its own owner. The TS cases mock `fs.promises.open`; here `ReadScope::before_read` holds the
-//! read, or a named pipe nobody writes to, which is a file that really does not open. The titles
-//! after "v0.75:" are main's; that file is older on this branch, so they are not `/// ts:` yet.
+//! read, or a named pipe nobody writes to, which is a file that really does not open.
 
 use std::fs;
 use std::path::Path;
@@ -252,7 +251,7 @@ fn foreground_cleanup_failures_quarantine_admission_and_undefined_failures_still
     assert_eq!(fresh.run(None, None, |_| Ok("ok".to_owned()), || Ok("timeout".to_owned())).unwrap(), "ok");
 }
 
-/// v0.75: ForegroundReadOperations queues 12 concurrent reads cleanly with bounded peak concurrency and immediate abort-while-queued
+/// ts: ForegroundReadOperations queues 12 concurrent reads cleanly with bounded peak concurrency and immediate abort-while-queued
 #[test]
 fn foreground_reads_queue_twelve_concurrent_reads_with_bounded_peak_concurrency() {
     let pool = ForegroundReadOperations::new(4);
@@ -344,7 +343,7 @@ fn waiting_reads_are_served_in_order_and_time_out_in_the_queue() {
     assert_eq!(*order.lock().unwrap(), [0, 1, 2]);
 }
 
-/// v0.75: ForegroundReadOperations fences stalled owners, isolates other owners, and retains fence on cleanup error
+/// ts: ForegroundReadOperations fences stalled owners, isolates other owners, and retains fence on cleanup error
 #[test]
 fn foreground_reads_fence_stalled_owners_and_retain_the_fence_on_a_cleanup_error() {
     let pool = ForegroundReadOperations::new(2);
@@ -461,7 +460,7 @@ fn waiting_reads_are_refused_when_their_owner_stalls_or_every_place_is_lost() {
     assert!(waiting.join().unwrap().unwrap_err().message.contains("operations are busy"));
 }
 
-/// v0.75: ForegroundReadOperations does not fence an owner when a queued read is aborted before starting
+/// ts: ForegroundReadOperations does not fence an owner when a queued read is aborted before starting
 #[test]
 fn a_read_cancelled_while_it_waits_does_not_fence_its_owner() {
     let pool = ForegroundReadOperations::new(1);
@@ -496,7 +495,7 @@ fn open_pipe(pipe: &Path) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || drop(fs::File::open(&pipe)))
 }
 
-/// v0.75: parent and subagent read_file enforce read timeout, Stop abort, FD cleanup, and cross-owner isolation
+/// ts: parent and subagent read_file enforce read timeout, Stop abort, FD cleanup, and cross-owner isolation
 #[test]
 fn parent_and_subagent_read_file_stop_after_their_time_and_hold_up_only_their_owner() {
     assert_eq!((READ_FILE_TIMEOUT, FOREGROUND_LIMIT), (Duration::from_secs(60), 16));

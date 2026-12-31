@@ -387,6 +387,7 @@ async fn a_scheduled_run_does_not_store_the_key_its_provider_repeats() {
     assert_eq!(tasks[0]["lastError"], run["error"], "{tasks}");
 }
 
+/// ts: runScheduledInference protects the CLI hook store for direct callers and cliHooksRoot normalizes relative paths
 /// Main #1095: with no daemon, `aiden schedule run` and a direct scheduled run both keep agent file
 /// tools out of the CLI's hook store, even in a full-access workspace that contains it.
 #[tokio::test]

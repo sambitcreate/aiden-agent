@@ -36,7 +36,11 @@ import {
 } from "./web-search-provider-registry.js";
 import { WebSearchError } from "./web-search-core.js";
 import type { WebSearchAdapterRequest, WebSearchFetch } from "./web-search-provider-registry.js";
-import { adapterTestSupport, fixture, oversizedStreamResponse } from "./web-search-adapter-test-support.js";
+import {
+  adapterTestSupport,
+  fixture,
+  oversizedStreamResponse,
+} from "./web-search-adapter-test-support.js";
 
 const PRIVATE_KEY = "wave1-ai-private-key-1f4a9c";
 const PRIVATE_BODY = "WAVE1_AI_PRIVATE_UPSTREAM_BODY_1f4a9c";
@@ -51,7 +55,12 @@ const request = (
   credential?: string,
   signal?: AbortSignal,
 ): WebSearchAdapterRequest =>
-  createAdapterRequest({ query: "current provider documentation", credentialMode, credential, signal });
+  createAdapterRequest({
+    query: "current provider documentation",
+    credentialMode,
+    credential,
+    signal,
+  });
 
 test("Parallel MCP builder uses the fixed hosted endpoint and optional bearer auth", () => {
   const anonymous = buildParallelMcpRequest("  current Parallel docs  ", 2, {

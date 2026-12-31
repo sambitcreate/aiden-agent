@@ -85,7 +85,7 @@ fn sends_model_changes_renames_opens_read_markers_and_deletes_read_zero_stored_i
     }
 }
 
-/// rust-only: #1161: chats:takeBackUserMessage rolls back a trailing user message and ignores non-trailing ones
+/// ts: chats:takeBackUserMessage rolls back a trailing user message and ignores non-trailing ones
 #[test]
 fn a_trailing_prompt_is_taken_back_once_and_only_by_the_live_document() {
     let dir = tempfile::tempdir().unwrap();

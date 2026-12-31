@@ -3,7 +3,7 @@
  * listens over IPC only while a chat or Bot that shows waits is mounted.
  */
 import * as React from "react";
-import { usageLimitsApi } from "./ipc";
+import { usageLimitsApi } from "./ipc-settings";
 import { createSharedSnapshot } from "./shared-snapshot";
 import { usageLimitWaitFor, type UsageLimitWaitView } from "../shared/usage-limits";
 
@@ -30,7 +30,10 @@ export function useUsageLimitWait(
 }
 
 /** Retry now for one chat or Bot. Resolves to false when it was tried in the last 30 seconds. */
-export function retryUsageLimitNow(ownerKind: UsageLimitWaitView["ownerKind"], ownerId: string): Promise<boolean> {
+export function retryUsageLimitNow(
+  ownerKind: UsageLimitWaitView["ownerKind"],
+  ownerId: string,
+): Promise<boolean> {
   return usageLimitsApi.retryNow(ownerKind, ownerId).catch(() => false);
 }
 

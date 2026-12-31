@@ -29,8 +29,8 @@
     ],
     "reason": "Ported 100% of 174 TS tests and all 34 designCanvas:* IPC handlers to aiden-design-canvas::canvas_tools::handlers",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "69daf74672138d0aabd81bda34a1b11f30b334d05caed605d0a1897252af724b"
+      "commit": "c99113fb02",
+      "sha256": "0688e28dd26ff6faf900e71a4a51abb99efce3bff0a1d3200870aa59519f4819"
     }
   },
   {
@@ -44,9 +44,47 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_bridge_main.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "32fdc7dbbf8c958efd6675a0c075d0a695afd367b11af10d6636e705ad0976e1"
-    }
+      "commit": "c99113fb02",
+      "sha256": "c4068218d88586b538515263c1cb830a08b45b84c3d7b6565d56381551e9c0aa"
+    },
+    "excludedCases": [
+      {
+        "title": "a rejected lazy bridge source load is swallowed and does not throw",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "first admitted app frame loads bridge source lazily, then subsequent commits inject synchronously",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "in-flight bridge source load aborts on navigation and next document injects synchronously with a fresh nonce",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "in-flight bridge source load cancels if disposed, destroyed, unregistered, origin-changed, or errored",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "in-flight bridge source load remains cancelled even after >512 other frames navigate",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "non-app frames and HTTP error frames never trigger lazy bridge source loading",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-bridge-source.test.ts",
@@ -59,8 +97,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_bridge_source.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "78d2ceb89793efb4409424ca19983e2716128b8e4328e49dbdb6309f4297f8d6"
+      "commit": "c99113fb02",
+      "sha256": "a9b246c9a4257ea74acb82039d9ad74047bd0d69ed900a459a017d4f55cded01"
     }
   },
   {
@@ -74,8 +112,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_export_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "113e01da749796819f99d3a235df45f56f435637f67826616c4c3efa2047cff3"
+      "commit": "c99113fb02",
+      "sha256": "b282f447bdbcd3f83ccfd7969ec867476c7e779980a8dbe984135284c1a21fce"
     }
   },
   {
@@ -89,8 +127,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_errors.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "0ccf148cebfdf7e3e77e36212348f431c242a924f8bbe9be8a9174cc22a76faf"
+      "commit": "c99113fb02",
+      "sha256": "14fa4d9005be51ee7c5453f6be859f00441be895315f9157f7bcea8a2ee02dea"
     }
   },
   {
@@ -104,8 +142,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_guard.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d675526b1ed0e9dbec184a2a4bfd80135a4fda403f1bd0e4dcd274188726ae90"
+      "commit": "c99113fb02",
+      "sha256": "ac1edbf8c28e2a2da591da16b720a376e9d5d30c667b5dbb67a54bc757a311a4"
     }
   },
   {
@@ -119,8 +157,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_registry.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4beb60863c0f037173cdb024686c1dfe8fcc7a5ecab2f772046813347ce6b79c"
+      "commit": "c99113fb02",
+      "sha256": "d373bb86138731daf3a375fce3d0cf009810e6985027e3f65f9a4fc0a72508fd"
     }
   },
   {
@@ -134,8 +172,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_switches.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "f7c59ef642c04c2e66a54b9e4aac6798bca7be454859274b8c90f084f90ab263"
+      "commit": "c99113fb02",
+      "sha256": "f7749c99d3447f63914d9bc6b1f5940f1d799a0eea9ffd21f2ba260c2ad04341"
     }
   },
   {
@@ -149,8 +187,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_inspect_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "3b5a4924e4b1406d0b561d03b27b95e15920ff2685964e432c9032a8bce909a8"
+      "commit": "c99113fb02",
+      "sha256": "e1b750c0f62851adc654a391f41049df0d7e3c5e62ed3ac4675442630cde74a8"
     }
   },
   {
@@ -164,8 +202,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_inspect.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "8757b5bdc57cd9a781958c35e0ceb6b50d2f6344daca44801588e30d1be1136f"
+      "commit": "c99113fb02",
+      "sha256": "a9496708f268b8634862e642d684831a7b4a3346a7158ac22af950970927a6f9"
     }
   },
   {
@@ -179,8 +217,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_network_main.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "683baccd54ae3af7f95c3d1ea57b412c29768d761c7d5c6b509cfaf3e20b30c7"
+      "commit": "c99113fb02",
+      "sha256": "2bc5126bc1492b073ac041865d685b6b7d9e919df64abffddca63dc0582fd537"
     }
   },
   {
@@ -194,8 +232,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_network_policy.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "50e879021f8aaccb0feff9c0bdb38b67528e2d1f9fa77e6b568d6c925f4ade73"
+      "commit": "c99113fb02",
+      "sha256": "1065ccdf88bec9ac8f29e12386545d24b7379a3ce4e600eddbcf6d8df03ff413"
     }
   },
   {
@@ -209,8 +247,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_save_watch.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "3299f68a48b96b826d0c391f409e47cb2299a4b9d52b8feaa54962d1ad26135a"
+      "commit": "c99113fb02",
+      "sha256": "bc8e58f7d15ab3e0725d5c67c311794201f45021998f264eed6ce76947053b98"
     }
   },
   {
@@ -224,8 +262,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/app_sw_origins.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "f14e1d433c54b3668ca00cd923616c0399f6dea9893c0a1184c7161c6ceb4166"
+      "commit": "c99113fb02",
+      "sha256": "54db9c7ecaa09dcb359cf6a20f7a22351595b80fc1491fbf82e911de89240ae4"
     }
   },
   {
@@ -239,8 +277,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/element_source.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "7af532d7785b190ca5b00ca0c8c3eec783c609923dfc52a1882dc4dbd8e3b0a1"
+      "commit": "c99113fb02",
+      "sha256": "f238bc05a23bef14d965eb2f6943fe958edf72877f6e18febdd4995980cb9b3e"
     }
   },
   {
@@ -254,8 +292,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/react_source_walk.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "7b456165fa1b788952f45516348893403a8c22f98fff0ef021f185bb894ac169"
+      "commit": "c99113fb02",
+      "sha256": "c7574ea7c3a9373a2af96c6edb5e3a08efb07800e9d9c4da28e13fed35804bca"
     }
   },
   {
@@ -269,8 +307,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/running_app_origin.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "57fd745b7dbd6e44166062f543512c9433db088863328aeb55cf2d35acc07702"
+      "commit": "c99113fb02",
+      "sha256": "939317828effe5a8d99ee1bc969a534e1485085e70d5d7cba2432b97f208f839"
     }
   },
   {
@@ -284,8 +322,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/scan_core_source.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "cfccfca01fa8577dd6261bb96fd88b2963b105d8c36a7667a6321bba39f170f7"
+      "commit": "c99113fb02",
+      "sha256": "37c5432619c0c03c5e99a2cfccfb7465541f0b1d525e7e5a86125078fadb915e"
     }
   },
   {
@@ -299,8 +337,8 @@
       "rust/crates/aiden-design-canvas/tests/app_frames/tokens_core_source.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "7a351e3b05dc1ffd7b3a3c1ae7598e5b3a03865b48f0a24864e16f4a164e8213"
+      "commit": "c99113fb02",
+      "sha256": "9e0a58b593f75f97f4e565a31e05a7a4e80377127d067117f8d4c92459060fa4"
     }
   },
   {
@@ -315,8 +353,8 @@
     ],
     "reason": "Ported 100% of 1 TS test and production design_picker_apps/design_app_label behavior to aiden-design-canvas::canvas_tools::app_labels",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "90c3d7092ed805b9340ec2252dc633feaa9417df4427a1c48ddcb89eeca8c2ad"
+      "commit": "c99113fb02",
+      "sha256": "721a640aeebac4557b7a86d251bdb0755e8224039c91190d6c061b270962feca"
     }
   },
   {
@@ -331,8 +369,8 @@
     ],
     "reason": "Ported 100% of 40 TS tests and production PageFileLedger, lock_all_with, and rollback_while_locked behavior to aiden-design-canvas::canvas_tools::app_page_ledger",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "df98f5f90f1db9fae1225975103fa3e52585a25d28578d8f6c6e167befbe066f"
+      "commit": "c99113fb02",
+      "sha256": "9ab0ca940eaa4fe239b810a8d1cc1e04bf1aa026ece65097bb1557a0bc53219b"
     }
   },
   {
@@ -346,8 +384,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_adopt_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "bf950d1692beb18fb815051431d7b481e083f4d91584578857582b0382165dfe"
+      "commit": "c99113fb02",
+      "sha256": "0715a5745af3af82711e8356b2d7555fb79e69cdfaf89c5c83db6c3299af96d6"
     }
   },
   {
@@ -364,8 +402,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_attach_process.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "039d4304f9f4b516e56b7f92256b7ca23e1ca58ddeb23cae60f70d6dc75aa633"
+      "commit": "c99113fb02",
+      "sha256": "c077adeffd4ceb6e7fbb8b8589c1330533b2df334d64ead17ac94f566fa8166f"
     }
   },
   {
@@ -379,8 +417,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_attach.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "b4bf2385e05dd80ca57fc72f053001e03f76db323a6794565863fa53856d31fb"
+      "commit": "c99113fb02",
+      "sha256": "292c17a6db59b891dc70ff530f09f17a0ffb1f6cf28fda999be6855937f08466"
     }
   },
   {
@@ -394,8 +432,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_consent.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "09d7aa3929b242d1ccca92350ee026ce54e0d280fb092bc9c05f870e6e12f032"
+      "commit": "c99113fb02",
+      "sha256": "f0537c616206d11b8c0c65093109ba06a561bf63ed5e0b3b2bbd59f1814e247d"
     }
   },
   {
@@ -409,8 +447,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_detect.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "3e84216378306b935cca25990ef537fa8757274be1c6b2a9b5dcff603042c833"
+      "commit": "c99113fb02",
+      "sha256": "4637f41af0f26b9bef736bf073b6bdc924b72446b35ad210b543d83ff023d2b5"
     }
   },
   {
@@ -424,8 +462,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_fingerprint.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "4b1f3006591fcad91e7cf8c25ace09cd9fecb9a69dc3176ea458701d9bc58f31"
+      "commit": "c99113fb02",
+      "sha256": "db5d06dc4b582cd28d5e66a857688ab84ee8aeb7883e34f7446c94b121db164a"
     }
   },
   {
@@ -439,8 +477,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_launch_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "ca49f938c52eb245661ed705f43dba99132bf8bc44ecbdeb15058fb49e7a4cf6"
+      "commit": "c99113fb02",
+      "sha256": "8c8e233f732bc6d9984ad0c9a6be02ed2a3b0b72c2e6b7f3dde3aa1978c35a4c"
     }
   },
   {
@@ -454,9 +492,23 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_page_files_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "7f589d3f7d8f38030bfc05f22663838a0c2d446f37e9585edd24f2f95da58a2b"
+      "commit": "c99113fb02",
+      "sha256": "cbcf82f2a4df2c6ab5946df3417c60ac8113d06564604e351e04d1fb2cc41dd8"
     }
+  },
+  {
+    "ts": "main/services/design-canvas/app-server/app-page-files-darwin.test.ts",
+    "area": "design-mode",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_design_canvas::app_server_a::app_page_files::check_absent_case_insensitive_volume",
+      "aiden_design_canvas::app_server_a::app_page_files::rewrite_macos_unsearchable_folder_answers_io"
+    ]
   },
   {
     "ts": "main/services/design-canvas/app-server/app-page-files.test.ts",
@@ -469,8 +521,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_page_files.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "4ae1f5a227e87236b3f4137606f1a760c1f7402f8c773e0dca4258c3e7d0cffc"
+      "commit": "c99113fb02",
+      "sha256": "15dc86908149d8fc3e3d0f154d876a30155001510a238ad540ad31630924669e"
     }
   },
   {
@@ -499,8 +551,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_records.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "684f25f8331a1e35512d86557411d06029783723faf9cef54da50fc66c801885"
+      "commit": "c99113fb02",
+      "sha256": "57430e286e44ba9fad5e4c651bb796b905f9006842c9c87db97a5bb5feae1960"
     }
   },
   {
@@ -514,8 +566,8 @@
       "rust/crates/aiden-design-canvas/tests/app_server_a/app_routes_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "58c52de0c3aefbdfb60c0355f05f9c82b842ea1833bb5029b0a98bb2a11243d6"
+      "commit": "c99113fb02",
+      "sha256": "656654b051fab3f4c72e59170e6be67122c9a49ae6f70eac12e726b0f95fea74"
     }
   },
   {
@@ -530,8 +582,8 @@
     ],
     "reason": "Ported 100% of 16 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "cbdfc9139adfb4b529871866edfdf5c7284bd021b7b510c66d6c9425fa9b5854"
+      "commit": "c99113fb02",
+      "sha256": "dc25debb555676ecaf7f2c21b4576e06df9c73dd1a72191946990aa0bcfe8dd5"
     }
   },
   {
@@ -546,8 +598,8 @@
     ],
     "reason": "Ported 100% of 46 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4ff38bfa42941b6ccfe6d9582fe2b7a01b2513293c345d47c1ce2d444cc25b80"
+      "commit": "c99113fb02",
+      "sha256": "1992060736db1ebdea1b63494e6cdd28b659aef1621bf69cae58267916f5492a"
     }
   },
   {
@@ -562,8 +614,8 @@
     ],
     "reason": "Ported 100% of 139 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "141033d54f6c96b4c39341a3103d7aa2a38b6451a9d348f0373b2ea7534a81e4"
+      "commit": "c99113fb02",
+      "sha256": "4aa055a5c53b464d7534737ebbaed04ff47ee83bbc993688cfd3a6db7416174a"
     }
   },
   {
@@ -581,8 +633,8 @@
     ],
     "reason": "Ported 100% of 15 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "18a71cc1cdf1f793cddb9b35d820fe1aa6fc9d2050fb0d8f8fc05b416fa20551"
+      "commit": "c99113fb02",
+      "sha256": "e07e79b7f2276df5cbaecf549af312e3d361c3c655bd22ee45aa4410fd3e355d"
     }
   },
   {
@@ -597,8 +649,8 @@
     ],
     "reason": "Ported 100% of 37 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "98b15ee19e558da5f753dbc8f0f7322d1816c57490c30231083d2ee5812ff073"
+      "commit": "c99113fb02",
+      "sha256": "21f90b660e56608448a4913cc1ae48d2dd8811ab20684ce806a4ac066a82e754"
     }
   },
   {
@@ -613,8 +665,8 @@
     ],
     "reason": "Ported 100% of 11 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6db4036cbf2b43f237f90d37d39480beeb55d70904a6f67678aeab3570cd2b47"
+      "commit": "c99113fb02",
+      "sha256": "aaeee3f039d616cb42794f72114ce151d1e112a8e1ba89eff281e8f44ceddb71"
     }
   },
   {
@@ -629,8 +681,8 @@
     ],
     "reason": "Ported 100% of 25 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c31f0ec5a5167cdcaa1f14b83afdd9c69fdc74e036651be02d8e1a36f134c6ab"
+      "commit": "c99113fb02",
+      "sha256": "0b940ca3e3e6c790e3c5009cd2225eb10c8e56fc97449f5677240867b75b2fda"
     }
   },
   {
@@ -645,8 +697,8 @@
     ],
     "reason": "Ported 100% of 9 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "f97cf36f81ffea54f0446652bfb2d66646d4196ef0df121e03a1a066ada4bc6d"
+      "commit": "c99113fb02",
+      "sha256": "ec28d76dbdde97270c85a3770aa5294979a3ce4b10308f403941d8ce37ea3946"
     }
   },
   {
@@ -661,8 +713,8 @@
     ],
     "reason": "Ported 100% of 19 TS tests and production behavior to aiden-design-canvas::app_server_b",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b0779eeeff3be0d0403e1f0f74e16a6ab5ec2851e172d40983e7f12e79a25b96"
+      "commit": "c99113fb02",
+      "sha256": "b20047c47ad195fec9e06341f1d23c42b731c2e99a5cb4c5fd3b6cdb0e8a8371"
     }
   },
   {
@@ -693,8 +745,8 @@
     ],
     "reason": "Ported 100% of 13 TS tests and production place_artifact_on_canvas and place_images_on_canvas behavior to aiden-design-canvas::canvas_tools::artifact_frames",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4624f2fdf6615576c92896310c26a08f7c7737d4f1301e70fe962bba95cbb569"
+      "commit": "c99113fb02",
+      "sha256": "dda4f7cbf2b5c6df9d9efc7926d83c42110099e3e2aeabff51558e1320d9c73a"
     }
   },
   {
@@ -709,8 +761,8 @@
     ],
     "reason": "Ported 100% of 19 TS tests and production iframe design bridge behavior to aiden-design-canvas::canvas_tools::bridge_source",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "41bd5c536f3ba8786c387af0a2f1e77c16d2700f61611394adf11c49aaf2fdf9"
+      "commit": "c99113fb02",
+      "sha256": "49c95567adda3477700ea024545d242c6f983535fded71ab6e8e10981dfcc5ef"
     }
   },
   {
@@ -725,8 +777,8 @@
     ],
     "reason": "Ported canvas-config parser, confined reader, atomic CAS writer, and all 25 TS tests to aiden-design-canvas::canvas_store::canvas_config (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "2545592cc0bdd60b084374f3cb5b6a1d0beccc65f2f93b413ff2d5f279bcb2f7"
+      "commit": "c99113fb02",
+      "sha256": "689fc9909264bbf58cdd0eef87a0e6ad56e72c8a2d478ccbd58b1db77e2dbf4c"
     }
   },
   {
@@ -741,8 +793,8 @@
     ],
     "reason": "Ported DesignCanvasSnapshots and all 2 TS tests to aiden-design-canvas::canvas_store::canvas_snapshots (v0.6). Reached since A2-17.2 (2026-12-25): canvas_read asks the window for its picture (design/canvas_snapshot.rs), e2e design_canvas/canvas_read.rs.",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "66d613ead57625cc23b8ca417974988d940ee9ab30212b6da7bc81476802e465"
+      "commit": "c99113fb02",
+      "sha256": "6510a011ca33b127f93e3064a18c24fe82c180ddf2f7addd9c123c027c30228c"
     }
   },
   {
@@ -759,8 +811,8 @@
     ],
     "reason": "Ported 100% of 142 TS tests and all 12 production design canvas agent tools to aiden-design-canvas::canvas_tools::tools",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "ee12b4602b29f8afc26e69d4966927e2ce9b5c0d67572b1759de155b9c2d4417"
+      "commit": "c99113fb02",
+      "sha256": "fa1b00a4859a8cfe2498d1447a5ca98e8bcee649d675b2b14052d5b1890875d7"
     }
   },
   {
@@ -775,8 +827,8 @@
     ],
     "reason": "Ported DesignCanvasCarryService (implementing aiden_chats::application::design::DesignCanvasCarry) and all 7 TS tests to aiden-design-canvas::canvas_store::carry (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d4e8056d79c454c054fd69ad40a201caedcc2f86b4ab07290894af276c17efc7"
+      "commit": "c99113fb02",
+      "sha256": "48ad0f23239755906202e2bc95ba58267d2b486230c51fc51497d150b9851797"
     }
   },
   {
@@ -791,8 +843,8 @@
     ],
     "reason": "Ported DesignChatCleanupService, DesignDeletedChatCanvasRecovery, DesignWorkspaceCleanupService (implementing DesignChatCleanup and DeletedChatCanvasRecovery) and all 4 TS tests to aiden-design-canvas::canvas_store::cleanup (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "aa0a456f792698092bdce90b90df9c2847d946ac6093b3cff59867eec2a48722"
+      "commit": "c99113fb02",
+      "sha256": "6377d93881ff830187953da903132603cb014b7483e1f0dfe3e0079ddeb8288b"
     }
   },
   {
@@ -807,8 +859,8 @@
     ],
     "reason": "Ported board-fingerprint and all 3 TS tests to aiden-design-canvas::components::board_fingerprint (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b0caee26469b5744ea341d3c162ae47fda9fd3a85a606ece4ae157913d715cec"
+      "commit": "c99113fb02",
+      "sha256": "48fea94b7b29bd7d0d1d5cd8f75b483a897459129b2730372cfef00583f73416"
     }
   },
   {
@@ -823,8 +875,8 @@
     ],
     "reason": "Ported board-runner (app-vite + bundled-vite Vite harness, plugin stripping, serve guard, next/font/google rewrite, loopback/TLS guards) and all 10 TS tests to aiden-design-canvas::components::board_runner (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "01533d963bc0ca7fd3e223fb3714c9e64ff2263531d6d039d5d87dfebb81c8cf"
+      "commit": "c99113fb02",
+      "sha256": "b5a029b287031726c3d44d88b249e54e67203a4e63f5f5c4e900b388794ebd58"
     }
   },
   {
@@ -839,8 +891,8 @@
     ],
     "reason": "Ported board-runtime + board-runtime-install and all 10 TS tests to aiden-design-canvas::components::board_runtime (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "74f6595c384830e4bf13360aff471e3f06b33e8f634829b207bbfb4fe56aa9c7"
+      "commit": "c99113fb02",
+      "sha256": "441d7f539d79cda99570cb6fc1201529152cf599b02d4b04b25fdf33cce9eb2f"
     }
   },
   {
@@ -855,8 +907,8 @@
     ],
     "reason": "Ported board-server-main lifecycle, consent, presence grace, exposure, and bundled-vite flows and all 7 TS tests to aiden-design-canvas::components::board_server_main (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "28b499798341edfa254b25e575073785d6036c931f5409776754fd2f7aec9014"
+      "commit": "c99113fb02",
+      "sha256": "c8a465463cfd89568635703ad753b487f896a6377c7eec656bc73c837730d9b9"
     }
   },
   {
@@ -871,8 +923,8 @@
     ],
     "reason": "Ported linear JSX-safe component-discovery-core scanner and all 6 TS tests to aiden-design-canvas::components::component_discovery_core (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6b59b5063e83111815b1287435541afa33e50f70057f5a34b779af23418e625e"
+      "commit": "c99113fb02",
+      "sha256": "899d8c87c2f1c8cc1609daad5fa382861b1467143636bc6a566ff337e751ee70"
     }
   },
   {
@@ -887,8 +939,8 @@
     ],
     "reason": "Ported component-discovery service, setup resolution, React realpath check, and 5s cache and all 5 TS tests to aiden-design-canvas::components::component_discovery (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "db3109dc5d9f47d6f30b0efbbe5ba222a1ab3ec4939f421c382eb6cf02fac28f"
+      "commit": "c99113fb02",
+      "sha256": "34ee39f721430b8a81bed707e4942ef9a4fbf0fa6b7c7ec0108aaad7afcf7589"
     }
   },
   {
@@ -903,8 +955,8 @@
     ],
     "reason": "Ported component-snapshot-queue concurrency-1 FIFO, supersedence, 24-cap eviction, and zoom-gate behavior and all 9 TS tests to aiden-design-canvas::components::component_snapshot_queue (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "563af3f0803b4d9ad9e6fadb9707d25915012090a372073ae007a01363223438"
+      "commit": "c99113fb02",
+      "sha256": "1ba36ae32140e3f97c62a9cfa5feb5f60b9b2695c720cff966d590d985008917"
     }
   },
   {
@@ -919,8 +971,8 @@
     ],
     "reason": "Ported design-board-runner-resources manifest/lockfile/npmrc and zero-network Next.js shim checks and both TS tests to aiden-design-canvas::components (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c59c27b734d3b43017c4c2ceaaef28c7412ec929901bf76dc15dde2e1e0e13a9"
+      "commit": "c99113fb02",
+      "sha256": "07f7d8771bc9f2a4f94eee9648d011fef1bb7d9e7d94efe5fe8fe1f349969f43"
     }
   },
   {
@@ -935,8 +987,8 @@
     ],
     "reason": "Ported place-component-cards grid placement and page-cap truncation and both TS tests to aiden-design-canvas::components::place_component_cards (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "0619785bfc245851ded2f8754fc1e48118a74ff2daccaf3d87139836cccb25a0"
+      "commit": "c99113fb02",
+      "sha256": "61e79da75efc2976b09f922b754fcf88b2f7bbb659888131a0f9dc24c4a5b424"
     }
   },
   {
@@ -951,8 +1003,8 @@
     ],
     "reason": "Ported tsconfig-paths-core JSONC stripper, confined extends chain, and alias sorting and all 4 TS tests to aiden-design-canvas::components::tsconfig_paths (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c36e4b11b6f555839f9cb3dd005b572d340c19508c06bd8cb876268f75496ed2"
+      "commit": "c99113fb02",
+      "sha256": "b284c66046e10b89527541f44795900a3423c63eff3f433d4f9466b0ef450945"
     }
   },
   {
@@ -967,8 +1019,8 @@
     ],
     "reason": "Ported DESIGN.md component-ref extraction, 3-state confined resolution, and watch-target resolution (4/4 TS tests) to aiden-design-canvas::design_md::component_refs; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "96c3b32fb1446ea327dac8932d55dc518f30d0a23a6b53d8138d81179d7c325d"
+      "commit": "c99113fb02",
+      "sha256": "2880947c3848162a1acdbc004eb94215a622abb4f3ba56efd70d948e86c16c99"
     }
   },
   {
@@ -983,8 +1035,8 @@
     ],
     "reason": "Ported starter DESIGN.md draft builder, 32 KiB colour trimming, live-token merge, and workspace draft target helpers (10/10 TS tests) to aiden-design-canvas::design_md::draft; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "8338f5a58c44cc916a14d113b8b6a990e27bb778d64607876a7171309674db07"
+      "commit": "c99113fb02",
+      "sha256": "aae6cdd7224d219ad02cd253fd5f145e0b680ae928cd71503f742b617ac984c6"
     }
   },
   {
@@ -999,8 +1051,8 @@
     ],
     "reason": "Ported DESIGN.md CSS-variable/Tailwind export drift-name parity against aiden-design-core::code_drift (2/2 TS tests) to aiden-design-canvas::design_md::linter; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "3babcfd85e7dbd9989d63d01537f79ef80da2ffaf5aaabbdba744c607121f2f3"
+      "commit": "c99113fb02",
+      "sha256": "8a28c1adc16c239f68c8c23e4e4b6e6c6ba225689b644a3c2bc49cadc011a612"
     }
   },
   {
@@ -1015,8 +1067,8 @@
     ],
     "reason": "Ported @google/design.md 0.4.0 linter/emitters, bounded 2+16 worker pool, timeouts, cancellation, and env scrubbing (15/15 TS tests) to aiden-design-canvas::design_md::lint_client and linter; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "87dd3cdcf61749b3f00abb7b1033bfbf14711076839910ca49757483acc48def"
+      "commit": "c99113fb02",
+      "sha256": "415fff65127685eff096847007be078ea2d8270a2b39d5b4275b4c5105bd1dfe"
     }
   },
   {
@@ -1031,8 +1083,8 @@
     ],
     "reason": "Ported live CSS custom-property token snapshot conversion and file/live merge helpers (5/5 TS tests) to aiden-design-canvas::design_md::live_tokens; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "99c95912a95695309cbac1556254454891918d0e00b21ba82008c96c597b95a8"
+      "commit": "c99113fb02",
+      "sha256": "3c06bfa2c5c45f28283d0d6b59a9d604d6cee6f2a189e0b510287e74f2fd9b42"
     }
   },
   {
@@ -1047,8 +1099,8 @@
     ],
     "reason": "Ported DESIGN.md upward lookup, .aiden/canvas.json overrides, credential/symlink refusal, and app-root caching (21/21 TS tests) to aiden-design-canvas::design_md::locate; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "34c57215cae942216ea035706cefeb547892adb8a67552452f8d0f96a6650a29"
+      "commit": "c99113fb02",
+      "sha256": "815f744b9340cc0ddff31bff5ea2f23300a0d1eb16ae46740bdfcdbb7e689821"
     }
   },
   {
@@ -1063,8 +1115,8 @@
     ],
     "reason": "Ported HMAC-keyed per-workspace DESIGN.md draft offer tracking and turn settlement (2/2 TS tests) to aiden-design-canvas::design_md::offers; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "3f370ff3d0511b59f8c0a4ccaabd77cdc15a7efbc2fa55aa1875a96d3fa3628e"
+      "commit": "c99113fb02",
+      "sha256": "3d91b162bb0fae14aeaa78e2b2adf02bb9227b6cacf0d86645c228f7fa9c43fd"
     }
   },
   {
@@ -1079,8 +1131,8 @@
     ],
     "reason": "Ported linear-time bounded Overview and Do's and Don'ts Markdown prose extraction (9/9 TS tests) to aiden-design-canvas::design_md::prose; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "4add9eedb2247aa1cb27a0eff002a6050357132dabe5de921dbac43a15eff9ef"
+      "commit": "c99113fb02",
+      "sha256": "b2e81bcca117352d6620e3ac5a84be2d692e8885efff5c8c31cb6d2b1be9ad89"
     }
   },
   {
@@ -1095,8 +1147,8 @@
     ],
     "reason": "Ported pinned O_NOFOLLOW DESIGN.md reader, Aiden duplicate-section/unresolved-ref findings, LRU caching, broadcast coalescing, 5-min retry, and bucketed analytics (31/31 TS tests) to aiden-design-canvas::design_md::reader; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "67b733a7d342d11529100ef3bc7151f4b38021b09c6f834c10519978eb724f49"
+      "commit": "c99113fb02",
+      "sha256": "2d195b13b537d2590809c2d38f8394e3869c7fa73fb1f9b613d17e0b48489566"
     }
   },
   {
@@ -1111,8 +1163,8 @@
     ],
     "reason": "Ported DESIGN.md section alias mapping and canonical section ordering (1/1 TS test) to aiden-design-canvas::design_md::sections; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "1c1175693732db42a649d86180d270b3ba1a196d37fb04b3cdd27426c83367d6"
+      "commit": "c99113fb02",
+      "sha256": "e17d45a49262c11b536a7da7f402565dad9604a6cabb963ecde375070687417f"
     }
   },
   {
@@ -1127,8 +1179,8 @@
     ],
     "reason": "Ported DESIGN.md status-note sentence formatting and draft-offer prompt formatting (6/6 TS tests) to aiden-design-canvas::design_md::status; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "fd9f1928e2360482c64f47ad4c79503d2f5d21907840c3361f28945ebd7205fc"
+      "commit": "c99113fb02",
+      "sha256": "a656359beffed9fe9ede8449f06e22e15ee7692fe9f0c2304bedd076ccd3b237"
     }
   },
   {
@@ -1143,8 +1195,8 @@
     ],
     "reason": "Ported CSS/SCSS/Less, Tailwind JS literal, and Token JSON design-system scanning with strict safety filters and linear-time name shortening (18/18 TS tests) to aiden-design-canvas::design_md::style_scan; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "bcff8421f45a2c7c98b0bdf95562a49e96338ec275a1ea088c0420661896d0c3"
+      "commit": "c99113fb02",
+      "sha256": "9f72757dbfdd873883c58eb20a0a67d380f90f3e2bc611a1b701c655821d3d6b"
     }
   },
   {
@@ -1159,8 +1211,8 @@
     ],
     "reason": "Ported the design_system agent tool (read/lint/export/draft, 20-call turn cap, 64 KiB binary-search data fencing, stillAvailable gating) (23/23 TS tests) to aiden-design-canvas::design_md::tool; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "e147ee100f3d5c600f239ecd3b780fcc5bc47c20e45ebb25bf47b223dac36ff3"
+      "commit": "c99113fb02",
+      "sha256": "e00a175716b91632d46492da29b6e08d93a89bacdc335424444e30eae6d4f113"
     }
   },
   {
@@ -1175,8 +1227,8 @@
     ],
     "reason": "Ported DESIGN.md turn-wiring gates (designOfferable, designStylesPlaceable, designMdLive, designMdTurnDeps, createDesignNoteOffers) (7/7 TS tests) to aiden-design-canvas::design_md::turn_wiring; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "693843ab1d2972b77869309d0d08e86331ef28e0dc0bdb116f9bf01766cf64a2"
+      "commit": "c99113fb02",
+      "sha256": "58bf984c5c9c911f1ff8ecaa205db8e17e2fa4e1b789a28eca616ef19d93a549"
     }
   },
   {
@@ -1191,9 +1243,23 @@
     ],
     "reason": "Ported per-turn DESIGN.md orchestration, status/canvas_read budgets, draft analytics, Styles frame placement, and prompt-section transitions (18/18 TS tests) to aiden-design-canvas::design_md::turn; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "3e251aeb61ece5e71ab781ba29e7c40d4e5e5d1f26596949d6bb2a6837274327"
+      "commit": "c99113fb02",
+      "sha256": "82197e21359e316f580809b5a0dfe5c77db64ccde1412c4c4784eaa1a3036d84"
     }
+  },
+  {
+    "ts": "main/services/design-canvas/design-md/watcher-darwin.test.ts",
+    "area": "design-mode",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_design_canvas::design_md::watcher::darwin_mac_pin_folder_real_and_symlink_parent",
+      "aiden_design_canvas::design_md::watcher::darwin_swapped_folder_caught_by_verify_after"
+    ]
   },
   {
     "ts": "main/services/design-canvas/design-md/watcher.test.ts",
@@ -1207,8 +1273,8 @@
     ],
     "reason": "Ported confined pinned DESIGN.md folder watcher with O_NOFOLLOW_ANY/proc-fd pinning, 64-folder cap, ref-watch eviction, seq monotonicity, and 150ms debounce (36/36 TS tests) to aiden-design-canvas::design_md::watcher; Wave I3 aiden-desktop wiring consumes this module.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "2727f7a0c8f1304ad237d07238fee5ec97abe2e50a7551b2cd80c848fea35d37"
+      "commit": "c99113fb02",
+      "sha256": "9a6993b2f9f54f5953e05354b80eb62ba94f500438779e57bdf1fbaf65a2e3f3"
     }
   },
   {
@@ -1223,8 +1289,8 @@
     ],
     "reason": "Ported 100% of 2 TS tests and production design mode exit teardown behavior to aiden-design-canvas::canvas_tools::design_mode_exit",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "168930a7f2275dc8d45aeabfe3870f7a179de757bd395b79466bee48e6446b63"
+      "commit": "c99113fb02",
+      "sha256": "14bc80262e3820a5917f622dc0b69a74947add5f8075c1bcc9ce8d2183e92e32"
     }
   },
   {
@@ -1239,8 +1305,8 @@
     ],
     "reason": "Ported 100% of 10 TS tests and production enter_design_mode tool and consent card flow to aiden-design-canvas::canvas_tools::design_mode_tool",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d66f7ea7736853b9729a214da511539ef95fec02cb7a2a300fe1ab5a6b6958e4"
+      "commit": "c99113fb02",
+      "sha256": "800dc8b8c04667793f30b277abe94a53cd157be458aecdba14936ea63b9f98ce"
     }
   },
   {
@@ -1255,8 +1321,8 @@
     ],
     "reason": "Ported 100% of 3 TS tests and production design frame navigation guard to aiden-design-canvas::canvas_tools::frame_navigation",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "30c9481ac91fad2861e2f35453928e8c34d60975badc65dddbb89d8f542b1793"
+      "commit": "c99113fb02",
+      "sha256": "fc49e4388110dfdad2c9a8a14c60c24dc951123596cdb1d9c520af9a162f97b1"
     }
   },
   {
@@ -1287,8 +1353,8 @@
     ],
     "reason": "Ported 100% of 19 TS tests and production inspect_design_page, probe script, console collector, and WrittenPageInspector to aiden-design-canvas::canvas_tools::inspect",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "2a1f96bcbfa93f78510514dd2ba1f0ec25397604b5dbf4558724f99430094743"
+      "commit": "c99113fb02",
+      "sha256": "06830660a49604154346ffe6b26b9dcb8c09160311adf7d9728abeea4805ed5d"
     }
   },
   {
@@ -1303,8 +1369,8 @@
     ],
     "reason": "Ported create_design_live_chats and its TS test to aiden-design-canvas::canvas_store::liveness (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "602b5bfbe18d45a1b906f9bf323a121d7854d44e21fcac5fd71192dd67bb7a78"
+      "commit": "c99113fb02",
+      "sha256": "e5cb7bfc05e2b358c94676f269a915352580d14522562a25a15b173337a54147"
     }
   },
   {
@@ -1319,8 +1385,8 @@
     ],
     "reason": "Ported 100% of 4 TS tests and production place_mock_home_frame behavior to aiden-design-canvas::canvas_tools::mock_home",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d21a785d209fabc25948941e24465b6ebd14282f536292ac53d6f9b64b3db817"
+      "commit": "c99113fb02",
+      "sha256": "2a4db274f71b6ebadc4660182816cab72bcd26ab7ec699ed4e06e7eff2c647f3"
     }
   },
   {
@@ -1335,8 +1401,8 @@
     ],
     "reason": "Ported OfferLog (HMAC-SHA256, 0600 key, 1000-entry LRU) and all 4 TS tests to aiden-design-canvas::canvas_store::offer_log (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "7cac6bc1cb046071f726e638f6555bd3e47cbb8f658f7424b22fb2ffa91d95cb"
+      "commit": "c99113fb02",
+      "sha256": "59fcff8a1a79abaef8293e3c800a42f76c06c77498172a3ea7987630b32b6ac0"
     }
   },
   {
@@ -1351,8 +1417,8 @@
     ],
     "reason": "Ported design protocol handler, bridge injection, O_NOFOLLOW reader, offline policy/session, and all 18 TS tests to aiden-design-canvas::canvas_store::{protocol,offline_policy} (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d0c1b562f0fec762eee1e9c16742db65b251a9388a1b7a79a25048cbd56f08a6"
+      "commit": "c99113fb02",
+      "sha256": "4eb54bc39e071d628f0af0cd5f789ae3abeb29cc71aad2e402c490d83ed9af78"
     }
   },
   {
@@ -1383,8 +1449,8 @@
     ],
     "reason": "Ported clean_up_retired_design_system_offers and all 2 TS tests to aiden-design-canvas::canvas_store::retired_design_system_offers (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "dedb99921bbe2e03d07758b9c85a796d705611894fbbc5e8b0127cb19118ca60"
+      "commit": "c99113fb02",
+      "sha256": "b34277f324bda841b7a5fb6878c90a6235abbab0090444b9df3bcb1b7053ad88"
     }
   },
   {
@@ -1399,8 +1465,8 @@
     ],
     "reason": "Ported 100% of 6 TS tests and production design canvas skill and prompt builders to aiden-design-canvas::canvas_tools::skill",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "09daa8b5d91c8015176e713b14b9d3e3d195bd909b28906030e5290496ed50a5"
+      "commit": "c99113fb02",
+      "sha256": "b3f32fb5fc4c3126ced954006e8dfbf5ef7ebb178ce76b0c7adfe3ed0e1ba218"
     }
   },
   {
@@ -1415,8 +1481,8 @@
     ],
     "reason": "Ported store (v2 backup migration, 16 MiB cap, atomic 0600 writes, FIFO chain, DesignChatCanvases) and all 54 TS tests to aiden-design-canvas::canvas_store::store (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d889eda075bf0ca3fd8fb61a98ba16fdc6ec26acc7847759aab0a32486b09e2f"
+      "commit": "c99113fb02",
+      "sha256": "9e1d5e22356a2d71d737466b2423755a6ee673ada910bf4c32d97fbf8006434e"
     }
   },
   {
@@ -1431,8 +1497,8 @@
     ],
     "reason": "Ported 100% of 11 TS tests and production place_styles_frame and place_drafted_styles_frame behavior to aiden-design-canvas::canvas_tools::styles_frames",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "36d8a1e01c42fd71abc83c9922066d71ef585af5e09b3ba00010590915500b60"
+      "commit": "c99113fb02",
+      "sha256": "ddb1a74c9566134f5806c238ce28b6437bb782d66ed64c5493e433063d24b6e1"
     }
   },
   {
@@ -1447,8 +1513,8 @@
     ],
     "reason": "Ported 100% of 4 TS tests and production replace_workspace_text behavior to aiden-design-canvas::canvas_tools::text_write",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5d6150f7cabc3ab28b3864253bc4fba6f1a5c4b48cdb79f2b9dcc59e742b117e"
+      "commit": "c99113fb02",
+      "sha256": "2199f35006ef7b26eaa442f4e5d2b557ec927221c621e342bf6519b1bc60daef"
     }
   },
   {
@@ -1463,8 +1529,8 @@
     ],
     "reason": "Ported DesignTitleFollowService and all 9 TS tests to aiden-design-canvas::canvas_store::title_follow (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "42017445b228f209cc67945c4203fa3309a37531b82cc69c853c1fb31b11a1a6"
+      "commit": "c99113fb02",
+      "sha256": "8737d82951a8dbbae71e75d3301c8109b37e0711adbdd26f7e93137175e56570"
     }
   },
   {
@@ -1479,9 +1545,20 @@
     ],
     "reason": "Ported views, lazy-main shutdown drain, and all 38 TS tests to aiden-design-canvas::canvas_store::{views,lazy_main} (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6ad7aa23e26cdf75b0f11cf83075184ac8c27f25edee20577d60ae6b772f4854"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7928964d1c61b4ba4c2751c38e7cd4f63386ca4b3d3a0a0ca2ca5581b8260f29"
+    },
+    "excludedCases": [
+      {
+        "title": "reports that only change visibility or pane size do not rewrite the views file",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_design_canvas::canvas_store::views::report_not_changing_visibility_does_not_fire"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/design-canvas/watch.test.ts",
@@ -1495,8 +1572,8 @@
     ],
     "reason": "Ported DesignFileWatcher (debounce, own-write suppression, neighbour walk, clock offset, teardown) and all 30 TS tests to aiden-design-canvas::canvas_store::watch (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6b4e81dc329d71fe611aa6c70afa2d8e01923dd68a91f9e42299f89e5da2ff6c"
+      "commit": "c99113fb02",
+      "sha256": "60d6b5d5aec2b25458323448bfaa8bdb03154936f845fa7af747422f4202300a"
     }
   },
   {
@@ -1511,8 +1588,8 @@
     ],
     "reason": "Ported written-pages, entry (implementing aiden_chats::application::design::DesignPagesOnEntry), lazy-claim, and all 52 TS tests to aiden-design-canvas::canvas_store::{written_pages,entry,lazy_claim} (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "498d4d5078deceb07c7f489aa659ea2f77937b8a32ad4a25fe22ea9920b8d41e"
+      "commit": "c99113fb02",
+      "sha256": "b3d8ece35201e0cf1778d6c338e0b4f6a27887480d6b3c768787bb9f9490c0a3"
     }
   },
   {
@@ -1527,8 +1604,8 @@
     ],
     "reason": "Ported DesignZoomGate and all 6 TS tests to aiden-design-canvas::canvas_store::zoom_gate (v0.6).",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c407992b1994244f0326a99be45094c908fbe2789a8c6c6da55c5f4193af2beb"
+      "commit": "c99113fb02",
+      "sha256": "417bffe422287870a905716bffc9dd21a066c7d617e8c695ffaadece851ee633"
     }
   },
   {
@@ -1542,8 +1619,8 @@
       "rust/crates/aiden-studio/tests/parity/delivery_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "e71c4f29fca19dbba8dc007a4966249ba9b94d2eb3d11b930a53af0e736c3f5f"
+      "commit": "c99113fb02",
+      "sha256": "51dd6d327c0d0dba5d5f0502d568a5d0fbf997e1154ca887b9e88bcf5feae427"
     },
     "reason": "7/7 cases ported and passing against aiden_studio::delivery (StudioAssetGrants, studio_asset_grant_token). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
@@ -1558,8 +1635,8 @@
       "rust/crates/aiden-studio/tests/parity/image_validation_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "ce671e3ec3380fc6fc5303990c2b6c1e9f7e8b7452e4db6351c40cc367b5f088"
+      "commit": "c99113fb02",
+      "sha256": "df513e992a6c9bf39175b64545798ead09033b71a348dc9ad16ab16d632b9448"
     },
     "reason": "6/6 cases ported and passing against aiden_studio::image_validation (validate_studio_image, sniff_studio_image_type, display_image_dimensions). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
@@ -1574,8 +1651,8 @@
       "rust/crates/aiden-studio/tests/parity/request_handler.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "337a490420506d190df764e3dd832d94cee026eebd50b616c6f901bba020ba6a"
+      "commit": "c99113fb02",
+      "sha256": "86357892e9a24dba1a25f9d8fea4d74ad942d41c17bb1d874b1f229d40034f61"
     },
     "reason": "9/9 cases ported and passing against aiden_studio::request_handler (create_studio_asset_request_handler). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
@@ -1590,8 +1667,8 @@
       "rust/crates/aiden-studio/tests/parity/startup_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "3f326d328792ec26825d153e20145e70477f7ee83f2e4619f03b370bd94ae211"
+      "commit": "c99113fb02",
+      "sha256": "faa2f0251961c389973a3f7154cba704152e5a1b95fd549f9dcc548b074d2c0b"
     },
     "reason": "3/3 cases ported and passing against aiden_studio::startup (install_studio_asset_protocol, start_studio_assets). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
@@ -1606,10 +1683,17 @@
       "rust/crates/aiden-studio/tests/parity/store.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "b5560adfcb51bdda39184a1478141af964e874137653d3463787ef7b2f648771"
+      "commit": "c99113fb02",
+      "sha256": "3063e5301cc169fb020315b0aa2ad7b4e72ee732c169eba74339b0ad152bcd0d"
     },
-    "reason": "33/33 parity cases ported and passing against aiden_studio::store (StudioAssetStore) plus unit tests for NativeStudioThumbnailer (PNG, JPEG, WebP) and store concurrency/panic guards. No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
+    "reason": "33/33 parity cases ported and passing against aiden_studio::store (StudioAssetStore) plus unit tests for NativeStudioThumbnailer (PNG, JPEG, WebP) and store concurrency/panic guards. No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring).",
+    "excludedCases": [
+      {
+        "title": "SQLite connection configures the standardized WAL pragma profile",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/studio/feature-flags.test.ts",
@@ -1622,8 +1706,8 @@
       "rust/crates/aiden-design-core/tests/parity/feature_flags.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "df5cfa9f764cd9dde7c4f2cc211291a0fc224a18b262b8f9176ec8c5cfae5235"
+      "commit": "c99113fb02",
+      "sha256": "37075da67f9f338ed1b16df9b8d6101007d89b6956ca1d17ad7746968bacd1a0"
     }
   },
   {
@@ -1637,8 +1721,8 @@
       "rust/features/design-mode/tests/canvas_core/canvas_controls.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5196b516284dc0a885459ea9f8c56d8bddc0023ac6b4445a113f84fdf54bbf53"
+      "commit": "c99113fb02",
+      "sha256": "89b30094201a6b8257def52f75014b6c635f88e01bdfd9049a3c506057210044"
     }
   },
   {
@@ -1667,8 +1751,8 @@
       "rust/features/design-mode/tests/app_actions/app_adopt.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "1c560f89d303a79bcf9a14d66943b275b1ea82085c938ddb5b7fabf793f0ff6d"
+      "commit": "c99113fb02",
+      "sha256": "3a5554520c2b8f13d9808848dff0206b779bc1a001630299979905f6e97c6bd6"
     }
   },
   {
@@ -1682,8 +1766,8 @@
       "rust/features/design-mode/tests/frame_helpers/app_frame_error_card.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b391d0b7fc45b69d0e34e873274aaf75bb9c1826ba3cb1a8a48d9bb5d6a0b8c9"
+      "commit": "c99113fb02",
+      "sha256": "6f835d1d566aa20e3a21f301a81a8420a6a154c889a67f4b721627ed78368995"
     }
   },
   {
@@ -1697,8 +1781,8 @@
       "rust/features/design-mode/tests/frame_helpers/app_frame_feedback.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "28511467015df18541e3d6c791a7894945f46a040d743b6661858ce1873c5c86"
+      "commit": "c99113fb02",
+      "sha256": "e0de54de63ba6c8b2da30c61bc8a346cd43e364ce4b092631193652b6c434c7c"
     }
   },
   {
@@ -1712,8 +1796,8 @@
       "rust/features/design-mode/tests/app_actions/app_frame_menus.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4f72afc135b3829f5f90148c0b9378f555089d6cd3d6224e21006b2b85a986e2"
+      "commit": "c99113fb02",
+      "sha256": "b515dd6fcc630253f1bf69f4118cd5009d594e4a3e6ebd8c4fbc537656bdfb76"
     }
   },
   {
@@ -1727,8 +1811,8 @@
       "rust/features/design-mode/tests/frame_helpers/app_frame_messages.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4f47363894a02c78368f7507aa1d5e571657a87dc4a98339e75fb5b3a5d69fb7"
+      "commit": "c99113fb02",
+      "sha256": "118e64c843f5fdf693db5e27285138d19d16e3493af86875b70f112e466bffb2"
     }
   },
   {
@@ -1742,8 +1826,8 @@
       "rust/features/design-mode/tests/app_actions/app_page_actions.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "99f6668949161881cd1d642c939195b10087f6262de6f8a9c202a4d71d94c469"
+      "commit": "c99113fb02",
+      "sha256": "b7e4e6eb93bd38cef056801abaf942a332b8b9d606a294bae54658d190fa1c89"
     }
   },
   {
@@ -1757,8 +1841,8 @@
       "rust/features/design-mode/tests/app_actions/app_route_picker.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d7ca56f936407dd8d2aeb2795c857b22cb76f71a92725623122fafc4795c570a"
+      "commit": "c99113fb02",
+      "sha256": "9cf4cb9653a10236acd551612330e38a978cd6b4d372461ee58f59355c64294c"
     }
   },
   {
@@ -1772,8 +1856,8 @@
       "rust/features/design-mode/tests/app_actions/app_text_edits.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "9669f14c382fc41332f43646d50042005005c4a57203a738461bfe78a5ed6b9e"
+      "commit": "c99113fb02",
+      "sha256": "c1b484e6bdcebd8e463b8483c7ff01e8eb41142a391069c578add4d5ad7e275b"
     }
   },
   {
@@ -1787,8 +1871,8 @@
       "rust/features/design-mode/tests/frame_helpers/app_tokens.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "8967d8cb0c88fc36edde3c9324e80aac51c92af3e67826fe40baa8ce61734001"
+      "commit": "c99113fb02",
+      "sha256": "afcaa9f70328b5db16e386df671b8bd6a100546b2ab89f0d35b8b36c0aef340e"
     }
   },
   {
@@ -1802,8 +1886,8 @@
       "rust/features/design-mode/tests/frame_helpers/app_viewport_ruler.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "3a8d79cc5e93303284b5b4ae831b7bd63a16e096e42ff19458cb93ae0d4b964b"
+      "commit": "c99113fb02",
+      "sha256": "baabd5001b2c7ce1d2af21f72173536fdc4aa6c46bdb2d95d7563904593ad3e3"
     }
   },
   {
@@ -1817,9 +1901,17 @@
       "rust/features/design-mode/tests/canvas_core/canvas_adapter_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "f4c62047f052a27f9a577feb36ee8954a22419391ceeddcbde6dd8145333383d"
-    }
+      "commit": "c99113fb02",
+      "sha256": "79be85fa08e41229b16cc8b04ccb512b5f62917ab768135b4e7dd2b34b742d61"
+    },
+    "excludedCases": [
+      {
+        "title": "nodesFromCanvas preserves object identity for untouched nodes and updates attached connectors",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/design/canvas-focus-requests.test.ts",
@@ -1832,8 +1924,8 @@
       "rust/features/design-mode/tests/canvas_core/canvas_focus_requests.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5a86410b63ccd37469d4974cf68cf49ff9cf09fd2e3cdedc85660946b3912920"
+      "commit": "c99113fb02",
+      "sha256": "69c9dc63269782cce9d7471ee0c6f28d6140a5a3658174f1800fd9f9e25f9509"
     }
   },
   {
@@ -1847,8 +1939,8 @@
       "rust/features/design-mode/tests/canvas_core/canvas_history_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "e9d9295b742c9a9b90b90e2202dd83d33c8fe72e16a9de0fbd33b23aaba91ee7"
+      "commit": "c99113fb02",
+      "sha256": "671b50c9970d76ff0163d5f20adac3636c4216ae491f2205ff19c19a3b2880bf"
     }
   },
   {
@@ -1862,8 +1954,8 @@
       "rust/features/design-mode/tests/canvas_core/design_canvas_keymap_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "651e07ddb3a6c5a81d3911cad0edefa1b3a42020887ce6d7695c36964e67024e"
+      "commit": "c99113fb02",
+      "sha256": "69f3a829bf9733b73f9cb9e0ef921b9164ca1b11e1696fd987e0e523d8c6d813"
     }
   },
   {
@@ -1877,8 +1969,8 @@
       "rust/features/design-mode/tests/canvas_core/comment_geometry.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "fa7a635638d2ccc0f8dc42b487dda2d0ed03e1cc8820ccc37cf225430c168601"
+      "commit": "c99113fb02",
+      "sha256": "91f9b86e33e8924985d7656f23c2035f2d1375778a4018843d5ea081c0f59379"
     }
   },
   {
@@ -1892,8 +1984,8 @@
       "rust/features/design-mode/tests/panels/component_card_picker.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "bc75cc7d9eec2365a03d97d6ca36a86f8b12dfca4a76df43110ff0239dff2f67"
+      "commit": "c99113fb02",
+      "sha256": "53addc76477ad23640a128dccf94b98e479ae051360ba1ad326b939c7263e078"
     }
   },
   {
@@ -1907,9 +1999,17 @@
       "rust/features/design-mode/tests/frame_helpers/component_snapshots.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6411a974b02e46424aeb290cf7267497b238adc011edf67a20f72c6ad4da702f"
-    }
+      "commit": "c99113fb02",
+      "sha256": "ca3bbdf6306353ffad8ace5eda2349fb70128e881ed45ce56d1c7a646c8f4ab8"
+    },
+    "excludedCases": [
+      {
+        "title": "useComponentSnapshots supports getViewport and notifyViewportChange without parent re-renders",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/design/consistency-check.test.ts",
@@ -1922,8 +2022,8 @@
       "rust/features/design-mode/tests/canvas_core/consistency_check.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "06b5f3fb1e9fb747464486457a4fae7a73622e3a49a735725759926c944991c5"
+      "commit": "c99113fb02",
+      "sha256": "cf2d04312d511fe8e0f3a5f15351b5d400c8eeb3277cdfe169076190e586855f"
     }
   },
   {
@@ -1937,8 +2037,8 @@
       "rust/features/design-mode/tests/canvas_core/copy_image.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "ec66a39eba6fbde3f7896aa15259cc6d4205dada7946765b1606fcd1b4e8590b"
+      "commit": "c99113fb02",
+      "sha256": "abf1d5bf2421965578153cef85b93d228e0007f6d739426995ceb30611f9c1ab"
     }
   },
   {
@@ -1952,8 +2052,8 @@
       "rust/features/design-mode/tests/app_chrome/design_app_chip.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "2d0abd3c1817bd32c0523eebd5a1faa62bd00b7ffbee6756ce54740c922e26fa"
+      "commit": "c99113fb02",
+      "sha256": "2051b6bf434f08823513fb42b00aae5adf1db90a06b0f1f56052bb74dce57a84"
     }
   },
   {
@@ -1967,8 +2067,8 @@
       "rust/features/design-mode/tests/app_chrome/design_app_consent.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "35421d993d051c36fabde2cf88ae40b681bac52cd15a95c0251522ba39f57946"
+      "commit": "c99113fb02",
+      "sha256": "5cfae3b9ffd6df31ef0ef2d10e06d1a18281d17ed6f31faa65062635f6577765"
     }
   },
   {
@@ -1982,8 +2082,8 @@
       "rust/features/design-mode/tests/app_chrome/design_app_logs.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "924647b3c965231c42a2008b6288778c318cf6ba0a2afe4e4e9a77b1b7724189"
+      "commit": "c99113fb02",
+      "sha256": "0db9b7db1484373a65f33dc6f655e35382ff3c37c78e7f666ab3cd9080956ea5"
     }
   },
   {
@@ -1997,8 +2097,8 @@
       "rust/features/design-mode/tests/app_chrome/design_app_sheets.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5ca7fb42ba5a6eed776727bf39ce45d080c306f8e03cd704ab962f44363e1f62"
+      "commit": "c99113fb02",
+      "sha256": "997abd85a003f8c8b0c08c76632ad7c57676b7720e5a33de479a2c6e9ddd7054"
     }
   },
   {
@@ -2012,8 +2112,8 @@
       "rust/features/design-mode/tests/canvas_core/design_board_client.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5a36c22c450743ab81103f43d0174ce3a6359a3f6631faaef2fb38428f042d08"
+      "commit": "c99113fb02",
+      "sha256": "3556fbb2969c9f22b124d6d04a05980c6dfaf562baf73cb3f63fbf87894147fb"
     }
   },
   {
@@ -2027,8 +2127,8 @@
       "rust/features/design-mode/tests/panels/design_canvas_region.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "7443fcc097984770eabc923a6c5d6825117b5edb87cad6f21b046a238841e9ab"
+      "commit": "c99113fb02",
+      "sha256": "a984e8acb8d69a7bd090afd77d30dc2f4902b1aed769e29be4f7671a28dff21b"
     }
   },
   {
@@ -2039,12 +2139,21 @@
     "milestone": "v0.6",
     "status": "ported",
     "rust": [
+      "rust/features/design-mode/tests/canvas_shell/canvas_controls.rs",
       "rust/features/design-mode/tests/canvas_shell/design_canvas.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5afcabc2e71a5135ba256fed3fe6ae509387b6a2fad9c773b60f822126f306de"
-    }
+      "commit": "c99113fb02",
+      "sha256": "4abd23e6eddfea99feb8d52034520a8d38f32ba66b5ea40af7e088f312353781"
+    },
+    "excludedCases": [
+      {
+        "title": "DesignNodeProvider isolates sibling node updates and memoizes object selectors",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/design/design-consistency-panel.test.tsx",
@@ -2057,8 +2166,8 @@
       "rust/features/design-mode/tests/panels/design_consistency_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "89974bed7ad9091bdde0233d07dd2469198bcd5913f6d2b89f098210fd7ec390"
+      "commit": "c99113fb02",
+      "sha256": "9bf110dc58f7be4c9a48aa9707cdf65e47f6fa032e11aa4c85f4ea3942fb4cec"
     }
   },
   {
@@ -2072,8 +2181,8 @@
       "rust/features/design-mode/tests/panels/design_element_chips.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "04124418ae7a83f55fb18776d31636fcf1978fd97e845cf7576008c88d06eb67"
+      "commit": "c99113fb02",
+      "sha256": "8721bd41a7eb81c885692b955f865857631bf22b4a13e104eaf4f69e0aca27b8"
     }
   },
   {
@@ -2087,8 +2196,8 @@
       "rust/features/design-mode/tests/panels/design_find.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c035ec2d395af5f92cb17dcd00f1a797a76db0ff4349b6f0d15f2204f2945e45"
+      "commit": "c99113fb02",
+      "sha256": "4022749fa1f4b7721291de10e84712aeb2bf59d8a1c35cf04847aa573757390b"
     }
   },
   {
@@ -2102,8 +2211,8 @@
       "rust/features/design-mode/tests/inspect/design_inspect.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "7c0c2ac832d02d95bd53936a23c04b891d115222c4d111ace409356381d56bd6"
+      "commit": "c99113fb02",
+      "sha256": "3398b71c38ee81c6d68bc99590316bd834f3abbca8e90ad18004da2611138b95"
     }
   },
   {
@@ -2117,8 +2226,8 @@
       "rust/features/design-mode/tests/panels/design_layout.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "741e1dad795ed5623a8bc6652ed186d50a8ac42405ef75d5d401e4d7cb69910a"
+      "commit": "c99113fb02",
+      "sha256": "666a42d8da3409582f0b41b50875a5f4fe38c1bd0237cea202ce518bc7f46f7c"
     }
   },
   {
@@ -2132,8 +2241,8 @@
       "rust/features/design-mode/tests/app_chrome/design_mode_consent.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "eca76addf84bcbc7555bcd1703ebb8bc2fc4792ccba59995c6be962147323c19"
+      "commit": "c99113fb02",
+      "sha256": "0b42b9b5b06e66323fd8ab29930602224392faea8f87016a492de46dadffd8fd"
     }
   },
   {
@@ -2147,8 +2256,8 @@
       "rust/features/design-mode/tests/panels/design_side_panel_arrange.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c9fc61178c8df949d56c552d5d77af5e6aaf2ee8e435f00756d4a9d5dae1c1b9"
+      "commit": "c99113fb02",
+      "sha256": "ec7805e21f595ddb337eb5a9e93ce7c7d81a8d5063767c9e05edaaec22fe0b8a"
     }
   },
   {
@@ -2162,8 +2271,8 @@
       "rust/features/design-mode/tests/panels/design_side_panel_layers.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "f5d48ec20e6f449a441c3cb497c2dbe9477360258d6198230d14df9af1b72d71"
+      "commit": "c99113fb02",
+      "sha256": "d795910fa84d9fbc94a68aa63c1395ad217d34496bdf6a8a2df49f789801e7d7"
     }
   },
   {
@@ -2177,8 +2286,8 @@
       "rust/features/design-mode/tests/panels/design_toolbar.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "666ecfefff89817c601330eb7be5a00ea1c7e0f817ed503ba26fc79ba507a6a3"
+      "commit": "c99113fb02",
+      "sha256": "1a8716e5079b4687bfb3a0bdfc6f5854ce6abcae18a111e98949c457773f9588"
     }
   },
   {
@@ -2192,8 +2301,8 @@
       "rust/features/design-mode/tests/panels/design_tweaks_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "9f5a9169265c8c61c530a640538cbd11a1f4247dfcc5acb4ffb61eb8c37da601"
+      "commit": "c99113fb02",
+      "sha256": "8a0546832270581f7c623de1be3566713e4e59040678114114ca4c27ef311f42"
     }
   },
   {
@@ -2207,8 +2316,8 @@
       "rust/features/design-mode/tests/canvas_core/direction_chips.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "a89376bfb777ee9760ce44d70b2170882ce1deee9b1d41a3dac118c50ffc6812"
+      "commit": "c99113fb02",
+      "sha256": "b454f567ba9b63e25a53158a680df1aef1a45cf9a0daa37ab9c8e18073c8933d"
     }
   },
   {
@@ -2222,8 +2331,8 @@
       "rust/features/design-mode/tests/canvas_core/element_chip_store.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6127f06a1e239c8ff06c7692ce68154630078e6a4c2ee03fdd81211a77f4bd00"
+      "commit": "c99113fb02",
+      "sha256": "c7cdbbe2705c133bed7e9f0aa96ec4d257ce357ae8d8958e4667201c3eed383f"
     }
   },
   {
@@ -2237,8 +2346,8 @@
       "rust/features/design-mode/tests/canvas_core/font_availability.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "94d67674d15744ce62b2d3b7e8e212882ab8ec81c167aefbae18e16c4c423372"
+      "commit": "c99113fb02",
+      "sha256": "91681f0601de6945392e84e9d3ad5ecb8b1a59f4c64517fde29c611384f8fe32"
     }
   },
   {
@@ -2252,8 +2361,8 @@
       "rust/features/design-mode/tests/frame_helpers/frame_probe.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "fe8abb4ad30cfbf8a286e61c9b30c5fd804c412ecfa3cee8ff8b19168c7ceeff"
+      "commit": "c99113fb02",
+      "sha256": "dfe465f0a7a02ac7672cb5ee07ad84ca06b8fd5704f887292e9ec76e33f94e74"
     }
   },
   {
@@ -2267,8 +2376,8 @@
       "rust/features/design-mode/tests/frame_helpers/frame_search.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "9a3e7bb31ebeec5aeaf7b2baf8659760e2b4f9323700555bb244be51e1e5da42"
+      "commit": "c99113fb02",
+      "sha256": "feadc3421e3094154d6b938711a09df191e354cccbeeb9ce5460d15646121565"
     }
   },
   {
@@ -2282,8 +2391,8 @@
       "rust/features/design-mode/tests/frame_helpers/frame_snapshots.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "c9e16a9c71e5df3a2946c982bf9b58d366747d848c2d5b49c9decb31a4b641c5"
+      "commit": "c99113fb02",
+      "sha256": "1ef1c7a383aa58f845ee9f8d42c0dc78dcb6613baf1d94a3235384c7402ed183"
     }
   },
   {
@@ -2297,8 +2406,8 @@
       "rust/features/design-mode/tests/canvas_core/handoff_chips.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b6803406990c3031594edf63a945d8c65ab9cd21917ffa27831e3d1a270c8969"
+      "commit": "c99113fb02",
+      "sha256": "dfaa33b2b500a0b0e577592bd2f77ba9a4e77f9b89a5187758e0bcc5c0d345b2"
     }
   },
   {
@@ -2312,8 +2421,8 @@
       "rust/features/design-mode/tests/inspect/kept_measures.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "5a0064e2dc13cdf1d092ac3ac0e628ed27710557f7913e9876957ad2b9c3375b"
+      "commit": "c99113fb02",
+      "sha256": "6ec5d7f3ef0324331155a335198efd22da5d05ce2953ffc52ad3047c1dc38cc6"
     }
   },
   {
@@ -2327,8 +2436,8 @@
       "rust/features/design-mode/tests/canvas_core/layers_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4c750398eed26363754a6dcbe91a9a72878a901b638c9cf0f283b3965a09e6f2"
+      "commit": "c99113fb02",
+      "sha256": "61287a6827f25def000915dfaa5d615540753b257f953bbc3d26bc6ed7236d3c"
     }
   },
   {
@@ -2342,8 +2451,8 @@
       "rust/features/design-mode/tests/canvas_core/live_set_core.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "1489b6da32b84ac93b3794d759463012ade8741dfd13e4b46071d8f5488739d9"
+      "commit": "c99113fb02",
+      "sha256": "0dc49e05dae9326c02840c324c66f7c0cbbe51ef6fa7cd1fb8f13e7df1155818"
     }
   },
   {
@@ -2357,8 +2466,8 @@
       "rust/features/design-mode/tests/canvas_core/measure_geometry.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "4fc82bdebe37fce2d0aac6aab3db6e4ac511597065be72c86c82f595c891a471"
+      "commit": "c99113fb02",
+      "sha256": "f18060f74ab50a15c087b635c4ea5026edf3bd364375d6ad536b71872c70083d"
     }
   },
   {
@@ -2372,8 +2481,8 @@
       "rust/features/design-mode/tests/nodes/app_node.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "860536035cb25aa4bb28485f3b86c7c7d92185e34d25282acbadb8ab1eef1ff2"
+      "commit": "c99113fb02",
+      "sha256": "9fbf80ddd3334fbf2c09bee35c6a66aafb81868b54acdc074d266107cd543f6d"
     }
   },
   {
@@ -2387,8 +2496,8 @@
       "rust/features/design-mode/tests/nodes/component_node.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "cd785fa9d5f4c441cb3189920565ef7dd2b7c48cd514502a3fe94258c699baef"
+      "commit": "c99113fb02",
+      "sha256": "ff0d8a07c8e199a1619b40c4af00c2b921beee40e9ff4c46b72100688011706b"
     }
   },
   {
@@ -2402,8 +2511,8 @@
       "rust/features/design-mode/tests/nodes/file_node.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "1e3f378be740ef778f154150afc17bb3d0731d8b18012eb5972d915794478727"
+      "commit": "c99113fb02",
+      "sha256": "f28e29cd39ff2ceca9b01cb1b75e041aac8a3b7dc0d1b3981ce6f02026d73f2b"
     }
   },
   {
@@ -2417,8 +2526,8 @@
       "rust/features/design-mode/tests/nodes/styles_node.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "d01df638bf97a7b9e59cd2050636b4d8e3334f4a711e5661e7be799762bb0c3c"
+      "commit": "c99113fb02",
+      "sha256": "b1ab18dd3c988eaf1df3f6defc5828292b3e8571ed26e72e4b1a60531ea095a8"
     }
   },
   {
@@ -2447,8 +2556,8 @@
       "rust/features/design-mode/tests/canvas_core/rich_text_dom.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b4a91bf1a9dcbc0115120bf24e100320580524d120df456b9be4ee2315edc17e"
+      "commit": "c99113fb02",
+      "sha256": "5e82517e182819a0e985b55b83b661759d2c83495b4f7c8cb0306fe0b9c6df15"
     }
   },
   {
@@ -2462,8 +2571,8 @@
       "rust/features/design-mode/tests/frame_helpers/styles_frame_data.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "e9ee6e0015be0fd49f5314838be3a32296650b74fa1545cb3b9394f7d09f7d8b"
+      "commit": "c99113fb02",
+      "sha256": "be72a63455cbf2b41c664246d7869fd9c403b39ca5e166a41d5e55876e4f2b57"
     }
   },
   {
@@ -2477,8 +2586,8 @@
       "rust/features/design-mode/tests/frame_helpers/tweak_versions.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "feb5d8b3c85143c2a3d15ab6c67897c10f010c6d4a3ada4d34976fc804bd5abe"
+      "commit": "c99113fb02",
+      "sha256": "6cebf2ba7b5153ba16fcaaa829bbc3f273ce2da3c1c6e2964d20912840bbf4a3"
     }
   },
   {
@@ -2492,8 +2601,8 @@
       "rust/features/design-mode/tests/frame_helpers/use_app_save_feedback.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "ad7af5addcac38d6a89bae26311cd7ba5d4c3b9b9bb78c9f4efb86dd6d593054"
+      "commit": "c99113fb02",
+      "sha256": "f6779b52e422ec40c223239da05f292792ea1aed535eb9184c9390dabf055776"
     }
   },
   {
@@ -2507,8 +2616,8 @@
       "rust/features/design-mode/tests/canvas_shell/use_design_canvas.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "548b0d3110f6a3a45bc4d6599d54de342b602e7fd41755bdb8d26c9d5a6a584a"
+      "commit": "c99113fb02",
+      "sha256": "7853cd37d36cccad6422aeeb0b5e62a7a973348ec7149aa03ce1ec4397012c0c"
     }
   },
   {
@@ -2522,8 +2631,8 @@
       "rust/features/design-mode/tests/canvas_shell/use_design_view.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "a9db04deaad083c09839bb740c893836d9deedc64da232e935083a8e985c0b03"
+      "commit": "c99113fb02",
+      "sha256": "71f735d464f0a2bb39382e4215e57e3ff3b2af618fe88d16a37c5c4430060913"
     }
   },
   {
@@ -2537,8 +2646,8 @@
       "rust/features/design-mode/tests/app_chrome/design_mode.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b7a1b3010dd12fca7afea3aa0c951a74456a17ee26ded0c4ccd8afcc2c83689d"
+      "commit": "c99113fb02",
+      "sha256": "ce516e5c185b4d3698e62e80899bb5d3f2862423bd3a0f417b86d9052e02c644"
     }
   },
   {
@@ -2552,8 +2661,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_bridge_messages.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "6f430ba0dcd1ae6c637d4467fe02e8210b31ab52bcafbfc5fdf4610ac70b9684"
+      "commit": "c99113fb02",
+      "sha256": "9b7a690b46c4ddc4ffc916bd7b03cd87fe235c7f0bf4046b0ed2b964d6878c5e"
     }
   },
   {
@@ -2567,8 +2676,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_devices.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "46df950cd997478480588bc99b3bedc0c663bfd95a5fd1d25900ec441a6cfff1"
+      "commit": "c99113fb02",
+      "sha256": "349c53e6dde9f5e66904bf1f0c0d1890589b008016de6c5d1314cd18d2cbe447"
     }
   },
   {
@@ -2582,8 +2691,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_directions.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "3546e1b4969c0e82f8b70ea181eec4b252de3c71077b3451abb502fa0b002cbe"
+      "commit": "c99113fb02",
+      "sha256": "12947933393d58d26b1182b5ec3c25afe7dfb1c0fee3e7c85b0228bfb9f254c7"
     }
   },
   {
@@ -2597,8 +2706,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_frame_errors.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "6efe90354c833ae6b2391eab1431e4af3166e315c216e5e9a85b9127aa2dd5fb"
+      "commit": "c99113fb02",
+      "sha256": "f107570994ea4c1ac518bb6e31b4cb511f902ea1b828c956e324c5d349702d79"
     }
   },
   {
@@ -2612,8 +2721,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_frame.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "27f90df4ecfd798888be80d6009b84a0a42d1ce6fcb241cdfd694436d8dda1b3"
+      "commit": "c99113fb02",
+      "sha256": "cafa298672882ce0178aa0b1e25ed3a58adc5210311b94211211fc5f6324cd25"
     }
   },
   {
@@ -2627,8 +2736,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_routes.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "5f3ea6060fcf61cd0dbc498def8310d84960da6b74b4ff3905084c7a593c5129"
+      "commit": "c99113fb02",
+      "sha256": "1609ee305f526b41ea755ab708fb1ee97596d75eef8c724933dbb260f61cb380"
     }
   },
   {
@@ -2642,8 +2751,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_saved.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "b9ba1da67cff0e9647dbd28d3e0842c7de61f2dc72290fc85780d005e1c0d84b"
+      "commit": "c99113fb02",
+      "sha256": "13e215e3f49263aa6322a96bfff6790a3e57f1f9eac7cfb883219d1f24ff5908"
     }
   },
   {
@@ -2657,8 +2766,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_scan_messages.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "f488812cc71478b7c7a51a8f8179c29eef47b8c9f2247b21e756abbc93e68c91"
+      "commit": "c99113fb02",
+      "sha256": "b89754473fa2b04fc6a5f5525aa8299a194428f0f44ad3bf2040342d4a2f54e3"
     }
   },
   {
@@ -2672,8 +2781,8 @@
       "rust/crates/aiden-design-core/tests/parity/app_variants.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "7e1a1053c79990c76768aada065fb2023c2d76f03f971f5b138a372ff97f15d5"
+      "commit": "c99113fb02",
+      "sha256": "e7a5e37aebc1efebe714ab5fa5a7c238db194ac0f817a0d498a0c54a2b18b2aa"
     }
   },
   {
@@ -2687,8 +2796,8 @@
       "rust/crates/aiden-design-core/tests/parity/arrange.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "90956ef8c2996423ffaee0bf11ae24bce362b821ac3c08f00d44c559c82fb608"
+      "commit": "c99113fb02",
+      "sha256": "fb750054603d476c56abef01f585b33a80f52fd6c549e725e0bc65efc061315e"
     }
   },
   {
@@ -2702,8 +2811,8 @@
       "rust/crates/aiden-design-core/tests/parity/canvas_summary.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "51510c18e1eefad8e4353a2aa5a97298884571debf2b3d12887a12a574945f28"
+      "commit": "c99113fb02",
+      "sha256": "acf093765098c0f897b766edc99f46eca5aaf98fb58185cc45579c798a601bbe"
     }
   },
   {
@@ -2717,8 +2826,8 @@
       "rust/crates/aiden-design-core/tests/parity/chat_pages.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "8c135ecf64a9f25a31e28aea9ee2d9579aff35c49cf70ee21bc90b5d40d75087"
+      "commit": "c99113fb02",
+      "sha256": "3d4f7f11b4c223edc392c1edb6564e1a97978d47b361f1ed3aadfeb66c4e367b"
     }
   },
   {
@@ -2732,8 +2841,8 @@
       "rust/crates/aiden-design-core/tests/parity/code_drift.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "eaf6bd956f5438fa6e23627da4195aa278db57eaab044ff25f3f24872c93c7d2"
+      "commit": "c99113fb02",
+      "sha256": "991b4722f87a6e6332ef1c41f0a1affa426e970410c870f39ada52569ad83d44"
     }
   },
   {
@@ -2747,8 +2856,8 @@
       "rust/crates/aiden-design-core/tests/parity/comments.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "2a12c1e756a2a37eb1af93518f5c30e14dd05e6513eaa133064b3b10a2de6346"
+      "commit": "c99113fb02",
+      "sha256": "7b410372da015922d6b2ae5906da9bf02a47b7711928f2bd94a58eb4232750ae"
     }
   },
   {
@@ -2762,8 +2871,8 @@
       "rust/crates/aiden-design-core/tests/parity/component_frame.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "02ce7954a3e3032959d15a12aa0142b350f4af7068ef19e3c7d50b82d9574f34"
+      "commit": "c99113fb02",
+      "sha256": "fabc6f1b2cefb46917369ad38989ea2c99d555dacbfb289e42879d4dc9dc20c8"
     }
   },
   {
@@ -2777,8 +2886,8 @@
       "rust/crates/aiden-design-core/tests/parity/connectors.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "bb3b1a2f463abf959c217253178741d4c2e49e8802cbc95ee8bac64157e57d91"
+      "commit": "c99113fb02",
+      "sha256": "d630d652a85de692063a7ce4fa366f5f16f96cf90c4a1b2c9aaa6354c730325e"
     }
   },
   {
@@ -2792,8 +2901,8 @@
       "rust/crates/aiden-design-core/tests/parity/consistency.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "284a41c2648013457504285bf304936dceb568c200e56a70520a6737641860b9"
+      "commit": "c99113fb02",
+      "sha256": "12484ed7d57c4054ec693a6a4629d0b3bbc863641b98aafa803e68023d826cf9"
     }
   },
   {
@@ -2807,8 +2916,8 @@
       "rust/crates/aiden-design-core/tests/parity/design_tokens.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "a0fb692babb79946eb4086edae19deb8c806e18f26ce1226fc0f4b4f96bf8c74"
+      "commit": "c99113fb02",
+      "sha256": "8cb92507674547a583df72eff5cde68be3c10bcbb11e1fe6be10c4f7a4206586"
     }
   },
   {
@@ -2822,8 +2931,8 @@
       "rust/crates/aiden-design-core/tests/parity/drawing.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "972353ff6e1b6f28e496c732ae30e9872a326b4e1aca5f994387d6780dff4bb1"
+      "commit": "c99113fb02",
+      "sha256": "809731e9e2d4e01a7602b4f1c90e8e00e93e758c5fce0e9bd596bff539634148"
     }
   },
   {
@@ -2837,8 +2946,8 @@
       "rust/crates/aiden-design-core/tests/parity/element_chips.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "b1b0827f90e958ffb7ef0a495d3b4a17575953c244a9b651362091cc5b8d5260"
+      "commit": "c99113fb02",
+      "sha256": "3770fa49005c742dc1791ec7a5ef443d7d905392fb6d05ed8428697b0b907a25"
     }
   },
   {
@@ -2852,8 +2961,8 @@
       "rust/crates/aiden-design-core/tests/parity/frame_export.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "df3d0479c30912825f2f0383b0828d2db769323395abb83782b0db03ee75fa4b"
+      "commit": "c99113fb02",
+      "sha256": "d14dc6b6edcfadf6c747aade15fa0b936c53a0e4c7c0ffecd6a40d09b32699bc"
     }
   },
   {
@@ -2867,8 +2976,8 @@
       "rust/crates/aiden-design-core/tests/parity/inspect_values.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "1c66c623b646cfd880620576df43c2007c712ad264be939183cad743aa8d009b"
+      "commit": "c99113fb02",
+      "sha256": "acf11c9b24741bc4e7938c9ee7ee2437ee0a34d200b323feae4efd8a8b6fc59f"
     }
   },
   {
@@ -2882,8 +2991,8 @@
       "rust/crates/aiden-design-core/tests/parity/measures.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "95a6819d812a9f2934d180f5cacb442fb20ee00a00b7e88ce207df7f13a12855"
+      "commit": "c99113fb02",
+      "sha256": "cf90cf25e8e1d0ec16cb600a9b56800f9bebc36e31ec6f243ed71013a6d3f416"
     }
   },
   {
@@ -2897,8 +3006,8 @@
       "rust/crates/aiden-design-core/tests/parity/page_text.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "9094fdfdab215fe64166a551fc81a16e9ba526282c169b01e5a5c36efe4d559b"
+      "commit": "c99113fb02",
+      "sha256": "bfd64b7111db292ed58e7252412a38e9b0f6798baf67601222bb1b09475e457b"
     }
   },
   {
@@ -2912,8 +3021,8 @@
       "rust/crates/aiden-design-core/tests/parity/pages.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "ed1eaf90cdb562c5956f39fbd3cbc2022f0fbb2ce174b440ab3593d8f85c6f3d"
+      "commit": "c99113fb02",
+      "sha256": "b052339f930ba9526d732ff23c195d5be56b48a7806403730a0ba0219bc9f402"
     }
   },
   {
@@ -2927,8 +3036,8 @@
       "rust/crates/aiden-design-core/tests/parity/ready_for_dev.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "ead9204b929e3b7a66d5265b2146be9d8d210277318cae062e5ae6b67aa251f3"
+      "commit": "c99113fb02",
+      "sha256": "527aa96cbe05a64f042e50c5d4504066e6c837f1fb4512d2d510dc9955fc1895"
     }
   },
   {
@@ -2942,8 +3051,8 @@
       "rust/crates/aiden-design-core/tests/parity/rich_text.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "82a058fe2b7c32d70c0a5322011be4abe73e7d8c5bfb95c1e4d940b245379da4"
+      "commit": "c99113fb02",
+      "sha256": "b90d5b52841bdd2f5a5e457637cdf64945284642daf219555e382777e61276c5"
     }
   },
   {
@@ -2957,8 +3066,8 @@
       "rust/crates/aiden-design-core/tests/parity/schema.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "c9d0ad32c8126d190f4726125b2c6c4ef3cd0550202de24736ee7b7401965174"
+      "commit": "c99113fb02",
+      "sha256": "9c6271389923aa1100d179cbbbc74c7f031d69f0ca188535a62d72917d24edf1"
     }
   },
   {
@@ -2972,8 +3081,8 @@
       "rust/crates/aiden-design-core/tests/parity/styles_frame.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "350ba227d2936bc45a954f29f8e83b2565e590f0d9abd217ae947facfad6f697"
+      "commit": "c99113fb02",
+      "sha256": "d0d664814383b6f5cc5b5b4d47305af3ddf7ca59235054486e956483dd3cee9a"
     }
   },
   {
@@ -2987,8 +3096,8 @@
       "rust/crates/aiden-design-core/tests/parity/text_edit.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "6b5806716255c9ac0d8dffc11d84ac81048c7fb95546964be0824c089a768fba"
+      "commit": "c99113fb02",
+      "sha256": "085fafb6fc62421939615ef995c6fd2ec9dcffa79293fcc11d0a433f81bb59ce"
     }
   },
   {
@@ -3002,8 +3111,8 @@
       "rust/crates/aiden-design-core/tests/parity/tweaks.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "1044227e6d1305277cd26185045bad76a72721b8a65afc46eb59fab8cc5f1c62"
+      "commit": "c99113fb02",
+      "sha256": "f99176657733d028dbcc6fefe3d79d60111312f34f12317b41cc42be3bb12f97"
     }
   },
   {
@@ -3017,8 +3126,8 @@
       "rust/crates/aiden-design-core/tests/parity/view.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "ad46414933cea99b57b20e6add420c518c2f0b6d8c7f18eedce76a7170381f9e"
+      "commit": "c99113fb02",
+      "sha256": "8db3818b8a6347ba5db1daa3c302941de9ae29d2e31931c5e9021b34724142a1"
     }
   },
   {
@@ -3033,8 +3142,8 @@
     ],
     "reason": "All ten cases run through AppHarness. The five live-page cases (notes and pages with edits on disk, comments on a page's element, the Tweaks tab, the Tweaks panel, and words edited in a page) run the bundled engine and read the running page; they need macOS. page.reload() is the app relaunched over the same data. Show all checks, as the spec does, an image named after each version's copy; with a narrow canvas that is the loading shape, because the fit falls below the zoom at which pages run. Screenshots are not taken.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "12fc66a461ff938fcbf8b18f1a43248f1be3c87f66eccd8ab4ffed697d1e261d"
+      "commit": "c99113fb02",
+      "sha256": "b5a473498b2ad1c00d27d196a59741a137d9460549d84f86df76d2cdf3736a67"
     }
   },
   {
@@ -3049,8 +3158,8 @@
     ],
     "reason": "All three cases ported 1:1 over the real App: the consent card, the split layout with sidebar scope, workbench hand-back and keyboard divider, and the narrow split/stacked layouts with the widen banner. A reload is a relaunch that reopens the design chat from the sidebar, because Rune starts at Home.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "dd48e68d0adb7d217935124ad5cdda1d407e4f91ee220d21971900739a7200b1"
+      "commit": "c99113fb02",
+      "sha256": "6b368909c5c78bfd6a5b45dfb580b4f4ce0f5e79e26884d97cf567c9e7937d7f"
     }
   },
   {
@@ -3075,8 +3184,8 @@
     ],
     "reason": "Both cases ported; images reach the composer through a real Rune clipboard paste (composer on_input_paste -> App::paste_image) and the multimodal user message is built in aiden-chat-orchestration service.rs.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "3379e8de85eba0b4af572e26f379824f2e061c4f1a2e5b9bd4531a973565086b"
+      "commit": "c99113fb02",
+      "sha256": "d4485628e527b49cf71bb2a6bfc4c1cff89399882c331570942538719ab45cfc"
     }
   },
   {
@@ -3091,8 +3200,8 @@
     ],
     "reason": "Both cases run through AppHarness. Vite lazy-chunk counts have no counterpart in one binary; the tests check that no studio view is mounted instead.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "0eec0785e4eba42f406b869b5ec8a69a11ccd2877245dd1e53a79ff942c0621b"
+      "commit": "c99113fb02",
+      "sha256": "302ba6589e68e3068ad00fdbac3cb1ebf3080b8b473ef2fe640ad3b6e7f1ca48"
     }
   }
 ]

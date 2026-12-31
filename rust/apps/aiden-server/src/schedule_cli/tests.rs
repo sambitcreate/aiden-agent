@@ -1,3 +1,5 @@
+//! port-of: packages/cli/tests/parity.test.mjs
+
 use std::path::Path;
 
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
@@ -331,6 +333,7 @@ async fn no_watch_runs_while_scheduling_is_off_or_after_the_server_stops() {
     assert!(server.watches.running().await.is_empty());
 }
 
+/// ts: codemode watch wake limiter persists reservations before delivery, survives crash restarts, and refunds known failures
 /// `createCliCodemodeWakeLimiter`: five minutes apart, 48 a day, and a refund undoes only its own wake.
 #[test]
 fn wakes_are_limited_and_survive_a_restart() {

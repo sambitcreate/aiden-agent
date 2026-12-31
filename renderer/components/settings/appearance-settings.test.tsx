@@ -18,7 +18,10 @@ async function mount() {
   const held: HeldMode[] = [];
   let themeSource: AppearanceMode = "system";
   installBotTestIpc({
-    "settings:getAppearanceState": () => ({ appearance: { ...createDefaultAppearanceConfig(), mode: "system" }, pending: false }),
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
     "settings:previewAppearance": (appearance: unknown) => appearance,
     "settings:set": (patch: unknown) => patch,
     "bots:list": () => [],
@@ -47,13 +50,23 @@ async function mount() {
     </TooltipProvider>,
   );
   const group = await screen.findByRole("radiogroup", { name: "Theme mode" });
-  await waitFor(() => assert.equal(within(group).getByRole("radio", { name: /System/u }).getAttribute("aria-checked"), "true"));
+  await waitFor(() =>
+    assert.equal(
+      within(group)
+        .getByRole("radio", { name: /System/u })
+        .getAttribute("aria-checked"),
+      "true",
+    ),
+  );
   return { group, held };
 }
 
-const radio = (group: HTMLElement, name: string) => within(group).getByRole("radio", { name: new RegExp(name, "u") });
+const radio = (group: HTMLElement, name: string) =>
+  within(group).getByRole("radio", { name: new RegExp(name, "u") });
 const checkedMode = (group: HTMLElement) =>
-  within(group).getAllByRole("radio").find((option) => option.getAttribute("aria-checked") === "true")?.textContent;
+  within(group)
+    .getAllByRole("radio")
+    .find((option) => option.getAttribute("aria-checked") === "true")?.textContent;
 
 test("arrowing through theme modes keeps focus on the radios while each change is pending, and the last one wins", async () => {
   const { group, held } = await mount();
@@ -96,7 +109,8 @@ test("a theme mode the system refuses puts the previous mode back", async () => 
 function luminance(color: string): number {
   const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(color);
   const rgb = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/u.exec(color);
-  const channels = (hex ? hex.slice(1).map((part) => Number.parseInt(part, 16)) : rgb?.slice(1).map(Number)) ?? [];
+  const channels =
+    (hex ? hex.slice(1).map((part) => Number.parseInt(part, 16)) : rgb?.slice(1).map(Number)) ?? [];
   assert.equal(channels.length, 3, `unreadable color ${color}`);
   const [r, g, b] = channels.map((value) => {
     const unit = value / 255;
@@ -108,28 +122,134 @@ function luminance(color: string): number {
 /** Each theme tile's name and how bright its preview is. */
 function tileBrightness(): Array<{ name: string; luminance: number }> {
   const themes = screen.getByRole("radiogroup", { name: "Themes" });
-  return within(themes).getAllByRole("radio").map((tile) => ({
-    name: tile.textContent ?? "",
-    luminance: luminance((tile.querySelector(".appearance-tile-swatch") as HTMLElement).style.backgroundColor),
-  }));
+  return within(themes)
+    .getAllByRole("radio")
+    .map((tile) => ({
+      name: tile.textContent ?? "",
+      luminance: luminance(
+        (tile.querySelector(".appearance-tile-swatch") as HTMLElement).style.backgroundColor,
+      ),
+    }));
 }
 
 test("every theme tile previews the light or dark look the chosen mode gives it", async () => {
   const { group, held } = await mount();
   // System on a computer in light mode: every tile, Graphite, Dusk and Midnight included, shows its light look.
-  for (const tile of tileBrightness()) assert.ok(tile.luminance > 0.5, `${tile.name} should preview light`);
+  for (const tile of tileBrightness())
+    assert.ok(tile.luminance > 0.5, `${tile.name} should preview light`);
 
   fireEvent.click(radio(group, "Dark"));
   await waitFor(() => assert.equal(held.length, 1));
   // The tiles follow the choice at once, before the system confirms it.
-  for (const tile of tileBrightness()) assert.ok(tile.luminance < 0.1, `${tile.name} should preview dark`);
+  for (const tile of tileBrightness())
+    assert.ok(tile.luminance < 0.1, `${tile.name} should preview dark`);
   await act(async () => held[0]!.finish());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  for (const tile of tileBrightness()) assert.ok(tile.luminance < 0.1, `${tile.name} should stay dark`);
+  for (const tile of tileBrightness())
+    assert.ok(tile.luminance < 0.1, `${tile.name} should stay dark`);
 
   fireEvent.click(radio(group, "Light"));
   await waitFor(() => assert.equal(held.length, 2));
   await act(async () => held[1]!.finish());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  for (const tile of tileBrightness()) assert.ok(tile.luminance > 0.5, `${tile.name} should preview light again`);
+  for (const tile of tileBrightness())
+    assert.ok(tile.luminance > 0.5, `${tile.name} should preview light again`);
+});
+
+test("ChatPreferenceField renders accessible InfoHint triggers for secondary caveats", async () => {
+  await mount();
+  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
+  assert.ok(chatDetailsSummary);
+  fireEvent.click(chatDetailsSummary);
+  const hints: Array<[string, RegExp]> = [
+    ["About work details", /Verbose keeps tool activity open in history/u],
+    ["About collapsing work details", /manual choices always take priority/u],
+    ["About send behavior while busy", /Steer accepts text only/u],
+  ];
+  for (const [name, expected] of hints) {
+    const trigger = screen.getByRole("button", { name });
+    fireEvent.click(trigger);
+    assert.match((await screen.findByRole("tooltip")).textContent ?? "", expected);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+  }
+});
+
+test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries", async () => {
+  await mount();
+  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
+  assert.ok(chatDetailsSummary);
+  const chatDetails = chatDetailsSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(chatDetails);
+  assert.equal(chatDetails.open, false);
+  assert.match(
+    chatDetailsSummary.textContent ?? "",
+    /On completion · Tool activity off · Context usage shown/u,
+  );
+
+  // Primary Chat controls remain outside the fold.
+  const workDetails = screen.getByRole("combobox", { name: "Work details" });
+  assert.equal(chatDetails.contains(workDetails), false);
+
+  const quickChatSummary = screen.getByText("Quick Chat").closest("summary");
+  assert.ok(quickChatSummary);
+  const quickChatDetails = quickChatSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(quickChatDetails);
+  assert.equal(quickChatDetails.open, false);
+  assert.match(quickChatSummary.textContent ?? "", /Temporary · Stays open/u);
+});
+
+async function mountForDebouncedSave(waitForSave?: Promise<void>) {
+  const patches: unknown[] = [];
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": async (patch: unknown) => {
+      patches.push(patch);
+      await waitForSave;
+      return patch;
+    },
+    "bots:list": () => [],
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppearanceSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+  const toggle = await screen.findByRole("switch", { name: "Show tool activity" });
+  await waitFor(() => assert.equal(toggle.hasAttribute("aria-busy"), false));
+  return { patches, toggle };
+}
+
+test("unmounting while the debounce is still scheduled flushes the pending appearance save once", async () => {
+  const { patches, toggle } = await mountForDebouncedSave();
+  fireEvent.click(toggle);
+  cleanup();
+  await waitFor(() => assert.equal(patches.length, 1));
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(patches.length, 1, "the unmount flush must not duplicate a scheduled write");
+});
+
+test("unmounting after the timer fired does not enqueue a duplicate in-flight appearance write", async () => {
+  let releaseSave!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  const { patches, toggle } = await mountForDebouncedSave(gate);
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(patches.length, 1));
+  cleanup();
+  releaseSave();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(patches.length, 1, "an already-enqueued write must not be flushed twice on unmount");
 });

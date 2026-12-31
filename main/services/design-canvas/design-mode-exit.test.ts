@@ -22,11 +22,19 @@ test("exit turns design mode off, revokes the chat's grants, clears its style wa
     broadcast: (event) => steps.push(`broadcast ${event.chatId} ${event.designMode}`),
   });
   await exit("chat-1");
-  assert.deepEqual(steps, ["store chat-1", "grants chat-1", "watches chat-1", "broadcast chat-1 false"]);
-  assert.deepEqual([...designMode], [
-    ["chat-1", false],
-    ["chat-2", true],
+  assert.deepEqual(steps, [
+    "store chat-1",
+    "grants chat-1",
+    "watches chat-1",
+    "broadcast chat-1 false",
   ]);
+  assert.deepEqual(
+    [...designMode],
+    [
+      ["chat-1", false],
+      ["chat-2", true],
+    ],
+  );
 });
 
 test("a store that refuses leaves the grants, the watches and the windows as they were", async () => {

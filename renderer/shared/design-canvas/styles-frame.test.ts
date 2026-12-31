@@ -68,7 +68,12 @@ test("typography parts give px for size, line height and letter spacing, with 1.
           path: "typography.heading",
           kind: "typography",
           value: "fontSize: 1.5rem; fontWeight: bold; lineHeight: 32px",
-          parts: { fontSize: "1.5rem", fontWeight: "bold", lineHeight: "32px", letterSpacing: "-0.02em" },
+          parts: {
+            fontSize: "1.5rem",
+            fontWeight: "bold",
+            lineHeight: "32px",
+            letterSpacing: "-0.02em",
+          },
         },
         {
           path: "typography.body",
@@ -108,7 +113,12 @@ test("drawnPx clamps a 9999px size to 96, a -4px radius to 0 and a 900px spacing
         { path: "rounded.lg", kind: "dimension", value: "0.75rem" },
         { path: "spacing.huge", kind: "dimension", value: "900px" },
         { path: "spacing.auto", kind: "value", value: "auto" },
-        { path: "typography.display", kind: "typography", value: "fontSize: 9999px", parts: { fontSize: "9999px" } },
+        {
+          path: "typography.display",
+          kind: "typography",
+          value: "fontSize: 9999px",
+          parts: { fontSize: "9999px" },
+        },
       ],
     }),
   );
@@ -128,21 +138,33 @@ test("findings keep their severity, rule, path and message; an unknown severity 
   const model = stylesModel(
     reply({
       findings: [
-        { severity: "error", rule: "broken-ref", path: "components.button.textColor", message: "Reference {colors.missing} not found." },
+        {
+          severity: "error",
+          rule: "broken-ref",
+          path: "components.button.textColor",
+          message: "Reference {colors.missing} not found.",
+        },
         { severity: "warning", message: "No Overview section." },
         { severity: "fatal", rule: "odd", message: "Something odd." },
       ],
     }),
   );
   assert.deepEqual(model.findings, [
-    { severity: "error", rule: "broken-ref", path: "components.button.textColor", message: "Reference {colors.missing} not found." },
+    {
+      severity: "error",
+      rule: "broken-ref",
+      path: "components.button.textColor",
+      message: "Reference {colors.missing} not found.",
+    },
     { severity: "warning", message: "No Overview section." },
     { severity: "info", rule: "odd", message: "Something odd." },
   ]);
 });
 
 test("a reply with no spacing tokens gives an empty spacing list, not a missing one", () => {
-  const withColours = stylesModel(reply({ tokens: [{ path: "colors.ink", kind: "color", value: "#000" }] }));
+  const withColours = stylesModel(
+    reply({ tokens: [{ path: "colors.ink", kind: "color", value: "#000" }] }),
+  );
   assert.deepEqual(withColours.spacing, []);
   assert.deepEqual(withColours.rounded, []);
 
@@ -205,17 +227,29 @@ test("cssVarSnapshot takes rem at the page's root font size", () => {
 });
 
 test('safeStylesFontFamily: Inter, sans-serif gives "Inter", sans-serif', () => {
-  assert.deepEqual(safeStylesFontFamily("Inter, sans-serif"), { css: '"Inter", sans-serif', families: ["Inter", "sans-serif"] });
+  assert.deepEqual(safeStylesFontFamily("Inter, sans-serif"), {
+    css: '"Inter", sans-serif',
+    families: ["Inter", "sans-serif"],
+  });
   assert.deepEqual(safeStylesFontFamily("  ui-monospace ,Menlo,monospace "), {
     css: 'ui-monospace, "Menlo", monospace',
     families: ["ui-monospace", "Menlo", "monospace"],
   });
-  assert.deepEqual(safeStylesFontFamily("Noto Sans JP, system-ui"), { css: '"Noto Sans JP", system-ui', families: ["Noto Sans JP", "system-ui"] });
+  assert.deepEqual(safeStylesFontFamily("Noto Sans JP, system-ui"), {
+    css: '"Noto Sans JP", system-ui',
+    families: ["Noto Sans JP", "system-ui"],
+  });
 });
 
 test("safeStylesFontFamily: 'Helvetica Neue' loses its quotes and is double-quoted", () => {
-  assert.deepEqual(safeStylesFontFamily("'Helvetica Neue', Arial"), { css: '"Helvetica Neue", "Arial"', families: ["Helvetica Neue", "Arial"] });
-  assert.deepEqual(safeStylesFontFamily('"SF Pro Text"'), { css: '"SF Pro Text"', families: ["SF Pro Text"] });
+  assert.deepEqual(safeStylesFontFamily("'Helvetica Neue', Arial"), {
+    css: '"Helvetica Neue", "Arial"',
+    families: ["Helvetica Neue", "Arial"],
+  });
+  assert.deepEqual(safeStylesFontFamily('"SF Pro Text"'), {
+    css: '"SF Pro Text"',
+    families: ["SF Pro Text"],
+  });
 });
 
 test("safeStylesFontFamily: x; color: red, 'x'; color: red; 'y', a{}, url(x), a backslash and a control character are each refused whole", () => {
@@ -256,9 +290,24 @@ test("a typography level with no fontFamily is family none, drawn without a font
   const model = stylesModel(
     reply({
       tokens: [
-        { path: "typography.caption", kind: "typography", value: "fontSize: 12px", parts: { fontSize: "12px" } },
-        { path: "typography.evil", kind: "typography", value: "fontFamily: x; color: red", parts: { fontFamily: "x; color: red" } },
-        { path: "typography.title", kind: "typography", value: "fontFamily: 'Helvetica Neue', serif", parts: { fontFamily: "'Helvetica Neue', serif" } },
+        {
+          path: "typography.caption",
+          kind: "typography",
+          value: "fontSize: 12px",
+          parts: { fontSize: "12px" },
+        },
+        {
+          path: "typography.evil",
+          kind: "typography",
+          value: "fontFamily: x; color: red",
+          parts: { fontFamily: "x; color: red" },
+        },
+        {
+          path: "typography.title",
+          kind: "typography",
+          value: "fontFamily: 'Helvetica Neue', serif",
+          parts: { fontFamily: "'Helvetica Neue', serif" },
+        },
       ],
     }),
   );
@@ -267,7 +316,10 @@ test("a typography level with no fontFamily is family none, drawn without a font
     [
       ["typography.caption", { status: "none" }],
       ["typography.evil", { status: "refused" }],
-      ["typography.title", { status: "ok", css: '"Helvetica Neue", serif', first: "Helvetica Neue" }],
+      [
+        "typography.title",
+        { status: "ok", css: '"Helvetica Neue", serif', first: "Helvetica Neue" },
+      ],
     ],
   );
 });
@@ -303,17 +355,30 @@ test("components and prose over the bounds are cut again, and fields that aren't
   const longName = "n".repeat(1_000_000);
   const components = Array.from({ length: 41 }, (_, index) => ({
     name: index === 0 ? longName : `c${index}`,
-    properties: Array.from({ length: 21 }, (_, p) => ({ name: `p${p}`, kind: "value", value: "x" })),
+    properties: Array.from({ length: 21 }, (_, p) => ({
+      name: `p${p}`,
+      kind: "value",
+      value: "x",
+    })),
   }));
   const hostile = reply({
-    components: [...components, { name: "late", properties: [] }] as StylesDesignSystemReply["components"],
+    components: [
+      ...components,
+      { name: "late", properties: [] },
+    ] as StylesDesignSystemReply["components"],
     prose: {
       overview: [
-        ...Array.from({ length: 61 }, (_, index) => ({ type: "p" as const, text: `para ${index}` })),
+        ...Array.from({ length: 61 }, (_, index) => ({
+          type: "p" as const,
+          text: `para ${index}`,
+        })),
       ],
       dosAndDonts: [
         { type: "li", text: "Do keep <script>alert(1)</script> as text" },
-        { type: "img", text: "<img src=x onerror=alert(1)>" } as unknown as { type: "p"; text: string },
+        { type: "img", text: "<img src=x onerror=alert(1)>" } as unknown as {
+          type: "p";
+          text: string;
+        },
         { type: "p", text: 42 } as unknown as { type: "p"; text: string },
       ],
     },
@@ -324,19 +389,36 @@ test("components and prose over the bounds are cut again, and fields that aren't
   assert.equal(model.components[1]!.properties.length, 20);
   assert.equal(model.prose.overview.length, 60);
   assert.equal(model.prose.overview[59]!.text, "para 59");
-  assert.deepEqual(model.prose.dosAndDonts, [{ type: "li", text: "Do keep <script>alert(1)</script> as text" }]);
+  assert.deepEqual(model.prose.dosAndDonts, [
+    { type: "li", text: "Do keep <script>alert(1)</script> as text" },
+  ]);
 });
 
 test("a reply with no prose gives empty Overview and Do's and Don'ts lists", () => {
-  const model = stylesModel(reply({ prose: { overview: [{ type: "p", text: "Calm and precise." }] } }));
-  assert.deepEqual(model.prose, { overview: [{ type: "p", text: "Calm and precise." }], dosAndDonts: [] });
+  const model = stylesModel(
+    reply({ prose: { overview: [{ type: "p", text: "Calm and precise." }] } }),
+  );
+  assert.deepEqual(model.prose, {
+    overview: [{ type: "p", text: "Calm and precise." }],
+    dosAndDonts: [],
+  });
 });
 
 test("6b componentRefs are re-bounded to 40 valid canvas files, valid exports, 3-state status, and deduped", () => {
   const hostile = reply({
     componentRefs: [
-      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "ok" },
-      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "dup", status: "missing" },
+      {
+        file: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "button",
+        status: "ok",
+      },
+      {
+        file: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "dup",
+        status: "missing",
+      },
       { file: "../escape.canvas.tsx", status: "ok" },
       { file: "src/NotCanvas.tsx", status: "ok" },
       { file: "src/BadExport.canvas.tsx", exportName: "not valid!", status: "ok" },
@@ -344,7 +426,10 @@ test("6b componentRefs are re-bounded to 40 valid canvas files, valid exports, 3
       ...Array.from({ length: 45 }, (_, i) => ({
         file: `src/C${i}.canvas.tsx`,
         componentName: "x".repeat(300),
-        status: (i % 3 === 0 ? "ok" : i % 3 === 1 ? "missing" : "unreadable") as "ok" | "missing" | "unreadable",
+        status: (i % 3 === 0 ? "ok" : i % 3 === 1 ? "missing" : "unreadable") as
+          | "ok"
+          | "missing"
+          | "unreadable",
       })),
     ],
   });

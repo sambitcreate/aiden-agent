@@ -60,8 +60,16 @@ import type {
   GitReviewFile,
   GitReviewFileStatus,
   GitReviewSummary,
+  CheckpointRestoreSafetyResult,
+  GitTurnCheckpointListItem,
+  GitTurnCheckpointsResult,
+  GitTurnDiffInput,
+  GitTurnDiffResult,
+  GitTurnRollbackInput,
+  GitTurnRollbackResult,
   GitWorktree,
   ManagedWorktree,
+  TurnCheckpointSummaryV1,
   Workspace,
   WorkspaceFileDocument,
   WorkspaceFileEntry,
@@ -80,7 +88,11 @@ import type {
   ChatMessage,
   ChatMeta,
   ChatRole,
+  ChatSearchMatch,
+  ChatSearchResponse,
   ChatStartParams,
+  ChatTurnSettlement,
+  ChatWindowRequest,
   HookBlockedPromptV1,
   ModelCost,
   ModelInfo,
@@ -111,7 +123,6 @@ import type {
   Skill,
   SubagentModelRoleSetting,
   SubagentModelSettings,
-  TelegramProfileSettings,
   UsageDateRange,
   UsageDaySummary,
   UsageModelSummary,
@@ -214,6 +225,14 @@ export type {
   GitComparison,
   GitComparisonDiffInput,
   GitFileDiff,
+  CheckpointRestoreSafetyResult,
+  GitTurnCheckpointListItem,
+  GitTurnCheckpointsResult,
+  GitTurnDiffInput,
+  GitTurnDiffResult,
+  GitTurnRollbackInput,
+  GitTurnRollbackResult,
+  TurnCheckpointSummaryV1,
   WorkspaceFileKind,
   WorkspaceFileEntry,
   WorkspaceFileIndex,
@@ -243,6 +262,9 @@ export type {
   ChatMessage,
   ChatMeta,
   Chat,
+  ChatWindowRequest,
+  ChatSearchMatch,
+  ChatSearchResponse,
   ScheduledTaskMode,
   ScheduledTaskPermission,
   ScheduledTaskExecutionProfile,
@@ -252,6 +274,7 @@ export type {
   ScheduledTaskInput,
   ScheduledTaskSettings,
   ChatStartParams,
+  ChatTurnSettlement,
   ApprovalRequest,
   ApprovalDecision,
 };
@@ -268,6 +291,17 @@ export interface ChatReadResponse {
     chatId: string;
     workspaceId: string;
   } | null;
+}
+
+/** Response envelope for `chats:getWindow`. */
+export interface ChatWindowReadResponse extends ChatReadResponse {
+  hasOlder: boolean;
+  hasNewer: boolean;
+  totalMessageCount: number;
+  windowStartIndex: number;
+  revision: string;
+  /** False when a requested `before`/`after`/`around` cursor ID was not found in the chat. */
+  cursorFound?: boolean;
 }
 
 export type ChatMetadataUpdated = ChatMetadataUpdatedPatch;
@@ -318,7 +352,6 @@ export type {
   SubagentModelRoleSetting,
   SubagentModelSettings,
   AppSettings,
-  TelegramProfileSettings,
   ComputerUseStatusState,
   ComputerUseStatus,
   Profile,

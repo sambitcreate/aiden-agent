@@ -130,7 +130,7 @@ fn confirm_key(dialog: &str) -> String {
     format!("{dialog}-confirm")
 }
 
-/// main: before Set up the page says what Debian image is downloaded and how big, and downloads nothing
+/// ts: before Set up the page says what Debian image is downloaded and how big, and downloads nothing
 #[test]
 fn before_set_up_says_what_debian_image_is_downloaded_and_downloads_nothing() {
     let mut h = mount(status(BotComputerSetupState::NotSetUp));
@@ -180,7 +180,7 @@ fn a_failed_setup_shows_why_and_offers_try_again() {
     assert!(h.by_role("button", "Try again").is_some());
 }
 
-/// main: the running limit shows the memory cost, offers up to maxRunningLimit, and explains what happens at the limit
+/// ts: the running limit shows the memory cost, offers up to maxRunningLimit, and explains what happens at the limit
 #[test]
 fn the_running_limit_shows_the_memory_cost_and_explains_the_limit() {
     let mut h = mount(status(ready(false)));
@@ -191,7 +191,7 @@ fn the_running_limit_shows_the_memory_cost_and_explains_the_limit() {
     assert!(has_text(&h, "used longest ago stops"));
 }
 
-/// main: changing a setting saves up to 4 computers, and a refused save restores the old choice
+/// ts: changing a setting saves up to 4 computers, and a refused save restores the old choice
 #[test]
 fn changing_a_setting_saves_only_it_and_a_refused_save_keeps_the_old_choice() {
     let mut h = mount(status(ready(false)));
@@ -234,7 +234,7 @@ fn a_search_result_inside_running_opens_the_card() {
     assert!(h.by_key(row).is_some());
 }
 
-/// main: running-at-once choices are capped by maxRunningLimit from host memory
+/// ts: running-at-once choices are capped by maxRunningLimit from host memory
 #[test]
 fn running_choices_are_capped_by_the_hosts_limit() {
     let mut small = status(ready(false));
@@ -246,7 +246,7 @@ fn running_choices_are_capped_by_the_hosts_limit() {
     assert!(!has_text(&h, "2 computers"));
 }
 
-/// main: Remove everything asks first with Linux copy, then empties the page back to Set up
+/// ts: Remove everything asks first with Linux copy, then empties the page back to Set up
 #[test]
 fn remove_everything_asks_first_then_empties_the_page() {
     let mut full = status(ready(false));
@@ -286,7 +286,7 @@ fn remove_everything_asks_first_then_empties_the_page() {
     assert_eq!(h.focused().as_deref(), Some(SET_UP_KEY), "the button that opened the dialog is off now");
 }
 
-/// main: a newer pinned base offers Update base and omits macOS element-control controls
+/// ts: a newer pinned base offers Update base and omits macOS element-control controls
 #[test]
 fn a_newer_pinned_base_offers_update_base() {
     let mut h = mount(status(ready(true)));
@@ -295,7 +295,7 @@ fn a_newer_pinned_base_offers_update_base() {
     assert!(!has_text(&h, "element control"));
 }
 
-/// main: a Mac older than macOS 14 says why and offers nothing to set up
+/// ts: a Mac older than macOS 14 says why and offers nothing to set up
 #[test]
 fn a_mac_older_than_macos_14_says_why_and_offers_nothing() {
     let h = mount(status(BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::HostOs }));
@@ -343,7 +343,7 @@ fn without_the_capability_the_page_asks_for_nothing() {
     assert!(has_text(&h, "Bot computers need a Mac with Apple silicon."));
 }
 
-/// main: first-launch macOS removal notice displays freed GB and dismisses through IPC
+/// ts: first-launch macOS removal notice displays freed GB and dismisses through IPC
 #[test]
 fn the_macos_removal_notice_names_the_freed_space_and_dismisses() {
     let mut moved = status(BotComputerSetupState::NotSetUp);
@@ -360,7 +360,7 @@ fn the_macos_removal_notice_names_the_freed_space_and_dismisses() {
     assert!(!has_text(&h, "Switched to Linux"));
 }
 
-/// main: Default for new Bots saves defaultComputerMode and Computers section manages VMs (create, rename, reset, delete)
+/// ts: Default for new Bots saves defaultComputerMode and Computers section manages VMs (create, rename, reset, delete)
 #[test]
 fn computers_are_created_renamed_reset_and_deleted_after_asking() {
     let shared = BotComputerVmStatus {
@@ -451,7 +451,7 @@ fn computers_are_created_renamed_reset_and_deleted_after_asking() {
     assert_eq!(h.focused(), Some(rename_key("research")), "focus moves to the row that took its place");
 }
 
-/// main: Computers section disables Reset/Delete while starting and reads live status at Delete confirm time
+/// ts: Computers section disables Reset/Delete while starting and reads live status at Delete confirm time
 #[test]
 fn a_starting_computer_waits_and_delete_shows_who_joined_meanwhile() {
     let mut two = status(ready(false));

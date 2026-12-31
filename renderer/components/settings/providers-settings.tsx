@@ -22,26 +22,28 @@ import { Check, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { ProviderIcon } from "../provider-icon";
 import { InfoHint } from "../ui-info-hint";
-import { SettingsPageHeading } from "./settings-page";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { ProviderEditor } from "./provider-editor";
 import { ProviderEditorFocusTarget } from "./provider-editor-focus";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { ProviderSetupRow } from "./provider-setup-row";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { CodexProviderSettings } from "./codex-provider-settings";
-import { providersApi, settingsApi, titleProvidersApi } from "../../lib/ipc";
+import { providersApi, settingsApi } from "../../lib/ipc";
+import { titleProvidersApi } from "../../lib/ipc-settings";
 import { availableChatModel } from "../../lib/provider-chat-readiness";
 import { GuidedProviderChooser, type ConnectionRoute } from "../guided-provider-chooser";
 import { ProviderKeyDialog } from "../provider-key-dialog";
 import { LocalProviderDialog } from "../local-provider-dialog";
 import {
   queryKeys,
-  useFoundationModelsConnection,
   useCodexProviderStatus,
   useModelCatalogStatus,
   useProviders,
   useSettings,
 } from "../../lib/queries";
+import { useFoundationModelsConnection } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import {
   OPENAI_CODEX_PROVIDER_ID,
   type AppSettings,
@@ -61,16 +63,29 @@ function statusBadge(p: Provider): React.ReactNode {
     return p.hasKey ? <Badge>Configured</Badge> : <Badge color="warning">Needs attention</Badge>;
   }
   if (!p.needsKey) return <Badge color="blue">No key needed</Badge>;
-  if (p.hasKey) return <Badge color="green" icon={<Check />}>Key saved</Badge>;
+  if (p.hasKey)
+    return (
+      <Badge color="green" icon={<Check />}>
+        Key saved
+      </Badge>
+    );
   return <Badge color="warning">Needs API key</Badge>;
 }
 
 function foundationModelsBadge(status: FoundationModelsConnectionStatus): React.ReactNode {
   switch (status.state) {
     case "ready":
-      return <Badge color="green" icon={<Check />}>Ready</Badge>;
+      return (
+        <Badge color="green" icon={<Check />}>
+          Ready
+        </Badge>
+      );
     case "model_preparing":
-      return <Badge color="blue" icon={<Loader2 className="animate-spin motion-reduce:animate-none" />}>Preparing</Badge>;
+      return (
+        <Badge color="blue" icon={<Loader2 className="animate-spin motion-reduce:animate-none" />}>
+          Preparing
+        </Badge>
+      );
     case "apple_intelligence_disabled":
       return <Badge>Apple Intelligence off</Badge>;
     case "device_not_eligible":
@@ -109,7 +124,7 @@ function BuiltinProviderRows({
         subtitle={
           provider.id === GOOGLE_PROVIDER_ID && settings?.geminiUsageScope === "transcription_only"
             ? "Transcription only · chat models hidden"
-            : availableChatModel(provider, settings) ?? "No chat model available"
+            : (availableChatModel(provider, settings) ?? "No chat model available")
         }
         actionLabel={provider.hasKey ? "Manage" : "Reconnect"}
         onAction={() => onSetUp(provider)}
@@ -136,7 +151,7 @@ export function ProvidersSettings() {
   const [removing, setRemoving] = React.useState<Provider | null>(null);
   const [removeBusy, setRemoveBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState<string | null>(null);
-  const [savingTitleProvider, setSavingTitleProvider] = React.useState(false);
+  const titleProviderSave = useSettingsSave();
   const [refreshingFoundationModels, setRefreshingFoundationModels] = React.useState(false);
   const [refreshingProviders, setRefreshingProviders] = React.useState(false);
   const [catalogOutcome, setCatalogOutcome] = React.useState<string | null>(null);
@@ -153,7 +168,7 @@ export function ProvidersSettings() {
   );
   const builtins = list.filter((provider) => provider.isBuiltin);
   const customProviders = list.filter((provider) => !provider.isBuiltin);
-  const configured = builtins.filter(p => p.hasKey || p.canLogout);
+  const configured = builtins.filter((p) => p.hasKey || p.canLogout);
   const hasCodex = codex.data?.configured || codex.data?.needsAttention;
   const hasConnections = configured.length > 0 || customProviders.length > 0 || hasCodex;
   const titleProviderId = settings.data?.chatTitleProviderId ?? "automatic";
@@ -207,19 +222,11 @@ export function ProvidersSettings() {
     setSettingUp(google);
   };
 
-  const setTitleProvider = async (value: ChatTitleProviderId) => {
-    setSavingTitleProvider(true);
-    try {
-      await settingsApi.set({ chatTitleProviderId: value });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Couldn't save the chat title provider.",
-      );
-    } finally {
-      setSavingTitleProvider(false);
-    }
-  };
+  const setTitleProvider = (value: ChatTitleProviderId) =>
+    titleProviderSave.save(
+      { chatTitleProviderId: value },
+      "Couldn't save the chat title provider.",
+    );
 
   const refreshFoundationModels = async () => {
     setRefreshingFoundationModels(true);
@@ -265,9 +272,18 @@ export function ProvidersSettings() {
   };
 
   const addCustom = (template: "lmstudio" | "ollama" | "custom" | "tailnet") => {
-    editingFocusTarget.current.capture(document.activeElement instanceof HTMLElement ? document.activeElement : addProviderTriggerRef.current);
-    const existing = (template === "lmstudio" || template === "ollama") && customProviders.find(p => p.id === `custom:${template}`);
-    if (existing) { setEditing(existing); return; }
+    editingFocusTarget.current.capture(
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : addProviderTriggerRef.current,
+    );
+    const existing =
+      (template === "lmstudio" || template === "ollama") &&
+      customProviders.find((p) => p.id === `custom:${template}`);
+    if (existing) {
+      setEditing(existing);
+      return;
+    }
     const id =
       template === "lmstudio" || template === "ollama"
         ? `custom:${template}`
@@ -309,14 +325,28 @@ export function ProvidersSettings() {
     toast.success(`${provider.label} configured.`);
   };
 
-  const returnFocus = () => editingFocusTarget.current.take() as HTMLElement | null ?? addProviderTriggerRef.current;
+  const returnFocus = () =>
+    (editingFocusTarget.current.take() as HTMLElement | null) ?? addProviderTriggerRef.current;
   const chooseConnection = (route: ConnectionRoute, trigger: HTMLButtonElement) => {
     editingFocusTarget.current.capture(trigger);
-    if (route.kind === "local") { setRuntime(route.runtime); return; }
-    if (route.kind === "endpoint") { addCustom(route.template); return; }
-    if (route.kind === "codex") { setShowCodex(true); setChooserOpen(false); return; }
+    if (route.kind === "local") {
+      setRuntime(route.runtime);
+      return;
+    }
+    if (route.kind === "endpoint") {
+      addCustom(route.template);
+      return;
+    }
+    if (route.kind === "codex") {
+      setShowCodex(true);
+      setChooserOpen(false);
+      return;
+    }
     const { id } = route.provider;
-    if (route.method === "api_key" && (id === "openai" || id === "anthropic")) { setHostedKey(id); return; }
+    if (route.method === "api_key" && (id === "openai" || id === "anthropic")) {
+      setHostedKey(id);
+      return;
+    }
     setRouteMethod(route.method);
     openBuiltinSetup(route.provider);
   };
@@ -343,26 +373,45 @@ export function ProvidersSettings() {
 
   return (
     <div className="providers-settings flex flex-col gap-6">
-      <SettingsPageHeading
-        title="Providers"
-        description="Choose which AI services Aiden can use for chat."
-        hintContainerAs="div"
-        hintGap="gap-1"
-        hint={
-          <InfoHint topic="provider connections">
-            Connect an account, an API key or a local model. Custom endpoints and catalog updates are in Advanced.
-          </InfoHint>
-        }
-      />
-      {providers.isLoading || codex.isLoading ? <BotPageSkeleton label="Loading connections" groups={[2, 2]} />
-        : providers.isError || codex.isError ? <div role="alert" className="settings-card p-4">
-          Couldn’t read all connections. <Button size="small" onClick={() => { void providers.refetch(); void codex.refetch(); }}>Try again</Button>
-        </div> : null}
-      {hasConnections && <h2 className="settings-group-title text-large-strong text-primary">Your connections</h2>}
+      <div className="settings-group-header flex items-center gap-1.5">
+        <h2 className="settings-group-title text-large-strong text-primary">
+          {hasConnections ? "Your connections" : "Connections"}
+        </h2>
+        <InfoHint topic="provider connections">
+          Connect an account, an API key or a local model. Custom endpoints and catalog updates are
+          in Advanced.
+        </InfoHint>
+      </div>
+      {providers.isLoading || codex.isLoading ? (
+        <BotPageSkeleton label="Loading connections" groups={[2, 2]} />
+      ) : providers.isError || codex.isError ? (
+        <div role="alert" className="settings-card p-4">
+          Couldn’t read all connections.{" "}
+          <Button
+            size="small"
+            onClick={() => {
+              void providers.refetch();
+              void codex.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
       {(hasCodex || showCodex || codex.isError) && <CodexProviderSettings />}
-      {configured.length > 0 && <div className="settings-card">
-        <BuiltinProviderRows providers={configured} onSetUp={p => { editingFocusTarget.current.capture(document.activeElement as HTMLElement | null); setRouteMethod(undefined); openBuiltinSetup(p); }} settings={settings.data} />
-      </div>}
+      {configured.length > 0 && (
+        <div className="settings-card">
+          <BuiltinProviderRows
+            providers={configured}
+            onSetUp={(p) => {
+              editingFocusTarget.current.capture(document.activeElement as HTMLElement | null);
+              setRouteMethod(undefined);
+              openBuiltinSetup(p);
+            }}
+            settings={settings.data}
+          />
+        </div>
+      )}
       {customProviders.length > 0 ? (
         <div className="grid min-w-0 grid-cols-1 gap-2">
           <div className="settings-card rounded-card">
@@ -386,7 +435,8 @@ export function ProvidersSettings() {
                       {statusBadge(p)}
                     </div>
                     <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
-                      {availableChatModel(p, settings.data) ?? (p.needsKey && !p.hasKey ? "Add an API key" : "No chat model available")}
+                      {availableChatModel(p, settings.data) ??
+                        (p.needsKey && !p.hasKey ? "Add an API key" : "No chat model available")}
                     </Text>
                   </div>
                   <Button
@@ -417,20 +467,60 @@ export function ProvidersSettings() {
           </div>
         </div>
       ) : null}
-      <div className={hasConnections ? "grid justify-items-start gap-3" : "settings-card grid justify-items-start gap-3 p-4"}>
-        {!hasConnections && providers.isSuccess && codex.isSuccess && <div>
-          <Text as="h2" variant="strong">Give Aiden a way to reply</Text>
-          <Text as="p" variant="small" color="secondary">Connect an account, use an API key or run a model on your {localComputerNoun(capabilities.platform)}.</Text>
-        </div>}
-        <Button ref={addProviderTriggerRef} size="small" variant={hasConnections ? "filled" : "accent"} aria-expanded={chooserOpen}
-          onClick={() => setChooserOpen(!chooserOpen)}><Plus />{hasConnections ? "Connect another AI" : "Connect AI"}</Button>
-        {chooserOpen && <div className="w-full"><GuidedProviderChooser providers={builtins} showEndpoints={false} onChoose={chooseConnection} /></div>}
+      <div
+        className={
+          hasConnections
+            ? "grid justify-items-start gap-3"
+            : "settings-card grid justify-items-start gap-3 p-4"
+        }
+      >
+        {!hasConnections && providers.isSuccess && codex.isSuccess && (
+          <div>
+            <Text as="h2" variant="strong">
+              Give Aiden a way to reply
+            </Text>
+            <Text as="p" variant="small" color="secondary">
+              Connect an account, use an API key or run a model on your{" "}
+              {localComputerNoun(capabilities.platform)}.
+            </Text>
+          </div>
+        )}
+        <Button
+          ref={addProviderTriggerRef}
+          size="small"
+          variant={hasConnections ? "filled" : "accent"}
+          aria-expanded={chooserOpen}
+          onClick={() => setChooserOpen(!chooserOpen)}
+        >
+          <Plus />
+          {hasConnections ? "Connect another AI" : "Connect AI"}
+        </Button>
+        {chooserOpen && (
+          <div className="w-full">
+            <GuidedProviderChooser
+              providers={builtins}
+              showEndpoints={false}
+              onChoose={chooseConnection}
+            />
+          </div>
+        )}
       </div>
-      <SettingsDisclosure title="Advanced" summary="Custom endpoints, chat titles, and model catalogs">
-        <Field label="Custom endpoints" description="Connect a self-hosted or private OpenAI- or Anthropic-compatible server.">
+      <SettingsDisclosure
+        title="Advanced"
+        summary="Custom endpoints, chat titles, and model catalogs"
+      >
+        <SettingsSaveBanner save={titleProviderSave} className="mx-4 mt-3" />
+        <Field
+          label="Custom endpoints"
+          description="Connect a self-hosted or private OpenAI- or Anthropic-compatible server."
+        >
           <div className="flex flex-wrap gap-2">
-            <Button variant="filled" size="small" onClick={() => addCustom("custom")}>Add custom endpoint</Button>
-            <Button variant="filled" size="small" onClick={() => addCustom("tailnet")}>Connect Tailscale server</Button>
+            <Button variant="filled" size="small" onClick={() => addCustom("custom")}>
+              Add custom endpoint
+            </Button>
+            <Button variant="filled" size="small" onClick={() => addCustom("tailnet")}>
+              Connect Tailscale server
+            </Button>
           </div>
         </Field>
         {capabilities.appleFoundationModels && foundationModels.data ? (
@@ -470,7 +560,9 @@ export function ProvidersSettings() {
                 disabled={refreshingFoundationModels}
                 onClick={() => void refreshFoundationModels()}
               >
-                <RefreshCw className={`size-4 ${refreshingFoundationModels ? "motion-safe:animate-spin" : ""}`} />
+                <RefreshCw
+                  className={`size-4 ${refreshingFoundationModels ? "motion-safe:animate-spin" : ""}`}
+                />
               </Button>
             </div>
             <Field
@@ -484,7 +576,6 @@ export function ProvidersSettings() {
             >
               <Select
                 value={titleProviderId}
-                disabled={savingTitleProvider}
                 onValueChange={(value) => void setTitleProvider(value as ChatTitleProviderId)}
               >
                 <SelectTrigger
@@ -513,7 +604,6 @@ export function ProvidersSettings() {
           >
             <Select
               value={titleProviderId}
-              disabled={savingTitleProvider}
               onValueChange={(value) => void setTitleProvider(value as ChatTitleProviderId)}
             >
               <SelectTrigger
@@ -525,7 +615,9 @@ export function ProvidersSettings() {
               </SelectTrigger>
               <SelectContent>
                 {titleProviderId === "apple-foundation-models" ? (
-                  <SelectItem value="apple-foundation-models" disabled>On-device only (unavailable)</SelectItem>
+                  <SelectItem value="apple-foundation-models" disabled>
+                    On-device only (unavailable)
+                  </SelectItem>
                 ) : null}
                 <SelectItem value="automatic">Automatic</SelectItem>
                 <SelectItem value="chat-model">Selected chat model</SelectItem>
@@ -547,7 +639,9 @@ export function ProvidersSettings() {
               <span aria-live="polite" className="block">
                 {catalogOutcome ??
                   `Model details: ${
-                    modelCatalogStatus.data?.source === "device-cache" ? "device cache" : "bundled snapshot"
+                    modelCatalogStatus.data?.source === "device-cache"
+                      ? "device cache"
+                      : "bundled snapshot"
                   }${
                     modelCatalogStatus.data?.fetchedAt
                       ? ` · updated ${new Date(modelCatalogStatus.data.fetchedAt).toLocaleString()}`
@@ -555,9 +649,9 @@ export function ProvidersSettings() {
                   }`}
               </span>
               <span className="mt-0.5 block">
-                Updating contacts built-in catalog services and models.dev. It sends no prompts, chats
-                or device identifier. A provider&apos;s own catalog service may use your sign-in for
-                that provider; models.dev gets no credentials.
+                Updating contacts built-in catalog services and models.dev. It sends no prompts,
+                chats or device identifier. A provider&apos;s own catalog service may use your
+                sign-in for that provider; models.dev gets no credentials.
               </span>
             </>
           }
@@ -576,9 +670,26 @@ export function ProvidersSettings() {
           </Button>
         </Field>
       </SettingsDisclosure>
-      {hostedKey && <ProviderKeyDialog returnFocus={returnFocus} id={hostedKey} onClose={() => setHostedKey(null)} onSaved={savedConnection} />}
-      {runtime && <LocalProviderDialog returnFocus={returnFocus} runtime={runtime} onSaved={savedConnection} onClose={() => setRuntime(null)}
-        onEdit={() => { addCustom(runtime); setRuntime(null); }} />}
+      {hostedKey && (
+        <ProviderKeyDialog
+          returnFocus={returnFocus}
+          id={hostedKey}
+          onClose={() => setHostedKey(null)}
+          onSaved={savedConnection}
+        />
+      )}
+      {runtime && (
+        <LocalProviderDialog
+          returnFocus={returnFocus}
+          runtime={runtime}
+          onSaved={savedConnection}
+          onClose={() => setRuntime(null)}
+          onEdit={() => {
+            addCustom(runtime);
+            setRuntime(null);
+          }}
+        />
+      )}
       {editing ? (
         <ProviderEditor
           provider={editing}

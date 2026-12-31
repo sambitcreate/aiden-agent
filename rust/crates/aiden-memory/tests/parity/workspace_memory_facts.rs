@@ -235,7 +235,7 @@ fn every_no_workspace_chat_recalls_the_facts_the_folderless_default_workspace_sa
     assert_eq!(f.facts.list(&json!("project")).unwrap(), Vec::new());
 }
 
-/// rust-only: v0.75.0 "archived facts are excluded from workspace memory list until restored"
+/// ts: archived facts are excluded from workspace memory list until restored
 #[test]
 fn archived_facts_are_excluded_from_workspace_memory_list_until_restored() {
     let f = fixture();

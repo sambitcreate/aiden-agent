@@ -50,7 +50,7 @@ fn quiet_harness() -> LiveHarness {
     LiveHarness::new(ScriptedModels::messages(Vec::new()), vec!["bot:a"], None, |_| {}, |_, _| {})
 }
 
-/// main: projectBotTranscript projects routine_report notices and setActiveRoutines emits live updates
+/// ts: projectBotTranscript projects routine_report notices and setActiveRoutines emits live updates
 #[tokio::test]
 async fn a_report_is_an_entry_and_the_routines_that_run_reach_the_open_chat() {
     let projected = project_bot_transcript_full(&[notice(1, json!({}))], None);

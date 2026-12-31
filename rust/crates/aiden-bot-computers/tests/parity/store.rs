@@ -124,7 +124,7 @@ async fn a_damaged_file_keeps_what_is_valid_and_drops_foreign_vm_names_and_bad_s
     assert!(BotComputersStore::new(&file).read().await.unwrap().computers.is_empty());
 }
 
-/// main: shared and dedicated VMs with multiple assignments round-trip and drop dangling assignments
+/// ts: shared and dedicated VMs with multiple assignments round-trip and drop dangling assignments
 #[test]
 fn bots_share_a_computer_or_have_their_own_and_a_missing_computer_is_nobodys() {
     let parsed = parse_bot_computers_state(&json!({
@@ -209,6 +209,7 @@ fn the_removal_of_macos_computers_is_remembered() {
     assert_eq!(migration(json!({ "completedAt": -1, "freedBytes": 0 })), None);
 }
 
+/// ts: store rejects reserved base VM names and prototype keys, deduplicates legacy VMs, and backs up corrupt JSON
 /// main: store rejects reserved base VM names and prototype keys, deduplicates legacy VMs, and backs up corrupt JSON (the entries)
 #[test]
 fn entries_that_name_the_base_another_vm_or_an_unsafe_key_are_left_out() {

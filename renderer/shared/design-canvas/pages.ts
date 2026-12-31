@@ -31,7 +31,12 @@ export function canAddPage(doc: DesignCanvas): boolean {
 }
 
 /** Adds an empty page right after the page `after` (at the end when it is left out or gone). */
-export function addPage(doc: DesignCanvas, id: string, name?: string, after?: string): DesignCanvas {
+export function addPage(
+  doc: DesignCanvas,
+  id: string,
+  name?: string,
+  after?: string,
+): DesignCanvas {
   if (!canAddPage(doc) || doc.pages.some((page) => page.id === id)) return doc;
   const page: DesignPage = { id, name: cleanName(name) || nextPageName(doc) };
   const found = after === undefined ? -1 : doc.pages.findIndex((entry) => entry.id === after);
@@ -47,7 +52,10 @@ export function renamePage(doc: DesignCanvas, id: string, name: string): DesignC
   const clean = cleanName(name);
   const page = doc.pages.find((entry) => entry.id === id);
   if (!clean || !page || page.name === clean) return doc;
-  return { ...doc, pages: doc.pages.map((entry) => (entry.id === id ? { id: entry.id, name: clean } : entry)) };
+  return {
+    ...doc,
+    pages: doc.pages.map((entry) => (entry.id === id ? { id: entry.id, name: clean } : entry)),
+  };
 }
 
 /**
@@ -55,7 +63,12 @@ export function renamePage(doc: DesignCanvas, id: string, name: string): DesignC
  * it, named "<name> copy". All or nothing: a copy that would pass the page or
  * frame limit returns `doc`.
  */
-export function duplicatePage(doc: DesignCanvas, id: string, pageId: string, newFrameId: () => string): DesignCanvas {
+export function duplicatePage(
+  doc: DesignCanvas,
+  id: string,
+  pageId: string,
+  newFrameId: () => string,
+): DesignCanvas {
   const source = doc.pages.find((page) => page.id === id);
   if (!source || !canAddPage(doc) || doc.pages.some((page) => page.id === pageId)) return doc;
   const frames = doc.frames.filter((frame) => frame.pageId === id);
@@ -70,7 +83,13 @@ export function duplicatePage(doc: DesignCanvas, id: string, pageId: string, new
       const target = end.frameId !== undefined ? ids.get(end.frameId) : undefined;
       return target ? { ...end, frameId: target } : { x: end.x, y: end.y };
     }) as DesignFrame["ends"];
-    return { ...rest, id: ids.get(frame.id)!, pageId, ...(groupId ? { groupId } : {}), ...(ends ? { ends } : {}) };
+    return {
+      ...rest,
+      id: ids.get(frame.id)!,
+      pageId,
+      ...(groupId ? { groupId } : {}),
+      ...(ends ? { ends } : {}),
+    };
   });
   const page: DesignPage = { id: pageId, name: cleanName(`${source.name} copy`) };
   const at = doc.pages.indexOf(source) + 1;
@@ -93,7 +112,10 @@ export function deletePage(doc: DesignCanvas, id: string): DesignCanvas {
   const pages = doc.pages.filter((page) => page.id !== id);
   const first = pages[0]!.id;
   const chatPages = Object.fromEntries(
-    Object.entries(doc.chatPages).map(([chatId, pageId]) => [chatId, pageId === id ? first : pageId]),
+    Object.entries(doc.chatPages).map(([chatId, pageId]) => [
+      chatId,
+      pageId === id ? first : pageId,
+    ]),
   );
   return {
     ...doc,
@@ -125,7 +147,11 @@ export function movePage(doc: DesignCanvas, id: string, step: -1 | 1): DesignCan
  * `kept`; one whose group moved leaves that group. A caller that can't move
  * part of what was asked refuses when `kept` isn't empty.
  */
-export function moveFramesToPage(doc: DesignCanvas, ids: readonly string[], pageId: string): { doc: DesignCanvas; kept: string[] } {
+export function moveFramesToPage(
+  doc: DesignCanvas,
+  ids: readonly string[],
+  pageId: string,
+): { doc: DesignCanvas; kept: string[] } {
   if (!doc.pages.some((page) => page.id === pageId)) return { doc, kept: [] };
   const chosen = new Set(ids);
   for (const frame of doc.frames) {
@@ -133,10 +159,22 @@ export function moveFramesToPage(doc: DesignCanvas, ids: readonly string[], page
       for (const member of doc.frames) if (member.groupId === frame.id) chosen.add(member.id);
     }
   }
-  const taken = new Set(doc.frames.flatMap((frame) => (frame.kind === "styles" && frame.pageId === pageId && frame.appRoot !== undefined ? [frame.appRoot] : [])));
+  const taken = new Set(
+    doc.frames.flatMap((frame) =>
+      frame.kind === "styles" && frame.pageId === pageId && frame.appRoot !== undefined
+        ? [frame.appRoot]
+        : [],
+    ),
+  );
   const kept: string[] = [];
   for (const frame of doc.frames) {
-    if (frame.kind !== "styles" || !chosen.has(frame.id) || frame.pageId === pageId || frame.appRoot === undefined) continue;
+    if (
+      frame.kind !== "styles" ||
+      !chosen.has(frame.id) ||
+      frame.pageId === pageId ||
+      frame.appRoot === undefined
+    )
+      continue;
     if (taken.has(frame.appRoot)) {
       chosen.delete(frame.id);
       kept.push(frame.id);
@@ -157,11 +195,19 @@ export function moveFramesToPage(doc: DesignCanvas, ids: readonly string[], page
     changed = true;
     const keepsGroup = frame.groupId !== undefined && chosen.has(frame.groupId);
     const { groupId: _groupId, ...rest } = frame;
-    return { ...rest, pageId, x: clampCoord(frame.x), y: clampCoord(frame.y), ...(keepsGroup ? { groupId: frame.groupId } : {}) };
+    return {
+      ...rest,
+      pageId,
+      x: clampCoord(frame.x),
+      y: clampCoord(frame.y),
+      ...(keepsGroup ? { groupId: frame.groupId } : {}),
+    };
   });
   if (!changed) return { doc, kept };
   const comments = doc.comments.map((comment) =>
-    comment.frameId !== undefined && chosen.has(comment.frameId) && comment.pageId !== pageId ? { ...comment, pageId } : comment,
+    comment.frameId !== undefined && chosen.has(comment.frameId) && comment.pageId !== pageId
+      ? { ...comment, pageId }
+      : comment,
   );
   // An arrow left behind lets go of the frames that moved away, and one that moved lets go of those left.
   return { doc: syncConnectors({ ...doc, frames, comments }), kept };
@@ -194,7 +240,9 @@ export function appendCanvasPages(
   if (pages.length === 0) return { doc: target, pageIds: [] };
   const keptIds = new Set(kept.map((frame) => frame.id));
   const comments = source.comments.filter(
-    (comment) => pages.some((page) => page.id === comment.pageId) && (comment.frameId === undefined || keptIds.has(comment.frameId)),
+    (comment) =>
+      pages.some((page) => page.id === comment.pageId) &&
+      (comment.frameId === undefined || keptIds.has(comment.frameId)),
   );
   if (
     target.pages.length + pages.length > DESIGN_CANVAS_LIMITS.pages ||
@@ -243,7 +291,12 @@ export function appendCanvasPages(
       ...(anchor ? { anchor } : {}),
     };
   });
-  const added = pages.map((page): DesignPage => ({ id: pageIds.get(page.id)!, name: cleanName(`${options.label} · ${page.name}`) }));
+  const added = pages.map(
+    (page): DesignPage => ({
+      id: pageIds.get(page.id)!,
+      name: cleanName(`${options.label} · ${page.name}`),
+    }),
+  );
   return {
     doc: syncConnectors({
       ...target,
@@ -261,7 +314,11 @@ export function appendCanvasPages(
  * stamp whose file was not copied is dropped, so Aiden is never pointed at
  * the workspace's own file of the same name.
  */
-function movedAnchor(anchor: DesignCommentAnchor, commentId: string, pathMap: ReadonlyMap<string, string>): DesignCommentAnchor {
+function movedAnchor(
+  anchor: DesignCommentAnchor,
+  commentId: string,
+  pathMap: ReadonlyMap<string, string>,
+): DesignCommentAnchor {
   const { sourcePath, ...rest } = anchor;
   const moved = { ...rest, commentId };
   if (sourcePath === undefined) return moved;

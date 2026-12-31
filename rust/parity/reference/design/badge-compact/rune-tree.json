@@ -24,6 +24,9 @@
     "name": "Needs you"
   },
   {
+    "role": "icon"
+  },
+  {
     "role": "text",
     "name": "12"
   }

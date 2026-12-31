@@ -69,7 +69,7 @@ fn set_global_mode(app: &mut AppHarness, mode: Option<&str>) {
     app.pump();
 }
 
-/// ts: a workspace follows the global mode until customized
+/// rust-only: a case main had until v0.75.0, "a workspace follows the global mode until customized"
 #[test]
 fn a_workspace_follows_the_global_mode_until_customized() {
     let mut app = launch("ask", Platform::MacOs);

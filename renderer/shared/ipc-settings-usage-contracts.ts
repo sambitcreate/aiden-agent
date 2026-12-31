@@ -11,8 +11,14 @@ import type { ApprovalMode } from "./approval-mode.js";
 import type { CodexThinkingLevel } from "./codex-thinking.js";
 import type { CompactionEngine, CompactionModelOverrides } from "./compaction.js";
 import type { DictationDictionaryEntry } from "./dictation-dictionary.js";
-import type { DictationActivationMode, DictationLinuxPasteMethod } from "./dictation-preferences.js";
-import type { DictationHistoryAudioPolicy, DictationHistoryRetention } from "./dictation-history.js";
+import type {
+  DictationActivationMode,
+  DictationLinuxPasteMethod,
+} from "./dictation-preferences.js";
+import type {
+  DictationHistoryAudioPolicy,
+  DictationHistoryRetention,
+} from "./dictation-history.js";
 import type { GenerationThinkingLevel } from "./generation-thinking.js";
 import type { GoogleThinkingLevel } from "./google-thinking.js";
 import type { ScheduledTaskMode, ScheduledTaskPermission } from "./ipc-chat-schedule-contracts.js";
@@ -66,6 +72,8 @@ export interface McpServer {
   exposure?: McpExposure;
   /** Raw remote tool names withheld from every model surface. */
   hiddenTools?: string[];
+  /** When set, restricts this MCP server to only these workspace IDs (never leaked to other workspaces, future worktrees, or Bots). */
+  allowedWorkspaceIds?: string[];
 }
 
 /** An Agent Skill — instructions exposed to the model as a callable tool. */
@@ -366,72 +374,37 @@ export interface AppSettings extends AidenLiveSettingsFields {
   quickChatDefaultPersistence?: QuickChatDefaultPersistence;
   /** Keep the floating Quick Chat mini-modal open when clicking outside. Omitted means true (stays pinned). */
   quickChatKeepOpenOnBlur?: boolean;
-  /** Settings → Bots → Bubbles → Allow bubbles. Omitted means on; off hides every head and the bubble button. */
+  /** Settings → Bots → General → Allow bubbles. Omitted means on; off hides every head and the bubble button. */
   botBubblesEnabled?: boolean;
-  /** Settings → Bots → Bubbles → Float over other apps (macOS only). Omitted means on. */
+  /** Settings → Bots → General → Float over other apps (macOS only). Omitted means on. */
   botBubblesFloatOverApps?: boolean;
   /** On-device Form Fill Specialist; gated on Computer Use plus a verified local model package. Default off. */
   formFillSpecialistEnabled?: boolean;
   /** Global scheduler gate. Turning it off pauses jobs without deleting them. */
   scheduledTasksEnabled?: boolean;
+  /** Desktop OS notification banner previews. Omitted means on (`true`); `false` hides message bodies. */
+  notificationPreviews?: boolean;
   scheduledDefaultMode?: ScheduledTaskMode;
   scheduledDefaultPermission?: ScheduledTaskPermission;
   scheduledDefaultMcpEnabled?: boolean;
   scheduledDefaultNotify?: boolean;
   scheduledDefaultTimezone?: string;
+  /** Optional quiet hours for scheduled task OS notifications. */
+  scheduledQuietHours?: import("./ipc-chat-schedule-contracts.js").ScheduledTaskQuietHours;
+  /** Optional daily cap on unprompted scheduled task OS notifications (0 = unlimited). */
+  scheduledDailyNotificationLimit?: number;
   /** Workspace chats may promise to check back later (`check_back`). Omitted means on. */
   chatCheckBacks?: boolean;
   /** Settings → Scheduled tasks → While you're away. Omitted means on; only `false` is stored. */
   keepAwakeWhileWorking?: boolean;
+  /** Hold awake on AC power within 60 minutes of an upcoming recurring Bot routine. */
+  keepAwakeForBotRoutines?: boolean;
   /** Aiden assistant window, hotkey, and proactivity settings. */
   assistant?: AssistantConfig;
   /** Device-local display name used by the private usage profile. */
   profileName?: string;
   /** Main-owned first-run progress. Secrets and prompt drafts are never stored here. */
   onboarding?: OnboardingState;
-  /** Telegram remote-control enable flag; gates long-poll polling. */
-  telegramEnabled?: boolean;
-  /** Paired Telegram owner chat id; undefined until first /start pairs. */
-  telegramAllowedUserId?: number;
-  /** Provider for Telegram turns; falls back to lastProviderId when unset. */
-  telegramProviderId?: string;
-  /** Model for Telegram turns; falls back to provider default when unset. */
-  telegramModel?: string;
-  /** Explicit reasoning effort for Telegram-originated turns. */
-  telegramThinkingLevel?: GenerationThinkingLevel;
-  /** Stream bounded answer previews into one edited Telegram message. */
-  telegramDraftPreviews?: boolean;
-  /** Technical activity projected into Telegram during a turn. */
-  telegramActivity?: "quiet" | "thinking" | "tools" | "verbose";
-  /** Native Rich Markdown or legacy HTML assistant answer delivery. */
-  telegramRendering?: "rich" | "html";
-  /** Automatic voice reply policy; explicit telegram_voice actions remain available. */
-  telegramVoiceMode?: "hidden" | "mirror" | "always";
-  /**
-   * Explicit folder workspace authorized for Telegram project automation.
-   * Omitted keeps Telegram turns assistant-only.
-   */
-  telegramWorkspaceId?: string;
-  /** Named Telegram bot profiles; the legacy root fields remain profiles.default. */
-  telegramProfiles?: Record<string, TelegramProfileSettings>;
-  /** Profile currently edited by Settings and used as the default direct-delivery target. */
-  telegramActiveProfile?: string;
-  /** Provision and route private-chat topics to explicit Aiden workspace targets. */
-  telegramThreadedMode?: boolean;
-}
-
-export interface TelegramProfileSettings {
-  enabled?: boolean;
-  allowedUserId?: number;
-  providerId?: string;
-  model?: string;
-  thinkingLevel?: GenerationThinkingLevel;
-  draftPreviews?: boolean;
-  activity?: "quiet" | "thinking" | "tools" | "verbose";
-  rendering?: "rich" | "html";
-  voiceMode?: "hidden" | "mirror" | "always";
-  workspaceId?: string;
-  threadedMode?: boolean;
 }
 
 export type ComputerUseStatusState =

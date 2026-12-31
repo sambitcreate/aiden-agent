@@ -163,10 +163,6 @@ function effectState(value: unknown): value is DurablePiRuntimeEffectState {
   );
 }
 
-export function isPiRuntimeOperationTerminal(state: DurablePiRuntimeOperationState): boolean {
-  return state !== "running";
-}
-
 export function isPiRuntimeEffectTerminal(state: DurablePiRuntimeEffectState): boolean {
   return state !== "prepared" && state !== "dispatch_started";
 }
@@ -468,7 +464,9 @@ export function parseDurablePiRuntimeEffect(value: unknown): DurablePiRuntimeEff
     !timestamp(record.updatedAt) ||
     record.updatedAt < record.preparedAt ||
     (record.recoveryRecordedAt !== undefined &&
-      (!timestamp(record.recoveryRecordedAt) || record.recoveryRecordedAt < record.updatedAt))
+      (!isPiRuntimeEffectTerminal(record.state) ||
+        !timestamp(record.recoveryRecordedAt) ||
+        record.recoveryRecordedAt < record.updatedAt))
   ) {
     return undefined;
   }

@@ -225,7 +225,7 @@ async fn with_overlay_listening_picture_covers_chat_and_shrink_not_sent_again() 
     assert_eq!(*log.lock().unwrap(), vec!["capture:400x600".to_owned(), "cover:bot-a:0 heads".to_owned()]);
 }
 
-/// ts: only an overlay may say a shrink's picture is on screen
+/// ts: only a trusted overlay may say a shrink's picture is on screen
 #[tokio::test]
 async fn only_overlay_may_report_transition_shown() {
     let (h, log) = harness("darwin", false);
@@ -272,7 +272,8 @@ async fn without_overlay_host_no_capture_or_shrink() {
     assert!(log.lock().unwrap().is_empty());
 }
 
-/// ts: only the main window may bubble a Bot
+/// ts: only the main window may bubble a Bot or forget a recent bubble
+/// rust-only: a case main had until v0.75.0, "only the main window may bubble a Bot"
 #[tokio::test]
 async fn only_main_window_may_bubble_a_bot() {
     let (h, _) = harness("darwin", false);
@@ -290,7 +291,7 @@ async fn only_main_window_may_bubble_a_bot() {
     );
 }
 
-/// ts: the main window and the overlay share close, open, move, bring back and recents; strangers get nothing
+/// ts: the main window and the overlay share head-scoped close, open, move, bring back and state; strangers get nothing
 #[tokio::test]
 async fn main_window_and_overlay_share_controls_strangers_get_nothing() {
     let (h, log) = harness("darwin", false);

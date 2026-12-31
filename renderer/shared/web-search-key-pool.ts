@@ -64,7 +64,9 @@ export function isWebSearchKeyPoolProviderId(value: unknown): value is WebSearch
 }
 
 export function isWebExtractKeyPoolId(value: unknown): value is WebExtractKeyPoolId {
-  return typeof value === "string" && (WEB_EXTRACT_KEY_POOL_IDS as readonly string[]).includes(value);
+  return (
+    typeof value === "string" && (WEB_EXTRACT_KEY_POOL_IDS as readonly string[]).includes(value)
+  );
 }
 
 export function isWebKeyPoolId(value: unknown): value is WebKeyPoolId {
@@ -86,7 +88,7 @@ export function isWebSearchKeyPoolEntryId(value: unknown): value is string {
  */
 export function normalizeWebSearchKeyPoolLabel(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- strip control characters from key pool labels
   const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, " ").replace(/\s+/gu, " ");
   const trimmed = Array.from(cleaned.trim())
     .slice(0, MAX_WEB_SEARCH_KEY_POOL_LABEL_CHARS)

@@ -40,7 +40,8 @@ export function planCloudChunks(
   sampleRate: number = CLOUD_CHUNK_SAMPLE_RATE,
 ): CloudChunk[] {
   const total = samples.length;
-  if (total <= CLOUD_CHUNK_THRESHOLD_SECONDS * sampleRate) return total > 0 ? [{ start: 0, end: total }] : [];
+  if (total <= CLOUD_CHUNK_THRESHOLD_SECONDS * sampleRate)
+    return total > 0 ? [{ start: 0, end: total }] : [];
   // Energy is kept per hop (50 ms), not per sample: prefix sums over hops make
   // any window's energy O(1) while 30 minutes needs only ~36k entries.
   const hop = Math.max(1, Math.round((CLOUD_CHUNK_HOP_MS / 1_000) * sampleRate));
@@ -65,7 +66,9 @@ export function planCloudChunks(
   while (total - start > maxLength) {
     // Candidate windows start on hop boundaries inside [min, max] of this chunk.
     const fromHop = Math.ceil((start + minLength) / hop);
-    const toHop = Math.floor((Math.min(start + maxLength, total - minTail) - windowHops * hop) / hop);
+    const toHop = Math.floor(
+      (Math.min(start + maxLength, total - minTail) - windowHops * hop) / hop,
+    );
     let cut = start + maxLength;
     if (toHop >= fromHop) {
       let quietest = Number.POSITIVE_INFINITY;
@@ -86,9 +89,13 @@ export function planCloudChunks(
 
 /** The pill and composer's outer budget for a cloud transcription of `audioSeconds`. */
 export function cloudTranscriptionBudgetMs(audioSeconds?: number): number {
-  const seconds = typeof audioSeconds === "number" && Number.isFinite(audioSeconds) ? audioSeconds : 0;
+  const seconds =
+    typeof audioSeconds === "number" && Number.isFinite(audioSeconds) ? audioSeconds : 0;
   const extra = Math.max(0, seconds - CLOUD_CHUNK_THRESHOLD_SECONDS);
-  return Math.min(CLOUD_MAX_BUDGET_MS, CLOUD_BASE_BUDGET_MS + Math.ceil(extra * CLOUD_BUDGET_MS_PER_EXTRA_SECOND));
+  return Math.min(
+    CLOUD_MAX_BUDGET_MS,
+    CLOUD_BASE_BUDGET_MS + Math.ceil(extra * CLOUD_BUDGET_MS_PER_EXTRA_SECOND),
+  );
 }
 
 /**
@@ -125,7 +132,9 @@ export async function transcribeCloudChunks(
 ): Promise<string> {
   const isRetryable = options.isRetryable ?? isRetryableCloudFailure;
   const controller = new AbortController();
-  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
   const texts: string[] = new Array<string>(count).fill("");
   let next = 0;
   const worker = async () => {
@@ -144,17 +153,23 @@ export async function transcribeCloudChunks(
       }
     }
   };
-  const workers = Array.from({ length: Math.max(1, Math.min(options.concurrency ?? CLOUD_CHUNK_CONCURRENCY, count)) }, () =>
-    worker().catch((error: unknown) => {
-      controller.abort(error);
-      throw error;
-    }),
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(options.concurrency ?? CLOUD_CHUNK_CONCURRENCY, count)) },
+    () =>
+      worker().catch((error: unknown) => {
+        controller.abort(error);
+        throw error;
+      }),
   );
   const settled = await Promise.allSettled(workers);
-  const failed = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  const failed = settled.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
   if (failed) {
     // Report the failure that started the abort, not the aborts it caused.
-    throw controller.signal.aborted && controller.signal.reason !== undefined ? controller.signal.reason : failed.reason;
+    throw controller.signal.aborted && controller.signal.reason !== undefined
+      ? controller.signal.reason
+      : failed.reason;
   }
   return texts.filter((text) => text.length > 0).join(" ");
 }

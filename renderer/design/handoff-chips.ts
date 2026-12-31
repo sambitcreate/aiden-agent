@@ -17,7 +17,11 @@ import {
 import { pageText } from "../shared/design-canvas/page-text";
 import { canMarkReadyForDev, readyForDevStatus } from "../shared/design-canvas/ready-for-dev";
 import { stylesFrameOn, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
-import { addDesignElementChip, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  designElementChipTicket,
+  peekDesignElementChips,
+} from "./element-chip-store";
 
 const FULL_MESSAGE = "Your message already has 8 elements. Remove one to add another.";
 
@@ -37,9 +41,14 @@ function labelInRow(chatId: string, chip: DesignChip): string {
   return index === -1 ? designChipLabel(chip) : designChipLabels(chips)[index]!;
 }
 
-function unresolvedCommentsFor(doc: DesignCanvas, frameId: string, chatId: string): DesignHandoffComment[] {
+function unresolvedCommentsFor(
+  doc: DesignCanvas,
+  frameId: string,
+  chatId: string,
+): DesignHandoffComment[] {
   const entries = (doc.comments ?? []).filter(
-    (comment) => comment.frameId === frameId && comment.chatId === chatId && comment.state !== "resolved",
+    (comment) =>
+      comment.frameId === frameId && comment.chatId === chatId && comment.state !== "resolved",
   );
   const sorted = [...entries].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   return sorted.slice(0, DESIGN_HANDOFF_CHIP_LIMITS.comments).map((comment) => ({
@@ -51,7 +60,11 @@ function unresolvedCommentsFor(doc: DesignCanvas, frameId: string, chatId: strin
   }));
 }
 
-function handoffLocationOf(frame: DesignFrame): Partial<Pick<DesignHandoffChip, "appRoot" | "route" | "componentFile" | "exportName" | "file">> | null {
+function handoffLocationOf(
+  frame: DesignFrame,
+): Partial<
+  Pick<DesignHandoffChip, "appRoot" | "route" | "componentFile" | "exportName" | "file">
+> | null {
   if (frame.kind === "app") {
     const appRoot = frame.appRoot ?? ".";
     const route = appRouteFrom(frame.route);
@@ -76,22 +89,29 @@ function handoffLocationOf(frame: DesignFrame): Partial<Pick<DesignHandoffChip, 
  * take focus, `"full"` when the 8-chip cap blocks a new frame, `"stale"` when
  * a clear/workspace move raced, or `"not-found"` when the frame isn't eligible.
  */
-export function addHandoffChip(target: AddHandoffChipTarget): "added" | "replaced" | "full" | "stale" | "not-found" {
+export function addHandoffChip(
+  target: AddHandoffChipTarget,
+): "added" | "replaced" | "full" | "stale" | "not-found" {
   const ticket = designElementChipTicket(target.chatId);
   const frame = target.doc.frames.find((entry) => entry.id === target.frameId);
   if (!frame || !canMarkReadyForDev(frame.kind)) return "not-found";
   const location = handoffLocationOf(frame);
   if (!location) return "not-found";
   const unresolvedCount = (target.doc.comments ?? []).filter(
-    (comment) => comment.frameId === frame.id && comment.chatId === target.chatId && comment.state !== "resolved",
+    (comment) =>
+      comment.frameId === frame.id &&
+      comment.chatId === target.chatId &&
+      comment.state !== "resolved",
   ).length;
   const comments = unresolvedCommentsFor(target.doc, frame.id, target.chatId);
   const status = readyForDevStatus(frame, {
     ...(target.lastSavedAtMs !== undefined ? { lastSavedAtMs: target.lastSavedAtMs } : {}),
     openComments: unresolvedCount,
   });
-  const appRoot = frame.kind === "app" || frame.kind === "component" ? (frame.appRoot ?? ".") : undefined;
-  const hasStylesFrame = appRoot !== undefined && stylesFrameOn(target.doc, frame.pageId, appRoot) !== undefined;
+  const appRoot =
+    frame.kind === "app" || frame.kind === "component" ? (frame.appRoot ?? ".") : undefined;
+  const hasStylesFrame =
+    appRoot !== undefined && stylesFrameOn(target.doc, frame.pageId, appRoot) !== undefined;
   const chip: DesignHandoffChip = {
     kind: "handoff",
     id: crypto.randomUUID(),
@@ -99,12 +119,18 @@ export function addHandoffChip(target: AddHandoffChipTarget): "added" | "replace
     frameTitle: frame.title,
     frameKind: frame.kind as "app" | "component" | "file",
     ...location,
-    ...(frame.viewport ? { viewport: { width: frame.viewport.width, height: frame.viewport.height } } : {}),
-    ...(frame.kind === "file" && frame.designWidth !== undefined ? { designWidth: frame.designWidth } : {}),
+    ...(frame.viewport
+      ? { viewport: { width: frame.viewport.width, height: frame.viewport.height } }
+      : {}),
+    ...(frame.kind === "file" && frame.designWidth !== undefined
+      ? { designWidth: frame.designWidth }
+      : {}),
     look: (frame.kind === "file" ? frame.dark : frame.colorScheme === "dark") ? "dark" : "light",
     readyState: status.state === "none" ? "draft" : status.state,
     ...(status.state !== "none" ? { markedAt: status.markedAt, markedBy: status.markedBy } : {}),
-    ...(status.state === "stale" && status.reasons.length > 0 ? { staleReasons: status.reasons } : {}),
+    ...(status.state === "stale" && status.reasons.length > 0
+      ? { staleReasons: status.reasons }
+      : {}),
     ...(hasStylesFrame ? { hasStylesFrame: true } : {}),
     ...(unresolvedCount > 0 ? { unresolvedComments: unresolvedCount } : {}),
     ...(comments.length > 0 ? { comments } : {}),
@@ -118,6 +144,8 @@ export function addHandoffChip(target: AddHandoffChipTarget): "added" | "replace
   }
   const answer = added === "already" ? "replaced" : added;
   const label = labelInRow(target.chatId, chip);
-  target.announce(answer === "replaced" ? `Updated ${label} in your message` : `Added ${label} to your message`);
+  target.announce(
+    answer === "replaced" ? `Updated ${label} in your message` : `Added ${label} to your message`,
+  );
   return answer;
 }

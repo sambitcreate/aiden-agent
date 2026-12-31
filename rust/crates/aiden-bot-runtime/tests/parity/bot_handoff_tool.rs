@@ -536,7 +536,7 @@ async fn deleting_a_bot_while_its_card_waits_withdraws_the_card() {
     host.shutdown().await.unwrap();
 }
 
-/// ts: hand-offs and questions are declared on every turn but refused at call time on routine or Telegram turns
+/// ts: hand-offs and questions are declared on every turn but refused at call time on routine turns
 #[tokio::test]
 async fn handoffs_and_questions_are_declared_on_every_turn_but_refused_at_call_time_on_routine_or_telegram_turns() {
     let questions = create_bot_questions();

@@ -48,7 +48,7 @@ test("activity snapshots never silently omit concurrently active chats", () => {
 
 test("generation ownership wires activity start, settlement, and reload snapshot", () => {
   const llm = readFileSync(new URL("./llm-client.ts", import.meta.url), "utf8");
-  const handlers = readFileSync(new URL("../handlers/chats.ts", import.meta.url), "utf8");
+  const handlers = readFileSync(new URL("../handlers/chats-read.ts", import.meta.url), "utf8");
   const settlement = llm.slice(
     llm.indexOf("function broadcastChatSettled"),
     llm.indexOf("function ownerForStream"),
@@ -62,7 +62,7 @@ test("generation ownership wires activity start, settlement, and reload snapshot
   assert.match(settlement, /ipcMain\.broadcast\("chats:settled"/u);
   assert.match(
     handlers,
-    /ipcMain\.handle\(\s*"chats:activitySnapshot",\s*\(\)\s*=>\s*chatActivityRegistry\.snapshot\(\),?\s*\)/u,
+    /"chats:activitySnapshot": \{\s*decode: noArgs,\s*handle: \(\) => chatActivityRegistry\.snapshot\(\),?\s*\}/u,
   );
 });
 
@@ -89,7 +89,10 @@ test("attention prompts project to chat row signals and clear on answer or settl
   assert.deepEqual(registry.snapshot().activeChatIds, []);
   assert.equal(registry.snapshot().inputChatIds, undefined);
   const revisions = snapshots.map((snapshot) => snapshot.revision);
-  assert.deepEqual(revisions, [...revisions].sort((a, b) => a - b));
+  assert.deepEqual(
+    revisions,
+    [...revisions].sort((a, b) => a - b),
+  );
 });
 
 test("prompts from streams the registry does not own are ignored", () => {

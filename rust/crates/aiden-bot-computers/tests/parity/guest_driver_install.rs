@@ -143,7 +143,7 @@ impl<F: Fn(usize) -> i32 + Send + Sync> GuestDriverInstallContext for Guest<F> {
     }
 }
 
-/// main: install locates /home, streams the vendored Linux arm64 binary, verifies via sha256sum, and installs a systemd user unit
+/// ts: install locates /home, streams the vendored Linux arm64 binary, verifies via sha256sum, and installs a systemd user unit
 #[tokio::test]
 async fn install_copies_the_vendored_driver_checks_it_and_starts_its_service() {
     let guest = Guest::new(|_| 0);
@@ -174,7 +174,7 @@ async fn install_copies_the_vendored_driver_checks_it_and_starts_its_service() {
     }
 }
 
-/// main: a failed guest check stops the install before notice or systemd unit, and cancellation stops before the next step
+/// ts: a failed guest check stops the install before notice or systemd unit, and cancellation stops before the next step
 #[tokio::test]
 async fn a_driver_that_isnt_the_pinned_one_stops_the_install() {
     let refused = Guest::new(|index| if index == 2 { 70 } else { 0 });
@@ -184,7 +184,7 @@ async fn a_driver_that_isnt_the_pinned_one_stops_the_install() {
     assert_eq!(refused.calls().len(), 3, "neither the notice nor the service follows");
 }
 
-/// ts: a cancelled install stops before its next step
+/// rust-only: a case main had until v0.75.0, "a cancelled install stops before its next step"
 #[tokio::test]
 async fn a_cancelled_install_stops_before_its_next_step() {
     let cancel = CancelToken::new();
@@ -201,7 +201,7 @@ async fn a_cancelled_install_stops_before_its_next_step() {
     assert_eq!(cancelled.calls().len(), 2, "the step that ran is the last");
 }
 
-/// main: guest location accepts plain homes under /home and rejects /Users, /root, or traversal
+/// ts: guest location accepts plain homes under /home and rejects /Users, /root, or traversal
 #[test]
 fn only_a_plain_home_under_home_is_a_guest_location() {
     assert_eq!(parse_guest_driver_location("aiden-guest-driver 1000 /home/aiden\n").unwrap(), location());
@@ -221,7 +221,7 @@ fn only_a_plain_home_under_home_is_a_guest_location() {
     }
 }
 
-/// main: systemd user unit uses absolute paths, DISPLAY=:0, bus env, and keeps telemetry off
+/// ts: systemd user unit uses absolute paths, DISPLAY=:0, bus env, and keeps telemetry off
 #[test]
 fn the_service_runs_on_the_desktop_session_from_absolute_paths_without_telemetry() {
     let unit = guest_driver_systemd_unit(&location());
@@ -251,7 +251,7 @@ fn the_service_runs_on_the_desktop_session_from_absolute_paths_without_telemetry
     assert!(guest_driver_restart_script(&location()).contains(&restart));
 }
 
-/// main: verify script rejects mismatched SHA-256 and places matching binary without codesign
+/// ts: verify script rejects mismatched SHA-256 and places matching binary without codesign
 #[test]
 fn a_copy_is_placed_only_when_its_hash_is_the_pinned_one() {
     let home = guest_home();
@@ -275,7 +275,7 @@ fn a_copy_is_placed_only_when_its_hash_is_the_pinned_one() {
     assert!(guest_driver_verify_script(&malformed).is_err());
 }
 
-/// main: bridge, wait, and suspend manage the enabled file, clean environment, and dead socket
+/// ts: bridge, wait, and suspend manage the enabled file, clean environment, and dead socket
 #[test]
 fn the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it() {
     let home = guest_home();

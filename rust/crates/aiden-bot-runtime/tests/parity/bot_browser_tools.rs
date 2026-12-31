@@ -724,7 +724,7 @@ fn browser_tools_stay_out_of_a_request_until_the_gateway_has_answered_it() {
     assert!(!succeeded("browser_click"));
 }
 
-/// ts: the browser needs the Browser access and a person there to answer: never on routines or Telegram, never scripts
+/// ts: the browser needs the Browser access and a person there to answer: never on routines, never scripts
 #[tokio::test]
 async fn the_browser_needs_the_browser_access_and_a_person_there_to_answer_never_on_routines_or_telegram_never_scripts()
 {

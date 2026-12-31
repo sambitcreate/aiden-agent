@@ -1572,6 +1572,7 @@ impl App {
         let analytics_provider = provider_id.clone();
         let analytics_model = model.clone();
         let analytics_workspace = workspace_id.clone();
+        let extra = crate::schedule_runtime::with_run_options(self, &chat_id, extra);
         let params = StartTurnParams {
             chat_id: chat_id.clone(),
             provider_id: provider_id.clone(),
@@ -1583,7 +1584,7 @@ impl App {
             // The visible user message this input was saved as: its journal marker rides the
             // input append (`appendInput`).
             visible_message_id: Some(message_id.clone()),
-            extra: crate::schedule_runtime::with_run_options(&chat_id, extra),
+            extra,
         };
         let injected_failure = self.turns.test_seams.fail_next_generation_start.take();
         let deps = DesktopGenerationStart {

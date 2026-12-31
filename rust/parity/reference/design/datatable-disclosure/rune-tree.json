@@ -1,7 +1,7 @@
 [
   {
     "role": "text",
-    "name": "DataTable, Disclosure"
+    "name": "DataTable, Disclosure, Collapsible"
   },
   {
     "role": "table",
@@ -69,7 +69,21 @@
     "name": "Show details"
   },
   {
+    "role": "icon"
+  },
+  {
     "role": "text",
     "name": "Show details"
+  },
+  {
+    "role": "button",
+    "name": "Composed disclosure"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Composed disclosure"
   }
 ]

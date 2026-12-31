@@ -14,8 +14,19 @@ import type { DesignRect } from "./schema.js";
 
 export type TokenClass = "color" | "radius" | "spacing" | "fontSize" | "lineHeight";
 export type TokenSource = "design-md" | "css-vars" | "frequency" | "none";
-export type DesignToken = { name: string; class: TokenClass | "fontFamily" | "fontWeight"; px?: number; hex?: string; text: string };
-export type TokenScale = { class: TokenClass; source: TokenSource; tokens: DesignToken[]; spacingBase?: { name: string; px: number } };
+export type DesignToken = {
+  name: string;
+  class: TokenClass | "fontFamily" | "fontWeight";
+  px?: number;
+  hex?: string;
+  text: string;
+};
+export type TokenScale = {
+  class: TokenClass;
+  source: TokenSource;
+  tokens: DesignToken[];
+  spacingBase?: { name: string; px: number };
+};
 export type TokenSet = {
   scales: Record<TokenClass, TokenScale>;
   /** Font families and weights: named when they match, never off scale. */
@@ -23,16 +34,53 @@ export type TokenSet = {
   rootFontSize: number;
 };
 export type AppCssVar = { name: string; value: string };
-export type ScanProperty = "padding" | "gap" | "radius" | "fontSize" | "lineHeight" | "color" | "backgroundColor";
+export type ScanProperty =
+  | "padding"
+  | "gap"
+  | "radius"
+  | "fontSize"
+  | "lineHeight"
+  | "color"
+  | "backgroundColor";
 export type ScanExample = { selector: string; tag: string; text: string; rect: DesignRect };
-export type ScanGroup = { property: ScanProperty; value: string; count: number; examples: ScanExample[] };
+export type ScanGroup = {
+  property: ScanProperty;
+  value: string;
+  count: number;
+  examples: ScanExample[];
+};
 
-export type DesignMdTypographyPartsWire = { fontFamily?: string; fontSize?: string; fontWeight?: string; lineHeight?: string; letterSpacing?: string };
+export type DesignMdTypographyPartsWire = {
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  lineHeight?: string;
+  letterSpacing?: string;
+};
 /** A structural copy of main's `DesignMdToken` (no main import from shared code). */
-export type DesignMdTokenWire = { path: string; kind: string; value: string; parts?: DesignMdTypographyPartsWire };
+export type DesignMdTokenWire = {
+  path: string;
+  kind: string;
+  value: string;
+  parts?: DesignMdTypographyPartsWire;
+};
 
-export const TOKEN_CLASSES: readonly TokenClass[] = ["color", "radius", "spacing", "fontSize", "lineHeight"];
-export const SCAN_PROPERTIES: readonly ScanProperty[] = ["padding", "gap", "radius", "fontSize", "lineHeight", "color", "backgroundColor"];
+export const TOKEN_CLASSES: readonly TokenClass[] = [
+  "color",
+  "radius",
+  "spacing",
+  "fontSize",
+  "lineHeight",
+];
+export const SCAN_PROPERTIES: readonly ScanProperty[] = [
+  "padding",
+  "gap",
+  "radius",
+  "fontSize",
+  "lineHeight",
+  "color",
+  "backgroundColor",
+];
 
 export const TOKEN_LIMITS = {
   vars: 400,
@@ -41,7 +89,10 @@ export const TOKEN_LIMITS = {
   groups: 300,
   examples: 3,
   elements: 1500,
-  frequencyCaps: { color: 12, spacing: 10, fontSize: 8, radius: 6, lineHeight: 8 } as Record<TokenClass, number>,
+  frequencyCaps: { color: 12, spacing: 10, fontSize: 8, radius: 6, lineHeight: 8 } as Record<
+    TokenClass,
+    number
+  >,
   frequencyCover: 0.8,
   lengthTolerancePx: 0.5,
   deltaE: 2,
@@ -71,7 +122,9 @@ function pxText(px: number): string {
 // --- Colour ----------------------------------------------------------------
 
 function hex2(value: number): string {
-  return Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, "0");
+  return Math.max(0, Math.min(255, Math.round(value)))
+    .toString(16)
+    .padStart(2, "0");
 }
 
 function hexOf(r: number, g: number, b: number, alpha: number): string {
@@ -99,7 +152,11 @@ function percentOf(token: string): number | null {
 function alphaOf(token: string | undefined): number | null {
   if (token === undefined) return 1;
   const percent = PERCENT.exec(token);
-  const value = percent ? Number(percent[1]) / 100 : NUMBER.test(token) ? Number(token) : Number.NaN;
+  const value = percent
+    ? Number(percent[1]) / 100
+    : NUMBER.test(token)
+      ? Number(token)
+      : Number.NaN;
   return Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
 }
 
@@ -142,7 +199,8 @@ function hexColor(text: string): string | null {
   const match = /^#([0-9a-f]{3,8})$/u.exec(text);
   if (!match) return null;
   let digits = match[1]!;
-  if (digits.length === 3 || digits.length === 4) digits = [...digits].map((digit) => digit + digit).join("");
+  if (digits.length === 3 || digits.length === 4)
+    digits = [...digits].map((digit) => digit + digit).join("");
   if (digits.length !== 6 && digits.length !== 8) return null;
   if (digits.length === 8 && digits.endsWith("ff")) digits = digits.slice(0, 6);
   return `#${digits}`;
@@ -286,14 +344,19 @@ const LENGTH = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em)$/u;
  * against `root`, and `em` against `options.em` (a level's own font size)
  * or else `root`. Negative lengths only with `options.negative` (letter spacing).
  */
-export function tokenLengthPx(value: string | undefined, root: number, options: { em?: number; negative?: boolean } = {}): number | null {
+export function tokenLengthPx(
+  value: string | undefined,
+  root: number,
+  options: { em?: number; negative?: boolean } = {},
+): number | null {
   if (typeof value !== "string") return null;
   const text = value.trim().toLowerCase();
   if (text === "0") return 0;
   const match = LENGTH.exec(text);
   if (!match) return null;
   const amount = Number(match[1]);
-  if (!Number.isFinite(amount) || Math.abs(amount) > 100_000 || (amount < 0 && !options.negative)) return null;
+  if (!Number.isFinite(amount) || Math.abs(amount) > 100_000 || (amount < 0 && !options.negative))
+    return null;
   const unit = match[2] === "px" ? 1 : match[2] === "rem" ? root : (options.em ?? root);
   return round(amount * unit);
 }
@@ -307,7 +370,10 @@ export function tokenUnitless(value: string | undefined): number | null {
 }
 
 export function tokenFirstFamily(value: string): string | null {
-  const first = (value.split(",")[0] ?? "").trim().replace(/^(["'])(.*)\1$/su, "$2").trim();
+  const first = (value.split(",")[0] ?? "")
+    .trim()
+    .replace(/^(["'])(.*)\1$/su, "$2")
+    .trim();
   return first ? first : null;
 }
 
@@ -326,12 +392,20 @@ export function tokenWeight(value: string | undefined): number | null {
 }
 
 export function clampRootFontSize(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 1 && value <= 200 ? value : 16;
+  return typeof value === "number" && Number.isFinite(value) && value >= 1 && value <= 200
+    ? value
+    : 16;
 }
 
 // --- DESIGN.md tokens (S216) -------------------------------------------------
 
-const TYPOGRAPHY_PARTS = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"] as const;
+const TYPOGRAPHY_PARTS = [
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+] as const;
 
 /**
  * DESIGN.md's tokens as single-line text (S11, S216): the file is untrusted,
@@ -344,7 +418,11 @@ export function cleanDesignMdTokens(tokens: readonly DesignMdTokenWire[]): Desig
   for (const token of tokens) {
     const path = pageText(token.path, TOKEN_LIMITS.varValue);
     if (!path) continue;
-    const clean: DesignMdTokenWire = { path, kind: pageText(token.kind, 40) ?? "", value: pageText(token.value, TOKEN_LIMITS.varValue) ?? "" };
+    const clean: DesignMdTokenWire = {
+      path,
+      kind: pageText(token.kind, 40) ?? "",
+      value: pageText(token.value, TOKEN_LIMITS.varValue) ?? "",
+    };
     if (token.parts) {
       const parts: DesignMdTypographyPartsWire = {};
       for (const part of TYPOGRAPHY_PARTS) {
@@ -359,7 +437,10 @@ export function cleanDesignMdTokens(tokens: readonly DesignMdTokenWire[]): Desig
 }
 
 /** DESIGN.md's tokens by path into classes. No component tokens in 5a (S266). */
-export function designMdTokens(tokens: readonly DesignMdTokenWire[], rootFontSize: number): DesignToken[] {
+export function designMdTokens(
+  tokens: readonly DesignMdTokenWire[],
+  rootFontSize: number,
+): DesignToken[] {
   const base = clampRootFontSize(rootFontSize);
   const out: DesignToken[] = [];
   for (const token of cleanDesignMdTokens(tokens)) {
@@ -369,18 +450,37 @@ export function designMdTokens(tokens: readonly DesignMdTokenWire[], rootFontSiz
       if (hex && !alphaZero(hex)) out.push({ name: path, class: "color", hex, text: hex });
     } else if (path.startsWith("rounded.") || path.startsWith("spacing.")) {
       const px = tokenLengthPx(token.value, base);
-      if (px !== null) out.push({ name: path, class: path.startsWith("rounded.") ? "radius" : "spacing", px, text: pxText(px) });
+      if (px !== null)
+        out.push({
+          name: path,
+          class: path.startsWith("rounded.") ? "radius" : "spacing",
+          px,
+          text: pxText(px),
+        });
     } else if (path.startsWith("typography.") && token.kind === "typography" && token.parts) {
       const parts = token.parts;
       const size = tokenLengthPx(parts.fontSize, base);
-      if (size !== null) out.push({ name: `${path}.fontSize`, class: "fontSize", px: size, text: pxText(size) });
+      if (size !== null)
+        out.push({ name: `${path}.fontSize`, class: "fontSize", px: size, text: pxText(size) });
       const factor = tokenUnitless(parts.lineHeight);
-      const lineHeight = factor !== null ? (size !== null ? round(factor * size) : null) : tokenLengthPx(parts.lineHeight, base, size !== null ? { em: size } : {});
-      if (lineHeight !== null) out.push({ name: `${path}.lineHeight`, class: "lineHeight", px: lineHeight, text: pxText(lineHeight) });
+      const lineHeight =
+        factor !== null
+          ? size !== null
+            ? round(factor * size)
+            : null
+          : tokenLengthPx(parts.lineHeight, base, size !== null ? { em: size } : {});
+      if (lineHeight !== null)
+        out.push({
+          name: `${path}.lineHeight`,
+          class: "lineHeight",
+          px: lineHeight,
+          text: pxText(lineHeight),
+        });
       const family = parts.fontFamily ? tokenFirstFamily(parts.fontFamily) : null;
       if (family) out.push({ name: `${path}.fontFamily`, class: "fontFamily", text: family });
       const weight = tokenWeight(parts.fontWeight);
-      if (weight !== null) out.push({ name: `${path}.fontWeight`, class: "fontWeight", text: String(weight) });
+      if (weight !== null)
+        out.push({ name: `${path}.fontWeight`, class: "fontWeight", text: String(weight) });
     }
   }
   return out;
@@ -447,7 +547,8 @@ export function classifyCssVars(
     }
     if (nameWords[0] === "font" && !lengthClassOf(name)) {
       const family = tokenFirstFamily(value);
-      if (family && !/^[\d.]/u.test(family)) named.push({ name, class: "fontFamily", text: family });
+      if (family && !/^[\d.]/u.test(family))
+        named.push({ name, class: "fontFamily", text: family });
     }
   }
   return spacingBase ? { tokens, named, spacingBase } : { tokens, named };
@@ -506,7 +607,11 @@ export function frequencyScale(groups: readonly ScanGroup[]): Record<TokenClass,
   const out = {} as Record<TokenClass, DesignToken[]>;
   for (const cls of TOKEN_CLASSES) {
     const list = [...uses.get(cls)!.values()].sort(
-      (a, b) => b.count - a.count || (a.px !== undefined && b.px !== undefined ? a.px - b.px : (a.hex ?? "").localeCompare(b.hex ?? "")),
+      (a, b) =>
+        b.count - a.count ||
+        (a.px !== undefined && b.px !== undefined
+          ? a.px - b.px
+          : (a.hex ?? "").localeCompare(b.hex ?? "")),
     );
     const total = list.reduce((sum, use) => sum + use.count, 0);
     const few = total < 5;
@@ -547,8 +652,15 @@ export function buildTokenSet(input: {
     const vars = fromVars.tokens.filter((token) => token.class === cls);
     const base = cls === "spacing" ? fromVars.spacingBase : undefined;
     if (design.length > 0) scales[cls] = { class: cls, source: "design-md", tokens: design };
-    else if (vars.length > 0 || base) scales[cls] = { class: cls, source: "css-vars", tokens: vars, ...(base ? { spacingBase: base } : {}) };
-    else if (frequency && frequency[cls].length > 0) scales[cls] = { class: cls, source: "frequency", tokens: frequency[cls] };
+    else if (vars.length > 0 || base)
+      scales[cls] = {
+        class: cls,
+        source: "css-vars",
+        tokens: vars,
+        ...(base ? { spacingBase: base } : {}),
+      };
+    else if (frequency && frequency[cls].length > 0)
+      scales[cls] = { class: cls, source: "frequency", tokens: frequency[cls] };
     else scales[cls] = { class: cls, source: "none", tokens: [] };
   }
   const named = [
@@ -560,7 +672,9 @@ export function buildTokenSet(input: {
 
 // --- Judging (S220) -------------------------------------------------------------
 
-export type Judgement = { on: true; token?: DesignToken } | { on: false; nearest?: DesignToken; transparent?: true };
+export type Judgement =
+  | { on: true; token?: DesignToken }
+  | { on: false; nearest?: DesignToken; transparent?: true };
 
 function baseToken(scale: TokenScale, n: number): DesignToken {
   const base = scale.spacingBase!;
@@ -589,7 +703,9 @@ export function judgeLength(value: number, scale: TokenScale): Judgement {
       distance = next;
     }
   }
-  return distance <= TOKEN_LIMITS.lengthTolerancePx ? { on: true, token: nearest } : { on: false, nearest };
+  return distance <= TOKEN_LIMITS.lengthTolerancePx
+    ? { on: true, token: nearest }
+    : { on: false, nearest };
 }
 
 /** A colour against a scale by ΔE₀₀ (≤ 2 is on); a translucent one is compared on RGB alone, a transparent one is on. */
@@ -627,17 +743,28 @@ export type InspectRow =
 export type InspectRowJudgement = {
   row: InspectRow;
   token?: string;
-  offScale?: { scale: TokenClass; source: TokenSource; nearest?: { name: string; text: string }; transparent?: true };
+  offScale?: {
+    scale: TokenClass;
+    source: TokenSource;
+    nearest?: { name: string; text: string };
+    transparent?: true;
+  };
 };
 
-function rowJudgement(row: InspectRow, judgement: Judgement, scale: TokenScale): InspectRowJudgement | null {
+function rowJudgement(
+  row: InspectRow,
+  judgement: Judgement,
+  scale: TokenScale,
+): InspectRowJudgement | null {
   if (judgement.on) return judgement.token ? { row, token: judgement.token.name } : null;
   return {
     row,
     offScale: {
       scale: scale.class,
       source: scale.source,
-      ...(judgement.nearest ? { nearest: { name: judgement.nearest.name, text: judgement.nearest.text } } : {}),
+      ...(judgement.nearest
+        ? { nearest: { name: judgement.nearest.name, text: judgement.nearest.text } }
+        : {}),
       ...(judgement.transparent ? { transparent: true as const } : {}),
     },
   };
@@ -657,31 +784,47 @@ export function judgeInspectValues(
   const push = (value: InspectRowJudgement | null) => {
     if (value) out.push(value);
   };
-  const length = (row: InspectRow, value: number | "normal" | null, cls: Exclude<TokenClass, "color">) => {
+  const length = (
+    row: InspectRow,
+    value: number | "normal" | null,
+    cls: Exclude<TokenClass, "color">,
+  ) => {
     if (typeof value !== "number") return;
     push(rowJudgement(row, judgeLength(value, set.scales[cls]), set.scales[cls]));
   };
   const family = values.font.family ? tokenFamilyKey(values.font.family) : null;
   if (family) {
-    const token = set.named.find((item) => item.class === "fontFamily" && tokenFamilyKey(item.text) === family);
+    const token = set.named.find(
+      (item) => item.class === "fontFamily" && tokenFamilyKey(item.text) === family,
+    );
     if (token) out.push({ row: "fontFamily", token: token.name });
   }
   if (values.font.weight !== null) {
-    const token = set.named.find((item) => item.class === "fontWeight" && Number(item.text) === values.font.weight);
+    const token = set.named.find(
+      (item) => item.class === "fontWeight" && Number(item.text) === values.font.weight,
+    );
     if (token) out.push({ row: "fontWeight", token: token.name });
   }
   if (element.ownText) {
     length("fontSize", values.font.size, "fontSize");
     length("lineHeight", values.font.lineHeight, "lineHeight");
   }
-  values.box.padding.forEach((value, index) => length(`padding.${index as 0 | 1 | 2 | 3}`, value, "spacing"));
+  values.box.padding.forEach((value, index) =>
+    length(`padding.${index as 0 | 1 | 2 | 3}`, value, "spacing"),
+  );
   if (isFlexOrGrid(element.display ?? values.box.display)) {
     length("gap.row", values.box.gap.row, "spacing");
     length("gap.column", values.box.gap.column, "spacing");
   }
-  values.radius.forEach((value, index) => length(`radius.${index as 0 | 1 | 2 | 3}`, value, "radius"));
-  if (element.ownText && values.color) push(rowJudgement("color", judgeColor(values.color, set.scales.color), set.scales.color));
-  if (values.background) push(rowJudgement("background", judgeColor(values.background, set.scales.color), set.scales.color));
+  values.radius.forEach((value, index) =>
+    length(`radius.${index as 0 | 1 | 2 | 3}`, value, "radius"),
+  );
+  if (element.ownText && values.color)
+    push(rowJudgement("color", judgeColor(values.color, set.scales.color), set.scales.color));
+  if (values.background)
+    push(
+      rowJudgement("background", judgeColor(values.background, set.scales.color), set.scales.color),
+    );
   return out;
 }
 
@@ -701,7 +844,8 @@ export function tokenSourcesLine(set: TokenSet): string {
     groups.set(source, list);
   };
   add(set.scales.color.source, "colours");
-  if (set.scales.fontSize.source === set.scales.lineHeight.source) add(set.scales.fontSize.source, "type");
+  if (set.scales.fontSize.source === set.scales.lineHeight.source)
+    add(set.scales.fontSize.source, "type");
   else {
     add(set.scales.fontSize.source, "font sizes");
     add(set.scales.lineHeight.source, "line heights");
@@ -726,9 +870,13 @@ export const TOKEN_CLASS_WORDS: Record<TokenClass, string> = {
 };
 
 /** "Not on the spacing scale from DESIGN.md. Nearest: spacing.md (16px)." */
-export function offScaleDescription(offScale: NonNullable<InspectRowJudgement["offScale"]>): string {
+export function offScaleDescription(
+  offScale: NonNullable<InspectRowJudgement["offScale"]>,
+): string {
   const source = offScale.source === "none" ? "" : ` from ${SOURCE_LABEL[offScale.source]}`;
-  const nearest = offScale.nearest ? ` Nearest: ${offScale.nearest.name} (${offScale.nearest.text}).` : "";
+  const nearest = offScale.nearest
+    ? ` Nearest: ${offScale.nearest.name} (${offScale.nearest.text}).`
+    : "";
   const transparent = offScale.transparent ? " Compared without its transparency." : "";
   return `Not on the ${TOKEN_CLASS_WORDS[offScale.scale]} scale${source}.${nearest}${transparent}`;
 }

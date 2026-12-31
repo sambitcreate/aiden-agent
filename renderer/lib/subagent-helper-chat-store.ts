@@ -146,7 +146,11 @@ export interface SubagentHelperChatStore {
     decidingApprovalId: string | null,
     decide: SubagentHelperApprovalDecide | null,
   ): void;
-  decide(prompt: ApprovalPrompt, decision: "allow" | "deny", options?: ChatApprovalDecisionOptions): void;
+  decide(
+    prompt: ApprovalPrompt,
+    decision: "allow" | "deny",
+    options?: ChatApprovalDecisionOptions,
+  ): void;
   /** Fill the main pane with this helper's chat. `opener` gets focus back on collapse. */
   expand(runId: string, opener: HTMLElement | null): void;
   /** Return to the main chat; focus goes back to whatever opened the expanded chat. */
@@ -308,13 +312,6 @@ export const SubagentHelperChatStoreContext = React.createContext<SubagentHelper
 export function useSubagentHelperChatStore(): SubagentHelperChatStore | null {
   return React.useContext(SubagentHelperChatStoreContext);
 }
-
-/** Subscribe to the helper chat state; the empty state when there is no store. */
-export function useSubagentHelperChatState(): SubagentHelperChatState {
-  return useSubagentHelperChatSelector(selectWholeState);
-}
-
-const selectWholeState = (state: SubagentHelperChatState) => state;
 
 /**
  * Subscribe to one slice of the helper chat state. The component re-renders only

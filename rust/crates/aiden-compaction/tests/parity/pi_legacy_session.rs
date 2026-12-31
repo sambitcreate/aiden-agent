@@ -98,17 +98,12 @@ fn surface_binding_fixture_freezes_canonical_bot_sharing_and_isolated_ordinary_c
             .unwrap_or_else(|| panic!("missing surface {surface}"))
     };
     let mut expected = by_surface("bot-mac").clone();
-    expected.as_object_mut().unwrap().insert("surface", "telegram-bot".into());
-    assert_eq!(*by_surface("telegram-bot"), expected);
-    assert_ne!(
-        by_surface("telegram-ordinary").get("chatId").and_then(Value::as_str),
-        by_surface("telegram-bot").get("chatId").and_then(Value::as_str)
-    );
-    assert_ne!(
-        by_surface("child").get("scope").and_then(Value::as_str),
-        by_surface("workspace").get("scope").and_then(Value::as_str)
-    );
-    assert_eq!(by_surface("telegram-bot").get("model").and_then(Value::as_str), Some("claude-bot"));
+    expected.as_object_mut().unwrap().insert("surface", "bot-remote".into());
+    assert_eq!(*by_surface("bot-remote"), expected);
+    let field = |surface: &str, name: &str| by_surface(surface).get(name).and_then(Value::as_str).map(str::to_owned);
+    assert_ne!(field("workspace", "chatId"), field("bot-remote", "chatId"));
+    assert_ne!(field("child", "scope"), field("workspace", "scope"));
+    assert_eq!(field("bot-remote", "model").as_deref(), Some("claude-bot"));
 }
 
 /// ts: golden image context remains model-neutral and projects only at request time

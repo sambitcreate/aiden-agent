@@ -1,6 +1,7 @@
 // The settled questionnaire in the transcript: each question with the
 // owner's choice beneath it, right-aligned like the owner's own messages.
 
+import * as React from "react";
 import type {
   AskUserQuestionRecapItemV1,
   AskUserQuestionRecapV1,
@@ -23,18 +24,16 @@ function RecapAnswer({
     return <p className="mt-1 text-tertiary">{unansweredLabel(outcome)}</p>;
   }
   if (item.kind === "custom") {
-    return (
-      <p className="mt-1 whitespace-pre-wrap break-words text-primary">
-        “{item.answers[0]}”
-      </p>
-    );
+    return <p className="mt-1 whitespace-pre-wrap break-words text-primary">“{item.answers[0]}”</p>;
   }
-  return (
-    <p className="mt-1 break-words font-medium text-primary">{item.answers.join(", ")}</p>
-  );
+  return <p className="mt-1 break-words font-medium text-primary">{item.answers.join(", ")}</p>;
 }
 
-export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 }) {
+export const AskUserQuestionRecap = React.memo(function AskUserQuestionRecap({
+  recap,
+}: {
+  recap: AskUserQuestionRecapV1;
+}) {
   return (
     <div className="flex justify-end">
       <ul
@@ -42,10 +41,7 @@ export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 
         className="flex w-full max-w-[min(80%,35rem)] flex-col items-end gap-2"
       >
         {recap.items.map((item, index) => (
-          <li
-            key={index}
-            className="max-w-full select-text rounded-card bg-well px-3.5 py-2.5"
-          >
+          <li key={index} className="max-w-full select-text rounded-card bg-well px-3.5 py-2.5">
             <p className="break-words text-small text-secondary">{item.question}</p>
             <RecapAnswer item={item} outcome={recap.outcome} />
           </li>
@@ -53,4 +49,4 @@ export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 
       </ul>
     </div>
   );
-}
+});

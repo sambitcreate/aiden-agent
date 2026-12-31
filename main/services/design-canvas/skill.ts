@@ -60,7 +60,7 @@ export const AIDEN_DESIGN_SKILL = Object.freeze({
     "- When design_app is among your tools and the workspace has a web app, design in the app itself, not in design/. design_app status shows it, design_app start runs it (the person approves the first start), and design_app routes lists its pages.",
     "",
     "Pages are routes:",
-    "- When design_app is among your tools, a screen is one of the app's routes. Prefer the routes and params in .aiden/canvas.json. When design_app routes answers source: fallback, or a dynamic route such as /blog/[slug] needs a value, add them there, for example {\"version\": 1, \"apps\": [{\"root\": \".\", \"routes\": [\"/\", \"/pricing\"], \"params\": {\"/blog/[slug]\": [\"hello-world\"]}}]}.",
+    '- When design_app is among your tools, a screen is one of the app\'s routes. Prefer the routes and params in .aiden/canvas.json. When design_app routes answers source: fallback, or a dynamic route such as /blog/[slug] needs a value, add them there, for example {"version": 1, "apps": [{"root": ".", "routes": ["/", "/pricing"], "params": {"/blog/[slug]": ["hello-world"]}}]}.',
     "- Make a new screen as a new route file in the app's own convention (app/pricing/page.tsx in Next, src/routes/pricing.tsx in TanStack, app/routes/pricing.tsx in React Router and Remix, src/pages/pricing.astro in Astro), built from the app's components and styles. It lands on this chat's page by itself; an edit to a shared component updates every open frame.",
     "- Work on this chat's page. canvas_place_frame with kind app shows another route or a device size (device: phone, tablet, laptop or desktop). Check your work with canvas_read and snapshot: true, which shows the frames as the person sees them.",
     "",
@@ -72,11 +72,11 @@ export const AIDEN_DESIGN_SKILL = Object.freeze({
     "- In Vite-family React apps (with vite.config.*) and Next.js React apps, isolated component cards live in `*.canvas.tsx` (or `*.canvas.jsx`) files with named PascalCase exports that render with zero required arguments (for example `export function Primary() { return <Button>Save</Button>; }`) and optional static `export const meta = { title, width, height }`. `ALL_CAPS` constant bindings (like `export const COLORS = ...`) are skipped.",
     "- Keep each card export self-contained: a component that requires props or router context (`<Link>`) throws when rendered without them and lands inside the card's error boundary. Provide sample props inside the card export, and wrap shared providers (theme, router such as `<MemoryRouter>`, query client) in `.aiden/canvas/setup.tsx` (`export default function CanvasSetup({ children }) { ... }`).",
     "- For Next.js apps, the component board runs on Aiden's bundled Vite runtime (installed once into Aiden's app data on approval, never in the workspace) with confined `tsconfig.json` `paths` and zero-network shims for `next/link`, `next/image`, `next/navigation`, `next/router`, `next/head`, `next/dynamic`, `next/font/google` (system-font fallback), `next/font/local`, and `next/script` (no-op). `.env` files are never read (pass sample values via props or setup.tsx), and server-only code (async Server Components, `next/headers`, `next/server`, `next/cache`) isn't supported in client component cards.",
-    "- `design_app components` discovers files and board status without starting a server; `design_app board_start` starts the component board after the person approves its card; `canvas_place_frame` with `kind: \"component\"` places one export or all exports of a file grouped together. Newly written `*.canvas.tsx` cards land on this chat's page automatically.",
+    '- `design_app components` discovers files and board status without starting a server; `design_app board_start` starts the component board after the person approves its card; `canvas_place_frame` with `kind: "component"` places one export or all exports of a file grouped together. Newly written `*.canvas.tsx` cards land on this chat\'s page automatically.',
     "",
     "DESIGN.md:",
     "- When design_app is among your tools and the app has a DESIGN.md, it is the design system's source of truth: use its tokens in the app's own styles, never one-off values, and its prose as guidance; design_system reads, lints and exports it. Its tokens are colours, type, spacing, radii and the like, with no motion group. The linter checks the tokens and the prose sections it knows, but not the Motion or Voice & Content sections, and an @file#fragment reference is left as written, so keep those consistent yourself.",
-    '- Link `*.canvas.tsx` files in DESIGN.md\'s `## Components` prose (for example `@src/components/Button.canvas.tsx` or `@src/components/Button.canvas.tsx#Primary`, resolved relative to DESIGN.md with app-root fallback) so the Styles frame shows interactive Show cards / Focus cards buttons while keeping DESIGN.md lint-clean.',
+    "- Link `*.canvas.tsx` files in DESIGN.md's `## Components` prose (for example `@src/components/Button.canvas.tsx` or `@src/components/Button.canvas.tsx#Primary`, resolved relative to DESIGN.md with app-root fallback) so the Styles frame shows interactive Show cards / Focus cards buttons while keeping DESIGN.md lint-clean.",
     '- When canvas_place_frame is among your tools, `kind: "styles"` with `title` and `appRoot` shows that app\'s DESIGN.md; one per page.',
     "",
     "No web app: a design app.",
@@ -110,7 +110,11 @@ export const AIDEN_DESIGN_SKILL = Object.freeze({
   ].join("\n"),
 });
 
-export type AidenDesignSkill = Readonly<{ name: string; description: string; instructions: string }>;
+export type AidenDesignSkill = Readonly<{
+  name: string;
+  description: string;
+  instructions: string;
+}>;
 
 export const AIDEN_DESIGN_SKILL_ID = "builtin:aiden-design";
 
@@ -119,7 +123,9 @@ export function designCanvasSkills(flags: {
   designMode: boolean;
 }): Array<AidenDesignSkill & { stableId: string; source: "builtin"; enabled: true }> {
   if (!flags.designMode) return [];
-  return [{ ...AIDEN_DESIGN_SKILL, stableId: AIDEN_DESIGN_SKILL_ID, source: "builtin", enabled: true }];
+  return [
+    { ...AIDEN_DESIGN_SKILL, stableId: AIDEN_DESIGN_SKILL_ID, source: "builtin", enabled: true },
+  ];
 }
 
 /** Stable ids of built-in skills that only apply where the canvas tools are offered. */

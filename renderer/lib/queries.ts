@@ -11,33 +11,26 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import {
-  aidenRemoteApi,
-  botsApi,
+  LOCAL_CHAT_INACTIVE_GC_TIME_MS,
+  LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  mergeRefreshedLocalWindow,
+  mergeSettledLocalChatSnapshot,
+  trimChatToTailWindow,
+} from "./chat-window";
+import {
   chatsApi,
-  computerUseApi,
-  formFillApi,
   gitApi,
-  localVoiceApi,
-  mcpApi,
   modelsApi,
-  profileApi,
   providersApi,
   pullRequestsApi,
-  scheduleApi,
   settingsApi,
   shortcutApi,
-  skillsApi,
-  telegramApi,
-  titleProvidersApi,
-  usageApi,
-  voiceApi,
-  webSearchApi,
-  webFetchApi,
   workspacesApi,
 } from "./ipc";
-import type { TelegramStatus } from "./ipc";
-import type { BotDefinition } from "../shared/bots";
+import { pollWhileWindowActive, queryKeys } from "./query-keys";
 import { isWindowActive } from "./window-activity";
+import { skillsApi } from "./ipc-settings";
 import { keepPullRequestWhilePaused, pausedPollInterval } from "./github-pause";
 import type {
   CodexProviderSnapshot,
@@ -46,107 +39,12 @@ import type {
   Provider,
   Chat,
   GitHubPullRequestStatus,
-  McpLiveStatus,
-  UsageDateRange,
   Workspace,
 } from "./types";
 
-export const queryKeys = {
-  providers: ["providers"] as const,
-  chats: ["chats"] as const,
-  /**
-   * Not under `chats`: chat-list updaters (`setQueriesData({ queryKey: chats })`)
-   * would otherwise rewrite it as a chat list. Its key carries the chat list's
-   * `dataUpdatedAt`, so a chat-list refetch still rereads it.
-   */
-  pendingAttention: ["chatPendingAttention"] as const,
-  bots: ["bots"] as const,
-  bot: (id: string | undefined) => ["bot", id ?? "none"] as const,
-  botChats: (id: string | undefined) => ["bot-chats", id ?? "none"] as const,
-  botSessionState: (id: string | undefined) => ["bot-session-state", id ?? "none"] as const,
-  /** Every Bot's live summary (the sidebar rows); `botLiveSummary(id)` is one Bot's. */
-  botLiveSummaries: ["bot-live-summary"] as const,
-  botLiveSummary: (id: string) => ["bot-live-summary", id] as const,
-  /** One Bot's routines (the Routines panel); `["bot-routines"]` matches every Bot's. */
-  botRoutines: (id: string) => ["bot-routines", id] as const,
-  botCapabilityCatalog: ["bot-capability-catalog"] as const,
-  botAccess: (id: string | undefined) => ["bot-access", id ?? "none"] as const,
-  botTelegramBinding: (id: string | undefined) => ["bot-telegram-binding", id ?? "none"] as const,
-  botTelegramTargets: ["bot-telegram-targets"] as const,
-  chatsIn: (workspaceId: string | undefined) => ["chats", workspaceId ?? "all"] as const,
-  chat: (id: string) => ["chat", id] as const,
-  workspaceFolderPresence: (workspaceId: string) => ["workspace-folder-presence", workspaceId] as const,
-  settings: ["settings"] as const,
-  shortcuts: ["shortcuts"] as const,
-  scheduledTasks: ["scheduledTasks"] as const,
-  scheduledSettings: ["scheduledSettings"] as const,
-  keepAwakeStatus: ["keepAwakeStatus"] as const,
-  computerUseStatus: ["computerUseStatus"] as const,
-  formFillStatus: ["formFillStatus"] as const,
-  modelCatalogStatus: ["modelCatalogStatus"] as const,
-  codexProviderStatus: ["codexProviderStatus", "openai-codex"] as const,
-  profile: ["profile"] as const,
-  usage: (range: UsageDateRange) => ["usage", range] as const,
-  foundationModelsConnection: ["foundationModelsConnection"] as const,
-  skills: ["skills"] as const,
-  mcpServers: ["mcpServers"] as const,
-  mcpPresets: ["mcpPresets"] as const,
-  mcpLiveStatus: ["mcpLiveStatus"] as const,
-  mcpDependents: (serverId: string) => ["mcpDependents", serverId] as const,
-  mcpLaunchApprovals: ["mcpLaunchApprovals"] as const,
-  mcpMacAppStatus: (presetId: string) => ["mcpMacAppStatus", presetId] as const,
-  mcpToolList: (serverId: string, toolsRevision: string | undefined) => ["mcpToolList", serverId, toolsRevision ?? null] as const,
-  webSearch: ["webSearch"] as const,
-  webFetch: ["webFetch"] as const,
-  telegram: ["telegram"] as const,
-  aidenRemote: ["aidenRemote"] as const,
-  aidenRemotePairingRequests: ["aidenRemotePairingRequests"] as const,
-  aidenRemoteRuntimeLoaded: ["aidenRemoteRuntimeLoaded"] as const,
-  engineStatus: ["engineStatus"] as const,
-  localModels: ["localModels"] as const,
-  voiceResolution: ["voiceResolution"] as const,
-  workspaces: ["workspaces"] as const,
-  workspaceMemoryFacts: (workspaceId: string) => ["workspace-memory-facts", workspaceId] as const,
-  git: (workspaceId: string | undefined) => ["git", workspaceId ?? "none"] as const,
-  gitPullRequestStatus: (workspaceId: string | undefined) =>
-    ["git-pull-request-status", workspaceId ?? "none"] as const,
-  gitReview: (workspaceId: string | undefined) => ["git-review", workspaceId ?? "none"] as const,
-  gitPushCapability: (workspaceId: string | undefined) =>
-    ["git-push-capability", workspaceId ?? "none"] as const,
-  gitComparisons: (workspaceId: string | undefined) =>
-    ["git-comparison", workspaceId ?? "none"] as const,
-  gitComparison: (workspaceId: string | undefined, targetRef: string | undefined) =>
-    [...queryKeys.gitComparisons(workspaceId), targetRef ?? "none"] as const,
-  gitBranches: (workspaceId: string | undefined) => ["gitBranches", workspaceId ?? "none"] as const,
-  workspaceRepositoryIdentity: (workspaceId: string | undefined) =>
-    ["workspace-repository-identity", workspaceId ?? "none"] as const,
-  chatPullRequests: (chatId: string | undefined) =>
-    ["chat-pull-requests", chatId ?? "none"] as const,
-  startedChats: (leadChatId: string | undefined) => ["started-chats", leadChatId ?? ""] as const,
-  chatFollowThrough: (chatId: string | undefined) =>
-    ["chat-follow-through", chatId ?? "none"] as const,
-  chatCurrentPullRequest: (chatId: string | undefined) =>
-    ["chat-current-pull-request", chatId ?? "none"] as const,
-  chatGoal: (chatId: string | undefined) => ["chat-goal", chatId ?? "none"] as const,
-  chatGoalProposal: (chatId: string | undefined) => ["chat-goal-proposal", chatId ?? "none"] as const,
-  chatPullRequestsSidebar: (chatIds: readonly string[]) =>
-    ["chat-pull-requests-sidebar", ...chatIds] as const,
-  chatPullRequestCandidates: (chatId: string | undefined) =>
-    ["chat-pull-request-candidates", chatId ?? "none"] as const,
-  chatPullRequestPending: (chatId: string | undefined) =>
-    ["chat-pull-request-pending", chatId ?? "none"] as const,
-  gitWorktrees: (workspaceId: string | undefined) =>
-    ["gitWorktrees", workspaceId ?? "none"] as const,
-  skillCatalog: (workspaceId: string | undefined) =>
-    ["skillCatalog", workspaceId ?? "none"] as const,
-  workspaceSkillChoices: (workspaceId: string | undefined) =>
-    ["workspaceSkillChoices", workspaceId ?? "none"] as const,
-  workspaceFileIndex: (workspaceId: string | undefined) =>
-    ["workspaceFileIndex", workspaceId ?? "none"] as const,
-  modelInfo: (providerId: string | undefined) => ["modelInfo", providerId ?? "none"] as const,
-};
+export { pollWhileWindowActive, queryKeys };
 
-/** Keep a pre-append read from replacing the durable new user turn. */
+/** Keep a pre-append read from replacing the durable new user turn without jumping straight to the 150-message cap. */
 export async function installAppendedChatSnapshot(
   queryClient: QueryClient,
   chatId: string,
@@ -154,7 +52,39 @@ export async function installAppendedChatSnapshot(
 ): Promise<void> {
   const chatKey = queryKeys.chat(chatId);
   await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
-  queryClient.setQueryData(chatKey, updated);
+  queryClient.setQueryData<Chat | null>(chatKey, (current) =>
+    mergeSettledLocalChatSnapshot(current, updated, {
+      preserveHistoryWindow: false,
+      maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+      pageSize: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+    }),
+  );
+}
+
+/**
+ * Refresh a local chat's newest window from main (e.g. on `chats:settled` or
+ * detached/observed run catch-up) while preserving any active paged window.
+ */
+export async function refreshLocalChatWindow(
+  queryClient: QueryClient,
+  chatId: string,
+): Promise<Chat | null> {
+  const chatKey = queryKeys.chat(chatId);
+  return queryClient.fetchQuery({
+    queryKey: chatKey,
+    queryFn: async () => {
+      const incoming = await chatsApi.getWindow(chatId, {
+        edge: "newest",
+        limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+      });
+      const current = queryClient.getQueryData<Chat | null>(chatKey);
+      return mergeRefreshedLocalWindow(current, incoming, {
+        preserveActiveWindow: isLocalChatActive(chatId),
+        maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+      });
+    },
+    staleTime: 0,
+  });
 }
 
 /**
@@ -163,10 +93,7 @@ export async function installAppendedChatSnapshot(
  * an unhydrated cache is never overwritten with a single-element list and an
  * in-flight `workspaces:list` cannot clobber the new workspace.
  */
-export function upsertCreatedWorkspaceInCache(
-  queryClient: QueryClient,
-  created: Workspace,
-): void {
+export function upsertCreatedWorkspaceInCache(queryClient: QueryClient, created: Workspace): void {
   const current = queryClient.getQueryData<Workspace[]>(queryKeys.workspaces);
   const fetching = queryClient.isFetching({ queryKey: queryKeys.workspaces, exact: true }) > 0;
   if (current && !fetching) {
@@ -289,7 +216,7 @@ export async function logoutBuiltinProvider(
   return { remainingAuthenticated };
 }
 
-export function useChats(workspaceId?: string) {
+export function useChats(workspaceId?: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.chatsIn(workspaceId),
     queryFn: () => chatsApi.list(workspaceId),
@@ -297,7 +224,7 @@ export function useChats(workspaceId?: string) {
     // reserved assistant workspace whose threads belong to the Aiden dock. The
     // sidebar renders whatever this resolves to, and `workspaceId` is briefly
     // undefined while workspaces load, so wait for a concrete id instead.
-    enabled: Boolean(workspaceId),
+    enabled: enabled && Boolean(workspaceId),
   });
 }
 
@@ -306,85 +233,6 @@ export function useAllRegularChats(enabled = true) {
   return useQuery({
     queryKey: queryKeys.chatsIn(undefined),
     queryFn: () => chatsApi.list(),
-    enabled,
-  });
-}
-
-export function useBots(includeArchived = false, enabled = true) {
-  return useQuery({
-    queryKey: [...queryKeys.bots, includeArchived ? "all" : "active"],
-    queryFn: () => botsApi.list(includeArchived),
-    enabled,
-  });
-}
-
-/** A Bot's definition. Starts from the cached Bots list when it holds the Bot, so opening one never waits on a read it can answer. */
-export function useBot(botId: string | undefined) {
-  const queryClient = useQueryClient();
-  return useQuery({
-    queryKey: queryKeys.bot(botId),
-    queryFn: () => botsApi.get(botId!),
-    enabled: Boolean(botId),
-    initialData: () => {
-      if (!botId) return undefined;
-      for (const [, list] of queryClient.getQueriesData<BotDefinition[]>({ queryKey: queryKeys.bots })) {
-        const found = list?.find((bot) => bot.id === botId);
-        if (found) return found;
-      }
-      return undefined;
-    },
-    initialDataUpdatedAt: () => {
-      if (!botId) return undefined;
-      let newest: number | undefined;
-      for (const [key, list] of queryClient.getQueriesData<BotDefinition[]>({ queryKey: queryKeys.bots })) {
-        if (!list?.some((bot) => bot.id === botId)) continue;
-        const at = queryClient.getQueryState(key)?.dataUpdatedAt;
-        if (at !== undefined && (newest === undefined || at > newest)) newest = at;
-      }
-      return newest;
-    },
-  });
-}
-
-/** Bot capability catalog for the desktop audience; refreshed after saves. */
-export function useBotCapabilityCatalog(enabled: boolean, botId?: string) {
-  return useQuery({
-    queryKey: [...queryKeys.botCapabilityCatalog, botId],
-    queryFn: () => botsApi.getCapabilityCatalog(botId),
-    enabled,
-  });
-}
-
-/** The thinking levels one catalog model supports; rereads whenever the catalog does. */
-export function useBotModelThinkingLevels(botId: string, providerId: string | undefined, modelId: string | undefined) {
-  return useQuery({
-    queryKey: [...queryKeys.botCapabilityCatalog, "thinking-levels", botId, providerId, modelId],
-    queryFn: () => botsApi.getModelThinkingLevels({ botId, providerId: providerId!, modelId: modelId! }),
-    enabled: Boolean(providerId && modelId),
-  });
-}
-
-/** Current Bot access policy and its model selection. */
-export function useBotAccess(botId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.botAccess(botId),
-    queryFn: () => botsApi.getBotAccess(botId!),
-    enabled: Boolean(botId),
-  });
-}
-
-export function useBotTelegramBinding(botId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.botTelegramBinding(botId),
-    queryFn: () => botsApi.getTelegramBinding(botId!),
-    enabled: Boolean(botId),
-  });
-}
-
-export function useBotTelegramTargets(enabled: boolean) {
-  return useQuery({
-    queryKey: queryKeys.botTelegramTargets,
-    queryFn: botsApi.listTelegramTargets,
     enabled,
   });
 }
@@ -423,6 +271,48 @@ interface ModelInfoQueryResult {
 
 const PROVIDER_ID_SEPARATOR = "\u0000";
 
+const providerModelQueryCache = new WeakMap<
+  Provider,
+  {
+    id: Provider["id"];
+    models: Provider["models"];
+    modelMetadata: Provider["modelMetadata"];
+    options: {
+      queryKey: readonly unknown[];
+      queryFn: () => Promise<Record<string, ModelInfo>>;
+      enabled: boolean;
+      staleTime: number;
+    };
+  }
+>();
+
+function cachedProviderModelQuery(provider: Provider) {
+  const cached = providerModelQueryCache.get(provider);
+  if (
+    cached &&
+    cached.id === provider.id &&
+    cached.models === provider.models &&
+    cached.modelMetadata === provider.modelMetadata
+  ) {
+    return cached.options;
+  }
+  const modelsKey = [...provider.models].sort().join(",");
+  const metaKey = modelMetadataKey(provider);
+  const options = {
+    queryKey: [...queryKeys.modelInfo(provider.id), modelsKey, metaKey] as const,
+    queryFn: () => modelsApi.info(provider.id, provider.models),
+    enabled: provider.models.length > 0,
+    staleTime: 60 * 60 * 1000,
+  };
+  providerModelQueryCache.set(provider, {
+    id: provider.id,
+    models: provider.models,
+    modelMetadata: provider.modelMetadata,
+    options,
+  });
+  return options;
+}
+
 /** Resolve offline display and capability metadata for every picker connection. */
 export function useProvidersModelInfo(providers: Provider[]) {
   // `combine` is keyed on the provider ids only, so it is not re-run on every
@@ -443,16 +333,9 @@ export function useProvidersModelInfo(providers: Provider[]) {
     },
     [providerIdsKey],
   );
+  const queries = useMemo(() => providers.map(cachedProviderModelQuery), [providers]);
   return useQueries({
-    queries: providers.map((provider) => {
-      const key = [...provider.models].sort().join(",");
-      return {
-        queryKey: [...queryKeys.modelInfo(provider.id), key, modelMetadataKey(provider)],
-        queryFn: () => modelsApi.info(provider.id, provider.models),
-        enabled: provider.models.length > 0,
-        staleTime: 60 * 60 * 1000,
-      };
-    }),
+    queries,
     // Combined results are structurally shared, so `data` keeps its identity
     // until some provider's model info changes and callers can memoize on it.
     combine,
@@ -466,11 +349,6 @@ export const GIT_SAFETY_POLL_MS = 60_000;
 const PULL_REQUEST_POLL_MS = 5 * 60_000;
 const PULL_REQUEST_STALE_MS = 60_000;
 const GIT_STALE_MS = 5_000;
-
-/** A refetch interval that is switched off while the window is hidden or blurred. */
-export function pollWhileWindowActive(intervalMs: number) {
-  return () => (isWindowActive() ? intervalMs : false);
-}
 
 export function gitSafetyPoll(enabled: boolean, intervalMs = GIT_SAFETY_POLL_MS) {
   return enabled ? pollWhileWindowActive(intervalMs) : false;
@@ -496,13 +374,18 @@ export function gitPullRequestStatusQueryOptions(workspaceId: string | undefined
     // rate-limit pause instead of polling into it.
     refetchInterval: enabled
       ? (query) =>
-          isWindowActive() ? pausedPollInterval(query.state.data, Date.now(), PULL_REQUEST_POLL_MS) : false
+          isWindowActive()
+            ? pausedPollInterval(query.state.data, Date.now(), PULL_REQUEST_POLL_MS)
+            : false
       : false,
     staleTime: PULL_REQUEST_STALE_MS,
     structuralSharing: (previous, next) =>
       replaceEqualDeep(
         previous,
-        keepPullRequestWhilePaused(previous as GitHubPullRequestStatus | undefined, next as GitHubPullRequestStatus),
+        keepPullRequestWhilePaused(
+          previous as GitHubPullRequestStatus | undefined,
+          next as GitHubPullRequestStatus,
+        ),
       ),
   });
 }
@@ -598,7 +481,8 @@ export function useStartedChats(leadChatId: string | undefined, enabled = true) 
     staleTime: 15_000,
     // Main notifies on starts, endings and moves to or from "needs you"; a slow look while one
     // is running only backs that up. A chat waiting on the person needs no polling.
-    refetchInterval: (query) => (query.state.data?.some((view) => view.state === "running") ? 15_000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.some((view) => view.state === "running") ? 15_000 : false,
   });
 }
 
@@ -674,11 +558,11 @@ export function useChatPullRequestPending(chatId: string | undefined, enabled: b
   });
 }
 
-export function useDiscoveredSkills(workspaceId: string | undefined) {
+export function useDiscoveredSkills(workspaceId: string | undefined, enabled = true) {
   return useQuery({
     queryKey: queryKeys.skillCatalog(workspaceId),
     queryFn: () => skillsApi.catalog(workspaceId as string),
-    enabled: Boolean(workspaceId),
+    enabled: Boolean(workspaceId) && enabled,
     staleTime: 30_000,
     refetchOnWindowFocus: true,
   });
@@ -694,18 +578,14 @@ export function useWorkspaceFileIndex(workspaceId: string | undefined, enabled: 
   });
 }
 
-export function useWorkspaceSkillChoices(workspaceId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.workspaceSkillChoices(workspaceId),
-    queryFn: () => skillsApi.workspaceChoices(workspaceId as string),
-    enabled: Boolean(workspaceId),
-    staleTime: 30_000,
-  });
-}
-
 const recentlyPromotedChats = new Map<string, number>();
 const promotedChatSubscribers = new Map<string, number>();
 const RECENTLY_PROMOTED_CHAT_TTL_MS = 5_000;
+
+/** True while at least one mounted `useChat(chatId)` observer is displaying this chat. */
+export function isLocalChatActive(chatId: string): boolean {
+  return (promotedChatSubscribers.get(chatId) ?? 0) > 0;
+}
 
 /**
  * Mark a draft chat whose first message just committed and seeded the query
@@ -733,6 +613,7 @@ function isChatRecentlyPromoted(chatId: string | undefined): boolean {
 }
 
 export function useChat(id: string | undefined) {
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!id) return undefined;
     promotedChatSubscribers.set(id, (promotedChatSubscribers.get(id) ?? 0) + 1);
@@ -742,23 +623,39 @@ export function useChat(id: string | undefined) {
       else promotedChatSubscribers.delete(id);
       // Defer one microtask so React StrictMode's simulated unmount -> remount
       // cycle (and secondary `useChat` callers like `useDesignMode`) does not
-      // wipe the marker before the real mount observes it.
+      // wipe the marker or trim the active chat before the real mount observes it.
       queueMicrotask(() => {
-        if (!promotedChatSubscribers.has(id)) recentlyPromotedChats.delete(id);
+        if (!promotedChatSubscribers.has(id)) {
+          recentlyPromotedChats.delete(id);
+          // Trim inactive chats to at most the newest tail page so switching
+          // across long chats does not retain multi-page transcripts in memory.
+          const key = queryKeys.chat(id);
+          const existing = queryClient.getQueryData<Chat | null>(key);
+          if (existing && existing.messages.length > LOCAL_CHAT_WINDOW_PAGE_SIZE) {
+            queryClient.setQueryData<Chat | null>(
+              key,
+              trimChatToTailWindow(existing, LOCAL_CHAT_WINDOW_PAGE_SIZE) ?? null,
+            );
+          }
+        }
       });
     };
-  }, [id]);
+  }, [id, queryClient]);
   const promotedFresh = isChatRecentlyPromoted(id);
   return useQuery({
     queryKey: id ? queryKeys.chat(id) : ["chat", "none"],
-    queryFn: () => (id ? chatsApi.get(id) : Promise.resolve(null)),
+    queryFn: () =>
+      id
+        ? chatsApi.getWindow(id, { edge: "newest", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
+        : Promise.resolve(null),
     enabled: Boolean(id),
     // Revisiting a chat re-reads it (the streaming and settlement paths keep
     // the open chat current; focus no longer resends it). Only the immediate
     // draft -> live handoff treats the just-seeded snapshot as fresh so
     // switching `useChat(undefined)` -> `useChat(chatId)` avoids a redundant
-    // `chats:get` IPC. Leaving the chat clears the marker so revisiting re-reads.
+    // `chats:getWindow` IPC. Leaving the chat clears the marker so revisiting re-reads.
     staleTime: promotedFresh ? RECENTLY_PROMOTED_CHAT_TTL_MS : 0,
+    gcTime: LOCAL_CHAT_INACTIVE_GC_TIME_MS,
   });
 }
 
@@ -768,276 +665,4 @@ export function useSettings() {
 
 export function useShortcuts() {
   return useQuery({ queryKey: queryKeys.shortcuts, queryFn: shortcutApi.get });
-}
-
-export function useScheduledTasks() {
-  return useQuery({ queryKey: queryKeys.scheduledTasks, queryFn: scheduleApi.list });
-}
-
-export function useScheduledTaskSettings() {
-  return useQuery({ queryKey: queryKeys.scheduledSettings, queryFn: () => scheduleApi.settings() });
-}
-
-/** What keeps this computer awake right now: one read, then main's pushes; it never polls. */
-export function useKeepAwakeStatus() {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    const unsubscribe = scheduleApi.onKeepAwakeChanged((status) =>
-      queryClient.setQueryData(queryKeys.keepAwakeStatus, status));
-    return () => {
-      unsubscribe();
-      // A push sent while nothing listens is lost, so the next mount reads again.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.keepAwakeStatus });
-    };
-  }, [queryClient]);
-  return useQuery({ queryKey: queryKeys.keepAwakeStatus, queryFn: () => scheduleApi.keepAwakeStatus() });
-}
-
-/** How often a surface waiting on macOS permissions forces a fresh Computer Use probe. */
-export const COMPUTER_USE_LIVE_CHECK_MS = 5_000;
-
-export function useComputerUseStatus(
-  enabled = true,
-  options: {
-    /**
-     * For a surface waiting on macOS permissions: every check bypasses the main
-     * process's status cache, repeats every few seconds and on window focus
-     * until Computer Use is ready, and stops after a failed check so the
-     * surface can offer a manual retry instead of probing in a loop.
-     */
-    liveUntilReady?: boolean;
-  } = {},
-) {
-  const live = options.liveUntilReady === true;
-  return useQuery({
-    queryKey: queryKeys.computerUseStatus,
-    queryFn: () => computerUseApi.status(live),
-    enabled,
-    retry: false,
-    staleTime: 5_000,
-    refetchOnWindowFocus: live
-      ? (query) => (query.state.status === "error" ? false : query.state.data?.ready ? true : "always")
-      : true,
-    refetchInterval: live
-      ? (query) =>
-          query.state.status === "error" || query.state.data?.ready ? false : COMPUTER_USE_LIVE_CHECK_MS
-      : false,
-  });
-}
-
-export function useFormFillStatus(enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.formFillStatus,
-    queryFn: () => formFillApi.status(),
-    enabled,
-    retry: false,
-    staleTime: 5_000,
-    refetchOnWindowFocus: true,
-  });
-}
-
-export function useProfile() {
-  return useQuery({ queryKey: queryKeys.profile, queryFn: profileApi.get });
-}
-
-export function useUsageSummary(range: UsageDateRange) {
-  return useQuery({
-    queryKey: queryKeys.usage(range),
-    queryFn: () => usageApi.summary(range),
-    // Usage grows with every generation and has no push event.
-    staleTime: 0,
-    refetchOnWindowFocus: true,
-  });
-}
-
-export function useFoundationModelsConnection(enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.foundationModelsConnection,
-    queryFn: titleProvidersApi.status,
-    enabled,
-    refetchOnWindowFocus: true,
-    refetchInterval: (query) => (query.state.data?.state === "model_preparing" ? 5_000 : false),
-  });
-}
-
-// Skill files and MCP server state can change outside the app with no push
-// event, so these re-read on focus once stale.
-export function useSkills() {
-  return useQuery({
-    queryKey: queryKeys.skills,
-    queryFn: skillsApi.list,
-    refetchOnWindowFocus: true,
-  });
-}
-
-export function useMcpServers() {
-  return useQuery({
-    queryKey: queryKeys.mcpServers,
-    queryFn: mcpApi.list,
-    refetchOnWindowFocus: true,
-  });
-}
-
-export function useMcpPresets() {
-  return useQuery({
-    queryKey: queryKeys.mcpPresets,
-    queryFn: mcpApi.presets,
-    refetchOnWindowFocus: true,
-  });
-}
-
-/**
- * Live per-server MCP status keyed by server id. Reads the current snapshot
- * once, then applies main's `mcp:statusChanged` pushes; it never polls. A
- * change in sign-in health refreshes the preset list's readiness.
- */
-export function useMcpLiveStatus() {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    const unsubscribe = mcpApi.onStatusChanged((status) => {
-      let signInChanged = false;
-      queryClient.setQueryData<McpLiveStatus[]>(queryKeys.mcpLiveStatus, (current = []) => {
-        const previous = current.find((entry) => entry.serverId === status.serverId);
-        signInChanged = Boolean(previous?.needsSignIn) !== Boolean(status.needsSignIn);
-        const others = current.filter((entry) => entry.serverId !== status.serverId);
-        return status.removed ? others : [...others, status];
-      });
-      if (signInChanged) void queryClient.invalidateQueries({ queryKey: queryKeys.mcpPresets });
-    });
-    return () => {
-      unsubscribe();
-      // Pushes sent while nothing listens are lost, so the cached snapshot is
-      // only trusted while subscribed: the next mount reads main's current one.
-      // Main answers that read after any push it sent earlier, so the snapshot
-      // is never older than the pushes that arrive before it.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mcpLiveStatus, refetchType: "none" });
-    };
-  }, [queryClient]);
-  const query = useQuery({ queryKey: queryKeys.mcpLiveStatus, queryFn: mcpApi.liveStatus, staleTime: Infinity });
-  return useMemo(
-    () => new Map((query.data ?? []).map((status) => [status.serverId, status] as const)),
-    [query.data],
-  );
-}
-
-/**
- * A server's tools from its last discovery (never connects). Keyed by the live
- * inventory revision (a digest of names and titles), so any rediscovery that
- * changes the list refetches, even when the tool count is unchanged.
- */
-export function useMcpToolList(serverId: string, toolsRevision: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.mcpToolList(serverId, toolsRevision),
-    queryFn: () => mcpApi.toolList(serverId),
-    staleTime: Infinity,
-  });
-}
-
-/** Local servers waiting for approval to run, keyed by server id. */
-export function useMcpLaunchApprovals() {
-  const query = useQuery({ queryKey: queryKeys.mcpLaunchApprovals, queryFn: mcpApi.launchApprovals, staleTime: 0 });
-  return useMemo(
-    () => new Map((query.data ?? []).map((approval) => [approval.serverId, approval] as const)),
-    [query.data],
-  );
-}
-
-/**
- * Whether a Mac app connector's app is installed and open. Read fresh each
- * time setup opens and when the window regains focus, since the person
- * installs or opens the app outside Aiden.
- */
-export function useMcpMacAppStatus(presetId: string, enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.mcpMacAppStatus(presetId),
-    queryFn: () => mcpApi.macAppStatus(presetId),
-    enabled,
-    staleTime: 0,
-    refetchOnWindowFocus: true,
-  });
-}
-
-/** Schedules and Bots that depend on a server; fetched when a confirmation needs them. */
-export function useMcpDependents(serverId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.mcpDependents(serverId ?? ""),
-    queryFn: () => mcpApi.dependents(serverId!),
-    enabled: Boolean(serverId),
-    staleTime: 0,
-  });
-}
-
-/** Renderer-safe Web Search catalog/settings snapshot; main owns all secrets. */
-export function useWebSearch() {
-  return useQuery({ queryKey: queryKeys.webSearch, queryFn: webSearchApi.get });
-}
-
-/** Reading web pages and extract mode; never holds a key. */
-export function useWebFetch() {
-  return useQuery({ queryKey: queryKeys.webFetch, queryFn: webFetchApi.get });
-}
-
-const TELEGRAM_PAIRING_POLL_MS = 3_000;
-
-/**
- * Nothing announces a rejected token or a finished /start, so watch a running bridge until its bot
- * has answered and an owner has paired. A failed bridge has stopped, so there is nothing to wait for.
- */
-export function telegramStatusPollInterval(status: TelegramStatus | undefined): number | false {
-  if (!status?.enabled || !status.polling) return false;
-  return status.allowedUserId === undefined || !status.botUsername ? TELEGRAM_PAIRING_POLL_MS : false;
-}
-
-export function useTelegramSettings() {
-  return useQuery({
-    queryKey: queryKeys.telegram,
-    queryFn: telegramApi.get,
-    refetchInterval: (query) => telegramStatusPollInterval(query.state.data),
-  });
-}
-
-// Each Remote snapshot runs the Tailscale CLI twice. Settings changes arrive as
-// `remote:changed`, so only a surface showing live status (the open popover or
-// Remote settings) polls quickly; the always-visible sidebar badge refreshes
-// once a minute while the window is active, and on focus once stale.
-export const AIDEN_REMOTE_LIVE_POLL_MS = 10_000;
-export const AIDEN_REMOTE_IDLE_POLL_MS = 60_000;
-
-export function aidenRemoteSettingsQueryOptions(live = false) {
-  return queryOptions({
-    queryKey: queryKeys.aidenRemote,
-    queryFn: aidenRemoteApi.get,
-    retry: false,
-    refetchOnWindowFocus: true,
-    staleTime: live ? 0 : AIDEN_REMOTE_IDLE_POLL_MS,
-    refetchInterval: live ? AIDEN_REMOTE_LIVE_POLL_MS : pollWhileWindowActive(AIDEN_REMOTE_IDLE_POLL_MS),
-  });
-}
-
-export function useAidenRemoteSettings(live = false) {
-  return useQuery(aidenRemoteSettingsQueryOptions(live));
-}
-
-export function useEngineStatus(enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.engineStatus,
-    queryFn: localVoiceApi.status,
-    enabled,
-    refetchOnWindowFocus: true,
-  });
-}
-
-/**
- * Local-first voice provider resolution. `inputs` should list what the answer
- * depends on (settings, installed models, keys) so it refetches when they change.
- */
-export function useVoiceResolution(inputs: readonly unknown[]) {
-  return useQuery({
-    queryKey: [...queryKeys.voiceResolution, ...inputs],
-    queryFn: voiceApi.resolveProvider,
-  });
-}
-
-export function useLocalModels(enabled = true) {
-  return useQuery({ queryKey: queryKeys.localModels, queryFn: localVoiceApi.listModels, enabled });
 }

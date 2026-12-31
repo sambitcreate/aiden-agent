@@ -15,9 +15,20 @@ import {
   type AppRouteList,
 } from "../../../../renderer/shared/design-canvas/app-routes.js";
 
-export type RouteConvention = "next-app" | "next-pages" | "tanstack" | "react-router-flat" | "astro";
+export type RouteConvention =
+  | "next-app"
+  | "next-pages"
+  | "tanstack"
+  | "react-router-flat"
+  | "astro";
 
-export const ROUTE_LIMITS = { depth: 10, entries: 2000, routes: 500, fileBytes: 262_144, listed: 200 } as const;
+export const ROUTE_LIMITS = {
+  depth: 10,
+  entries: 2000,
+  routes: 500,
+  fileBytes: 262_144,
+  listed: 200,
+} as const;
 
 const READER_DEPTH = 16;
 const DEFAULT_MAX_TOKENS = 50_000;
@@ -47,7 +58,9 @@ export function routeAppOf(app: RouteApp | FrameworkId | undefined): RouteApp {
 }
 
 /** The conventions for an app: a design app's pages follow TanStack's flat-file rules (S108); others by framework. */
-export function routeConventionsOf(app: RouteApp | FrameworkId | undefined): readonly RouteConvention[] {
+export function routeConventionsOf(
+  app: RouteApp | FrameworkId | undefined,
+): readonly RouteConvention[] {
   const resolved = routeAppOf(app);
   return resolved.mock ? MOCK_CONVENTIONS : conventionsFor(resolved.framework);
 }
@@ -139,19 +152,30 @@ function splitFlat(name: string): string[] | null {
 
 function unescapeFlat(token: string): string | null {
   const literal = token.replace(/\[([^\]]*)\]/gu, "$1");
-  return literal.length === 0 || literal.includes("[") || literal.includes("]") || literal === "." || literal === ".." ? null : literal;
+  return literal.length === 0 ||
+    literal.includes("[") ||
+    literal.includes("]") ||
+    literal === "." ||
+    literal === ".."
+    ? null
+    : literal;
 }
 
 const FLAT_PARAM = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u;
 
-type FlatToken = { kind: "index" | "drop" | "pathless" | "ignored" } | { kind: "segment"; value: string };
+type FlatToken =
+  | { kind: "index" | "drop" | "pathless" | "ignored" }
+  | { kind: "segment"; value: string };
 
 /** One flat token (Remix / React Router, TanStack) as a route segment, or what it is instead. */
 function flatToken(token: string, style: "remix" | "tanstack"): FlatToken | null {
   if (style === "remix" ? token === "_index" : token === "index") return { kind: "index" };
   if (style === "tanstack" && token.startsWith("-")) return { kind: "ignored" };
   if (token === "$") return { kind: "segment", value: "[...splat]" };
-  if (token.startsWith("$")) return FLAT_PARAM.test(token.slice(1)) ? { kind: "segment", value: `[${token.slice(1)}]` } : null;
+  if (token.startsWith("$"))
+    return FLAT_PARAM.test(token.slice(1))
+      ? { kind: "segment", value: `[${token.slice(1)}]` }
+      : null;
   if (style === "tanstack" && token.startsWith("{-$") && token.endsWith("}")) {
     const name = token.slice(3, -1);
     return FLAT_PARAM.test(name) ? { kind: "segment", value: `[[...${name}]]` } : null;
@@ -159,7 +183,10 @@ function flatToken(token: string, style: "remix" | "tanstack"): FlatToken | null
   if (token.startsWith("(") && token.endsWith(")")) {
     const inner = token.slice(1, -1);
     // Remix: `($lang)` is an optional parameter and `(en)` an optional segment; TanStack: `(group)` is a route group.
-    if (style === "remix" && inner.startsWith("$")) return FLAT_PARAM.test(inner.slice(1)) ? { kind: "segment", value: `[[...${inner.slice(1)}]]` } : null;
+    if (style === "remix" && inner.startsWith("$"))
+      return FLAT_PARAM.test(inner.slice(1))
+        ? { kind: "segment", value: `[[...${inner.slice(1)}]]` }
+        : null;
     return { kind: "drop" };
   }
   if (token.startsWith("_")) return { kind: "pathless" };
@@ -236,7 +263,9 @@ export function routeFromFile(convention: RouteConvention, relPath: string): str
 }
 
 function startsWith(longer: readonly string[], prefix: readonly string[]): boolean {
-  return longer.length > prefix.length && prefix.every((token, position) => longer[position] === token);
+  return (
+    longer.length > prefix.length && prefix.every((token, position) => longer[position] === token)
+  );
 }
 
 /**
@@ -244,7 +273,10 @@ function startsWith(longer: readonly string[], prefix: readonly string[]): boole
  * tree makes it a layout: a flat file (TanStack, React Router) with child or
  * index routes. Non-pages are left out.
  */
-export function routeFileEntries(convention: RouteConvention, relPaths: readonly string[]): { relPath: string; route: string; layout: boolean }[] {
+export function routeFileEntries(
+  convention: RouteConvention,
+  relPaths: readonly string[],
+): { relPath: string; route: string; layout: boolean }[] {
   if (convention !== "tanstack" && convention !== "react-router-flat") {
     return relPaths.flatMap((relPath) => {
       const route = routeFromFile(convention, relPath);
@@ -259,14 +291,22 @@ export function routeFileEntries(convention: RouteConvention, relPaths: readonly
     if (file.route === null) continue;
     const layout =
       !file.index &&
-      files.some(({ file: other }) => other !== file && (startsWith(other.key, file.key) || (other.index && other.key.join("\0") === file.key.join("\0"))));
+      files.some(
+        ({ file: other }) =>
+          other !== file &&
+          (startsWith(other.key, file.key) ||
+            (other.index && other.key.join("\0") === file.key.join("\0"))),
+      );
     out.push({ relPath, route: file.route, layout });
   }
   return out;
 }
 
 /** Every pattern of a whole tree: like `routeFromFile`, but a layout with child or index routes is dropped. */
-export function routesFromFiles(convention: RouteConvention, relPaths: readonly string[]): string[] {
+export function routesFromFiles(
+  convention: RouteConvention,
+  relPaths: readonly string[],
+): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const entry of routeFileEntries(convention, relPaths)) {
@@ -282,9 +322,18 @@ export function routesFromFiles(convention: RouteConvention, relPaths: readonly 
 /** One token. With `scanTsTokens`'s `offsets`, a `str` token also has its span in the text, quotes included. */
 export type TsToken = { kind: "id" | "str" | "punct"; value: string; start?: number; end?: number };
 
-const isIdStart = (code: number) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
+const isIdStart = (code: number) =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
 const isIdPart = (code: number) => isIdStart(code) || (code >= 48 && code <= 57);
-const isSpace = (code: number) => code === 32 || code === 9 || code === 10 || code === 13 || code === 11 || code === 12 || code === 0xfeff || code === 0xa0;
+const isSpace = (code: number) =>
+  code === 32 ||
+  code === 9 ||
+  code === 10 ||
+  code === 13 ||
+  code === 11 ||
+  code === 12 ||
+  code === 0xfeff ||
+  code === 0xa0;
 
 /** The index after a string literal opened at `start`, its decoded value, or null when it never closes on its line. */
 function readString(text: string, start: number): { end: number; value: string } | null {
@@ -372,7 +421,11 @@ function skipTemplate(text: string, start: number): number {
  * or past `maxTokens`. With `offsets`, each `str` token also carries `start`
  * and `end`, so `text.slice(start, end)` is its quoted source.
  */
-export function scanTsTokens(text: string, maxTokens = DEFAULT_MAX_TOKENS, options: { offsets?: boolean } = {}): TsToken[] | null {
+export function scanTsTokens(
+  text: string,
+  maxTokens = DEFAULT_MAX_TOKENS,
+  options: { offsets?: boolean } = {},
+): TsToken[] | null {
   const tokens: TsToken[] = [];
   let position = 0;
   const push = (token: TsToken) => {
@@ -393,7 +446,9 @@ export function scanTsTokens(text: string, maxTokens = DEFAULT_MAX_TOKENS, optio
     } else if (character === "'" || character === '"') {
       const string = readString(text, position);
       if (!string) return null;
-      const token: TsToken = options.offsets ? { kind: "str", value: string.value, start: position, end: string.end } : { kind: "str", value: string.value };
+      const token: TsToken = options.offsets
+        ? { kind: "str", value: string.value, start: position, end: string.end }
+        : { kind: "str", value: string.value };
       if (!push(token)) return null;
       position = string.end;
     } else if (character === "`") {
@@ -422,7 +477,8 @@ function tanStackKey(key: string): string | null {
   const segments: string[] = [];
   for (const part of parts) {
     if (part === "$") segments.push("[...splat]");
-    else if (part.startsWith("{-$") && part.endsWith("}")) segments.push(`[[...${part.slice(3, -1)}]]`);
+    else if (part.startsWith("{-$") && part.endsWith("}"))
+      segments.push(`[[...${part.slice(3, -1)}]]`);
     else if (part.startsWith("$")) segments.push(`[${part.slice(1)}]`);
     else segments.push(part);
   }
@@ -435,7 +491,11 @@ export function parseTanStackRouteTree(text: string): string[] | null {
   if (!tokens) return null;
   let position = -1;
   for (let index = 0; index + 2 < tokens.length; index += 1) {
-    if (tokens[index].value === "interface" && tokens[index + 1].value === "FileRoutesByFullPath" && tokens[index + 2].value === "{") {
+    if (
+      tokens[index].value === "interface" &&
+      tokens[index + 1].value === "FileRoutesByFullPath" &&
+      tokens[index + 2].value === "{"
+    ) {
       position = index + 3;
       break;
     }
@@ -453,12 +513,24 @@ export function parseTanStackRouteTree(text: string): string[] | null {
     let depth = 0;
     while (position < tokens.length) {
       const value = tokens[position];
-      if (value.kind === "punct" && (value.value === "{" || value.value === "(" || value.value === "[" || value.value === "<")) depth += 1;
-      else if (value.kind === "punct" && (value.value === ")" || value.value === "]" || value.value === ">")) depth -= 1;
+      if (
+        value.kind === "punct" &&
+        (value.value === "{" || value.value === "(" || value.value === "[" || value.value === "<")
+      )
+        depth += 1;
+      else if (
+        value.kind === "punct" &&
+        (value.value === ")" || value.value === "]" || value.value === ">")
+      )
+        depth -= 1;
       else if (value.kind === "punct" && value.value === "}") {
         if (depth === 0) break;
         depth -= 1;
-      } else if (depth === 0 && value.kind === "punct" && (value.value === ";" || value.value === ",")) {
+      } else if (
+        depth === 0 &&
+        value.kind === "punct" &&
+        (value.value === ";" || value.value === ",")
+      ) {
         position += 1;
         break;
       } else if (depth === 0 && value.kind === "str" && tokens[position + 1]?.value === ":") break;
@@ -492,7 +564,18 @@ function reactRouterSegments(path: string): string[] | null {
   return segments;
 }
 
-const STATEMENT_STARTS = new Set(["export", "import", "const", "let", "var", "function", "class", "type", "interface", "declare"]);
+const STATEMENT_STARTS = new Set([
+  "export",
+  "import",
+  "const",
+  "let",
+  "var",
+  "function",
+  "class",
+  "type",
+  "interface",
+  "declare",
+]);
 
 class ConfigReader {
   routes: string[] = [];
@@ -530,7 +613,11 @@ class ConfigReader {
       else if (token.kind === "punct" && token.value === "}") {
         depth -= 1;
         if (depth === 0) return true;
-      } else if (token.kind === "punct" && (token.value === "(" || token.value === "[" || token.value === "`")) return false;
+      } else if (
+        token.kind === "punct" &&
+        (token.value === "(" || token.value === "[" || token.value === "`")
+      )
+        return false;
       if (depth > READER_DEPTH) return false;
     }
     return false;
@@ -608,7 +695,8 @@ class ConfigReader {
     if (!this.take("(", "punct")) return false;
     const path = this.string();
     const segments = path === null ? null : reactRouterSegments(path);
-    if (!segments || !this.take(",", "punct") || !this.array([...prefix, ...segments], depth + 1)) return false;
+    if (!segments || !this.take(",", "punct") || !this.array([...prefix, ...segments], depth + 1))
+      return false;
     this.take(",", "punct");
     return this.take(")", "punct");
   }
@@ -624,7 +712,8 @@ class ConfigReader {
       return true;
     }
     this.mixed = true;
-    if (this.peek()?.value === "prefix" && this.peek()?.kind === "id") return this.prefixCall(prefix, depth);
+    if (this.peek()?.value === "prefix" && this.peek()?.kind === "id")
+      return this.prefixCall(prefix, depth);
     const name = this.peek();
     if (name?.kind !== "id" || this.peek(1)?.value !== "(") return false;
     this.position += 2;
@@ -656,12 +745,19 @@ class ConfigReader {
  * with `mixed` when other calls sit beside or around it (so a file's route is
  * not just its name); null for any other code.
  */
-export function parseReactRouterConfig(text: string): { routes: string[] } | { flat: true; mixed?: true } | null {
+export function parseReactRouterConfig(
+  text: string,
+): { routes: string[] } | { flat: true; mixed?: true } | null {
   const tokens = scanTsTokens(text);
   if (!tokens) return null;
   let start = -1;
   for (let index = 0; index + 1 < tokens.length; index += 1) {
-    if (tokens[index].kind === "id" && tokens[index].value === "export" && tokens[index + 1].kind === "id" && tokens[index + 1].value === "default") {
+    if (
+      tokens[index].kind === "id" &&
+      tokens[index].value === "export" &&
+      tokens[index + 1].kind === "id" &&
+      tokens[index + 1].value === "default"
+    ) {
       start = index + 2;
       break;
     }
@@ -669,7 +765,8 @@ export function parseReactRouterConfig(text: string): { routes: string[] } | { f
   if (start < 0) return null;
   const reader = new ConfigReader(tokens);
   reader.position = start;
-  if (tokens[start]?.value !== "[") return reader.flatDefault() && reader.endsExport() ? { flat: true } : null;
+  if (tokens[start]?.value !== "[")
+    return reader.flatDefault() && reader.endsExport() ? { flat: true } : null;
   if (!reader.array([], 0) || !reader.endsExport()) return null;
   if (!reader.flat) return { routes: reader.routes };
   return reader.mixed ? { flat: true, mixed: true } : { flat: true };
@@ -698,9 +795,15 @@ export function mergeRouteList(input: {
   config?: { routes?: string[]; params?: Record<string, string[]> };
 }): AppRouteList {
   const configRoutes = input.config?.routes;
-  const source: AppRouteList["source"] = configRoutes ? "config" : input.discovered ? "discovered" : "fallback";
+  const source: AppRouteList["source"] = configRoutes
+    ? "config"
+    : input.discovered
+      ? "discovered"
+      : "fallback";
   const entrySource: AppRouteEntry["source"] = configRoutes ? "config" : "discovered";
-  const candidates = configRoutes ? configRoutes : [...(input.discovered?.patterns ?? [])].sort(compareDiscovered);
+  const candidates = configRoutes
+    ? configRoutes
+    : [...(input.discovered?.patterns ?? [])].sort(compareDiscovered);
   const params = input.config?.params ?? {};
   const entries: AppRouteEntry[] = [];
   const seen = new Set<string>();
@@ -718,14 +821,18 @@ export function mergeRouteList(input: {
     if (!isRoutePattern(candidate)) continue;
     push({ route: candidate, pattern: candidate, source: entrySource });
     const names = patternParams(candidate);
-    const values = Object.prototype.hasOwnProperty.call(params, candidate) ? params[candidate] : undefined;
+    const values = Object.prototype.hasOwnProperty.call(params, candidate)
+      ? params[candidate]
+      : undefined;
     if (names.length !== 1 || !Array.isArray(values)) continue;
     for (const value of values) {
       const filled = fillRoute(candidate, { [names[0].name]: value });
       if (filled !== null) push({ route: filled, pattern: candidate, source: "config" });
     }
   }
-  const truncated = (source === "discovered" && input.discovered?.truncated === true) || entries.length > ROUTE_LIMITS.listed;
+  const truncated =
+    (source === "discovered" && input.discovered?.truncated === true) ||
+    entries.length > ROUTE_LIMITS.listed;
   return {
     appRoot: input.appRoot,
     ...(input.framework ? { framework: input.framework } : {}),

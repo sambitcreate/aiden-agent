@@ -588,13 +588,13 @@
                       ]
                     },
                     {
-                      "role": "generic",
+                      "role": "group",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "heading",
-                          "name": "Diagnostics",
+                          "role": "DisclosureTriangle",
+                          "name": "Diagnostics 0 B across 0 files · Crash capture off",
                           "states": [],
                           "children": [
                             {
@@ -602,120 +602,22 @@
                               "name": "Diagnostics",
                               "states": [],
                               "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Local evidence",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Local evidence",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
                             },
                             {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "0 B across 0 local files. Nothing is uploaded automatically.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "Reveal",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Reveal",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "Export…",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Export…",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Crash capture",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Crash capture",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "About crash capture",
+                              "role": "StaticText",
+                              "name": "0 B across 0 files · Crash capture off",
                               "states": [],
                               "children": []
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Off by default. When explicitly enabled, local memory dumps may contain sensitive app or workspace data and stop after restart.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "Enable…",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Enable…",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
                             }
                           ]
-                        },
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
                         {
                           "role": "group",
                           "name": "Delete diagnostic data",

@@ -17,13 +17,21 @@ import {
   type AssistantMessage,
   type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
+import { setAwakeTimeout, type AwakeTimeoutOptions } from "../awake-timer.js";
 
 /** Silence after the reply's words before the reply is treated as finished. */
 export const BOT_REPLY_SILENCE_MS = 2 * 60_000;
 
 export interface BotReplySilenceOptions {
   silenceMs?: number;
+  /** Custom timer factory for tests or callers that supply their own timing. Takes precedence over `timerOptions`. */
   setTimer?(fn: () => void, ms: number): { cancel(): void };
+  /**
+   * Optional clock/timer overrides for the default awake-time timer (for
+   * testing). Applies only when `setTimer` is omitted; `setTimer` wins when
+   * both are provided.
+   */
+  timerOptions?: AwakeTimeoutOptions;
   /** The reply was ended here; for the log. */
   onSilenced?(message: AssistantMessage): void;
 }
@@ -38,10 +46,12 @@ function hasWordsAndNoToolCall(message: AssistantMessage | undefined): message i
   return words;
 }
 
-function defaultTimer(fn: () => void, ms: number): { cancel(): void } {
-  const timer = setTimeout(fn, ms);
-  timer.unref?.();
-  return { cancel: () => clearTimeout(timer) };
+function defaultTimer(
+  fn: () => void,
+  ms: number,
+  timerOptions?: AwakeTimeoutOptions,
+): { cancel(): void } {
+  return setAwakeTimeout(fn, ms, timerOptions);
 }
 
 /**
@@ -55,7 +65,9 @@ export function withBotReplySilenceLimit(
   options: BotReplySilenceOptions = {},
 ): AssistantMessageEventStream {
   const silenceMs = options.silenceMs ?? BOT_REPLY_SILENCE_MS;
-  const setTimer = options.setTimer ?? defaultTimer;
+  const setTimer =
+    options.setTimer ??
+    ((fn: () => void, ms: number) => defaultTimer(fn, ms, options.timerOptions));
   const controller = new AbortController();
   const forward = () => controller.abort(signal?.reason);
   if (signal?.aborted) forward();
@@ -105,7 +117,10 @@ export function withBotReplySilenceLimit(
       if (finished) return;
       finish();
       output.end();
-      void source.result().then((message) => output.end(message), () => {});
+      void source.result().then(
+        (message) => output.end(message),
+        () => {},
+      );
     } catch (error) {
       // The request this wrapper cancelled may throw on its way out; the reply already ended.
       if (finished) return;
@@ -114,7 +129,11 @@ export function withBotReplySilenceLimit(
         output.end();
         return;
       }
-      const message: AssistantMessage = { ...latest, stopReason: "error", errorMessage: error instanceof Error ? error.message : String(error) };
+      const message: AssistantMessage = {
+        ...latest,
+        stopReason: "error",
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
       output.push({ type: "error", reason: "error", error: message });
       output.end(message);
     }

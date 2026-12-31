@@ -128,7 +128,7 @@ fn seed(db: &Connection, count: usize, prefix: &str, kind: &str, always_on: bool
     db.execute_batch("COMMIT").unwrap();
 }
 
-/// rust-only: v0.75.0 "opening a legacy memory-v1.sqlite adds archived_at and last_used_at safely under concurrent opens"
+/// ts: opening a legacy memory-v1.sqlite adds archived_at and last_used_at safely under concurrent opens
 #[test]
 fn opening_an_older_file_adds_both_columns_safely_when_several_programs_open_it_at_once() {
     for _ in 0..10 {
@@ -157,7 +157,7 @@ fn opening_an_older_file_adds_both_columns_safely_when_several_programs_open_it_
     }
 }
 
-/// rust-only: v0.75.0 "saving the 2,001st fact archives the LRU eligible automatic fact and respects recall recency"
+/// ts: saving the 2,001st fact archives the LRU eligible automatic fact and respects recall recency
 #[test]
 fn saving_the_2_001st_fact_archives_the_least_recently_used_automatic_fact() {
     let f = Fixture::new();
@@ -181,7 +181,7 @@ fn saving_the_2_001st_fact_archives_the_least_recently_used_automatic_fact() {
     assert_eq!(f.shown(), MAX_SCOPE_FACTS);
 }
 
-/// rust-only: v0.75.0 "saving a fact when all 2,000 active facts are protected fails without modifying any row"
+/// ts: saving a fact when all 2,000 active facts are protected fails without modifying any row
 #[test]
 fn a_scope_full_of_protected_facts_refuses_and_changes_nothing() {
     let f = Fixture::new();
@@ -205,7 +205,7 @@ fn a_scope_full_of_protected_facts_refuses_and_changes_nothing() {
     assert_eq!(f.shown(), MAX_SCOPE_FACTS);
 }
 
-/// rust-only: v0.75.0 "search restores matched archived facts, updates last_used_at, and archives LRU active fact at capacity"
+/// ts: search restores matched archived facts, updates last_used_at, and archives LRU active fact at capacity
 #[test]
 fn a_search_brings_an_archived_fact_back_and_archives_another_when_the_scope_is_full() {
     let f = Fixture::new();
@@ -243,7 +243,7 @@ fn a_search_without_room_still_finds_archived_facts_and_leaves_them_archived() {
     assert_eq!((f.marks("hidden").0, f.shown()), (None, MAX_SCOPE_FACTS));
 }
 
-/// rust-only: v0.75.0 "put with exact normalized text of an archived fact restores the existing row in place"
+/// ts: put with exact normalized text of an archived fact restores the existing row in place
 #[test]
 fn saving_an_archived_text_again_brings_the_same_fact_back() {
     let f = Fixture::new();
@@ -266,7 +266,7 @@ fn saving_an_archived_text_again_brings_the_same_fact_back() {
     assert_eq!((copies, f.shown()), (1, MAX_SCOPE_FACTS));
 }
 
-/// rust-only: v0.75.0 "user_edit put restoring an archived automatic fact upgrades provenance so it stays protected"
+/// ts: user_edit put restoring an archived automatic fact upgrades provenance so it stays protected
 #[test]
 fn an_archived_fact_the_person_types_again_becomes_theirs() {
     let f = Fixture::new();
@@ -302,7 +302,7 @@ fn an_archived_fact_cannot_come_back_past_the_always_on_maximum() {
     assert_eq!(f.store.search(&scope(), "ambercompass", 8).unwrap()[0].fact.archived_at, None);
 }
 
-/// rust-only: v0.75.0 "alwaysOn and search degrade gracefully when another connection holds a write lock"
+/// ts: alwaysOn and search degrade gracefully when another connection holds a write lock
 #[test]
 fn reads_go_on_while_another_program_holds_the_write_lock() {
     let root = tempfile::tempdir().unwrap();

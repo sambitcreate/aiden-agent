@@ -19,7 +19,10 @@ test("Linux Wayland launches disable Chromium Vulkan before the main module load
   const bootstrap = readFileSync(new URL("./bootstrap.ts", import.meta.url), "utf8");
   const flags = readFileSync(new URL("./linux-graphics-flags.ts", import.meta.url), "utf8");
   assert.match(bootstrap, /applyLinuxGraphicsFlags\(\)/u);
-  assert.match(flags, /appendSwitch\("disable-features", disableVulkanFeature\(app\.commandLine\.getSwitchValue\("disable-features"\)\)\)/u);
+  assert.match(
+    flags,
+    /appendSwitch\(\s*"disable-features",\s*disableVulkanFeature\(app\.commandLine\.getSwitchValue\("disable-features"\)\)\s*,?\s*\)/u,
+  );
   assert.doesNotMatch(flags, /disableHardwareAcceleration/u);
 });
 
@@ -44,10 +47,7 @@ test("crash capture is off at bootstrap and only the explicit diagnostics handle
 });
 
 test("development shortcut registration is gated without removing in-app menu accelerators", () => {
-  const shortcut = readFileSync(
-    new URL("./services/shortcut.ts", import.meta.url),
-    "utf8",
-  );
+  const shortcut = readFileSync(new URL("./services/shortcut.ts", import.meta.url), "utf8");
   assert.match(shortcut, /currentRuntimeProfile\(\)\.globalShortcutsEnabled/u);
   assert.match(
     shortcut,
@@ -67,18 +67,13 @@ test("optional background services cannot close an already visible desktop windo
   const main = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const mainWindow = main.indexOf("await createMainWindow()");
   const scheduleStart = main.indexOf("await scheduleService.start()", mainWindow);
-  const telegramStart = main.indexOf("await telegramService.start()", scheduleStart);
-  const updaterStart = main.indexOf("appUpdateService.start()", telegramStart);
+  const updaterStart = main.indexOf("appUpdateService.start()", scheduleStart);
 
   assert.ok(mainWindow >= 0 && scheduleStart > mainWindow);
-  assert.ok(telegramStart > scheduleStart && updaterStart > telegramStart);
+  assert.ok(updaterStart > scheduleStart);
   assert.match(
     main.slice(mainWindow, updaterStart),
     /try \{[\s\S]*?await scheduleService\.start\(\)[\s\S]*?catch \(error\)[\s\S]*?desktop app will remain available for repair/u,
-  );
-  assert.match(
-    main.slice(scheduleStart, updaterStart),
-    /try \{[\s\S]*?await telegramService\.start\(\)[\s\S]*?catch \(error\)[\s\S]*?desktop app will remain available for repair/u,
   );
 });
 

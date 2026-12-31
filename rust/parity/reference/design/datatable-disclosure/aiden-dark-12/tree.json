@@ -5,7 +5,7 @@
   "children": [
     {
       "role": "StaticText",
-      "name": "DataTable, Disclosure",
+      "name": "DataTable, Disclosure, Collapsible",
       "states": [],
       "children": []
     },
@@ -145,6 +145,26 @@
           "name": "Show details",
           "states": [],
           "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "button",
+          "name": "Composed disclosure",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Composed disclosure",
+              "states": [],
+              "children": []
+            }
+          ]
         }
       ]
     }

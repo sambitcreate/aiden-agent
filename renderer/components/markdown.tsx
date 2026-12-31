@@ -4,7 +4,12 @@
 // (syntax highlighting and per-block copy) via the CodeBlock component.
 
 import * as React from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+  type Options,
+  type UrlTransform,
+} from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../lib/ui-utils";
 import { isLocalFileHref } from "../lib/browser-link-routing";
@@ -16,6 +21,10 @@ import {
   subscribeMarkdownMath,
 } from "../lib/markdown-math";
 import { describeRichLink, MAX_RICH_LINKS_PER_MESSAGE } from "../lib/rich-link";
+import {
+  splitMarkdownBlocks,
+  type MarkdownBlock as SplitMarkdownBlock,
+} from "../lib/streaming-reveal";
 import { CodeBlock } from "./code-block";
 import { RichLink } from "./rich-link";
 import { TranscriptImage } from "./transcript-image";
@@ -40,8 +49,8 @@ interface MarkdownProps {
 
 interface MarkdownContentProps extends MarkdownProps {
   /**
-   * The text is a streamed prefix: a code fence it leaves open stays plain
-   * until it closes, instead of being highlighted again on every release.
+   * The text is a streamed prefix: an open code fence requests line-stable
+   * incremental highlighting instead of re-highlighting the full block.
    */
   streaming?: boolean;
 }
@@ -140,6 +149,15 @@ const urlTransform: UrlTransform = (url, key) =>
  */
 const ignoreMathLoad = () => () => {};
 const noMathVersion = () => 0;
+const NO_REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [];
+const REMARK_BASE: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
+const REMARK_RICH: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkRichLinkLimit];
+const REMARK_STREAMING: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkOpenFence];
+const REMARK_STREAMING_RICH: NonNullable<Options["remarkPlugins"]> = [
+  remarkGfm,
+  remarkRichLinkLimit,
+  remarkOpenFence,
+];
 
 function useMarkdownPlugins(content: string, richLinks: boolean, streaming = false) {
   const needsMath = contentMayContainMath(content);
@@ -153,14 +171,25 @@ function useMarkdownPlugins(content: string, richLinks: boolean, streaming = fal
     if (needsMath) void loadMarkdownMath();
   }, [needsMath]);
   const math = needsMath ? markdownMathPlugins() : null;
-  return {
-    remarkPlugins: [
+  const remarkPlugins = React.useMemo(() => {
+    if (!math) {
+      if (streaming) return richLinks ? REMARK_STREAMING_RICH : REMARK_STREAMING;
+      return richLinks ? REMARK_RICH : REMARK_BASE;
+    }
+    return [
       remarkGfm,
-      ...(math ? [math.remark] : []),
+      math.remark,
       ...(richLinks ? [remarkRichLinkLimit] : []),
       ...(streaming ? [remarkOpenFence] : []),
-    ],
-    rehypePlugins: math ? [streaming ? math.rehypeStreaming : math.rehype] : [],
+    ];
+  }, [math, richLinks, streaming]);
+  const rehypePlugins = React.useMemo(
+    () => (math ? [streaming ? math.rehypeStreaming : math.rehype] : NO_REHYPE_PLUGINS),
+    [math, streaming],
+  );
+  return {
+    remarkPlugins,
+    rehypePlugins,
     urlTransform,
   };
 }
@@ -175,7 +204,7 @@ function renderMarkdownCode(
   const isBlock = !!match || text.includes("\n");
   if (isBlock) {
     const open = (props as { "data-open-fence"?: string })["data-open-fence"] === "true";
-    return <CodeBlock code={text} lang={match?.[1]} plain={open} previewable={previewable} />;
+    return <CodeBlock code={text} lang={match?.[1]} streaming={open} previewable={previewable} />;
   }
   return (
     <code className="rounded-md bg-well px-1.5 py-0.5 font-mono text-[0.9em]">{children}</code>
@@ -189,10 +218,9 @@ const components: Components = {
   code: (props) => renderMarkdownCode(props, true),
   a: ({ node, children, href, ...props }) => {
     void node;
-    const {
-      "data-rich-link": richLink,
-      ...anchorProps
-    } = props as typeof props & { "data-rich-link"?: string };
+    const { "data-rich-link": richLink, ...anchorProps } = props as typeof props & {
+      "data-rich-link"?: string;
+    };
     if (richLink === "true" && href) {
       return (
         <RichLink href={href} {...anchorProps}>
@@ -247,6 +275,103 @@ const restrictedInlineComponents: Components = {
   p: ({ children }) => <>{children}</>,
 };
 
+const MARKDOWN_TREE_CACHE_LIMIT = 256;
+const MARKDOWN_BLOCK_CACHE_MAX_CHARS = 32_768;
+const BLOCK_SPLIT_CACHE_LIMIT = 128;
+
+const markdownTreeCache = new Map<string, React.ReactNode>();
+const splitBlocksCache = new Map<string, readonly SplitMarkdownBlock[] | null>();
+
+function getCachedSplitBlocks(content: string): readonly SplitMarkdownBlock[] | null {
+  if (content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return splitMarkdownBlocks(content);
+  const hit = splitBlocksCache.get(content);
+  if (hit !== undefined) {
+    // Refresh LRU recency.
+    splitBlocksCache.delete(content);
+    splitBlocksCache.set(content, hit);
+    return hit;
+  }
+  const computed = splitMarkdownBlocks(content);
+  if (splitBlocksCache.size >= BLOCK_SPLIT_CACHE_LIMIT) {
+    const oldest = splitBlocksCache.keys().next().value;
+    if (oldest !== undefined) splitBlocksCache.delete(oldest);
+  }
+  splitBlocksCache.set(content, computed);
+  return computed;
+}
+
+function renderSettledMarkdownTree(
+  content: string,
+  richLinks: boolean,
+  mathVersionTag: number,
+  plugins: {
+    remarkPlugins: Options["remarkPlugins"];
+    rehypePlugins: Options["rehypePlugins"];
+    urlTransform: UrlTransform;
+  },
+): React.ReactNode {
+  if (content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) {
+    return ReactMarkdown({
+      ...plugins,
+      components,
+      children: content,
+    });
+  }
+  const key = `${richLinks ? 1 : 0}\0${mathVersionTag}\0${content}`;
+  const hit = markdownTreeCache.get(key);
+  if (hit !== undefined) {
+    markdownTreeCache.delete(key);
+    markdownTreeCache.set(key, hit);
+    return hit;
+  }
+  const tree = ReactMarkdown({
+    ...plugins,
+    components,
+    children: content,
+  });
+  if (markdownTreeCache.size >= MARKDOWN_TREE_CACHE_LIMIT) {
+    const oldest = markdownTreeCache.keys().next().value;
+    if (oldest !== undefined) markdownTreeCache.delete(oldest);
+  }
+  markdownTreeCache.set(key, tree);
+  return tree;
+}
+
+/**
+ * Idle-time pre-warm for adjacent settled turn cards in TurnDeck: populates
+ * the pure block-split & unified/remark AST->ReactNode LRU cache without
+ * mounting any off-screen DOM nodes.
+ */
+export function prewarmSettledMarkdown(
+  content: string,
+  richLinks = true,
+  deadline?: { timeRemaining(): number },
+): void {
+  if (!content || content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return;
+  const overBudget = richLinks && exceedsRichLinkBudget(content);
+  const blocks = overBudget ? null : getCachedSplitBlocks(content);
+  const chunks = blocks ? blocks.map((b) => b.text) : [content];
+  for (const text of chunks) {
+    if (deadline && deadline.timeRemaining() < 3) return;
+    if (text.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) continue;
+    const needsMath = contentMayContainMath(text);
+    const math = needsMath ? markdownMathPlugins() : null;
+    if (needsMath && !math) continue;
+    const mathTag = math ? markdownMathVersion() : 0;
+    const remarkPlugins = math
+      ? [remarkGfm, math.remark, ...(richLinks ? [remarkRichLinkLimit] : [])]
+      : richLinks
+        ? REMARK_RICH
+        : REMARK_BASE;
+    const rehypePlugins = math ? [math.rehype] : NO_REHYPE_PLUGINS;
+    renderSettledMarkdownTree(text, richLinks, mathTag, {
+      remarkPlugins,
+      rehypePlugins,
+      urlTransform,
+    });
+  }
+}
+
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
   richLinks = false,
@@ -255,19 +380,109 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   imageScope,
 }: MarkdownContentProps) {
   const plugins = useMarkdownPlugins(content, richLinks, streaming);
+  const tree =
+    !restricted && !streaming
+      ? renderSettledMarkdownTree(
+          content,
+          richLinks,
+          contentMayContainMath(content) && markdownMathPlugins() ? markdownMathVersion() : 0,
+          plugins,
+        )
+      : ReactMarkdown({
+          ...plugins,
+          components: restricted ? restrictedComponents : components,
+          children: content,
+        });
   return (
     <RestrictedMarkdownContext.Provider value={restricted ?? null}>
-      <ReactMarkdown key={imageScope} {...plugins} components={restricted ? restrictedComponents : components}>
-        {content}
-      </ReactMarkdown>
+      <React.Fragment key={imageScope}>{tree}</React.Fragment>
     </RestrictedMarkdownContext.Provider>
   );
 });
 
-export const Markdown = React.memo(function Markdown({ content, richLinks = false, restricted, imageScope }: MarkdownProps) {
+export const MarkdownBlock = MarkdownContent;
+
+interface MarkdownBlocksProps extends MarkdownContentProps {
+  blocks?: readonly SplitMarkdownBlock[] | null;
+}
+
+function exceedsRichLinkBudget(content: string): boolean {
+  let count = 0;
+  let offset = 0;
+  while (true) {
+    const next = content.indexOf("://", offset);
+    if (next < 0) return false;
+    count += 1;
+    if (count > MAX_RICH_LINKS_PER_MESSAGE) return true;
+    offset = next + 3;
+  }
+}
+
+/**
+ * Renders top-level blocks as memoized fragments when safe (no cross-block
+ * constructs), falling back seamlessly to single-document `<MarkdownContent>`.
+ */
+export const MarkdownBlocks = React.memo(function MarkdownBlocks({
+  content,
+  blocks: blocksProp,
+  richLinks = false,
+  restricted,
+  streaming = false,
+  imageScope,
+}: MarkdownBlocksProps) {
+  const overRichLinkBudget = React.useMemo(
+    () => richLinks && exceedsRichLinkBudget(content),
+    [content, richLinks],
+  );
+  const computedBlocks = React.useMemo(
+    () => (overRichLinkBudget || blocksProp !== undefined ? null : getCachedSplitBlocks(content)),
+    [blocksProp, content, overRichLinkBudget],
+  );
+  const blocks = overRichLinkBudget ? null : blocksProp === undefined ? computedBlocks : blocksProp;
+  if (blocks === null) {
+    return (
+      <MarkdownContent
+        key="fallback"
+        content={content}
+        richLinks={richLinks}
+        restricted={restricted}
+        streaming={streaming}
+        imageScope={imageScope}
+      />
+    );
+  }
+  return (
+    <>
+      {blocks.map((block, index) => (
+        <React.Fragment key={block.key}>
+          {index > 0 ? "\n" : null}
+          <MarkdownBlock
+            content={block.text}
+            richLinks={richLinks}
+            restricted={restricted}
+            streaming={streaming && !block.committed}
+            imageScope={imageScope}
+          />
+        </React.Fragment>
+      ))}
+    </>
+  );
+});
+
+export const Markdown = React.memo(function Markdown({
+  content,
+  richLinks = false,
+  restricted,
+  imageScope,
+}: MarkdownProps) {
   return (
     <div className={MARKDOWN_CLASSNAME}>
-      <MarkdownContent content={content} richLinks={richLinks} restricted={restricted} imageScope={imageScope} />
+      <MarkdownBlocks
+        content={content}
+        richLinks={richLinks}
+        restricted={restricted}
+        imageScope={imageScope}
+      />
     </div>
   );
 });
@@ -286,7 +501,11 @@ export const MarkdownInline = React.memo(function MarkdownInline({
   const plugins = useMarkdownPlugins(content, richLinks);
   return (
     <RestrictedMarkdownContext.Provider value={restricted ?? null}>
-      <ReactMarkdown key={imageScope} {...plugins} components={restricted ? restrictedInlineComponents : inlineComponents}>
+      <ReactMarkdown
+        key={imageScope}
+        {...plugins}
+        components={restricted ? restrictedInlineComponents : inlineComponents}
+      >
         {content}
       </ReactMarkdown>
     </RestrictedMarkdownContext.Provider>

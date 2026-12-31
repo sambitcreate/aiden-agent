@@ -16,7 +16,9 @@ function commandLine(initial: Record<string, string> = {}) {
 test("with live apps on, Blink blocks focus() without user activation where a frame's policy says so", () => {
   const line = commandLine();
   applyDesignLiveSwitches(line, true);
-  assert.deepEqual(line.getSwitchValue("enable-blink-features").split(","), ["BlockingFocusWithoutUserActivation"]);
+  assert.deepEqual(line.getSwitchValue("enable-blink-features").split(","), [
+    "BlockingFocusWithoutUserActivation",
+  ]);
 });
 
 test("with live apps off, no Blink feature is turned on", () => {
@@ -29,5 +31,9 @@ test("Blink features already on the command line are kept, and the feature isn't
   const line = commandLine({ "enable-blink-features": "Foo,Bar" });
   applyDesignLiveSwitches(line, true);
   applyDesignLiveSwitches(line, true);
-  assert.deepEqual(line.getSwitchValue("enable-blink-features").split(","), ["Foo", "Bar", "BlockingFocusWithoutUserActivation"]);
+  assert.deepEqual(line.getSwitchValue("enable-blink-features").split(","), [
+    "Foo",
+    "Bar",
+    "BlockingFocusWithoutUserActivation",
+  ]);
 });

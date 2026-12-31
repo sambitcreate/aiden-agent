@@ -66,7 +66,7 @@ fn keys_of(v: &Value) -> Vec<String> {
     v.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
 }
 
-/// ts: onboarding opens API-key setup for an additional provider
+/// ts: onboarding expands inline API-key setup for Google without opening a secondary modal
 #[test]
 fn onboarding_opens_api_key_setup_for_an_additional_provider() {
     let mut app = AppHarness::launch(Options::default().empty());
@@ -131,7 +131,7 @@ fn onboarding_antigravity_gates_sign_in_on_runtime_install() {
     });
 }
 
-/// ts: the feature tour explains Calendar watches on supported desktop hosts
+/// ts: Capability Studio explains Calendar watches on supported desktop hosts
 #[test]
 fn the_feature_tour_explains_calendar_watches_on_supported_desktop_hosts() {
     let mut app = AppHarness::launch(Options::default().empty());

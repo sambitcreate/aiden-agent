@@ -2,7 +2,10 @@ import { ImageOff } from "lucide-react";
 import * as React from "react";
 import { cn } from "../lib/ui-utils";
 
-export interface ResilientImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, "src"> {
+export interface ResilientImageProps extends Omit<
+  React.ImgHTMLAttributes<HTMLImageElement>,
+  "src"
+> {
   src: string;
   fallbackClassName?: string;
   iconClassName?: string;

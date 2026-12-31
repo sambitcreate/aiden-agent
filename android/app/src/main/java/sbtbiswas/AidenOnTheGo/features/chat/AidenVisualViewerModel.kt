@@ -19,10 +19,19 @@ sealed interface AidenVisualBridgeMessage {
     /** A `render_ui` `openUrl` action. Native confirms before opening it in the browser. */
     data class OpenUrl(val url: String) : AidenVisualBridgeMessage
 
+    /**
+     * The page's natural height in CSS pixels (its visual plus padding), sent
+     * before `ready` and whenever it changes. Macs that predate inline visuals
+     * never send it.
+     */
+    data class Resize(val height: Float) : AidenVisualBridgeMessage
+
     companion object {
         /** The page bounds prompts to this many characters; native enforces it again. */
         const val MAXIMUM_PROMPT_LENGTH = 2_000
         const val MAXIMUM_URL_LENGTH = 2_048
+        /** Far above any height a phone draws; anything larger is malformed. */
+        const val MAXIMUM_REPORTED_HEIGHT = 1_000_000.0
         /** Upper bound on one raw bridge message, far above any valid one. */
         const val MAXIMUM_MESSAGE_LENGTH = 16 * 1_024
 
@@ -38,6 +47,13 @@ sealed interface AidenVisualBridgeMessage {
             } ?: return null
             return when (root.stringValue("type")) {
                 "ready" -> Ready
+                "resize" -> {
+                    val primitive = root["height"] as? JsonPrimitive ?: return null
+                    if (primitive.isString) return null
+                    val height = primitive.content.toDoubleOrNull() ?: return null
+                    if (!height.isFinite() || height <= 0.0 || height > MAXIMUM_REPORTED_HEIGHT) return null
+                    Resize(height.toFloat())
+                }
                 "prompt" -> {
                     val text = root.stringValue("text")?.trim() ?: return null
                     if (text.isEmpty() || text.length > MAXIMUM_PROMPT_LENGTH) return null
@@ -83,8 +99,7 @@ object AidenVisualPromptDraft {
 
 /**
  * Native rate limit for prompts and links, matching the page's one per three
- * seconds. JavaScript interfaces are reachable from every frame of the page, so
- * native does not rely on the page's own bound.
+ * seconds. Native enforces its own bound rather than relying on the page.
  */
 class AidenVisualBridgeThrottle(
     private val intervalMillis: Long = 3_000L,

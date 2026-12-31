@@ -253,7 +253,7 @@ fn a_chat_that_can_follow_pull_requests_is_told_to_follow_one_when_it_sees_work_
     );
 }
 
-/// v0.75: with codemode and on-demand tools enabled, deferred extensions with load notes omit eager systemPrompt
+/// ts: with codemode and on-demand tools enabled, deferred extensions with load notes omit eager systemPrompt
 #[test]
 fn a_held_back_extension_with_load_notes_is_left_out_of_the_prompt() {
     const GUIDANCE: &str = "Use todo for at least three distinct, verifiable checkpoints.";
@@ -314,7 +314,7 @@ fn a_chat_that_can_save_memory_is_told_to_ahead_of_the_facts() {
     assert!(!prompt(&["read_file", "codemode"]).system_prompt.contains("remember_fact"), "it cannot save");
 }
 
-/// v0.75: desktop workspace base prompt places global static guidance before workspace folder and branch
+/// ts: desktop workspace base prompt places global static guidance before workspace folder and branch
 #[test]
 fn what_every_workspace_shares_comes_before_its_folder_and_branch() {
     let base = |folder: &str, branch: &str| {

@@ -278,6 +278,7 @@ async fn watch_mcp_process_group_records_captures_surviving_grandchild_incarnati
     drop(watch);
 }
 
+/// ts: registering a transport publishes its group synchronously before start awaits anything
 /// Main #1119: the group is published before the leader is identified, then again with its start id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_started_group_is_published_before_its_leader_is_identified() {
@@ -506,7 +507,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capab
 cat >/dev/null
 "#;
 
-// rust-only: main's "createMcpStdioTransport defaults stderr to piped framed diagnostics that strip ANSI, group blocks, redact secrets, and flush on close"
+/// ts: createMcpStdioTransport defaults stderr to piped framed diagnostics that strip ANSI, group blocks, redact secrets, and flush on close
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stderr_is_framed_redacted_diagnostics_that_flush_on_close() {
     let secret = "stdio-mcp-opaque-secret-6060";
@@ -530,7 +531,7 @@ printf 'trailing stderr without newline Bearer supersecrettoken12345' >&2
     clear_secret_group("test:stdio-transport-stderr");
 }
 
-// rust-only: main's "stdio stderr uses a streaming UTF-8 decoder for secrets split across chunks"
+/// ts: stdio stderr uses a streaming UTF-8 decoder for secrets split across chunks
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_split_inside_a_character_across_stderr_chunks_is_still_redacted() {
     let secret = "clé-secret-mcp-7788";
@@ -548,7 +549,7 @@ async fn a_secret_split_inside_a_character_across_stderr_chunks_is_still_redacte
     clear_secret_group("test:stdio-streaming-stderr");
 }
 
-// rust-only: main's "a failed stdio connection carries its redacted stderr tail on the error"
+/// ts: a failed stdio connection carries its redacted stderr tail on the error
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stdio_connection_carries_its_redacted_stderr_tail_on_the_error() {
     let secret = "stdio-failure-tail-secret-8899";

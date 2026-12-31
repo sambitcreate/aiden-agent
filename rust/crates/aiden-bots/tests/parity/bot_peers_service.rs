@@ -364,7 +364,7 @@ fn lost_approval_response_settles_its_original_receipt_after_counterpart_deletio
     assert_eq!(f.unavailable_calls.load(Ordering::SeqCst), 0);
 }
 
-// rust-only: main's "a committed peer mutation still notifies listeners when the request aborts before settling"
+/// ts: a committed peer mutation still notifies listeners when the request aborts before settling
 #[test]
 fn a_committed_peer_mutation_still_notifies_listeners_when_the_request_aborts_before_settling() {
     let f = ServiceFixture::new();

@@ -3,6 +3,7 @@
 // window; it draws nothing unless main says heads live in this window.
 
 import * as React from "react";
+import "./bot-bubbles.css";
 import { useBotBubbles } from "../lib/bot-bubbles-api";
 import { BotBubbleHeads } from "./bot-bubble-heads";
 import type { BubbleArea } from "./head-layout";
@@ -31,5 +32,7 @@ export function BotBubbleWindowHost() {
   const state = useBotBubbles();
   const area = useViewportArea();
   if (state.host !== "window" || state.bubbles.length === 0) return null;
-  return <BotBubbleHeads bubbles={state.bubbles} openBotId={state.openBotId} area={area} host="window" />;
+  return (
+    <BotBubbleHeads bubbles={state.bubbles} openBotId={state.openBotId} area={area} host="window" />
+  );
 }

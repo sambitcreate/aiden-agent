@@ -379,7 +379,7 @@ impl Fixture {
     }
 }
 
-/// ts: advisor includes attended Assistant but excludes unattended, Telegram, Bot, and child
+/// ts: advisor includes attended Assistant but excludes unattended, Bot, and child
 #[test]
 fn advisor_includes_attended_assistant_but_excludes_unattended_telegram_bot_and_child() {
     let scope = default_scope();

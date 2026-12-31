@@ -8,12 +8,16 @@ import { AlertDialog, Badge, Button, Separator, Text, toast } from "../ui";
 import { Progress } from "../ui-primitives";
 import { ListSearchField } from "../list-search-field";
 import { cn } from "../../lib/ui-utils";
-import { Check, ChevronLeft, Download, Globe, Loader2, Trash2 } from "lucide-react";
-import { localVoiceApi, settingsApi } from "../../lib/ipc";
+import { Check, Download, Globe, Loader2, Trash2 } from "lucide-react";
+import { localVoiceApi } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
 import { onNotification } from "../../lib/ipc";
-import { queryKeys, useLocalModels, useSettings } from "../../lib/queries";
+import { queryKeys, useSettings } from "../../lib/queries";
+import { useLocalModels } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import type { LocalVoiceModel } from "../../lib/types";
+import { SettingsSubpage } from "./settings-page";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 function Meter({ label, value }: { label: string; value: number }) {
   return (
@@ -21,7 +25,12 @@ function Meter({ label, value }: { label: string; value: number }) {
       <Text variant="small" color="tertiary" className="w-14 shrink-0 text-right">
         {label}
       </Text>
-      <Progress label={label} value={Math.round(value * 100)} max={100} className="h-1.5 flex-1 bg-well" />
+      <Progress
+        label={label}
+        value={Math.round(value * 100)}
+        max={100}
+        className="h-1.5 flex-1 bg-well"
+      />
     </div>
   );
 }
@@ -32,10 +41,21 @@ const PHASE_LABEL: Record<ModelDownloadProgress["phase"], string> = {
   extract: "Installing…",
 };
 
-function DownloadProgress({ percentage, phase }: { percentage: number; phase: ModelDownloadProgress["phase"] }) {
+function DownloadProgress({
+  percentage,
+  phase,
+}: {
+  percentage: number;
+  phase: ModelDownloadProgress["phase"];
+}) {
   return (
     <div className="flex flex-col gap-1">
-      <Progress label={PHASE_LABEL[phase]} value={Math.max(0, Math.min(100, percentage))} max={100} className="h-1.5 bg-well" />
+      <Progress
+        label={PHASE_LABEL[phase]}
+        value={Math.max(0, Math.min(100, percentage))}
+        max={100}
+        className="h-1.5 bg-well"
+      />
       <Text variant="small" color="tertiary" className="tabular-nums">
         {PHASE_LABEL[phase]}
         {phase === "download" ? ` ${percentage}%` : null}
@@ -55,7 +75,16 @@ interface CardProps {
   onActivate: (id: string) => void;
 }
 
-function ModelCard({ model, active, progress, busy, onDownload, onCancel, onDelete, onActivate }: CardProps) {
+function ModelCard({
+  model,
+  active,
+  progress,
+  busy,
+  onDownload,
+  onCancel,
+  onDelete,
+  onActivate,
+}: CardProps) {
   return (
     <div
       role="group"
@@ -80,7 +109,12 @@ function ModelCard({ model, active, progress, busy, onDownload, onCancel, onDele
           <Text variant="small" color="tertiary">
             {model.description}
           </Text>
-          <Text as="p" variant="small" color="secondary" className="mt-1 flex items-center gap-1 tabular-nums">
+          <Text
+            as="p"
+            variant="small"
+            color="secondary"
+            className="mt-1 flex items-center gap-1 tabular-nums"
+          >
             <Globe className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
             <span className="min-w-0">
               {model.languagesLabel} · {model.sizeLabel}
@@ -121,7 +155,11 @@ function ModelCard({ model, active, progress, busy, onDownload, onCancel, onDele
                 onClick={() => onDelete(model.id)}
                 aria-label={`Delete ${model.name}`}
               >
-                {busy === "delete" ? <Loader2 className="motion-safe:animate-spin" /> : <Trash2 className="text-status-red" />}
+                {busy === "delete" ? (
+                  <Loader2 className="motion-safe:animate-spin" />
+                ) : (
+                  <Trash2 className="text-status-red" />
+                )}
               </Button>
             </>
           ) : (
@@ -139,7 +177,10 @@ function ModelCard({ model, active, progress, busy, onDownload, onCancel, onDele
       </Text>
 
       {busy === "download" ? (
-        <DownloadProgress percentage={progress?.percentage ?? 0} phase={progress?.phase ?? "download"} />
+        <DownloadProgress
+          percentage={progress?.percentage ?? 0}
+          phase={progress?.phase ?? "download"}
+        />
       ) : null}
     </div>
   );
@@ -149,6 +190,7 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
   const qc = useQueryClient();
   const models = useLocalModels();
   const settings = useSettings();
+  const settingsSave = useSettingsSave();
   const activeModel = settings.data?.localVoiceModel ?? "";
   const [query, setQuery] = React.useState("");
   const [progress, setProgress] = React.useState<Record<string, ModelDownloadProgress>>({});
@@ -168,18 +210,22 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
       return next;
     });
 
-  const activate = async (id: string) => {
+  const activate = (id: string) =>
     // Choosing a model never changes the provider choice (Automatic stays Automatic).
-    await settingsApi.set({ localVoiceModel: id });
-    await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
-    // GGUF models (transcribe.cpp) and sherpa-onnx models run on different engines.
-    await qc.invalidateQueries({ queryKey: queryKeys.engineStatus });
-  };
+    settingsSave.save({ localVoiceModel: id }, "Couldn’t switch the on-device speech model.", {
+      afterSave: async () => {
+        await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
+        // GGUF models (transcribe.cpp) and sherpa-onnx models run on different engines.
+        await qc.invalidateQueries({ queryKey: queryKeys.engineStatus });
+      },
+    });
 
   const download = async (id: string) => {
     setBusy((b) => ({ ...b, [id]: "download" }));
-    setProgress((p) => ({ ...p, [id]: { id, downloaded: 0, total: 0, percentage: 0, phase: "download" } }));
+    setProgress((p) => ({
+      ...p,
+      [id]: { id, downloaded: 0, total: 0, percentage: 0, phase: "download" },
+    }));
     try {
       await localVoiceApi.downloadModel(id);
       await qc.invalidateQueries({ queryKey: queryKeys.localModels });
@@ -239,20 +285,20 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
   );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-2">
-        <Button size="small" variant="transparent" onClick={onBack}>
-          <ChevronLeft className="size-4" />
-          Back
-        </Button>
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <Text as="h1" variant="heading1">Transcription models</Text>
-        <Text variant="small" color="tertiary">
-          Download and manage on-device models. Everything runs locally — no audio leaves your device.
-        </Text>
-      </div>
+    <SettingsSubpage
+      backLabel="Back to Voice"
+      onBack={onBack}
+      title="Transcription models"
+      description="Download and manage on-device models. Everything runs locally — no audio leaves your device."
+      className="gap-4"
+    >
+      <SettingsSaveBanner
+        error={settingsSave.error}
+        onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+        onDismiss={settingsSave.dismiss}
+        retrying={settingsSave.saving}
+        className="mb-0"
+      />
 
       <ListSearchField
         noun="models"
@@ -264,9 +310,13 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
       />
 
       {models.isLoading ? (
-        <Text variant="small" color="secondary">Loading models…</Text>
+        <Text variant="small" color="secondary">
+          Loading models…
+        </Text>
       ) : models.isError ? (
-        <Text variant="small" color="red">Couldn't load transcription models.</Text>
+        <Text variant="small" color="red">
+          Couldn't load transcription models.
+        </Text>
       ) : null}
 
       {downloaded.length > 0 ? (
@@ -297,7 +347,11 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
         open={deletingModel !== null}
         onOpenChange={(open) => !open && setDeletingModel(null)}
         title="Delete this model?"
-        description={deletingModel ? `“${deletingModel.name}” will be removed from this device. You can download it again later.` : null}
+        description={
+          deletingModel
+            ? `“${deletingModel.name}” will be removed from this device. You can download it again later.`
+            : null
+        }
         confirmLabel="Delete"
         confirmVariant="destructive"
         onConfirm={() => {
@@ -305,6 +359,6 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
           setDeletingModel(null);
         }}
       />
-    </div>
+    </SettingsSubpage>
   );
 }

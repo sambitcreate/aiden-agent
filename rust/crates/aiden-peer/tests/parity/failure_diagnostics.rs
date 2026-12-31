@@ -1,4 +1,6 @@
 //! What the peer client says about a host it cannot use (main #1094).
+//!
+//! port-of: main/services/peer-host-manager.test.ts
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -70,7 +72,7 @@ fn is_invalid_response(error: &PeerRegistryError) -> bool {
     matches!(error, PeerRegistryError::Transport(error) if error.code == PeerTransportErrorCode::InvalidResponse)
 }
 
-// rust-only: main's "malformed /server responses report invalid_response and deduplicate sanitized failure diagnostics until recovery"
+/// ts: malformed /server responses report invalid_response and deduplicate sanitized failure diagnostics until recovery
 #[tokio::test]
 async fn malformed_server_responses_report_invalid_response_and_deduplicate_failure_diagnostics_until_recovery() {
     let host = FakeHost::new("host_a", "Studio");

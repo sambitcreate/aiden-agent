@@ -10,7 +10,7 @@
 import * as React from "react";
 import { useNowSecond } from "../../lib/second-clock";
 import { AidenActivityMark } from "../../components/aiden-activity-mark";
-import { Text } from "../../components/ui";
+import { Text } from "../../components/ui-core";
 import {
   BOT_STILL_GOING_AFTER_MS,
   BOT_TAKING_LONGER_AFTER_MS,
@@ -19,17 +19,23 @@ import {
   nextBotAnnouncement,
   type BotAnnouncement,
 } from "../../shared/bot-activity";
-import type { BotLiveActivity } from "../../shared/bot-live";
+import type { BotActiveRoutine, BotLiveActivity } from "../../shared/bot-live";
 import type { BotChatActivityWording } from "../../shared/bots";
 import { pauseWhenUnseen } from "../../lib/offscreen-pause";
+import { getBotLastProgressAt, subscribeBotLiveProgress } from "../../lib/use-bot-live";
 
 export const BOT_STILL_GOING_TEXT = "Still going. I'll message you when it's done.";
-export const BOT_TAKING_LONGER_TEXT = "This is taking longer than usual. You can stop it from the message box.";
+export const BOT_TAKING_LONGER_TEXT =
+  "This is taking longer than usual. You can stop it from the message box.";
 
 const SILENT: BotAnnouncement = { text: "", at: Number.NEGATIVE_INFINITY };
 
 /** Clearing is immediate and keeps the last announcement's time, so the gap still holds after it. */
-function settleAnnouncement(shown: BotAnnouncement, text: string, now: number): { shown: BotAnnouncement; retryInMs?: number } {
+function settleAnnouncement(
+  shown: BotAnnouncement,
+  text: string,
+  now: number,
+): { shown: BotAnnouncement; retryInMs?: number } {
   if (text === "") return { shown: shown.text === "" ? shown : { text: "", at: shown.at } };
   return nextBotAnnouncement(shown, text, now);
 }
@@ -60,12 +66,16 @@ function useAnnouncement(text: string): string {
 /** The line's word and mark, plus the step's detail on the Mac with Follows the work. */
 function botStatusParts(activity: BotLiveActivity, wording: BotChatActivityWording) {
   const display = botActivityDisplay(activity.phase, wording, activity.app);
-  const detail = wording === "follows" && display.phase !== "thinking" ? activity.step?.detail : undefined;
+  const detail =
+    wording === "follows" && display.phase !== "thinking" ? activity.step?.detail : undefined;
   return { display, detail };
 }
 
 /** What the line says to a screen reader: the word, plus the step on the Mac with Follows the work. */
-export function botStatusSpeech(activity: BotLiveActivity, wording: BotChatActivityWording): string {
+export function botStatusSpeech(
+  activity: BotLiveActivity,
+  wording: BotChatActivityWording,
+): string {
   const { display, detail } = botStatusParts(activity, wording);
   return detail ? `${display.word}, ${detail}` : display.word;
 }
@@ -88,12 +98,15 @@ export function BotStatusLine({
   wording,
   now: fixedNow,
   quietSince,
+  liveProgressBotId,
   onLayoutChange,
 }: {
   activity: BotLiveActivity;
   wording: BotChatActivityWording;
   /** When the turn last showed any progress (an entry, streamed text, a step). Defaults to its start. */
   quietSince?: number;
+  /** Live Bot ID whose progress clock arms `BOT_TAKING_LONGER_AFTER_MS` locally via a ref + timer. */
+  liveProgressBotId?: string;
   /** A fixed clock (tests and previews); otherwise the line ticks each second. */
   now?: number;
   /** Reports which optional parts are showing, so a pinned scroll view can follow the height change. */
@@ -105,8 +118,46 @@ export function BotStatusLine({
   const elapsed = botElapsedLabel(activity.startedAt, now);
   // Waiting on the person, or already stopping: "I'll message you when it's done" would mislead.
   const working = display.phase !== "waiting" && display.phase !== "stopping";
+  const lastProgressAtRef = React.useRef(activity.startedAt);
+  const [takingLongerElapsed, setTakingLongerElapsed] = React.useState(false);
+  React.useEffect(() => {
+    if (!liveProgressBotId || fixedNow !== undefined || !working) {
+      setTakingLongerElapsed(false);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      const base = Math.max(lastProgressAtRef.current, activity.startedAt);
+      const remaining = base + BOT_TAKING_LONGER_AFTER_MS - Date.now();
+      if (remaining <= 0) {
+        setTakingLongerElapsed(true);
+      } else {
+        setTakingLongerElapsed(false);
+        timer = setTimeout(() => setTakingLongerElapsed(true), remaining);
+      }
+    };
+    lastProgressAtRef.current = Math.max(
+      getBotLastProgressAt(liveProgressBotId),
+      activity.startedAt,
+    );
+    schedule();
+    const unsubscribe = subscribeBotLiveProgress(liveProgressBotId, (at) => {
+      lastProgressAtRef.current = Math.max(at, activity.startedAt);
+      schedule();
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [activity.startedAt, fixedNow, liveProgressBotId, working]);
   const stillGoing = working && now - activity.startedAt >= BOT_STILL_GOING_AFTER_MS;
-  const takingLonger = stillGoing && now - Math.max(quietSince ?? activity.startedAt, activity.startedAt) >= BOT_TAKING_LONGER_AFTER_MS;
+  const takingLonger =
+    stillGoing &&
+    (liveProgressBotId && fixedNow === undefined
+      ? takingLongerElapsed
+      : now - Math.max(quietSince ?? activity.startedAt, activity.startedAt) >=
+        BOT_TAKING_LONGER_AFTER_MS);
   const layoutKey = `${elapsed ? "e" : ""}${stillGoing ? "s" : ""}${takingLonger ? "l" : ""}`;
   React.useEffect(() => {
     onLayoutChange?.(layoutKey);
@@ -123,14 +174,24 @@ export function BotStatusLine({
         className="group/status flex min-h-6 min-w-0 self-start max-w-full items-center gap-2 rounded-control outline-none"
       >
         <AidenActivityMark mark={display.mark} size={20} className="shrink-0 text-primary" />
-        <span aria-hidden="true" className="flex min-w-0 items-center gap-1 text-small text-secondary">
-          <span ref={shimmer ? pauseWhenUnseen : undefined} className={`shrink-0 ${shimmer ? "agent-thinking-shimmer" : ""}`}>{display.word}</span>
+        <span
+          aria-hidden="true"
+          className="flex min-w-0 items-center gap-1 text-small text-secondary"
+        >
+          <span
+            ref={shimmer ? pauseWhenUnseen : undefined}
+            className={`shrink-0 ${shimmer ? "agent-thinking-shimmer" : ""}`}
+          >
+            {display.word}
+          </span>
           {detail ? (
             <span className="hidden min-w-0 truncate text-tertiary group-hover/status:inline group-focus-visible/status:inline">
               · {detail}
             </span>
           ) : null}
-          {elapsed ? <span className="shrink-0 tabular-nums text-tertiary">· {elapsed}</span> : null}
+          {elapsed ? (
+            <span className="shrink-0 tabular-nums text-tertiary">· {elapsed}</span>
+          ) : null}
         </span>
       </div>
       {stillGoing ? (
@@ -138,6 +199,52 @@ export function BotStatusLine({
           {takingLonger ? BOT_TAKING_LONGER_TEXT : BOT_STILL_GOING_TEXT}
         </Text>
       ) : null}
+    </div>
+  );
+}
+
+/** Subtle indicator for isolated routines running in the background, with per-run Stop. */
+export function BotActiveRoutinesLine({
+  activeRoutines,
+  stoppingIds,
+  onStopRoutine,
+}: {
+  activeRoutines: readonly BotActiveRoutine[];
+  stoppingIds?: ReadonlySet<string>;
+  onStopRoutine?(routineId: string): void;
+}) {
+  if (activeRoutines.length === 0) return null;
+  return (
+    <div
+      role="status"
+      aria-label="Running routines"
+      data-bot-active-routines
+      className="flex flex-wrap items-center gap-2 py-1"
+    >
+      {activeRoutines.map((routine) => {
+        const label = routine.name || "Routine";
+        const stopping = stoppingIds?.has(routine.routineId) === true;
+        return (
+          <div
+            key={routine.routineId}
+            className="flex min-w-0 items-center gap-1.5 rounded-pill bg-well px-2.5 py-1 text-small text-secondary"
+          >
+            <AidenActivityMark mark="helix-calm" size={14} className="shrink-0 text-primary" />
+            <span className="truncate">{label}</span>
+            {onStopRoutine ? (
+              <button
+                type="button"
+                disabled={stopping}
+                aria-label={`Stop ${label}`}
+                onClick={() => onStopRoutine(routine.routineId)}
+                className="ml-0.5 text-small font-medium text-primary hover:underline disabled:opacity-50"
+              >
+                {stopping ? "Stopping…" : "Stop"}
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }

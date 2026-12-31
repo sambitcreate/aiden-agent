@@ -82,7 +82,7 @@ async fn next_attempt(harness: &Harness) {
     settle().await;
 }
 
-/// rust-only: v0.75.0 "reconnecting after a failure propagates lastEventLoopStall onto PeerHostStatus"
+/// ts: reconnecting after a failure propagates lastEventLoopStall onto PeerHostStatus
 #[tokio::test]
 async fn reconnecting_after_a_failure_propagates_the_event_loop_stall_onto_the_status() {
     let host = FakeHost::new(HOST, "Freeze Lab");

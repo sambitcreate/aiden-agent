@@ -30,10 +30,18 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { toastAdoptLocked } from "../app-adopt";
 import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
 import { useFrameFeedback } from "../app-frame-feedback";
-import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
+import {
+  designExportFormats,
+  type DesignExportFormat,
+} from "../../shared/design-canvas/frame-export";
 import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
-import { useDesignNodeContext } from "./design-node-context";
+import {
+  useDesignNodeActions,
+  useDesignNodeAdoptState,
+  useDesignNodeDirectionInfo,
+  useDesignNodeSelector,
+} from "./design-node-context";
 
 const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
   png: "PNG image",
@@ -41,16 +49,44 @@ const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
   source: "Original file",
 };
 
-export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /** A narrow frame's header (3c). */ compact?: boolean }) {
-  const canvas = useDesignNodeContext();
+export function FrameActions({
+  frame,
+  compact = false,
+}: {
+  frame: DesignFrame;
+  /** A narrow frame's header (3c). */ compact?: boolean;
+}) {
+  const {
+    update,
+    setViewport,
+    openFullWindow,
+    download,
+    addAppView,
+    duplicateAppPage,
+    trashAppPage,
+    remove,
+    checkConsistency,
+    exploreDirections,
+    adoptDirection,
+    adoptActions,
+    toggleReadyForDev,
+    reconfirmReadyForDev,
+    handoffToPr,
+  } = useDesignNodeActions();
   const { designLive } = useAppCapabilities();
   const feedback = useFrameFeedback(frame.id);
   const formats = designExportFormats(frame);
   const app = frame.kind === "app";
+  const appLastSavedAt = useDesignNodeSelector((state) =>
+    app ? (state.appLastSavedAt?.(frame.appRoot) ?? null) : null,
+  );
+  const openComments = useDesignNodeSelector((state) =>
+    app ? (state.unresolvedCommentCount?.(frame.id) ?? 0) : 0,
+  );
   const readyStatus = app
     ? readyForDevStatus(frame, {
-        lastSavedAtMs: latestSaveEpochMs(feedback.lastChangedEpochMs, canvas.appLastSavedAt?.(frame.appRoot)),
-        openComments: canvas.unresolvedCommentCount?.(frame.id) ?? 0,
+        lastSavedAtMs: latestSaveEpochMs(feedback.lastChangedEpochMs, appLastSavedAt),
+        openComments,
       })
     : undefined;
   const pdf = formats.includes("pdf") && !app;
@@ -61,16 +97,18 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   const live = app && designLive;
   // A narrow live frame's header keeps the device button and More; Dark and Download move into More.
   const fold = live && compact;
-  const toggleDark = () => canvas.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+  const toggleDark = () =>
+    update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
   // 5c (S246, S345): a direction's Adopt, from the latest document; the header button folds into More when narrow.
-  const direction = live ? (canvas.directionInfo?.(frame.id) ?? null) : null;
-  const adoptDirection = live ? canvas.adoptDirection : undefined;
+  const direction = useDesignNodeDirectionInfo(frame.id, live);
+  const activeAdoptDirection = live ? adoptDirection : undefined;
+  const adoptState = useDesignNodeAdoptState(Boolean(activeAdoptDirection && adoptActions));
   const headerTrigger = React.useRef<HTMLButtonElement | null>(null);
   const reasonId = React.useId();
   // The name starts with the visible word, so speaking "Adopt" presses it (WCAG 2.5.3).
   const adoptName = direction ? `Adopt v${direction.n} into ${direction.originalRoute}` : "";
   const adoptButton =
-    direction && adoptDirection && !compact ? (
+    direction && activeAdoptDirection && !compact ? (
       direction.locked ? (
         <>
           {/* Round 1 (m4): aria-disabled keeps the button focusable and hoverable, so its name and the reason stay reachable.
@@ -94,7 +132,13 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           </span>
         </>
       ) : (
-        <Button ref={headerTrigger} size="small" variant="muted" aria-label={adoptName} onClick={() => adoptDirection(frame.id, "header")}>
+        <Button
+          ref={headerTrigger}
+          size="small"
+          variant="muted"
+          aria-label={adoptName}
+          onClick={() => activeAdoptDirection(frame.id, "header")}
+        >
           Adopt
         </Button>
       )
@@ -102,7 +146,13 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   return (
     <div className="flex items-center gap-0.5" onDoubleClick={stop} onPointerDown={stop}>
       {adoptButton}
-      {live ? <AppDeviceMenu frame={frame} compact={compact} onViewport={(viewport) => canvas.setViewport(frame.id, viewport)} /> : null}
+      {live ? (
+        <AppDeviceMenu
+          frame={frame}
+          compact={compact}
+          onViewport={(viewport) => setViewport(frame.id, viewport)}
+        />
+      ) : null}
       {fold ? null : app ? (
         <Button
           iconOnly
@@ -122,7 +172,7 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           variant="transparent"
           aria-label={`Open ${name} in a full window`}
           title="Open full window"
-          onClick={() => canvas.openFullWindow(frame.id)}
+          onClick={() => openFullWindow(frame.id)}
         >
           <Maximize2 aria-hidden />
         </Button>
@@ -130,13 +180,19 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
       {formats.length > 0 && !fold ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button iconOnly size="small" variant="transparent" aria-label={`Download ${name}`} title="Download">
+            <Button
+              iconOnly
+              size="small"
+              variant="transparent"
+              aria-label={`Download ${name}`}
+              title="Download"
+            >
               <Download aria-hidden />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-44">
             {formats.map((format) => (
-              <DropdownMenuItem key={format} onSelect={() => canvas.download(frame.id, format)}>
+              <DropdownMenuItem key={format} onSelect={() => download(frame.id, format)}>
                 {FORMAT_LABELS[format]}
               </DropdownMenuItem>
             ))}
@@ -147,21 +203,33 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
                 <DropdownMenuRadioGroup
                   value={frame.paper ?? "letter"}
                   onValueChange={(value) =>
-                    canvas.update(frame.id, { paper: value === "a4" ? "a4" : undefined }, { record: true })
+                    update(frame.id, { paper: value === "a4" ? "a4" : undefined }, { record: true })
                   }
                 >
-                  <DropdownMenuRadioItem value={"letter" satisfies DesignPaper}>Letter</DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value={"a4" satisfies DesignPaper}>A4</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"letter" satisfies DesignPaper}>
+                    Letter
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"a4" satisfies DesignPaper}>
+                    A4
+                  </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
                 <DropdownMenuLabel>PDF layout</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
                   value={frame.printMode ?? "flow"}
                   onValueChange={(value) =>
-                    canvas.update(frame.id, { printMode: value === "fixed" ? "fixed" : undefined }, { record: true })
+                    update(
+                      frame.id,
+                      { printMode: value === "fixed" ? "fixed" : undefined },
+                      { record: true },
+                    )
                   }
                 >
-                  <DropdownMenuRadioItem value={"flow" satisfies DesignPrintMode}>Flow to the paper</DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value={"fixed" satisfies DesignPrintMode}>Fixed at design width</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"flow" satisfies DesignPrintMode}>
+                    Flow to the paper
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"fixed" satisfies DesignPrintMode}>
+                    Fixed at design width
+                  </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
               </>
             ) : null}
@@ -171,20 +239,22 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
       {live ? (
         <AppMoreMenu
           frame={frame}
-          onAddView={(size) => canvas.addAppView(frame.id, size)}
-          onDuplicate={() => canvas.duplicateAppPage(frame.id)}
-          onTrash={() => canvas.trashAppPage(frame.id)}
-          onRemove={() => canvas.remove(frame.id)}
-          {...(canvas.checkConsistency ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) } : {})}
-          {...(canvas.exploreDirections ? { onExplore: () => canvas.exploreDirections!(frame.id) } : {})}
-          {...(canvas.toggleReadyForDev ? { onToggleReady: () => canvas.toggleReadyForDev!(frame.id) } : {})}
-          {...(canvas.reconfirmReadyForDev ? { onReconfirmReady: () => canvas.reconfirmReadyForDev!(frame.id) } : {})}
-          {...(canvas.handoffToPr ? { onHandoffPr: () => canvas.handoffToPr!(frame.id) } : {})}
+          onAddView={(size) => addAppView(frame.id, size)}
+          onDuplicate={() => duplicateAppPage(frame.id)}
+          onTrash={() => trashAppPage(frame.id)}
+          onRemove={() => remove(frame.id)}
+          {...(checkConsistency ? { onCheckConsistency: () => checkConsistency(frame.id) } : {})}
+          {...(exploreDirections ? { onExplore: () => exploreDirections(frame.id) } : {})}
+          {...(toggleReadyForDev ? { onToggleReady: () => toggleReadyForDev(frame.id) } : {})}
+          {...(reconfirmReadyForDev
+            ? { onReconfirmReady: () => reconfirmReadyForDev(frame.id) }
+            : {})}
+          {...(handoffToPr ? { onHandoffPr: () => handoffToPr(frame.id) } : {})}
           {...(readyStatus ? { readyStatus } : {})}
-          {...(adoptDirection && canvas.adoptActions
+          {...(activeAdoptDirection && adoptActions
             ? {
-                onAdopt: (opener: "menu" | "header") => adoptDirection(frame.id, opener),
-                adopt: { state: canvas.adoptState ?? null, ...canvas.adoptActions },
+                onAdopt: (opener: "menu" | "header") => activeAdoptDirection(frame.id, opener),
+                adopt: { state: adoptState ?? null, ...adoptActions },
               }
             : {})}
           direction={direction}
@@ -200,7 +270,7 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
                     <DropdownMenuSubTrigger>Download</DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="min-w-44">
                       {formats.map((format) => (
-                        <DropdownMenuItem key={format} onSelect={() => canvas.download(frame.id, format)}>
+                        <DropdownMenuItem key={format} onSelect={() => download(frame.id, format)}>
                           {FORMAT_LABELS[format]}
                         </DropdownMenuItem>
                       ))}

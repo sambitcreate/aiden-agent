@@ -9,8 +9,16 @@
 // workspace's later policy still applies on every turn, since the chat runs
 // in it, and the Bot's mode narrows it again on every turn.
 
-import { MAC_GRANT_CLASSES, type ApprovalMode, type WorkspaceApprovalPolicy } from "../../../renderer/shared/approval-mode.js";
-import { approvalCeilingOf, narrowApprovalCeiling, type ApprovalCeiling } from "../approval-gate/run-approval.js";
+import {
+  MAC_GRANT_CLASSES,
+  type ApprovalMode,
+  type WorkspaceApprovalPolicy,
+} from "../../../renderer/shared/approval-mode.js";
+import {
+  approvalCeilingOf,
+  narrowApprovalCeiling,
+  type ApprovalCeiling,
+} from "../approval-gate/run-approval.js";
 import type { Workspace } from "../types.js";
 import { ChildChatRefusal, type ChildChatLead, type ChildChatPlace } from "./child-chats.js";
 
@@ -41,9 +49,13 @@ export async function botStartPlace(
   lead: Pick<ChildChatLead, "botId" | "ceiling">,
   workspaceId: string,
 ): Promise<ChildChatPlace> {
-  if (lead.botId === undefined) throw new ChildChatRefusal("Only a Bot names a workspace to start a chat in.");
+  if (lead.botId === undefined)
+    throw new ChildChatRefusal("Only a Bot names a workspace to start a chat in.");
   const workspace = await ports.getWorkspace(workspaceId);
-  if (!workspace) throw new ChildChatRefusal("That workspace isn't on this Mac. List the workspaces you may start chats in first.");
+  if (!workspace)
+    throw new ChildChatRefusal(
+      "That workspace isn't on this Mac. List the workspaces you may start chats in first.",
+    );
   if (workspace.scratch === true || workspace.noWorkspace === true || !workspace.folderPath) {
     throw new ChildChatRefusal("Chats can only be started in a project folder.");
   }
@@ -54,5 +66,8 @@ export async function botStartPlace(
   }
   const policy = await ports.workspacePolicy(workspace.id);
   if (!policy) throw new ChildChatRefusal("That workspace is gone.");
-  return { workspaceId: workspace.id, ceiling: narrowApprovalCeiling(approvalCeilingOf(policy), lead.ceiling) };
+  return {
+    workspaceId: workspace.id,
+    ceiling: narrowApprovalCeiling(approvalCeilingOf(policy), lead.ceiling),
+  };
 }

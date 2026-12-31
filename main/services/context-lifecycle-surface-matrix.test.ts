@@ -11,10 +11,7 @@ import {
   type Model,
 } from "@earendil-works/pi-ai";
 import type { ChatTurnLease } from "./chat-turn-admission.js";
-import {
-  compactDesktopChat,
-  createTelegramLifecycleAdapter,
-} from "./context-lifecycle-adapters.js";
+import { compactDesktopChat } from "./context-lifecycle-adapters.js";
 import {
   beginSurfaceGeneration,
   remoteGenerationSurface,
@@ -29,7 +26,6 @@ import {
 } from "./context-lifecycle-service.js";
 import type { ResolvedModelRuntime } from "./model-runtime-core.js";
 import { createPiSessionPort } from "./pi-session-port.js";
-import { telegramChatId } from "./telegram/telegram-turn.js";
 import type { Chat, ChatStartParams } from "./types.js";
 
 async function source(relative: string): Promise<string> {
@@ -37,9 +33,8 @@ async function source(relative: string): Promise<string> {
 }
 
 test("conversation surface matrix converges every authorized turn on the managed lifecycle", async () => {
-  const [desktop, telegram, remote, scheduled, child] = await Promise.all([
+  const [desktop, remote, scheduled, child] = await Promise.all([
     source("./llm-client.ts"),
-    source("./telegram/telegram-turn.ts"),
     source("./aiden-remote-chats.ts"),
     source("./schedule-execution.ts"),
     source("./subagents/child-agent-runtime.ts"),
@@ -47,14 +42,17 @@ test("conversation surface matrix converges every authorized turn on the managed
 
   assert.match(desktop, /new PiAgentRuntimeHarness\(/u);
   assert.match(desktop, /createGenerationContextTransform/u);
-  assert.match(telegram, /beginChatTurn\(chatId, streamId, background\.owner\.documentId\)/u);
-  assert.match(telegram, /deps\.llmClient\.start\(/u);
   assert.match(remote, /startSurfaceGeneration\(/u);
-  assert.match(remote, /authoritative\.botId \? \{ botAudienceId: this\.botAudienceFor\(deviceId\) \}/u);
-  assert.match(scheduled, /beginSurfaceGeneration\(llmClient\.beginChatTurn\.bind\(llmClient\), surface\)/u);
+  assert.match(
+    remote,
+    /authoritative\.botId \? \{ botAudienceId: this\.botAudienceFor\(deviceId\) \}/u,
+  );
+  assert.match(
+    scheduled,
+    /beginSurfaceGeneration\(llmClient\.beginChatTurn\.bind\(llmClient\), surface\)/u,
+  );
   assert.match(scheduled, /startSurfaceGeneration\(/u);
   assert.match(child, /agent\.runManaged\(/u);
-  assert.doesNotMatch(telegram, /new PiAgentRuntimeHarness|new PiCompactionCoordinator/u);
   assert.doesNotMatch(remote, /new PiAgentRuntimeHarness|new PiCompactionCoordinator/u);
   assert.doesNotMatch(scheduled, /new PiAgentRuntimeHarness|new PiCompactionCoordinator/u);
 });
@@ -90,15 +88,6 @@ const lifecycleCases: Array<{
     botId: "bot-mac",
   },
   {
-    name: "Telegram-bound Bot",
-    audience: { kind: "telegram", profile: "bot-profile", ownerId: "telegram:bot-profile" },
-    botId: "bot-telegram",
-  },
-  {
-    name: "ordinary Telegram",
-    audience: { kind: "telegram", profile: "work", ownerId: "telegram:work" },
-  },
-  {
     name: "remote/mobile Bot",
     audience: { kind: "remote", ownerId: "remote-device" },
     botId: "bot-mobile",
@@ -109,9 +98,7 @@ test("authorized persistent surfaces share admission, saved-model authority, and
   for (const [index, surface] of lifecycleCases.entries()) {
     const providerId = `matrix-provider-${index}`;
     const modelId = `matrix-model-${index}`;
-    const chatId = surface.name === "ordinary Telegram"
-      ? telegramChatId(42, "workspace-a", "work")
-      : `matrix-chat-${index}`;
+    const chatId = `matrix-chat-${index}`;
     const faux = fauxProvider({
       api: "openai-completions",
       provider: providerId,
@@ -156,10 +143,11 @@ test("authorized persistent surfaces share admission, saved-model authority, and
       updatedAt: 4,
     };
     const session = createPiSessionPort(await new InMemorySessionRepo().create({ id: chatId }));
-    const calls: Array<{ chatId: string; ownerId: string; providerId?: string; model?: string }> = [];
+    const calls: Array<{ chatId: string; ownerId: string; providerId?: string; model?: string }> =
+      [];
     const leaseEvents: string[] = [];
     const deps: ContextLifecycleServiceDeps = {
-      getChat: async (requestedChatId) => requestedChatId === chatId ? chat : null,
+      getChat: async (requestedChatId) => (requestedChatId === chatId ? chat : null),
       listChatsByBot: async () => [chat],
       beginChatTurn: (requestedChatId, _turnId, ownerId) => {
         calls.push({ chatId: requestedChatId, ownerId });
@@ -170,7 +158,12 @@ test("authorized persistent surfaces share admission, saved-model authority, and
         return session;
       },
       resolveRuntime: async (savedProviderId, savedModel) => {
-        calls.push({ chatId, ownerId: surface.audience.ownerId, providerId: savedProviderId, model: savedModel });
+        calls.push({
+          chatId,
+          ownerId: surface.audience.ownerId,
+          providerId: savedProviderId,
+          model: savedModel,
+        });
         return runtime;
       },
       resolveThinkingLevel: async () => "off",
@@ -191,11 +184,14 @@ test("authorized persistent surfaces share admission, saved-model authority, and
       model: modelId,
     });
     assert.deepEqual(leaseEvents, ["settled", "released"]);
-    assert.equal((await session.getBranch()).filter((entry) => entry.type === "compaction").length, 1);
+    assert.equal(
+      (await session.getBranch()).filter((entry) => entry.type === "compaction").length,
+      1,
+    );
   }
 });
 
-test("production Mac and bound-Telegram adapters share one canonical Bot journal", async () => {
+test("Mac and paired-device compactions share one canonical Bot journal", async () => {
   const providerId = "shared-bot-provider";
   const modelId = "shared-bot-model";
   const chatId = "shared-canonical-bot-chat";
@@ -206,9 +202,9 @@ test("production Mac and bound-Telegram adapters share one canonical Bot journal
   });
   faux.setResponses([
     fauxAssistantMessage(summary("Mac checkpoint")),
-    fauxAssistantMessage(summary("Telegram checkpoint")),
-    fauxAssistantMessage(summary("Telegram checkpoint continuation")),
-    fauxAssistantMessage(summary("Telegram checkpoint final")),
+    fauxAssistantMessage(summary("Phone checkpoint")),
+    fauxAssistantMessage(summary("Phone checkpoint continuation")),
+    fauxAssistantMessage(summary("Phone checkpoint final")),
   ]);
   const models = createModels();
   models.setProvider(faux.provider);
@@ -268,7 +264,6 @@ test("production Mac and bound-Telegram adapters share one canonical Bot journal
     },
     resolveThinkingLevel: async () => "off",
   });
-  const telegram = createTelegramLifecycleAdapter(service, "bot-profile");
 
   const macResult = await compactDesktopChat(service, chatId, "renderer:bot-window");
   chat.messages.push(
@@ -276,13 +271,20 @@ test("production Mac and bound-Telegram adapters share one canonical Bot journal
     { id: "shared-a3", role: "assistant", content: "later answer", createdAt: 6 },
   );
   chat.updatedAt = 6;
-  const telegramResult = await telegram.compactChat(chatId);
+  const phoneResult = await service.compactChat(
+    chatId,
+    { kind: "remote", ownerId: "remote-device" },
+    "operator",
+  );
 
   assert.equal(macResult.compacted, true);
-  assert.equal(telegramResult.compacted, true, JSON.stringify(telegramResult));
-  assert.deepEqual(admittedOwners, ["renderer:bot-window", "telegram:bot-profile"]);
+  assert.equal(phoneResult.compacted, true, JSON.stringify(phoneResult));
+  assert.deepEqual(admittedOwners, ["renderer:bot-window", "remote-device"]);
   assert.deepEqual(resolved, [providerId, modelId, providerId, modelId]);
-  assert.equal((await session.getBranch()).filter((entry) => entry.type === "compaction").length, 2);
+  assert.equal(
+    (await session.getBranch()).filter((entry) => entry.type === "compaction").length,
+    2,
+  );
 });
 
 test("production scheduled and remote adapters enter the admitted generation boundary", async () => {
@@ -305,7 +307,10 @@ test("production scheduled and remote adapters enter the admitted generation bou
     generationOwner: ChatGenerationOwner,
     options: Record<string, unknown>,
   ) => {
-    records.push({ kind: "start", values: [streamId, params, generationOwner.documentId, options] });
+    records.push({
+      kind: "start",
+      values: [streamId, params, generationOwner.documentId, options],
+    });
     return true;
   };
   const scheduled = scheduledGenerationSurface({
@@ -363,43 +368,45 @@ test("production scheduled and remote adapters enter the admitted generation bou
   assert.equal(remote.options.botAudienceId, "paired-device");
 });
 
-test("ordinary Telegram journals remain profile/workspace scoped and distinct from Bot backing chats", () => {
-  assert.equal(telegramChatId(42), "telegram-42");
-  assert.equal(telegramChatId(42, "workspace-a"), "telegram-42-workspace-a");
-  assert.equal(telegramChatId(42, "workspace-a", "work"), "telegram-work-42-workspace-a");
-  assert.notEqual(telegramChatId(42, "workspace-a", "work"), "canonical-bot-chat");
-});
-
 test("mobile clients render lifecycle state but cannot author checkpoint or memory payloads", async () => {
-  const [protocol, iosContract, iosChat, iosClient, androidChat, androidClient] = await Promise.all([
-    readFile(new URL("../../protocol/aiden-remote/v1/openapi.json", import.meta.url), "utf8"),
-    readFile(
-      new URL("../../ios/AidenOnTheGo/Networking/AidenRemoteContract.swift", import.meta.url),
-      "utf8",
-    ),
-    readFile(new URL("../../ios/AidenOnTheGo/Models/AidenChat.swift", import.meta.url), "utf8"),
-    readFile(
-      new URL("../../ios/AidenOnTheGo/Networking/AidenRemoteClient.swift", import.meta.url),
-      "utf8",
-    ),
-    readFile(
-      new URL(
-        "../../android/app/src/main/java/sbtbiswas/AidenOnTheGo/models/AidenChat.kt",
-        import.meta.url,
+  const [protocol, iosContract, iosChat, iosClient, androidChat, androidClient] = await Promise.all(
+    [
+      readFile(new URL("../../protocol/aiden-remote/v1/openapi.json", import.meta.url), "utf8"),
+      readFile(
+        new URL("../../ios/AidenOnTheGo/Networking/AidenRemoteContract.swift", import.meta.url),
+        "utf8",
       ),
-      "utf8",
-    ),
-    readFile(
-      new URL(
-        "../../android/app/src/main/java/sbtbiswas/AidenOnTheGo/networking/AidenRemoteClient.kt",
-        import.meta.url,
+      readFile(new URL("../../ios/AidenOnTheGo/Models/AidenChat.swift", import.meta.url), "utf8"),
+      readFile(
+        new URL("../../ios/AidenOnTheGo/Networking/AidenRemoteClient.swift", import.meta.url),
+        "utf8",
       ),
-      "utf8",
-    ),
-  ]);
+      readFile(
+        new URL(
+          "../../android/app/src/main/java/sbtbiswas/AidenOnTheGo/models/AidenChat.kt",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+      readFile(
+        new URL(
+          "../../android/app/src/main/java/sbtbiswas/AidenOnTheGo/networking/AidenRemoteClient.kt",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ],
+  );
   const forbidden = /firstKeptEntryId|retainedTail|appendCompaction|compactionSummary/u;
 
-  for (const clientSource of [protocol, iosContract, iosChat, iosClient, androidChat, androidClient]) {
+  for (const clientSource of [
+    protocol,
+    iosContract,
+    iosChat,
+    iosClient,
+    androidChat,
+    androidClient,
+  ]) {
     assert.doesNotMatch(clientSource, forbidden);
   }
   assert.match(iosChat, /compact_context/u);

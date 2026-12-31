@@ -1,9 +1,14 @@
 import { parseAppControlPanels, type AppControlPanel } from "../../renderer/shared/app-controls.js";
+import { parseAppProposalRefs, type AppProposalRef } from "../../renderer/shared/app-proposals.js";
 import { parseAgentNoticeV1, type AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import {
   parseAssistantTurnStatsV1,
   type AssistantTurnStatsV1,
 } from "../../renderer/shared/assistant-turn-stats.js";
+import {
+  parseTurnCheckpointSummaryV1,
+  type TurnCheckpointSummaryV1,
+} from "../../renderer/shared/turn-checkpoints.js";
 import { parseChatUiVisuals } from "../../renderer/shared/aiden-ui/visual.js";
 import type { ChatUiVisualV1 } from "../../renderer/shared/aiden-ui/types.js";
 import {
@@ -33,7 +38,7 @@ import {
 import {
   parseSubagentMessageReferenceV1,
   type SubagentMessageReferenceV1,
-} from "../../renderer/shared/subagent-runs.js";
+} from "../../renderer/shared/subagent-reference.js";
 import {
   parseVisualSnapshots,
   type VisualSnapshotRefV1,
@@ -47,6 +52,7 @@ export interface StoredMessageFieldsInput {
   attachments?: unknown;
   grabbedElements?: unknown;
   appPanels?: unknown;
+  appProposals?: unknown;
   htmlArtifacts?: unknown;
   htmlArtifactPlacements?: unknown;
   imagePlacements?: unknown;
@@ -62,6 +68,7 @@ export interface StoredMessageFields {
   attachments: Attachment[] | undefined;
   grabbedElements?: GrabbedElementContextV1[];
   appPanels?: AppControlPanel[] | undefined;
+  appProposals?: AppProposalRef[] | undefined;
   htmlArtifacts?: ChatHtmlArtifactV1[] | undefined;
   htmlArtifactPlacements?: HtmlArtifactPlacementV1[] | undefined;
   imagePlacements: ChatImagePlacementV1[] | undefined;
@@ -100,7 +107,10 @@ export function parseStoredMessageFields(
     attachments: safeStoredAttachments(message.attachments),
     ...(grabbedElements ? { grabbedElements } : {}),
     ...(includeAppPanels
-      ? { appPanels: assistant ? parseAppControlPanels(message.appPanels) : undefined }
+      ? {
+          appPanels: assistant ? parseAppControlPanels(message.appPanels) : undefined,
+          appProposals: assistant ? parseAppProposalRefs(message.appProposals) : undefined,
+        }
       : {}),
     ...(includeVisualArtifacts
       ? {
@@ -119,8 +129,7 @@ export function parseStoredMessageFields(
     inputSource: user ? parseChatInputSource(message.inputSource) : undefined,
     ...(includeFromLeadChat
       ? {
-          fromLeadChat:
-            user && message.fromLeadChat === true && !message.notice ? true : undefined,
+          fromLeadChat: user && message.fromLeadChat === true && !message.notice ? true : undefined,
         }
       : {}),
   };
@@ -133,6 +142,7 @@ export interface StoredAssistantProtocolInput {
   pi?: unknown;
   timeline?: unknown;
   turnStats?: unknown;
+  turnCheckpoint?: unknown;
   subagents?: unknown;
 }
 
@@ -141,6 +151,7 @@ export interface StoredAssistantProtocol {
   pi: ChatMessage["pi"];
   timeline: GenerationTimeline | undefined;
   turnStats: AssistantTurnStatsV1 | undefined;
+  turnCheckpoint: TurnCheckpointSummaryV1 | undefined;
   subagents: SubagentMessageReferenceV1 | undefined;
 }
 
@@ -150,9 +161,7 @@ export function parseStoredAssistantProtocol(
   const assistant = message.role === "assistant";
   return {
     reasoning:
-      assistant &&
-      typeof message.reasoning === "string" &&
-      message.reasoning.trim()
+      assistant && typeof message.reasoning === "string" && message.reasoning.trim()
         ? message.reasoning
         : undefined,
     pi: assistant ? parseStoredPiAssistantMessage(message.pi) : undefined,
@@ -160,6 +169,7 @@ export function parseStoredAssistantProtocol(
       ? parseGenerationTimeline(message.timeline, message.content.length)
       : undefined,
     turnStats: assistant ? parseAssistantTurnStatsV1(message.turnStats) : undefined,
+    turnCheckpoint: assistant ? parseTurnCheckpointSummaryV1(message.turnCheckpoint) : undefined,
     subagents: assistant ? parseSubagentMessageReferenceV1(message.subagents) : undefined,
   };
 }

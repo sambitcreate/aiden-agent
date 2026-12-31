@@ -13,37 +13,79 @@ import type { Workspace } from "../lib/types";
 import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { historyNavigationAvailability } from "../lib/history-navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { aidenRemoteApi, appControlsApi } from "../lib/ipc";
+import { aidenRemoteApi } from "../lib/ipc-remote";
+import { appControlsApi } from "../lib/ipc-settings";
 import * as React from "react";
-import { appApi, chatsApi, claimChatHandoff, localRunsApi, onNotification, quickChatApi, settingsApi, workspacesApi } from "../lib/ipc";
+import {
+  appApi,
+  chatsApi,
+  claimChatHandoff,
+  localRunsApi,
+  onNotification,
+  quickChatApi,
+  settingsApi,
+  workspacesApi,
+} from "../lib/ipc";
 import { parseSettingsSection, settingsLocation } from "../lib/settings-section";
 import { isSafeSubagentIdentifier } from "../shared/subagent-runs";
+import { DEEP_LINK_CHAT_NOT_FOUND_PATH } from "../shared/deep-link";
 import { consumePendingChatHandoff, notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { seedComposerAttachments } from "../lib/composer-draft-store";
 import type { Attachment } from "../lib/types";
-import { mirrorNewChatModelToHost, persistModelSelection, subscribeHostNewChatModel } from "../lib/use-model-selection";
+import {
+  mirrorNewChatModelToHost,
+  persistModelSelection,
+  subscribeHostNewChatModel,
+} from "../lib/use-model-selection";
 import { useTheme } from "../lib/use-theme";
 import { useActiveWorkspace, WorkspaceProvider } from "../lib/workspace-context";
-import { WorkspaceTerminalProvider, useWorkspaceTerminal } from "../components/workspace-terminal-provider";
-import { EnvironmentPanelProvider, useEnvironmentPanelCore } from "../components/environment-panel";
-import { toast } from "../components/ui";
+import {
+  WorkspaceTerminalProvider,
+  useWorkspaceTerminal,
+} from "../components/workspace-terminal-provider";
+import {
+  EnvironmentPanelProvider,
+  useEnvironmentActions,
+  useEnvironmentDockInset,
+  useEnvironmentGuards,
+} from "../components/environment-panel";
+import { toast } from "../components/ui-toast";
 import { RoutedBotPanelProvider, useBotPanelActions } from "./bots/bot-panel-context";
-import { botChatPath, botChatRouteBotId, botListLocation, environmentToggleTarget, isBotsPath } from "../lib/bot-routes";
+import {
+  botChatPath,
+  botChatRouteBotId,
+  botListLocation,
+  environmentToggleTarget,
+  isBotsPath,
+} from "../lib/bot-routes";
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
-import { LiveAppControlLayer } from "../components/assistant/live-app-control-layer";
-import { queryKeys, upsertCreatedWorkspaceInCache, useSettings } from "../lib/queries";
-import { goalSettleNotification, windowShowsChat } from "../lib/goal-notification";
-import type { GoalView } from "../shared/goal";
+import { liveSessionBus } from "../lib/live-session-bus";
+import {
+  isLocalChatActive,
+  queryKeys,
+  refreshLocalChatWindow,
+  upsertCreatedWorkspaceInCache,
+  useSettings,
+} from "../lib/queries";
+import { LOCAL_CHAT_MAX_WINDOW_MESSAGES, LOCAL_CHAT_WINDOW_PAGE_SIZE } from "../lib/chat-window";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
 import {
   consumeRendererLifecycleUnloadApproval,
   rendererLifecycleGuarded,
 } from "../lib/lifecycle-guard";
-import { CommandSystemProvider, useCommandHandler, useCommandSystem } from "../lib/command-system";
+import {
+  CommandSystemProvider,
+  useCommandActions,
+  useCommandHandler,
+  useCommandPalette,
+} from "../lib/command-system";
 import { NewChatActionsProvider, type NewChatActions } from "../lib/new-chat-actions";
-import { chatIdFromPath, draftWorkspaceMenu, requestDraftWorkspaceMenu } from "../lib/draft-workspace-menu";
-import { LiveChatToolsHost } from "./live-chat-tools-host";
+import {
+  chatIdFromPath,
+  draftWorkspaceMenu,
+  requestDraftWorkspaceMenu,
+} from "../lib/draft-workspace-menu";
 import { KeyboardRegions } from "../components/keyboard-regions";
 import {
   openWorkspaceSettings,
@@ -51,7 +93,7 @@ import {
   type OpenWorkspaceSettingsRequest,
 } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
-import { OnboardingFlow, waitForOnboardingActiveCheck } from "../components/onboarding-flow";
+import { OnboardingGate, waitForOnboardingActiveCheck } from "../components/onboarding-gate";
 import { botBubblesApi, useBotBubbles } from "../lib/bot-bubbles-api";
 import { isBotBubbled } from "../shared/bot-bubbles";
 import { botChatSourceRect, bubbleBot } from "./bots/bot-menu";
@@ -71,6 +113,7 @@ import {
   subscribeDetachedTerminalChats,
 } from "../lib/chat-terminal-sync";
 import { parseChatActivitySnapshot } from "../shared/chat-activity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { isChatCacheDeleted } from "../lib/chat-deletion-cache";
 import type { Chat } from "../lib/types";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
@@ -100,25 +143,31 @@ export function RootView() {
   );
 }
 
+function DockedAssistantDock() {
+  const dockRightInset = useEnvironmentDockInset();
+  return <AssistantDock rightInset={dockRightInset} />;
+}
+
 function RootContent() {
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const environmentPanel = useEnvironmentPanelCore();
+  const environmentGuards = useEnvironmentGuards();
+  const environmentPanel = useEnvironmentActions();
   const botPanel = useBotPanelActions();
   const terminal = useWorkspaceTerminal();
   const capabilities = useAppCapabilities();
   const { activeId, select: selectWorkspace } = useActiveWorkspace();
-  const { palette } = useCommandSystem();
+  const { openMode } = useCommandActions();
   const appendReconciliationRequired = useAppendReconciliationRequired();
   useDesignModeBroadcasts();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const workspaceCommands = workspaceCommandVisibility(pathname);
-  const navigationBlockedReason = environmentPanel.gitOperationBusy
+  const navigationBlockedReason = environmentGuards.gitOperationBusy
     ? "Wait for the current Git operation to finish before leaving the chat."
-    : environmentPanel.editorState.saving
+    : environmentGuards.editorState.saving
       ? "Wait for the open file to finish saving before leaving the chat."
-      : environmentPanel.editorState.dirty
+      : environmentGuards.editorState.dirty
         ? "Save or discard the open file's edits before leaving the chat."
         : null;
   React.useEffect(() => {
@@ -139,17 +188,13 @@ function RootContent() {
           if (isChatCacheDeleted(chatId)) return;
           // Force the exact transcript read even if navigation made its query
           // inactive while the old renderer was draining. A later revisit must
-          // never observe the provisional cache entry.
-          await queryClient.fetchQuery({
-            queryKey: chatKey,
-            queryFn: () => chatsApi.get(chatId),
-            staleTime: 0,
-          });
+          // never observe the provisional cache entry, while an active paged
+          // window preserves its loaded history instead of collapsing to 50.
+          await refreshLocalChatWindow(queryClient, chatId);
         },
         refreshChatList: async () => {
-          await queryClient.refetchQueries({
+          await queryClient.invalidateQueries({
             queryKey: queryKeys.chats,
-            type: "all",
           });
         },
       });
@@ -163,16 +208,15 @@ function RootContent() {
     [queryClient],
   );
   const reconcileDetachedLifecycleChat = React.useCallback(
-    (
-      owner:
-        | { chatId: string; workspaceId: string }
-        | DetachedLifecycleChatReconciliation,
-    ) => {
+    (owner: { chatId: string; workspaceId: string } | DetachedLifecycleChatReconciliation) => {
       const captured = "streamIds" in owner ? owner : captureDetachedLifecycleChat(owner);
       return (async () => {
         try {
           await reconcileChatCacheAfterIdle(owner.chatId);
-          const snapshot = parseChatActivitySnapshot(await chatsApi.activitySnapshot(), new Set([owner.chatId]));
+          const snapshot = parseChatActivitySnapshot(
+            await chatsApi.activitySnapshot(),
+            new Set([owner.chatId]),
+          );
           if (!snapshot || !captured) return;
           clearInactiveDetachedLifecycleChat(captured, new Set(snapshot.activeChatIds));
         } catch {
@@ -205,7 +249,7 @@ function RootContent() {
         return;
       }
       if (target === "none") return;
-      if (environmentPanel.gitOperationBusy) {
+      if (environmentGuards.gitOperationBusy) {
         toast.info("Wait for the current Git operation to finish before changing panels.");
         return;
       }
@@ -218,7 +262,7 @@ function RootContent() {
     () => {
       // Quick View is suppressed on Bots pages; toggling it there would change hidden state.
       if (isBotsPath(pathname)) return;
-      if (environmentPanel.gitOperationBusy) {
+      if (environmentGuards.gitOperationBusy) {
         toast.info("Wait for the current Git operation to finish before changing panels.");
         return;
       }
@@ -283,6 +327,8 @@ function RootContent() {
     () => traverseHistory(() => router.history.forward()),
     canGoForward,
   );
+  const { agentBusy: environmentAgentBusy, cancelAgent: cancelEnvironmentAgent } =
+    environmentGuards;
   // Every new-chat entry point lands here: an empty draft already open in the
   // workspace is reused and focused; otherwise a fresh draft opens there.
   const openNewChatIn = React.useCallback(
@@ -309,7 +355,9 @@ function RootContent() {
         initialText || hasAttachments || options.ephemeral
           ? undefined
           : findReusableChatDraft(workspaceId);
-      if (workspaceId !== activeId && environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+      if (workspaceId !== activeId && environmentAgentBusy) {
+        cancelEnvironmentAgent?.();
+      }
       const chat =
         reusable?.chat ??
         createChatDraft(workspaceId, undefined, initialText, {
@@ -343,8 +391,8 @@ function RootContent() {
     [
       activeId,
       appendReconciliationRequired,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
       navigate,
       navigationBlockedReason,
       selectWorkspace,
@@ -437,7 +485,7 @@ function RootContent() {
   );
   const newChatAvailable = Boolean(activeId) && !appendReconciliationRequired;
   useCommandHandler("chat.new", () => openNewChat(), newChatAvailable);
-  useCommandHandler("chat.newIn", () => palette.openMode("newChatIn"), newChatAvailable);
+  useCommandHandler("chat.newIn", () => openMode("newChatIn"), newChatAvailable);
   React.useEffect(
     () =>
       onAssistantAutomationComposerRequested((draft) => {
@@ -447,16 +495,16 @@ function RootContent() {
   );
   React.useEffect(() => {
     void appApi.setCloseGuard({
-      dirty: environmentPanel.editorState.dirty,
-      gitBusy: environmentPanel.gitOperationBusy,
-      path: environmentPanel.editorState.path ?? undefined,
-      saving: environmentPanel.editorState.saving,
+      dirty: environmentGuards.editorState.dirty,
+      gitBusy: environmentGuards.gitOperationBusy,
+      path: environmentGuards.editorState.path ?? undefined,
+      saving: environmentGuards.editorState.saving,
     });
   }, [
-    environmentPanel.editorState.dirty,
-    environmentPanel.editorState.path,
-    environmentPanel.editorState.saving,
-    environmentPanel.gitOperationBusy,
+    environmentGuards.editorState.dirty,
+    environmentGuards.editorState.path,
+    environmentGuards.editorState.saving,
+    environmentGuards.gitOperationBusy,
   ]);
 
   React.useEffect(
@@ -492,7 +540,11 @@ function RootContent() {
         payload && typeof payload === "object"
           ? (payload as { kind?: unknown; workspace?: Workspace })
           : undefined;
-      if (update?.kind === "created" && update.workspace && typeof update.workspace.id === "string") {
+      if (
+        update?.kind === "created" &&
+        update.workspace &&
+        typeof update.workspace.id === "string"
+      ) {
         upsertCreatedWorkspaceInCache(queryClient, update.workspace);
         return;
       }
@@ -521,48 +573,47 @@ function RootContent() {
 
   React.useEffect(() => {
     return onNotification("chats:follow-through-changed", (payload: unknown) => {
-      const update = payload && typeof payload === "object" ? (payload as { chatId?: unknown; transcript?: unknown }) : {};
+      const update =
+        payload && typeof payload === "object"
+          ? (payload as { chatId?: unknown; transcript?: unknown })
+          : {};
       const chatId = typeof update.chatId === "string" && update.chatId ? update.chatId : undefined;
-      void queryClient.invalidateQueries({ queryKey: ["chat-follow-through", ...(chatId ? [chatId] : [])] });
+      void queryClient.invalidateQueries({
+        queryKey: ["chat-follow-through", ...(chatId ? [chatId] : [])],
+      });
       // A follow-up notice was saved without a turn to stream it: re-read the transcript.
-      if (chatId && update.transcript === true) void queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) });
+      if (chatId && update.transcript === true)
+        void queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) });
     });
   }, [queryClient]);
 
-  const goalPathnameRef = React.useRef(pathname);
-  goalPathnameRef.current = pathname;
   React.useEffect(() => {
     // The change carries the goal's view, so the bar updates without a re-read.
+    // Main announces a goal that settles on its own, even with no window open.
     return chatsApi.onGoalChanged((chatId, goal) => {
-      const key = queryKeys.chatGoal(chatId);
-      const notice = goalSettleNotification(queryClient.getQueryData<GoalView | null>(key), goal);
-      queryClient.setQueryData(key, goal);
-      if (!notice || windowShowsChat({ focused: document.hasFocus(), pathname: goalPathnameRef.current }, chatId)) return;
-      try {
-        if (typeof Notification === "undefined") return;
-        const notification = new Notification(notice.title, { body: notice.body });
-        notification.onclick = () => {
-          window.focus();
-          void navigate({ to: "/chat/$chatId", params: { chatId } });
-        };
-      } catch {
-        // A notification the system refuses is not worth a second message.
-      }
+      queryClient.setQueryData(queryKeys.chatGoal(chatId), goal);
     });
-  }, [navigate, queryClient]);
+  }, [queryClient]);
   // A goal the agent suggested, or the suggestion answered: the card updates without a re-read.
   React.useEffect(
-    () => chatsApi.onGoalProposalChanged((chatId, proposal) => queryClient.setQueryData(queryKeys.chatGoalProposal(chatId), proposal)),
+    () =>
+      chatsApi.onGoalProposalChanged((chatId, proposal) =>
+        queryClient.setQueryData(queryKeys.chatGoalProposal(chatId), proposal),
+      ),
     [queryClient],
   );
 
   React.useEffect(() => {
     return onNotification("chats:child-chats-changed", (payload: unknown) => {
       const leadChatId =
-        payload && typeof payload === "object" && typeof (payload as { leadChatId?: unknown }).leadChatId === "string"
+        payload &&
+        typeof payload === "object" &&
+        typeof (payload as { leadChatId?: unknown }).leadChatId === "string"
           ? (payload as { leadChatId: string }).leadChatId
           : undefined;
-      void queryClient.invalidateQueries({ queryKey: leadChatId ? queryKeys.startedChats(leadChatId) : ["started-chats"] });
+      void queryClient.invalidateQueries({
+        queryKey: leadChatId ? queryKeys.startedChats(leadChatId) : ["started-chats"],
+      });
       // A Bot's Profile lists its chats by Bot, not by lead chat (docs/bots-start-chats.md).
       void queryClient.invalidateQueries({ queryKey: ["bot-started-chats"] });
     });
@@ -614,6 +665,28 @@ function RootContent() {
           })();
         },
         (owner) => reconcileChatCacheAfterIdle(owner.chatId),
+        (settlement) => {
+          if (isChatCacheDeleted(settlement.chatId)) return true;
+          return (async () => {
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const chatKey = queryKeys.chat(settlement.chatId);
+            await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const current = queryClient.getQueryData<Chat | null>(chatKey);
+            const maxMessages = isLocalChatActive(settlement.chatId)
+              ? LOCAL_CHAT_MAX_WINDOW_MESSAGES
+              : LOCAL_CHAT_WINDOW_PAGE_SIZE;
+            const merged = applyChatTurnSettlement(current, settlement, { maxMessages });
+            if (!merged.ok) return false;
+            queryClient.setQueryData<Chat | null>(chatKey, (latest) =>
+              isChatCacheDeleted(settlement.chatId)
+                ? latest
+                : preferLatestTerminalChat(latest, merged.chat),
+            );
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+            return true;
+          })();
+        },
       ),
     [queryClient, reconcileChatCacheAfterIdle],
   );
@@ -639,8 +712,8 @@ function RootContent() {
             if (isChatCacheDeleted(chatId)) return;
             await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
             if (isChatCacheDeleted(chatId)) return;
-            await queryClient.fetchQuery({ queryKey: chatKey, queryFn: () => chatsApi.get(chatId), staleTime: 0 });
-            await queryClient.refetchQueries({ queryKey: queryKeys.chats, type: "all" });
+            await refreshLocalChatWindow(queryClient, chatId);
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
           },
         }).catch(() => {
           // Not proof of settlement; the chat-level idle path still releases it.
@@ -653,7 +726,10 @@ function RootContent() {
     let disposed = false;
     const reconcileInactiveOwners = (payload: unknown) => {
       const owners = pendingDetachedLifecycleChats();
-      const snapshot = parseChatActivitySnapshot(payload, new Set(owners.map(owner => owner.chatId)));
+      const snapshot = parseChatActivitySnapshot(
+        payload,
+        new Set(owners.map((owner) => owner.chatId)),
+      );
       if (!snapshot) return;
       const activeChatIds = new Set(snapshot.activeChatIds);
       for (const owner of owners) {
@@ -676,17 +752,30 @@ function RootContent() {
     };
   }, [reconcileDetachedLifecycleChat]);
 
-  React.useEffect(() => appControlsApi.onChanged(() => {
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.webSearch }),
-      // The Web pages row reads whether Web Search is on from its own snapshot.
-      queryClient.invalidateQueries({ queryKey: queryKeys.webFetch }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.workspaces }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
-      queryClient.invalidateQueries({ queryKey: ["skillCatalog"] }),
-    ]);
-  }), [queryClient]);
+  React.useEffect(
+    () =>
+      appControlsApi.onChanged(() => {
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.webSearch }),
+          // The Web pages row reads whether Web Search is on from its own snapshot.
+          queryClient.invalidateQueries({ queryKey: queryKeys.webFetch }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.workspaces }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
+          queryClient.invalidateQueries({ queryKey: ["skillCatalog"] }),
+        ]);
+      }),
+    [queryClient],
+  );
+
+  React.useEffect(() => {
+    return onNotification("skills:changed", () => {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
+        queryClient.invalidateQueries({ queryKey: ["skillCatalog"] }),
+      ]);
+    });
+  }, [queryClient]);
 
   React.useEffect(() => {
     // ~/.aiden/config.json was edited outside the app. Only what is sourced
@@ -714,27 +803,25 @@ function RootContent() {
     };
   }, []);
 
-  const latestNavRef = React.useRef({
+  const latestNav = {
     activeId,
     navigate,
     navigationBlockedReason,
     openNewChatIn,
     openSubagentForChat: environmentPanel.openSubagentForChat,
-    queryClient,
-  });
-  latestNavRef.current = {
-    activeId,
-    navigate,
-    navigationBlockedReason,
-    openNewChatIn,
-    openSubagentForChat: environmentPanel.openSubagentForChat,
+    pathname: router.state.location.pathname,
     queryClient,
   };
+  const latestNavRef = React.useRef(latestNav);
+  latestNavRef.current = latestNav;
 
   React.useEffect(() => {
     return onNotification<{ path: string; requestId?: string }>("app:navigate", (payload) => {
       void (async () => {
-        const acknowledge = (status: "opened" | "blocked") => { if (payload.requestId) void appControlsApi.acknowledgeNavigation(payload.requestId, status); };
+        const acknowledge = (status: "opened" | "blocked") => {
+          if (payload.requestId)
+            void appControlsApi.acknowledgeNavigation(payload.requestId, status);
+        };
         if (!payload?.path) return;
         if (document.querySelector("[data-onboarding-active='true']")) {
           const blockedByOnboarding = document.querySelector("[data-onboarding-checking='true']")
@@ -750,6 +837,13 @@ function RootContent() {
             return;
           }
         }
+        if (payload.path === DEEP_LINK_CHAT_NOT_FOUND_PATH) {
+          toast.error(
+            "Chat not found. It may have been deleted or isn't available in the main window.",
+          );
+          acknowledge("opened");
+          return;
+        }
         const current = latestNavRef.current;
         if (current.navigationBlockedReason) {
           toast.info(current.navigationBlockedReason);
@@ -758,12 +852,14 @@ function RootContent() {
         }
         const settingsHandoffPrefix = "/quick-chat-handoff/settings/";
         if (payload.path.startsWith(settingsHandoffPrefix)) {
-          const section = parseSettingsSection(payload.path.slice(settingsHandoffPrefix.length).trim());
+          const section = parseSettingsSection(
+            payload.path.slice(settingsHandoffPrefix.length).trim(),
+          );
           if (!section) {
             acknowledge("blocked");
             return;
           }
-          void current.navigate(settingsLocation(section, { pathname: router.state.location.pathname })).then(
+          void current.navigate(settingsLocation(section, { pathname: current.pathname })).then(
             () => acknowledge("opened"),
             () => acknowledge("blocked"),
           );
@@ -849,7 +945,10 @@ function RootContent() {
           );
           return;
         }
-        void current.navigate({ to: payload.path }).then(() => acknowledge("opened"), () => acknowledge("blocked"));
+        void current.navigate({ to: payload.path }).then(
+          () => acknowledge("opened"),
+          () => acknowledge("blocked"),
+        );
       })();
     });
   }, []);
@@ -870,13 +969,12 @@ function RootContent() {
     <NewChatActionsProvider value={newChatActions}>
       <div data-app-focus-root tabIndex={-1} className="relative h-full outline-none">
         <Outlet />
-        <OnboardingFlow
+        <OnboardingGate
           onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
         />
-        <AssistantDock rightInset={environmentPanel.dockRightInset} />
-        <LiveAppControlLayer />
+        <DockedAssistantDock />
+        <LiveSessionHosts navigationBlockedReason={navigationBlockedReason} />
         <DeferredCommandPalette navigationBlockedReason={navigationBlockedReason} />
-        <LiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
         <WindowControls />
         <KeyboardRegions />
         <DeferredKeyboardShortcutsDialog />
@@ -896,6 +994,84 @@ const LazyAssistantDock = React.lazy(() =>
     default: module.AssistantDock,
   })),
 );
+const loadLiveAppControlLayer = () =>
+  import("../components/assistant/live-app-control-layer").then((module) => ({
+    default: module.LiveAppControlLayer,
+  }));
+const loadLiveChatToolsHost = () =>
+  import("./live-chat-tools-host").then((module) => ({
+    default: module.LiveChatToolsHost,
+  }));
+const LazyLiveAppControlLayer = React.lazy(loadLiveAppControlLayer);
+const LazyLiveChatToolsHost = React.lazy(loadLiveChatToolsHost);
+
+/** Runs after both lazy Live tool hosts mount and register their tools. */
+function LiveToolHostsReady({ onReady }: { onReady: () => void }) {
+  const onReadyRef = React.useRef(onReady);
+  onReadyRef.current = onReady;
+  React.useEffect(() => {
+    onReadyRef.current();
+  }, []);
+  return null;
+}
+
+function LiveSessionHosts({ navigationBlockedReason }: { navigationBlockedReason: string | null }) {
+  const [sessionActive, setSessionActive] = React.useState(() =>
+    Boolean(liveSessionBus.currentSessionId()),
+  );
+  const hostsReadyRef = React.useRef(false);
+  const hostLoadReleaseRef = React.useRef<(() => void) | null>(null);
+
+  const releaseHostLoad = React.useCallback(() => {
+    const release = hostLoadReleaseRef.current;
+    hostLoadReleaseRef.current = null;
+    release?.();
+  }, []);
+
+  const beginHostLoad = React.useCallback(() => {
+    if (hostsReadyRef.current || hostLoadReleaseRef.current) return;
+    hostLoadReleaseRef.current = liveSessionBus.beginToolHostLoad();
+    void Promise.all([loadLiveAppControlLayer(), loadLiveChatToolsHost()]).catch(() => {
+      releaseHostLoad();
+    });
+  }, [releaseHostLoad]);
+
+  React.useEffect(() => {
+    if (liveSessionBus.currentSessionId()) {
+      beginHostLoad();
+      setSessionActive(true);
+    }
+    const unsubscribe = liveSessionBus.onSession((sessionId) => {
+      if (sessionId) {
+        beginHostLoad();
+        setSessionActive(true);
+      } else {
+        hostsReadyRef.current = false;
+        releaseHostLoad();
+        setSessionActive(false);
+      }
+    });
+    return () => {
+      unsubscribe();
+      hostsReadyRef.current = false;
+      releaseHostLoad();
+    };
+  }, [beginHostLoad, releaseHostLoad]);
+
+  const handleHostsReady = React.useCallback(() => {
+    hostsReadyRef.current = true;
+    releaseHostLoad();
+  }, [releaseHostLoad]);
+
+  if (!sessionActive) return null;
+  return (
+    <React.Suspense fallback={null}>
+      <LazyLiveAppControlLayer />
+      <LazyLiveChatToolsHost navigationBlockedReason={navigationBlockedReason} />
+      <LiveToolHostsReady onReady={handleHostsReady} />
+    </React.Suspense>
+  );
+}
 const LazyAppCommandPalette = React.lazy(() =>
   import("../components/command-palette").then((module) => ({
     default: module.AppCommandPalette,
@@ -927,13 +1103,7 @@ const LazyBotBubbleWindowHost = React.lazy(() =>
   })),
 );
 
-function ReadyBeacon({
-  onReady,
-  children,
-}: {
-  onReady: () => void;
-  children: React.ReactNode;
-}) {
+function ReadyBeacon({ onReady, children }: { onReady: () => void; children: React.ReactNode }) {
   React.useLayoutEffect(() => {
     onReady();
   }, [onReady]);
@@ -964,6 +1134,8 @@ function AssistantDock({ rightInset = 0 }: { rightInset?: number }) {
   mountedRef.current = mounted;
 
   const requestOpen = React.useCallback(() => {
+    void import("../components/assistant/live-app-control-layer");
+    void import("./live-chat-tools-host");
     setOpenRequestNonce((current) => current + 1);
     setLoaded(true);
   }, []);
@@ -1008,13 +1180,14 @@ function DeferredCommandPalette({
 }: {
   navigationBlockedReason: string | null;
 }) {
-  const { palette } = useCommandSystem();
+  const palette = useCommandPalette();
   const capabilities = useAppCapabilities();
   const [loaded, setLoaded] = React.useState(palette.open);
   const [mounted, setMounted] = React.useState(false);
 
   React.useLayoutEffect(() => {
     if (palette.open) setLoaded(true);
+    else setMounted(false);
   }, [palette.open]);
 
   useCommandHandler("chat.search", () => palette.openMode("chats"), !mounted);
@@ -1023,7 +1196,7 @@ function DeferredCommandPalette({
   useCommandHandler("settings.search", () => palette.openMode("settings"), !mounted);
   useCommandHandler("bots.search", () => palette.openMode("bots"), capabilities.bots && !mounted);
 
-  if (!loaded) return null;
+  if (!loaded || !palette.open) return null;
   return (
     <React.Suspense fallback={null}>
       <ReadyBeacon onReady={() => setMounted(true)}>
@@ -1061,8 +1234,9 @@ function DeferredKeyboardShortcutsDialog() {
 function DeferredWorkspaceSettingsDialog() {
   const { active } = useActiveWorkspace();
   const activeHasSettings = workspaceHasOwnSettings(active);
-  const [initialRequest, setInitialRequest] =
-    React.useState<OpenWorkspaceSettingsRequest | null>(null);
+  const [initialRequest, setInitialRequest] = React.useState<OpenWorkspaceSettingsRequest | null>(
+    null,
+  );
   const [loaded, setLoaded] = React.useState(false);
   const [mounted, setMounted] = React.useState(false);
 

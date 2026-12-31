@@ -61,7 +61,7 @@ fn call(tools: &[ToolSpec], name: &str, args: Value) -> Result<String, ToolError
     tool.call(&ToolCall::new("call", args), None).map(|result| result.first_text().unwrap_or_default().to_owned())
 }
 
-/// main: required literals are only claimed when every match must contain one
+/// ts: required literals are only claimed when every match must contain one
 #[test]
 fn required_literals_are_only_claimed_when_every_match_must_contain_one() {
     let cases: &[(&str, &[&str])] = &[
@@ -110,7 +110,7 @@ fn required_literals_are_only_claimed_when_every_match_must_contain_one() {
     }
 }
 
-/// main: the literal prefilter never drops a line either search dialect matches
+/// ts: the literal prefilter never drops a line either search dialect matches
 #[test]
 fn the_literal_prefilter_never_drops_a_line_either_search_dialect_matches() {
     // Deterministic pseudo-random patterns over a tiny alphabet, so matches are common.
@@ -176,7 +176,7 @@ fn the_literal_prefilter_never_drops_a_line_either_search_dialect_matches() {
     assert!(matched > 1_000 && filtered > 1_000, "{matched} matched, {filtered} filtered");
 }
 
-/// main: grep reaches matches behind many megabytes and inside files over 512 KB
+/// ts: grep reaches matches behind many megabytes and inside files over 512 KB
 #[test]
 fn grep_reaches_matches_behind_many_megabytes_and_inside_files_over_512_kb() {
     let (_dir, root) = temp_root();
@@ -194,7 +194,7 @@ fn grep_reaches_matches_behind_many_megabytes_and_inside_files_over_512_kb() {
     }
 }
 
-/// main: a grep that stops early keeps its matches and names what it did not finish
+/// ts: a grep that stops early keeps its matches and names what it did not finish
 #[test]
 fn a_grep_that_stops_early_keeps_its_matches_and_names_what_it_did_not_finish() {
     let (_dir, root) = temp_root();
@@ -272,7 +272,7 @@ fn a_grep_that_read_all_it_may_looks_at_nothing_more() {
     );
 }
 
-/// main: a grep cut off inside a folder keeps the hits it already had there
+/// ts: a grep cut off inside a folder keeps the hits it already had there
 #[test]
 fn a_grep_cut_off_inside_a_folder_keeps_the_hits_it_already_had_there() {
     let (_dir, root) = temp_root();
@@ -309,7 +309,7 @@ fn a_grep_stuck_in_one_filesystem_call_still_answers_with_what_it_found() {
     drop(release);
 }
 
-/// main: grep takes one file as its path and does not report a line after the final newline
+/// ts: grep takes one file as its path and does not report a line after the final newline
 #[test]
 fn grep_takes_one_file_as_its_path_and_does_not_report_a_line_after_the_final_newline() {
     let (_dir, root) = temp_root();
@@ -324,7 +324,7 @@ fn grep_takes_one_file_as_its_path_and_does_not_report_a_line_after_the_final_ne
     assert!(refused.unwrap_err().message.contains("credential files is disabled"));
 }
 
-/// main: subagent grep can be cancelled while it is matching
+/// ts: subagent grep can be cancelled while it is matching
 #[test]
 fn subagent_grep_can_be_cancelled_while_it_is_matching() {
     let (_dir, root) = temp_root();
@@ -346,7 +346,7 @@ fn subagent_grep_can_be_cancelled_while_it_is_matching() {
     cancel.join().unwrap();
 }
 
-/// main: read_file returns numbered line ranges and says how to continue
+/// ts: read_file returns numbered line ranges and says how to continue
 #[test]
 fn read_file_returns_numbered_line_ranges_and_says_how_to_continue() {
     let (_dir, root) = temp_root();
@@ -398,7 +398,7 @@ fn read_file_returns_numbered_line_ranges_and_says_how_to_continue() {
     }
 }
 
-/// main: a line range cannot step around the private key check for subagents
+/// ts: a line range cannot step around the private key check for subagents
 #[test]
 fn a_line_range_cannot_step_around_the_private_key_check_for_subagents() {
     let (_dir, root) = temp_root();
@@ -413,7 +413,7 @@ fn a_line_range_cannot_step_around_the_private_key_check_for_subagents() {
     assert!(hits.starts_with("[no matches]\n… [search incomplete:"), "{hits}");
 }
 
-/// main: edit_file explains a failed match that includes read_file line numbers
+/// ts: edit_file explains a failed match that includes read_file line numbers
 #[test]
 fn edit_file_explains_a_failed_match_that_includes_read_file_line_numbers() {
     let (_dir, root) = temp_root();

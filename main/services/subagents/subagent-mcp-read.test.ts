@@ -7,9 +7,11 @@ import {
   classifySubagentMcpToolEffect,
   classifySubagentMcpToolV2,
   createReadOnlySubagentMcpTools,
+  inspectSubagentMcpScopesConcurrently,
   inspectSubagentMcpServer,
   subagentMcpApprovalBindings,
   subagentMcpConnectionFingerprint,
+  type NormalizedSubagentMcpRemoteTool,
   type SubagentMcpClientPort,
   type SubagentMcpReadHost,
   type SubagentMcpRemoteTool,
@@ -514,20 +516,34 @@ test("servers whose ids share a readable prefix keep distinct child tool names t
   dashed.setServer(configuredServer({ id: "my-server", name: "My Server" }));
   const underscored = harness();
   underscored.setServer(configuredServer({ id: "my_server", name: "My Server" }));
-  const byId = new Map([["my-server", dashed], ["my_server", underscored]]);
+  const byId = new Map([
+    ["my-server", dashed],
+    ["my_server", underscored],
+  ]);
   const host: SubagentMcpReadHost = {
     resolveServer: (serverId, signal) => byId.get(serverId)!.host.resolveServer(serverId, signal),
-    withClient: (server, signal, operation) => byId.get(server.id)!.host.withClient(server, signal, operation),
+    withClient: (server, signal, operation) =>
+      byId.get(server.id)!.host.withClient(server, signal, operation),
   };
   const scopes = [await approvedScope(dashed), await approvedScope(underscored)];
 
   const bindings = subagentMcpApprovalBindings(scopes);
   const names = bindings.map(({ childAgentToolName }) => childAgentToolName);
   assert.equal(new Set(names).size, 2);
-  assert.deepEqual(bindings.map(({ serverId }) => serverId), ["my-server", "my_server"]);
+  assert.deepEqual(
+    bindings.map(({ serverId }) => serverId),
+    ["my-server", "my_server"],
+  );
 
-  const tools = await createReadOnlySubagentMcpTools({ scopes, host, consumeNetworkOperation: () => undefined });
-  assert.deepEqual(tools.map(({ name }) => name), names);
+  const tools = await createReadOnlySubagentMcpTools({
+    scopes,
+    host,
+    consumeNetworkOperation: () => undefined,
+  });
+  assert.deepEqual(
+    tools.map(({ name }) => name),
+    names,
+  );
   await tools[1]!.execute("call-underscored", { query: "which" });
   assert.equal(underscored.calls.length, 1);
   assert.equal(dashed.calls.length, 0);
@@ -586,7 +602,10 @@ test("a hidden tool is refused before dispatch even when the connection fingerpr
     host: h.host,
     consumeNetworkOperation: () => undefined,
   });
-  assert.equal(await rejectionCode(tool!.execute("call-hidden", { query: "hello" })), "authority_drift");
+  assert.equal(
+    await rejectionCode(tool!.execute("call-hidden", { query: "hello" })),
+    "authority_drift",
+  );
   assert.equal(h.calls.length, 0);
 });
 
@@ -761,14 +780,20 @@ test("structured-only read tools return their structured content to children, re
   const h = harness();
   const scope = await approvedScope(h);
   const tools = await createReadOnlySubagentMcpTools({
-    scopes: [scope], host: h.host, consumeNetworkOperation: () => undefined, policy: { maxResultBytes: 4096 },
+    scopes: [scope],
+    host: h.host,
+    consumeNetworkOperation: () => undefined,
+    policy: { maxResultBytes: 4096 },
   });
   const run = async (result: Record<string, unknown>) => {
     h.setCall(async () => result);
     const output = await tools[0]!.execute(`call-${Math.random()}`, { query: "hello" });
     return output.content[0]?.type === "text" ? output.content[0].text : "";
   };
-  const structured = await run({ content: [], structuredContent: { status: "open", owner: SECRET, items: [1, 2] } });
+  const structured = await run({
+    content: [],
+    structuredContent: { status: "open", owner: SECRET, items: [1, 2] },
+  });
   assert.match(structured, /untrusted external data/u);
   assert.match(structured, /"status":"open"/u);
   assert.match(structured, /"items":\[1,2\]/u);
@@ -776,9 +801,305 @@ test("structured-only read tools return their structured content to children, re
   assert.doesNotMatch(structured, new RegExp(SECRET, "u"));
   // A text block that already serializes the same JSON is not repeated.
   const payload = { status: "open" };
-  const echoed = await run({ content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload });
+  const echoed = await run({
+    content: [{ type: "text", text: JSON.stringify(payload) }],
+    structuredContent: payload,
+  });
   assert.equal(echoed.match(/"status"/gu)?.length, 1);
-  const large = await run({ content: [], structuredContent: { rows: Array.from({ length: 2_000 }, (_, index) => ({ index })) } });
+  const large = await run({
+    content: [],
+    structuredContent: { rows: Array.from({ length: 2_000 }, (_, index) => ({ index })) },
+  });
   assert.ok(Buffer.byteLength(large, "utf8") <= 4096);
   assert.match(large, /truncated/u);
+});
+
+test("read scope assembly validates all scopes synchronously before opening any network session", async () => {
+  const alpha = harness();
+  alpha.setServer(configuredServer({ id: "alpha", url: "https://alpha.example.test/mcp" }));
+  const alphaScope = await approvedScope(alpha);
+  let resolveCalls = 0;
+  let clientCalls = 0;
+  const host: SubagentMcpReadHost = {
+    resolveServer: async () => {
+      resolveCalls += 1;
+      return alpha.getServer();
+    },
+    withClient: async () => {
+      clientCalls += 1;
+      throw new Error("unexpected network session");
+    },
+  };
+  assert.equal(
+    await rejectionCode(
+      createReadOnlySubagentMcpTools({
+        scopes: [
+          alphaScope,
+          {
+            serverId: "beta",
+            connectionFingerprint: "not-a-valid-hash",
+            tools: [{ toolName: "lookup", schemaHash: "b".repeat(64), effect: "read" }],
+          },
+        ],
+        host,
+        consumeNetworkOperation: () => undefined,
+      }),
+    ),
+    "invalid_binding",
+  );
+  assert.equal(resolveCalls, 0);
+  assert.equal(clientCalls, 0);
+});
+
+test("read scope assembly inspects distinct servers concurrently in deterministic order and aborts siblings on error", async () => {
+  const servers = new Map<string, McpServer>([
+    ["alpha", configuredServer({ id: "alpha", url: "https://alpha.example.test/mcp" })],
+    ["beta", configuredServer({ id: "beta", url: "https://beta.example.test/mcp" })],
+    ["gamma", configuredServer({ id: "gamma", url: "https://gamma.example.test/mcp" })],
+  ]);
+  const remoteByServer = new Map<string, SubagentMcpRemoteTool[]>([
+    ["alpha", [readTool({ name: "get_alpha" })]],
+    ["beta", [readTool({ name: "get_beta" })]],
+    ["gamma", [readTool({ name: "get_gamma" })]],
+  ]);
+  const baseHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: "c".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => remoteByServer.get(srv.id) ?? [],
+        callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+      }),
+  };
+  const scopes = await Promise.all(
+    ["alpha", "beta", "gamma"].map(async (id) => {
+      const inspected = await inspectSubagentMcpServer({
+        server: servers.get(id)!,
+        withClient: baseHost.withClient,
+        signal: new AbortController().signal,
+      });
+      return {
+        serverId: inspected.serverId,
+        connectionFingerprint: inspected.connectionFingerprint,
+        tools: inspected.tools.map((t) => ({ ...t, effect: "read" as const })),
+      };
+    }),
+  );
+
+  // Concurrent barrier: all 3 servers must enter withClient concurrently before releasing in reverse order.
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let totalSessions = 0;
+  const resolvers = new Map<string, () => void>();
+  let releaseBarrier!: () => void;
+  const allEntered = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  const concurrentHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) => {
+      totalSessions += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await op({
+          credentialRevision: "c".repeat(64),
+          credentialRevisionIsCurrent: async () => true,
+          redactCredentialText: (text) => text,
+          listTools: async () => {
+            await new Promise<void>((resolve) => {
+              resolvers.set(srv.id, resolve);
+              if (resolvers.size === 3) releaseBarrier();
+            });
+            return remoteByServer.get(srv.id) ?? [];
+          },
+          callTool: async () => {
+            throw new Error("unexpected tools/call during assembly");
+          },
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  const assemblyPromise = createReadOnlySubagentMcpTools({
+    scopes,
+    host: concurrentHost,
+    consumeNetworkOperation: () => undefined,
+  });
+  await allEntered;
+  // Resolve in reverse order: gamma -> beta -> alpha
+  resolvers.get("gamma")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("beta")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("alpha")!();
+  const tools = await assemblyPromise;
+  assert.equal(totalSessions, 3);
+  assert.equal(maxInFlight, 3);
+  assert.deepEqual(
+    tools.map((tool) => tool.label),
+    ["get_alpha", "get_beta", "get_gamma"],
+  );
+
+  // Sibling abort: beta fails with drift; alpha and gamma receive abort signal and settle before rejection.
+  const abortedSiblings: string[] = [];
+  const settledSiblings: string[] = [];
+  const abortHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) => {
+      try {
+        return await op({
+          credentialRevision: "c".repeat(64),
+          credentialRevisionIsCurrent: async () => true,
+          redactCredentialText: (text) => text,
+          listTools: async (listSignal) => {
+            if (srv.id === "beta") {
+              return [
+                readTool({
+                  name: "get_beta",
+                  inputSchema: { type: "object", properties: { drifted: { type: "string" } } },
+                }),
+              ];
+            }
+            return await new Promise<SubagentMcpRemoteTool[]>((_resolve, reject) => {
+              const onAbort = () => {
+                abortedSiblings.push(srv.id);
+                reject(listSignal.reason ?? new Error("aborted"));
+              };
+              if (listSignal.aborted) onAbort();
+              else listSignal.addEventListener("abort", onAbort, { once: true });
+            });
+          },
+          callTool: async () => {
+            throw new Error("unexpected tools/call");
+          },
+        });
+      } finally {
+        if (srv.id !== "beta") settledSiblings.push(srv.id);
+      }
+    },
+  };
+  assert.equal(
+    await rejectionCode(
+      createReadOnlySubagentMcpTools({
+        scopes,
+        host: abortHost,
+        consumeNetworkOperation: () => undefined,
+      }),
+    ),
+    "authority_drift",
+  );
+  assert.deepEqual(abortedSiblings.sort(), ["alpha", "gamma"]);
+  assert.deepEqual(settledSiblings.sort(), ["alpha", "gamma"]);
+});
+
+test("preinspected read inventories are still revalidated against exact schema and effect bindings", async () => {
+  const h = harness();
+  h.setTools([
+    readTool(),
+    readTool({ name: "mutate", annotations: { readOnlyHint: false, destructiveHint: true } }),
+  ]);
+  const scope = await approvedScope(h);
+  const inspected = await inspect(h);
+  const mutating = inspected.tools.find(({ toolName }) => toolName === "mutate");
+  assert.ok(mutating && mutating.effect === "mutating");
+  const readBinding = scope.tools[0];
+  assert.ok(readBinding);
+  let sessions = 0;
+  const host: SubagentMcpReadHost = {
+    resolveServer: async () => {
+      throw new Error("preinspected validation must not resolve servers");
+    },
+    withClient: async () => {
+      sessions += 1;
+      throw new Error("preinspected validation must not open a session");
+    },
+  };
+  const rejectsDrift = (preinspected: NormalizedSubagentMcpRemoteTool) =>
+    assert.rejects(
+      createReadOnlySubagentMcpTools({
+        scopes: [scope],
+        host,
+        consumeNetworkOperation: () => undefined,
+        preinspectedServers: new Map([
+          [scope.serverId, new Map([[readBinding.toolName, preinspected]])],
+        ]),
+      }),
+      (error: unknown) =>
+        error instanceof SubagentMcpReadError &&
+        error.code === "authority_drift" &&
+        error.message === "MCP read authority changed and requires a new exact approval.",
+    );
+  await rejectsDrift({
+    toolName: readBinding.toolName,
+    schemaHash: "f".repeat(64),
+    effect: "read",
+    inputSchema: { type: "object" },
+  });
+  await rejectsDrift({
+    toolName: readBinding.toolName,
+    schemaHash: readBinding.schemaHash,
+    effect: "mutating",
+    effectProfile: mutating.effectProfile,
+    inputSchema: { type: "object" },
+  });
+  assert.equal(sessions, 0);
+});
+
+test("unified inspection reports the earliest scoped failure deterministically even when a later server fails first", async () => {
+  const servers = new Map<string, McpServer>([
+    ["alpha", configuredServer({ id: "alpha", url: "https://alpha.example.test/mcp" })],
+    ["beta", configuredServer({ id: "beta", url: "https://beta.example.test/mcp" })],
+  ]);
+  const mutateTool = readTool({
+    name: "mutate",
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  });
+  const baseHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (_srv, _signal, op) =>
+      op({
+        credentialRevision: CREDENTIAL_REVISION,
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => [mutateTool],
+        callTool: async () => ({ content: [] }),
+      }),
+  };
+  const scopes = await Promise.all(
+    ["alpha", "beta"].map(async (id) => {
+      const inspected = await inspectSubagentMcpServer({
+        server: servers.get(id)!,
+        withClient: baseHost.withClient,
+        signal: new AbortController().signal,
+      });
+      return {
+        serverId: inspected.serverId,
+        connectionFingerprint: inspected.connectionFingerprint,
+        tools: [...inspected.tools],
+      };
+    }),
+  );
+  const host: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: CREDENTIAL_REVISION,
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => {
+          if (srv.id === "beta") throw new Error("beta failed first");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          throw new Error("alpha failed second");
+        },
+        callTool: async () => ({ content: [] }),
+      }),
+  };
+  await assert.rejects(
+    inspectSubagentMcpScopesConcurrently({ scopes, host }),
+    (error: unknown) => error instanceof Error && error.message === "alpha failed second",
+  );
 });

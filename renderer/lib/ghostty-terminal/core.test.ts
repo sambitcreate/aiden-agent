@@ -127,7 +127,9 @@ test("select all reports the live range and keeps the selected text", async () =
 
 test("the terminal's own replies to startup queries read as reports, and no key it encodes does", async () => {
   const replies: string[] = [];
-  const core = await GhosttyTerminalCore.create(80, 24, 8, 16, testTheme, (data) => replies.push(data));
+  const core = await GhosttyTerminalCore.create(80, 24, 8, 16, testTheme, (data) =>
+    replies.push(data),
+  );
   try {
     // What shell startup files and prompt themes ask: device attributes,
     // status and cursor reports, mode and keyboard-flag queries, window size,
@@ -158,7 +160,10 @@ test("the terminal's own replies to startup queries read as reports, and no key 
       core.write(query);
       const reply = replies.slice(before).join("");
       if (reply) answered.push(query);
-      assert.ok(reply === "" || isTerminalReport(reply), `reply to ${JSON.stringify(query)}: ${JSON.stringify(reply)}`);
+      assert.ok(
+        reply === "" || isTerminalReport(reply),
+        `reply to ${JSON.stringify(query)}: ${JSON.stringify(reply)}`,
+      );
     }
     // The ones every prompt theme sends are answered, so the check above is
     // not vacuous, and a burst of replies in one write reads as reports too.
@@ -217,12 +222,53 @@ test("the terminal's own replies to startup queries read as reports, and no key 
           } as unknown as KeyboardEvent;
           const encoded = core.encodeKey(event);
           if (encoded) encodedKeys += 1;
-          assert.ok(!isTerminalReport(encoded) || encoded === "", `${mode || "normal"} ${code} mods ${mods}: ${JSON.stringify(encoded)}`);
+          assert.ok(
+            !isTerminalReport(encoded) || encoded === "",
+            `${mode || "normal"} ${code} mods ${mods}: ${JSON.stringify(encoded)}`,
+          );
         }
       }
       assert.ok(encodedKeys > codes.length, `${mode || "normal"} encoded ${encodedKeys} keys`);
       core.write(mode === "\x1b[?1h" ? "\x1b[?1l" : mode ? "\x1b[<u" : "");
     }
+  } finally {
+    core.dispose();
+  }
+});
+
+test("default foreground and background colors reuse frozen cached instances across cells", async () => {
+  const core = await GhosttyTerminalCore.create(12, 2, 8, 16, testTheme, () => undefined);
+  try {
+    core.write("plain \x1b[31mred\x1b[0m end");
+    const snap = core.snapshot();
+    const row0 = snap.rowData[0];
+    assert.ok(row0);
+    const plainA = row0.cells[0];
+    const plainB = row0.cells[1];
+    const styledRed = row0.cells[6];
+    const resetPlain = row0.cells[10];
+    assert.ok(plainA && plainB && styledRed && resetPlain);
+    assert.equal(Object.isFrozen(plainA.foreground), true);
+    assert.equal(Object.isFrozen(plainA.background), true);
+    assert.equal(plainA.foreground, plainB.foreground);
+    assert.equal(plainA.foreground, resetPlain.foreground);
+    assert.equal(plainA.foreground, snap.foreground);
+    assert.equal(plainA.background, plainB.background);
+    assert.equal(plainA.background, snap.background);
+    assert.notEqual(styledRed.foreground, plainA.foreground);
+
+    // Mixed ASCII, multi-codepoint cluster (<= 16 via scratch buffer), and >16 fallback.
+    const smallCluster = `e\u0301\u0302\u0303`;
+    const longCombining = `x${"\u0301".repeat(20)}`;
+    core.write(`\r\na${smallCluster}${longCombining}z`);
+    const nextSnap = core.snapshot();
+    const row1 = nextSnap.rowData[1];
+    assert.ok(row1);
+    assert.equal(row1.cells[0]?.text, "a");
+    assert.equal(row1.cells[1]?.text, smallCluster);
+    assert.equal(row1.cells[2]?.text, longCombining);
+    assert.equal(row1.cells[3]?.text, "z");
+    assert.equal(row1.text, `a${smallCluster}${longCombining}z`);
   } finally {
     core.dispose();
   }

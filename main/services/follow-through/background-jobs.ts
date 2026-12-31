@@ -76,7 +76,8 @@ const UNLISTED_PORTS = new Set([9229, 24678]);
 export const BACKGROUND_JOB_MARKER = "AIDEN_BACKGROUND_JOB";
 const ADOPTED_JOB_NOTE =
   "[A command left this running. Aiden can stop it, but it does not see its output or exit code.]\n";
-const ADOPTED_JOB_OUTPUT_NOTE = "[A command left this running. Its output from here on is below; it has no exit code.]\n";
+const ADOPTED_JOB_OUTPUT_NOTE =
+  "[A command left this running. Its output from here on is below; it has no exit code.]\n";
 
 export interface BackgroundJobEnded {
   job: BackgroundJobView;
@@ -85,7 +86,9 @@ export interface BackgroundJobEnded {
 }
 
 /** Who a job belongs to: a chat, or design mode's dev server for one app root of a workspace. */
-export type JobOwner = { kind: "chat"; chatId: string } | { kind: "design"; workspaceId: string; appRoot: string };
+export type JobOwner =
+  | { kind: "chat"; chatId: string }
+  | { kind: "design"; workspaceId: string; appRoot: string };
 
 /** A design job as design mode sees it: no chat, the app root it serves, and where its kept log starts. */
 export type DesignJobView = Omit<BackgroundJobView, "chatId" | "stopWhenChatSettles" | "origin"> & {
@@ -151,7 +154,10 @@ export interface BackgroundJobsOptions {
   /** The TCP ports each of the given processes listens on; null turns port lookups off. */
   listeningPorts?: ((pids: readonly number[]) => Promise<Map<number, number[]>>) | null;
   /** Each job's listening sockets with addresses, from one look for all of them; fails closed (design jobs). */
-  jobSockets?: (groups: ReadonlyMap<string, number>, roots?: ReadonlyMap<string, number>) => Promise<Map<string, JobSockets>>;
+  jobSockets?: (
+    groups: ReadonlyMap<string, number>,
+    roots?: ReadonlyMap<string, number>,
+  ) => Promise<Map<string, JobSockets>>;
   /** A design job's processes that left its group (a `setsid` child), found by parent pid. */
   designStrays?: (pgid: number) => Promise<number[]>;
   /**
@@ -233,7 +239,13 @@ interface JobRecord {
 /** Durable note of running jobs, so a launch after a crash can stop what was left. */
 interface RunningRecordFile {
   version: 1;
-  jobs: Array<{ id: string; pid: number; processStart?: string; check?: { workspaceId: string; chatId: string }; design?: true }>;
+  jobs: Array<{
+    id: string;
+    pid: number;
+    processStart?: string;
+    check?: { workspaceId: string; chatId: string };
+    design?: true;
+  }>;
 }
 
 const RECORD_FILE = "running.json";
@@ -246,32 +258,47 @@ export function newBackgroundJobId(): string {
 }
 
 function oneLine(value: string, max: number): string {
-  return value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max);
+  return value
+    .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, max);
 }
 
 export function defaultProcessStartTime(pid: number): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile("ps", ["-o", "lstart=", "-p", String(pid)], { timeout: 2_000, env: { ...process.env, LC_ALL: "C" } }, (error, stdout) => {
-      const value = typeof stdout === "string" ? stdout.trim() : "";
-      resolve(error || !value ? undefined : value);
-    });
+    execFile(
+      "ps",
+      ["-o", "lstart=", "-p", String(pid)],
+      { timeout: 2_000, env: { ...process.env, LC_ALL: "C" } },
+      (error, stdout) => {
+        const value = typeof stdout === "string" ? stdout.trim() : "";
+        resolve(error || !value ? undefined : value);
+      },
+    );
   });
 }
 
 export function defaultProcessGroups(): Promise<Map<number, number[]>> {
   return new Promise((resolve, reject) => {
-    execFile("ps", ["-A", "-o", "pid=,pgid="], { timeout: 2_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      if (error || typeof stdout !== "string") return reject(error ?? new Error("ps printed nothing."));
-      const groups = new Map<number, number[]>();
-      for (const line of stdout.split("\n")) {
-        const [pid, group] = line.trim().split(/\s+/u).map(Number);
-        if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(group) || pid! <= 1) continue;
-        const members = groups.get(group!) ?? [];
-        members.push(pid!);
-        groups.set(group!, members);
-      }
-      resolve(groups);
-    });
+    execFile(
+      "ps",
+      ["-A", "-o", "pid=,pgid="],
+      { timeout: 2_000, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error || typeof stdout !== "string")
+          return reject(error ?? new Error("ps printed nothing."));
+        const groups = new Map<number, number[]>();
+        for (const line of stdout.split("\n")) {
+          const [pid, group] = line.trim().split(/\s+/u).map(Number);
+          if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(group) || pid! <= 1) continue;
+          const members = groups.get(group!) ?? [];
+          members.push(pid!);
+          groups.set(group!, members);
+        }
+        resolve(groups);
+      },
+    );
   });
 }
 
@@ -289,7 +316,8 @@ async function linuxProcessEnded(pid: number): Promise<boolean> {
 export function defaultProcessHasEnvironment(pid: number, entry: string): Promise<boolean> {
   // A process that has gone carries nothing; one that still runs but could
   // not be read is unknown, never "not ours".
-  const unreadable = (error: unknown) => (processExists(pid) ? Promise.reject(error) : Promise.resolve(false));
+  const unreadable = (error: unknown) =>
+    processExists(pid) ? Promise.reject(error) : Promise.resolve(false);
   if (process.platform === "linux") {
     return fsp.readFile(`/proc/${pid}/environ`, "utf8").then(
       (environment) => environment.split("\0").includes(entry),
@@ -299,10 +327,16 @@ export function defaultProcessHasEnvironment(pid: number, entry: string): Promis
   }
   return new Promise<boolean>((resolve, reject) => {
     // macOS prints the environment a process started with after its command.
-    execFile("ps", ["-E", "-ww", "-o", "command=", "-p", String(pid)], { timeout: 2_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      if (!error && typeof stdout === "string") return resolve(stdout.split(/\s+/u).includes(entry));
-      unreadable(error).then(resolve, reject);
-    });
+    execFile(
+      "ps",
+      ["-E", "-ww", "-o", "command=", "-p", String(pid)],
+      { timeout: 2_000, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => {
+        if (!error && typeof stdout === "string")
+          return resolve(stdout.split(/\s+/u).includes(entry));
+        unreadable(error).then(resolve, reject);
+      },
+    );
   });
 }
 
@@ -325,10 +359,15 @@ export async function defaultMarkedProcesses(entry: string): Promise<number[]> {
     return found;
   }
   const stdout = await new Promise<string>((resolve, reject) => {
-    execFile("ps", ["-E", "-A", "-ww", "-o", "pid=,command="], { timeout: 5_000, maxBuffer: 32 * 1024 * 1024 }, (error, out) => {
-      if (error || typeof out !== "string") reject(error ?? new Error("ps printed nothing."));
-      else resolve(out);
-    });
+    execFile(
+      "ps",
+      ["-E", "-A", "-ww", "-o", "pid=,command="],
+      { timeout: 5_000, maxBuffer: 32 * 1024 * 1024 },
+      (error, out) => {
+        if (error || typeof out !== "string") reject(error ?? new Error("ps printed nothing."));
+        else resolve(out);
+      },
+    );
   });
   for (const line of stdout.split("\n")) {
     const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
@@ -388,7 +427,9 @@ async function defaultDesignStrays(pgid: number): Promise<number[]> {
   const table = await processTable(defaultSocketReaderDeps());
   if (!table.ok) return [];
   const groupOf = new Map(table.rows.map((row) => [row.pid, row.pgid]));
-  return jobProcessTree(table.rows, pgid).filter((pid) => pid > 1 && pid !== process.pid && groupOf.get(pid) !== pgid);
+  return jobProcessTree(table.rows, pgid).filter(
+    (pid) => pid > 1 && pid !== process.pid && groupOf.get(pid) !== pgid,
+  );
 }
 
 function signalGroup(pid: number, signal: NodeJS.Signals): void {
@@ -442,7 +483,9 @@ export class BackgroundJobs {
   private readonly processGroups: () => Promise<Map<number, number[]>>;
   private readonly processGroupMembers: (pgid: number) => Promise<number[]>;
   private readonly processHasEnvironment: (pid: number, entry: string) => Promise<boolean>;
-  private readonly listeningPorts: ((pids: readonly number[]) => Promise<Map<number, number[]>>) | null;
+  private readonly listeningPorts:
+    | ((pids: readonly number[]) => Promise<Map<number, number[]>>)
+    | null;
   private readonly portScanMs: number;
   private readonly adoptedPollMs: number;
   private readonly adoptSettleMs: number;
@@ -468,7 +511,10 @@ export class BackgroundJobs {
     this.processGroupMembers =
       options.processGroupMembers ?? (async (pgid) => (await this.processGroups()).get(pgid) ?? []);
     this.processHasEnvironment = options.processHasEnvironment ?? defaultProcessHasEnvironment;
-    this.listeningPorts = options.listeningPorts === undefined ? defaultListeningPortsByProcess : options.listeningPorts;
+    this.listeningPorts =
+      options.listeningPorts === undefined
+        ? defaultListeningPortsByProcess
+        : options.listeningPorts;
     this.portScanMs = options.portScanMs ?? JOB_PORT_SCAN_MS;
     this.adoptedPollMs = options.adoptedPollMs ?? ADOPTED_JOB_POLL_MS;
     this.adoptSettleMs = options.adoptSettleMs ?? ADOPT_SETTLE_MS;
@@ -485,7 +531,9 @@ export class BackgroundJobs {
     const id = newBackgroundJobId();
     const logPath = path.join(this.options.logDir, `${id}.log`);
     const { log, logClosed } = this.openLog(logPath);
-    const description = input.description ? oneLine(input.description, MAX_JOB_DESCRIPTION_CHARS) : "";
+    const description = input.description
+      ? oneLine(input.description, MAX_JOB_DESCRIPTION_CHARS)
+      : "";
     const view: BackgroundJobView = {
       id,
       chatId: input.chatId,
@@ -565,7 +613,11 @@ export class BackgroundJobs {
     const record: JobRecord = {
       view,
       owner: { kind: "design", workspaceId: input.workspaceId, appRoot: input.appRoot },
-      design: { appRoot: input.appRoot, currentStart: 0, rotatedPath: path.join(this.options.logDir, `${id}.1.log`) },
+      design: {
+        appRoot: input.appRoot,
+        currentStart: 0,
+        rotatedPath: path.join(this.options.logDir, `${id}.1.log`),
+      },
       cwd: input.cwd,
       log,
       logClosed,
@@ -611,7 +663,10 @@ export class BackgroundJobs {
     child.once("exit", () => {
       this.endLeftovers(record);
       // A design job's setsid children outlive its group when it crashes: end them by marker.
-      if (isDesign(record)) void this.sweepMarked(id).catch((error: unknown) => this.options.log?.("A design job's leftovers could not be ended.", error));
+      if (isDesign(record))
+        void this.sweepMarked(id).catch((error: unknown) =>
+          this.options.log?.("A design job's leftovers could not be ended.", error),
+        );
     });
     child.once("close", (code, signal) => {
       this.finish(record, code, signal);
@@ -630,7 +685,9 @@ export class BackgroundJobs {
   }
 
   private assertRoomFor(chatId: string): void {
-    const running = [...this.jobs.values()].filter((job) => job.view.state === "running" && !isDesign(job));
+    const running = [...this.jobs.values()].filter(
+      (job) => job.view.state === "running" && !isDesign(job),
+    );
     if (running.filter((job) => ownedBy(job, chatId)).length >= this.maxRunningPerChat) {
       throw new BackgroundJobLimitError(
         `This chat already has ${this.maxRunningPerChat} background jobs running. Stop one before starting another.`,
@@ -644,7 +701,9 @@ export class BackgroundJobs {
   }
 
   private assertRoomForDesign(): void {
-    const running = [...this.jobs.values()].filter((job) => job.view.state === "running" && isDesign(job)).length;
+    const running = [...this.jobs.values()].filter(
+      (job) => job.view.state === "running" && isDesign(job),
+    ).length;
     if (running >= this.maxRunningDesign) {
       throw new BackgroundJobLimitError(
         `Design mode already runs ${this.maxRunningDesign} apps. Stop one before starting another.`,
@@ -667,13 +726,16 @@ export class BackgroundJobs {
     const group = input.processGroup;
     if (!isBackgroundJobId(input.id) || this.jobs.has(input.id)) return undefined;
     if (!Number.isSafeInteger(group) || group <= 1 || !groupExists(group)) return undefined;
-    if (this.adoptSettleMs > 0) await new Promise((resolve) => setTimeout(resolve, this.adoptSettleMs));
+    if (this.adoptSettleMs > 0)
+      await new Promise((resolve) => setTimeout(resolve, this.adoptSettleMs));
     if (this.closed || this.jobs.has(input.id) || !groupExists(group)) return undefined;
     if (!(await this.markedMembers(group, input.id)).length) return undefined;
     if (this.closed || this.jobs.has(input.id)) return undefined;
     this.assertRoomFor(input.chatId);
     const command = oneLine(input.command, MAX_JOB_COMMAND_CHARS);
-    const description = input.description ? oneLine(input.description, MAX_JOB_DESCRIPTION_CHARS) : "";
+    const description = input.description
+      ? oneLine(input.description, MAX_JOB_DESCRIPTION_CHARS)
+      : "";
     const view: BackgroundJobView = {
       id: input.id,
       chatId: input.chatId,
@@ -761,12 +823,21 @@ export class BackgroundJobs {
   }
 
   /** The newest output, at most `maxChars` (default all of the kept tail). */
-  read(chatId: string, jobId: string, maxChars = JOB_TAIL_CHARS): { job: BackgroundJobView; output: string; truncated: boolean } {
+  read(
+    chatId: string,
+    jobId: string,
+    maxChars = JOB_TAIL_CHARS,
+  ): { job: BackgroundJobView; output: string; truncated: boolean } {
     const job = this.jobs.get(jobId);
-    if (!job || !ownedBy(job, chatId)) throw new Error(`There is no background job "${jobId}" in this chat.`);
+    if (!job || !ownedBy(job, chatId))
+      throw new Error(`There is no background job "${jobId}" in this chat.`);
     const limit = Math.max(1, Math.min(JOB_TAIL_CHARS, Math.floor(maxChars)));
     const { text, truncated } = tailText(job.tail, limit);
-    return { job: { ...job.view }, output: text, truncated: truncated || job.view.outputBytes > Buffer.byteLength(job.tail) };
+    return {
+      job: { ...job.view },
+      output: text,
+      truncated: truncated || job.view.outputBytes > Buffer.byteLength(job.tail),
+    };
   }
 
   /**
@@ -775,12 +846,18 @@ export class BackgroundJobs {
    */
   async settle(chatId: string, jobId: string, ms: number): Promise<BackgroundJobView> {
     const job = this.jobs.get(jobId);
-    if (!job || !ownedBy(job, chatId)) throw new Error(`There is no background job "${jobId}" in this chat.`);
+    if (!job || !ownedBy(job, chatId))
+      throw new Error(`There is no background job "${jobId}" in this chat.`);
     if (job.view.state !== "running") return { ...job.view };
     job.watched = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([job.exited, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+      await Promise.race([
+        job.exited,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, ms);
+        }),
+      ]);
     } finally {
       if (timer) clearTimeout(timer);
       job.watched = false;
@@ -790,14 +867,22 @@ export class BackgroundJobs {
 
   runningCount(chatId?: string): number {
     return [...this.jobs.values()].filter(
-      (job) => job.view.state === "running" && !isDesign(job) && (chatId === undefined || ownedBy(job, chatId)),
+      (job) =>
+        job.view.state === "running" &&
+        !isDesign(job) &&
+        (chatId === undefined || ownedBy(job, chatId)),
     ).length;
   }
 
   /** Stop one job: polite first, forced after the grace period. Resolves once it has ended. */
-  async stop(chatId: string, jobId: string, reason: BackgroundJobEndReason): Promise<BackgroundJobView> {
+  async stop(
+    chatId: string,
+    jobId: string,
+    reason: BackgroundJobEndReason,
+  ): Promise<BackgroundJobView> {
     const job = this.jobs.get(jobId);
-    if (!job || !ownedBy(job, chatId)) throw new Error(`There is no background job "${jobId}" in this chat.`);
+    if (!job || !ownedBy(job, chatId))
+      throw new Error(`There is no background job "${jobId}" in this chat.`);
     await this.stopRecord(job, reason);
     return { ...job.view };
   }
@@ -827,13 +912,17 @@ export class BackgroundJobs {
    * that isn't a running design job, or whose read failed, comes back failed,
    * never as an empty list.
    */
-  async designSockets(jobIds: readonly string[], roots?: ReadonlyMap<string, number>): Promise<Map<string, JobSockets>> {
+  async designSockets(
+    jobIds: readonly string[],
+    roots?: ReadonlyMap<string, number>,
+  ): Promise<Map<string, JobSockets>> {
     const results = new Map<string, JobSockets>();
     const groups = new Map<string, number>();
     for (const jobId of jobIds) {
       const job = this.jobs.get(jobId);
       const pid = job?.child?.pid;
-      if (!job || !isDesign(job) || job.view.state !== "running" || !pid) results.set(jobId, { ok: false, reason: "not running" });
+      if (!job || !isDesign(job) || job.view.state !== "running" || !pid)
+        results.set(jobId, { ok: false, reason: "not running" });
       else groups.set(jobId, pid);
     }
     // 2c: attached servers' holders ride the same `ps`, with their own socket read.
@@ -843,7 +932,8 @@ export class BackgroundJobs {
         ((jobGroups: ReadonlyMap<string, number>, attachRoots?: ReadonlyMap<string, number>) =>
           readJobSockets(jobGroups, undefined, attachRoots));
       const read = roots?.size ? await look(groups, roots) : await look(groups);
-      for (const key of [...groups.keys(), ...(roots?.keys() ?? [])]) results.set(key, read.get(key) ?? { ok: false, reason: "not read" });
+      for (const key of [...groups.keys(), ...(roots?.keys() ?? [])])
+        results.set(key, read.get(key) ?? { ok: false, reason: "not read" });
     }
     return results;
   }
@@ -865,7 +955,10 @@ export class BackgroundJobs {
   }
 
   /** Stop a design job: polite first, forced after the grace period. Resolves once it has ended. Idempotent. */
-  async stopDesign(jobId: string, reason: BackgroundJobEndReason = "person"): Promise<DesignJobView> {
+  async stopDesign(
+    jobId: string,
+    reason: BackgroundJobEndReason = "person",
+  ): Promise<DesignJobView> {
     const job = this.jobs.get(jobId);
     if (!job || !isDesign(job)) throw new Error(`There is no design job "${jobId}".`);
     await this.stopRecord(job, reason);
@@ -878,7 +971,10 @@ export class BackgroundJobs {
    * there (`truncated`); one past the end reads nothing. The text is decoded
    * leniently, so a character cut at either edge reads as U+FFFD.
    */
-  async readDesignLog(jobId: string, options: { after: number; maxBytes: number }): Promise<DesignLogRead> {
+  async readDesignLog(
+    jobId: string,
+    options: { after: number; maxBytes: number },
+  ): Promise<DesignLogRead> {
     const job = this.jobs.get(jobId);
     if (!job || !isDesign(job)) throw new Error(`There is no design job "${jobId}".`);
     const state = job.design!;
@@ -890,7 +986,9 @@ export class BackgroundJobs {
     const maxBytes = Math.max(0, Math.floor(options.maxBytes));
     if (from >= end || maxBytes === 0) return { text: "", from, next: from, end, truncated };
     const segments = [
-      ...(state.rotatedStart !== undefined ? [{ file: state.rotatedPath, start: state.rotatedStart, end: state.currentStart }] : []),
+      ...(state.rotatedStart !== undefined
+        ? [{ file: state.rotatedPath, start: state.rotatedStart, end: state.currentStart }]
+        : []),
       { file: job.logPath, start: state.currentStart, end },
     ];
     const chunks: Buffer[] = [];
@@ -923,7 +1021,9 @@ export class BackgroundJobs {
 
   private openLog(logPath: string): { log: fs.WriteStream; logClosed: Promise<void> } {
     const log = openLogStream(logPath);
-    log.on("error", (error) => this.options.log?.("A background job log could not be written.", error));
+    log.on("error", (error) =>
+      this.options.log?.("A background job log could not be written.", error),
+    );
     const logClosed = new Promise<void>((resolve) => log.once("close", () => resolve()));
     return { log, logClosed };
   }
@@ -955,7 +1055,10 @@ export class BackgroundJobs {
   /** Whether the chat has a running job that asked to stop once the chat settles. */
   hasSettleStoppable(chatId: string): boolean {
     return [...this.jobs.values()].some(
-      (job) => ownedBy(job, chatId) && job.view.state === "running" && job.view.stopWhenChatSettles === true,
+      (job) =>
+        ownedBy(job, chatId) &&
+        job.view.state === "running" &&
+        job.view.stopWhenChatSettles === true,
     );
   }
 
@@ -965,7 +1068,10 @@ export class BackgroundJobs {
    */
   async stopSettled(chatId: string): Promise<BackgroundJobView[]> {
     const jobs = [...this.jobs.values()].filter(
-      (job) => ownedBy(job, chatId) && job.view.state === "running" && job.view.stopWhenChatSettles === true,
+      (job) =>
+        ownedBy(job, chatId) &&
+        job.view.state === "running" &&
+        job.view.stopWhenChatSettles === true,
     );
     await Promise.all(jobs.map((job) => this.stopRecord(job, "chat-settled")));
     return jobs.map((job) => ({ ...job.view }));
@@ -1012,13 +1118,14 @@ export class BackgroundJobs {
     let stopped = 0;
     const survivors: RunningRecordFile["jobs"] = [];
     for (const entry of parsed?.jobs ?? []) {
-      if (!entry || !Number.isSafeInteger(entry.pid) || entry.pid <= 1 || !groupExists(entry.pid)) continue;
+      if (!entry || !Number.isSafeInteger(entry.pid) || entry.pid <= 1 || !groupExists(entry.pid))
+        continue;
       const current = entry.processStart ? await this.processStartTime(entry.pid) : undefined;
       if (current && current === entry.processStart) {
         signalGroup(entry.pid, "SIGTERM");
         await this.waitUntil(() => !groupExists(entry.pid));
         if (groupExists(entry.pid)) signalGroup(entry.pid, "SIGKILL");
-        if (entry.check && await processGroupStillRuns(entry.pid)) survivors.push(entry);
+        if (entry.check && (await processGroupStillRuns(entry.pid))) survivors.push(entry);
         else stopped += 1;
         continue;
       }
@@ -1031,7 +1138,7 @@ export class BackgroundJobs {
       }
       // Without the original leader, an unobservable marker cannot prove a
       // surviving check group is safe to release. Never signal by group here.
-      if (entry.check && !current && await processGroupStillRuns(entry.pid)) {
+      if (entry.check && !current && (await processGroupStillRuns(entry.pid))) {
         survivors.push(entry);
         continue;
       }
@@ -1045,7 +1152,10 @@ export class BackgroundJobs {
     }
     try {
       for (const name of await fsp.readdir(this.options.logDir)) {
-        if (/^job_[0-9a-f]{8}(?:\.1)?\.log$/u.test(name) || (name === RECORD_FILE && !survivors.length)) {
+        if (
+          /^job_[0-9a-f]{8}(?:\.1)?\.log$/u.test(name) ||
+          (name === RECORD_FILE && !survivors.length)
+        ) {
           await fsp.rm(path.join(this.options.logDir, name), { force: true });
         }
       }
@@ -1058,7 +1168,12 @@ export class BackgroundJobs {
     }
     // A design job's setsid children left its group, so ending the group missed them: find them by marker.
     for (const entry of parsed?.jobs ?? []) {
-      if (entry?.design === true && typeof entry.id === "string" && /^job_[0-9a-f]{8}$/u.test(entry.id)) await this.sweepMarked(entry.id);
+      if (
+        entry?.design === true &&
+        typeof entry.id === "string" &&
+        /^job_[0-9a-f]{8}$/u.test(entry.id)
+      )
+        await this.sweepMarked(entry.id);
     }
     return stopped;
   }
@@ -1083,14 +1198,21 @@ export class BackgroundJobs {
    * then forced, looking again each round for any they started meanwhile.
    * Rejects when a look failed, since that proves nothing ended.
    */
-  private async endMarked(group: number, jobId: string): Promise<{ signalled: number; remaining: number }> {
+  private async endMarked(
+    group: number,
+    jobId: string,
+  ): Promise<{ signalled: number; remaining: number }> {
     let left = await this.markedMembers(group, jobId);
     const signalled = left.length;
     if (!signalled) return { signalled, remaining: 0 };
     signalEach(left, "SIGTERM");
     const asked = left;
     await this.waitUntil(() => asked.every((pid) => !processExists(pid)));
-    for (let round = 0; (left = await this.markedMembers(group, jobId)).length && round < FORCED_REAP_ROUNDS; round += 1) {
+    for (
+      let round = 0;
+      (left = await this.markedMembers(group, jobId)).length && round < FORCED_REAP_ROUNDS;
+      round += 1
+    ) {
       const forced = left;
       signalEach(forced, "SIGKILL");
       await this.waitUntil(() => forced.every((pid) => !processExists(pid)), FORCED_REAP_WAIT_MS);
@@ -1173,7 +1295,9 @@ export class BackgroundJobs {
    * parents still link them to the job.
    */
   private async stopDesignProcesses(job: JobRecord, pid: number): Promise<void> {
-    const strays = await (this.options.designStrays ?? defaultDesignStrays)(pid).catch((): number[] => []);
+    const strays = await (this.options.designStrays ?? defaultDesignStrays)(pid).catch(
+      (): number[] => [],
+    );
     signalGroup(pid, "SIGTERM");
     for (const stray of strays) signalPid(stray, "SIGTERM");
     job.forceTimer = setTimeout(() => {
@@ -1194,12 +1318,16 @@ export class BackgroundJobs {
    * left; otherwise it stays running and listed, and Stop can be tried again.
    */
   private async stopAdopted(job: JobRecord, group: number): Promise<boolean> {
-    const left = groupExists(group) ? await this.endMarked(group, job.view.id).catch(() => undefined) : { remaining: 0 };
+    const left = groupExists(group)
+      ? await this.endMarked(group, job.view.id).catch(() => undefined)
+      : { remaining: 0 };
     if (!groupExists(group) || left?.remaining === 0) {
       this.finishAdopted(job);
       return true;
     }
-    this.options.log?.("An adopted background job could not be confirmed stopped; it stays listed.");
+    this.options.log?.(
+      "An adopted background job could not be confirmed stopped; it stays listed.",
+    );
     job.adoptedStop = undefined;
     // Not stopping any more: a later end of its own reads as one, and the output limit still applies.
     job.stopRequested = undefined;
@@ -1251,7 +1379,9 @@ export class BackgroundJobs {
         return;
       }
       const now = this.now();
-      const due = running.filter((job) => (job.nextPortScanAt ?? 0) <= now && (job.adoptedGroup ?? job.child?.pid));
+      const due = running.filter(
+        (job) => (job.nextPortScanAt ?? 0) <= now && (job.adoptedGroup ?? job.child?.pid),
+      );
       if (!due.length) return;
       for (const job of due) {
         job.nextPortScanAt =
@@ -1259,7 +1389,9 @@ export class BackgroundJobs {
       }
       // One look at the process table and one port lookup for every job due.
       const groups = await this.processGroups();
-      const members = new Map(due.map((job) => [job, groups.get((job.adoptedGroup ?? job.child?.pid)!) ?? []]));
+      const members = new Map(
+        due.map((job) => [job, groups.get((job.adoptedGroup ?? job.child?.pid)!) ?? []]),
+      );
       const byProcess = await lookUp([...new Set([...members.values()].flat())]);
       for (const job of due) {
         const found = (members.get(job) ?? []).flatMap((pid) => byProcess.get(pid) ?? []);
@@ -1269,7 +1401,8 @@ export class BackgroundJobs {
           .slice(0, MAX_BACKGROUND_JOB_PORTS);
         if (job.view.state !== "running") continue;
         const before = job.view.ports ?? [];
-        if (ports.length === before.length && ports.every((port, index) => port === before[index])) continue;
+        if (ports.length === before.length && ports.every((port, index) => port === before[index]))
+          continue;
         if (ports.length) job.view.ports = ports;
         else delete job.view.ports;
         this.notifyChange(job);
@@ -1289,7 +1422,10 @@ export class BackgroundJobs {
     job.view.outputBytes += chunk.length;
     if (job.view.outputBytes > this.maxLogBytes) {
       if (!job.stopRequested) {
-        this.append(job, `\n[Aiden stopped this job: its output passed ${Math.round(this.maxLogBytes / (1024 * 1024))} MB.]\n`);
+        this.append(
+          job,
+          `\n[Aiden stopped this job: its output passed ${Math.round(this.maxLogBytes / (1024 * 1024))} MB.]\n`,
+        );
         void this.stopRecord(job, "output-limit");
       }
       return;
@@ -1337,7 +1473,8 @@ export class BackgroundJobs {
   private appendTail(job: JobRecord, text: string): void {
     if (!text) return;
     const combined = job.tail + text;
-    job.tail = combined.length > JOB_TAIL_CHARS * 2 ? tailText(combined, JOB_TAIL_CHARS).text : combined;
+    job.tail =
+      combined.length > JOB_TAIL_CHARS * 2 ? tailText(combined, JOB_TAIL_CHARS).text : combined;
   }
 
   private finish(job: JobRecord, code: number | null, signal: NodeJS.Signals | null): void {
@@ -1369,10 +1506,16 @@ export class BackgroundJobs {
   }
 
   private forgetOldFinished(ended: JobRecord): void {
-    const oldestFirst = (left: JobRecord, right: JobRecord) => (left.view.endedAt ?? 0) - (right.view.endedAt ?? 0);
+    const oldestFirst = (left: JobRecord, right: JobRecord) =>
+      (left.view.endedAt ?? 0) - (right.view.endedAt ?? 0);
     if (isDesign(ended)) {
-      const finished = [...this.jobs.values()].filter((record) => isDesign(record) && record.view.state !== "running").sort(oldestFirst);
-      for (const job of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED_DESIGN_JOBS))) {
+      const finished = [...this.jobs.values()]
+        .filter((record) => isDesign(record) && record.view.state !== "running")
+        .sort(oldestFirst);
+      for (const job of finished.slice(
+        0,
+        Math.max(0, finished.length - MAX_FINISHED_DESIGN_JOBS),
+      )) {
         this.jobs.delete(job.view.id);
         void this.removeLog(job);
         this.options.onDesignChange?.(designView(job));
@@ -1382,7 +1525,9 @@ export class BackgroundJobs {
     const chatId = ended.view.chatId;
     const byChat = new Map<string, JobRecord[]>();
     let total = 0;
-    for (const job of [...this.jobs.values()].filter((record) => record.view.state !== "running" && !isDesign(record)).sort(oldestFirst)) {
+    for (const job of [...this.jobs.values()]
+      .filter((record) => record.view.state !== "running" && !isDesign(record))
+      .sort(oldestFirst)) {
       const list = byChat.get(job.view.chatId) ?? [];
       list.push(job);
       byChat.set(job.view.chatId, list);
@@ -1420,9 +1565,17 @@ export class BackgroundJobs {
   }
 
   /** The caller holds the shell behind a pipe until this write commits. */
-  async recordCheckGroup(id: string, pid: number, workspaceId: string, chatId: string): Promise<() => Promise<void>> {
+  async recordCheckGroup(
+    id: string,
+    pid: number,
+    workspaceId: string,
+    chatId: string,
+  ): Promise<() => Promise<void>> {
     const processStart = await this.processStartTime(pid);
-    if (!processStart) throw new CheckInterruptedError("Could not verify the check process. The command was not started.");
+    if (!processStart)
+      throw new CheckInterruptedError(
+        "Could not verify the check process. The command was not started.",
+      );
     await this.confirmChatChecksStopped(chatId);
     const entry = { id, pid, processStart, check: { workspaceId, chatId } };
     this.checkGroups.set(id, entry);
@@ -1430,7 +1583,9 @@ export class BackgroundJobs {
       await this.writeRecord();
     } catch {
       this.checkGroups.delete(id);
-      throw new CheckInterruptedError("Could not save the check’s recovery record. The command was not started.");
+      throw new CheckInterruptedError(
+        "Could not save the check’s recovery record. The command was not started.",
+      );
     }
     return () => this.releaseCheckGroup(entry);
   }
@@ -1446,7 +1601,9 @@ export class BackgroundJobs {
     // workspace guard until exit is observable, including zombie-only groups.
     await this.waitUntil(() => !groupExists(entry.pid), 250);
     if (await processGroupStillRuns(entry.pid)) {
-      throw new CheckInterruptedError("Could not confirm the workspace’s check stopped. Try again once its processes have ended.");
+      throw new CheckInterruptedError(
+        "Could not confirm the workspace’s check stopped. Try again once its processes have ended.",
+      );
     }
     this.checkGroups.delete(entry.id);
     // Exit is confirmed. A failed ledger update is logged by the write queue.
@@ -1472,14 +1629,15 @@ export class BackgroundJobs {
       ],
     };
     const target = path.join(this.options.logDir, RECORD_FILE);
-    const write = this.recordWrite
-      .then(async () => {
-        await fsp.mkdir(this.options.logDir, { recursive: true, mode: 0o700 });
-        const temporary = `${target}.${process.pid}.tmp`;
-        await fsp.writeFile(temporary, JSON.stringify(file), { mode: 0o600 });
-        await fsp.rename(temporary, target);
-      });
-    this.recordWrite = write.catch((error: unknown) => this.options.log?.("The background job record could not be saved.", error));
+    const write = this.recordWrite.then(async () => {
+      await fsp.mkdir(this.options.logDir, { recursive: true, mode: 0o700 });
+      const temporary = `${target}.${process.pid}.tmp`;
+      await fsp.writeFile(temporary, JSON.stringify(file), { mode: 0o600 });
+      await fsp.rename(temporary, target);
+    });
+    this.recordWrite = write.catch((error: unknown) =>
+      this.options.log?.("The background job record could not be saved.", error),
+    );
     return write;
   }
 }

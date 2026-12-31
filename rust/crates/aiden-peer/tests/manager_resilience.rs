@@ -2,6 +2,8 @@
 //! `main/services/peer-host-manager.test.ts` at `f50cd3847e` (each test names its lines). Every
 //! stream here is opened, answered and closed by hand through [`ControlledRegistry`], so a test
 //! says exactly which request the manager made and when.
+//!
+//! port-of: main/services/peer-host-manager.test.ts
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -410,6 +412,7 @@ async fn the_registry_may_ask_for_connection_states_while_the_manager_takes_a_pa
     h.manager.close();
 }
 
+/// ts: transient host feed errors and non-capped EOF retry locally from cursor without aborting sibling run or bot streams
 /// `peer-host-manager.test.ts:2052`: a failed or ended feed retries on its own from its cursor,
 /// and the run and Bot streams beside it stay open.
 #[tokio::test]
@@ -473,6 +476,7 @@ async fn transient_feed_errors_retry_locally_from_the_cursor_and_leave_sibling_s
     h.manager.close();
 }
 
+/// ts: a dead host feed goes offline, marks rows stale, reports diagnostics and retries on host backoff within the bounded window
 /// `peer-host-manager.test.ts:2217`: a feed that stays dead takes the host offline inside the retry
 /// ladder, marks its rows stale, reports one feed failure, and comes back on the host's backoff.
 #[tokio::test]
@@ -524,6 +528,7 @@ async fn a_dead_feed_goes_offline_marks_rows_stale_and_recovers_on_host_backoff(
     h.manager.close();
 }
 
+/// ts: blocking errors on /host/events still transition the host supervisor to blocked
 /// `peer-host-manager.test.ts:2365`: an error no retry can fix blocks the host at once.
 #[tokio::test]
 async fn blocking_errors_on_the_feed_block_the_host() {
@@ -548,6 +553,7 @@ async fn blocking_errors_on_the_feed_block_the_host() {
     }
 }
 
+/// ts: wake recycles only silent SSE streams within ${graceMs} ms on ${routeKind} while active streams stay open
 /// `peer-host-manager.test.ts:2422`: a wake reopens only the streams that stay silent past the
 /// grace time, after a jittered delay, and keeps the host connected.
 #[tokio::test]
@@ -586,6 +592,7 @@ async fn a_wake_recycles_only_silent_streams() {
     }
 }
 
+/// ts: a stream opening during the wake grace window records activity on open and stays open
 /// `peer-host-manager.test.ts:2537`: a stream accepted inside the grace time counts as alive.
 #[tokio::test]
 async fn a_stream_that_opens_during_the_wake_grace_time_stays_open() {
@@ -605,6 +612,7 @@ async fn a_stream_that_opens_during_the_wake_grace_time_stays_open() {
     h.manager.close();
 }
 
+/// ts: preferred-route checks apply jitter to backoff without shortening cooldown
 /// `peer-host-manager.test.ts:2596`: preferred-route checks wait up to 20% longer than the backoff.
 #[tokio::test]
 async fn preferred_route_checks_apply_jitter_to_their_backoff() {
@@ -745,6 +753,7 @@ impl PeerHostStorage for MemoryHosts {
     }
 }
 
+/// ts: real registry preferred-route checks back off once per failure from 60 s to 30 min, reset on wake, ignore wake failures, and enforce the 5-minute bounced-switch cooldown
 /// `peer-host-manager.test.ts:2660`: the real registry counts each failed LAN check once (60 s up
 /// to 30 min), a wake starts over without counting its own failure, and a LAN switch that lands
 /// back on Tailscale waits five minutes, wake or not.

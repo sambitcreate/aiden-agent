@@ -19,7 +19,12 @@ function subject(answers: Array<VoiceProviderResolution | Error>) {
 }
 
 test("an on-device press warms the model it resolved", async () => {
-  const local = { kind: "ready", provider: "local", modelId: "parakeet-v3", automatic: true } as const;
+  const local = {
+    kind: "ready",
+    provider: "local",
+    modelId: "parakeet-v3",
+    automatic: true,
+  } as const;
   const { check, warmed } = subject([local]);
   // The pill records with the same answer instead of asking main again.
   assert.deepEqual(await check.resolveVoice(), { ok: true, voice: local });
@@ -38,7 +43,7 @@ test("needs-setup maps to the setup message", async () => {
   const { check } = subject([{ kind: "needs-setup", reason: "no-local-model" }]);
   assert.deepEqual(await check.resolveVoice(), {
     ok: false,
-    message: "Download a voice model in Settings → Voice & Speech.",
+    message: "Download a voice model in Settings → Voice & Speech → Voice.",
   });
 });
 

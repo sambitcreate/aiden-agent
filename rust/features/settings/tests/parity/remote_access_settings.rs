@@ -1050,7 +1050,7 @@ fn tailscale_pairing_requires_the_local_service_to_be_running_even_when_serve_st
     );
 }
 
-/// rust-only: guided setup refreshes a drifted review instead of retrying the same snapshot
+/// ts: guided setup refreshes a drifted review instead of retrying the same snapshot
 #[test]
 fn guided_setup_refreshes_a_drifted_review_instead_of_retrying_the_same_snapshot() {
     let mut snap = default_snapshot();
@@ -1082,7 +1082,7 @@ fn guided_setup_refreshes_a_drifted_review_instead_of_retrying_the_same_snapshot
     );
 }
 
-/// rust-only: Add device in both mode with a stopped service defaults to Local Network
+/// ts: Add device in both mode with a stopped service defaults to Local Network
 #[test]
 fn add_device_in_both_mode_with_a_stopped_service_defaults_to_local_network() {
     let mut snap = default_snapshot();
@@ -1117,7 +1117,7 @@ fn add_device_in_both_mode_with_a_stopped_service_defaults_to_local_network() {
     );
 }
 
-/// rust-only: the master switch, connection method, and service error are visible without opening a disclosure
+/// ts: the master switch, connection method, and service error are visible without opening a disclosure
 #[test]
 fn the_master_switch_connection_method_and_service_error_are_visible_without_opening_a_disclosure() {
     let mut snap = default_snapshot();
@@ -1133,7 +1133,7 @@ fn the_master_switch_connection_method_and_service_error_are_visible_without_ope
     assert!(disclosure_name(&h, view::COMPUTER_DISCLOSURE_KEY).contains("Studio Mac"));
 }
 
-/// rust-only: Phone setup uses standardized transport labels before first pairing and disappears once a device is saved
+/// ts: Phone setup uses standardized transport labels before first pairing and disappears once a device is saved
 #[test]
 fn phone_setup_uses_standardized_transport_labels_before_first_pairing_and_disappears_once_a_device_is_saved() {
     let mut snap = default_snapshot();
@@ -1162,7 +1162,7 @@ fn phone_setup_uses_standardized_transport_labels_before_first_pairing_and_disap
     assert!(h.by_role("button", "Add device").is_some());
 }
 
-/// rust-only: Phone setup stays available for revoked-only and pending-only snapshots
+/// ts: Phone setup stays available for revoked-only and pending-only snapshots
 #[test]
 fn phone_setup_stays_available_for_revoked_only_and_pending_only_snapshots() {
     let mut revoked = default_device();
@@ -1180,7 +1180,7 @@ fn phone_setup_stays_available_for_revoked_only_and_pending_only_snapshots() {
     }
 }
 
-/// rust-only: Technical details stays collapsed when healthy and auto-opens with a badge on port or Tailscale issues
+/// ts: Technical details stays collapsed when healthy and auto-opens with a badge on port or Tailscale issues
 #[test]
 fn technical_details_stays_collapsed_when_healthy_and_auto_opens_with_a_badge_on_port_or_tailscale_issues() {
     let mut snap = default_snapshot();
@@ -1215,7 +1215,7 @@ fn technical_details_stays_collapsed_when_healthy_and_auto_opens_with_a_badge_on
     }
 }
 
-/// rust-only: Technical details avoids false attention for both-without-Tailscale and an off switch, and closes once an issue clears
+/// ts: Technical details avoids false attention for both-without-Tailscale and an off switch, and closes once an issue clears
 #[test]
 fn technical_details_avoids_false_attention_and_closes_once_an_issue_clears() {
     let mut snap = default_snapshot();

@@ -1,4 +1,6 @@
 //! The canvas controls a person uses with the pointer and the keyboard.
+//!
+//! port-of: renderer/design/design-canvas.test.tsx
 
 use std::collections::BTreeMap;
 
@@ -108,6 +110,7 @@ fn home_end_and_the_page_keys_walk_a_presentation() {
     }
 }
 
+/// ts: 6c (UI n1): Focus cards keeps every placed and already card selected when main's companion focus broadcast names only the placed ones
 /// rust-only (`#1168` UI-33): a companion focus broadcast naming only newly placed frames keeps
 /// the full local selection intact.
 #[test]

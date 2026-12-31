@@ -1,5 +1,19 @@
 [
   {
+    "ts": "main/handlers/app-proposals.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_app_proposals::parity::handlers::a_card_belongs_only_to_the_ordinary_chat_and_workspace_that_shows_it",
+      "aiden_app_proposals::parity::handlers::submitted_secrets_stay_inside_the_wire_bounds"
+    ]
+  },
+  {
     "ts": "main/handlers/quick-chat.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
@@ -11,9 +25,22 @@
     ],
     "reason": "Wired into the aiden-desktop Quick Chat expandToMain/handoff flow via QuickChatHandlerCore and DesktopHandoffTicketStore in rust/apps/aiden-desktop/src/quick_chat/window.rs (QuickChatWindow::qc_expand_to_main).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "597168fbfc17f3428e6f5a16f641e1c801ec919286b8d38133bcf99a76edab9e"
+      "commit": "c99113fb02",
+      "sha256": "8c62f6551b2f21769c1c974adf71d9252373dea6876d169e55f6ebfd8348e3d8"
     }
+  },
+  {
+    "ts": "main/linux-display-backend-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"CLI switch parsing handles equals, split arguments, overrides, and -- terminator\"; \"resolveLinuxDisplayBackend follows Chromium: --ozone-platform wins, then the session\".",
+    "coveredBy": [
+      "aiden_voice::parity::dictation_paste_linux_core::session_detection_reads_session_type_then_display_vars_and_names_kde_and_gnome"
+    ]
   },
   {
     "ts": "main/linux-wayland-vulkan-core.test.ts",
@@ -24,6 +51,22 @@
     "status": "not-applicable",
     "naCategory": "electron-only",
     "reason": "replaced by aiden-desktop::gpu backend selection test (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "main/services/aiden-utility-tools.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-approvals/tests/parity/app_tool_classes.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/app_tools/utility.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "cd95390ab9d065b41a0d467cd363ed326ff6dab7be3e91a6992dc88c379cec7b"
+    }
   },
   {
     "ts": "main/services/app-controls-core.test.ts",
@@ -39,8 +82,146 @@
     ],
     "reason": "Every case runs against the shipping Rust code. `aiden app` runs the same service over the server's files; its Rust-only cases are in apps/aiden-server/tests/serve_parity/cli_admin_and_credentials.rs.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "fd2a3d57ecd3a901bf15653dafdc806cd7714d92488eb50bede9651a703f3694"
+      "commit": "c99113fb02",
+      "sha256": "e59168c661caaad41ed89afcfca2594bdc1a8496cdba87137a8aebf9297c738c"
+    },
+    "excludedCases": [
+      {
+        "title": "an agent may only change things without asking under Safe controls",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/app-proposals/safe-aiden-path.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-app-proposals/tests/parity/safe_aiden_path.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "edc2608efffe65d9f91ef1e0a2484e91b53462e37557fc397f922227cf1548c0"
+    }
+  },
+  {
+    "ts": "main/services/app-proposals/service.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-app-proposals/tests/parity/service.rs",
+      "rust/crates/aiden-app-proposals/tests/parity/shared.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a slow first load does not lose a proposal created meanwhile",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "7ec3f8a8a2e66e96060e386ef3a76fec8f775725d05795ddee9986999acf79c5"
+    }
+  },
+  {
+    "ts": "main/services/automation-propose-tool.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_chat_orchestration::parity::app_tools::automation::a_hook_is_checked_before_a_card_exists_and_a_global_one_is_never_proposed",
+      "aiden_chat_orchestration::parity::app_tools::automation::a_trusted_file_is_checked_and_shown_whole"
+    ]
+  },
+  {
+    "ts": "main/services/awake-timer.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-core/tests/parity/awake_timer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "07080da5c65da1a075db484fa63ba6d16bc1cf25568884cc0edbb70e2a3c6f62"
+    }
+  },
+  {
+    "ts": "main/services/deep-link.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/src/deep_link.rs",
+      "rust/crates/aiden-shell-core/tests/deep_link.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "returns the first aiden: argument and ignores unrelated flags",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shared::deep_link::formats_valid_ids_and_extracts_first_aiden_argv_candidate"
+        ]
+      },
+      {
+        "title": "only saved ordinary chats in an existing workspace can copy a link",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shell_core::deep_link::target_resolution_opens_only_ordinary_saved_chats_in_existing_workspaces",
+          "aiden_chats::search::format_copyable_chat_deep_link_allows_only_ordinary_saved_chats_in_existing_workspaces"
+        ]
+      },
+      {
+        "title": "keeps every cold-start link queued before readiness and flushes them in order",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shell_core::deep_link::coordinator_queues_cold_start_links_in_order_and_dispatches_warm_links"
+        ]
+      },
+      {
+        "title": "handles second-instance argv with no deep link as 'none' and warm deep link as 'dispatched'",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::singleton::deep_link::e2e_deep_link_cold_start_warm_dispatch_strict_rejection_and_protocol_gate"
+        ]
+      },
+      {
+        "title": "routes Assistant threads and removed-workspace chats to not-found instead of opening them",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shell_core::deep_link::target_resolution_opens_only_ordinary_saved_chats_in_existing_workspaces"
+        ]
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "4db951693495974083341edcc2c48bcb0812d599793c9bfd4f2cbd9bb1528644"
     }
   },
   {
@@ -60,6 +241,37 @@
     "reason": "Both cases pass in aiden_shell_core::dock_icon::apply_dock_icon; reached from aiden_desktop::dock_badge::sync_dock_icon (called by App::apply_appearance) reading saved appearance.dock_icon and applying resources/app-icon.png or resources/app-icon-monochrome.png through rune::set_app_icon_choice on windowed macOS builds."
   },
   {
+    "ts": "main/services/download-quarantine.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/src/download_quarantine.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a saved app download carries com.apple.quarantine on macOS",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_mcp::download_quarantine::quarantine_value_matches_macos_format"
+        ]
+      },
+      {
+        "title": "elsewhere, or for a file that is gone, nothing is marked and nothing throws",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "1f575ee2b8130ee448ecd0c319edc1072f05a4bfb60072f170df822cc7500a77"
+    }
+  },
+  {
     "ts": "main/services/inbox-dock-badge.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
@@ -70,10 +282,101 @@
       "rust/crates/aiden-shell-core/tests/parity/inbox_dock_badge.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "1e433cbd4b216caae3ea0c8a91e0b70fcc8adc12aae20564e912f59ff6800f9d"
+      "commit": "c99113fb02",
+      "sha256": "2c3c8141cc68ffc0dec16429cfc5a367f86fe3605f48cb6601ecc51d7d08aeb5"
     },
     "reason": "Reached by aiden_desktop::dock_badge::sync_inbox (App::sync) via aiden_shell_core::dock_badge::{InboxBadgeDriver, inbox_badge_count}; uses app.read_marks.store (chat-read-markers.json), last_assistant_at/sequence/failed, live approvals/questions, and detached approvals; reaches macOS Dock tile via RuneBadgeSurface -> WindowHandle::set_taskbar (packaged only; Linux no-op). Gated by Inbox view and dockBadge switch. Remaining later-milestone inputs: Bots (v0.5) and paired-host feeds."
+  },
+  {
+    "ts": "main/services/linux-background-tray.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/linux_window_controls/background_tray.rs",
+      "rust/crates/aiden-shell-core/src/linux_background_tray.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Linux background tray degrades safely when tray creation throws in headless environments",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "3085625708d2b8bcb1abbdbd9476723f3dad259b1f885f068f759a1a3d17829a"
+    }
+  },
+  {
+    "ts": "main/services/reveal-in-folder.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/reveal_in_folder.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "non-Linux platforms call showItemInFolder directly without probing D-Bus",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::parity::reveal_in_folder::dbus_file_manager_probe_detects_owned_activatable_and_missing_services_across_both_clients"
+        ]
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "a8f0d6796276347e8cd9bec14bf1b6ac4354fff6197501015341df45ddca7605"
+    }
+  },
+  {
+    "ts": "main/services/system-proposals-tool.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_chat_orchestration::parity::app_tools::system::a_custom_search_address_is_checked_and_never_leaves_this_computer",
+      "aiden_chat_orchestration::parity::app_tools::system::a_ready_update_becomes_a_restart_card_for_that_version",
+      "aiden_chat_orchestration::parity::app_tools::system::a_shortcut_card_names_what_it_displaces_and_stays_on_this_computer",
+      "aiden_chat_orchestration::parity::app_tools::system::spending_cards_keep_what_was_not_mentioned_and_work_from_a_phone"
+    ]
+  },
+  {
+    "ts": "main/services/terminal-panel-tool.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_chat_orchestration::parity::app_tools::utility::the_terminal_tool_never_guesses_which_session_to_type_into_or_close"
+    ]
+  },
+  {
+    "ts": "main/trusted-ipc-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Without a counterpart in Rust: \"default main-window policy rejects untrusted, detached, subframe, and overlay senders before decode and handle\"; \"overlay channels missing from BOT_BUBBLE_OVERLAY_BOT_ARGUMENT and unscoped allowlist fail closed\"; \"overlay-only policy allows trusted bubble overlays and rejects main window and untrusted frames before decode\"; \"decoder helpers support zero-arg, single-arg, pair, and triple tuple channels\"; \"createLazyIpcGroup accepts typed DefinedIpcGroup descriptors and defers loading until first invoke\".",
+    "coveredBy": [
+      "aiden_bot_handlers::parity::bot_bubbles::main_window_and_overlay_share_controls_strangers_get_nothing"
+    ]
   },
   {
     "ts": "main/windows/bot-bubbles-overlay-access.test.ts",
@@ -83,11 +386,24 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "58b900c2dd8b6a2787c94d0424b1daa3d507b916380c6a3ccfef1efd3cd702de"
+      "commit": "c99113fb02",
+      "sha256": "b221ce087274b08dc4657e945e562ae6ec81629ddf34ce81eb48228d18844865"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubbles_overlay_access.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "an unresolvable or null approvalBotId fails closed for overlay approvals",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "every overlay-allowed channel is explicitly mapped and unmapped overlay channels fail closed",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
     ]
   },
   {
@@ -98,8 +414,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "79389510cb59aa8fbfc2a80e9afc9d54ef62a21813df7216ed354a7b04e34bd2"
+      "commit": "c99113fb02",
+      "sha256": "f76c30fa77044a92d7d3a9eebcc5920bf34ee6ea1edc8d487890ffd8a24e5c8f"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubbles_window_core.rs"
@@ -127,8 +443,8 @@
     ],
     "reason": "Ported 100% of 6 TS tests and production design window options/navigation/permission helpers to aiden-design-canvas::canvas_tools::design_window_core",
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "ace7fdcd9a1daec44b73e56ffd7ec0f3c08b736b9319b045e40df2eb1342d229"
+      "commit": "c99113fb02",
+      "sha256": "f95b2a2bdeffd7a0cbec48f835ff962a1805816a03de98ddd35db0b15dd0d59f"
     }
   },
   {
@@ -153,8 +469,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "cbdf9101a315d81cd1dbf0ab118242c4c1ba410d0fea528d30fde6e2dd106b6f"
+      "commit": "c99113fb02",
+      "sha256": "8a97090143d2cba5467ef56c33d36cb9c4eaefaf6d18a907da2c8ccc71af3c5b"
     }
   },
   {
@@ -179,9 +495,31 @@
     ],
     "reason": "All cases pass (aiden-shell-core quick_chat parity). The helpers run in the real secondary Quick Chat Rune window (aiden-desktop quick_chat/window.rs, WindowOptions::launcher_panel()): initial bounds on show, bottom-anchored transition bounds on mode change, hide-mode reset and blur-hide decisions. Deviation: Rune exposes no pointer location, so the work area is the primary display, not the display nearest the cursor.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "dc71c82a2b68009f9c90da01e7737053e39e128e465fea777bc6665f8fa6009a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "13c4183dd3b57c3ff4e2496ba45146bc78d0d95c375687ab0885d359259aeb16"
+    },
+    "excludedCases": [
+      {
+        "title": "applyQuickChatWaylandSize unlocks min/max bounds around setSize so stage transitions never clamp",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shell_core::quick_chat::wayland_tiling_compositors_select_compact_gutter_free_stage_sizes",
+          "aiden_desktop::e2e::floating_chat::e2e_quick_chat_card_is_the_whole_window_on_a_tiling_wayland_desktop"
+        ]
+      },
+      {
+        "title": "quickChatWindowOptions sets stable title, Wayland min/max bounds, and compact stage on Wayland tiling WMs",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shell_core::quick_chat::wayland_tiling_compositors_select_compact_gutter_free_stage_sizes",
+          "aiden_desktop::e2e::floating_chat::e2e_quick_chat_card_is_the_whole_window_on_a_tiling_wayland_desktop"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/bot-bubbles-preload-channels.test.ts",
@@ -201,11 +539,19 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "51b40058f68c5c588f10f4caca5578da66161b3da12bb8dbb8689d652575c881"
+      "commit": "c99113fb02",
+      "sha256": "896d144a31b5eef03564c89197b29284dbc96d3df64427015db84272399d1140"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubble_heads.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "BotBubbleMiniChat and useBotHeadStatus do not re-render on repeated partial text updates",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
     ]
   },
   {
@@ -216,8 +562,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "54131919adcd462b2a4f5644a1bf52c7234678d44d7d6b7f610860756d0d4b2d"
+      "commit": "c99113fb02",
+      "sha256": "42b220b417ca038afa9c6a16d6a623da924f5a377635f92a3724656f3521d091"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/head_layout.rs"
@@ -231,8 +577,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "b6367d182c81913dca872d228e8ad3150eac3accfa2464552421c92685184025"
+      "commit": "c99113fb02",
+      "sha256": "80b52ad465f6fbe314442a54bf220cacb8d60d5d23e7382a80ebe9b95b8ac6c1"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/overlay_transition.rs"
@@ -267,8 +613,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "98a6e1a1cf4e32c0d17c6ff6d0f12b246c20be043e7d38edf5e9a04a9ea646b0"
+      "commit": "c99113fb02",
+      "sha256": "09e659415a3e030c511951e35caca4f1ebce294ad4b8361de6f25adf8a19415d"
     }
   },
   {
@@ -282,8 +628,8 @@
       "rust/features/design-mode/tests/app_chrome/chat_top_bar_design.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "b475f4864fe93fa1f3fe5ba193ea77cc4b2a34eb1a0f4255ed318edc4654e011"
+      "commit": "c99113fb02",
+      "sha256": "0477f12ca55e0bf017b7c15fe6a1e72ff6a7b33680d6ba72bbabfa2afb33fb8d"
     }
   },
   {
@@ -294,13 +640,43 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/command_palette.rs"
+      "rust/apps/aiden-desktop/tests/e2e/command_palette.rs",
+      "rust/apps/aiden-desktop/tests/e2e/command_palette_modes/mod.rs",
+      "rust/apps/aiden-desktop/tests/e2e/singleton/deep_link.rs"
     ],
     "reason": "apps/aiden-desktop/src/command_palette.rs (⌘K / Command Palette… menu item): text-match ranking + highlights in every mode, chat pagination with Show more, 500 ms debounced polite result count settled by command_palette::tick in the app frame tick",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "301d29cb35612e26ba1da8404b7a5a746605a0b2923d6db448fff30bbe88fba0"
-    }
+      "commit": "c99113fb02",
+      "sha256": "28950366b70c7f0fa71e8abd645d7f76db7d26d17525e85c2eee53bd39bcc935"
+    },
+    "excludedCases": [
+      {
+        "title": "chats mode lists regular chats across all workspaces with workspace labels, active-workspace tie-breaking, and deep-link lookup",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::singleton::deep_link::e2e_cross_workspace_chat_search_labels_ranking_filtering_and_pasted_links"
+        ]
+      },
+      {
+        "title": "a long model list paginates at 50 rows and reveals the rest via Show more",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "command palette gates chat and model-info fetches until the matching mode opens and keeps handlers registered while closed",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "useProvidersModelInfo reuses cached descriptor and data when wrapper arrays recreate around unchanged providers",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/environment-panel-focus.test.tsx",
@@ -314,9 +690,23 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "903a0a9f56111f955f61b2e902e9a0775fc903ead366f6184779b7162ebd51cd"
-    }
+      "commit": "c99113fb02",
+      "sha256": "3e2c7ed2b2782a1e495d496d598a3045ff27dcbe0926178e9f154e6305beb60b"
+    },
+    "excludedCases": [
+      {
+        "title": "split environment panel slices isolate contextDetails, dockInset, and guard updates",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "syncSubagents is idempotent when called repeatedly with unchanged owner and snapshots",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/files-panel.test.tsx",
@@ -332,8 +722,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code. The two cases that main added in v0.75.0 (line comments, the coloured preview) run through the app in tests/e2e/environment_tools and are marked rust-only until this checkout has that version of the TS file.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "74cfb2aab8bd562dfba5bf8d9901c1cd8fad30140834c666e884a24f3e21d10e"
+      "commit": "c99113fb02",
+      "sha256": "2b76fd2e0aa9eb92499022c2cb60218362a411aa9c905efcbc10db82833e2810"
     }
   },
   {
@@ -348,8 +738,8 @@
     ],
     "reason": "apps/aiden-desktop/src/view.rs shortcuts_dialog (⌘/ and Help → Keyboard Shortcuts) on the v0.2 surface, Settings → Keyboard shortcuts built-in keys, menu model greying + menu::deliver. Case 1 rebinds Search chats because Find in chat is the later chat-find-bar row; the design-mode case checks the off half in the app and the on half via shortcut_sheet since design mode is v0.6",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "9f5ccc3d11f314181740059e9accc96b694f493f06c174c548b7823cdaf60470"
+      "commit": "c99113fb02",
+      "sha256": "af54c22dda270a748b1fcb7ba5efd58f53550b3fc32d70c76eafe26236f094f8"
     }
   },
   {
@@ -358,18 +748,38 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/git_review/comments.rs",
       "rust/apps/aiden-desktop/tests/e2e/review_links/changes.rs",
       "rust/apps/aiden-desktop/tests/e2e/turn_checkpoints/review_tab.rs",
       "rust/features/transcript/tests/parity/turn_footer.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. Line comments, binary changes and the colours of a file by its name run through the app; the pieces a long diff is drawn in and the kept diffs are rune-kit's DiffView and git_review.rs. The TurnFooter case is in turn_footer.rs, the turn mode of the panel in review_tab.rs, the reviewRequest case in review_links/changes.rs.",
+    "reason": "Line comments, binary changes and the colours of a file by its name run through the app; the pieces a long diff is drawn in and the kept diffs are rune-kit's DiffView and git_review.rs. The TurnFooter case is in turn_footer.rs, the turn mode of the panel in review_tab.rs, the reviewRequest case in review_links/changes.rs.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "8d1ff9e0237a218e0b6d6bac6e10981a87204fe964eac15354d14b240552514f"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "DiffViewer asynchronously highlights diff chunks while preserving markers and screen-reader labels",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "ReviewPanel caches file diffs in React Query across file switches and inactive tab toggles",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "chunkDiffLines splits lines into 50-line chunks and DiffViewer renders chunk wrappers",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/sidebar/inbox-view.test.tsx",
@@ -382,10 +792,18 @@
       "rust/crates/aiden-shell/tests/parity/inbox_view.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "ba15ad517f5b92a489fd3428b7b48fb731cf6e353fb6048202e5781433adf0d4"
+      "commit": "c99113fb02",
+      "sha256": "020ff674190b4af4af902987f7660e3edd47df3028f628a39d9ccfdb0b3e9f8b"
     },
-    "reason": "All 24 cases pass in aiden_shell::inbox_view; rendered directly by aiden_shell::sidebar::sidebar when SidebarView::Inbox is active (status pills, aria-description/tooltip, quick actions, pinned Working shelf, 400 ms Needs-you leave debounce, and InboxViewState freeze)."
+    "reason": "All 24 cases pass in aiden_shell::inbox_view; rendered directly by aiden_shell::sidebar::sidebar when SidebarView::Inbox is active (status pills, aria-description/tooltip, quick actions, pinned Working shelf, 400 ms Needs-you leave debounce, and InboxViewState freeze).",
+    "excludedCases": [
+      {
+        "title": "useFlip skips layout measurements when hover or unchanged re-renders keep the order intact",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/workbench-panel.test.tsx",
@@ -399,8 +817,24 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "08899cd75585c872ec550ea44ab7eccfe5379358653a791488399c339e533c95"
+      "commit": "c99113fb02",
+      "sha256": "953caa8bf75d43fda7b824c8c80acf180926051301b223c358ab591e5fd2c797"
+    }
+  },
+  {
+    "ts": "renderer/components/workspace-terminal-provider.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/terminal/hosting.rs",
+      "rust/apps/aiden-desktop/tests/e2e/updates_ui/terminals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "1b9d9400359d8a8eeac01d989c2a86a249930cde5acca80546bd2924fdf7b0c9"
     }
   },
   {
@@ -415,8 +849,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "3cfa22e5bb04f031dca0154dcc3e28b9277927c5c61fca13d39b825f7bd20a5d"
+      "commit": "c99113fb02",
+      "sha256": "1dd073e34f1a27632422ae28ee0a49c9eeb7d2ed82dee97d968751c7c4c6612f"
     }
   },
   {
@@ -430,8 +864,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_routes.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "c104667ece01b14f561636fd49526068e72bed2d23ecb87b9d8cb245fa4683f6"
+      "commit": "c99113fb02",
+      "sha256": "3c491f0cc097607c8e4f8a6794dbaaa6b0f89e88ec87897902a30902e15deb61"
     }
   },
   {
@@ -445,8 +879,23 @@
       "rust/crates/aiden-shared/tests/parity/bot_sidebar_preferences.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "566b40f96b94fcebb6f771d8905d5d42186281be5989a8e54c7cba011719d062"
+      "commit": "c99113fb02",
+      "sha256": "e9d2b5079af24fb76a5d8aeb3fa9e0ce90776dc6e08a664a357906bbdd42857d"
+    }
+  },
+  {
+    "ts": "renderer/lib/command-palette-chat-search.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/search.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "de787926a6d2fa15341f5228aa42a686b63fb69b4eed73d300cf1b9d7d7c9cc1"
     }
   },
   {
@@ -477,8 +926,8 @@
     ],
     "reason": "aiden_shell_core::command_palette_recent reached by desktop command palette root command execution",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "615efbd65dd7f66d0653a8002b4c4ba35843c4558bae8990930fa17eb5ed2ac2"
+      "commit": "c99113fb02",
+      "sha256": "b3a5bb11abe8062e45433df80696efa658a9cbb15bf230eaf3acde30aaa1175a"
     }
   },
   {
@@ -493,8 +942,8 @@
     ],
     "reason": "aiden_shell_core::command_palette_results reached by desktop command palette ranking and selection reconciliation",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "e4873bd65755df2b03a2eb49dcc3ace1278f85de64935d94b03249046472df96"
+      "commit": "c99113fb02",
+      "sha256": "622756c3d208a64af75972e6027011d4edea5033714e69e9651f4c25595e5b0b"
     }
   },
   {
@@ -508,8 +957,8 @@
       "rust/crates/aiden-devices/tests/parity/lib_device_mini_player_layout.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "6a70f499b2aa33627898417ca527904a47f0e695768a7cad468fb631fdf1319e"
+      "commit": "c99113fb02",
+      "sha256": "40b5bfe1e879ef91df3f37de2c4df1f52478e1587f79dfbe2b1be5a8852cce6c"
     },
     "reason": "All 7 cases pass 1:1 on the real layout; aiden-desktop persists on_mini_player_layout_change through WorkspaceStorage (rust-ui-state.json) and passes the chat area as ui.mini_player_area."
   },
@@ -524,8 +973,8 @@
       "rust/crates/aiden-devices/tests/parity/lib_device_tabs.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "fcd6e8898931d0ddec1e725989740874432018cba7a8ea02be4f928269e8d444"
+      "commit": "c99113fb02",
+      "sha256": "08e5a0c23fea67209ec9effd14ff56896d013ae175a340607ae0c85ed9fbee1b"
     }
   },
   {
@@ -541,8 +990,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "3d0039a9f15dfe58276b075599429152b50cea09f05a9338729a49140c47bd95"
+      "commit": "c99113fb02",
+      "sha256": "2b0c37bf1d33fb1fa16dc1d1852496a289a197fefca184635908bd99b5e3196d"
     }
   },
   {
@@ -557,8 +1006,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "a2ba4f3c9835ad5fe9f66813552cbcabb89e0020a6ffb882d571601e4340529c"
+      "commit": "c99113fb02",
+      "sha256": "a9cb2717e366a4ae84037d6a5f7197372d7e1cf10a1998d8e0448e33dfb47b47"
     }
   },
   {
@@ -572,8 +1021,8 @@
       "rust/crates/aiden-shell-core/tests/parity/inbox_triage.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "9bef8ad6234b531b17fb2f8adc9f957b9340a3d1c61a3be5b15b2d60f68fc244"
+      "commit": "c99113fb02",
+      "sha256": "1392bf1c8413b3be5250947ff5276328a32692d284d01b50037a8e94b508cd0f"
     },
     "reason": "Reached by aiden_shell::sidebar (triage menu/snooze presets) and aiden_desktop::dock_badge via aiden_shell_core::inbox::triage."
   },
@@ -589,9 +1038,19 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "55a042be8fd0ea27cc1600fb8c6048eb2edc57b9cade6229accce8ac6854996e"
+      "commit": "c99113fb02",
+      "sha256": "2e862cacc5cc05a505ff54843388e61c0bf86000ab72c51014294fdb65a5a16a"
     }
+  },
+  {
+    "ts": "renderer/lib/observe-resize.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have."
   },
   {
     "ts": "renderer/lib/quick-view-layout.test.ts",
@@ -605,8 +1064,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "9d2a271e38aa916f5e5f4eb9a71fac80d822c621abd922aafb8c66b412a72369"
+      "commit": "c99113fb02",
+      "sha256": "333000ad1b746317e7797199cffdcadd73b16305cb814ffffb2b02238023bbb9"
     }
   },
   {
@@ -637,8 +1096,8 @@
     ],
     "reason": "aiden_keymap::shortcut_sheet reached by desktop Cmd+/ KeyboardShortcutsDialog",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "15ad1492373fb1204ee152926a583d43fc1ecdb7ad17b06b4c539037d32550d7"
+      "commit": "c99113fb02",
+      "sha256": "665fb630d414c9c9c508fe33f137ebe1549568a0360e88702beafa9c1961850b"
     }
   },
   {
@@ -652,8 +1111,8 @@
       "rust/crates/aiden-shell-core/tests/parity/sidebar_inbox_view.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "60face6b0d96bbd9a588c3fa1abba79182333bd467b072902cd571e576507756"
+      "commit": "c99113fb02",
+      "sha256": "ccc8b9e38f79d266841e2df9f3545c6cc5b010fb1ace8773b6aed4107a33f6c4"
     },
     "reason": "All 23 cases pass in aiden_shell_core::inbox::view; reached by the real sidebar via aiden_shell::sidebar::{compute_inbox_for_sidebar,sync_inbox_view} -> aiden_shell::inbox_view::{InboxViewState::compute,inbox_view_el,inbox_row_el} and aiden_desktop::dock_badge::step_inbox_chat."
   },
@@ -668,10 +1127,20 @@
       "rust/crates/aiden-shell-core/tests/parity/sidebar_inbox.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "7f4ca6042f6057e22a7a5872c0b2470d3debd7f9b35f1073819796c954efc7a7"
+      "commit": "c99113fb02",
+      "sha256": "3c439190b1aeb94c92c82acce560a9293b948ddacf7448a7f3e5d1e5e0ced4c9"
     },
     "reason": "Reached by aiden_shell::sidebar and aiden_shell::inbox_view via aiden_shell_core::inbox::organize."
+  },
+  {
+    "ts": "renderer/lib/use-chat-activity.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have."
   },
   {
     "ts": "renderer/lib/use-inbox-triage.test.tsx",
@@ -684,10 +1153,20 @@
       "rust/crates/aiden-shell-core/tests/parity/use_inbox_triage.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "3ec1040cf9df383609022192816cec3bc01f4c3955d4c62381b329cbf99b4b19"
+      "commit": "c99113fb02",
+      "sha256": "b72e9efe2783ebf9d13dc87f4aae8aed4787b3d48a03ac4eabafae27f1e039e1"
     },
     "reason": "Reached by aiden_desktop::dock_badge::{apply_triage, undo_triage} via aiden_shell_core::inbox::InboxTriageController."
+  },
+  {
+    "ts": "renderer/lib/use-stable-callback.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have."
   },
   {
     "ts": "renderer/pill-preload-channels.test.ts",
@@ -711,8 +1190,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2807f3daa86e181d7644c2c067951afaed173ff7995aaf7c06a80192007f6e2a"
+      "commit": "c99113fb02",
+      "sha256": "621309cfc8cb376ac20d1da031a27f731d74e5f11d7ffab0f6b858c181752647"
     }
   },
   {
@@ -727,8 +1206,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "dfca2a43386f1977a6978554dfff8d978e56804bdefb36cbb2aa9562e86b7ccd"
+      "commit": "c99113fb02",
+      "sha256": "5dd61c3eb7bdbfa546927b32c748d83fbce8fb01cf8109c81a79d61fbb44ac58"
     }
   },
   {
@@ -742,8 +1221,8 @@
       "rust/features/voice/tests/parity/pill_error_notice.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "6fff9ff35dd5a6cd7ff20deab48da54ef07b15b997186a7932a2035f2204e3fe"
+      "commit": "c99113fb02",
+      "sha256": "50ee12efb80b5f7faf0ab50755f790fb3b16264aa0554668e535b9f02f055fb2"
     },
     "reason": "R-voice2: all 3 cases 1:1 against aiden_feature_voice::pill::dictation_pill (error reason, Saved to History line, icon Retry/Dismiss buttons). Reached: apps/aiden-desktop/src/dictation.rs apply_effects sets pill.saved_to_history and the pill window renders dictation_pill."
   },
@@ -769,9 +1248,40 @@
     ],
     "reason": "All 13 cases pass (rust/apps/aiden-desktop/tests/parity/floating_chat_app.rs, plus Rust regressions for the queued follow-up drain and Stop restoring only the first queued follow-up). The app reaches the state machine through QuickChatWindow, its own secondary Rune window over the main App's ChatStore, config stores and single desktop turn runner (quick_chat/window.rs QuickChatBridge).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "b8e9154386377e2f3ce61478f8872ecc23daff35cf083ffd6c25ae1a2788cbdd"
-    }
+      "commit": "c99113fb02",
+      "sha256": "0d72463ed9a607c334690a83a000f72f632d3698b3a79b11f7a5f6e9c056bbfa"
+    },
+    "excludedCases": [
+      {
+        "title": "chat:done with matching settlement delta merges in place without calling chats:get",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_host::parity::run_event_projection::chat_done_accepts_constant_size_delta_settlements_without_full_chat_payload"
+        ]
+      },
+      {
+        "title": "compactStage omits the outer transparent shadow gutter on Wayland tiling WMs",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::floating_chat::e2e_quick_chat_card_is_the_whole_window_on_a_tiling_wayland_desktop"
+        ]
+      },
+      {
+        "title": "FloatingChatApp and FloatingComposer do not re-render across repeated onDelta and onReasoningDelta frames",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "FloatingChatApp retains visible reply text when delta settlement rejects and fallback chats:get fails",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/shared/command-reading.test.ts",
@@ -785,8 +1295,8 @@
     ],
     "reason": "Port passes 21/21; the desktop approval path is the caller: ServiceHooks emits ApprovalPrompt.reading from ApprovalPolicy::command_reading (aiden-chat-orchestration/src/service.rs), the desktop AskPolicy builds it with aiden_shared::command_reading::command_reading_for_call from the chat workspace + HOME (turns/tools.rs), and the card re-validates it with the shared parse_command_reading (aiden-approvals/src/card_model.rs, which no longer keeps its own copies).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "10551e2dcfd663dd36bd36a71d950d5d1c951eb6c490ab77a5327901c1f6c297"
+      "commit": "c99113fb02",
+      "sha256": "5cd90de3d3cdfc663e8f7236b1df9bb0555641993608d93d3925ee313757e020"
     }
   },
   {
@@ -819,8 +1329,8 @@
     ],
     "reason": "3/3 cases. turns/tools.rs registers app_controls::build_app_control_tools for every desktop turn: inert in-chat settings cards save without inference, aiden_set_preference checks the revision and refuses models no provider lists, aiden_open reaches the 31 places of aiden_shared::app_destinations, aiden_help answers from aiden-settings-service resources/aiden-help.json. The cards are saved on the reply (appPanels) and drawn from it. The Appearance details card, the one-click card and a card asked for again after its chat moved have Rust-only cases in the same file; a card on a paired phone has one in remote_desktop_workspace.rs.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "6bfc25a2e2257db957b40f646e234285200e6d83b60e508e04fa95574436fc2c"
+      "commit": "c99113fb02",
+      "sha256": "dff4a4c0c50a0e0d4c251fe68f315aaacc5b8b9738acb5f00fa8745b7d59bbfa"
     }
   },
   {
@@ -835,8 +1345,8 @@
     ],
     "reason": "16/16 cases: the 12 top-bar cases plus the four managed-worktree draft cases (New worktree send and run there, the failed send waiting for Retry/Cancel/Run in this checkout even after leaving, Retry creating the worktree and starting the reply, and ⌥↵ in New chat in… opening the draft with New worktree selected).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "8852f4bd38f30a43f989288f3c102bcbd4adac600c6c2f04797e3e4e0e176e25"
+      "commit": "c99113fb02",
+      "sha256": "b71f447557f1df42a964308182bae138d9fe26d41a69cc1e94633534f1ccb165"
     }
   },
   {
@@ -851,8 +1361,8 @@
     ],
     "reason": "7/7 cases. environment_ui.rs (mounted by view.rs) owns Quick View/tools surfaces, focus hand-off to tabs and back to the opening row/toggle, stacked placement under 1000px, git-busy disabling, branch search create-from-text. Known debt: environment_panel.rs (workspace-panel row) still draws a second Environment panel and toggle; the two need merging.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "28f8d367dd9125edff902db9e39b0bb4ce5e0de8f1427b6fe25a4aba3dc6768f"
+      "commit": "c99113fb02",
+      "sha256": "2aee8d73af7814e3558d6779e8b809a51ad77ba80119d6e0c5eba1bcf621847e"
     }
   },
   {
@@ -867,8 +1377,8 @@
     ],
     "reason": "Both cases pass in rust/apps/aiden-desktop/tests/e2e/floating_chat.rs through the real secondary Quick Chat window (aiden-e2e AppHarness.quick_chat), typing + Enter, with the light+dark a11y audit on that window and the button-squircle check; screenshots are artifacts only. quickChat:toggle is quick_chat::toggle (the global quickChat.toggle handler; headless AppHarness registers no OS shortcut).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "6e6c706b1a62fee470bc2b3e8fdb2e84de0e0c9bd0d7f53a7f310dd0a7022360"
+      "commit": "c99113fb02",
+      "sha256": "e156929343a89a9a6ae63d6ba4b5c6c37ff98900892bea3f949e025255e962b4"
     }
   },
   {
@@ -882,8 +1392,8 @@
       "rust/apps/aiden-desktop/tests/e2e/inbox_sidebar.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "2f766573d6296a0da82db345abbbab825cf4953fc906b50762b8255d1df156cc"
+      "commit": "c99113fb02",
+      "sha256": "90e292e2dbfdcdc0ebfee24bd1ad85860ceb2fc8956a91e877f60d32eb082a3d"
     },
     "reason": "All 5 v0.2 cases pass 3x through the real app: aiden_shell::inbox_view in the sidebar, chats:pendingAttention (App::pending_attention / dismiss_detached_attention) for Approval/Unavailable rows, detach-on-leave (ApprovalDecision::Detached), loopback paired-phone approval via POST /chats/{id}/turns, Cmd+1 + Deny focus, chat-triage.json Snooze/Mark done, Settings Appearance + Organize + dockBadge. TS schedule_task becomes write_file/run_command (Scheduled is not in v0.2). Bots case excluded to v0.5."
   },
@@ -899,8 +1409,8 @@
     ],
     "reason": "4/4 cases ported. Linux title bar only (view.rs draws aiden_shell::window_controls under WindowChrome::Aiden resolved at launch, app:window-state drives Maximize/Restore and full screen, Settings → Appearance Use system title bar applies on relaunch). Setup hit-tests the window controls over the onboarding usage-data What’s sent sheet (UsageDataSheetLink layer=\"onboarding\", live analytics registry, no network), as TS does.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "477a048512fe7aa3876f4ab514ca32f268b5fd276ef24aa90b4cabe990f6facd"
+      "commit": "c99113fb02",
+      "sha256": "46f7af6d5ffc031dbc143a83183987718cec8006863266e327d04d7f86f49a7d"
     }
   }
 ]

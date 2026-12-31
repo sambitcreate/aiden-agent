@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import * as React from "react";
 import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppCapabilitiesProvider, type AppCapabilities } from "../../lib/app-capabilities";
 import { CommandSystemProvider } from "../../lib/command-system";
-import { BotChatRoute } from "../bot-chat-route";
 import { RoutedBotPanelProvider } from "./bot-panel-context";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { BotChatRoute } = await import("../bot-chat-route");
 import {
   createMemoryHistory,
   createRootRoute,
@@ -75,10 +85,7 @@ export async function mountWithBotRouter(
   return { router: harness.router, queryClient: harness.queryClient };
 }
 
-function createBotRouterHarness(
-  children: React.ReactNode,
-  options: BotRouterOptions = {},
-) {
+function createBotRouterHarness(children: React.ReactNode, options: BotRouterOptions = {}) {
   const queryClient = options.queryClient ?? createBotTestQueryClient();
   // As in the app: the Bot panel's state outlives route changes, and a sidebar
   // (when a test passes one) stays mounted beside the routed page.
@@ -113,7 +120,9 @@ function createBotRouterHarness(
     queryClient,
     router,
     element: options.capabilities ? (
-      <AppCapabilitiesProvider capabilities={options.capabilities}>{routed}</AppCapabilitiesProvider>
+      <AppCapabilitiesProvider capabilities={options.capabilities}>
+        {routed}
+      </AppCapabilitiesProvider>
     ) : (
       routed
     ),

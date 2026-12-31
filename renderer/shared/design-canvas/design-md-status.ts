@@ -21,5 +21,7 @@ export const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
 
 /** The words for `status`, or undefined for `ok` and for a status this build doesn't know. */
 export function designMdStatusWords(status: string): string | undefined {
-  return Object.prototype.hasOwnProperty.call(STATUS_WORDS, status) ? STATUS_WORDS[status] : undefined;
+  return Object.prototype.hasOwnProperty.call(STATUS_WORDS, status)
+    ? STATUS_WORDS[status]
+    : undefined;
 }

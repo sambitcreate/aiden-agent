@@ -10,8 +10,8 @@
       "rust/crates/aiden-acp/tests/parity/activity.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "0bd1fa8afb9ceab7853b7745c0d8f90509d141f9301d99612ac3323a77e896a0"
+      "commit": "c99113fb02",
+      "sha256": "71ce36696a7c07ba98bb9ad75e3ef86b282aff6a29cd411bd07430709ba0f965"
     },
     "reason": "O-subtools3 2026-12-12: the bounded-payload case measures live heap retention of raw_input/raw_output and diffs in a separate child process (counting allocator; TS: a separate V8 heap)."
   },
@@ -26,8 +26,8 @@
       "rust/crates/aiden-acp/tests/parity/client_files.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "80308501526ab29a92a67909bf9e05637addc06b6509c35841881a2ea55f1570"
+      "commit": "c99113fb02",
+      "sha256": "10f360d942e68f0e0991b03df61be75fecb466738f1d5cc3fd2636672eb8aaac"
     }
   },
   {
@@ -42,10 +42,61 @@
       "rust/apps/aiden-desktop/tests/parity/acp_generation_host_feed.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "4e76cb831821604a34ee1737bc77060994e982fea4740abc8df3550a04297360"
+      "commit": "c99113fb02",
+      "sha256": "e4ec2a967b809fe47ca7b14db6ea99d509df0b38af2b2c504a8856cb104655a0"
     },
     "reason": "All cases ported and green: the two Stop/detach cases render the finished timeline through the real activity feed (aiden_feature_transcript::activity_feed FeedModel view, mounted headless) in aiden-desktop; confined agent file writes report ProducedFile provenance and assert aiden_design_canvas::canvas_store::written_pages::written_page_path in aiden-acp. Production: DesktopAcpBridge::stream builds this host for every Antigravity turn."
+  },
+  {
+    "ts": "main/services/acp/generative-ui-bridge.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/visuals/turns.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "with inline visuals On request, an agent harness turn without /visualize is refused the visual",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::visuals::turns::with_visuals_on_request_only_a_visualize_turn_draws"
+        ]
+      },
+      {
+        "title": "an agent harness draws with Aiden's native components through render_ui",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "an agent harness previews the visual it drew and gets the picture back through the bridge",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "without the harness preload a visual tool only loaded later never reaches an agent that lists tools once",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "the bridge accepts the largest inline visual and answers a body over its limit with a 413",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "past the bridge's 64-tool cap, the visual tools are still offered and the rest are reported",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "db7e0fd66ab80c5248db84c71eae4cbda1653a309dad537ab59982fc0c6ae063"
+    }
   },
   {
     "ts": "main/services/acp/infrastructure.test.ts",
@@ -59,10 +110,36 @@
       "rust/crates/aiden-acp/tests/parity/crash_cause.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "412b015d7f83b1e0101e7eb683869fc89d05126b67bf79072c23d3dc2b5bfa32"
+      "commit": "c99113fb02",
+      "sha256": "b3b0fe23f0be892b3260a8d53bd40f783bc1ade0860c05b3dd51a907303905ce"
     },
-    "reason": "O-subtools3 2026-12-12: kill-on-exit goes through the production exit-hook reaper (fake agent exits via std::process::exit, with no close or Drop). Finished-request retention is measured as live heap in a child process. The device_open schema is spelled out byte-for-byte from device-tools.ts because device tools are v0.5."
+    "reason": "O-subtools3 2026-12-12: kill-on-exit goes through the production exit-hook reaper (fake agent exits via std::process::exit, with no close or Drop). Finished-request retention is measured as live heap in a child process. The device_open schema is spelled out byte-for-byte from device-tools.ts because device tools are v0.5.",
+    "excludedCases": [
+      {
+        "title": "the tool bridge aborts onCall on client disconnect and ignores closed responses",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_acp::parity::bridge_disconnect::the_tool_bridge_drops_a_call_whose_client_closes_and_serves_the_next_one"
+        ]
+      },
+      {
+        "title": "the tool bridge returns application/json responses and does not abort on normal completion",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_acp::parity::bridge_disconnect::the_tool_bridge_answers_in_json_and_drops_no_finished_call"
+        ]
+      },
+      {
+        "title": "AcpProcess settles exited when a redaction error occurs on stderr",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/acp/installer.test.ts",
@@ -76,8 +153,8 @@
     ],
     "reason": "Reached from Settings → Providers → Google Antigravity → Install (AntigravityService::install after ready()/load, streamed download, live ACP initialize validation, macOS quarantine removal; R-subtools).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "68499ac8e1f5d76d9875a3a077d10cded7f4b8a6d6b083917842d80dc15a5e10"
+      "commit": "c99113fb02",
+      "sha256": "442c6ddd1e069413d727770a7069d68035a717c7c09362011b0d5281ebce20ae"
     }
   },
   {
@@ -91,8 +168,8 @@
       "rust/crates/aiden-acp/tests/parity/launcher.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ea9439a1bb7b611eb334c1ba7215ab3502ecaeeeece54346c728a5f2bed51600"
+      "commit": "c99113fb02",
+      "sha256": "e517c44fe1dd055659a4498223d61430a723809e0d9f257b9c0e919af7034340"
     },
     "reason": "O-subtools3 2026-12-12: launch() takes and returns its installer lease (AcpRuntimeInstaller::lease_count); launch_with(Some(lease)) is used only where TS passes a validation lease override."
   },
@@ -107,8 +184,8 @@
       "rust/crates/aiden-acp/tests/parity/permissions.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "89bf67a3a5e2e10fe9a6cea74a495ba0fd430599bacd598ba161e1e68c9471dc"
+      "commit": "c99113fb02",
+      "sha256": "60aace2b916b7b9bd80844005bf277d019aa6a1756669d3c880cb14dbf6d1773"
     }
   },
   {
@@ -122,9 +199,16 @@
       "rust/crates/aiden-acp/tests/parity/prompt.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "670f730e5e21c87116d1d79d0b24d86106d3666aa88043c70e3e8d2eadecc87e"
-    }
+      "commit": "c99113fb02",
+      "sha256": "72839831b9e79588835ea4b229ebdb532e31137fe0f7b7587ae8afd6aa82c178"
+    },
+    "excludedCases": [
+      {
+        "title": "a note Aiden adds after the person's message travels with it as the new input, not as history",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/acp/provider.test.ts",
@@ -137,8 +221,8 @@
       "rust/crates/aiden-acp/tests/parity/provider.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "411c3e3a620e0fb5c3465141e9ce17f60e8e83f0300ba7d413b2e4050e19f2b7"
+      "commit": "c99113fb02",
+      "sha256": "c539d23c3a1b87b47c92bedb7a3c31342e0e5119c55ec36e5c15b5ca86da63f2"
     },
     "reason": "O-subtools4 2026-12-12: 4/4 cases 1:1 through Pi registry PiModelsRegistry with InMemoryCredentialStore + an in-memory models store (TS createModels/InMemory*): checkAuth, getAvailable, refresh({allowNetwork, providers, force}) and the persisted entry all go through aiden_acp::provider::AcpCatalogProvider (the CatalogProvider adapter: OAuth marker auth, refreshModels with publish update/persist). Desktop registers it in ProviderServices.pi_models when antigravityEnabled (registerDesktopHarnessProviders), sign-in commits the marker to Pi credentials and refreshes through refresher.refresh_builtin_catalogs, sign-out deletes the marker; e2e acp_chat asserts the marker and the registry catalog."
   },
@@ -154,10 +238,30 @@
       "rust/crates/aiden-acp/tests/parity/bridge_disconnect.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "4545c17bf014975e915ffd02b5d6baaaa727d645741b1f8eee2f701b1de395c5"
+      "commit": "c99113fb02",
+      "sha256": "f46fa35cd30cf8ef46ea4fc0ae065f2d0f2a775b8b23ec123e0ea22b213da4d8"
     },
-    "reason": "All cases ported and green against the production AcpHarnessRuntime (heap retention measured in a child). The 300-diff case asserts the Remote journal (aiden_remote_host StreamService chat:timeline events) as TS does, and the desktop mirrors an ACP turn timeline into a paired phone stream (DesktopAcpBridge.remote_mirror -> DesktopRemoteMirror::publish_generation). The symlinked-roots case asserts both producedFile provenance and aiden_design_canvas::canvas_store::written_pages::pages_written_in_chat."
+    "reason": "All cases ported and green against the production AcpHarnessRuntime (heap retention measured in a child). The 300-diff case asserts the Remote journal (aiden_remote_host StreamService chat:timeline events) as TS does, and the desktop mirrors an ACP turn timeline into a paired phone stream (DesktopAcpBridge.remote_mirror -> DesktopRemoteMirror::publish_generation). The symlinked-roots case asserts both producedFile provenance and aiden_design_canvas::canvas_store::written_pages::pages_written_in_chat.",
+    "excludedCases": [
+      {
+        "title": "a crashed agent surfaces prioritized redacted stderr cause and recovers on the next turn",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_acp::parity::crash_cause::a_crashed_agent_shows_the_cause_and_recovers_on_the_next_turn"
+        ]
+      },
+      {
+        "title": "a crashed agent with empty stderr keeps the concise exit-code message",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_acp::parity::crash_cause::a_crashed_agent_without_error_output_shows_only_its_exit_code"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/acp/scratch-directory.test.ts",
@@ -170,8 +274,8 @@
       "rust/crates/aiden-acp/tests/parity/scratch_directory.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ae9485c9a8b08dacfac0ec2a1f985a77ad4329db7e6efd07ede38eea82d4c3a4"
+      "commit": "c99113fb02",
+      "sha256": "30f851957c3dce3ba7df9a25125c47728eef834efd35e8d8d3d25d9c8a87bfb7"
     }
   },
   {
@@ -187,8 +291,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_child_harness_compat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "bf9c89c87f2630d5bd36ed978b37f841c2877f51cc0ba96cf624513f30b90c0f"
+      "commit": "c99113fb02",
+      "sha256": "fb3c1c38571235c13da597d2780c9fe366d4f8fa5b6b98583cfdb7f2db6aba70"
     },
     "reason": "Fix-sub 2026-12-14 (corrects Gate-sub-j): 41/41 TS titles 1:1. The report-budget cases now run on run_subagent_child_session, the loop the app runs (report_budget_session_fixture), which reserves the report turn on max_turns-1, tool calls (64 or the authority budget), token pressure (tree tokens / task count) and the Bot deadline, and stops on the token allowance and tool-call limit (each test red against the old prepare_next_turn). Gaps: background runs get no token allowance yet (TS cumulativeTokenBudget(contextWindow)); onSafeBoundary ordering has no Rust hook. The three child-harness cases stay in subagent_child_harness_compat.rs."
   },
@@ -203,8 +307,8 @@
       "rust/crates/aiden-subagents/tests/parity/approval_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ccdf96123fbe3304c445d61159704d9e4f920793638febd102fc825b4fdd54f4"
+      "commit": "c99113fb02",
+      "sha256": "db20d0a44109a887fddc1e33e1a439970ffed7201e672988d66fea9c65a20a5f"
     },
     "reason": "Gate-sub-a 2026-12-14: 12/12 TS cases, one /// ts: test each (the low-count cases assert JS proxy/accessor behaviour, which has no Rust equivalent). App path: subagent_tools.rs keeps one SubagentApprovalLedgerV2 (approval_ledger), shared by the workspace-write broker (subagent_tools.rs:899), the shell and MCP-mutation brokers (subagents_ui.rs) and the new outbound broker (create_outbound_approval_broker), all of which the subagent_supervisor_bridge.rs build_executors child path builds."
   },
@@ -219,10 +323,22 @@
       "rust/crates/aiden-subagents/tests/parity/authority_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "727ccaa54eee0b6bf52de185cd456b80c50d37a0da94536b08da7e53179136c0"
+      "commit": "c99113fb02",
+      "sha256": "28d745cafb1f478cb779a519ec332aae520976265ea3b6867b57c78e65ebe368"
     },
-    "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: background host foreground_retry/retry_resume and foreground_persistence mint with create_subagent_authority_v2/resolve_subagent_capabilities_v2. subagent_supervisor_bridge.rs mint_authority (from prepare_run_v2) resolves requested caps against the turn's MCP inventory. nesting_core reaches subagent_capabilities_are_subset_v2, and mcp/read.rs reaches the connection fingerprint. parse_subagent_launch_request_v2, intersect_subagent_budgets_v2 and assert_subagent_launch_rollout_v2 are TS-test-only exports in TS too."
+    "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: background host foreground_retry/retry_resume and foreground_persistence mint with create_subagent_authority_v2/resolve_subagent_capabilities_v2. subagent_supervisor_bridge.rs mint_authority (from prepare_run_v2) resolves requested caps against the turn's MCP inventory. nesting_core reaches subagent_capabilities_are_subset_v2, and mcp/read.rs reaches the connection fingerprint. parse_subagent_launch_request_v2, intersect_subagent_budgets_v2 and assert_subagent_launch_rollout_v2 are TS-test-only exports in TS too.",
+    "excludedCases": [
+      {
+        "title": "parseSubagentAuthorityV2 accepts valid depth-1 and depth-2 authorities and deep-freezes them",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "parseSubagentAuthorityV2 rejects wrong version, extra keys, inherited keys, and own parentRunId: undefined",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/background-lifecycle-v2.test.ts",
@@ -235,8 +351,8 @@
       "rust/crates/aiden-subagents/tests/parity/background_lifecycle_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "774438cd9385762be1e85c845f2fc280e31ad02a9f7d8062e42dd84bad30a8a8"
+      "commit": "c99113fb02",
+      "sha256": "dab51226c3815c94b1372fd5cc02190eed902cb4ed894e355631c7145cfdbe55"
     },
     "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: subagent_background_host.rs builds BackgroundSubagentLifecycleV2::new for every background launch (the supervisor's default execution) and install_background_control registers it with SubagentControlMainV2; e2e subagent_background covers the live pill, sidebar and Stop all."
   },
@@ -251,8 +367,8 @@
       "rust/crates/aiden-subagents/tests/parity/background_subagent_coordinator_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "a68e61904b15e0d182eefffb58745b407dccc232a2ae894495f19a936e6aafdd"
+      "commit": "c99113fb02",
+      "sha256": "57aa3bc4df3721f8d8e9e58b91876727f18e7312f4abd47bbd26fe7fe496ae63"
     },
     "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: subagent_background_host.rs BackgroundSubagentCoordinatorV2::new drives every background run (launch, steer via control_steer, retry/detach via control_retry/control_detach from subagents_ui.rs manage_rerun/manage_steer); e2e subagent_background and subagent_helper_chat cover it."
   },
@@ -268,8 +384,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/background_subagent_bridge_management.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "f3d6266b2d369c06d16a3d38f4058f670437609c7559e1254b3b1bd542aeb3e6"
+      "commit": "c99113fb02",
+      "sha256": "f4b9b1f45863b9b17e47a5f3fb68c40bdfd2b273fb80799cab058e997540a6e5"
     }
   },
   {
@@ -285,10 +401,17 @@
       "rust/crates/aiden-subagent-tools/tests/parity/background_subagent_runtime_worktree.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "e2cf8dd7b7735f0c6c07e9d5eb45e9908e5d3453720b60c1d3ff79e464fdebdc"
+      "commit": "c99113fb02",
+      "sha256": "211fb699fa61ec0590ad1fd68fe39fd6f9498afdb9cc7829f47b3feb81d328c8"
     },
-    "reason": "Gate-sub-d 2026-12-14: All TS cases 1:1 and passing. Ancestor-worktree scoping is ported in aiden-subagent-tools background/worktree_control.rs (read_background_worktree_diff / discard_background_worktree over worktreeOwnerRunId, BackgroundSubagentLifecycleV2::mark_worktree_discarded CAS) and the helper chat's View changes / Discard route background runs through DesktopBackgroundHost::read_worktree_diff/discard_worktree. The Full-mode re-run permission-drop case now drives the real write broker from the launched plan (prepares while Full, blocks after the live drop); the re-run/detach/retry approval ledgers use the injected clock (TS new SubagentApprovalLedgerV2(now))."
+    "reason": "Gate-sub-d 2026-12-14: All TS cases 1:1 and passing. Ancestor-worktree scoping is ported in aiden-subagent-tools background/worktree_control.rs (read_background_worktree_diff / discard_background_worktree over worktreeOwnerRunId, BackgroundSubagentLifecycleV2::mark_worktree_discarded CAS) and the helper chat's View changes / Discard route background runs through DesktopBackgroundHost::read_worktree_diff/discard_worktree. The Full-mode re-run permission-drop case now drives the real write broker from the launched plan (prepares while Full, blocks after the live drop); the re-run/detach/retry approval ledgers use the injected clock (TS new SubagentApprovalLedgerV2(now)).",
+    "excludedCases": [
+      {
+        "title": "createBackgroundSubagentReadinessGate retries startup reconciliation after a transient failure and runs once after success",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/capability-profile.test.ts",
@@ -301,8 +424,8 @@
       "rust/crates/aiden-subagents/tests/parity/capability_profile.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8dcfad1f855b231ffe7c72dd39d09a2d83d9fdb2255e43fc4a7d9be4fd4d3110"
+      "commit": "c99113fb02",
+      "sha256": "2b718e9404e3d9105b0ca5aab671ac396ba968712c16d1e96bf85dcaa80838b0"
     },
     "reason": "Gate-sub-a 2026-12-14: 8/8 TS cases, one /// ts: test each. App path: subagent_supervisor_bridge.rs run_child passes the task role into child_runtime BuildProductionChildToolsInput.role. child_runtime then mounts read tools through capability_profile::assemble_agent_tools_for_mode (subagent mode, no ambient MCP/web/skills reads), which calls build_subagent_capability_tools (permission x role x inherited read ceiling). This matches TS assembleAgentTools({mode:'subagent', capabilityProfile})."
   },
@@ -334,8 +457,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/forked_context_cached_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "19cc7f1fd37f9b7fac411f1c02b0597d4e5fa8053d39384992a7e0ee424013e9"
+      "commit": "c99113fb02",
+      "sha256": "09ea9016f3674b7fc95d07b7402d240f07faf437609ff648d10b1a6214c9c01a"
     }
   },
   {
@@ -350,8 +473,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/forked_context_pruned_retry.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8998341fb97ad9a26f34bc93c63abf0a427779aaa31ce81e1399ac3666eadd3b"
+      "commit": "c99113fb02",
+      "sha256": "52b3a8f1aa51f43ce0bab1a60338c055d252db6969e7b27253d861e8b0f0bd0d"
     },
     "reason": "Gate-sub-d 2026-12-14: All TS cases 1:1 and passing. The retry case drives the real SubagentRetryPreparationAdapterV2 (aiden-subagent-tools forked_context_pruned_retry.rs): with_pruned_fork_retry writes the overflow sidecar for the retried runId before the first upsert and removes it when that upsert fails; the desktop installs the adapter with with_pruned_fork_retry(userData, fork mode) in DesktopBackgroundHost::install_controls, reached by Run again (e2e stop + retry). Projection, budgets, sidecar write/purge stay wired as before (new_supervisor with_fork_overflow_profile_root, delete_chat_fork_overflows)."
   },
@@ -366,8 +489,8 @@
       "rust/crates/aiden-subagents/tests/parity/forked_context_supervisor.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6cf277d088c034c5ca114b6c058466d2baeea2c11048ea9a2f1556607d7cdaa7"
+      "commit": "c99113fb02",
+      "sha256": "d1992be276f221f58852139a6802b075fcfec6e57834bfd7744712465c7fabdf"
     },
     "reason": "Gate-sub-a 2026-12-14: 8/8 TS cases, each on its own /// ts: test with the TS assertions. App path: subagent_supervisor_bridge.rs new_supervisor/generation_supervisor build the SubagentSupervisor that runs every subagent tool call; context=fork launches capture through DesktopSupervisorHooks::load_persisted_chat_messages_for_fork (workspace-owned, V2-only), before sibling launch and projection."
   },
@@ -383,8 +506,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/forked_context_child_compaction.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "b43da4cb3ab71504af7b9475d78a317593171dc042d79c9d4fb89ad5e7151ab0"
+      "commit": "c99113fb02",
+      "sha256": "25768ce461bca9f066df6090a6da0347a9486be40bd5713c27988d9eafee78f8"
     }
   },
   {
@@ -430,8 +553,8 @@
       "rust/crates/aiden-subagents/tests/parity/outbound_approval_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "9f61f818994f0cb81f2b181acacc69ef720c4d84607f38834c5da3911c2dd2d0"
+      "commit": "c99113fb02",
+      "sha256": "13b1cff070c76ffe93791a8129dbb45ae0da9cfc584e00a3e057dacae94e607a"
     },
     "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: subagent_supervisor_bridge.rs build_executors creates a SubagentOutboundApprovalBrokerV2 per child (subagent_tools.rs create_outbound_approval_broker, shared approval ledger, desktop approval cards via outbound_approval_callback) with bindings for web_search plus every granted MCP read tool. The composite BrokerWriteHook runs its before_tool_call, and the web/MCP executors consume a one-shot grant or fail closed ('Subagent outbound approval is unavailable.'). e2e subagent_outbound_approval covers the deny and allow-once card flows."
   },
@@ -446,8 +569,8 @@
       "rust/crates/aiden-subagents/tests/parity/request_capabilities_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "e48aca5d8786a4e6901bb3453a351a67fba7096684c1353452c84737886751e8"
+      "commit": "c99113fb02",
+      "sha256": "27620844e6b991d4d9840041b8d9c8efac8f44af1814798db4394f31b425e68c"
     },
     "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: subagents_ui.rs build_tool discovers the turn's child MCP inventory (subagent_tools.rs discover_subagent_mcp_inventory: V2 store, child-MCP rollout, attended chats only, workspace disabledMcpServerIds) and declares it via project_requestable_subagent_mcp_inventory_v2 (+ the mutation projection under its rollout). Requested caps resolve against that inventory in subagent_supervisor_bridge.rs mint_authority (foreground) and in subagent_background_host.rs launch authority (background), which matches TS resolveRequestedSubagentCapabilitiesV2."
   },
@@ -463,8 +586,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_acceptance_gate.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "b9a01a24433f23633d06f31760162738d0f94b807741945219822f11c19ca3b8"
+      "commit": "c99113fb02",
+      "sha256": "b32dffd51deeed08e0902130385bdb511ac4e1690977d3db33c793f347af97c7"
     },
     "reason": "O-subcore10 2026-12-14: 9/9 TS cases, one /// ts: test each. Parse/policy, host verify gate, reviewer, V2 snapshot/store, foreground checked attestation, background acceptance-before-finalize in aiden-subagents/aiden-subagent-tools parity; Round 2 security (live runtime revocation mid-approval) and Round 2 blast-radius (real SubagentSupervisor + SubagentForegroundPersistenceV2 manifest JSON host_gate persistence with acceptancePolicyDigest, attestation prompt, rejected outputSchema suppression, foreground retry fail-closed) in aiden-subagent-tools subagent_acceptance_gate.rs. Real in the app: the desktop SubagentSupervisor computes acceptanceAttestationRequired (TS formula), installs the host verifier, read-only reviewer and awaited acceptance-record persistence (the gate now awaits recordAcceptance like TS, so a run never settles before its record is saved), records verifying milestone/acceptance/watchdog progress on the published snapshot, and writes acceptancePolicyDigest into the foreground manifest; the background driver runs the same gate before WorktreeFinalizingDriver (e2e background_implementer_acceptance_runs_the_verify_command_and_settles_accepted, background_verify_command_under_ask_waits_in_needs_attention_for_its_card). One condensed unlabelled check (host_verify_gate_enforces_approval_cleanup_and_redacted_json) remains as extra coverage."
   },
@@ -479,10 +602,26 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_child_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "359c4ce20863fc2a5eedebfcffb5f49e6415be0c6654a647a6a82b9af010c429"
+      "commit": "c99113fb02",
+      "sha256": "bfa0e209f48397f597a9487d0c4dd9fa948b92b728a4846a7775d09fbf67194f"
     },
-    "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1 (MCP budget-refusal half added). App path: subagent_supervisor_bridge.rs run_child -> child_runtime build_production_subagent_child_tools + run_subagent_child_session on a PiChildSession; e2e subagent_* cover foreground and background children."
+    "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1 (MCP budget-refusal half added). App path: subagent_supervisor_bridge.rs run_child -> child_runtime build_production_subagent_child_tools + run_subagent_child_session on a PiChildSession; e2e subagent_* cover foreground and background children.",
+    "excludedCases": [
+      {
+        "title": "buildProductionSubagentChildTools inspects 3 mixed servers concurrently in 1 session per server and preserves deterministic order",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagent_tools::parity::subagent_mcp_read::mixed_read_and_mutation_tools_share_one_inspection_session_per_server"
+        ]
+      },
+      {
+        "title": "unified MCP inspection requires the exact read-host identity; a wrapper falls back to two sessions",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-control-ipc-core.test.ts",
@@ -511,8 +650,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_control_main.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "41689f9af92bd79238d146e2c0ee6c6112a95b29efc13880d2aa5e6844e7a93d"
+      "commit": "c99113fb02",
+      "sha256": "211ca2d62ab67edcd5baf4e5b3308bc527de856511e40fb6cf8424271e8736c7"
     },
     "reason": "Gate-sub-d 2026-12-14: All TS cases 1:1 and passing. execute_for_document (stop/steer/retry/detach/status) is reached from the app; register/update come from every foreground snapshot. App path: the helper chat, composer pill and Quick View route Stop, Steer, Run again and Detach through subagent_control_plane.rs manage() -> manage_subagent_for_document_v2 -> SubagentControlMainV2::execute_parsed_for_document (TS subagents:manage); every published foreground V2 snapshot registers/updates the run on the control plane (emit_snapshot -> forward_snapshot), background runs go through install_background_control, and detach through register_detach_handler. e2e subagent_helper_chat stopping_a_running_helper_from_its_chat_settles_it_as_stopped (stop + retry), steering_a_running_helper_from_its_chat_reaches_the_child, detaching_a_running_helper_from_its_chat_continues_it_in_the_background."
   },
@@ -527,8 +666,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_control_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8679c4a510e9f8d65128dcccf7ac69bdaa0a19e1ee658a791a861618e23d398d"
+      "commit": "c99113fb02",
+      "sha256": "887dde9be78b9013a12660c6733264037e82498c312c56e84b6fe78bb0fea3d7"
     },
     "reason": "Gate-sub-d 2026-12-14: All TS cases 1:1 and passing. SubagentControlV2::execute (strict parser stop/steer) and retry_with_handler (desktop foreground retry preparation) are reached through execute_for_document. App path: the helper chat, composer pill and Quick View route Stop, Steer, Run again and Detach through subagent_control_plane.rs manage() -> manage_subagent_for_document_v2 -> SubagentControlMainV2::execute_parsed_for_document (TS subagents:manage); every published foreground V2 snapshot registers/updates the run on the control plane (emit_snapshot -> forward_snapshot), background runs go through install_background_control, and detach through register_detach_handler. e2e subagent_helper_chat stopping_a_running_helper_from_its_chat_settles_it_as_stopped (stop + retry), steering_a_running_helper_from_its_chat_reaches_the_child, detaching_a_running_helper_from_its_chat_continues_it_in_the_background. A2-17.4 2026-12-25: main's limits: 32 waiters, 8 steers and 32,000 characters waiting to steer one run."
   },
@@ -545,8 +684,8 @@
       "rust/apps/aiden-desktop/src/hosts/settings/custom_agent_tests.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6b302d0936f0de08db481a51b595a7faef2b32dc20f300a6608a61595c364adf"
+      "commit": "c99113fb02",
+      "sha256": "f504b1532d35eab7cb831241d8b80044c00a1c9b45662084ee57b5453c5f830f"
     },
     "reason": "O-subcore8 2026-12-14: 21/21 TS cases, one /// ts: test each. Parser/discovery/trust/schema/supervisor-launch cases in aiden-subagents parity; retry/resume, foreground retry, #158-2/3/4 and #159-3 in aiden-subagent-tools parity subagent_custom_agents_runtime.rs; the IPC case in apps/aiden-desktop/src/hosts/settings/custom_agent_tests.rs (settings host agents_list/agents_approve). O-subcore10 2026-12-14: #158-2, #158-3 and #159-3 are also driven as full background launches through the real desktop Pi runtime path with the loopback fake provider (apps/aiden-desktop/tests/e2e/subagent_custom_agent_background.rs: maxTurns capped at the definition ceiling in the manifest; shell-disabled implementer offered write_file without run_command; retry and resume fail closed with changed on disk after the definition is rewritten). App callers: the foreground SubagentSupervisor resolves and narrows custom agents through SupervisorHooks::resolve_custom_agent; the desktop background launch normalizes through background::launch::normalize_custom_agent_background_task, budgets maxTurns via background_authority_max_turns, checks capabilities through resolve_background_task_requested_capabilities, and gates retry/resume through custom_agent_rerun_identity + check_custom_agent_rerun_digest. Deviations: the IPC case drops the requireSender and unknown-key rejections (Rust host calls are in-process and typed)."
   },
@@ -561,8 +700,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_effect_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "c1fadf5305f3f94806f72e4f5fafbc3bb24c252cd2f8cc2cdb2b270eac9c2ff6"
+      "commit": "c99113fb02",
+      "sha256": "327ef1955c52bd2c12b93fc6f8c6358e5ffc06ab45b65a903f19baa5f629b877"
     },
     "reason": "Gate-sub-a 2026-12-14: All TS cases 1:1. App path: SubagentRunStoreV2 (subagents_core.rs) parses durable approvals/effects on every load via parse_mutable_subagent_run_database_v2. Its effect entry points prepare_effect/finish_effect/transition_effect/cancel_effect_before_dispatch/get_effect validate through parse_prepare_/parse_finish_/parse_durable_subagent_effect_owner_v2, as TS run-store-v2-core does. The callers are the shell broker (subagents_ui.rs SubagentShellBrokerV2) and the MCP-mutation broker (SubagentMcpMutationBrokerV2) that the child path builds."
   },
@@ -578,8 +717,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_escalation_v2_detach.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "d2f8473a3839b385fac8f9712d60c84cab12b8c21877d5ec5742d614f93a8d2f"
+      "commit": "c99113fb02",
+      "sha256": "6048d31daeab3453036e074f53631b0efc9b748e441cfd4a21bcff0da0aeecc6"
     },
     "reason": "Gate-sub-f 2026-12-14: 12/12 cases 1:1; the depth-1 expiresAt case is split: authority half in aiden-subagents, detach half (createSubagentBackgroundBridge hasPendingEscalation refuses, then detaches once answered) in aiden-subagent-tools subagent_escalation_v2_detach.rs. App reach: child runtime pauses its deadline while a question waits (depth + 90 min cap) and exposes SubagentContactSupervisorHooks; the supervisor mounts contact_supervisor (registry && authority && !Bot) with tree-deadline pause, ordered projector attention updates and cancelRun after the child; desktop wires the registry (escalationsEligible), helper-chat and main-chat question cards answer by human, detach refuses while a question waits, mint expiresAt adds the pause headroom, background helpers get contact_supervisor (needs_attention/resume/activity via the coordinator, postEscalationNotice, cancelRun on stop/end, parent steer via with_escalation_registry). e2e subagent_escalation 5/5 (foreground quick choice, typed reply, main-chat card + Inspect, detach refused, background need_decision); all subagent e2e 29/29. A2-17.4 2026-12-25: main's limits (500 characters, 5 options of 120, replies of 8,000 UTF-16 units, 32 updates, 90 min of pause), which had drifted; the tool's schema and words are compared with main's published JSON (tool_declarations.rs, parity/fixtures/tool-schemas/declarations.json)."
   },
@@ -594,10 +733,17 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_event_projector.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "477c0b946e825350da77a17624f730c48498ce27648158bee0debbb366f03a4e"
+      "commit": "c99113fb02",
+      "sha256": "5c4f30893ff79e8611663b6f6606633921d5ad0c4da06a96e6f1874ce11ce20a"
     },
-    "reason": "Gate-sub-c 2026-12-14: 40/40 cases 1:1 with the TS assertions (live usage now drives SubagentEventProjector::usage: tokens 126000, revision +4, no contextUsage key, no readings after finish; rendered-Markdown path leaks; wrapped base64/hex/percent notEqual; framed encodings terminalMarkdown). App: new_supervisor builds the projector and the bridge ProjectorTelemetry::usage feeds it (was never fed)."
+    "reason": "Gate-sub-c 2026-12-14: 40/40 cases 1:1 with the TS assertions (live usage now drives SubagentEventProjector::usage: tokens 126000, revision +4, no contextUsage key, no readings after finish; rendered-Markdown path leaks; wrapped base64/hex/percent notEqual; framed encodings terminalMarkdown). App: new_supervisor builds the projector and the bridge ProjectorTelemetry::usage feeds it (was never fed).",
+    "excludedCases": [
+      {
+        "title": "alternating toolStarted and textDelta transitions obey the durable live milestone cap",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-file-mutation-core.test.ts",
@@ -610,8 +756,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_file_mutation_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "610f96183665fcf0319b47cd2658fe89311231604b069bfc340504558eb883b0"
+      "commit": "c99113fb02",
+      "sha256": "95074b1d0234d15a58d0094958f6faacb39d0e077385ca68942e1569996dc730"
     }
   },
   {
@@ -625,8 +771,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_file_mutation_transaction.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "88e85423d729fbf0350404082bf4e0f369d284a77cf27a4702621d33ab3eede4"
+      "commit": "c99113fb02",
+      "sha256": "b8f9786a307c2a1e87d97c053be8fb1f0871d7c0f732b410575f97b123d5d2c7"
     }
   },
   {
@@ -643,8 +789,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_file_mutator_io.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7774d6d9462a0f53f0f527ce4774c35c9c967417d296a9f938e902de8a5ba2ac"
+      "commit": "c99113fb02",
+      "sha256": "1ed554a81128609beb576fdeeef4741cfab16d5979beb4c951928f2ada1fb889"
     },
     "reason": "O-subtools3 2026-12-12: the conflict and serialization cases now drive the production helper (spawner None = the in-process aiden-subagent-file-mutator the client ships) exactly as TS drives productionBinary: chmod 0o777 on the real recovery file makes close() fail with conflict, the helper exit is SIGKILL (last_exit), and the final concurrent commit+close both fulfil and end closed. Client reached by file_mutation::workspace_write (desktop subagent_tools.rs)."
   },
@@ -659,10 +805,17 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_foreground_persistence_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "d3d588b3958daffc1cefa112fb13796c4591d49907a2c85d346fffd094b5a62d"
+      "commit": "c99113fb02",
+      "sha256": "e8cec174de5704594033ed6c1270d5ae7e5d5e228b5f5a0062319ae754eea79e"
     },
-    "reason": "Gate-sub-i 2026-12-14: 19/19 cases 1:1 with full TS assertions (no condensed tests). foreground_persistence.rs ports TS prepareRun/prepareAuthority: TS validation order and error strings, resolveSubagentCapabilitiesV2 (requested/root/parent/role/rollout/userGrant/workspace permission/per-call egress), safe grant-/tree- ids, real provider/model fingerprints (scheduledProviderFingerprint / modelFingerprint over the resolved runtime), depth-2 minting only from an exact live parent (live, depth 1, foreground, delegation, unexpired, same workspace revision, no widening), TS budgets and expiry (escalation pause headroom), revocation on stop/complete/abort, shared approval ledger cancelRun, network budget, implementer shell grant. The desktop reaches it: every foreground grant (supervisor batches, nested batches, workflow stages) is minted by one per-generation ForegroundSubagentPersistenceV2 (subagent_supervisor_bridge.rs mint_authority, subagent_workflow_bridge.rs prepare_run and subagents_ui/stage_runs.rs); child tools and the outbound broker check the live grant through it; subagent_tools.rs build_child_authority (placeholder fingerprints) deleted; background launches mint the TS background authority with real fingerprints. Approval brokers are still constructed in the bridge, on the persistence ledger and grants. e2e subagent_nested_delegation asserts persisted grants carry real sha256 fingerprints and the depth-2 parent/tree binding (placeholder-fingerprint mutation caught); e2e subagent 31/31. A2-HELPER-PERMISSIONS 2026-12-25: only implementers get a run grant, a started chat's lower limit reaches helpers, stages and re-runs, and a saved run's task is the row's preview; proved through the app by tests/e2e/helper_permissions."
+    "reason": "Gate-sub-i 2026-12-14: 19/19 cases 1:1 with full TS assertions (no condensed tests). foreground_persistence.rs ports TS prepareRun/prepareAuthority: TS validation order and error strings, resolveSubagentCapabilitiesV2 (requested/root/parent/role/rollout/userGrant/workspace permission/per-call egress), safe grant-/tree- ids, real provider/model fingerprints (scheduledProviderFingerprint / modelFingerprint over the resolved runtime), depth-2 minting only from an exact live parent (live, depth 1, foreground, delegation, unexpired, same workspace revision, no widening), TS budgets and expiry (escalation pause headroom), revocation on stop/complete/abort, shared approval ledger cancelRun, network budget, implementer shell grant. The desktop reaches it: every foreground grant (supervisor batches, nested batches, workflow stages) is minted by one per-generation ForegroundSubagentPersistenceV2 (subagent_supervisor_bridge.rs mint_authority, subagent_workflow_bridge.rs prepare_run and subagents_ui/stage_runs.rs); child tools and the outbound broker check the live grant through it; subagent_tools.rs build_child_authority (placeholder fingerprints) deleted; background launches mint the TS background authority with real fingerprints. Approval brokers are still constructed in the bridge, on the persistence ledger and grants. e2e subagent_nested_delegation asserts persisted grants carry real sha256 fingerprints and the depth-2 parent/tree binding (placeholder-fingerprint mutation caught); e2e subagent 31/31. A2-HELPER-PERMISSIONS 2026-12-25: only implementers get a run grant, a started chat's lower limit reaches helpers, stages and re-runs, and a saved run's task is the row's preview; proved through the app by tests/e2e/helper_permissions.",
+    "excludedCases": [
+      {
+        "title": "V2 persistence resolves MCP inventory lazily only when a task requests MCP access",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-health-metrics-core.test.ts",
@@ -691,8 +844,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_history_read_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "3a8577a89654e2036c841948f3b721ec26826ee0f4622783c051b29cd7f3cbcb"
+      "commit": "c99113fb02",
+      "sha256": "31d4d79d8f6be7d0a5c07369cad9bad294f149f571e3827c814f6253f1d8abd6"
     },
     "reason": "Gate-sub-b 2026-12-14: 11/11 cases 1:1 (combined snapshot+effect read, owner checks, abort). App path: the Subagents panel detail (subagent_detail_reads::tick from App::poll, app.rs) calls aiden_subagents::history_read::read_subagent_history_detail_for_owner over DesktopHistoryDeps (run-store dispatcher + transcript store), the TS subagents:get handler path (main/handlers/subagents.ts readSubagentHistoryDetailForOwner)."
   },
@@ -707,8 +860,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_identifier_privacy.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8373eec0c503d8dd464a8902b1b6fdef93d30578f47e68b44ee82c6994f5d589"
+      "commit": "c99113fb02",
+      "sha256": "8f0f7ca09ed1e964c483bf5a94610218a74d82f39a90c0782d7c9c1372c23a7b"
     },
     "reason": "Ported in v0.4 wave G: renderer-safe identifier validation, reversible encoding/separator checks, Markdown AST checks, and V1 snapshot/reference parsers in aiden_subagents::{safe_text, wire}."
   },
@@ -723,8 +876,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_inference_process_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "85d33ac0a0c20773a0c24df20987db0f9311d699477fd4f6b6a97b81018114d7"
+      "commit": "c99113fb02",
+      "sha256": "b4f40eaa6655565503ceabeb4086d9d6a579426c0e3bdd2a261adb6df134ca8c"
     },
     "reason": "Gate-sub-e 2026-12-14: 36/36 cases faithful. Owner decision recorded in plan 8.6 (v0.4 deviations, Helper inference runs in-process): the Rust app runs helper model calls in-process by design. The real path now uses the ported core: aiden-desktop subagent_inference::stream_helper_call routes every helper call (PiChildSession in the supervisor bridge, workflow stages included, and the Watchdog caller) through InferenceProcessStreamOwner (request shaping via toSubagentInferenceWireMessage, outbound/IPC byte budgets, ready/terminal acks, sequence checks, stream reconstruction, cancellation, stop escalation) talking to aiden_subagents::inference_in_process::InProcessInferenceWorker, which speaks the worker protocol over an in-memory channel. Worker unit tests (5) in inference_in_process.rs; subagent e2e 23/23 green through the new path."
   },
@@ -755,8 +908,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_mcp_client_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8b748f45996016ed8d3103338cf1c7987947803ee549e15eeed319ea87e2e9b8"
+      "commit": "c99113fb02",
+      "sha256": "b8f5760f3d88414dc000a843fc3be714ac811a25c448c0a3e8f30cab883eefe5"
     },
     "reason": "O-subtools4 2026-12-12: 18/18 cases 1:1 against production (real MCP client over the wire fixture in the real-child case; calls bound through aiden_mcp read_guarded_mcp_inventory; McpClientIsolatedAdapter bumps inventoryRevision on tools/list_changed). Every abort path rejects with the signal abort reason (TS abortReason) through aiden_subagent_tools::abort::CancellationReasonExt, so the pre-aborted and in-flight cases assert error === reason."
   },
@@ -768,13 +921,27 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-mcp/tests/parity/secret_groups.rs",
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_mcp_credential_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "47142ebee978080e9ae48a7565c766fd44fa491973fc76a844eafd33ce74ef91"
+      "commit": "c99113fb02",
+      "sha256": "e49386f31ca6174226a467b02c9ad6d2d81401992178cb190bbda11c3b564fdb"
     },
-    "reason": "Fix-sub 2026-12-14 (corrects O-subtools3): 12/12 cases on production credential_core. The app now gives it real sources (subagent_mcp_boundary::child_credential_sources): the preset key from the provider key store (legacy_provider_key), field secrets from the MCP secret store, the OAuth session from the McpOAuthServices store and its generation from the OAuth operation gate (credential_generation); child OAuth transports use background_provider_with_observer with a redacting token observer. Before this the desktop passed empty preset/OAuth lookups and generation 0. No e2e drives a child OAuth server (needs a real OAuth issuer)."
+    "reason": "Fix-sub 2026-12-14 (corrects O-subtools3): 12/12 cases on production credential_core. The app now gives it real sources (subagent_mcp_boundary::child_credential_sources): the preset key from the provider key store (legacy_provider_key), field secrets from the MCP secret store, the OAuth session from the McpOAuthServices store and its generation from the OAuth operation gate (credential_generation); child OAuth transports use background_provider_with_observer with a redacting token observer. Before this the desktop passed empty preset/OAuth lookups and generation 0. No e2e drives a child OAuth server (needs a real OAuth issuer).",
+    "excludedCases": [
+      {
+        "title": "subagent MCP credential boundary retains derived forms for 4-to-7-character secrets",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "subagent MCP credential redactors handle lone surrogates without throwing URIError",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-mcp-inventory-core.test.ts",
@@ -787,8 +954,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_mcp_inventory_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "40a38e4ee104a36951514e280f1f7572ef848fb8404b2f9e7864cb5c0115d1f7"
+      "commit": "c99113fb02",
+      "sha256": "a73a34580c8a76e068de8f473fda45278a542612a618e97feb2330213943f301"
     }
   },
   {
@@ -817,10 +984,40 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_mcp_mutation.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "bc7f7dd2901e99a010d2b53dd24fc0ac7e0fa6808757ff2c44d8c401402e5c31"
+      "commit": "c99113fb02",
+      "sha256": "44f3a18226c158d10c56a163905c8bfe8df2a4206671ee41c6af669416d3ff42"
     },
-    "reason": "O-subtools3 2026-12-12: rewritten 1:1 with the TS harness (same binding/authority/clock/ids, per-session inspect/redact/dispatch hooks, journal failing at the named transition); like TS the broker cases use the test-local remote host/journal and the last case drives production create_subagent_mcp_mutation_host. Fixed production double cancel_effect_before_dispatch on explicit before_tool_call blocks. Broker reached by apps/aiden-desktop/src/subagent_supervisor_bridge.rs + subagent_tools.rs. A2-HELPER-PERMISSIONS 2026-12-25: findPriorUnknownEffect reads the V2 store, the card shows the arguments, and only a sent call spends the network budget (tests/e2e/helper_permissions/connector_cards.rs). A2-HELPER-PERMISSIONS 2026-12-25 (decision 114a): an answer without `isError` is a success, not \"unknown\" as in subagent-mcp-mutation.test.ts:393; an_answer_without_is_error_is_a_finished_success."
+    "reason": "O-subtools3 2026-12-12: rewritten 1:1 with the TS harness (same binding/authority/clock/ids, per-session inspect/redact/dispatch hooks, journal failing at the named transition); like TS the broker cases use the test-local remote host/journal and the last case drives production create_subagent_mcp_mutation_host. Fixed production double cancel_effect_before_dispatch on explicit before_tool_call blocks. Broker reached by apps/aiden-desktop/src/subagent_supervisor_bridge.rs + subagent_tools.rs. A2-HELPER-PERMISSIONS 2026-12-25: findPriorUnknownEffect reads the V2 store, the card shows the arguments, and only a sent call spends the network budget (tests/e2e/helper_permissions/connector_cards.rs). A2-HELPER-PERMISSIONS 2026-12-25 (decision 114a): an answer without `isError` is a success, not \"unknown\" as in subagent-mcp-mutation.test.ts:393; an_answer_without_is_error_is_a_finished_success.",
+    "excludedCases": [
+      {
+        "title": "createSubagentMcpMutationHost.inspectServerBindings batches per server concurrently and refuses hidden tools pre-connect",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagent_tools::parity::subagent_mcp_mutation::the_production_mutation_host_refuses_a_tool_hidden_after_approval_before_connecting"
+        ]
+      },
+      {
+        "title": "mutation tool assembly validates all bindings synchronously before opening any session",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagent_tools::parity::subagent_mcp_read::an_invalid_scope_is_refused_before_any_server_is_contacted"
+        ]
+      },
+      {
+        "title": "a fallback session that finishes opening after abort is closed before rejecting",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "mutation tool assembly falls back to a bounded per-server openFreshSession pool and closes siblings on error",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-mcp-read.test.ts",
@@ -833,10 +1030,17 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_mcp_read.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "5d841a48dcc1b775819b850290c83463302210209ffebbea80e04680d3ea341e"
+      "commit": "c99113fb02",
+      "sha256": "7edbc9e4b7a9ce2fe732fc833d69beea8a55af83525b0bf545d5c3cbb6acd140"
     },
-    "reason": "A2-HELPER-PERMISSIONS 2026-12-25: the desktop passes assertRetryAuthority, so a repeat after a refusal is sent only while the grant holds (subagent_tools/child_mcp_read.rs)."
+    "reason": "A2-HELPER-PERMISSIONS 2026-12-25: the desktop passes assertRetryAuthority, so a repeat after a refusal is sent only while the grant holds (subagent_tools/child_mcp_read.rs).",
+    "excludedCases": [
+      {
+        "title": "preinspected read inventories are still revalidated against exact schema and effect bindings",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-memory-refinements.test.ts",
@@ -849,8 +1053,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_memory_refinements.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "089d155b04f568238e260ba8ee88c033e17be6391018685c5352d77cda856e71"
+      "commit": "c99113fb02",
+      "sha256": "5a3c776163010c0af31db925335917dc064b058bd1ed5c315684c5cbce10b042"
     },
     "reason": "10/10 TS cases have dedicated 1:1 tests (O-subcore7b, O-subcore8, O-subcore10 2026-12-14). O-subcore10 ported createSubagentMemoryRefinementsService: tool-free, cacheRetention=none, 700-token, non-ACP proposal call (RefinementProposalCallOptions), spending/usage recorded per reply (record_spending/record_usage), real timeout via race_refinement_proposal (late work fails closed with \"Refinement proposal timed out.\"). Real in the app: apps/aiden-desktop/src/subagent_refinements.rs drives suggest/apply/rollback/clear through the same service, racing the title-model call and recording spending/usage. Deviation: the IPC half is exercised as the in-process typed apply round trip (no Electron sender or JSON envelope exists in the Rust host)."
   },
@@ -865,8 +1069,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_model_selection.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "f60e3493682acdce05b88f0700ddd4330abd99911a645de3328c28541e5e806d"
+      "commit": "c99113fb02",
+      "sha256": "c69d03a10c4a0c74d53d3d95d470b630f575e79ca7242416dba6cdc579feb90f"
     },
     "reason": "Gate-sub-c 2026-12-14: 19/19 cases 1:1 against production: planSubagentModel/requestableSubagentModels/finalizeSubagentModel/subagentModelToolOptions re-ported 1:1 (were loose ports; GENERATION_THINKING_LEVELS had a stray minimal), new model_runtime.rs ports subagent-model-runtime.ts (subagentModelRuntimeFacts, candidates from providers with preferred keys, createSubagentChildModelResolver). App: subagent_model_policy.rs builds the turn policy from settings.subagentModels, Agent Slider stops and connected providers; build_tool declares model/effort via subagent_model_tool_options; new_supervisor attaches the resolver as SupervisorModelSelector; the child streams with its selected effort. e2e subagent_model_selection: a task naming another connected model runs its child on it; no model keeps the parent. A2-WORKTREES-AND-HELPERS 2026-12-25: background helpers take the task's model and effort too (subagents_ui/background_model.rs; second_model.rs)."
   },
@@ -882,8 +1086,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_model_verification_retry.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "94c10a9c4a0094e4b9a11d3bf2dac1ac593f90d271e8da86015227cb265cca7e"
+      "commit": "c99113fb02",
+      "sha256": "64c75656502aebe1273b328e60bbaa5ba17c83c86b796cae21c23e4ca37f8b60"
     },
     "reason": "Gate-sub-f 2026-12-14: all cases 1:1. #181-3 is now ported with every assert in aiden-subagent-tools subagent_model_verification_retry.rs: BackgroundRetryResumeDependencies and SubagentRetryPreparationDependenciesV2 gained resolve_response_model_verification, the background launch carries execution.response_model_verification (bound to the re-run runtime), the foreground retry runChild input carries response_model_verification, and terminal usage persists. App: the desktop installs the live hook on both adapters and pins the launch/retry verification for those children (DesktopSupervisorHooks.pinned_response_model_verification); fresh launches still resolve live. Subagent e2e 29/29."
   },
@@ -898,8 +1102,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_nesting_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "e1ba2e49ddee6249b26885c84b8e69d73f7d971bdb21189ae586ec7d50ff4774"
+      "commit": "c99113fb02",
+      "sha256": "4771aaccb62ff2cf5260f3dc15fe54ee24d8ec6d1fcfeb780ff5a731aff94efd"
     },
     "reason": "Gate-sub-i 2026-12-14: 13/13 cases 1:1 (unchanged), and depth-2 delegation now reaches the app as TS: the subagent declaration offers delegate under llm-client subagentDelegationEnabled (v2, child delegation rollout, workspace permission not none, not a Bot); the bridge passes execute_nested to the child, whose nested tool is the TS createSubagentTool depth-2 declaration with the restricted parse; supervisor nested batches always run foreground, reserve atomically through the parent run's tree lease (admit_descendants + ledger extend_allowance = lease.runDescendants), the tree ledger holds the generation's remaining launches (TS maxLaunches: remainingLaunches), and a refused nested launch is the helper's tool error (abortTree only on projection failure). e2e subagent_nested_delegation: a helper delegates to a depth-2 sub-helper that is not offered subagent; a nested delegate request, a widened request, and a batch past the remaining launches are refused with the TS errors and never run (lease-off and widening-check mutations caught)."
   },
@@ -914,10 +1118,19 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_notifications.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "0e111b0c22ababa59e1967b3cb4d91bd9f144bc49e191f3c4e849484d62b6d43"
+      "commit": "c99113fb02",
+      "sha256": "2dd06a7352253aa799efd7af43491e303a2d22fbac880a71d1888cd3037ce9c1"
     },
     "reason": "Gate-sub-b 2026-12-14: 3/3 cases 1:1 with the TS assertions. App path: DesktopSubagentRuntime.notifications (apps/aiden-desktop/src/subagent_notifications.rs, TS subagentNotificationsMain) wraps SubagentNotificationService; the background host's on_snapshot and the retry adapter's on_snapshot (subagent_background_host.rs, TS background onSnapshot) call notify for every background lifecycle snapshot; view.rs on_window_focus feeds isAppFocused; App::new enables system posting (osascript / notify-send via notifications::SystemNotifications) outside loopback tests. Deviation: the CLI notification backends cannot report clicks, so the validated deep link is never followed. Desktop unit test subagent_notifications::tests covers focus gating, per-revision dedupe and foreground suppression."
+  },
+  {
+    "ts": "main/services/subagents/subagent-owned-process.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending",
+    "reason": "New in v0.75.0. Not compared with the Rust app by the sync with v0.75.0."
   },
   {
     "ts": "main/services/subagents/subagent-packaged-soak-core.test.ts",
@@ -941,8 +1154,8 @@
     ],
     "reason": "V7-9: GenerationService::shutdown, which the desktop calls on quit with the child's 5 s cancellation grace plus 1 s.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "faf9ba2622f3c7e926624fa990e4af7960cb6258ad51c596fd9172a1aad2d433"
+      "commit": "c99113fb02",
+      "sha256": "a62bbc8f3e314b7ce15cb94918acced9da3aaea0a05cded17487ebd45a7c2248"
     },
     "excludedCases": [
       {
@@ -964,8 +1177,8 @@
       "rust/crates/aiden-chats/tests/parity/subagent_phase3_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8601363b5f453a8fc09d0fc2de7b90d2ef1466772776e0311194b35ec70171d2"
+      "commit": "c99113fb02",
+      "sha256": "cff373bb41e9ee9c21c8c7b1b47ce30c601d9f72ea569f0edee9efd61373ddff"
     },
     "excludedCases": [
       {
@@ -1113,8 +1326,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_run_store_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "66c147430b54f3cc0f375044c39445197da1fcbd83ff6f30de6165c565b22e55"
+      "commit": "c99113fb02",
+      "sha256": "4d68729c1a2dfad55b2155daecd1fd1e0305cdf8bdb078a022f45f23c4073ad6"
     },
     "reason": "Gate-sub-c 2026-12-14: 68/68 cases with the full TS assertions restored (ABA swap contents and no tmp in the sentinel dir, hardlink stat identity, duplicate-key repair contents, POSIX env leak patterns, reconcile persisted runs, stale writer cache, permissive-mode retained inode stays 0644, invalid UTF-8). Production fix: a permissive runs.json is reinstalled as a fresh 0600 inode (native install_store) instead of fchmod in place. App: DesktopSubagentCore -> create_production_subagent_run_store."
   },
@@ -1129,8 +1342,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_run_store_dispatcher.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "505a1ddb317cf07eebc0ee362c9d900685802ddbff9e85527e157a80b78f8071"
+      "commit": "c99113fb02",
+      "sha256": "985f482934e60b302c173ec5d7cae26937fc672d7a7470f7f0bc6eb605cd6625"
     },
     "reason": "Gate-sub-b 2026-12-14: 8/8 cases 1:1 with the TS assertions. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) -> create_production_subagent_run_store (SubagentRunStoreDispatcher over the V1 SubagentRunStoreV1 / V2 SubagentRunStoreV2 with NativeSubagentRunStoreStorage under the profile; V2 prepare runs migrate_subagent_run_store_v2); the desktop persists every run snapshot through it, restores a chat's runs on open, deletes them with the chat, and the background host keeps V2 private records in it."
   },
@@ -1145,8 +1358,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_run_store_io.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ffd8e9a9d38a5c61b39833f776ddb5f0947128bf006e3d62fcd513da04c97a18"
+      "commit": "c99113fb02",
+      "sha256": "3ff21dba46bbaa0cb58543d627b245a54955bf8d6bbe953e3a4d524e99552844"
     }
   },
   {
@@ -1160,9 +1373,21 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_run_store_production.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "86100270be581c2c965a7a16cf464a94b027be78c90f9d1a210c4bafeaab287e"
-    }
+      "commit": "c99113fb02",
+      "sha256": "ed0d7cc67b92d209bdc4a96e9c04d966039f7d6d3b344f049892797abc445e07"
+    },
+    "excludedCases": [
+      {
+        "title": "production V2 fails closed and checks V1 if subagent-runs contains an unexpected symlink",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "production V2 skips spawns on empty disk, materializes lazily, and restarts with 1 V2 spawn and 0 V1 spawns",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-run-store-v2-core.test.ts",
@@ -1175,10 +1400,17 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_run_store_v2_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "2913b6545e36f86730758e01b5a16861ae6b4b92835d3c91c9a79cc1e00ee000"
+      "commit": "c99113fb02",
+      "sha256": "bd8f2638a0d90135456dcb3dfbaad558f8d6ca59a53c0a0505f8a6913e3f08a8"
     },
-    "reason": "Gate-sub-b 2026-12-14: 25/25 cases 1:1 with the TS assertions. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) -> create_production_subagent_run_store (SubagentRunStoreDispatcher over the V1 SubagentRunStoreV1 / V2 SubagentRunStoreV2 with NativeSubagentRunStoreStorage under the profile; V2 prepare runs migrate_subagent_run_store_v2); the desktop persists every run snapshot through it, restores a chat's runs on open, deletes them with the chat, and the background host keeps V2 private records in it."
+    "reason": "Gate-sub-b 2026-12-14: 25/25 cases 1:1 with the TS assertions. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) -> create_production_subagent_run_store (SubagentRunStoreDispatcher over the V1 SubagentRunStoreV1 / V2 SubagentRunStoreV2 with NativeSubagentRunStoreStorage under the profile; V2 prepare runs migrate_subagent_run_store_v2); the desktop persists every run snapshot through it, restores a chat's runs on open, deletes them with the chat, and the background host keeps V2 private records in it.",
+    "excludedCases": [
+      {
+        "title": "compact serialization and incremental index patching stay consistent with fresh reload across mutations",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-run-store-v2-migration.test.ts",
@@ -1191,10 +1423,17 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_run_store_v2_migration.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7df8be04aace9d164392e59b29ec9b5070929d7c92b5ffeb12f6d5892ae7f111"
+      "commit": "c99113fb02",
+      "sha256": "5a42e10cdc228cc75002b1ad9f89f736234cfe50f6387e54cdd8c4787fc75ae3"
     },
-    "reason": "Gate-sub-b 2026-12-14: 9/9 cases 1:1 with the TS assertions. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) -> create_production_subagent_run_store (SubagentRunStoreDispatcher over the V1 SubagentRunStoreV1 / V2 SubagentRunStoreV2 with NativeSubagentRunStoreStorage under the profile; V2 prepare runs migrate_subagent_run_store_v2); the desktop persists every run snapshot through it, restores a chat's runs on open, deletes them with the chat, and the background host keeps V2 private records in it."
+    "reason": "Gate-sub-b 2026-12-14: 9/9 cases 1:1 with the TS assertions. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) -> create_production_subagent_run_store (SubagentRunStoreDispatcher over the V1 SubagentRunStoreV1 / V2 SubagentRunStoreV2 with NativeSubagentRunStoreStorage under the profile; V2 prepare runs migrate_subagent_run_store_v2); the desktop persists every run snapshot through it, restores a chat's runs on open, deletes them with the chat, and the background host keeps V2 private records in it.",
+    "excludedCases": [
+      {
+        "title": "migration parser rejects over-cap arrays, optional mutable keys, non-empty approvals/effects, and v2_native manifests",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-runtime-diagnostics.test.ts",
@@ -1208,8 +1447,8 @@
     ],
     "reason": "8/8 cases pass in aiden-analytics::subagent_diagnostics (SubagentRuntimeJournal, BoundedSubagentDiagnosticCapture, sanitize_subagent_diagnostic_text, project_subagent_record); wired into diagnostic_support export/delete/status and desktop Services.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "cb4c2f98f6d03225dc5d2b44ada50307f49d898d0e15e6b9a0b64c58c39c8a72"
+      "commit": "c99113fb02",
+      "sha256": "b0624e783d3d066ae2e438d97a0621158efb16bc0c95453584f0d840bc4b5969"
     }
   },
   {
@@ -1223,8 +1462,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_semantic_preservation.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "63d5e0c84e8d024acb5f0182c98b08d825abc71f21f02f0b25bb27fa0550b228"
+      "commit": "c99113fb02",
+      "sha256": "1433d65ac00bb55892d4fc1aeabd4d8b18042f53b07ec878f6f4868ab3522682"
     },
     "reason": "Gate-sub-b 2026-12-14: 32/32 cases 1:1 with the TS assertions. App path: desktop DesktopSubagentTool::execute (apps/aiden-desktop/src/subagents_ui.rs) -> subagent_supervisor_bridge::execute_supervised -> generation_supervisor/new_supervisor -> aiden_subagents::supervisor::SubagentSupervisor::execute_with_options; new_supervisor builds the SubagentEventProjector (event_projector + safe_text sanitizers, contracts) whose snapshots reach the Subagents panel and the run store."
   },
@@ -1243,8 +1482,8 @@
     ],
     "reason": "O-subtools3 2026-12-12: production gained TS spawnProcess as RunSubagentShellInput.spawn_process (ShellHelperChild: pipes, close, kill) and the helper driver now runs the TS lifecycle 1:1 (failed write destroys stdin but rejects only after close; watchdog timeoutMs+2500 fails the write and SIGKILLs; abort closes stdin; close waits for the write to settle; overflow kills). The 3 control-channel failures, the watchdog case and all 4 settlements drive that driver with TS-shaped fake children (pipe destroyed flags, kills); outcome/env/protocol cases now assert signal 15, stderr, the 5 hostile commands incl. NUL, the 163-byte and spoofed frames, and the secret-free env with the secret really in the host env (child re-exec). Reached by shell::broker (desktop subagent_tools.rs).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "a10bb59c7cafd16f289d5efd77c067bc3614c16c7aeb63670d18afba988a1219"
+      "commit": "c99113fb02",
+      "sha256": "1ccb6863df764671f1d62de04bbc68b97c3f6a8119d0cb6ad1d148fb36d2dc35"
     }
   },
   {
@@ -1258,8 +1497,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_shell.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "28fad7cf3e7dfc3a17283631665535269127d0a899850e11e10ef03f4100c193"
+      "commit": "c99113fb02",
+      "sha256": "adfe48b4599451c993e78cee38d7fa2bf1ffbecfb53e1492b20e047d86c4e563"
     },
     "reason": "O-subtools4 2026-12-12: 19/19 cases 1:1. Production SubagentShellBrokerV2 (reached through apps/aiden-desktop/src/subagent_tools.rs for every live child run_command) now combines its signals with aiden_subagent_tools::abort::any_cancellation (AbortSignal.any) and rethrows the abort reason (`throw signal.reason ?? error`); shutdown aborts with \"The subagent run ended.\" and the settled call with \"Shell call settled.\"."
   },
@@ -1275,8 +1514,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_structured_output_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "f12cb10a8f8e1b8cfb4793e36af8324cef93fb372c697d96e5c6fc52944dce29"
+      "commit": "c99113fb02",
+      "sha256": "67d81fb3f2c5770e1cbd17a596d335dc616386b06238eddc12978f8a7a7ab155"
     },
     "reason": "O-subcore10 2026-12-14: 6/6 TS cases, one /// ts: test each in aiden-subagents subagent_structured_output.rs; the retry/resume + detach half of the digest-only manifest case also in aiden-subagent-tools subagent_structured_output_runtime.rs (real retry/resume adapter, BackgroundOutputSchemaMemory, fail-closed after restart). Real in the app: the desktop SubagentSupervisor child mounts submit_result and fences verified JSON; foreground persistence writes outputSchemaDigest/structuredOutputStatus into the V2 manifest (complete hook re-reads and re-registers); the background host remembers schemas for retry/resume and posts background notices whose structured-output block matches the TS notice format (redacted, parseable JSON) through DesktopSubagentNoticePoster."
   },
@@ -1291,8 +1530,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_supervisor.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "418dd9f1d495f47f929dab8b446fe2eb43d6d4f1645ffe103ed75434858571ad"
+      "commit": "c99113fb02",
+      "sha256": "987093b5ff1e633e24588a4d8b12990ec2d88f27f65402fef8c3306aff5c631f"
     },
     "reason": "Gate-sub-b 2026-12-14: 79/79 cases, one Rust test per TS case; re-checked against the TS assertions (cases 22-24 and the [\\s\\S]* result matches tightened to ordered matches, start order and release order asserted). App path: desktop DesktopSubagentTool::execute (apps/aiden-desktop/src/subagents_ui.rs) -> subagent_supervisor_bridge::execute_supervised -> generation_supervisor/new_supervisor -> aiden_subagents::supervisor::SubagentSupervisor::execute_with_options, with DesktopSupervisorHooks (prepare/run child, ForegroundSubagentPersistenceV2 authority), the SubagentEventProjector publishing to the panel, transcript recordings and the health-metrics sink."
   },
@@ -1307,10 +1546,21 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_tool_schema.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "db313c4174c992500819e76aac54ff574187e35dc292091817291a3f83b1e645"
+      "commit": "c99113fb02",
+      "sha256": "53dd1f69db46ac45050bb20de311881e4de1a121b636f7369764a7e6c1090f61"
     },
-    "reason": "Fix-sub 2026-12-14 (corrects Gate-sub-b): 15/15 cases, one Rust test each with every behavioural TS assertion. The app now builds the declaration the way llm-client does (subagents_ui build_tool_for_turn): background/structured output/pipelines/workflow scripts/resume follow their AIDEN_*=0 rollback switches and the turn audience from its own start options, and list returns subagentToolInventory (mcp, mcpMutations, currentModel, models, efforts, approved custom agents). e2e subagent_turn_audience covers the list inventory and the pipelines rollback. Not ported: list does not add `helpers` (TS listHelpers, helper history), and the TS source greps of llm-client.ts symbol names (no TS source in Rust). A2-17.1 2026-12-25: the whole declaration equals main's generated JSON for six sets of switches (tool_declarations.rs)."
+    "reason": "Fix-sub 2026-12-14 (corrects Gate-sub-b): 15/15 cases, one Rust test each with every behavioural TS assertion. The app now builds the declaration the way llm-client does (subagents_ui build_tool_for_turn): background/structured output/pipelines/workflow scripts/resume follow their AIDEN_*=0 rollback switches and the turn audience from its own start options, and list returns subagentToolInventory (mcp, mcpMutations, currentModel, models, efforts, approved custom agents). e2e subagent_turn_audience covers the list inventory and the pipelines rollback. Not ported: list does not add `helpers` (TS listHelpers, helper history), and the TS source greps of llm-client.ts symbol names (no TS source in Rust). A2-17.1 2026-12-25: the whole declaration equals main's generated JSON for six sets of switches (tool_declarations.rs).",
+    "excludedCases": [
+      {
+        "title": "lazy listMcpInventory and listMcpMutationInventory only run on action list",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagents::parity::subagent_tool_schema::the_declaration_is_the_same_for_every_inventory_action_list_returns_the_live_one"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-transcript-recorder.test.ts",
@@ -1320,13 +1570,53 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-subagents/tests/parity/subagent_transcript_recorder.rs"
+      "rust/crates/aiden-subagents/tests/parity/subagent_transcript_recorder.rs",
+      "rust/crates/aiden-subagents/tests/transcript_sanitize_cache.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "a93d0aa07d228a6d26e7a8132c50085fbbedf1eda56b779f36c6bc5bb89e9b02"
+      "commit": "c99113fb02",
+      "sha256": "19e24b04451f0b5b0f9265a4c54da114f804289c8c73e0f2f7f6d0a66e599aa6"
     },
-    "reason": "Gate-sub-b 2026-12-14: 19/19 cases, one Rust test each. The two recordings.wrap cases now run through the real SubagentSupervisor with a transcript factory (result before the final save; a failing child still gets its final save and reports Status: failed); the size-cap case asserts the cap was hit while streaming and the merged live transcript is complete. Deviation: the Rust recorder has no internal timers (TS setTimer/clearTimer); its throttled saves are driven by tick() from the desktop's per-run interval, so the TS 'no timer is armed while a save runs' assertion has no counterpart (the in-flight/most=1 assertions are ported). App path: subagent_supervisor_bridge::new_supervisor -> SubagentSupervisor::with_transcript_factory (one SubagentTranscriptRecorder per child, ticked by the bridge, persisted by DesktopSubagentCore's transcript store and published live to the panel's helper chat)."
+    "reason": "Gate-sub-b 2026-12-14: 19/19 cases, one Rust test each. The two recordings.wrap cases now run through the real SubagentSupervisor with a transcript factory (result before the final save; a failing child still gets its final save and reports Status: failed); the size-cap case asserts the cap was hit while streaming and the merged live transcript is complete. Deviation: the Rust recorder has no internal timers (TS setTimer/clearTimer); its throttled saves are driven by tick() from the desktop's per-run interval, so the TS 'no timer is armed while a save runs' assertion has no counterpart (the in-flight/most=1 assertions are ported). App path: subagent_supervisor_bridge::new_supervisor -> SubagentSupervisor::with_transcript_factory (one SubagentTranscriptRecorder per child, ticked by the bridge, persisted by DesktopSubagentCore's transcript store and published live to the panel's helper chat).",
+    "excludedCases": [
+      {
+        "title": "incremental sanitize cache hits, advances, and preserves exact whitespace for indented and single-newline text",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagents::transcript_sanitize_cache::incremental_sanitize_matches_full_sanitization_including_secrets_and_pem_blocks"
+        ]
+      },
+      {
+        "title": "incremental streaming sanitization across multi-paragraph 256+ lines and trusted JSON matches full sanitization",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagents::transcript_sanitize_cache::incremental_sanitize_matches_full_sanitization_including_secrets_and_pem_blocks"
+        ]
+      },
+      {
+        "title": "incremental streaming scales linearly across 120 flushes with cache hits",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_subagents::transcript_sanitize_cache::incremental_sanitize_matches_full_sanitization_including_secrets_and_pem_blocks"
+        ]
+      },
+      {
+        "title": "live flush interval scales up with serialized transcript size while finish stays immediate",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "step displayOffset reuses sanitizeCache, retains offsets on trimmed settlement, and evicts oldest key only",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-transcript-store.test.ts",
@@ -1339,10 +1629,17 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_transcript_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "442989c0e2068ee7d70c61c5608eb2f0d3884be3ff2e1029db6621ee1c14e6a9"
+      "commit": "c99113fb02",
+      "sha256": "3f59deeca40152126258bff9857371637a25bca00cb80fe39c55eb6a2049f3e9"
     },
-    "reason": "Gate-sub-b 2026-12-14: 7/7 cases 1:1; the crash-mid-delete case now uses the TS tombstoneStore double and asserts its tombstone/clear log. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) owns SubagentTranscriptStore: helper transcripts are saved by the persist writer, restored by restore_chat on chat open, deleted through the run-store dispatcher's delete_chat_transcripts hook and startup reconcile_pending_chat_deletions."
+    "reason": "Gate-sub-b 2026-12-14: 7/7 cases 1:1; the crash-mid-delete case now uses the TS tombstoneStore double and asserts its tombstone/clear log. App path: DesktopSubagentCore::open (apps/aiden-desktop/src/subagents_core.rs) owns SubagentTranscriptStore: helper transcripts are saved by the persist writer, restored by restore_chat on chat open, deleted through the run-store dispatcher's delete_chat_transcripts hook and startup reconcile_pending_chat_deletions.",
+    "excludedCases": [
+      {
+        "title": "recorder trusted transcript JSON fast-path persists cleanly while untrusted invalid transcripts still reject",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-web-proxy.test.ts",
@@ -1373,8 +1670,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_workspace_write.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "bdb120289c93c361c45b1606ebeda49650010f1bd5bba63746b929670846a3e0"
+      "commit": "c99113fb02",
+      "sha256": "0e1ba25ecf3ac58689277b5271d871878553dfb73d2fbc75bf771c4081b80883"
     },
     "reason": "O-subtools3 2026-12-12: rewritten 1:1 with TS (same fixture/authority/bindings/ids and per-case overrides; revision drift now lands after approval and before commit; Ajv check is a real JSON Schema validator over the model schema; darwin-only cases gated like TS). Only deviation: the temp folder is canonicalized because the production root pin compares canonical paths. Broker reached by apps/aiden-desktop/src/subagent_tools.rs."
   },
@@ -1390,10 +1687,28 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_worktree_manager.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "bca84f260ae98a450a5acf0c313c49b1a0fe701e1e9b69ed651d1d0ba8c64159"
+      "commit": "c99113fb02",
+      "sha256": "f692212c4f22dd6b145e16749ff05e45df8ec442b17871fcff4f449ed2c73d49"
     },
     "reason": "O-subcore8 2026-12-13: all 14 TS cases have a 1:1 `/// ts:` test (aiden-subagents parity: request parser, summary parser/V1 adapter, D3 mid-run needs_attention, needs-attention abort; aiden-subagent-tools parity: D4 matrix, protected .git paths, real-Git lifecycle/inspection/registry/readWorktreeDiff, D3 hybrid grants, background-runtime isolation e2e + rollback, foreground supervisor auto-isolation). Production: decide_subagent_worktree_isolation + prepare_foreground_worktree/attach_foreground_worktree (desktop DesktopSupervisorHooks::prepare_run_v2 isolates foreground batches, child tools/verifier/reviewer run in the worktree, the published V2 snapshot carries worktreeSummary), background first launch decides + allocates (subagent_background_host), WorktreeFinalizingDriver finalizes settled runs incl. detached ones by worktree owner id and rolls back failed launches, chat deletion tombstones via background_chat_deleted, shared GitService for the manager. Deviation: prepare_hybrid_background_run_grants is ported (aiden-subagent-tools hybrid_grants) but desktop first background launch still asks per action through needs_attention instead of the upfront per-lane cards."
+  },
+  {
+    "ts": "main/services/subagents/subagent-worktree-include-darwin.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending",
+    "reason": "New in v0.75.0. Not compared with the Rust app by the sync with v0.75.0."
+  },
+  {
+    "ts": "main/services/subagents/subagent-worktree-include-linux.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending",
+    "reason": "New in v0.75.0. Not compared with the Rust app by the sync with v0.75.0."
   },
   {
     "ts": "main/services/subagents/watchdog/lsp-prepass-core.test.ts",
@@ -1406,8 +1721,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/lsp_prepass_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "fdb86a394df7f2f02468dd7528d6a25d8ae4452f2e262fec82232e0a2fa49e5d"
+      "commit": "c99113fb02",
+      "sha256": "c9f02ce16544bb422d416b6bf2699d557add39ae1714a413bbebdd420865c531"
     },
     "reason": "A2-HELPER-PERMISSIONS 2026-12-25: a workflow stage starts the project's language server only under main's whole condition (aiden-subagents child_runtime/lsp_prepass.rs; tests/e2e/helper_permissions/workflow_stages.rs)."
   },
@@ -1422,8 +1737,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/lsp_prepass_io.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "cc2e6b6a0155c6e17fb14658be92f6a21549f724c162afa73da2d1b4b8c05d10"
+      "commit": "c99113fb02",
+      "sha256": "dcc8bfa64328f0b105fd499f1291414a3fb3b49b85aa58edb768158e31113c33"
     },
     "reason": "Desktop caller: watchdog/child_lsp.rs behind SubagentLspTrust::allows, for foreground, batch, background and workflow helpers (tests/e2e/helper_workspace/code_check.rs)."
   },
@@ -1439,10 +1754,17 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_child_watchdog.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ac54fbe587703f4af6f1c3cdc11adb066ff700726576666dc92ab1932e969ab6"
+      "commit": "c99113fb02",
+      "sha256": "df416f5576143344747f56bd0ada563990f462d118e28f7e4e99b2425265491b"
     },
-    "reason": "O-subcore8 2026-12-14: 17/17 cases 1:1 against production. The supervisor creates the run controller at prepare time (SupervisorHooks::create_watchdog_controller -> desktop DesktopSupervisorHooks::prepared_watchdog_controller, depth-1 non-Bot), passes controller.childHook into run_subagent_child_session (mid-run reviews after committed write/run_command calls: steer, halt_stalemate, unavailable_fail, paused deadline, watchdogStatus), uses the same controller as the acceptance boundary runner, and hands it to the background run on detach (SupervisorDetachDetails.watchdog_controller -> detachable_from_supervisor). Background launches build their own controller for the child hook. Workflow stages create theirs in supervisor/stage_child.rs. A2-WORKTREES-AND-HELPERS 2026-12-25: the second model takes its model and effort from Settings, stays within the chat's spending limit and is in Usage (subagents_ui/watchdog_review.rs; tests/e2e/helper_workspace/second_model.rs)."
+    "reason": "O-subcore8 2026-12-14: 17/17 cases 1:1 against production. The supervisor creates the run controller at prepare time (SupervisorHooks::create_watchdog_controller -> desktop DesktopSupervisorHooks::prepared_watchdog_controller, depth-1 non-Bot), passes controller.childHook into run_subagent_child_session (mid-run reviews after committed write/run_command calls: steer, halt_stalemate, unavailable_fail, paused deadline, watchdogStatus), uses the same controller as the acceptance boundary runner, and hands it to the background run on detach (SupervisorDetachDetails.watchdog_controller -> detachable_from_supervisor). Background launches build their own controller for the child hook. Workflow stages create theirs in supervisor/stage_child.rs. A2-WORKTREES-AND-HELPERS 2026-12-25: the second model takes its model and effort from Settings, stays within the chat's spending limit and is in Usage (subagents_ui/watchdog_review.rs; tests/e2e/helper_workspace/second_model.rs).",
+    "excludedCases": [
+      {
+        "title": "subagent-watchdog-settings exposes the same strict/lenient parsers without markdown dependencies",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/workflow-lanes-core.test.ts",
@@ -1455,8 +1777,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_lanes_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7fa7fcaf465c6d342fcc0c4ff83ae9e5917eaa4ef9429f25c4c9778d1e16b3e1"
+      "commit": "c99113fb02",
+      "sha256": "ded5363b8a60d5b811c5f90333158296d84d63f2038eddeffe0f2ff241984556"
     }
   },
   {
@@ -1470,8 +1792,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_lanes_executor.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8d10e6a6e51922bc1831419ebf5e564ad82a9c576a650c371d8e2d04af7afd9e"
+      "commit": "c99113fb02",
+      "sha256": "c3e46068d7afdaf2bf6ec55ac4da81c57a8afe1c316a0e477c5888313da805d5"
     }
   },
   {
@@ -1485,8 +1807,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_resources.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "599ff04acdf345fafa1c2c488beb97fb1e30acb662e84859bcb60b4a4ffb9479"
+      "commit": "c99113fb02",
+      "sha256": "e5511fb5fc06fa060a25fc21606167f7bc5e9955a1b7babd1cd9261ab8b71b39"
     }
   },
   {
@@ -1500,8 +1822,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_resume_service.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7f0a8484c5e8486cbecaed74910e44c13513f73d5838e645a83593197e8c67f0"
+      "commit": "c99113fb02",
+      "sha256": "7c49a9f2227a1a0683621ab445dd7aee77566ac4ad17afa01add820f27fbf817"
     },
     "reason": "Fix-sub 2026-12-14: service cases unchanged. The panel Resume turn the app starts now runs as workflowResumeGeneration(id) (unattended, no MCP, workflowResumeGrant) under its own followup- turn and owner (notice_delivery::start_follow_up_turn); e2e a_panel_resume_turn_may_resume_only_its_own_workflow proves another workflow and a pipeline are refused while the granted id passes. Before this the resume turn ran attended under the window owner with no grant."
   },
@@ -1516,8 +1838,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_reuse_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "dec205bc25b543e83c01eb5484ae6f5b7d65d86d31bcf64a035272c789809eca"
+      "commit": "c99113fb02",
+      "sha256": "18ee5d2dea753b496e870acca06fb955ec62f2d64e7a1811d0f63e1ff412bc94"
     }
   },
   {
@@ -1531,8 +1853,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_script_ast.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "115af4e00e1d2e0e857ba6e90616d041b31f6489e60e8e805bea4cae6009b645"
+      "commit": "c99113fb02",
+      "sha256": "27c193c0e7a7fdc771ab86907185ec28c555b008214254d84f7fa087927fca6a"
     }
   },
   {
@@ -1546,8 +1868,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_script_orchestrator.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7a9469420d94524f59c1a3549af83f92a80ebd98a42e1279f20bf49bda39e32e"
+      "commit": "c99113fb02",
+      "sha256": "62c3d38be02c93dcf2603a8e3fbbf07c3519fe0679fce58e56d30cb42124f2f2"
     }
   },
   {
@@ -1561,8 +1883,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/workflow_script_sandbox.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "949cff5ad8bbace22ea0903534d8ad39cd01d335b7a7b87655390f46d0d636bd"
+      "commit": "c99113fb02",
+      "sha256": "533671400a584d5f52a7f6197568803d7496f4b7c70e9c352dcaa819afac096b"
     }
   },
   {
@@ -1576,8 +1898,8 @@
       "rust/crates/aiden-shell/tests/parity/chat_top_bar_subagents.rs"
     ],
     "portedAgainst": {
-      "commit": "2cddace1a",
-      "sha256": "210068102ecdd78f94206aa9bc6c73ff14f9437a0e516a1316baad69a94e7d6e"
+      "commit": "c99113fb02",
+      "sha256": "954312f8f85f9517e04c4dd072b1e442e95c71c3f837b2ef928abf9938f184e1"
     },
     "reason": "Wired TopBarToolTab::Subagents + TopBarTools::subagents_enabled into aiden-shell More workspace tools overflow menu and desktop App::top_bar_tools; 3/3 parity cases passing."
   },
@@ -1593,8 +1915,8 @@
       "rust/apps/aiden-desktop/tests/parity/environment_subagents_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ad600582e05f8c2d3e9056aee4f7573762b2370a130c52df82c6bfcd785ed06d"
+      "commit": "c99113fb02",
+      "sha256": "8c4acb6398014cae7d56406873cf2618e267fce639a3d8fcca77880b5be1da9b"
     }
   },
   {
@@ -1609,8 +1931,8 @@
     ],
     "reason": "All 10 subagent-chips cases ported 1:1 against real aiden-feature-transcript::subagent_chips view, wired into desktop TranscriptHost.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8fb594146830449800ca98bb27fb7a7869a1f35ba2debed488f7408fb8136510"
+      "commit": "c99113fb02",
+      "sha256": "b12e984df00afada0308cdb8e4ed9820c977015ff8094f16c85f29d21e067c96"
     }
   },
   {
@@ -1625,9 +1947,16 @@
       "rust/features/subagents/tests/parity/subagent_helper_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "80b57f8c76b33d286d94bd5de6e107b04f29889b8f1d2cc2a8a93fdd98fc7539"
-    }
+      "commit": "c99113fb02",
+      "sha256": "455fea0c31e0ad8579ddbb2405727843c399502f3b11461e42f1bed8c2d8fcb1"
+    },
+    "excludedCases": [
+      {
+        "title": "SubagentHelperChat resets to bottom on runId change, honors OS reduced motion on jump to latest, and guards Stop",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/subagent-status-groups.test.tsx",
@@ -1641,8 +1970,8 @@
       "rust/features/transcript/tests/parity/subagent_status_groups.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "b9ce6d4dba42799e052d0c284b16109fa95cb1b03f7fc66546030e0003727dd3"
+      "commit": "c99113fb02",
+      "sha256": "2eae56be55f967825d8c5d984dfc8c6bf4eb5a5cf157a35cbc177952ce6e7c38"
     }
   },
   {
@@ -1657,9 +1986,16 @@
       "rust/features/subagents/tests/parity/subagents_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "69485dbb77f08adb06e80b0c4583b78b5b3567babdb39d01b547f07bcedad5a1"
-    }
+      "commit": "c99113fb02",
+      "sha256": "f6c930b4c08d1ef7c99fb5468c5160315ebf2f461ea1fa7a883da45c33cb26b9"
+    },
+    "excludedCases": [
+      {
+        "title": "mounted SubagentDetail resets to top on runId change, honors OS reduced motion on jump to latest, and guards Stop",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/subagent-context-usage-store.test.ts",
@@ -1673,8 +2009,8 @@
       "rust/crates/aiden-transcript-core/tests/parity/subagent_context_usage_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "d7380085e13e9be85722e8f0477f1bb34abcd7779f83f370fb0714a1a6ead489"
+      "commit": "c99113fb02",
+      "sha256": "0531b3ea89d66b429d88aa677a64d5c8c812bbb41fc1f71450ec0fe58b4172ce"
     }
   },
   {
@@ -1689,8 +2025,8 @@
       "rust/crates/aiden-transcript-core/tests/parity/subagent_group_visibility.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "71bd52f3d0ea8c333afce24af6fb5bdb53d9e084cc7ea2333e05462dad948eb1"
+      "commit": "c99113fb02",
+      "sha256": "e51bee421216bd3f1006caa1d0c8c93230a52dc50db9890ca40e63ce78c1163b"
     }
   },
   {
@@ -1705,8 +2041,8 @@
       "rust/crates/aiden-transcript-core/tests/parity/subagent_helper_chat_state.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "0c7e853b39a80c925505140d1b5d844716927d4ae1975f233ede276866aaffca"
+      "commit": "c99113fb02",
+      "sha256": "28acafd1e6c36562acfe605354422961c40bd61478d64ed4cf2f0568709b104e"
     }
   },
   {
@@ -1721,8 +2057,8 @@
       "rust/crates/aiden-transcript-core/tests/parity/subagent_helper_chat_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "f2e8739a4357b745a15f842270087ae1790601866b217873184376667a4bdc36"
+      "commit": "c99113fb02",
+      "sha256": "aff56159f491bb7ff93f80f547890801a2a6ff3798c2e3e4c27f2475be818525"
     }
   },
   {
@@ -1737,8 +2073,8 @@
       "rust/crates/aiden-transcript-core/tests/parity/subagent_transcript_reader.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "9be5cba6442d7923059b35c1e87fc1f2fa723482b1b387796abd94bc72cce65c"
+      "commit": "c99113fb02",
+      "sha256": "e4034cdd98ce37792900ec2c7e212e371ffbf60701a0efbc1a39a02c0622b7eb"
     }
   },
   {
@@ -1753,8 +2089,8 @@
     ],
     "reason": "All 4 subagent-tree cases ported 1:1 in aiden-transcript-core::subagent_tree, wired into desktop Environment Subagents panel.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "75a564874060024cbf3b7bfdf5163464801aeb6e6b2b2627714ec767b73947f1"
+      "commit": "c99113fb02",
+      "sha256": "a5f464cf32f0c82a031f704f0442d86653f96cf76ae43c7ab58882ecce1d3940"
     }
   },
   {
@@ -1769,8 +2105,8 @@
       "rust/crates/aiden-transcript-core/tests/parity/subagent_view_state.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6b198c5108ada63b18fe58e26f2b6cf40cf2993242ab085f98bc3bbfe730a708"
+      "commit": "c99113fb02",
+      "sha256": "01683995b69b80100b63b7787b1030d7ce8080c4b7ec452244bb240552be7906"
     }
   },
   {
@@ -1785,8 +2121,8 @@
     ],
     "reason": "1:1 Rust port (rust/crates/aiden-acp/tests/parity/acp_harness.rs) wired into aiden-desktop non-test runtime.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "46267e241fb2b8ce8f78858a6c7962429319cab9b4ef52283421d90475e84081"
+      "commit": "c99113fb02",
+      "sha256": "a7d72eccfce091049ae27ac8b857ecab98b9588d7d7c0a1dbbf311c884d4a122"
     }
   },
   {
@@ -1801,8 +2137,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_management_v2_result.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "610d5eef7f8f2d6190ee6a65c9696c1e8d60b7f367a996a9c8298ea97935e949"
+      "commit": "c99113fb02",
+      "sha256": "f955ad521099ebe3169af045030b5bd591b4dc8cdb3c554f7ef749398af9520c"
     }
   },
   {
@@ -1817,8 +2153,8 @@
       "rust/crates/aiden-subagents/tests/parity/subagent_runs_v2.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "0a727eee04a1085898b9a174f41b3d98d4a0ac247c2e1fa20047fb1d38bd5ccd"
+      "commit": "c99113fb02",
+      "sha256": "93b8c74830f959deeea6d6bd0c52f7075ba0c6f5f01730d270a055794464602f"
     }
   },
   {
@@ -1833,8 +2169,8 @@
     ],
     "reason": "Helper conversation transcript parser/fold/trim wired in aiden-transcript-core::live_reply::LiveReplyStream and desktop subagent UI",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "07024dd82d1292a4e9b379f2cf5f1d57f0d41ca5532c6550aa992199cbeedf29"
+      "commit": "c99113fb02",
+      "sha256": "3616358db9b40f8f9d55c7a997d760281806fb7f4250510c8051db2ed8ce81f5"
     }
   },
   {
@@ -1848,8 +2184,8 @@
       "rust/crates/aiden-subagent-tools/tests/parity/subagent_file_mutator.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7d89504c39ab44183d29370b0dd33ba1d0829bc4f00c9386a20822dd4c024ee1"
+      "commit": "c99113fb02",
+      "sha256": "ee67ad181e7584bfca90f68c1634acb206b7fd6cb4db3c323118353ea76f764c"
     },
     "reason": "O-subtools3 2026-12-12: 35 cases 1:1 with exact wire strings against the production in-process helper. TS marker pauses are one-shot checkpoint hooks; SIGKILL is a panic at the checkpoint (no destructor cleanup). The root-only Linux SELinux/setcap cases run the helper as uid 65534 in a re-executed child over a Unix socket. Fixed production ACL detection (ls -lde; '@' hid '+'). On hosts whose kernel pins com.apple.provenance (Darwin 27), the two provenance-drift steps assert the exact no-drift outcome and print a note, because the write is refused."
   },
@@ -1898,8 +2234,8 @@
       "rust/crates/aiden-subagents/tests/parity/scripts_subagent_run_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "1fb58180c9eedef413947d6d36ad94d35582e87bc29c510dd719dc85b084fbdb"
+      "commit": "c99113fb02",
+      "sha256": "5ee2d3bbca4df5400ffc84600d96ce054a6d68d4c2aca8be6b743fe4ee1ff884"
     },
     "reason": "Gate-sub-c 2026-12-14: all cases 1:1 with the TS assertions (post-install rewrite ino/size/mtime equal and ctime differs, hardlink-after-read stats, production pause controls generation format + stale tmp cleanup, stat generation/mode/hardlink/oversize/symlink). NativeSubagentRunStoreStorage is the production storage (create_production_subagent_run_store)."
   },
@@ -1914,8 +2250,8 @@
       "rust/apps/aiden-desktop/tests/e2e/subagent_background.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "068315fb10641d97cda7d0d02800b0324e38d660445fd62d4de312f6cf90a3f1"
+      "commit": "c99113fb02",
+      "sha256": "fe1805a04a5d14314520b19242fd631134c93cba7160dc6bd39135a954707a5e"
     }
   },
   {
@@ -1930,8 +2266,8 @@
       "rust/apps/aiden-desktop/tests/e2e/subagent_helper_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "e6cc25708720f1f91560d5b5ed96907e0bff9e1363404443689f29fb57d05f74"
+      "commit": "c99113fb02",
+      "sha256": "8cacd26f026851e465a324461903de886eb7ec50ca9513af5ba1d1e9fd930f4c"
     }
   },
   {
@@ -1946,8 +2282,8 @@
       "rust/apps/aiden-desktop/tests/e2e/subagent_pill.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "d07c449518b0f85d37a5e9045c36f4c65a3ba4e18306253fda82537e3e155e3e"
+      "commit": "c99113fb02",
+      "sha256": "8104c5fc3be19514353ed46a2ec178f7129d449633db0e4d4320a8c6edb51a54"
     }
   },
   {
@@ -1962,8 +2298,8 @@
       "rust/apps/aiden-desktop/tests/e2e/subagent_workflows.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "d372661f3d6f929ef74eabeafc448594e3a37b6f27e489bd97e552bbfdf1ef2c"
+      "commit": "c99113fb02",
+      "sha256": "6f7dd2380110e11555f7e34f8cc351ca6c89e2a8302f6cade8aaef1f4e3fdc70"
     }
   }
 ]

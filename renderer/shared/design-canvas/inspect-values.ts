@@ -30,7 +30,13 @@ export type InspectRaw = Record<string, unknown>;
 export type InspectPx = number | null;
 export type DesignInspectValues = {
   size: { width: number; height: number };
-  font: { family: string | null; size: InspectPx; weight: number | null; lineHeight: InspectPx | "normal"; tracking: InspectPx | "normal" };
+  font: {
+    family: string | null;
+    size: InspectPx;
+    weight: number | null;
+    lineHeight: InspectPx | "normal";
+    tracking: InspectPx | "normal";
+  };
   box: {
     padding: [InspectPx, InspectPx, InspectPx, InspectPx];
     display: string | null;
@@ -46,7 +52,13 @@ export type DesignInspectValues = {
   /** Set for a colour in a space the parser doesn't convert (lab, display-p3): shown as "Other colour space". */
   otherSpace?: { color?: true; background?: true };
 };
-export type DesignInspectSource = { component?: string; owners: string[]; path?: string; line?: number; base?: "workspace" };
+export type DesignInspectSource = {
+  component?: string;
+  owners: string[];
+  path?: string;
+  line?: number;
+  base?: "workspace";
+};
 export type DesignInspectedElement = {
   selector: string;
   tag: string;
@@ -83,14 +95,26 @@ export type InspectCommand =
 export type InspectStep = "parent" | "child" | "previous" | "next";
 export type InspectReply =
   | { type: "inspected"; requestId: string; element: DesignInspectedElement | null }
-  | { type: "measured"; requestId: string; target: DesignRect | null; contains: boolean; element?: DesignElementBrief };
+  | {
+      type: "measured";
+      requestId: string;
+      target: DesignRect | null;
+      contains: boolean;
+      element?: DesignElementBrief;
+    };
 
 function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function coord(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= INSPECT_LIMITS.coord ? value : null;
+  return typeof value === "number" &&
+    Number.isFinite(value) &&
+    Math.abs(value) <= INSPECT_LIMITS.coord
+    ? value
+    : null;
 }
 
 /** A page rect: finite, bounded, with no negative side. */
@@ -157,7 +181,9 @@ function firstFamily(value: unknown): string | null {
 // --- Colours -------------------------------------------------------------
 
 function hex2(value: number): string {
-  return Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, "0");
+  return Math.max(0, Math.min(255, Math.round(value)))
+    .toString(16)
+    .padStart(2, "0");
 }
 
 function toHex(r: number, g: number, b: number, alpha: number): string {
@@ -240,7 +266,11 @@ export function cssColorToHex(value: string): string | null {
     if (rgb.parts.length !== 3) return null;
     const channels = rgb.parts.map((part) => cssNumber(part, 255));
     const alpha = alphaOf(rgb.alpha);
-    if (alpha === null || channels.some((channel) => channel === null || channel < 0 || channel > 255)) return null;
+    if (
+      alpha === null ||
+      channels.some((channel) => channel === null || channel < 0 || channel > 255)
+    )
+      return null;
     const [r, g, b] = channels as number[];
     return toHex(r!, g!, b!, alpha);
   }
@@ -250,7 +280,9 @@ export function cssColorToHex(value: string): string | null {
     const channels = color.parts.slice(1).map((part) => cssNumber(part, 1));
     const alpha = alphaOf(color.alpha);
     if (alpha === null || channels.some((channel) => channel === null)) return null;
-    const [r, g, b] = (channels as number[]).map((channel) => Math.max(0, Math.min(1, channel)) * 255);
+    const [r, g, b] = (channels as number[]).map(
+      (channel) => Math.max(0, Math.min(1, channel)) * 255,
+    );
     return toHex(r!, g!, b!, alpha);
   }
   const oklch = args(text, "oklch");
@@ -280,7 +312,9 @@ export function cssColorToHex(value: string): string | null {
 /** A colour in a function the parser recognises as a colour but doesn't convert. */
 function isOtherColorSpace(value: unknown): boolean {
   const text = rawValue(value);
-  return Boolean(text && /^(?:lab|lch|hwb|hsl|hsla|color)\(/u.test(text) && cssColorToHex(text) === null);
+  return Boolean(
+    text && /^(?:lab|lch|hwb|hsl|hsla|color)\(/u.test(text) && cssColorToHex(text) === null,
+  );
 }
 
 function colorValue(value: unknown): string | null {
@@ -301,13 +335,23 @@ function parseValues(raw: Record<string, unknown>, rect: DesignRect): DesignInsp
       tracking: pxOrNormal(raw.letterSpacing, { negative: true }),
     },
     box: {
-      padding: [px(raw.paddingTop), px(raw.paddingRight), px(raw.paddingBottom), px(raw.paddingLeft)],
+      padding: [
+        px(raw.paddingTop),
+        px(raw.paddingRight),
+        px(raw.paddingBottom),
+        px(raw.paddingLeft),
+      ],
       display: keyword(raw.display),
       gap: { row: pxOrNormal(raw.rowGap), column: pxOrNormal(raw.columnGap) },
       align: keyword(raw.alignItems),
       justify: keyword(raw.justifyContent),
     },
-    radius: [px(raw.radiusTopLeft), px(raw.radiusTopRight), px(raw.radiusBottomRight), px(raw.radiusBottomLeft)],
+    radius: [
+      px(raw.radiusTopLeft),
+      px(raw.radiusTopRight),
+      px(raw.radiusBottomRight),
+      px(raw.radiusBottomLeft),
+    ],
     color: colorValue(raw.color),
     background: colorValue(raw.backgroundColor),
   };
@@ -319,7 +363,12 @@ function parseValues(raw: Record<string, unknown>, rect: DesignRect): DesignInsp
 }
 
 function lineNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= INSPECT_LIMITS.line ? value : null;
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= INSPECT_LIMITS.line
+    ? value
+    : null;
 }
 
 /** A page-reported source, cleaned: names single-line, a path only under `isAppSourcePath`. */
@@ -377,7 +426,12 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
   if (parent) element.parent = parent;
   const steps = record(value.steps);
   if (steps) {
-    element.steps = { parent: steps.parent === true, child: steps.child === true, previous: steps.previous === true, next: steps.next === true };
+    element.steps = {
+      parent: steps.parent === true,
+      child: steps.child === true,
+      previous: steps.previous === true,
+      next: steps.next === true,
+    };
   }
   if (value.source !== undefined) {
     const source = parseInspectSource(value.source);
@@ -394,7 +448,12 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
  */
 export function parseElementBrief(raw: unknown): DesignElementBrief | null {
   const value = record(raw);
-  if (!value || typeof value.selector !== "string" || value.selector.length > INSPECT_LIMITS.selector * 2) return null;
+  if (
+    !value ||
+    typeof value.selector !== "string" ||
+    value.selector.length > INSPECT_LIMITS.selector * 2
+  )
+    return null;
   const selector = pageText(value.selector, INSPECT_LIMITS.selector);
   if (!selector) return null;
   const tag = pageText(value.tag, INSPECT_LIMITS.tag)?.toLowerCase();
@@ -403,7 +462,9 @@ export function parseElementBrief(raw: unknown): DesignElementBrief | null {
 }
 
 function requestIdOf(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 && value.length <= INSPECT_LIMITS.requestId ? value : null;
+  return typeof value === "string" && value.length > 0 && value.length <= INSPECT_LIMITS.requestId
+    ? value
+    : null;
 }
 
 /** `inspected` and `measured`, after either bridge's prefix is removed; null for anything else. */
@@ -422,7 +483,9 @@ export function parseInspectReply(type: string, raw: Record<string, unknown>): I
     const target = parseInspectRect(raw.target);
     if (!target) return null;
     const element = raw.element === undefined ? null : parseElementBrief(raw.element);
-    return element ? { type, requestId, target, contains: raw.contains, element } : { type, requestId, target, contains: raw.contains };
+    return element
+      ? { type, requestId, target, contains: raw.contains, element }
+      : { type, requestId, target, contains: raw.contains };
   }
   return null;
 }
@@ -439,7 +502,11 @@ export type DesignGaps =
  * otherwise the horizontal and vertical gaps, null on an axis where the boxes
  * overlap. Whole CSS px.
  */
-export function measureGaps(selected: DesignRect, target: DesignRect, contains: boolean): DesignGaps {
+export function measureGaps(
+  selected: DesignRect,
+  target: DesignRect,
+  contains: boolean,
+): DesignGaps {
   const right = (box: DesignRect) => box.x + box.w;
   const bottom = (box: DesignRect) => box.y + box.h;
   if (contains) {
@@ -482,9 +549,12 @@ export function elementReference(input: {
     pageText(input.selector, INSPECT_LIMITS.selector),
   ].filter((part): part is string => Boolean(part));
   const place = pageText(input.place, 2048);
-  const viewport = input.viewport && Number.isFinite(input.viewport.width) && Number.isFinite(input.viewport.height)
-    ? ` at ${Math.round(input.viewport.width)}×${Math.round(input.viewport.height)}`
-    : "";
+  const viewport =
+    input.viewport &&
+    Number.isFinite(input.viewport.width) &&
+    Number.isFinite(input.viewport.height)
+      ? ` at ${Math.round(input.viewport.width)}×${Math.round(input.viewport.height)}`
+      : "";
   if (place) parts.push(`${place}${viewport}`);
   return parts.join(" · ");
 }

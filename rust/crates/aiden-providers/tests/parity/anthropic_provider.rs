@@ -27,7 +27,7 @@ fn selection(model_id: &str, level: &'static str) -> ThinkingSelection {
     ThinkingSelection { model_id: model_id.to_owned(), level }
 }
 
-/// ts: projects pinned Claude effort capabilities onto configured models
+/// rust-only: a case main had until v0.75.0, "projects pinned Claude effort capabilities onto configured models"
 #[test]
 fn projects_pinned_claude_effort_capabilities_onto_configured_models() {
     let enriched = enrich_anthropic_providers(vec![provider(&["claude-opus-4-8", "unknown-model"])]);
@@ -37,7 +37,7 @@ fn projects_pinned_claude_effort_capabilities_onto_configured_models() {
     assert!(!metadata.contains_key("unknown-model"));
 }
 
-/// ts: refreshes only the untouched legacy Anthropic preset
+/// rust-only: a case main had until v0.75.0, "refreshes only the untouched legacy Anthropic preset"
 #[test]
 fn refreshes_only_the_untouched_legacy_anthropic_preset() {
     let mut providers = vec![Provider {

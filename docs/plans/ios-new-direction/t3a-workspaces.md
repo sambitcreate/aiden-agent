@@ -29,13 +29,14 @@ Repo: `ios-new-direction` worktree = origin/main `d476bc35d`. All paths are rela
    - Task progress chip and sheet: `iOS/Models/AidenChatProgress.swift:172-340`.
    - Steer/queue: `AidenStreamInputMode` at `iOS/Models/AidenChat.swift:3265-3300`.
    - Stop: `AidenChatViewModel.stop()` at `iOS/Features/Chat/AidenChatViewModel.swift:2466` calls `/streams/:streamId/cancel` (`main/services/aiden-remote-router.ts:704`).
-   - The one new piece is a client-derived "files changed" card. "12 of 40 *tests*" has no source; tasks are the faithful substitute.
+   - The one new piece is a client-derived "files changed" card. "12 of 40 _tests_" has no source; tasks are the faithful substitute.
 
 ---
 
 ## Concept 15 — Workspaces (list)
 
 ### 1. Entry and views
+
 - The tab shell is `iOS/Features/Shell/AidenWorkspacesTabView.swift:35-98`.
   - With no installations it shows `AidenNoComputersEmptyView(surface: .workspaces)`.
   - Otherwise it shows `AidenWorkspacesDirectoryView` with the `AidenConnectionNotice` inset (`:102-142`).
@@ -43,6 +44,7 @@ Repo: `ios-new-direction` worktree = origin/main `d476bc35d`. All paths are rela
 - The list itself is `iOS/Features/Workspace/AidenWorkspaceDirectoryView.swift` (623 lines).
 
 ### 2. Live today
+
 - **Data**
   - `coordinator` workspaces come from `GET /workspaces`, through `AidenRemoteWorkspacesService.list()` at `main/services/aiden-remote-workspaces.ts:285-299`.
   - Archive state is device-local (`workspaceArchiveStore`, footer copy at `AidenWorkspaceDirectoryView.swift:127-168`).
@@ -62,21 +64,24 @@ Repo: `ios-new-direction` worktree = origin/main `d476bc35d`. All paths are rela
   - Loading via refreshable.
 
 ### 3. Concept delta
-| # | Concept | Live | Faithful version |
-|---|---|---|---|
-| a | Active / Archived segmented control under the large title | NavigationLink card plus footer | Segmented `Picker` bound to the local archive store. Keep the footer sentence as the Archived segment's caption. Android already has this (`And/features/workspaces/AidenWorkspaceShellScreen.kt:93,498`). |
-| b | Row detail `branch · N changes` | `permission · branch` (branch only for managed worktrees on real hosts) | `git.branch · N changes`, falling back to `branchName`. Permission moves to concept 16. Needs the server to fill `git` (headline 2). |
-| c | Row title is the repo name | Workspace name | Keep the workspace name. A user can rename a workspace, and `repositoryName` is only sent for managed worktrees. |
-| d | Single plus at top right; hamburger at top left | plus + compose + search | Shell track (T1A drawer). Keep search: concept 15 drops it, but iOS search over name/repo/branch (`:28-43`) is useful. Fold compose into the plus menu only if T1A removes per-tab compose. |
-| e | Tab bar with a red Inbox dot | — | T1A. The AGENTS soft-status rule applies to badge styling. |
+
+| #   | Concept                                                   | Live                                                                    | Faithful version                                                                                                                                                                                           |
+| --- | --------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Active / Archived segmented control under the large title | NavigationLink card plus footer                                         | Segmented `Picker` bound to the local archive store. Keep the footer sentence as the Archived segment's caption. Android already has this (`And/features/workspaces/AidenWorkspaceShellScreen.kt:93,498`). |
+| b   | Row detail `branch · N changes`                           | `permission · branch` (branch only for managed worktrees on real hosts) | `git.branch · N changes`, falling back to `branchName`. Permission moves to concept 16. Needs the server to fill `git` (headline 2).                                                                       |
+| c   | Row title is the repo name                                | Workspace name                                                          | Keep the workspace name. A user can rename a workspace, and `repositoryName` is only sent for managed worktrees.                                                                                           |
+| d   | Single plus at top right; hamburger at top left           | plus + compose + search                                                 | Shell track (T1A drawer). Keep search: concept 15 drops it, but iOS search over name/repo/branch (`:28-43`) is useful. Fold compose into the plus menu only if T1A removes per-tab compose.                |
+| e   | Tab bar with a red Inbox dot                              | —                                                                       | T1A. The AGENTS soft-status rule applies to badge styling.                                                                                                                                                 |
 
 ### 4. Gap class
+
 - a: UI-only.
 - b: server behavior plus cross-platform verification. No new field and no revision bump are needed, because the field already exists. Android benefits automatically.
 - c: none.
 - d, e: other track.
 
 ### 5. Implementation steps
+
 1. **Server**
    - Make `projectAidenRemoteWorkspace` accept an optional `git?: {isRepo, branch?, uncommitted?}`.
    - In `list()` and `get()` (`main/services/aiden-remote-workspaces.ts:285-307`), add an injected `gitInfo?: (folderPath) => Promise<GitInfo>` option. Wire it in the host to `GitService.info()`, which is cached and coalesced (`.memory/desktop-lifecycle-and-teardown.md`).
@@ -94,6 +99,7 @@ Repo: `ios-new-direction` worktree = origin/main `d476bc35d`. All paths are rela
    - Unit test the row-detail builder: it prefers `git.branch`, omits a zero count, and falls back to `branchName`.
 
 ### 6. Effort and risk
+
 - Effort: S (UI) + S/M (server).
 - Risk: git status cost on large lists. Mitigate with the cached `info()` and the timeout.
 - Dependency: T1A for the top bar and tab bar.
@@ -103,12 +109,15 @@ Repo: `ios-new-direction` worktree = origin/main `d476bc35d`. All paths are rela
 ## Blank Workspace Settings sheet (bug)
 
 ### Root cause
+
 `AidenWorkspaceDetailView.swift`:
+
 - `:52-53` set `settingsContext = Self.settingsContext(...)` and then `isShowingSettings = settingsContext != nil` in the same transaction.
 - `.sheet(isPresented:)` at `:62-74` evaluates its content closure with the stale optional, so `if let settingsContext` is false and the sheet is empty.
 - `AidenRemoteRequestContext` is Equatable and Hashable but not Identifiable.
 
 ### Fix
+
 - Add `private struct AidenWorkspaceSettingsPresentation: Identifiable { let context: AidenRemoteRequestContext; var id: AidenRemoteRequestContext { context } }`. `id` can be the context itself because it is Hashable.
 - Replace the two `@State`s with `@State private var settingsPresentation: AidenWorkspaceSettingsPresentation?`.
 - The menu action sets `settingsPresentation = Self.settingsContext(...).map(...)`.
@@ -117,7 +126,9 @@ Repo: `ios-new-direction` worktree = origin/main `d476bc35d`. All paths are rela
 - Concept 16 moves Settings out of the overflow and promotes Files/Git, so this fix should land first and on its own (phase 0).
 
 ### Test
+
 XCUITest in `AidenShellUITests`, on the demo "Aiden Agent" workspace:
+
 1. Tap "Workspace menu", then "Workspace Settings".
 2. Assert that the "Workspace Settings" nav title and the Name text field exist.
 3. Cancel, reopen, and assert again.
@@ -129,12 +140,14 @@ The reopen step covers the regression.
 ## Concept 16 — Workspace detail
 
 ### 1. Entry and views
+
 - `AidenWorkspaceRouteView` (`iOS/Features/Shell/AidenWorkspacesTabView.swift:161-214`, `.id(workspace.revision)`) leads to `AidenWorkspaceDetailView` (97 lines).
 - That view wraps `AidenWorkspaceChatsView` (`iOS/Features/Chat/AidenChatsView.swift`, 184 lines).
 - Model: `AidenWorkspaceChatsModel` (`iOS/Features/Chat/AidenWorkspaceChatsModel.swift`, 339 lines).
 - Settings: `iOS/Features/Workspace/AidenWorkspaceSettingsView.swift` (235 lines).
 
 ### 2. Live today
+
 - **Data**
   - `GET /workspaces/:id/chats`, via `remoteClient(for:).chats(workspaceId:)` (`AidenWorkspaceChatsModel.swift:94`). It is cache-first with authoritative admission.
 - **Layout**
@@ -152,16 +165,18 @@ The reopen step covers the regression.
   - It saves through `PATCH /workspaces/:id` (`updateWorkspaceOutcome`).
 
 ### 3. Concept delta
-| # | Concept | Faithful version |
-|---|---|---|
-| a | Large title is the repo name, with the branch under it | Large title is the workspace name. The subtitle is `git.branch ?? branchName` (from headline 2) using `.navigationSubtitle`. |
-| b | Three tiles: Files / Git / Terminal | Files and Git tiles (UI-only; push the existing views). Terminal: **no route**. Replace it with a **Settings** tile, which also gives the fixed sheet a visible entry, or use two tiles. |
-| c | Segmented "Ask / Auto / Full" | The phone can write only the tiers `full/ask/none` (`parsePatch`, `aiden-remote-workspaces.ts:169-201`). "Auto" is not a phone-writable state. **Option A (UI-only, recommended now):** segmented "Full / Ask / None" with short labels for the existing tiers. Keep the long detail text as a caption, and keep it confirmation-gated (`confirmedForeground`). **Option B (server and cross-platform):** expose the per-workspace `approvalMode` (`Use global / Ask / Auto / Never ask`, `renderer/shared/approval-mode.ts` `APPROVAL_MODES`) as a projection field plus a PATCH key, with a new revision for iOS, Android and fixtures. Caveat for A: `legacyWorkspaceTier` (`approval-mode.ts:283-290`) reads "full" for any mode that runs without a card. Writing `full` while the desktop's mode is Ask may read back as `ask`; verify the round-trip before shipping (open question 2). |
-| d | Chats card with a running dot and short dates ("1d") | Running state is client-only. Join on chat id with `/chat-summaries` `rowState` (working, needs_approval, needs_input; `.memory/ui-and-design-gotchas.md`), which the home model already holds (`iOS/Features/Workspace/AidenHomeModel.swift:65`). Use the shared row-status glyph from the Inbox (T1A) rather than a new dot. Short dates: a compact style of `AidenRelativeTimestampView`. |
-| e | Bottom composer "Ask about aiden-agent" (+, mic) | Client model. Embed `AidenComposerSurface` (`iOS/Features/Conversation/AidenComposerSurface.swift`) with a workspace-scoped session. On send, `model.create()`, then post the first message and `onOpenChat`. This duplicates the toolbar "New chat"; drop that button. Coordinate with T1B (composer/slider) so the new-chat path is shared, not forked. |
-| f | ⋯ menu | Keep it, holding Rename, Archive and Remove (from the list's context menu) plus Settings. |
+
+| #   | Concept                                                | Faithful version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Large title is the repo name, with the branch under it | Large title is the workspace name. The subtitle is `git.branch ?? branchName` (from headline 2) using `.navigationSubtitle`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| b   | Three tiles: Files / Git / Terminal                    | Files and Git tiles (UI-only; push the existing views). Terminal: **no route**. Replace it with a **Settings** tile, which also gives the fixed sheet a visible entry, or use two tiles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| c   | Segmented "Ask / Auto / Full"                          | The phone can write only the tiers `full/ask/none` (`parsePatch`, `aiden-remote-workspaces.ts:169-201`). "Auto" is not a phone-writable state. **Option A (UI-only, recommended now):** segmented "Full / Ask / None" with short labels for the existing tiers. Keep the long detail text as a caption, and keep it confirmation-gated (`confirmedForeground`). **Option B (server and cross-platform):** expose the per-workspace `approvalMode` (`Use global / Ask / Auto / Never ask`, `renderer/shared/approval-mode.ts` `APPROVAL_MODES`) as a projection field plus a PATCH key, with a new revision for iOS, Android and fixtures. Caveat for A: `legacyWorkspaceTier` (`approval-mode.ts:283-290`) reads "full" for any mode that runs without a card. Writing `full` while the desktop's mode is Ask may read back as `ask`; verify the round-trip before shipping (open question 2). |
+| d   | Chats card with a running dot and short dates ("1d")   | Running state is client-only. Join on chat id with `/chat-summaries` `rowState` (working, needs_approval, needs_input; `.memory/ui-and-design-gotchas.md`), which the home model already holds (`iOS/Features/Workspace/AidenHomeModel.swift:65`). Use the shared row-status glyph from the Inbox (T1A) rather than a new dot. Short dates: a compact style of `AidenRelativeTimestampView`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| e   | Bottom composer "Ask about aiden-agent" (+, mic)       | Client model. Embed `AidenComposerSurface` (`iOS/Features/Conversation/AidenComposerSurface.swift`) with a workspace-scoped session. On send, `model.create()`, then post the first message and `onOpenChat`. This duplicates the toolbar "New chat"; drop that button. Coordinate with T1B (composer/slider) so the new-chat path is shared, not forked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| f   | ⋯ menu                                                 | Keep it, holding Rename, Archive and Remove (from the list's context menu) plus Settings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ### 4. Gap class
+
 - a: UI-only, given headline 2's server fix.
 - b: UI-only. Terminal is a server and cross-platform feature that is out of scope.
 - c: Option A is UI-only; Option B is a server contract change (`main/services/aiden-remote-workspaces.ts` projection and `parsePatch`, OpenAPI `Workspace`, plus the fixture and a revision in `main/services/aiden-remote-protocol.ts`) and cross-platform.
@@ -170,6 +185,7 @@ The reopen step covers the regression.
 - f: UI-only.
 
 ### 5. Implementation steps
+
 1. Extract `AidenWorkspaceToolTiles` in `iOS/Features/Workspace/` (new file). It is a 2–3 column grid of squircle tiles using the shared button treatment, `docs/design-guide.md`.
    - Tiles disable with the reason "This workspace has no folder" when `!hasFolder`.
    - They push `AidenWorkspaceFilesView` and `AidenWorkspaceGitView` with the same arguments as `AidenWorkspaceSettingsView.swift:79-97`. Remove the "Workspace tools" section there, or keep it as a duplicate (open question 4).
@@ -189,6 +205,7 @@ The reopen step covers the regression.
    - Unit test the summary-join helper: rowState mapping and a missing summary leading to idle.
 
 ### 6. Effort and risk
+
 - Effort: M overall.
   - Tiles and header: S.
   - Mode picker: S (Option A) or M+ (Option B, cross-platform).
@@ -200,6 +217,7 @@ The reopen step covers the regression.
 ## Concept 8 — Workspace run (running coding chat)
 
 ### 1. Entry and views
+
 - `AidenChatDetailView` (`iOS/Features/Chat/AidenChatDetailView.swift`; the scaffold is at `:645`, `AidenTranscriptScaffold(dock:)`).
 - `AidenTranscriptScaffold` (`iOS/Features/Conversation/AidenTranscriptScaffold.swift:10-25`) sets `.navigationSubtitle(machine ?? "")`.
 - Transcript: `AidenChronologicalTranscript.swift` (tool-step groups `AidenToolStepGroupView` at `:158`), with `AidenChatRows.swift:411` and `AidenLiveResponseView.swift:160` both rendering `AidenActivityFeed`.
@@ -207,6 +225,7 @@ The reopen step covers the regression.
 - Approvals: `AidenTypedApprovalCard.swift` (in the transcript). Questions use `AidenDecisionDock` (`AidenDecisionDock.swift:1-23`; "Approvals are not here: they stay in the transcript").
 
 ### 2. Live today
+
 - **Activity**
   - `AidenActivityFeed` (`AidenActivityFeed.swift:3-80`) shows a collapsible headline from `AidenAgentActivityPresentation.summary(timeline)`. Examples: "Explored 3 files, edited 2 files, ran 1 command" (`iOS/Models/AidenChat.swift:1866-1930`, matching the desktop).
   - It shows the last three steps while running and shimmers the active step.
@@ -223,17 +242,19 @@ The reopen step covers the regression.
 - **Header:** the chat title with the machine name as subtitle (multi-machine only).
 
 ### 3. Concept delta
-| # | Concept | Faithful version |
-|---|---|---|
-| a | Subtitle "⑂ aiden-agent · fix/pairing-timeout" | `workspace name · branch`. The chat's `workspaceId` (`AidenChat.swift:2415`) resolves to an `AidenWorkspace` in the coordinator, with `git.branch ?? branchName`. Keep the machine name when more than one machine is paired: "Mac Studio · aiden-agent · fix/…", truncating the middle. Client-only. Applies only to workspace chats, not `noWorkspace` or Bot chats. |
-| b | Collapsed pill "Worked 2m 14s · read 3 files, ran tests, edited 2 ›" | Combine the existing summary with elapsed time: "Working 1m 02s · …" while live and "Worked 2m 14s · …" when settled. Use the existing desktop-matching clauses ("Explored 3 files, ran 1 command, edited 2 files"), not invented ones like "ran tests". Duration comes only from the Mac timeline (`AidenTurnElapsed`), and the separate footer goes away to avoid saying it twice. **Cross-platform:** the summary string is shared desktop/iOS/Android (`And/models/AidenChat.kt:838`, `And/features/chat/AidenTranscriptPolish.kt:75`). Change the header composition on both phones together; leave the `summary()` text alone. |
-| c | "2 files changed +18 −4" card with per-file rows and Review / Commit | **New, client-derived** `AidenRunChangesCard`. Group this turn's `write_file`/`edit_file` steps by `target` and sum `lineChanges`. Show it only for settled or active workspace chats with a folder and ≥1 change. Label it "Edited 2 files" because it counts this run's edits, not the working tree, which may hold other changes. **Review** pushes `AidenWorkspaceGitView`, using the `AidenWorkspaceGitTarget` deep link (`AidenWorkspaceEnvironmentView.swift:1176-1203`), with the file preselected. **Commit** must not commit directly: the server requires a reviewed `snapshotId` and `confirmedForeground` (`aiden-remote-git.ts:476-515`), so it opens the Git view's commit sheet (`:1471-1516`). Show Commit only when the device holds `git:write` (`router.ts:4220-4298`) and `review.capability.allowed` (`.memory/security-and-approvals.md`). Use no decorative card border; use the palette's success and danger tokens for +/−. |
-| d | "Running tests · 12 of 40 · Details" | No test-count source exists. Restyle the existing task chip as a single status line: `activeTask.title · completed of total` and "Details", which opens `AidenChatProgressSheet`. Hide it when there is no task list. Client UI only. |
-| e | Composer "Steer or add a follow-up", mic, stop | Placeholder while running: "Steer or add a follow-up" when the host accepts run input; otherwise keep `noRunInput`. Stop and mic exist. Keep the Steer/Queue pill (it carries the semantics). Owned by T1B; this track just consumes it. |
-| f | Approvals (scope brief) | Already in the transcript (`AidenTypedApprovalCard`). No delta beyond styling consistency. Keep the soft-status fills and no badge borders. |
-| g | Header ⋯ | Existing chat menu. No delta. |
+
+| #   | Concept                                                              | Faithful version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Subtitle "⑂ aiden-agent · fix/pairing-timeout"                       | `workspace name · branch`. The chat's `workspaceId` (`AidenChat.swift:2415`) resolves to an `AidenWorkspace` in the coordinator, with `git.branch ?? branchName`. Keep the machine name when more than one machine is paired: "Mac Studio · aiden-agent · fix/…", truncating the middle. Client-only. Applies only to workspace chats, not `noWorkspace` or Bot chats.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| b   | Collapsed pill "Worked 2m 14s · read 3 files, ran tests, edited 2 ›" | Combine the existing summary with elapsed time: "Working 1m 02s · …" while live and "Worked 2m 14s · …" when settled. Use the existing desktop-matching clauses ("Explored 3 files, ran 1 command, edited 2 files"), not invented ones like "ran tests". Duration comes only from the Mac timeline (`AidenTurnElapsed`), and the separate footer goes away to avoid saying it twice. **Cross-platform:** the summary string is shared desktop/iOS/Android (`And/models/AidenChat.kt:838`, `And/features/chat/AidenTranscriptPolish.kt:75`). Change the header composition on both phones together; leave the `summary()` text alone.                                                                                                                                                                                                                                                                                                                  |
+| c   | "2 files changed +18 −4" card with per-file rows and Review / Commit | **New, client-derived** `AidenRunChangesCard`. Group this turn's `write_file`/`edit_file` steps by `target` and sum `lineChanges`. Show it only for settled or active workspace chats with a folder and ≥1 change. Label it "Edited 2 files" because it counts this run's edits, not the working tree, which may hold other changes. **Review** pushes `AidenWorkspaceGitView`, using the `AidenWorkspaceGitTarget` deep link (`AidenWorkspaceEnvironmentView.swift:1176-1203`), with the file preselected. **Commit** must not commit directly: the server requires a reviewed `snapshotId` and `confirmedForeground` (`aiden-remote-git.ts:476-515`), so it opens the Git view's commit sheet (`:1471-1516`). Show Commit only when the device holds `git:write` (`router.ts:4220-4298`) and `review.capability.allowed` (`.memory/security-and-approvals.md`). Use no decorative card border; use the palette's success and danger tokens for +/−. |
+| d   | "Running tests · 12 of 40 · Details"                                 | No test-count source exists. Restyle the existing task chip as a single status line: `activeTask.title · completed of total` and "Details", which opens `AidenChatProgressSheet`. Hide it when there is no task list. Client UI only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| e   | Composer "Steer or add a follow-up", mic, stop                       | Placeholder while running: "Steer or add a follow-up" when the host accepts run input; otherwise keep `noRunInput`. Stop and mic exist. Keep the Steer/Queue pill (it carries the semantics). Owned by T1B; this track just consumes it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| f   | Approvals (scope brief)                                              | Already in the transcript (`AidenTypedApprovalCard`). No delta beyond styling consistency. Keep the soft-status fills and no badge borders.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| g   | Header ⋯                                                             | Existing chat menu. No delta.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ### 4. Gap class
+
 - a, d: UI and client state.
 - b: UI, cross-platform (Android header parity).
 - c: client model plus UI. It touches shared transcript/activity UI, so the Android equivalent goes beside `And/features/chat/AidenChatDetailScreen.kt:2492` (`lineChanges` rendering).
@@ -242,6 +263,7 @@ The reopen step covers the regression.
 - **No server contract change for concept 8.**
 
 ### 5. Implementation steps
+
 1. `iOS/Features/Chat/AidenRunChanges.swift` (new):
    - A pure `AidenRunChanges.from(timeline:) -> [(path, additions, deletions)]` that takes the latest `edit_file`/`write_file` per target, ignoring blocked and cancelled steps (as `summary` does).
    - `AidenRunChangesCard` view.
@@ -264,6 +286,7 @@ The reopen step covers the regression.
    - Android JVM test for the same pure function, and a rendered test for the card.
 
 ### 6. Effort and risk
+
 - Effort: M (iOS) + M (Android parity).
 - Risk:
   - "Edited N files" vs the working tree. Copy must not claim they are uncommitted.
@@ -275,10 +298,12 @@ The reopen step covers the regression.
 ## Concept 17 — Git review (`AidenWorkspaceGitView`)
 
 ### 1. Entry and views
+
 - Today it is reached only through Settings → Workspace tools → Git (`AidenWorkspaceSettingsView.swift:79-97`), and by the deep link `AidenWorkspaceGitTarget` (`AidenWorkspaceEnvironmentView.swift:1176-1203`).
 - View: `:1205-1579`. Model: `AidenWorkspaceGitModel` at `:856`.
 
 ### 2. Live today
+
 - **Routes** (`main/services/aiden-remote-router.ts:4220-4298`)
   - Read (`git:read`): GET `review`, POST `diff`, GET `branches`, GET `push-capability`, POST `compare`, POST `comparison-diff`, GET `worktrees`.
   - Write (`git:write`, with an idempotency-key header): POST `branches`, `checkout`, `commit`, `push`, `worktrees`, and DELETE managed-worktree.
@@ -296,21 +321,24 @@ The reopen step covers the regression.
 - **Demo:** `AidenDemoHosts` serves no git routes (brief). Live shot 17 used scratch data.
 
 ### 3. Concept delta
-| # | Concept | Faithful version |
-|---|---|---|
-| a | Branch as a large title; totals "+86 −23" | Large title "Git" with the branch as subtitle, or the branch as title with the workspace as subtitle. Totals are summed client-side from review files `additions`/`deletions`. If any file lacks stats (`unavailableStats`), show the totals as "≥" or omit them. |
-| b | Per-file checkboxes, one unchecked | **Not supported:** commit takes only `all-reviewed`/`staged-reviewed` and there is no per-file commit on desktop either. Faithful: a **read-only list** with each file's staged state shown as a leading glyph. Where staging differs, a segmented "All changes / Staged only" control maps to the existing `scope`. True per-file selection would need a server contract change (a new `paths[]` commit scope in `aiden-remote-git.ts:476-515`, `git.ts` `GitCommitMode`, OpenAPI, a revision, iOS, Android and fixtures) **plus** desktop parity. Recommend deferring it (open question 3). |
-| c | Inline commit-message field plus a full-width Commit button | UI-only. Move the message field and primary button inline at the bottom (safe-area bar). Keep the snapshot review step: tapping Commit runs the existing review, then the confirmation. Text field: filled input with no focus accent border (AGENTS). |
-| d | ⋯ menu | Move Compare, Branches (checkout or new), Push and Worktrees into the ⋯ menu or a secondary "More" page. UI-only. |
-| e | Status colors | Replace `.green/.red/.orange` (`:1541-1565`, `:1581-1600`) with `aidenPalette` success, danger and warning tokens, as soft fills or icons only. |
-| f | Diff viewer | Line coloring for `+`/`-`/`@@` lines using soft token fills, monospaced, with horizontal scroll. UI-only. A shared `AidenDiffText` is also used by concept 8's Review. |
+
+| #   | Concept                                                     | Faithful version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Branch as a large title; totals "+86 −23"                   | Large title "Git" with the branch as subtitle, or the branch as title with the workspace as subtitle. Totals are summed client-side from review files `additions`/`deletions`. If any file lacks stats (`unavailableStats`), show the totals as "≥" or omit them.                                                                                                                                                                                                                                                                                                                             |
+| b   | Per-file checkboxes, one unchecked                          | **Not supported:** commit takes only `all-reviewed`/`staged-reviewed` and there is no per-file commit on desktop either. Faithful: a **read-only list** with each file's staged state shown as a leading glyph. Where staging differs, a segmented "All changes / Staged only" control maps to the existing `scope`. True per-file selection would need a server contract change (a new `paths[]` commit scope in `aiden-remote-git.ts:476-515`, `git.ts` `GitCommitMode`, OpenAPI, a revision, iOS, Android and fixtures) **plus** desktop parity. Recommend deferring it (open question 3). |
+| c   | Inline commit-message field plus a full-width Commit button | UI-only. Move the message field and primary button inline at the bottom (safe-area bar). Keep the snapshot review step: tapping Commit runs the existing review, then the confirmation. Text field: filled input with no focus accent border (AGENTS).                                                                                                                                                                                                                                                                                                                                        |
+| d   | ⋯ menu                                                      | Move Compare, Branches (checkout or new), Push and Worktrees into the ⋯ menu or a secondary "More" page. UI-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| e   | Status colors                                               | Replace `.green/.red/.orange` (`:1541-1565`, `:1581-1600`) with `aidenPalette` success, danger and warning tokens, as soft fills or icons only.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| f   | Diff viewer                                                 | Line coloring for `+`/`-`/`@@` lines using soft token fills, monospaced, with horizontal scroll. UI-only. A shared `AidenDiffText` is also used by concept 8's Review.                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ### 4. Gap class
+
 - a, c, d, e, f: UI-only.
 - b: UI-only (faithful version) or a server contract change plus cross-platform (true per-file selection; deferred).
 - Android `AidenGitScreen.kt` already has commit message and staged-only checkbox (`:474-518`). It needs no change unless b is pursued.
 
 ### 5. Implementation steps
+
 1. Split `AidenWorkspaceGitView` into:
    - `AidenGitReviewScreen`: header, file list, inline composer.
    - `AidenGitMoreMenu`: the existing actions and branches sections, moved.
@@ -326,6 +354,7 @@ The reopen step covers the regression.
    - Existing `AidenWorkspaceEnvironmentTests` (unit) stay. Add a totals unit test covering missing stats.
 
 ### 6. Effort and risk
+
 - Effort: M.
 - Risk:
   - The commit snapshot semantics must survive the inline move.
@@ -335,6 +364,7 @@ The reopen step covers the regression.
 ---
 
 ## Shared components to extract
+
 - `AidenWorkspaceSettingsPresentation` (Identifiable sheet item). Reuse it for any context-scoped sheet with the same pattern; grep `.sheet(isPresented:` paired with an optional context.
 - `AidenWorkspaceToolTiles`: squircle tile grid.
 - `AidenWorkspaceModePicker` and `AidenWorkspacePatchAction`: shared PATCH-with-confirmation used by Settings and detail.
@@ -345,6 +375,7 @@ The reopen step covers the regression.
 - `AidenChatContextSubtitle`: workspace · branch (· machine).
 
 ## Phase order
+
 0. **Bug fix:** `.sheet(item:)` and its XCUITest. Ship alone.
 1. **Server:** fill the workspace `git` summary (cached `info()`, bounded), with service tests. Verify iOS and Android render it. No revision is needed.
 2. **Concept 15:** Active/Archived segment, row detail, demo archived workspace, tests.
@@ -354,6 +385,7 @@ The reopen step covers the regression.
 6. (Deferred, owner decision) Option B per-workspace approval mode; per-file commit; Terminal.
 
 ## Open questions for the owner
+
 1. **Terminal tile:** drop it (recommended; there is no Remote route) or plan a terminal route? A terminal route is a large, security-sensitive server and cross-platform feature.
 2. **Mode control:** ship Option A (Full / Ask / None tiers, UI-only) now, or invest in Option B (per-workspace Use global / Ask / Auto / Never ask, revision bump on iOS, Android and fixtures)? Also confirm the tier round-trip: does writing `full` while the desktop mode is Ask read back as `full`?
 3. **Per-file commit checkboxes:** accept the faithful version (read-only list plus All/Staged scope), or add per-path commit on server and desktop?

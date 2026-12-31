@@ -1,5 +1,7 @@
 //! Behavioral tests for the workspace-only MCP refusal on `mcp_event` (B-18 M1), quiet hours, daily
 //! notification cap, deferral queue (max 50), and morning digest timer (B-21, PR #1084).
+//!
+//! port-of: main/services/schedule-notification-gate.test.ts
 
 use std::sync::Arc;
 
@@ -162,6 +164,7 @@ async fn mcp_event_trigger_refuses_workspace_only_mcp_server_and_binds_codemode_
 
 // ── Quiet hours, daily notification cap, deferral queue (max 50), morning digest ───────────
 
+/// ts: quiet hours handle daytime windows, disabled state, equal bounds, and spring DST
 #[test]
 fn quiet_hours_supports_overnight_and_same_day_ranges_and_computes_end_timestamp() {
     let overnight = ScheduledTaskQuietHours { enabled: true, start: "22:00".into(), end: "07:00".into() };
@@ -180,6 +183,7 @@ fn quiet_hours_supports_overnight_and_same_day_ranges_and_computes_end_timestamp
     assert_eq!(quiet_hours_end_ms(DAY_START_UTC + 13 * HOUR_MS, &same_day, "UTC"), DAY_START_UTC + 14 * HOUR_MS);
 }
 
+/// ts: morning digest batches overnight quiet-hours notifications via a single timer and flushIfDue
 #[test]
 fn notification_gate_defers_caps_at_50_newest_flushes_single_morning_digest_and_enforces_daily_cap() {
     let mut gate = ScheduledNotificationGate::new();
@@ -245,6 +249,7 @@ fn notification_gate_defers_caps_at_50_newest_flushes_single_morning_digest_and_
     assert_eq!(gate.sent_today(), 1);
 }
 
+/// ts: scheduledSettingsPatch validates quietHours and dailyNotificationLimit while staying sparse when unset
 #[test]
 fn settings_parsers_validate_quiet_hours_and_daily_notification_limit() {
     assert_eq!(

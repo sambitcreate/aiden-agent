@@ -9,6 +9,7 @@ import {
   type McpRequestOptions,
   type McpTransport,
 } from "@earendil-works/pi-mcp";
+import { MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE } from "../../renderer/shared/mcp-apps.js";
 
 /**
  * Per-request bounds. Without `onProgress`, `timeoutMs` is a hard total; with
@@ -27,8 +28,23 @@ export type McpRequester = Pick<McpClient, "request">;
 
 export { AIDEN_MCP_CLIENT_NAME } from "../../renderer/shared/connector-catalog.js";
 
-export function createMcpClient(name: string, version = "1.0.0"): McpClient {
-  return new McpClient({ name, version, capabilities: {} });
+/**
+ * `apps` advertises the MCP Apps extension (`io.modelcontextprotocol/ui`), so
+ * servers may attach `ui://` apps to their tools. Only chat connections whose
+ * results the desktop can render pass it.
+ */
+export function createMcpClient(
+  name: string,
+  version = "1.0.0",
+  options: { apps?: boolean } = {},
+): McpClient {
+  return new McpClient({
+    name,
+    version,
+    capabilities: options.apps
+      ? { extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
+      : {},
+  });
 }
 
 /**
@@ -36,10 +52,14 @@ export function createMcpClient(name: string, version = "1.0.0"): McpClient {
  * callers classify cancellation by the abort reason the caller supplied, so
  * surface that reason instead.
  */
-export function withMcpAbortReason<T>(pending: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function withMcpAbortReason<T>(
+  pending: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
   if (!signal) return pending;
   return pending.catch((error: unknown) => {
-    if (error instanceof McpAbortError && signal.aborted && signal.reason !== undefined) throw signal.reason;
+    if (error instanceof McpAbortError && signal.aborted && signal.reason !== undefined)
+      throw signal.reason;
     throw error;
   });
 }
@@ -55,14 +75,14 @@ export function mcpRequest<T>(
   params: Record<string, unknown> | undefined,
   options: McpCallOptions = {},
 ): Promise<T> {
-  const request = () => client.request<T>(method, params, {
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-  });
-  const pending = method === "tools/call"
-    ? mcpToolSendGuard.run(options.beforeSend, request)
-    : request();
+  const request = () =>
+    client.request<T>(method, params, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+    });
+  const pending =
+    method === "tools/call" ? mcpToolSendGuard.run(options.beforeSend, request) : request();
   return withMcpAbortReason(pending, options.signal);
 }
 

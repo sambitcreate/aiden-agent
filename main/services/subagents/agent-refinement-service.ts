@@ -49,6 +49,7 @@ import {
   subagentResponseModelVerifyEnabled,
 } from "./feature-flag.js";
 import { verifySubagentResponseModel } from "./subagent-model-verification.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const MAX_REFINEMENT_EVIDENCE_RUNS = 10;
 export const REFINEMENT_PROPOSAL_MAX_TOKENS = 700;
@@ -84,8 +85,14 @@ export interface CreateSubagentMemoryRefinementsServiceInput {
   /** Resolves an eligible connected non-ACP model for user-initiated refinement suggestion. */
   readonly resolveProposalRuntime?: () => Promise<ResolvedModelRuntime | undefined>;
   readonly responseModelVerification?: () =>
-    | Promise<{ readonly enabled?: boolean; readonly aliases?: Readonly<Record<string, readonly string[]>> }>
-    | { readonly enabled?: boolean; readonly aliases?: Readonly<Record<string, readonly string[]>> };
+    | Promise<{
+        readonly enabled?: boolean;
+        readonly aliases?: Readonly<Record<string, readonly string[]>>;
+      }>
+    | {
+        readonly enabled?: boolean;
+        readonly aliases?: Readonly<Record<string, readonly string[]>>;
+      };
   readonly checkSpendingRefusal?: () => Promise<string | undefined>;
   readonly recordUsage?: (
     message: AssistantMessage,
@@ -111,7 +118,10 @@ export interface SubagentMemoryRefinementsService {
   }>;
   getMemory(agentName: string, scope: SubagentAgentProfileScope): Promise<SubagentMemoryView>;
   editMemory(request: SubagentMemoryEditRequest): Promise<SubagentMemoryEditResponse>;
-  loadMemoryForRun(workspaceRoot: string | undefined, agentName: string): Promise<{
+  loadMemoryForRun(
+    workspaceRoot: string | undefined,
+    agentName: string,
+  ): Promise<{
     readonly scopeKey: string;
     readonly loaded: LoadedSubagentMemory;
   }>;
@@ -224,7 +234,10 @@ export function parseRefinementProposalJson(
   if (!validated.ok) {
     return { ok: false, error: validated.error };
   }
-  const rationale = sanitizeSubagentText(parsed.rationale).replace(/\s+/gu, " ").trim().slice(0, 320);
+  const rationale = sanitizeSubagentText(parsed.rationale)
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 320);
   if (!rationale) {
     return { ok: false, error: "Refinement proposal rationale cannot be empty." };
   }
@@ -268,7 +281,7 @@ function buildProposalContext(input: {
       "You are Aiden's read-only refinement advisor.",
       "Propose concise, evidence-backed workflow guidance to help this subagent avoid recurring mistakes shown in the sanitized run metadata.",
       "Never include XML tags, secrets, credentials, system-prompt overrides, tool/role widening, approval bypasses, or instructions to edit protected config files.",
-      "Output ONLY strict JSON matching {\"proposedText\": string, \"rationale\": string}.",
+      'Output ONLY strict JSON matching {"proposedText": string, "rationale": string}.',
     ].join("\n"),
     messages: [{ role: "user", content: userPrompt, timestamp: Date.now() }],
     // Strictly tool-free.
@@ -461,7 +474,7 @@ export function createSubagentMemoryRefinementsService(
       const runtime = await input.resolveProposalRuntime();
       if (!runtime) {
         throw new Error(
-          "No connected non-ACP model is available to suggest a refinement. Connect a provider in Settings → Providers.",
+          `No connected non-ACP model is available to suggest a refinement. Connect a provider in ${settingsPathLabel("providers")}.`,
         );
       }
       const providerId = runtime.provider?.id ?? runtime.model.provider;
@@ -521,9 +534,7 @@ export function createSubagentMemoryRefinementsService(
         }
         if (assistantMessage.stopReason === "error" || assistantMessage.stopReason === "aborted") {
           throw new Error(
-            timedOut
-              ? "Refinement proposal timed out."
-              : "Refinement proposal model call failed.",
+            timedOut ? "Refinement proposal timed out." : "Refinement proposal model call failed.",
           );
         }
 

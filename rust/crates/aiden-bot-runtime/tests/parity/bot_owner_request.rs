@@ -85,7 +85,7 @@ fn an_event_routine_carrying_an_attackers_email_body_is_never_the_owners_request
     assert_eq!(owner_request_of(&[retry]), None);
 }
 
-/// ts: notes the Bot kept, a wake-up it set, another Bot, a peer or Telegram never count as the owner
+/// ts: notes the Bot kept, a wake-up it set, another Bot, a peer or the retired `tg:` channel never count as the owner
 #[test]
 fn notes_the_bot_kept_a_wake_up_it_set_another_bot_a_peer_or_telegram_never_count_as_the_owner() {
     let notes = BotRunInputForJudge {

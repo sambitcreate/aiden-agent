@@ -204,7 +204,7 @@ fn only_assistant_exact_silent_suppresses_output() {
     assert!(!is_silent_assistant_schedule_response(None, "[SILENT]"));
 }
 
-/// rust-only: v0.75.0 "Assistant-profile schedules suppress marker-shaped silent lookalikes but keep genuine short replies"
+/// ts: Assistant-profile schedules suppress marker-shaped silent lookalikes but keep genuine short replies
 #[test]
 fn assistant_profile_schedules_suppress_marker_shaped_silent_lookalikes_but_keep_genuine_short_replies() {
     for text in ["[silent]", "[[SILENT]]", "[NO_UPDATE]", "(no update)", "[[]]"] {

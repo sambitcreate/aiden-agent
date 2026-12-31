@@ -3,18 +3,39 @@
 // controls take at the top-right corner.
 
 import * as React from "react";
-import { isWindowChrome, type WindowChrome, type WindowControlsState } from "../shared/window-chrome";
+import { observeResize } from "./observe-resize";
+import {
+  isWindowChrome,
+  type WindowChrome,
+  type WindowControlsState,
+} from "../shared/window-chrome";
 
 /** Fixed for the window's lifetime; read once from the preload. Unknown hosts lay out like macOS. */
 export function currentWindowChrome(): WindowChrome {
-  const chrome = typeof window === "undefined"
-    ? undefined
-    : (window as { aidenAPI?: { window?: { chrome?: unknown } } }).aidenAPI?.window?.chrome;
+  const chrome =
+    typeof window === "undefined"
+      ? undefined
+      : (window as { aidenAPI?: { window?: { chrome?: unknown } } }).aidenAPI?.window?.chrome;
   return isWindowChrome(chrome) ? chrome : "mac";
 }
 
 export function useWindowChrome(): WindowChrome {
   return React.useMemo(currentWindowChrome, []);
+}
+
+/** Whether the top bar should render the in-bar main menu button (☰). */
+export function currentWindowMenuButton(): boolean {
+  const windowInfo =
+    typeof window === "undefined"
+      ? undefined
+      : (window as { aidenAPI?: { window?: { chrome?: unknown; menuButton?: unknown } } }).aidenAPI
+          ?.window;
+  if (typeof windowInfo?.menuButton === "boolean") return windowInfo.menuButton;
+  return currentWindowChrome() === "aiden";
+}
+
+export function useWindowMenuButton(): boolean {
+  return React.useMemo(currentWindowMenuButton, []);
 }
 
 /** Left edge of the sidebar-toggle cluster: past the macOS traffic lights, or the window edge elsewhere. */
@@ -31,8 +52,16 @@ const MENU_BUTTON_WIDTH = 30;
  * Left padding that keeps a full-width header clear of the window controls and
  * the leading sidebar-toggle/history cluster while the sidebar is collapsed.
  */
-export function collapsedHeaderInset(chrome: WindowChrome): number {
-  return leadingClusterOffset(chrome) + (chrome === "aiden" ? MENU_BUTTON_WIDTH : 0) + LEADING_CLUSTER_WIDTH + 12;
+export function collapsedHeaderInset(
+  chrome: WindowChrome,
+  hasMenuButton = chrome === "aiden",
+): number {
+  return (
+    leadingClusterOffset(chrome) +
+    (hasMenuButton ? MENU_BUTTON_WIDTH : 0) +
+    LEADING_CLUSTER_WIDTH +
+    12
+  );
 }
 
 interface ControlsSnapshot extends WindowControlsState {
@@ -45,7 +74,12 @@ const listeners = new Set<() => void>();
 
 function publish(next: Partial<ControlsSnapshot>): void {
   const merged = { ...snapshot, ...next };
-  if (merged.maximized === snapshot.maximized && merged.fullScreen === snapshot.fullScreen && merged.width === snapshot.width) return;
+  if (
+    merged.maximized === snapshot.maximized &&
+    merged.fullScreen === snapshot.fullScreen &&
+    merged.width === snapshot.width
+  )
+    return;
   snapshot = merged;
   for (const listener of listeners) listener();
 }
@@ -64,7 +98,11 @@ export function setWindowControlsWidth(width: number): void {
 }
 
 export function useWindowControlsSnapshot(): ControlsSnapshot {
-  return React.useSyncExternalStore(subscribe, () => snapshot, () => snapshot);
+  return React.useSyncExternalStore(
+    subscribe,
+    () => snapshot,
+    () => snapshot,
+  );
 }
 
 /** Width Aiden's drawn window controls take at the top-right corner, or 0 when there are none. */
@@ -79,7 +117,9 @@ export function useWindowControlsInset(): number {
  * right end meets the window's top-right corner, otherwise 0. A bar beside a
  * docked panel needs none; the panel's own header takes it.
  */
-export function useTrailingWindowControlsClearance(ref: React.RefObject<HTMLElement | null>): number {
+export function useTrailingWindowControlsClearance(
+  ref: React.RefObject<HTMLElement | null>,
+): number {
   const inset = useWindowControlsInset();
   const [touches, setTouches] = React.useState(false);
   React.useLayoutEffect(() => {
@@ -93,12 +133,12 @@ export function useTrailingWindowControlsClearance(ref: React.RefObject<HTMLElem
       setTouches(rect.top < 1 && rect.right >= document.documentElement.clientWidth - 1);
     };
     measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(element);
-    observer?.observe(document.documentElement);
+    const stopElement = observeResize(element, measure);
+    const stopDocument = observeResize(document.documentElement, measure);
     window.addEventListener("resize", measure);
     return () => {
-      observer?.disconnect();
+      stopElement();
+      stopDocument();
       window.removeEventListener("resize", measure);
     };
   }, [inset, ref]);

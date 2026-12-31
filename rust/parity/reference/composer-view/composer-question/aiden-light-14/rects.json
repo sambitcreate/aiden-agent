@@ -5,6 +5,12 @@
     "width": 720,
     "height": 640
   },
+  "countdown": {
+    "x": 40,
+    "y": 183.953125,
+    "width": 640,
+    "height": 20
+  },
   "question": {
     "x": 40,
     "y": 219.953125,

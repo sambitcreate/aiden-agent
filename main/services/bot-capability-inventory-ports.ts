@@ -4,7 +4,10 @@ import {
   type BotNoticeStatus,
 } from "../../renderer/shared/bot-capabilities.js";
 import { isNonChatModel } from "../../renderer/shared/model-eligibility.js";
-import { BOT_WEB_SEARCH_CAPABILITY_LABEL } from "../../renderer/shared/bot-capabilities.js";
+import {
+  BOT_SCHEDULES_CAPABILITY_LABEL,
+  BOT_WEB_SEARCH_CAPABILITY_LABEL,
+} from "../../renderer/shared/bot-capabilities.js";
 import { isModelHidden } from "../../renderer/shared/model-visibility.js";
 import type { AppSettings, McpServer, Provider } from "./types.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
@@ -204,7 +207,9 @@ function connectionInventory(
     const scope = offered ? scopeByServer.get(server.id) : undefined;
     return {
       sourceId: server.id,
-      ...(isComposioServiceServer(server) ? { accessIdentity: COMPOSIO_SERVICE_ACCESS_IDENTITY } : {}),
+      ...(isComposioServiceServer(server)
+        ? { accessIdentity: COMPOSIO_SERVICE_ACCESS_IDENTITY }
+        : {}),
       label: server.name,
       description: server.enabled
         ? !offered
@@ -292,26 +297,26 @@ function ordinaryInventory(input: {
     {
       kind: "browser",
       label: "Browser",
-      description: "Browse the web in its own browser, with its own sign-ins, which you can watch in its Browser view.",
+      description:
+        "Browse the web in its own browser, with its own sign-ins, which you can watch in its Browser view.",
       available: input.browserAgentAccess,
     },
     {
       kind: "computer_use",
       label: "Computer Use",
       description: "Use the Mac visually through Aiden's existing attended controls.",
-      available:
-        input.computerUseSupported &&
-        input.settings.computerUseEnabled === true,
+      available: input.computerUseSupported && input.settings.computerUseEnabled === true,
     },
     {
       kind: "computer",
       label: "Bot computer",
-      description: "Use its own computer, a macOS virtual machine apart from your Mac that you can watch and take over. Give it one in its profile.",
+      description:
+        "Use a computer, a Linux virtual machine apart from your Mac (shared with other Bots or its own) that you can watch and take over. Give it one in its profile.",
       available: input.botComputersReady,
     },
     {
       kind: "schedules",
-      label: "Schedules",
+      label: BOT_SCHEDULES_CAPABILITY_LABEL,
       description: "Suggest Bot routines that post into this chat after you approve them.",
       // Bot routines use the Bot's own durable session. Each scheduled turn
       // re-admits its current Bot/chat authority before inference and each
@@ -465,20 +470,20 @@ export function createBotCapabilityInventoryPorts(
       return skills;
     },
     async inspectOtherCapabilities(signal) {
-      const [settings, webSearchAvailability, browserAgentAccess, botComputersReady] = await Promise.all([
-        dependencies.getSettings(),
-        dependencies.webSearchAvailability(),
-        dependencies.browserAgentAccess?.() ?? Promise.resolve(false),
-        // An unreadable Bot computers state offers nothing rather than failing the catalog.
-        dependencies.botComputersReady?.().catch(() => false) ?? Promise.resolve(false),
-      ]);
+      const [settings, webSearchAvailability, browserAgentAccess, botComputersReady] =
+        await Promise.all([
+          dependencies.getSettings(),
+          dependencies.webSearchAvailability(),
+          dependencies.browserAgentAccess?.() ?? Promise.resolve(false),
+          // An unreadable Bot computers state offers nothing rather than failing the catalog.
+          dependencies.botComputersReady?.().catch(() => false) ?? Promise.resolve(false),
+        ]);
       if (signal.aborted) throw signal.reason;
       return ordinaryInventory({
         settings,
         webSearchReady: webSearchAvailability.ready === true,
         subagentsAvailable: dependencies.subagentsAvailable(),
-        computerUseSupported:
-          dependencies.computerUseSupported?.() === true,
+        computerUseSupported: dependencies.computerUseSupported?.() === true,
         browserAgentAccess: browserAgentAccess === true,
         botComputersReady: botComputersReady === true,
       });

@@ -40,7 +40,11 @@ async function withBusyNodeInspector(
     const wsUrl = await new Promise<string>((resolve, reject) => {
       let stderr = "";
       const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
-        reject(new Error(`Inspector child exited before listening (code=${code}, signal=${signal}): ${stderr}`));
+        reject(
+          new Error(
+            `Inspector child exited before listening (code=${code}, signal=${signal}): ${stderr}`,
+          ),
+        );
       child.once("exit", onExit);
       child.stderr.on("data", (chunk: Buffer) => {
         stderr += chunk.toString("utf8");
@@ -102,7 +106,10 @@ test("deferring through setImmediate prevents V8 inspector Promise-collected fai
       `expected raw Runtime.callFunctionOn(awaitPromise:true) to reproduce "Promise was collected" under busy JS allocations, got 0/40`,
     );
 
-    const payload = deferElectronEvaluatePayload((target: { tag: string }, width: number) => `${target.tag}:${width}`, [1280]);
+    const payload = deferElectronEvaluatePayload(
+      (target: { tag: string }, width: number) => `${target.tag}:${width}`,
+      [1280],
+    );
     const deferredDeclaration = `function(payload) { return (${String(runDeferredEvaluate)})(this, payload); }`;
     let deferredCollected = 0;
     for (let i = 0; i < 40; i++) {
@@ -128,7 +135,8 @@ test("patchElectronEvaluate preserves sync, async, error, arg-arity, string, and
   let rawEvaluateCalls = 0;
   const makeFakeHandle = (value: unknown): JSHandle => {
     const handle = {
-      evaluate: async (fn: (target: unknown, arg: unknown) => unknown, arg?: unknown) => fn(value, arg),
+      evaluate: async (fn: (target: unknown, arg: unknown) => unknown, arg?: unknown) =>
+        fn(value, arg),
       evaluateHandle: async (fn: (target: unknown, arg: unknown) => unknown, arg?: unknown) =>
         makeFakeHandle(await fn(value, arg)),
     };
@@ -146,7 +154,10 @@ test("patchElectronEvaluate preserves sync, async, error, arg-arity, string, and
   const rawEvaluate = patchElectronEvaluate(fakeApp);
 
   // Sync value, undefined, and omitted vs explicit argument arity.
-  assert.equal(await fakeApp.evaluate((e: unknown) => (e as typeof electronStub).label), "electron-stub");
+  assert.equal(
+    await fakeApp.evaluate((e: unknown) => (e as typeof electronStub).label),
+    "electron-stub",
+  );
   assert.equal(await fakeApp.evaluate(() => undefined), undefined);
   assert.equal(
     await fakeApp.evaluate(function () {
@@ -190,16 +201,25 @@ test("patchElectronEvaluate preserves sync, async, error, arg-arity, string, and
   // evaluateHandle returns a handle whose own evaluate/evaluateHandle also defer.
   const handle = await fakeApp.evaluateHandle(() => ({ count: 3 }));
   let sawDeferredPayload = false;
-  const origRawHandle = (handle as unknown as { evaluate: (...args: unknown[]) => Promise<unknown> }).evaluate;
+  const origRawHandle = (
+    handle as unknown as { evaluate: (...args: unknown[]) => Promise<unknown> }
+  ).evaluate;
   assert.equal(typeof origRawHandle, "function");
-  assert.equal(await handle.evaluate((state: { count: number }, delta: number) => state.count + delta, 4), 7);
-  const nested = await handle.evaluateHandle((state: { count: number }) => ({ doubled: state.count * 2 }));
+  assert.equal(
+    await handle.evaluate((state: { count: number }, delta: number) => state.count + delta, 4),
+    7,
+  );
+  const nested = await handle.evaluateHandle((state: { count: number }) => ({
+    doubled: state.count * 2,
+  }));
   assert.equal(await nested.evaluate((state: { doubled: number }) => state.doubled), 6);
 
   // The returned rawEvaluate stays unpatched (invokes callback synchronously without DeferredEvaluatePayload).
   const callsBeforeRaw = rawEvaluateCalls;
   await rawEvaluate((_e: unknown, arg?: unknown) => {
-    sawDeferredPayload = Boolean(arg && typeof arg === "object" && "source" in (arg as DeferredEvaluatePayload));
+    sawDeferredPayload = Boolean(
+      arg && typeof arg === "object" && "source" in (arg as DeferredEvaluatePayload),
+    );
   });
   assert.equal(rawEvaluateCalls, callsBeforeRaw + 1);
   assert.equal(sawDeferredPayload, false);

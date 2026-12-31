@@ -1,5 +1,7 @@
 //! `schedules.json` and `schedule-runs-v1.sqlite` as shared with the Electron app: what either app
 //! wrote is read, and what this app does not know or cannot read is kept.
+//!
+//! port-of: main/services/schedule-run-ledger.test.ts
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -359,6 +361,7 @@ async fn a_change_the_other_app_made_meanwhile_is_not_lost() {
     assert_eq!(stored_task(dir.path(), &mine.id)["enabled"], false);
 }
 
+/// ts: SqliteScheduleRunLedger records single rows per run without rewriting other tasks
 #[test]
 fn a_task_keeps_its_newest_runs_and_every_unsettled_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -374,6 +377,7 @@ fn a_task_keeps_its_newest_runs_and_every_unsettled_one() {
     assert_eq!(ids(&ledger, "other"), ["run-other"]);
 }
 
+/// ts: SqliteScheduleRunLedger enforces global row and byte caps while never evicting unsettled pending fires
 #[test]
 fn the_whole_history_is_bounded_without_dropping_an_unsettled_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -474,6 +478,7 @@ async fn a_version_2_run_history_is_read_added_to_and_cleared() {
     assert_eq!(files_starting(dir.path(), "schedule-runs-v1.sqlite.corrupt"), Vec::<String>::new());
 }
 
+/// ts: opening a v1 schedule-runs DB applies 0002_finished_at_index atomically and uses index range search without temp sort
 /// Electron 0.74 opens version 1 only.
 #[test]
 fn a_version_1_run_history_and_a_new_one_stay_at_version_1() {
@@ -487,6 +492,7 @@ fn a_version_1_run_history_and_a_new_one_stay_at_version_1() {
     assert_eq!(ids(&ledger(dir.path()), "task"), ["run-2", "run-1"]);
 }
 
+/// ts: SqliteScheduleRunLedger fails closed on unsupported future schema version
 #[test]
 fn a_run_history_from_a_newer_app_is_refused_and_left_alone() {
     for version in [3, 99] {
@@ -504,6 +510,7 @@ fn a_run_history_from_a_newer_app_is_refused_and_left_alone() {
     }
 }
 
+/// ts: SqliteScheduleRunLedger quarantines corrupt SQLite DB and recreates a clean ledger
 #[test]
 fn a_damaged_run_history_is_kept_aside_and_a_new_one_started() {
     let dir = tempfile::tempdir().unwrap();
@@ -516,6 +523,7 @@ fn a_damaged_run_history_is_kept_aside_and_a_new_one_started() {
     assert!(std::fs::read_to_string(dir.path().join(&kept[0])).unwrap().starts_with("not a database"));
 }
 
+/// ts: SqliteScheduleRunLedger migrates legacy schedule-runs.json once and preserves it aside
 #[test]
 fn the_old_json_history_is_imported_once_and_kept_aside() {
     for enveloped in [false, true] {
@@ -543,6 +551,7 @@ fn the_old_json_history_is_imported_once_and_kept_aside() {
     }
 }
 
+/// ts: SqliteScheduleRunLedger quarantines unparseable legacy schedule-runs.json instead of wedging open
 #[test]
 fn an_unreadable_old_json_history_does_not_stop_new_runs() {
     let dir = tempfile::tempdir().unwrap();

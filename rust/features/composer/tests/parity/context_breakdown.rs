@@ -612,8 +612,7 @@ fn prompt_cache_timer_pauses_its_1s_interval_when_inactive_or_hidden_and_refresh
     assert!(!timer.interval_running);
 }
 
-/// rust-only: v0.75.0: ContextBreakdown shows a new-chat hint when compacted while preserving
-/// higher-priority warnings
+/// ts: ContextBreakdown shows a new-chat hint when compacted while preserving higher-priority warnings
 #[test]
 fn the_note_hints_at_a_new_chat_when_compacted_after_every_warning() {
     const HINT: &str = "For a new task, start a new chat so Aiden starts clean instead of from a summary.";

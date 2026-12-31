@@ -3,7 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fillRoute, isConcreteRoute, isParamValue, isRoutePattern, patternParams } from "./app-routes.js";
+import {
+  fillRoute,
+  isConcreteRoute,
+  isParamValue,
+  isRoutePattern,
+  patternParams,
+} from "./app-routes.js";
 
 test("a pattern is a route only once every bracket is filled", () => {
   assert.equal(isConcreteRoute("/blog/[slug]"), false);
@@ -13,18 +19,28 @@ test("a pattern is a route only once every bracket is filled", () => {
 });
 
 test("a concrete route has no dot or empty segments, which would name another page's URL", () => {
-  for (const route of ["/a/../b", "/..", "/.", "/a/./b", "/a//b", "/../?x=1"]) assert.equal(isConcreteRoute(route), false, route);
+  for (const route of ["/a/../b", "/..", "/.", "/a/./b", "/a//b", "/../?x=1"])
+    assert.equal(isConcreteRoute(route), false, route);
   // A trailing slash, and dots inside a segment or after `?`, are a page's own.
-  for (const route of ["/pricing/", "/v1.2/notes", "/files?path=../x", "/a?b=//c"]) assert.equal(isConcreteRoute(route), true, route);
+  for (const route of ["/pricing/", "/v1.2/notes", "/files?path=../x", "/a?b=//c"])
+    assert.equal(isConcreteRoute(route), true, route);
 });
 
 test("a percent-encoded dot segment is a dot segment: the URL parser resolves it to another page", () => {
-  for (const route of ["/a/%2e%2e/admin", "/a/%2E%2e/admin", "/%2e/x", "/a/.%2E/b", "/a/%2e./b", "/a/%2E"]) {
+  for (const route of [
+    "/a/%2e%2e/admin",
+    "/a/%2E%2e/admin",
+    "/%2e/x",
+    "/a/.%2E/b",
+    "/a/%2e./b",
+    "/a/%2E",
+  ]) {
     assert.equal(isConcreteRoute(route), false, route);
     // The oracle: the browser's own parser names a different path.
     assert.notEqual(new URL(route, "http://x.invalid").pathname, route.split("?")[0], route);
   }
-  for (const route of ["/v%2e1", "/%2e%2e%2e", "/caf\u00e9"]) assert.equal(isConcreteRoute(route), true, route);
+  for (const route of ["/v%2e1", "/%2e%2e%2e", "/caf\u00e9"])
+    assert.equal(isConcreteRoute(route), true, route);
   assert.equal(isRoutePattern("/a/%2e%2e/[id]"), false);
 });
 
@@ -48,8 +64,12 @@ test("patternParams names each parameter and its kind", () => {
     { name: "org", catchAll: false, optional: false },
     { name: "id", catchAll: false, optional: false },
   ]);
-  assert.deepEqual(patternParams("/docs/[...rest]"), [{ name: "rest", catchAll: true, optional: false }]);
-  assert.deepEqual(patternParams("/shop/[[...all]]"), [{ name: "all", catchAll: true, optional: true }]);
+  assert.deepEqual(patternParams("/docs/[...rest]"), [
+    { name: "rest", catchAll: true, optional: false },
+  ]);
+  assert.deepEqual(patternParams("/shop/[[...all]]"), [
+    { name: "all", catchAll: true, optional: true },
+  ]);
   assert.deepEqual(patternParams("/about"), []);
 });
 

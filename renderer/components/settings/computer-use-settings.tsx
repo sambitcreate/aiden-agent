@@ -1,29 +1,44 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, RefreshCw, ShieldAlert, TriangleAlert } from "lucide-react";
-import { Badge, Button, Callout, Dialog, Field, FieldSet, Switch, Text, toast } from "../ui";
+import {
+  Badge,
+  Button,
+  Callout,
+  Dialog,
+  Field,
+  FieldSet,
+  Switch,
+  Text,
+  Tooltip,
+  toast,
+} from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { computerUseApi, formFillApi, settingsApi } from "../../lib/ipc";
+import { computerUseApi, formFillApi } from "../../lib/ipc-settings";
 import { reduceComputerUseRefreshState } from "../../lib/computer-use-readiness";
 import { useRequestComputerUsePermissions } from "../computer-use-access-approval";
-import {
-  queryKeys,
-  useComputerUseStatus,
-  useFormFillStatus,
-  useSettings,
-} from "../../lib/queries";
-import type {
-  AppSettings,
-  ComputerUseStatus,
-  FormFillSettingsView,
-} from "../../lib/types";
+import { queryKeys, useSettings } from "../../lib/queries";
+import { useComputerUseStatus, useFormFillStatus } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import type { AppSettings, ComputerUseStatus, FormFillSettingsView } from "../../lib/types";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 function statusPresentation(status: ComputerUseStatus | undefined, failed: boolean) {
   if (failed) {
-    return { label: "Check failed", color: "red", icon: TriangleAlert, iconClass: "text-status-red" };
+    return {
+      label: "Check failed",
+      color: "red",
+      icon: TriangleAlert,
+      iconClass: "text-status-red",
+    };
   }
   if (!status) {
-    return { label: "Checking…", color: undefined, icon: Loader2, iconClass: "motion-safe:animate-spin" };
+    return {
+      label: "Checking…",
+      color: undefined,
+      icon: Loader2,
+      iconClass: "motion-safe:animate-spin",
+    };
   }
   if (status.state === "ready") {
     return { label: "Ready", color: "green", icon: CheckCircle2, iconClass: "text-status-green" };
@@ -43,36 +58,40 @@ function statusPresentation(status: ComputerUseStatus | undefined, failed: boole
 }
 
 function AlwaysAllowField() {
-  const queryClient = useQueryClient();
   const settingsQuery = useSettings();
-  const [pending, setPending] = React.useState<boolean | null>(null);
-  const checked = pending ?? settingsQuery.data?.computerUseAlwaysAllow === true;
-  const change = async (next: boolean) => {
-    setPending(next);
-    try {
-      await settingsApi.set({ computerUseAlwaysAllow: next });
-      queryClient.setQueryData<AppSettings | undefined>(queryKeys.settings, (current) =>
-        current ? { ...current, computerUseAlwaysAllow: next } : current,
-      );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn’t change Always allow.");
-    } finally {
-      setPending(null);
-    }
+  const { saving, error, canRetry, save, retry, dismiss } = useSettingsSave({
+    optimistic: false,
+  });
+  const checked = settingsQuery.data?.computerUseAlwaysAllow === true;
+  const change = (next: boolean) => {
+    void save({ computerUseAlwaysAllow: next }, "Couldn’t change Always allow Computer Use.");
   };
   return (
-    <Field
-      label="Always allow in every chat"
-      description="Skip the once-per-chat permission prompt. Aiden can then use your computer in any chat without asking."
-    >
-      <Switch
-        aria-label="Always allow Computer Use in every chat"
-        checked={checked}
-        disabled={pending !== null || settingsQuery.isLoading}
-        onCheckedChange={(next) => void change(next)}
-      />
-    </Field>
+    <>
+      {error ? (
+        <div className="px-4 pt-3">
+          <SettingsSaveBanner
+            error={error}
+            onRetry={canRetry ? retry : undefined}
+            onDismiss={dismiss}
+            retrying={saving}
+            className="mb-0"
+          />
+        </div>
+      ) : null}
+      <Field
+        label="Always allow in every chat"
+        description="Skip the once-per-chat permission prompt. Aiden can then use your computer in any chat without asking."
+      >
+        <Switch
+          aria-label="Always allow Computer Use in every chat"
+          checked={checked}
+          disabled={settingsQuery.isLoading}
+          aria-busy={saving}
+          onCheckedChange={change}
+        />
+      </Field>
+    </>
   );
 }
 
@@ -90,7 +109,9 @@ function ResetChatGrantsField() {
         queryClient.invalidateQueries({ queryKey: ["chat"] }),
         queryClient.invalidateQueries({ queryKey: ["bot-chats"] }),
       ]);
-      toast.success(`Reset Computer Use permissions for ${cleared} ${cleared === 1 ? "chat" : "chats"}.`);
+      toast.success(
+        `Reset Computer Use permissions for ${cleared} ${cleared === 1 ? "chat" : "chats"}.`,
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn’t reset chat permissions.");
     } finally {
@@ -100,7 +121,7 @@ function ResetChatGrantsField() {
   return (
     <Field
       label="Reset chat permissions"
-      description="In Ask and Auto, every chat asks again before Aiden uses your computer, and Always allow turns off. Never ask still goes ahead."
+      description="In Ask and Auto, chats ask again and Always allow turns off. Never ask still goes ahead."
     >
       <Button size="small" variant="transparent" onClick={() => void reset()} disabled={resetting}>
         {resetting ? "Resetting…" : "Reset"}
@@ -118,7 +139,10 @@ function FormFillSpecialistField() {
     setRemoving(true);
     try {
       const status = await formFillApi.remove();
-      queryClient.setQueryData<FormFillSettingsView>(queryKeys.formFillStatus, { enabled: false, status });
+      queryClient.setQueryData<FormFillSettingsView>(queryKeys.formFillStatus, {
+        enabled: false,
+        status,
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn't remove the model.");
     } finally {
@@ -130,7 +154,7 @@ function FormFillSpecialistField() {
   return (
     <Field
       label="Form fill specialist"
-      description="Unavailable until Computer Use can keep each fill bound to the document you approved. Existing downloaded model files can be removed."
+      description="Unavailable until Computer Use binds fills to the approved document. Downloaded model files can be removed."
     >
       <Button size="small" variant="transparent" onClick={() => void remove()} disabled={removing}>
         {removing ? "Removing…" : "Remove model"}
@@ -285,19 +309,24 @@ export function ComputerUseSettings() {
                 </div>
               </div>
               {enabled || statusQuery.isError ? (
-                <Button
-                  size="small"
-                  variant="transparent"
-                  iconOnly
-                  onClick={() => void refresh()}
-                  disabled={refreshing || statusQuery.isFetching || requesting || saving}
-                  aria-label="Check Computer Use again"
-                  title="Check again"
-                >
-                  <RefreshCw
-                    className={refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined}
-                  />
-                </Button>
+                <Tooltip content="Check again">
+                  <Button
+                    size="small"
+                    variant="transparent"
+                    iconOnly
+                    onClick={() => void refresh()}
+                    disabled={refreshing || statusQuery.isFetching || requesting || saving}
+                    aria-label="Check Computer Use again"
+                  >
+                    <RefreshCw
+                      className={
+                        refreshing || statusQuery.isFetching
+                          ? "motion-safe:animate-spin"
+                          : undefined
+                      }
+                    />
+                  </Button>
+                </Tooltip>
               ) : null}
             </div>
             {status?.canRequestPermissions ? (
@@ -346,8 +375,8 @@ export function ComputerUseSettings() {
       <div className="flex items-start gap-1.5 px-4">
         <Text as="p" variant="small" color="secondary" className="max-w-[46rem] text-pretty">
           In an allowed chat, your selected model may receive screenshots, window details and
-          accessibility text, and Aiden can click and type without asking again. Aiden doesn’t
-          save that content; your provider’s data policy applies.
+          accessibility text, and Aiden can click and type without asking again. Aiden doesn’t save
+          that content; your provider’s data policy applies.
         </Text>
         <InfoHint topic="how Computer Use behaves">
           Aiden asks once in each chat unless you turn on Always allow.

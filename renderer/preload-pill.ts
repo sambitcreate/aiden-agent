@@ -1,12 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
-import {
-  NATIVE_INVOKE_CHANNELS,
-} from "./preload-channels.js";
+import { NATIVE_INVOKE_CHANNELS } from "./preload-channels.js";
 import { ipcRendererTransport } from "./preload-ipc-transport.js";
-import {
-  PILL_INVOKE_CHANNELS,
-  PILL_NOTIFICATION_CHANNELS,
-} from "./pill-preload-channels.js";
+import { PILL_INVOKE_CHANNELS, PILL_NOTIFICATION_CHANNELS } from "./pill-preload-channels.js";
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   if (!PILL_INVOKE_CHANNELS.has(channel)) {
@@ -15,10 +10,7 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   return ipcRendererTransport.invoke<T>(channel, ...args);
 }
 
-function onNotification(
-  channel: string,
-  callback: (payload: unknown) => void,
-): () => void {
+function onNotification(channel: string, callback: (payload: unknown) => void): () => void {
   if (!PILL_NOTIFICATION_CHANNELS.has(channel)) {
     throw new Error(`Notification is not available to the dictation pill: ${channel}`);
   }

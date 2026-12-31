@@ -1,20 +1,39 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { LiveScreenSourcePicker } from "./assistant-live";
 import type { LiveDisplaySourceSummary } from "../../shared/assistant-live";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { LiveScreenSourcePicker } = await import("./assistant-live");
 
 afterEach(cleanup);
 
 const sources: LiveDisplaySourceSummary[] = [
-  { id: "screen:0:0", name: "Entire screen", kind: "screen", thumbnail: "data:image/png;base64,AAAA" },
+  {
+    id: "screen:0:0",
+    name: "Entire screen",
+    kind: "screen",
+    thumbnail: "data:image/png;base64,AAAA",
+  },
   { id: "window:9:0", name: "Editor", kind: "window", thumbnail: "" },
 ];
 
 function mount(choices: readonly LiveDisplaySourceSummary[] | null) {
   const picks: Array<string | null> = [];
-  render(<LiveScreenSourcePicker live={{ screenSourceChoices: choices, pickScreenSource: (id) => picks.push(id) }} />);
+  render(
+    <LiveScreenSourcePicker
+      live={{ screenSourceChoices: choices, pickScreenSource: (id) => picks.push(id) }}
+    />,
+  );
   return picks;
 }
 

@@ -34,7 +34,11 @@ export type LiveRendererToolHandler = (
 ) => Promise<LiveRendererToolResult> | LiveRendererToolResult;
 
 export interface LiveSessionTransport {
-  toolResult(sessionId: string, requestId: string, response: LiveRendererToolResult): Promise<boolean>;
+  toolResult(
+    sessionId: string,
+    requestId: string,
+    response: LiveRendererToolResult,
+  ): Promise<boolean>;
   note(sessionId: string, text: string, options?: LiveNoteOptions): Promise<boolean>;
 }
 
@@ -72,9 +76,55 @@ export class LiveSessionBus {
   private readonly voiceListeners = new Set<Listener<LiveVoiceInput>>();
   private readonly fenceListeners = new Set<Listener<number>>();
   private readonly tools = new Map<string, LiveRendererToolHandler>();
-  private readonly inFlight = new Map<string, { abort: AbortController; committed: boolean; reported: boolean }>();
+  private readonly inFlight = new Map<
+    string,
+    { abort: AbortController; committed: boolean; reported: boolean }
+  >();
+  private pendingHostLoads = 0;
+  private readonly hostWaiters = new Set<() => void>();
   private lastVoiceInputId = 0;
   private lastVoiceStart = 0;
+
+  /**
+   * Marks an asynchronous renderer tool-host mount as in progress. While any
+   * host load is pending, incoming tool requests for not-yet-registered tools
+   * wait until the tool registers, all pending host loads finish, or the
+   * request/session is cancelled.
+   */
+  beginToolHostLoad(): () => void {
+    this.pendingHostLoads += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.pendingHostLoads = Math.max(0, this.pendingHostLoads - 1);
+      if (this.pendingHostLoads === 0) this.notifyHostWaiters();
+    };
+  }
+
+  private notifyHostWaiters(): void {
+    for (const waiter of [...this.hostWaiters]) waiter();
+  }
+
+  private waitForToolOrHostsReady(name: string, signal: AbortSignal): Promise<void> {
+    if (this.tools.has(name) || this.pendingHostLoads === 0 || signal.aborted) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.tools.has(name) || this.pendingHostLoads === 0 || signal.aborted) {
+          cleanup();
+          resolve();
+        }
+      };
+      const cleanup = () => {
+        this.hostWaiters.delete(check);
+        signal.removeEventListener("abort", check);
+      };
+      this.hostWaiters.add(check);
+      signal.addEventListener("abort", check, { once: true });
+    });
+  }
 
   /** Called by the Live hook whenever its session starts or ends. */
   setSession(sessionId: string | null, transport: LiveSessionTransport | null): void {
@@ -122,7 +172,11 @@ export class LiveSessionBus {
 
   /** Publishes a finished utterance; without a start mark it counts as starting now. */
   publishVoiceInput(text: string, startedAt?: number): LiveVoiceInput {
-    const input = { id: ++this.lastVoiceInputId, startedAt: startedAt ?? this.beginVoiceInput(), text };
+    const input = {
+      id: ++this.lastVoiceInputId,
+      startedAt: startedAt ?? this.beginVoiceInput(),
+      text,
+    };
     for (const listener of [...this.voiceListeners]) listener(input);
     return input;
   }
@@ -138,7 +192,9 @@ export class LiveSessionBus {
     const transport = this.transport;
     if (!sessionId || !transport) return false;
     try {
-      return await (options ? transport.note(sessionId, text, options) : transport.note(sessionId, text));
+      return await (options
+        ? transport.note(sessionId, text, options)
+        : transport.note(sessionId, text));
     } catch {
       return false;
     }
@@ -147,6 +203,7 @@ export class LiveSessionBus {
   /** Registers the window-side handler for one Live tool; the last registration wins. */
   registerTool(name: string, handler: LiveRendererToolHandler): () => void {
     this.tools.set(name, handler);
+    this.notifyHostWaiters();
     return () => {
       if (this.tools.get(name) === handler) this.tools.delete(name);
     };
@@ -165,7 +222,6 @@ export class LiveSessionBus {
   }): Promise<void> {
     const transport = this.transport;
     if (!transport || request.sessionId !== this.sessionId) return;
-    const handler = this.tools.get(request.name);
     const entry = {
       abort: new AbortController(),
       committed: false,
@@ -173,9 +229,19 @@ export class LiveSessionBus {
       afterReport: [] as Array<() => void>,
       afterSettled: [] as Array<() => void>,
     };
+    this.inFlight.set(request.requestId, entry);
     try {
+      if (!this.tools.has(request.name) && this.pendingHostLoads > 0) {
+        await this.waitForToolOrHostsReady(request.name, entry.abort.signal);
+      }
+      if (entry.reported || entry.abort.signal.aborted || request.sessionId !== this.sessionId) {
+        if (this.inFlight.get(request.requestId) === entry) this.inFlight.delete(request.requestId);
+        return;
+      }
+      const handler = this.tools.get(request.name);
       await this.runAndReport(transport, request, handler, entry);
     } finally {
+      if (this.inFlight.get(request.requestId) === entry) this.inFlight.delete(request.requestId);
       for (const listener of entry.afterSettled) {
         try {
           listener();
@@ -255,7 +321,12 @@ export class LiveSessionBus {
     this.inFlight.delete(requestId);
     const transport = this.transport;
     if (transport) {
-      void this.report(transport, sessionId, requestId, toolError("cancelled", "The request was cancelled."));
+      void this.report(
+        transport,
+        sessionId,
+        requestId,
+        toolError("cancelled", "The request was cancelled."),
+      );
     }
   }
 

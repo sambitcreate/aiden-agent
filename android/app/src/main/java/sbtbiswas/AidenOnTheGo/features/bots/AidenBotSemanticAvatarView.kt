@@ -99,11 +99,11 @@ private const val STILL = -1L
 @Composable
 fun AidenBotSemanticAvatarView(
     avatar: AidenBotSemanticAvatar,
+    modifier: Modifier = Modifier,
     name: String = "",
     size: Dp = 48.dp,
     /** The Bot is working; without a [state] the sprite thinks. */
     working: Boolean = false,
-    modifier: Modifier = Modifier,
     /**
      * What the Bot is doing, for the Bot chat header and running Bot cards. The sprite plays the
      * state's motion; Reduce Motion, battery saver and the background hold its still pose.

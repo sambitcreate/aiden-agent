@@ -6,12 +6,13 @@ import {
   lazyRouteComponent,
 } from "@tanstack/react-router";
 import * as React from "react";
+import { preloadBotSidebar } from "../components/chat-sidebar";
 import { RootView } from "./root-view";
 import { ChatLayout, ChatIndex } from "./chat-layout";
 import { ChatPane } from "./chat-pane";
 import type { QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "../lib/query-client";
-import { EmptyState, ErrorBoundaryView } from "../components/ui";
+import { EmptyState, ErrorBoundaryView } from "../components/ui-core";
 import { parseRemoteNewChatSearch } from "../lib/hosts/remote-new-chat-search";
 import { parseSettingsSearch } from "../lib/settings-section";
 import { useAppCapabilities } from "../lib/app-capabilities";
@@ -35,8 +36,14 @@ const BotsView = lazyRouteComponent(() => import("./bots-view"), "BotsView");
 const BotChatRouteView = lazyRouteComponent(() => import("./bot-chat-route"), "BotChatRoute");
 const ImagesView = lazyRouteComponent(() => import("../images/images-route"), "ImagesRoute");
 const RemoteChatView = lazyRouteComponent(() => import("./remote-chat-view"), "RemoteChatView");
-const RemoteNewChatView = lazyRouteComponent(() => import("./remote-new-chat-view"), "RemoteNewChatView");
-const RemoteBotChatView = lazyRouteComponent(() => import("./remote-bot-chat-view"), "RemoteBotChatView");
+const RemoteNewChatView = lazyRouteComponent(
+  () => import("./remote-new-chat-view"),
+  "RemoteNewChatView",
+);
+const RemoteBotChatView = lazyRouteComponent(
+  () => import("./remote-bot-chat-view"),
+  "RemoteBotChatView",
+);
 
 /** Let the router preload the lazy view a wrapper route component renders. */
 function preloadsWith<P>(
@@ -53,13 +60,17 @@ function BotsCapabilityRoute({ children }: React.PropsWithChildren) {
   return capabilities.bots ? children : <Navigate to="/" replace />;
 }
 
-const BotsRoute = preloadsWith(function BotsRoute() {
-  return (
-    <BotsCapabilityRoute>
-      <BotsView />
-    </BotsCapabilityRoute>
-  );
-}, BotsView);
+const BotsRoute = preloadsWith(
+  function BotsRoute() {
+    return (
+      <BotsCapabilityRoute>
+        <BotsView />
+      </BotsCapabilityRoute>
+    );
+  },
+  BotsView,
+  { preload: preloadBotSidebar },
+);
 
 const rootRoute = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -142,14 +153,18 @@ const botRoute = createRoute({
 const botChatRoute = createRoute({
   getParentRoute: () => chatLayoutRoute,
   path: "/bots/$botId/chat",
-  component: preloadsWith(function BotChatRoute() {
-    const { botId } = botChatRoute.useParams();
-    return (
-      <BotsCapabilityRoute>
-        <BotChatRouteView botId={botId} />
-      </BotsCapabilityRoute>
-    );
-  }, BotChatRouteView),
+  component: preloadsWith(
+    function BotChatRoute() {
+      const { botId } = botChatRoute.useParams();
+      return (
+        <BotsCapabilityRoute>
+          <BotChatRouteView botId={botId} />
+        </BotsCapabilityRoute>
+      );
+    },
+    BotChatRouteView,
+    { preload: preloadBotSidebar },
+  ),
   staticData: { title: "Bot conversation" },
 });
 
@@ -291,7 +306,7 @@ declare module "@tanstack/react-router" {
   }
   interface StaticDataRouteOption {
     title?: string;
-    component?: any;
+    component?: unknown;
   }
 }
 

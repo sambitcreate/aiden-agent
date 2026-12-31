@@ -11,7 +11,6 @@ import { preflightProblems } from "../../lib/preflight.mjs";
 
 export function generationCorePreflight() {
   const problems = preflightProblems(["tsx"]);
-  // eslint-disable-next-line no-undef -- Node script.
   const strict = process.env.AIDEN_FIXTURES_STRICT === "1";
   const blocking = strict ? problems : problems.filter((line) => !line.startsWith("@earendil-works/"));
   for (const line of problems.filter((entry) => !blocking.includes(entry))) {

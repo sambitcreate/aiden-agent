@@ -11,7 +11,7 @@ use aiden_bot_computers::types::{BotComputerCapture, BotComputerScreen, CaptureO
 
 const SCREEN_SOCKET: &str = "/home/lume/.local/share/aiden/vnc.sock";
 
-/// main: Linux Bot computers disable Lume VNC, tunnel guest X0tigervnc on 127.0.0.1 passing real vncReachableBeyondLoopback, and tear down tunnels on stop or failure
+/// ts: Linux Bot computers disable Lume VNC, tunnel guest X0tigervnc on 127.0.0.1 passing real vncReachableBeyondLoopback, and tear down tunnels on stop or failure
 #[tokio::test]
 async fn a_screen_goes_through_a_loopback_tunnel_that_closes_with_the_computer_or_when_it_is_exposed() {
     // The real check, against the fake tunnel's real loopback port.
@@ -98,7 +98,7 @@ fn sessions(host: &BotComputerHostService) -> (BotComputerSessionsRegistry, Arc<
     (sessions, screens)
 }
 
-/// main: Linux screen session recovers cleanly after post-start SSH tunnel child exit without retrying the dead port
+/// ts: Linux screen session recovers cleanly after post-start SSH tunnel child exit without retrying the dead port
 #[tokio::test]
 async fn a_tunnel_that_ends_turns_the_computer_off_and_the_next_look_opens_a_new_one() {
     with_host(Overrides::default(), |context| async move {
@@ -128,7 +128,7 @@ async fn a_tunnel_that_ends_turns_the_computer_off_and_the_next_look_opens_a_new
     .await;
 }
 
-/// main: Linux screen startup rejects and tears down cleanly when the SSH tunnel exits while vncExposed is pending
+/// ts: Linux screen startup rejects and tears down cleanly when the SSH tunnel exits while vncExposed is pending
 #[tokio::test]
 async fn a_tunnel_that_ends_while_the_computer_starts_fails_the_start_and_is_never_used() {
     let gate = Arc::new(StartGate::default());

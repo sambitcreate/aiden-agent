@@ -16,20 +16,35 @@ import {
   SelectTrigger,
   SelectValue,
   Separator,
+  SettingsDisclosure,
   Switch,
   Text,
-  toast,
 } from "../ui";
-import { scheduleApi } from "../../lib/ipc";
+import { InfoHint } from "../ui-info-hint";
+import { scheduleApi } from "../../lib/ipc-schedule";
+import { queryKeys } from "../../lib/queries";
 import {
-  queryKeys,
   useKeepAwakeStatus,
-  useMcpServers,
   useScheduledTasks,
   useScheduledTaskSettings,
-} from "../../lib/queries";
+} from "../../lib/queries-schedule";
+import { useMcpServers } from "../../lib/queries-settings";
 import type { ScheduledTask, ScheduledTaskSettings } from "../../lib/types";
 import { keepAwakeStatusLine } from "../../shared/keep-awake";
+import { SettingsSaveBanner } from "./settings-save-banner";
+
+function scheduledSaveFailure(patch: Partial<ScheduledTaskSettings>): string {
+  if (patch.enabled !== undefined) return "Couldn’t change whether scheduled tasks are enabled.";
+  if (patch.defaultMode !== undefined) return "Couldn’t change the default task mode.";
+  if (patch.defaultPermission !== undefined) return "Couldn’t change the default permission.";
+  if (patch.defaultMcpEnabled !== undefined) return "Couldn’t change default connector access.";
+  if (patch.defaultNotify !== undefined) return "Couldn’t change scheduled task notifications.";
+  if (patch.defaultTimezone !== undefined) return "Couldn’t save the default timezone.";
+  if (patch.keepAwakeWhileWorking !== undefined)
+    return "Couldn’t change whether Aiden keeps this computer awake.";
+  if (patch.chatCheckBacks !== undefined) return "Couldn’t change whether chats can check back.";
+  return "Couldn’t update scheduled task settings.";
+}
 
 export function ScheduledTasksSettings() {
   const navigate = useNavigate();
@@ -41,24 +56,67 @@ export function ScheduledTasksSettings() {
   const [saving, setSaving] = React.useState(false);
   const [removing, setRemoving] = React.useState<ScheduledTask | null>(null);
   const [timezone, setTimezone] = React.useState("");
+  const [timezoneError, setTimezoneError] = React.useState<string | null>(null);
+  const [saveError, setSaveError] = React.useState<{
+    message: string;
+    patch: Partial<ScheduledTaskSettings>;
+  } | null>(null);
+  const timezoneFeedbackId = React.useId();
 
   React.useEffect(() => {
-    if (settings.data?.defaultTimezone) setTimezone(settings.data.defaultTimezone);
+    if (settings.data?.defaultTimezone) {
+      setTimezone(settings.data.defaultTimezone);
+      setTimezoneError(null);
+    }
   }, [settings.data?.defaultTimezone]);
 
-  const save = async (patch: Partial<ScheduledTaskSettings>) => {
-    if (saving) return;
+  const saveChainRef = React.useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = React.useRef(0);
+
+  const save = (
+    patch: Partial<ScheduledTaskSettings>,
+    options: { retry?: boolean } = {},
+  ): Promise<boolean> => {
+    pendingSavesRef.current += 1;
     setSaving(true);
-    try {
-      const next = await scheduleApi.settings(patch);
-      queryClient.setQueryData(queryKeys.scheduledSettings, next);
-      // The switch is stored in app settings too, where Aiden Live reads it.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn't update scheduled tasks.");
-    } finally {
-      setSaving(false);
+    if (!options.retry) setSaveError(null);
+    const task = saveChainRef.current.then(async () => {
+      try {
+        const next = await scheduleApi.settings(patch);
+        queryClient.setQueryData(queryKeys.scheduledSettings, next);
+        // The switch is stored in app settings too, where Aiden Live reads it.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+        setSaveError(null);
+        return true;
+      } catch (error) {
+        const cause = error instanceof Error && error.message.trim() ? error.message.trim() : "";
+        const failure = scheduledSaveFailure(patch);
+        setSaveError({
+          message: cause && cause !== failure ? `${failure} ${cause}` : failure,
+          patch,
+        });
+        return false;
+      } finally {
+        pendingSavesRef.current -= 1;
+        if (pendingSavesRef.current === 0) setSaving(false);
+      }
+    });
+    saveChainRef.current = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  };
+
+  const commitTimezone = async () => {
+    const next = timezone.trim();
+    if (!next) {
+      setTimezoneError("Enter an IANA timezone such as America/New_York.");
+      return;
     }
+    setTimezoneError(null);
+    if (next === value?.defaultTimezone) return;
+    await save({ defaultTimezone: next });
   };
 
   const value = settings.data;
@@ -67,6 +125,14 @@ export function ScheduledTasksSettings() {
   // The host says whether it can keep itself awake (macOS and Linux).
   const showKeepAwake = keepAwake.data?.supported !== false;
   const keepAwakeLine = keepAwake.data ? keepAwakeStatusLine(keepAwake.data) : null;
+  const defaultModeLabel = (value?.defaultMode ?? "llm") === "script" ? "Run script" : "Ask Aiden";
+  const defaultPermissionLabel =
+    (value?.defaultPermission ?? "read-only") === "full" ? "Full" : "Read-only";
+  const defaultTimezoneLabel = timezone.trim() || value?.defaultTimezone || "";
+  const newTaskDefaultsSummary = [defaultModeLabel, defaultPermissionLabel, defaultTimezoneLabel]
+    .filter(Boolean)
+    .join(" · ");
+  const openDefaults = mcpServers.isError || value?.defaultPermission === "full";
   return (
     <>
       {authoritativeError ? (
@@ -85,6 +151,14 @@ export function ScheduledTasksSettings() {
           </Button>
         </Callout>
       ) : null}
+      {saveError ? (
+        <SettingsSaveBanner
+          error={saveError.message}
+          onRetry={() => void save(saveError.patch, { retry: true })}
+          onDismiss={() => setSaveError(null)}
+          retrying={saving}
+        />
+      ) : null}
       <FieldSet title="Background execution">
         <Field
           label="Enable scheduled tasks"
@@ -99,6 +173,13 @@ export function ScheduledTasksSettings() {
             />
           </div>
         </Field>
+      </FieldSet>
+
+      <SettingsDisclosure
+        title="New task defaults"
+        summary={newTaskDefaultsSummary}
+        defaultOpen={openDefaults}
+      >
         <Field label="Default task mode" description="Used when Aiden creates a new task.">
           <Select
             value={value?.defaultMode ?? "llm"}
@@ -182,19 +263,34 @@ export function ScheduledTasksSettings() {
           </div>
         </Field>
         <Field label="Default timezone" description="An IANA timezone such as America/New_York.">
-          <Input
-            value={timezone}
-            onChange={(event) => setTimezone(event.target.value)}
-            onBlur={() => {
-              const next = timezone.trim();
-              if (next && next !== value?.defaultTimezone) void save({ defaultTimezone: next });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-            }}
-            disabled={settings.isLoading || saving || authoritativeError}
-            placeholder="America/New_York"
-          />
+          <div className="flex w-full flex-col gap-1">
+            <Input
+              aria-label="Default timezone"
+              aria-invalid={timezoneError ? true : undefined}
+              aria-describedby={timezoneError ? timezoneFeedbackId : undefined}
+              value={timezone}
+              onChange={(event) => {
+                setTimezone(event.target.value);
+                if (timezoneError) setTimezoneError(null);
+              }}
+              onBlur={() => void commitTimezone()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+              disabled={settings.isLoading || authoritativeError}
+              aria-busy={saving}
+              placeholder="America/New_York"
+            />
+            {timezoneError ? (
+              <Text id={timezoneFeedbackId} as="p" role="alert" variant="small" color="red">
+                {timezoneError}
+              </Text>
+            ) : timezone.trim() !== (value?.defaultTimezone ?? "") && timezone.trim().length > 0 ? (
+              <Text as="p" variant="small" color="tertiary">
+                Press Enter or leave the field to save.
+              </Text>
+            ) : null}
+          </div>
         </Field>
         <Field
           label="Script folders"
@@ -207,7 +303,7 @@ export function ScheduledTasksSettings() {
             ~/.aiden/scripts/
           </div>
         </Field>
-      </FieldSet>
+      </SettingsDisclosure>
 
       <FieldSet title="While you're away">
         {showKeepAwake ? (
@@ -216,10 +312,11 @@ export function ScheduledTasksSettings() {
             description={
               <>
                 <span className="block">
-                  Stops idle sleep while a chat answers or a build, test or check runs, and, when plugged in,
-                  for the hour before a check-back or Bot wake-up is due. After 4 hours with nobody at the computer
-                  it lets go, except for a check-back or wake-up that is due. The display can still sleep, and
-                  closing a laptop&apos;s lid still puts it to sleep.
+                  Stops idle sleep while a chat answers or a build, test or check runs, and, when
+                  plugged in, for the hour before a check-back or Bot wake-up is due. After 4 hours
+                  with nobody at the computer it lets go, except for a check-back or wake-up that is
+                  due. The display can still sleep, and closing a laptop&apos;s lid still puts it to
+                  sleep.
                 </span>
                 {keepAwakeLine ? (
                   <span className="mt-1 block text-tertiary" aria-live="polite">
@@ -239,9 +336,32 @@ export function ScheduledTasksSettings() {
             </div>
           </Field>
         ) : null}
+        {showKeepAwake && (value?.keepAwakeWhileWorking ?? true) ? (
+          <Field
+            label="Keep awake for upcoming Bot routines"
+            description="When plugged in, hold idle sleep within an hour of a scheduled Bot routine so recurring briefings run on time."
+          >
+            <div className="flex justify-end">
+              <Switch
+                checked={value?.keepAwakeForBotRoutines === true}
+                onCheckedChange={(keepAwakeForBotRoutines) =>
+                  void save({ keepAwakeForBotRoutines })
+                }
+                disabled={settings.isLoading || saving || authoritativeError}
+                aria-label="Keep awake for upcoming Bot routines"
+              />
+            </div>
+          </Field>
+        ) : null}
         <Field
           label="Let chats check back later"
-          description="Aiden can promise to look again later in a chat, such as checking a deploy in 20 minutes, and posts its note there at that time. Turning this off cancels every pending check-back."
+          hint={
+            <InfoHint topic="chat check-backs">
+              Aiden can look again later (such as checking a deploy in 20 minutes) and post its note
+              in the chat.
+            </InfoHint>
+          }
+          description="Allow chats to schedule follow-up checks. Turning this off cancels pending check-backs."
         >
           <div className="flex justify-end">
             <Switch
@@ -288,7 +408,11 @@ export function ScheduledTasksSettings() {
                     {task.name}
                   </Text>
                   <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
-                    {task.enabled ? (task.trigger ? formatScheduledTaskTriggerLabel(task.trigger) : task.cron) : "Paused"}
+                    {task.enabled
+                      ? task.trigger
+                        ? formatScheduledTaskTriggerLabel(task.trigger)
+                        : task.cron
+                      : "Paused"}
                   </Text>
                 </div>
                 <Button

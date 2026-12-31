@@ -16,12 +16,12 @@ Implementation invariants and runtime traps are recorded in `.memory/bots.md`.
 
 ## The rules
 
-| Rule | What the Bot does | Can it change? |
-| --- | --- | --- |
-| Enter a password or 2FA code, or change account security | Hands off | No (locked) |
-| Move money or enter card details | Hands off (goes ahead in Never ask) | No (locked) |
-| Make a purchase or booking; Send a message or email to someone; Post or publish something publicly; Permanently delete something; Install software on your Mac | Asks first | Ask first or Hand off to me; never removed |
-| The person's own rules, "When a Bot wants to …" (120 characters each), added on the rules page for every Bot, or kept from a Bot's old Rules screen for that Bot | Ask first, or Do it myself (hand off) | Changed or removed on the rules page |
+| Rule                                                                                                                                                             | What the Bot does                     | Can it change?                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------ |
+| Enter a password or 2FA code, or change account security                                                                                                         | Hands off                             | No (locked)                                |
+| Move money or enter card details                                                                                                                                 | Hands off (goes ahead in Never ask)   | No (locked)                                |
+| Make a purchase or booking; Send a message or email to someone; Post or publish something publicly; Permanently delete something; Install software on your Mac   | Asks first                            | Ask first or Hand off to me; never removed |
+| The person's own rules, "When a Bot wants to …" (120 characters each), added on the rules page for every Bot, or kept from a Bot's old Rules screen for that Bot | Ask first, or Do it myself (hand off) | Changed or removed on the rules page       |
 
 - The locked rules are code, not settings: a missing, edited or corrupt rules
   file can never remove them.
@@ -198,10 +198,16 @@ runs in Ask and keeps asking for every MCP call.
 ## The rules page
 
 Settings → Approvals lists every rule under the mode, in
-three groups: **Always allow**, **Always ask** and **Blocked**. Each row has an
-Allow / Ask / Block control and Remove; **Add rule** in a group opens a
-searchable picker of Aiden's tools, connected apps and their tools, a website,
-or words ("When a Bot wants to …", Ask or Block only, never Allow).
+three groups: **Always allow**, **Always ask** and **Blocked**. With no rules
+they consolidate into one collapsed **Rules** disclosure with a header **Add
+rule**; once rules exist, populated groups stay expanded and empty ones fold
+behind **Other rule groups**. In Never ask only **Blocked** stays expanded;
+the inert groups fold, marked not applied. Each row has an Allow / Ask / Block
+control and Remove. **Add rule** in a group opens a searchable picker of
+Aiden's tools, connected apps and their tools, a website, or words ("When a
+Bot wants to …", Ask or Block only, never Allow); the header **Add rule**
+starts on Ask (Block in Never ask) so adding a rule never creates a standing
+Allow without choosing it.
 
 - **Resolution.** Block wins anywhere. Otherwise the most specific rule
   decides: a site, then a tool, then a whole connector. A rule a workspace or
@@ -210,9 +216,9 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
   root source workspace's Block and Ask rules; a source Allow rule stays
   scoped to its workspace (never inherited into worktrees), and a worktree's
   Allow rule never overrides a source Block or Ask.
-- **Modes.** In Never ask only Block rules apply, so the page dims the other
-  rows and says so; a row with **Do it myself** is not dimmed, since the
-  hand-off still comes to the person. In Ask and Auto an Ask rule shows the
+- **Modes.** In Never ask only Block rules apply, so the page keeps **Blocked**
+  expanded, folds the other groups, dims their rows and says so; a row with
+  **Do it myself** is not dimmed, since the hand-off still comes to the person. In Ask and Auto an Ask rule shows the
   card even for a read. An Allow rule runs a consequential action without a card but never
   reaches the person's Mac (shell, file changes, Computer Use).
 - **Locked.** Passwords, 2FA codes and account security always come to the
@@ -251,13 +257,13 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
 Nothing is copied when the page first opens. Each older grant is shown where
 it is stored and answers only for its old owner:
 
-| Stored before | Row |
-| --- | --- |
-| A Bot's "Always allow for <Bot>" | Always allow, "Only for <Bot>" |
-| A Bot's own rule in words | Always ask, that Bot only |
+| Stored before                               | Row                                                         |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| A Bot's "Always allow for <Bot>"            | Always allow, "Only for <Bot>"                              |
+| A Bot's own rule in words                   | Always ask, that Bot only                                   |
 | A Bot's built-in rule set to Hand off to me | Always ask, with **Do it myself** checked in the row's menu |
-| A workspace's remembered command or file | Always allow, that workspace |
-| A folder a Bot may change | Allowed on this Mac (or computer), that Bot |
+| A workspace's remembered command or file    | Always allow, that workspace                                |
+| A folder a Bot may change                   | Allowed on this Mac (or computer), that Bot                 |
 
 Remove goes through the row's own store, so a Bot's allow list keeps its
 receipts, tombstones and counts: a removed entry is never brought back by a
@@ -351,8 +357,12 @@ data; a genuine storage-write failure still requires deletion to be retried.
   - A key that types a character is typing. Backspace or Delete (no
     modifier but Shift) is typing only while the guest driver lane has the
     Bot in a text field it clicked, so "Delete the extra letter" there never
-    reads as deleting something. Anywhere else (a selected message in Mail,
-    or the VNC lane, where Aiden can't see what has focus) the same key can
+    reads as deleting something. On the Linux computer a text field is an
+    AT-SPI entry, or a text element holding typed text (not just a number,
+    which a read-only value control reports too), that is enabled and not a
+    selectable row. Anywhere else (a selected message in a mail app,
+    static text, or the VNC lane, where Aiden can't see what has focus) the
+    same key can
     delete what is selected, so it presses something, like a click, and an
     intent that says delete asks first. Command-Delete always presses
     something.
@@ -406,6 +416,12 @@ was. A script has no time limit unless it sets one. A rule that hands a step to 
 open a card from inside a script: the call is refused and the Bot is told to
 make it directly, so the person gets the hand-off card as usual. Scripts never
 reach cards, the Bot's own computer or browser, routines or subagents.
+
+## MCP Apps in a Bot's chat
+
+An [MCP App](mcp/mcp-apps.md) a Bot's tool call showed may call its own server's tools. Each call answers to this Bot's policy, as the Bot's own call of the same tool would: only a server and tool the Bot's access grants, with the same schemas and effect it was granted (a tool that changed since is refused), its PreToolUse hooks, Settings → Approvals for this Bot, and these rules for a tool that changes something (the locked money and password rules included). A Block refuses the call and a hand-off refuses it too, since the rule says you do it yourself; the app is told only "Refused by your rules.", and the rule shows to you above the app. Only a granted read runs on its own; every other call shows Aiden's approval card to you in the chat. The app's suggested messages go to the Bot as yours, queued while it is busy.
+
+An app opens by itself only from a turn you sent in the Bot's chat on this Mac. One from a routine, a peer, another Bot or Aiden Remote waits behind **Open app**, and Aiden doesn't fetch it from its server until you open it. The Bot's chat keeps its newest 64 apps (16 MiB); older ones are dropped to make room.
 
 ## Hand-off cards from rules
 

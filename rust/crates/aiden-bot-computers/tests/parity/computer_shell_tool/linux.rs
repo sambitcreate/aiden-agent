@@ -128,7 +128,7 @@ impl ShellHostPort for SharedHost {
     }
 }
 
-/// main: Linux computer_shell runs commands as the separate aiden-bot user and describes Linux
+/// ts: Linux computer_shell runs commands as the separate aiden-bot user and describes Linux
 #[tokio::test]
 async fn commands_run_as_the_separate_shell_user_in_the_bots_folder() {
     let description = BOT_COMPUTER_SHELL_TOOL_DESCRIPTION;
@@ -160,7 +160,7 @@ async fn commands_run_as_the_separate_shell_user_in_the_bots_folder() {
     assert_eq!(words, ["-n", "-H", "-u", BOT_COMPUTER_LINUX_SHELL_USER, "--", "/bin/sh", "-c", script.as_str()]);
 }
 
-/// main: computer_shell acquires and releases the host FIFO lease around command execution
+/// ts: computer_shell acquires and releases the host FIFO lease around command execution
 #[tokio::test]
 async fn a_command_takes_the_bots_turn_first_and_gives_it_back_when_it_ends() {
     let host = SharedHost::new(false);
@@ -169,7 +169,7 @@ async fn a_command_takes_the_bots_turn_first_and_gives_it_back_when_it_ends() {
     assert_eq!(host.events(), ["acquire:ada", "ensure_running", "run", "release:ada", "touch"]);
 }
 
-/// main: waiting for human Give back releases the FIFO lease so unattended Bots time out cleanly, and reassignment cancels the wait
+/// ts: waiting for human Give back releases the FIFO lease so unattended Bots time out cleanly, and reassignment cancels the wait
 #[tokio::test]
 async fn waiting_for_give_back_frees_the_turn_and_reassignment_ends_the_wait() {
     let control = BotComputerControlRegistry::new();
@@ -224,7 +224,7 @@ async fn waiting_for_give_back_frees_the_turn_and_reassignment_ends_the_wait() {
     assert_eq!(host.ran(), before);
 }
 
-/// main: computer_shell marks co-tenant captures stale via state.noteVmMutation and aborts when its lease is revoked
+/// ts: computer_shell marks co-tenant captures stale via state.noteVmMutation and aborts when its lease is revoked
 #[tokio::test]
 async fn a_command_makes_the_other_bots_captures_stale_and_stops_when_its_turn_is_taken_away() {
     let control = BotComputerControlRegistry::new();

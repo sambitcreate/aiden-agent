@@ -13,6 +13,8 @@ on:
       - "scripts/prepare-ci-release*.mjs"
       - "scripts/run-macos-distribution*.mjs"
       - "scripts/verify-macos-package*.mjs"
+      - "website/cloudflare/download-redirect/**"
+      - "website/src/content.ts"
   push:
     branches:
       - main
@@ -27,6 +29,8 @@ on:
       - "scripts/prepare-ci-release*.mjs"
       - "scripts/run-macos-distribution*.mjs"
       - "scripts/verify-macos-package*.mjs"
+      - "website/cloudflare/download-redirect/**"
+      - "website/src/content.ts"
   workflow_dispatch:
 
 permissions:
@@ -38,11 +42,13 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38

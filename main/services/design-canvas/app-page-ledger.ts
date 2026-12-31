@@ -24,7 +24,12 @@ export const PAGE_LEDGER_LIMIT = 16;
 
 /** What a ledger action did, for the chat whose change it followed. Broadcast on `designCanvas:pageFile`. */
 export type PageFileOutcome =
-  | { chatId: string; file: string; n?: number; done: "trash" | "restore" | "adopt-undo" | "adopt-redo" }
+  | {
+      chatId: string;
+      file: string;
+      n?: number;
+      done: "trash" | "restore" | "adopt-undo" | "adopt-redo";
+    }
   | {
       chatId: string;
       file: string;
@@ -61,9 +66,18 @@ type RecordBase = {
 };
 
 /** Duplicate page as variant's copy. `newFolder` is set when the copy needed its folder made, so a trash may remove it once empty. */
-export type PageCopyRecord = RecordBase & { kind: "copy"; frameId: string; state: "present" | "trashed"; newFolder?: true };
+export type PageCopyRecord = RecordBase & {
+  kind: "copy";
+  frameId: string;
+  state: "present" | "trashed";
+  newFolder?: true;
+};
 /** Move page file to Trash's file, and every frame of its route it removed. */
-export type PageTrashRecord = RecordBase & { kind: "trash"; frameIds: string[]; state: "trashed" | "restored" };
+export type PageTrashRecord = RecordBase & {
+  kind: "trash";
+  frameIds: string[];
+  state: "trashed" | "restored";
+};
 /**
  * Adopt's change (S248): the original's bytes before and after, every
  * direction file it trashed with its bytes, and every app frame it removed.
@@ -79,7 +93,15 @@ export type PageAdoptRecord = {
   revision: number;
   n: number;
   state: "adopted" | "undone";
-  original: { file: string; route: string; before: Buffer; after: Buffer; mode: number; beforeDigest: string; afterDigest: string };
+  original: {
+    file: string;
+    route: string;
+    before: Buffer;
+    after: Buffer;
+    mode: number;
+    beforeDigest: string;
+    afterDigest: string;
+  };
   trashed: { file: string; route: string; bytes: Buffer; mode: number; digest: string }[];
   frameIds: string[];
   routeKeys: string[];
@@ -89,13 +111,19 @@ type SingleFileRecord = PageCopyRecord | PageTrashRecord;
 
 /** Every workspace-relative file a record speaks for: one for a copy or a trash, the original and each trashed file for an adopt (S334). */
 export function recordFiles(record: PageLedgerRecord): string[] {
-  return record.kind === "adopt" ? [record.original.file, ...record.trashed.map((entry) => entry.file)] : [record.file];
+  return record.kind === "adopt"
+    ? [record.original.file, ...record.trashed.map((entry) => entry.file)]
+    : [record.file];
 }
 
 export type { ReadResult };
 type RewriteResult = ({ ok: true } & RewriteHandle) | RewriteRefusal;
-type TargetResult = { ok: true; absolute: string; createdFolder?: string } | { ok: false; reason: string };
-type WriteResult = { ok: true; absolute: string; createdFolder?: string } | { ok: false; reason: "exists" | "outside" | "link" | "io" };
+type TargetResult =
+  | { ok: true; absolute: string; createdFolder?: string }
+  | { ok: false; reason: string };
+type WriteResult =
+  | { ok: true; absolute: string; createdFolder?: string }
+  | { ok: false; reason: "exists" | "outside" | "link" | "io" };
 
 export type PageLedgerDeps = {
   /** The handler's per-file lock, keyed on `path.resolve(workspaceRoot, file)`. */
@@ -117,13 +145,20 @@ export type PageLedgerDeps = {
   /** Moves a file to the Trash. */
   trash(absolute: string): Promise<void>;
   /** `writeConfinedFile` with `wx`. */
-  write(workspaceRoot: string, file: string, bytes: Buffer, mode: number, create: boolean): Promise<WriteResult>;
+  write(
+    workspaceRoot: string,
+    file: string,
+    bytes: Buffer,
+    mode: number,
+    create: boolean,
+  ): Promise<WriteResult>;
   /** Removes `dir` only when it is empty. */
   removeEmptyFolder(dir: string): Promise<void>;
   notify(outcome: PageFileOutcome): void;
 };
 
-export const pageDigest = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+export const pageDigest = (bytes: Buffer): string =>
+  createHash("sha256").update(bytes).digest("hex");
 
 /**
  * Takes `lock` for every path, nested, over the de-duplicated paths in code
@@ -137,7 +172,8 @@ export function lockAllWith<T>(
   task: () => Promise<T>,
 ): Promise<T> {
   const files = [...new Set(absolutes)].sort();
-  const from = (index: number): Promise<T> => (index >= files.length ? task() : lock(files[index], () => from(index + 1)));
+  const from = (index: number): Promise<T> =>
+    index >= files.length ? task() : lock(files[index], () => from(index + 1));
   return from(0);
 }
 
@@ -170,18 +206,23 @@ export type AdoptProgress = {
  * Answers the workspace-relative files it couldn't put back. The caller
  * closes `progress.handle`.
  */
-export async function rollbackWhileLocked(progress: AdoptProgress, io: Pick<PageLedgerDeps, "rewrite" | "write">): Promise<string[]> {
+export async function rollbackWhileLocked(
+  progress: AdoptProgress,
+  io: Pick<PageLedgerDeps, "rewrite" | "write">,
+): Promise<string[]> {
   const unrestored: string[] = [];
   if (progress.touched) {
     try {
       if (progress.handle) {
-        if (!(await progress.handle.write(progress.before)).ok) unrestored.push(progress.originalFile);
+        if (!(await progress.handle.write(progress.before)).ok)
+          unrestored.push(progress.originalFile);
       } else {
         const fresh = await io.rewrite(progress.workspaceRoot, progress.originalFile);
         if (!fresh.ok) unrestored.push(progress.originalFile);
         else {
           try {
-            if (pageDigest(fresh.before) !== progress.afterDigest) unrestored.push(progress.originalFile);
+            if (pageDigest(fresh.before) !== progress.afterDigest)
+              unrestored.push(progress.originalFile);
             else {
               const written = await fresh.write(progress.before);
               if (!written.ok) {
@@ -208,10 +249,17 @@ export async function rollbackWhileLocked(progress: AdoptProgress, io: Pick<Page
   return unrestored;
 }
 
-type AdoptFailure = { file: string; reason: "changed" | "exists" | "io"; left?: string[]; inTrash?: string[]; unrestored?: string[] };
+type AdoptFailure = {
+  file: string;
+  reason: "changed" | "exists" | "io";
+  left?: string[];
+  inTrash?: string[];
+  unrestored?: string[];
+};
 
 /** A rewrite refusal as an undo or redo check's reason: the file isn't what Adopt left, unless the disk itself failed. */
-const rewriteReason = (reason: RewriteRefusal["reason"]): "changed" | "io" => (reason === "io" || reason === "unavailable" ? "io" : "changed");
+const rewriteReason = (reason: RewriteRefusal["reason"]): "changed" | "io" =>
+  reason === "io" || reason === "unavailable" ? "io" : "changed";
 
 export class PageFileLedger {
   private readonly records = new Map<string, PageLedgerRecord[]>();
@@ -222,7 +270,9 @@ export class PageFileLedger {
   /** Keeps `record`, dropping every older record of the same workspace that shares any of its files (S334). */
   record(record: PageLedgerRecord): void {
     const files = new Set(recordFiles(record));
-    const kept = (this.records.get(record.workspaceId) ?? []).filter((entry) => !recordFiles(entry).some((file) => files.has(file)));
+    const kept = (this.records.get(record.workspaceId) ?? []).filter(
+      (entry) => !recordFiles(entry).some((file) => files.has(file)),
+    );
     kept.push(record);
     this.records.set(record.workspaceId, kept.slice(-PAGE_LEDGER_LIMIT));
   }
@@ -238,9 +288,19 @@ export class PageFileLedger {
    * the app route keys the person's redo took off (S330); only adopt records
    * read them. Never rejects.
    */
-  reconcile(workspaceId: string, chatId: string, doc: DesignCanvas, undoneRoutes: readonly string[], redoneRoutes: readonly string[] = []): Promise<void> {
+  reconcile(
+    workspaceId: string,
+    chatId: string,
+    doc: DesignCanvas,
+    undoneRoutes: readonly string[],
+    redoneRoutes: readonly string[] = [],
+  ): Promise<void> {
     const before = this.queues.get(workspaceId) ?? Promise.resolve();
-    const run = before.then(() => this.apply(workspaceId, chatId, doc, new Set(undoneRoutes), new Set(redoneRoutes))).catch(() => undefined);
+    const run = before
+      .then(() =>
+        this.apply(workspaceId, chatId, doc, new Set(undoneRoutes), new Set(redoneRoutes)),
+      )
+      .catch(() => undefined);
     this.queues.set(workspaceId, run);
     void run.then(() => {
       if (this.queues.get(workspaceId) === run) this.queues.delete(workspaceId);
@@ -266,12 +326,20 @@ export class PageFileLedger {
     return (this.records.get(record.workspaceId) ?? []).includes(record);
   }
 
-  private async apply(workspaceId: string, chatId: string, doc: DesignCanvas, undone: ReadonlySet<string>, redone: ReadonlySet<string>): Promise<void> {
+  private async apply(
+    workspaceId: string,
+    chatId: string,
+    doc: DesignCanvas,
+    undone: ReadonlySet<string>,
+    redone: ReadonlySet<string>,
+  ): Promise<void> {
     const ids = new Set(doc.frames.map((frame) => frame.id));
     const seen = new Set<PageLedgerRecord>();
     // Re-read the list after every action: a record kept meanwhile (a newer action on the same file) is read too, and one replaced is not.
     for (;;) {
-      const record = (this.records.get(workspaceId) ?? []).find((entry) => entry.chatId === chatId && !seen.has(entry));
+      const record = (this.records.get(workspaceId) ?? []).find(
+        (entry) => entry.chatId === chatId && !seen.has(entry),
+      );
       if (!record) return;
       seen.add(record);
       // A save committed no later than the record's own state can't speak for it.
@@ -281,7 +349,8 @@ export class PageFileLedger {
         if (record.state === "adopted" && shown) await this.undoAdopt(record, doc.revision);
         else if (record.state === "undone" && record.frameIds.every((id) => !ids.has(id))) {
           // Only the person's redo of Adopt adopts again; frames removed any other way leave the files (S248).
-          if (record.routeKeys.every((key) => redone.has(key))) await this.redoAdopt(record, doc.revision);
+          if (record.routeKeys.every((key) => redone.has(key)))
+            await this.redoAdopt(record, doc.revision);
           else this.drop(record);
         }
         continue;
@@ -290,7 +359,8 @@ export class PageFileLedger {
         const present = ids.has(record.frameId);
         if (record.state === "present" && !present) {
           // Only the person's undo of the placement takes the copy away; their own removal keeps it.
-          if (undone.has(appRouteKey(record.appRoot, record.route))) await this.trashCopy(record, doc.revision);
+          if (undone.has(appRouteKey(record.appRoot, record.route)))
+            await this.trashCopy(record, doc.revision);
           else this.drop(record);
         } else if (record.state === "trashed" && present) {
           await this.writeBack(record, doc.revision);
@@ -314,10 +384,18 @@ export class PageFileLedger {
    * record. A write confines itself, since its folder may need making again.
    * A record replaced while it waited for the lock is left to its replacement.
    */
-  private async locked(record: SingleFileRecord, existing: boolean, act: (absolute: string) => Promise<void>): Promise<void> {
+  private async locked(
+    record: SingleFileRecord,
+    existing: boolean,
+    act: (absolute: string) => Promise<void>,
+  ): Promise<void> {
     await this.deps.lock(this.absolute(record), async () => {
       if (!this.live(record)) return;
-      if (!(await this.deps.canAct(record.chatId, record.workspaceId, record.workspaceRoot).catch(() => false))) {
+      if (
+        !(await this.deps
+          .canAct(record.chatId, record.workspaceId, record.workspaceRoot)
+          .catch(() => false))
+      ) {
         this.drop(record);
         return;
       }
@@ -325,7 +403,9 @@ export class PageFileLedger {
         await act(this.absolute(record));
         return;
       }
-      const target = await this.deps.target(record.workspaceRoot, record.file).catch(() => ({ ok: false as const, reason: "io" }));
+      const target = await this.deps
+        .target(record.workspaceRoot, record.file)
+        .catch(() => ({ ok: false as const, reason: "io" }));
       if (!target.ok || target.absolute !== this.absolute(record)) {
         this.drop(record);
         return;
@@ -334,14 +414,20 @@ export class PageFileLedger {
     });
   }
 
-  private fail(record: SingleFileRecord, failed: "trash" | "restore", reason: "changed" | "exists" | "io"): void {
+  private fail(
+    record: SingleFileRecord,
+    failed: "trash" | "restore",
+    reason: "changed" | "exists" | "io",
+  ): void {
     this.drop(record);
     this.deps.notify({ chatId: record.chatId, file: record.file, failed, reason });
   }
 
   private trashCopy(record: PageCopyRecord, revision: number): Promise<void> {
     return this.locked(record, true, async (absolute) => {
-      const read = await this.deps.read(absolute).catch((): ReadResult => ({ ok: false, reason: "io" }));
+      const read = await this.deps
+        .read(absolute)
+        .catch((): ReadResult => ({ ok: false, reason: "io" }));
       if (!read.ok) {
         // Already gone: nothing to take away. Anything else unreadable is a change.
         if (read.reason === "missing") this.drop(record);
@@ -358,7 +444,8 @@ export class PageFileLedger {
         this.fail(record, "trash", "io");
         return;
       }
-      if (record.newFolder) await this.deps.removeEmptyFolder(path.dirname(absolute)).catch(() => undefined);
+      if (record.newFolder)
+        await this.deps.removeEmptyFolder(path.dirname(absolute)).catch(() => undefined);
       this.replace(record, { ...record, state: "trashed", revision });
       this.deps.notify({ chatId: record.chatId, file: record.file, done: "trash" });
     });
@@ -374,7 +461,12 @@ export class PageFileLedger {
         this.fail(record, "restore", written.reason === "exists" ? "exists" : "io");
         return;
       }
-      this.replace(record, record.kind === "copy" ? { ...record, state: "present", revision } : { ...record, state: "restored", revision });
+      this.replace(
+        record,
+        record.kind === "copy"
+          ? { ...record, state: "present", revision }
+          : { ...record, state: "restored", revision },
+      );
       this.deps.notify({ chatId: record.chatId, file: record.file, done: "restore" });
     });
   }
@@ -397,7 +489,11 @@ export class PageFileLedger {
     try {
       await this.deps.lockAll(absolutes, async () => {
         if (!this.live(record)) return;
-        if (!(await this.deps.canAct(record.chatId, record.workspaceId, record.workspaceRoot).catch(() => false))) {
+        if (
+          !(await this.deps
+            .canAct(record.chatId, record.workspaceId, record.workspaceRoot)
+            .catch(() => false))
+        ) {
           failure = { file: record.original.file, reason: "io" };
           return;
         }
@@ -430,12 +526,17 @@ export class PageFileLedger {
    */
   private undoAdopt(record: PageAdoptRecord, revision: number): Promise<void> {
     return this.lockedAdopt(record, "adopt-undo", async () => {
-      const opened = await this.deps.rewrite(record.workspaceRoot, record.original.file).catch((): RewriteRefusal => ({ ok: false, reason: "io" }));
+      const opened = await this.deps
+        .rewrite(record.workspaceRoot, record.original.file)
+        .catch((): RewriteRefusal => ({ ok: false, reason: "io" }));
       if (!opened.ok) return { file: record.original.file, reason: rewriteReason(opened.reason) };
       try {
-        if (pageDigest(opened.before) !== record.original.afterDigest) return { file: record.original.file, reason: "changed" };
+        if (pageDigest(opened.before) !== record.original.afterDigest)
+          return { file: record.original.file, reason: "changed" };
         for (const entry of record.trashed) {
-          const absent = await this.deps.checkAbsent(record.workspaceRoot, entry.file).catch(() => "io" as const);
+          const absent = await this.deps
+            .checkAbsent(record.workspaceRoot, entry.file)
+            .catch(() => "io" as const);
           if (absent !== "absent") return { file: entry.file, reason: absent };
         }
         const left: string[] = [];
@@ -445,21 +546,40 @@ export class PageFileLedger {
             .catch((): WriteResult => ({ ok: false, reason: "io" }));
           if (!written.ok) {
             const inTrash = record.trashed.slice(index).map((rest) => rest.file);
-            return { file: entry.file, reason: written.reason === "exists" ? "exists" : "io", left, inTrash };
+            return {
+              file: entry.file,
+              reason: written.reason === "exists" ? "exists" : "io",
+              left,
+              inTrash,
+            };
           }
           left.push(entry.file);
         }
-        const restored = await opened.write(record.original.before).catch((): { ok: false; touched: boolean } => ({ ok: false, touched: true }));
+        const restored = await opened
+          .write(record.original.before)
+          .catch((): { ok: false; touched: boolean } => ({ ok: false, touched: true }));
         if (!restored.ok) {
           // Half-written: give it Adopt's bytes again through the same handle, so it is at least what it was.
-          const back = restored.touched ? await opened.write(record.original.after).catch(() => ({ ok: false as const })) : { ok: true as const };
-          return { file: record.original.file, reason: "io", left, ...(back.ok ? {} : { unrestored: [record.original.file] }) };
+          const back = restored.touched
+            ? await opened.write(record.original.after).catch(() => ({ ok: false as const }))
+            : { ok: true as const };
+          return {
+            file: record.original.file,
+            reason: "io",
+            left,
+            ...(back.ok ? {} : { unrestored: [record.original.file] }),
+          };
         }
       } finally {
         await opened.close();
       }
       this.replace(record, { ...record, state: "undone", revision });
-      this.deps.notify({ chatId: record.chatId, file: record.original.file, n: record.n, done: "adopt-undo" });
+      this.deps.notify({
+        chatId: record.chatId,
+        file: record.original.file,
+        n: record.n,
+        done: "adopt-undo",
+      });
       return null;
     });
   }
@@ -476,12 +596,17 @@ export class PageFileLedger {
       const targets: string[] = [];
       for (const entry of record.trashed) {
         const expected = path.resolve(record.workspaceRoot, entry.file);
-        const target = await this.deps.target(record.workspaceRoot, entry.file).catch((): TargetResult => ({ ok: false, reason: "io" }));
-        if (!target.ok) return { file: entry.file, reason: target.reason === "io" ? "io" : "changed" };
+        const target = await this.deps
+          .target(record.workspaceRoot, entry.file)
+          .catch((): TargetResult => ({ ok: false, reason: "io" }));
+        if (!target.ok)
+          return { file: entry.file, reason: target.reason === "io" ? "io" : "changed" };
         if (target.absolute !== expected) return { file: entry.file, reason: "changed" };
         targets.push(target.absolute);
       }
-      const opened = await this.deps.rewrite(record.workspaceRoot, record.original.file).catch((): RewriteRefusal => ({ ok: false, reason: "io" }));
+      const opened = await this.deps
+        .rewrite(record.workspaceRoot, record.original.file)
+        .catch((): RewriteRefusal => ({ ok: false, reason: "io" }));
       if (!opened.ok) return { file: record.original.file, reason: rewriteReason(opened.reason) };
       const progress: AdoptProgress = {
         originalFile: record.original.file,
@@ -493,15 +618,30 @@ export class PageFileLedger {
         trashed: [],
       };
       try {
-        if (pageDigest(opened.before) !== record.original.beforeDigest) return { file: record.original.file, reason: "changed" };
+        if (pageDigest(opened.before) !== record.original.beforeDigest)
+          return { file: record.original.file, reason: "changed" };
         for (const [index, entry] of record.trashed.entries()) {
-          const read = await this.deps.readSingle(targets[index]).catch((): ReadResult => ({ ok: false, reason: "io" }));
-          if (!read.ok) return { file: entry.file, reason: read.reason === "io" ? "io" : "changed" };
-          if (pageDigest(read.bytes) !== entry.digest) return { file: entry.file, reason: "changed" };
+          const read = await this.deps
+            .readSingle(targets[index])
+            .catch((): ReadResult => ({ ok: false, reason: "io" }));
+          if (!read.ok)
+            return { file: entry.file, reason: read.reason === "io" ? "io" : "changed" };
+          if (pageDigest(read.bytes) !== entry.digest)
+            return { file: entry.file, reason: "changed" };
         }
-        const written = await opened.write(record.original.after).catch((): { ok: false; reason: "io"; touched: boolean } => ({ ok: false, reason: "io", touched: true }));
+        const written = await opened
+          .write(record.original.after)
+          .catch((): { ok: false; reason: "io"; touched: boolean } => ({
+            ok: false,
+            reason: "io",
+            touched: true,
+          }));
         if (!written.ok) {
-          if (!written.touched) return { file: record.original.file, reason: written.reason === "io" ? "io" : "changed" };
+          if (!written.touched)
+            return {
+              file: record.original.file,
+              reason: written.reason === "io" ? "io" : "changed",
+            };
           progress.touched = true;
           const unrestored = await rollbackWhileLocked(progress, this.deps);
           return { file: record.original.file, reason: "io", unrestored };
@@ -523,7 +663,12 @@ export class PageFileLedger {
         await opened.close();
       }
       this.replace(record, { ...record, state: "adopted", revision });
-      this.deps.notify({ chatId: record.chatId, file: record.original.file, n: record.n, done: "adopt-redo" });
+      this.deps.notify({
+        chatId: record.chatId,
+        file: record.original.file,
+        n: record.n,
+        done: "adopt-redo",
+      });
       return null;
     });
   }

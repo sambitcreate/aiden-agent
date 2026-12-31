@@ -1,5 +1,15 @@
 [
   {
+    "ts": "scripts/audit-deps.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
+  },
+  {
     "ts": "scripts/build-electron.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
@@ -18,6 +28,16 @@
     "status": "not-applicable",
     "naCategory": "build-tooling",
     "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/check-frozen-migrations.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
   },
   {
     "ts": "scripts/check-ios-shipping-target.test.mjs",
@@ -150,6 +170,16 @@
     "reason": "Static source policy that stays in the TS CI: console calls in main/ found through the TypeScript AST (4 cases), logging in the Swift and Kotlin apps (2), the crashReporter.start options in main/handlers/diagnostics.ts (1) and steps of ci.yml and release.yml (3). It runs no app code. Nothing yet confines stdout and stderr printing in the Rust sources the way the console cases do for main/."
   },
   {
+    "ts": "scripts/e2e-shutdown-diagnostics-darwin.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
+  },
+  {
     "ts": "scripts/hide-dmg-support-files.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
@@ -178,6 +208,16 @@
     "status": "not-applicable",
     "naCategory": "out-of-scope",
     "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/knip-check.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
   },
   {
     "ts": "scripts/linux-electron-role-probe/cleanup.test.mjs",
@@ -312,8 +352,8 @@
     ],
     "reason": "aiden-updater::feed ports the runtime feed write/verify logic (asset names, sha512, legacy AppImage fields, symlink/regular-file checks); its case passes. The release script invocation itself stays a build script.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "4af8e89d3064c7db5eaab5273cfc605f727bd1fbfd631b04ba49b6d680c513f7"
+      "commit": "c99113fb02",
+      "sha256": "1f1bf7fa7d5bc4bf7b1d2c88ab79bf15b9d61f1820cfcdd87ca8818c13f1f45a"
     }
   },
   {
@@ -370,6 +410,16 @@
     "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
   },
   {
+    "ts": "scripts/run-local-related-tests.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
+  },
+  {
     "ts": "scripts/run-macos-distribution.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
@@ -419,6 +469,26 @@
     ]
   },
   {
+    "ts": "scripts/vendor-opencode-pty.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
+  },
+  {
+    "ts": "scripts/verify-aur-pkgbuild.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
+  },
+  {
     "ts": "scripts/verify-linux-package.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
@@ -437,5 +507,15 @@
     "status": "not-applicable",
     "naCategory": "electron-only",
     "reason": "Verifies the Electron .app: asar contents, Electron helper entitlements, universal helpers, the CUA and Lume bundles' place in it, archive identity. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
+  },
+  {
+    "ts": "scripts/wire-budget-report.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
   }
 ]

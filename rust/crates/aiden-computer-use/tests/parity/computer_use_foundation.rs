@@ -1175,7 +1175,7 @@ async fn session_rejects_non_allowlisted_tools_and_private_broker_arguments() {
     host.shutdown_host().await.unwrap();
 }
 
-/// ts: schema-driven session injection binds every 0.38.0 tool call to Aiden's session
+/// ts: schema-driven session injection binds every 0.84.1 tool call to Aiden's session
 #[tokio::test]
 async fn schema_driven_session_injection_binds_every_tool_call_to_aidens_session() {
     let dir = TempDir::new().unwrap();
@@ -1227,7 +1227,7 @@ async fn schema_driven_session_injection_binds_every_tool_call_to_aidens_session
     );
 }
 
-/// ts: the 0.38.0 fake refuses the removed element_index and unknown arguments as invalid_arguments
+/// ts: the 0.84.1 fake refuses removed options and unknown arguments as invalid_arguments
 #[tokio::test]
 async fn the_0_84_1_fake_refuses_removed_options_and_unknown_arguments_as_invalid_arguments() {
     let dir = TempDir::new().unwrap();

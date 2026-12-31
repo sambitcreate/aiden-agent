@@ -370,7 +370,7 @@ fn end(chat_id: &str, run_id: &str, end: ChatLinkRunEnd) -> (String, String, Cha
     (chat_id.to_owned(), run_id.to_owned(), end)
 }
 
-/// rust-only: v0.75.0 "child chat with background subagent holds wait, view, and onRunEnded until wake-up turn finishes"
+/// ts: child chat with background subagent holds wait, view, and onRunEnded until wake-up turn finishes
 #[tokio::test]
 async fn a_background_helper_holds_the_end_until_the_turn_it_woke_finished() {
     let env = Env::new(false);
@@ -408,7 +408,7 @@ async fn a_background_helper_holds_the_end_until_the_turn_it_woke_finished() {
     assert!(view.reply.unwrap().contains("Final synthesis complete."));
 }
 
-/// rust-only: v0.75.0 "finite background_job holds completion until wake-up settles, while stopWhenChatSettles job does not block"
+/// ts: finite background_job holds completion until wake-up settles, while stopWhenChatSettles job does not block
 #[tokio::test]
 async fn a_job_that_ends_by_itself_holds_the_end_and_one_that_stops_with_the_chat_does_not() {
     let env = Env::new(false);
@@ -437,7 +437,7 @@ async fn a_job_that_ends_by_itself_holds_the_end_and_one_that_stops_with_the_cha
     assert_eq!(env.ended()[1..], [end(tests, "followup-1", ChatLinkRunEnd::Done)]);
 }
 
-/// rust-only: v0.75.0 "exhausted wake budget releases settlement hold cleanly without deadlocking"
+/// ts: exhausted wake budget releases settlement hold cleanly without deadlocking
 #[tokio::test]
 async fn an_exhausted_wake_budget_still_lets_the_end_through() {
     let env = Env::new(false);
@@ -458,7 +458,7 @@ async fn an_exhausted_wake_budget_still_lets_the_end_through() {
     assert_eq!(env.ended(), [end(&chat, &run, ChatLinkRunEnd::Done)]);
 }
 
-/// rust-only: v0.75.0 "transient dropped subagent notice delivery releases settlement hold without deadlocking"
+/// ts: transient dropped subagent notice delivery releases settlement hold without deadlocking
 #[tokio::test]
 async fn a_helper_notice_that_could_not_be_delivered_still_lets_the_end_through() {
     let env = Env::new(true);
@@ -476,7 +476,7 @@ async fn a_helper_notice_that_could_not_be_delivered_still_lets_the_end_through(
     assert_eq!(env.ended(), [end(&chat, &run, ChatLinkRunEnd::Done)]);
 }
 
-/// rust-only: v0.75.0 "non-done endings on initial or wake-up turns release hold immediately without blocking"
+/// ts: non-done endings on initial or wake-up turns release hold immediately without blocking
 #[tokio::test]
 async fn a_failed_turn_is_told_at_once_whatever_still_runs() {
     let env = Env::new(false);
@@ -501,7 +501,7 @@ async fn a_failed_turn_is_told_at_once_whatever_still_runs() {
     assert_eq!(env.ended()[1..], [end(second, "followup-1", ChatLinkRunEnd::Failed)]);
 }
 
-/// rust-only: v0.75.0 "person takeover during background work releases the hold and prevents lead stop from interrupting"
+/// ts: person takeover during background work releases the hold and prevents lead stop from interrupting
 #[tokio::test]
 async fn a_chat_the_person_writes_in_ends_for_its_lead_and_keeps_its_work() {
     let env = Env::new(false);
@@ -529,7 +529,7 @@ async fn a_chat_the_person_writes_in_ends_for_its_lead_and_keeps_its_work() {
     assert_eq!(env.work.stops(), Vec::<String>::new());
 }
 
-/// rust-only: v0.75.0 "stop and stopAll tear down active wake-up turns, background subagents, and background jobs without delayed notices"
+/// ts: stop and stopAll tear down active wake-up turns, background subagents, and background jobs without delayed notices
 #[tokio::test]
 async fn stop_ends_the_woken_turn_then_helpers_then_jobs_and_no_notice_follows() {
     let env = Env::new(false);

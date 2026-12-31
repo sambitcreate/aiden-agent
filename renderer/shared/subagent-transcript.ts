@@ -1,8 +1,4 @@
-import {
-  hasExactKeys,
-  isPlainObject,
-  snapshotPlainDataRecord,
-} from "../../main/shared/guards.js";
+import { hasExactKeys, isPlainObject, snapshotPlainDataRecord } from "../../main/shared/guards.js";
 import {
   GENERATION_TIMELINE_VERSION,
   MAX_GENERATION_TIMELINE_STEPS,
@@ -112,7 +108,8 @@ function parseSteps(value: unknown, textLength: number): AgentStep[] | undefined
   if (!parsed || parsed.steps.length !== value.length) return undefined;
   for (const [index, step] of parsed.steps.entries()) {
     const raw = value[index];
-    if (!isPlainObject(raw) || Object.keys(raw).length !== Object.keys(step).length) return undefined;
+    if (!isPlainObject(raw) || Object.keys(raw).length !== Object.keys(step).length)
+      return undefined;
   }
   return parsed.steps;
 }
@@ -187,11 +184,21 @@ export function parseSubagentTranscript(value: unknown): SubagentTranscriptV1 | 
   };
 }
 
-export function parseSubagentTranscriptUpdate(value: unknown): SubagentTranscriptUpdateV1 | undefined {
+export function parseSubagentTranscriptUpdate(
+  value: unknown,
+): SubagentTranscriptUpdateV1 | undefined {
   const record = snapshotPlainDataRecord(value);
   if (
     !record ||
-    !hasExactKeys(record, ["version", "runId", "baseRevision", "revision", "trimmed", "entryCount", "changes"]) ||
+    !hasExactKeys(record, [
+      "version",
+      "runId",
+      "baseRevision",
+      "revision",
+      "trimmed",
+      "entryCount",
+      "changes",
+    ]) ||
     record.version !== SUBAGENT_TRANSCRIPT_VERSION ||
     !isSafeSubagentIdentifier(record.runId) ||
     !revisionNumber(record.baseRevision) ||
@@ -241,7 +248,11 @@ export function parseSubagentTranscriptNotification(
 ): SubagentTranscriptNotification | undefined {
   const record = snapshotPlainDataRecord(value);
   if (!record || !hasExactKeys(record, ["streamId", "update"])) return undefined;
-  if (typeof record.streamId !== "string" || record.streamId.length === 0 || record.streamId.length > 256) {
+  if (
+    typeof record.streamId !== "string" ||
+    record.streamId.length === 0 ||
+    record.streamId.length > 256
+  ) {
     return undefined;
   }
   const update = parseSubagentTranscriptUpdate(record.update);
@@ -293,7 +304,8 @@ export function parseSubagentHistoryDetailWithTranscript(
 ): SubagentHistoryDetailWithTranscriptV1 | undefined {
   const record = snapshotPlainDataRecord(value);
   if (!record) return undefined;
-  if (!Object.prototype.hasOwnProperty.call(record, "transcript")) return parseSubagentHistoryDetailV1(record);
+  if (!Object.prototype.hasOwnProperty.call(record, "transcript"))
+    return parseSubagentHistoryDetailV1(record);
   const { transcript: rawTranscript, ...rest } = record;
   const detail = parseSubagentHistoryDetailV1(rest);
   const transcript = parseSubagentTranscript(rawTranscript);
@@ -416,11 +428,13 @@ export function trimSubagentTranscriptToBytes(
   maxBytes: number = MAX_SUBAGENT_TRANSCRIPT_BYTES,
   entryBytes?: readonly number[],
 ): SubagentTranscriptV1 {
-  const sizes = entryBytes && entryBytes.length === transcript.entries.length
-    ? [...entryBytes]
-    : transcript.entries.map(subagentTranscriptEntryBytes);
+  const sizes =
+    entryBytes && entryBytes.length === transcript.entries.length
+      ? [...entryBytes]
+      : transcript.entries.map(subagentTranscriptEntryBytes);
   const commas = Math.max(0, transcript.entries.length - 1);
-  const envelope = (trimmed: boolean) => utf8Bytes(JSON.stringify({ ...transcript, trimmed, entries: [] }));
+  const envelope = (trimmed: boolean) =>
+    utf8Bytes(JSON.stringify({ ...transcript, trimmed, entries: [] }));
   let entriesSize = sizes.reduce((sum, size) => sum + size, 0) + commas;
   if (envelope(transcript.trimmed) + entriesSize <= maxBytes) return transcript;
   // Unchanged entries keep their identity, so a caller can reuse what it
@@ -469,10 +483,16 @@ export function trimSubagentTranscriptToBytes(
       replace(lastIndex, {
         ...last,
         text: `${TRIMMED_TEXT_PREFIX}${body}`,
-        steps: last.steps.map((step) => ({
-          ...step,
-          contentOffset: trimmedStepOffset((step.contentOffset ?? 0) - (last.text.length - original.length), removed),
-        }) as AgentStep),
+        steps: last.steps.map(
+          (step) =>
+            ({
+              ...step,
+              contentOffset: trimmedStepOffset(
+                (step.contentOffset ?? 0) - (last.text.length - original.length),
+                removed,
+              ),
+            }) as AgentStep,
+        ),
       });
       if (keep === 0) break;
     }

@@ -29,7 +29,11 @@ test("a key is claimed once per run, settle(true) persists it and settle(false) 
   assert.equal(await log.claim(key), false);
 
   const later = new OfferLog({ file });
-  assert.equal(await later.claim(await later.keyFor("/work/space", "apps/web")), false, "still logged after a restart");
+  assert.equal(
+    await later.claim(await later.keyFor("/work/space", "apps/web")),
+    false,
+    "still logged after a restart",
+  );
   assert.equal(await later.claim(await later.keyFor("/work/space", "apps/admin")), true);
   const text = await fs.readFile(file(), "utf8");
   assert.ok(!text.includes("work") && !text.includes("apps"));
@@ -50,7 +54,10 @@ test("a log in the shape v1's design-system offers wrote reads unchanged", async
   const other = await log.keyFor(path.resolve(dir, "other"));
   assert.equal(await log.claim(other), true);
   await log.settle(other, true);
-  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { version: 2, offered: { [logged]: 1_000, [other]: 2_000 } });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), {
+    version: 2,
+    offered: { [logged]: 1_000, [other]: 2_000 },
+  });
 });
 
 test("an unreadable key file gives a run-only key", async (t) => {
@@ -72,13 +79,16 @@ test("1 000 entries are kept, oldest out", async (t) => {
   const dir = await tempDir(t);
   const file = () => path.join(dir, "offers.json");
   const offered: Record<string, number> = {};
-  for (let index = 0; index < 1_000; index++) offered[index.toString(16).padStart(64, "0")] = index + 1;
+  for (let index = 0; index < 1_000; index++)
+    offered[index.toString(16).padStart(64, "0")] = index + 1;
   await fs.writeFile(file(), JSON.stringify({ version: 2, offered }));
   const log = new OfferLog({ file, now: () => 10_000 });
   const key = await log.keyFor("/new");
   assert.equal(await log.claim(key), true);
   await log.settle(key, true);
-  const saved = JSON.parse(await fs.readFile(file(), "utf8")) as { offered: Record<string, number> };
+  const saved = JSON.parse(await fs.readFile(file(), "utf8")) as {
+    offered: Record<string, number>;
+  };
   assert.equal(Object.keys(saved.offered).length, 1_000);
   assert.equal(saved.offered[key], 10_000);
   assert.ok(!("0".repeat(64) in saved.offered), "the oldest entry went out");

@@ -4,6 +4,13 @@ import { useNavigate } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { Composer } from "../components/composer";
 import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerIcon,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
+import {
   RemoteMachinePicker,
   RemoteModelPicker,
   RemoteProjectPicker,
@@ -11,9 +18,21 @@ import {
   type NewChatMachineId,
 } from "../components/remote-new-chat-pickers";
 import { RemoteHostChip, RemoteHostStatusRow } from "../components/sidebar-remote";
-import { Button, Callout, Dialog, EmptyState, ScrollArea, ScrollAreaFooterStack, Text, toast } from "../components/ui";
+import {
+  Button,
+  Dialog,
+  EmptyState,
+  ScrollArea,
+  ScrollAreaFooterStack,
+  Text,
+  toast,
+} from "../components/ui";
 import { composerSurfacesFor } from "../lib/hosts/composer-surfaces";
-import { hostResultValue, isOutcomeUnknown, type HostChatCapability } from "../lib/hosts/host-chat-adapter";
+import {
+  hostResultValue,
+  isOutcomeUnknown,
+  type HostChatCapability,
+} from "../lib/hosts/host-chat-adapter";
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
 import {
   defaultHostModel,
@@ -41,12 +60,13 @@ import {
   type RemoteProjectChoice,
 } from "../lib/hosts/new-chat-targets";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { peerHostsApi } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import type { Attachment } from "../lib/types";
 import { localComputerNoun } from "../shared/computer-noun";
 import type { PeerHostFeedSnapshot, PeerHostStatus, PeerHostView } from "../shared/peer-host";
 import { RemoteFolderList } from "./remote-folder-list";
+import { settingsPathLabel } from "../lib/settings-section";
 
 /**
  * `/host/$hostId/new`: a new chat that runs on a paired host. The project,
@@ -102,7 +122,17 @@ function sendBlockedReason(props: RemoteNewChatPaneProps, platform: string): str
 
 /** The new remote chat's presentation; all state arrives in props. */
 export function RemoteNewChatPane(props: RemoteNewChatPaneProps) {
-  const { host, machines, capabilities, snapshot, projects, project, models, modelsLoading, model } = props;
+  const {
+    host,
+    machines,
+    capabilities,
+    snapshot,
+    projects,
+    project,
+    models,
+    modelsLoading,
+    model,
+  } = props;
   const { platform } = useAppCapabilities();
   const blocked = sendBlockedReason(props, platform);
   const unresolved = snapshot?.unresolved ?? null;
@@ -120,41 +150,67 @@ export function RemoteNewChatPane(props: RemoteNewChatPaneProps) {
       footer={
         <ScrollAreaFooterStack>
           {/* The composer carries its own column inset, as in a local chat. */}
-          <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2 empty:hidden">
-            {unresolved ? (
-              <Callout
-                color="warning"
-                role="alert"
-                data-remote-new-chat-unresolved="true"
-                className="flex-row items-start gap-2.5"
-              >
-                <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-warning" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <Text variant="small-strong" as="p">
-                    {unresolved.message}
-                  </Text>
-                  <Text variant="small" color="secondary" as="p" className="mt-0.5 line-clamp-3 break-words">
-                    {unresolved.text}
-                  </Text>
-                  <Text variant="small" color="tertiary" as="p" className="mt-1">
-                    Retry checks with that computer and never sends it twice.
-                  </Text>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button variant="muted" size="small" disabled={unresolved.retrying} onClick={props.onDismiss}>
-                    Dismiss
-                  </Button>
-                  <Button variant="muted" size="small" onClick={() => props.onOpenChat(unresolved.chatId)}>
-                    Open chat
-                  </Button>
-                  <Button variant="accent" size="small" disabled={unresolved.retrying || unavailable} onClick={props.onRetry}>
-                    Retry
-                  </Button>
-                </div>
-              </Callout>
+          <ComposerBannerStack>
+            {unavailable ? (
+              <ComposerBannerSlot key="remote-new-chat-unavailable" group="environment">
+                <RemoteHostStatusRow
+                  host={host}
+                  onReconnect={props.onReconnect}
+                  onManage={props.onManage}
+                />
+              </ComposerBannerSlot>
             ) : null}
-            {unavailable ? <RemoteHostStatusRow host={host} onReconnect={props.onReconnect} onManage={props.onManage} /> : null}
-          </div>
+            {unresolved ? (
+              <ComposerBannerSlot key="remote-new-chat-unresolved" group="status">
+                <ComposerBanner tone="warning" role="alert" data-remote-new-chat-unresolved="true">
+                  <ComposerBannerIcon tone="warning">
+                    <TriangleAlert className="size-4" aria-hidden="true" />
+                  </ComposerBannerIcon>
+                  <ComposerBannerContent>
+                    <Text variant="small-strong" as="p">
+                      {unresolved.message}
+                    </Text>
+                    <Text
+                      variant="small"
+                      color="secondary"
+                      as="p"
+                      className="mt-0.5 line-clamp-3 break-words"
+                    >
+                      {unresolved.text}
+                    </Text>
+                    <Text variant="small" color="tertiary" as="p" className="mt-1">
+                      Retry checks with that computer and never sends it twice.
+                    </Text>
+                  </ComposerBannerContent>
+                  <ComposerBannerActions>
+                    <Button
+                      variant="muted"
+                      size="small"
+                      disabled={unresolved.retrying}
+                      onClick={props.onDismiss}
+                    >
+                      Dismiss
+                    </Button>
+                    <Button
+                      variant="muted"
+                      size="small"
+                      onClick={() => props.onOpenChat(unresolved.chatId)}
+                    >
+                      Open chat
+                    </Button>
+                    <Button
+                      variant="accent"
+                      size="small"
+                      disabled={unresolved.retrying || unavailable}
+                      onClick={props.onRetry}
+                    >
+                      Retry
+                    </Button>
+                  </ComposerBannerActions>
+                </ComposerBanner>
+              </ComposerBannerSlot>
+            ) : null}
+          </ComposerBannerStack>
           <Composer
             // Keyed by host, so a draft typed for one Mac never appears for another.
             key={draftKey}
@@ -172,14 +228,21 @@ export function RemoteNewChatPane(props: RemoteNewChatPaneProps) {
             visionSupported={chosenModel ? chosenModel.supportsImages : undefined}
             remoteContext={
               <>
-                <RemoteMachinePicker machines={machines} selected={host.id} disabled={starting} onSelect={props.onSelectMachine} />
+                <RemoteMachinePicker
+                  machines={machines}
+                  selected={host.id}
+                  disabled={starting}
+                  onSelect={props.onSelectMachine}
+                />
                 <RemoteProjectPicker
                   hostLabel={host.label}
                   projects={projects}
                   selected={project}
                   disabled={starting || Boolean(host.disabledReason)}
                   canCreate={capabilities.has("createWorkspace")}
-                  canBrowse={capabilities.has("createWorkspace") && capabilities.has("browseFolders")}
+                  canBrowse={
+                    capabilities.has("createWorkspace") && capabilities.has("browseFolders")
+                  }
                   onSelect={props.onSelectProject}
                   onBrowse={props.onBrowse}
                 />
@@ -294,7 +357,9 @@ function RemoteFolderBrowserDialog({
         place={place}
         pages={children.data?.pages ?? []}
         loading={location ? children.isFetching : roots.isFetching}
-        error={children.isError ? errorText(children.error, "This folder could not be read.") : null}
+        error={
+          children.isError ? errorText(children.error, "This folder could not be read.") : null
+        }
         hasMore={children.hasNextPage}
         busy={busy}
         onOpen={setPlace}
@@ -343,22 +408,46 @@ export interface RemoteNewChatRouteProps {
 }
 
 /** The new remote chat route, fed by the host queries the sidebar keeps current. */
-export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMachine, onManage }: RemoteNewChatRouteProps) {
+export function RemoteNewChatRoute({
+  hostId,
+  workspaceId,
+  onOpenChat,
+  onSelectMachine,
+  onManage,
+}: RemoteNewChatRouteProps) {
   const { platform } = useAppCapabilities();
   const list = useQuery<PeerHostView[]>({ queryKey: hostQueryKeys.list(), queryFn: skipToken });
-  const statuses = useQuery<PeerHostStatus[]>({ queryKey: hostQueryKeys.statuses(), queryFn: skipToken });
-  const feed = useQuery<PeerHostFeedSnapshot | null>({ queryKey: hostQueryKeys.feed(hostId), queryFn: skipToken });
+  const statuses = useQuery<PeerHostStatus[]>({
+    queryKey: hostQueryKeys.statuses(),
+    queryFn: skipToken,
+  });
+  const feed = useQuery<PeerHostFeedSnapshot | null>({
+    queryKey: hostQueryKeys.feed(hostId),
+    queryFn: skipToken,
+  });
   const view = list.data?.find((entry) => entry.id === hostId && entry.enabled);
   const binding = useRemoteNewChat(view);
   const control = binding?.control ?? null;
-  const subscribe = React.useMemo(() => (control ? control.subscribe.bind(control) : subscribeNothing), [control]);
-  const getSnapshot = React.useMemo(() => (control ? control.getSnapshot.bind(control) : nothing), [control]);
+  const subscribe = React.useMemo(
+    () => (control ? control.subscribe.bind(control) : subscribeNothing),
+    [control],
+  );
+  const getSnapshot = React.useMemo(
+    () => (control ? control.getSnapshot.bind(control) : nothing),
+    [control],
+  );
   const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const capabilities = React.useMemo(() => binding?.adapter.capabilities() ?? new Set<HostChatCapability>(), [binding]);
+  const capabilities = React.useMemo(
+    () => binding?.adapter.capabilities() ?? new Set<HostChatCapability>(),
+    [binding],
+  );
   const models = useQuery({
     queryKey: hostQueryKeys.models(hostId),
     queryFn: async () => hostResultValue(await binding!.adapter.models()),
-    enabled: Boolean(binding) && capabilities.has("createChat") && snapshot?.status.availability === "online",
+    enabled:
+      Boolean(binding) &&
+      capabilities.has("createChat") &&
+      snapshot?.status.availability === "online",
     staleTime: 60_000,
   });
   // Projects created here are offered until the host's feed lists them, whichever answer arrives first.
@@ -402,7 +491,11 @@ export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMa
 
   if (list.isPending) {
     return (
-      <div role="status" className="aiden-dock-inset chat-content-column flex h-full min-h-0 flex-col justify-center gap-3 py-8" aria-label="Loading">
+      <div
+        role="status"
+        className="aiden-dock-inset chat-content-column flex h-full min-h-0 flex-col justify-center gap-3 py-8"
+        aria-label="Loading"
+      >
         <div className="mx-auto h-5 w-44 rounded-pill bg-control motion-safe:animate-pulse" />
         <div className="mx-auto h-3 w-72 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
         <span className="sr-only">Loading…</span>
@@ -416,7 +509,7 @@ export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMa
       <div className="flex h-full min-h-0 items-center justify-center">
         <EmptyState
           title="That computer isn't connected"
-          description="Pair it again or turn it back on in Settings → Connections → Control other devices to start chats on it."
+          description={`Pair it again or turn it back on in ${settingsPathLabel("peerHosts")} to start chats on it.`}
         />
       </div>
     );
@@ -433,7 +526,11 @@ export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMa
       adopt(scratch);
     }
     try {
-      const started = await binding.control.start({ workspaceId: target, ...(model ? { model } : {}) }, text, uploads);
+      const started = await binding.control.start(
+        { workspaceId: target, ...(model ? { model } : {}) },
+        text,
+        uploads,
+      );
       onOpenChat(started.chatId);
     } catch (error) {
       // The unresolved banner holds the message and offers Retry.
@@ -466,7 +563,11 @@ export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMa
         onSelectModel={setModel}
         onSend={send}
         onRetry={retry}
-        onDismiss={() => { void binding?.control.dismissUnresolved().catch(() => toast.error("Couldn’t dismiss this saved request. Try again.")); }}
+        onDismiss={() => {
+          void binding?.control
+            .dismissUnresolved()
+            .catch(() => toast.error("Couldn’t dismiss this saved request. Try again."));
+        }}
         onOpenChat={onOpenChat}
         onReconnect={reconnect}
         onManage={onManage}
@@ -485,19 +586,27 @@ export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMa
   );
 }
 
-export function RemoteNewChatView({ hostId, workspaceId }: { hostId: string; workspaceId?: string }) {
+export function RemoteNewChatView({
+  hostId,
+  workspaceId,
+}: {
+  hostId: string;
+  workspaceId?: string;
+}) {
   // A chat on a paired host is not a local workspace chat: a keep-going round this window owns stops.
   useReportGoalView(null);
   const navigate = useNavigate();
   const openChat = React.useCallback(
-    (chatId: string) => void navigate({ to: "/host/$hostId/chat/$chatId", params: { hostId, chatId } }),
+    (chatId: string) =>
+      void navigate({ to: "/host/$hostId/chat/$chatId", params: { hostId, chatId } }),
     [hostId, navigate],
   );
   const selectMachine = React.useCallback(
     (machine: NewChatMachineId) => {
       if (machine === "local") void navigate({ to: "/" });
       // Another Mac starts with no project: this one's project ID means nothing there.
-      else if (machine !== hostId) void navigate({ to: "/host/$hostId/new", params: { hostId: machine }, search: {} });
+      else if (machine !== hostId)
+        void navigate({ to: "/host/$hostId/new", params: { hostId: machine }, search: {} });
     },
     [hostId, navigate],
   );

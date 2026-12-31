@@ -1040,6 +1040,7 @@ impl Services {
             });
         // NOTE O-browser6b: preview leases follow the tabs that show them (TS service.ts).
         browser.attach_files(Arc::clone(&browser_files));
+        let turn_audiences: Arc<crate::turn_audience::TurnAudiences> = Arc::default();
         let extensions =
             crate::turns::extensions::DesktopExtensions::new(crate::turns::extensions::DesktopExtensionsDeps {
                 ui: ui.clone(),
@@ -1059,6 +1060,7 @@ impl Services {
                 run_records: run_records.clone(),
                 progress_events: Arc::clone(&progress_events),
                 browser: Arc::clone(&browser),
+                turn_audiences: Arc::clone(&turn_audiences),
             });
         let todo_snapshots: TodoSnapshots = {
             let extensions = Arc::clone(&extensions);
@@ -1309,6 +1311,7 @@ impl Services {
                     env.ids.clone(),
                     Arc::clone(&subagent_tools),
                 )
+                .with_turn_audiences(turn_audiences)
                 .with_core(&subagents_core)
                 .with_banners(Arc::clone(&banners))
                 .with_phone_progress(Arc::clone(&progress_events)),
@@ -2397,9 +2400,10 @@ impl App {
 
     pub fn reload_workspaces(&mut self) {
         self.app_controls.generation += 1;
-        let listed = self.services.stores.local.load();
-        let known = listed.is_ok();
-        let local = listed.unwrap_or(Value::Null);
+        let read = self.services.stores.local.load();
+        // The workspaces read before stay: without them a chat would lose its folder and tools.
+        let told = read.inspect_err(|error| eprintln!("aiden: the saved workspaces could not be read: {error}"));
+        let Ok(local) = told else { return };
         self.workspaces = local
             .get("workspaces")
             .and_then(Value::as_array)
@@ -2425,9 +2429,7 @@ impl App {
             })
             .collect();
         self.rebuild_workspace_index();
-        if known {
-            self.forget_files_of_removed_workspaces();
-        }
+        self.forget_files_of_removed_workspaces();
         if self.composer_snap.active_workspace_id.is_none() {
             let last = self.settings.as_ref().and_then(|s| s.last_workspace_id.clone());
             self.composer_snap.active_workspace_id = last
@@ -4732,7 +4734,7 @@ struct DesignPromptSource {
 impl DesignPromptSource {
     fn design_section(&self, chat_id: &str) -> Option<String> {
         // A scheduled run has no canvas tools, so it is not told about them either.
-        if !self.design.design_mode_enabled() || crate::schedule_runtime::turn_policy(chat_id).is_some() {
+        if !self.design.design_mode_enabled() || self.inner.turn_audiences.task_policy(chat_id).is_some() {
             return None;
         }
         let design_on = self.design.is_chat_design_mode_on(chat_id)

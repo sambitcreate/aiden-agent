@@ -33,7 +33,10 @@ export function browserGrabInspectorScript(source: string, channel: string): str
   return wrapped(source, { role: "inspector", channel });
 }
 
-export function browserGrabStartScript(options: { accent: { bg: string; fg: string }; inspectorChannel: string }): string {
+export function browserGrabStartScript(options: {
+  accent: { bg: string; fg: string };
+  inspectorChannel: string;
+}): string {
   return `globalThis.__aidenGrabStart(${JSON.stringify(options)})`;
 }
 

@@ -41,7 +41,9 @@ export class OfferLog {
 
   /** The HMAC of `parts`, joined with NUL; one part hashes as itself, as today's log does. */
   async keyFor(...parts: string[]): Promise<string> {
-    return createHmac("sha256", await this.loadHashKey()).update(parts.join("\u0000")).digest("hex");
+    return createHmac("sha256", await this.loadHashKey())
+      .update(parts.join("\u0000"))
+      .digest("hex");
   }
 
   /** True when `key` was neither logged nor claimed in this run; it's then claimed until `settle`. */
@@ -96,8 +98,16 @@ export class OfferLog {
       .readFile(this.options.file(), "utf8")
       .then((text) => {
         const parsed = JSON.parse(text) as Partial<OffersFile>;
-        const entries = parsed?.version === 2 && parsed.offered && typeof parsed.offered === "object" ? Object.entries(parsed.offered) : [];
-        return new Map(entries.filter((entry): entry is [string, number] => HEX_KEY.test(entry[0]) && Number.isFinite(entry[1])));
+        const entries =
+          parsed?.version === 2 && parsed.offered && typeof parsed.offered === "object"
+            ? Object.entries(parsed.offered)
+            : [];
+        return new Map(
+          entries.filter(
+            (entry): entry is [string, number] =>
+              HEX_KEY.test(entry[0]) && Number.isFinite(entry[1]),
+          ),
+        );
       })
       // A missing or unreadable log counts as empty: at worst an offer is made once more.
       .catch(() => new Map<string, number>());
@@ -106,14 +116,19 @@ export class OfferLog {
 
   private save(offered: Map<string, number>): Promise<void> {
     const write = this.writes.then(async () => {
-      const kept = [...offered.entries()].sort((left, right) => right[1] - left[1]).slice(0, MAX_REMEMBERED);
+      const kept = [...offered.entries()]
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, MAX_REMEMBERED);
       if (kept.length < offered.size) {
         offered.clear();
         for (const [key, at] of kept) offered.set(key, at);
       }
       const file = this.options.file();
       await fs.mkdir(path.dirname(file), { recursive: true });
-      await writeJsonAtomic(file, { version: 2, offered: Object.fromEntries(kept) } satisfies OffersFile);
+      await writeJsonAtomic(file, {
+        version: 2,
+        offered: Object.fromEntries(kept),
+      } satisfies OffersFile);
     });
     this.writes = write.catch(() => undefined);
     return write;

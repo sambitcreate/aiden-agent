@@ -1,7 +1,6 @@
 //! port-of: main/services/computer-use/computer-use-tool.test.ts
 //!
-//! rust-only: cases that main #1245 added to `main/services/computer-use/computer-use-tool.test.ts`; the
-//! TypeScript in this tree does not have them yet.
+//! Cases that main #1245 added to `main/services/computer-use/computer-use-tool.test.ts`.
 //!
 //! What a read of a window keeps, filters and reports, and how it lists windows and apps.
 
@@ -40,7 +39,7 @@ async fn refused_pixels(h: &Harness, id: &str) {
     assert_eq!(err.code(), Some("snapshot_required"), "{id}");
 }
 
-/// rust-only: #1245: list_windows forwards pid and app filters and list_apps supports running_only
+/// ts: list_windows forwards pid and app filters and list_apps supports running_only
 #[tokio::test]
 async fn list_windows_forwards_its_filters_and_list_apps_supports_running_only() {
     let h = harness(false, 0);
@@ -67,7 +66,7 @@ async fn list_windows_forwards_its_filters_and_list_apps_supports_running_only()
     h.controller.close().await;
 }
 
-/// rust-only: #1245: ax re-capture of the same unchanged window preserves screenshot dimensions for pixel actions
+/// ts: ax re-capture of the same unchanged window preserves screenshot dimensions for pixel actions
 #[tokio::test]
 async fn an_ax_read_of_the_same_unchanged_window_keeps_its_screenshot_for_pixels() {
     let h = harness(true, 0);
@@ -103,7 +102,7 @@ async fn a_later_read_voids_an_earlier_pixel_approval() {
     h.controller.close().await;
 }
 
-/// rust-only: #1245: list_windows omits macOS window_sharing_indicator overlays
+/// ts: list_windows omits macOS window_sharing_indicator overlays
 #[tokio::test]
 async fn list_windows_leaves_out_the_window_sharing_overlay() {
     let h = harness(false, 0);
@@ -114,7 +113,7 @@ async fn list_windows_leaves_out_the_window_sharing_overlay() {
     h.controller.close().await;
 }
 
-/// rust-only: #1245: window_sharing_indicator as sole match yields no windows on list_windows and capture
+/// ts: window_sharing_indicator as sole match yields no windows on list_windows and capture
 #[tokio::test]
 async fn a_window_sharing_overlay_alone_is_no_window() {
     let h = harness(false, 0);
@@ -127,7 +126,7 @@ async fn a_window_sharing_overlay_alone_is_no_window() {
     h.controller.close().await;
 }
 
-/// rust-only: #1245: post_action_wait is set to none on capture_after mutations and omitted when schema lacks it
+/// ts: post_action_wait is set to none on capture_after mutations and omitted when schema lacks it
 #[tokio::test]
 async fn optional_driver_arguments_are_sent_only_when_the_schema_declares_them() {
     let h = harness(true, 0);
@@ -144,7 +143,7 @@ async fn optional_driver_arguments_are_sent_only_when_the_schema_declares_them()
     h.controller.close().await;
 }
 
-/// rust-only: #1245: target snapshot state machine preserves capture preferences across ax, changes_only, focus_app, and text-only degraded vision
+/// ts: target snapshot state machine preserves capture preferences across ax, changes_only, focus_app, and text-only degraded vision
 #[tokio::test]
 async fn a_capture_after_looks_the_way_the_model_last_looked() {
     // vision(1024), then ax: the capture after the click is a vision(1024) one.
@@ -190,7 +189,7 @@ async fn a_capture_after_looks_the_way_the_model_last_looked() {
     h.controller.close().await;
 }
 
-/// rust-only: #1245: Linux platform retires screenshot frame on ax re-capture and falls back to PNG when schema omits screenshot_format
+/// ts: Linux platform retires screenshot frame on ax re-capture and falls back to PNG when schema omits screenshot_format
 #[tokio::test]
 async fn a_linux_ax_read_retires_the_screenshot_and_its_screenshots_are_png() {
     let h = harness(true, 0);
@@ -205,7 +204,7 @@ async fn a_linux_ax_read_retires_the_screenshot_and_its_screenshots_are_png() {
     h.controller.close().await;
 }
 
-/// rust-only: #1245: forwards query and max_depth on capture, on_screen_only on list_windows, and surfaces bounded observations, committed, and hint
+/// ts: forwards query and max_depth on capture, on_screen_only on list_windows, and surfaces bounded observations, committed, and hint
 #[tokio::test]
 async fn filters_reach_the_driver_and_its_extra_answers_are_bounded() {
     let h = harness(false, 0);

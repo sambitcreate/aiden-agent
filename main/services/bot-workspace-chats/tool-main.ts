@@ -8,7 +8,11 @@ import type { Workspace } from "../types.js";
 import { botChatPlaceApproval } from "./places.js";
 import { botChatPlaces, botWorkspaceChatsEnabled, isProjectWorkspace } from "./places-main.js";
 import { botWorkspaceChatsApproval, botWorkspaceChatsCandidate } from "./candidate.js";
-import { BotChatStartCards, type BotWorkspaceChatsDeps, type BotWorkspaceChatsPlace } from "./tool.js";
+import {
+  BotChatStartCards,
+  type BotWorkspaceChatsDeps,
+  type BotWorkspaceChatsPlace,
+} from "./tool.js";
 
 /**
  * Each Bot's own record of what its cards named: a provider's call id is
@@ -37,7 +41,10 @@ export async function botMayStartChatsIn(botId: string, workspace: Workspace): P
 
 /** What `places` shows: each allowed workspace with its managed worktrees. */
 async function placesFor(botId: string): Promise<BotWorkspaceChatsPlace[]> {
-  const [places, workspaces] = await Promise.all([botChatPlaces.list(botId), configStore.listWorkspaces()]);
+  const [places, workspaces] = await Promise.all([
+    botChatPlaces.list(botId),
+    configStore.listWorkspaces(),
+  ]);
   return places.flatMap((place) => {
     const workspace = workspaces.find((candidate) => candidate.id === place.workspaceId);
     if (!workspace || !isProjectWorkspace(workspace) || workspace.managedWorktree) return [];
@@ -56,7 +63,10 @@ async function childChats() {
  * The tool for this Bot, led by its own conversation, while "Chats can start
  * other chats" is on and the host can run started chats.
  */
-export async function botWorkspaceChatsOffer(botId: string, leadChatId: string): Promise<BotToolCandidate | undefined> {
+export async function botWorkspaceChatsOffer(
+  botId: string,
+  leadChatId: string,
+): Promise<BotToolCandidate | undefined> {
   if (!(await botWorkspaceChatsEnabled())) return undefined;
   const chats = await childChats();
   const deps: BotWorkspaceChatsDeps = {
@@ -68,18 +78,25 @@ export async function botWorkspaceChatsOffer(botId: string, leadChatId: string):
       const workspaceId = (await chatStore.getMeta(chatId))?.workspaceId;
       return workspaceId ? approvalOf(botId, workspaceId) : undefined;
     },
-    started: (chatId) => void import("../chat-orchestration/child-chats-main.js").then(({ leadChatResumed }) => leadChatResumed(chatId)),
+    started: (chatId) =>
+      void import("../chat-orchestration/child-chats-main.js").then(({ leadChatResumed }) =>
+        leadChatResumed(chatId),
+      ),
     cards: cardsFor(botId),
   };
   return botWorkspaceChatsCandidate(deps);
 }
 
 /** The card a start shows, if any (`BotToolSources.approvalFor`). */
-export async function botWorkspaceChatsApprovalFor(botId: string, call: BotToolCallCheck): Promise<BotLiveApproval> {
+export async function botWorkspaceChatsApprovalFor(
+  botId: string,
+  call: BotToolCallCheck,
+): Promise<BotLiveApproval> {
   const workspaces = await configStore.listWorkspaces();
   return botWorkspaceChatsApproval(call, {
     approvalOf: (workspaceId) => approvalOf(botId, workspaceId, workspaces),
-    nameOf: async (workspaceId) => workspaces.find((workspace) => workspace.id === workspaceId)?.name,
+    nameOf: async (workspaceId) =>
+      workspaces.find((workspace) => workspace.id === workspaceId)?.name,
     cards: cardsFor(botId),
   });
 }

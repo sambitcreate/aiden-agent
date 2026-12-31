@@ -4,53 +4,46 @@
   "states": [],
   "children": [
     {
-      "role": "sectionheader",
+      "role": "heading",
+      "name": "Settings page",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Settings page",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
       "name": "",
       "states": [],
       "children": [
         {
-          "role": "heading",
-          "name": "Settings page",
+          "role": "StaticText",
+          "name": "The shared heading, grouped cards, rows and folds.",
           "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "Settings page",
-              "states": [],
-              "children": []
-            }
-          ]
-        },
-        {
-          "role": "paragraph",
-          "name": "",
-          "states": [],
-          "children": [
-            {
-              "role": "StaticText",
-              "name": "The shared heading, grouped cards, rows and folds.",
-              "states": [],
-              "children": []
-            }
-          ]
+          "children": []
         }
       ]
     },
     {
       "role": "tablist",
-      "name": "Subagents",
+      "name": "Models & Providers",
       "states": [],
       "children": [
         {
           "role": "tab",
-          "name": "Models & Scope",
+          "name": "Providers",
           "states": [
             "selected"
           ],
           "children": [
             {
               "role": "StaticText",
-              "name": "Models & Scope",
+              "name": "Providers",
               "states": [],
               "children": []
             }
@@ -58,12 +51,12 @@
         },
         {
           "role": "tab",
-          "name": "Agents",
+          "name": "Agent Slider",
           "states": [],
           "children": [
             {
               "role": "StaticText",
-              "name": "Agents",
+              "name": "Agent Slider",
               "states": [],
               "children": []
             }
@@ -71,12 +64,12 @@
         },
         {
           "role": "tab",
-          "name": "Watchdog & Verification",
+          "name": "Context & Limits",
           "states": [],
           "children": [
             {
               "role": "StaticText",
-              "name": "Watchdog & Verification",
+              "name": "Context & Limits",
               "states": [],
               "children": []
             }
@@ -86,7 +79,7 @@
     },
     {
       "role": "tabpanel",
-      "name": "Models & Scope",
+      "name": "Providers",
       "states": [],
       "children": [
         {
@@ -97,7 +90,7 @@
         },
         {
           "role": "StaticText",
-          "name": "subagentModels",
+          "name": "providers",
           "states": [],
           "children": []
         }
@@ -476,40 +469,136 @@
       ]
     },
     {
-      "role": "heading",
-      "name": "Custom page heading",
+      "role": "button",
+      "name": "Back to Settings",
       "states": [],
       "children": [
         {
           "role": "StaticText",
-          "name": "Custom page heading",
+          "name": "Back to Settings",
           "states": [],
           "children": []
         }
       ]
     },
     {
-      "role": "button",
-      "name": "About custom page heading",
-      "states": [],
-      "children": []
-    },
-    {
-      "role": "StaticText",
-      "name": "Pages with their own hint or trailing actions share this layout.",
-      "states": [],
-      "children": []
-    },
-    {
-      "role": "button",
-      "name": "Page action",
+      "role": "sectionheader",
+      "name": "",
       "states": [],
       "children": [
         {
-          "role": "StaticText",
-          "name": "Page action",
+          "role": "heading",
+          "name": "Subpage detail",
           "states": [],
-          "children": []
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Subpage detail",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Drill-down subpages replace the parent page heading and tab strip with a single h1.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "button",
+              "name": "Subpage action",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Subpage action",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Subpage group",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Subpage group",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Subpage row",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Subpage row",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Grouped rows inside a subpage.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "switch",
+                  "name": "Subpage row",
+                  "states": [
+                    "checked"
+                  ],
+                  "children": []
+                }
+              ]
+            }
+          ]
         }
       ]
     }

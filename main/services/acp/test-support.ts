@@ -210,11 +210,22 @@ export class RecordingHost implements AcpTurnHost {
   }
 }
 
+let lastUserTimestamp = 0;
+
+/**
+ * A message the person sent. Each gets its own time, as real messages do:
+ * only notes Aiden adds to a prompt share its timestamp (see `buildPrompt`).
+ */
 export function userMessage(text: string): Message {
-  return { role: "user", content: text, timestamp: Date.now() };
+  lastUserTimestamp = Math.max(Date.now(), lastUserTimestamp + 1);
+  return { role: "user", content: text, timestamp: lastUserTimestamp };
 }
 
-export function transcript(messages: Message[], systemPrompt = "Be helpful.", tools: Tool[] = []): TranscriptContext {
+export function transcript(
+  messages: Message[],
+  systemPrompt = "Be helpful.",
+  tools: Tool[] = [],
+): TranscriptContext {
   return normalizeContext({ systemPrompt, messages, tools });
 }
 
@@ -222,7 +233,8 @@ const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let index = 0; index < 256; index += 1) {
     let value = index;
-    for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    for (let bit = 0; bit < 8; bit += 1)
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
     table[index] = value >>> 0;
   }
   return table;

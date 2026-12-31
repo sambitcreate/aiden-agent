@@ -40,7 +40,11 @@ function fakeTime() {
 
 /** Decodes that the test resolves one at a time, recording each request's length. */
 function fakeDecoder() {
-  const pending: Array<{ samples: number; resolve: (text: string) => void; reject: (error: Error) => void }> = [];
+  const pending: Array<{
+    samples: number;
+    resolve: (text: string) => void;
+    reject: (error: Error) => void;
+  }> = [];
   const lengths: number[] = [];
   return {
     decode: (pcm: Int16Array) =>
@@ -76,7 +80,11 @@ const speech = (ms: number) => {
 const silence = (ms: number) => new Int16Array((RATE * ms) / 1_000);
 
 /** Feeds audio in 100 ms chunks, the recorder's chunk size, advancing the clock as it goes. */
-function feed(session: LivePreviewSession, time: ReturnType<typeof fakeTime>, pcm: Int16Array): void {
+function feed(
+  session: LivePreviewSession,
+  time: ReturnType<typeof fakeTime>,
+  pcm: Int16Array,
+): void {
   for (let offset = 0; offset < pcm.length; offset += 1_600) {
     session.push(pcm.subarray(offset, offset + 1_600));
     time.advance(100);
@@ -125,7 +133,10 @@ test("only one decode runs at a time, and a slow decode spaces out the next", as
   assert.equal(decoder.inFlight(), 0);
   time.advance(100);
   assert.equal(decoder.inFlight(), 1);
-  assert.ok(decoder.lengths[1]! > decoder.lengths[0]!, "the next decode covers the audio that arrived meanwhile");
+  assert.ok(
+    decoder.lengths[1]! > decoder.lengths[0]!,
+    "the next decode covers the audio that arrived meanwhile",
+  );
 });
 
 test("silence alone is never decoded", async () => {
@@ -151,8 +162,14 @@ test("a pause ends a phrase: its words stay, and later decodes cover only the ne
   await decoder.answer("second");
 
   const newPhraseDecode = decoder.lengths[decoder.lengths.length - 1]!;
-  assert.ok(newPhraseDecode < RATE * 1.5, `the new phrase alone is decoded, not ${newPhraseDecode} samples`);
-  assert.deepEqual(snapshots[snapshots.length - 1], { committed: "First phrase.", tentative: "second" });
+  assert.ok(
+    newPhraseDecode < RATE * 1.5,
+    `the new phrase alone is decoded, not ${newPhraseDecode} samples`,
+  );
+  assert.deepEqual(snapshots[snapshots.length - 1], {
+    committed: "First phrase.",
+    tentative: "second",
+  });
 });
 
 test("a long phrase without pauses is split, so no decode grows past 20 seconds", async () => {
@@ -198,7 +215,12 @@ function owner(id: number, documentId = "doc") {
       return () => listeners.delete(listener);
     },
   };
-  return { value, sent, invalidate: () => [...listeners].forEach((listener) => listener()), listeners };
+  return {
+    value,
+    sent,
+    invalidate: () => [...listeners].forEach((listener) => listener()),
+    listeners,
+  };
 }
 
 function newManager(supported = new Set(["parakeet-v3-metal"])) {
@@ -230,7 +252,9 @@ test("a preview publishes its words to the document that started it, tagged with
   manager.push(mine.value, session.sessionId, speech(400));
   await settle();
   assert.deepEqual(decodes, [{ samples: 6_400, modelId: "parakeet-v3-metal" }]);
-  assert.deepEqual(mine.sent, [{ sessionId: session.sessionId, committed: "", tentative: "hello" }]);
+  assert.deepEqual(mine.sent, [
+    { sessionId: session.sessionId, committed: "", tentative: "hello" },
+  ]);
 });
 
 test("another document cannot feed or stop someone else's preview", async () => {
@@ -264,7 +288,11 @@ test("one preview per document: a new start, a final transcription, or a reload 
 
 /** A stream driver the test answers step by step. */
 function fakeStream(options: { startFails?: boolean } = {}) {
-  const feeds: Array<{ pcm: Int16Array; resolve: (snapshot: LiveTranscriptSnapshot) => void; reject: (error: Error) => void }> = [];
+  const feeds: Array<{
+    pcm: Int16Array;
+    resolve: (snapshot: LiveTranscriptSnapshot) => void;
+    reject: (error: Error) => void;
+  }> = [];
   const fed: number[] = [];
   let started!: { resolve: () => void; reject: (error: Error) => void };
   let finalized: { resolve: (text: string) => void; reject: (error: Error) => void } | null = null;
@@ -373,7 +401,11 @@ test("stopping the recording feeds the unsent tail, then the stream's final text
   await stream.drain();
   const result = session.finish(recording);
   await settle();
-  assert.deepEqual(stream.fed, [4_800, recording.length - 4_800], "the audio main had not seen is fed before finalizing");
+  assert.deepEqual(
+    stream.fed,
+    [4_800, recording.length - 4_800],
+    "the audio main had not seen is fed before finalizing",
+  );
   await stream.drain();
   assert.equal(stream.finalizing(), true);
   await stream.finalize(" Hello world. ");
@@ -437,10 +469,15 @@ test("cancelling the final transcription cancels the stream and is never retried
   await stream.drain();
   const controller = new AbortController();
   let batches = 0;
-  const result = finishStreamOrBatch(session, recording, async () => {
-    batches += 1;
-    return "batch";
-  }, { signal: controller.signal });
+  const result = finishStreamOrBatch(
+    session,
+    recording,
+    async () => {
+      batches += 1;
+      return "batch";
+    },
+    { signal: controller.signal },
+  );
   await settle();
   controller.abort();
   await assert.rejects(result, (error: unknown) => (error as Error).name === "AbortError");
@@ -455,7 +492,9 @@ test("a stream with no result falls back to one batch decode of the whole record
   session.push(recording);
   await stream.drain();
   let fallbacks = 0;
-  const result = finishStreamOrBatch(session, recording, async () => "from batch", { onFallback: () => (fallbacks += 1) });
+  const result = finishStreamOrBatch(session, recording, async () => "from batch", {
+    onFallback: () => (fallbacks += 1),
+  });
   await settle();
   await stream.failFinalize(new Error("hang"));
   assert.equal(await result, "from batch");
@@ -466,10 +505,15 @@ test("a stream with no result falls back to one batch decode of the whole record
 test("speech detection ignores steady noise and finds words above it", () => {
   assert.equal(containsSpeech(silence(2_000)), false);
   const hum = new Int16Array(RATE * 2);
-  for (let index = 0; index < hum.length; index += 1) hum[index] = Math.round(800 * Math.sin(index / 5));
+  for (let index = 0; index < hum.length; index += 1)
+    hum[index] = Math.round(800 * Math.sin(index / 5));
   assert.equal(containsSpeech(hum), false, "a loud but steady hum is the noise floor");
   assert.equal(containsSpeech(concat(silence(1_000), speech(500), silence(500))), true);
-  assert.equal(containsSpeech(concat(silence(1_000), speech(100))), false, "100 ms is too short to be speech");
+  assert.equal(
+    containsSpeech(concat(silence(1_000), speech(100))),
+    false,
+    "100 ms is too short to be speech",
+  );
 });
 
 function streamingManager() {
@@ -504,8 +548,16 @@ test("a streaming model gets a stream that its document's final transcription ta
   await streams[0]!.answer({ committed: "", tentative: "hi" });
   assert.deepEqual(mine.sent, [{ sessionId: "live-1", committed: "", tentative: "hi" }]);
 
-  assert.equal(manager.takeStream(owner(2).value, "parakeet-unified-en-0.6b"), null, "another document cannot take it");
-  assert.equal(manager.takeStream(mine.value, "parakeet-v3-metal"), null, "a final decode on another model does not use it");
+  assert.equal(
+    manager.takeStream(owner(2).value, "parakeet-unified-en-0.6b"),
+    null,
+    "another document cannot take it",
+  );
+  assert.equal(
+    manager.takeStream(mine.value, "parakeet-v3-metal"),
+    null,
+    "a final decode on another model does not use it",
+  );
   assert.equal(manager.size, 0, "and the mismatched final transcription ended it");
   assert.equal(streams[0]!.cancels(), 1);
 
@@ -530,7 +582,10 @@ test("an abandoned stream is cancelled after a quiet period, so its model lease 
 test("taking a stream from a document with a re-decode preview stops the preview", () => {
   const { manager } = streamingManager();
   const mine = owner(1);
-  assert.deepEqual(manager.start(mine.value, "parakeet-v3-metal"), { sessionId: "live-1", streaming: false });
+  assert.deepEqual(manager.start(mine.value, "parakeet-v3-metal"), {
+    sessionId: "live-1",
+    streaming: false,
+  });
   assert.equal(manager.takeStream(mine.value, "parakeet-v3-metal"), null);
   assert.equal(manager.size, 0);
 });

@@ -19,7 +19,9 @@ const bundleCandidates = [
 
 const bundlePath = bundleCandidates.find((candidate) => existsSync(candidate));
 if (!bundlePath) {
-  process.stderr.write("workflow-script-host.cjs not found. Run `npm run build:electron` or `npm run cli:build` first.\n");
+  process.stderr.write(
+    "workflow-script-host.cjs not found. Run `npm run build:electron` or `npm run cli:build` first.\n",
+  );
   process.exit(1);
 }
 

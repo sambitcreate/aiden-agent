@@ -3,7 +3,10 @@ import type { NormalizedBlock } from "../types.js";
 import { textOf } from "./content.js";
 import { sanitize } from "./sanitize.js";
 
-const normalizeOne = (msg: Message | { role: "bashExecution"; command?: string; output?: string; exitCode?: number }, msgIndex: number | string): NormalizedBlock[] => {
+const normalizeOne = (
+  msg: Message | { role: "bashExecution"; command?: string; output?: string; exitCode?: number },
+  msgIndex: number | string,
+): NormalizedBlock[] => {
   if (msg.role === "user") {
     const blocks: NormalizedBlock[] = [];
     const text = sanitize(textOf(msg.content));
@@ -19,19 +22,21 @@ const normalizeOne = (msg: Message | { role: "bashExecution"; command?: string; 
   }
 
   if (msg.role === "bashExecution") {
-    const cmd = (msg as any).command ?? "";
-    const out = (msg as any).output ?? "";
-    const exit = (msg as any).exitCode;
+    const cmd = msg.command ?? "";
+    const out = msg.output ?? "";
+    const exit = msg.exitCode;
     return [{ kind: "bash", command: cmd, output: out, exitCode: exit, sourceIndex: msgIndex }];
   }
 
   if (msg.role === "toolResult") {
-    return [{
-      kind: "tool_result",
-      name: msg.toolName,
-      text: sanitize(textOf(msg.content)),
-      sourceIndex: msgIndex,
-    }];
+    return [
+      {
+        kind: "tool_result",
+        name: msg.toolName,
+        text: sanitize(textOf(msg.content)),
+        sourceIndex: msgIndex,
+      },
+    ];
   }
 
   if (msg.role === "assistant") {

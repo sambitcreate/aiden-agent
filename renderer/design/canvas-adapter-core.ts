@@ -38,7 +38,10 @@ import {
 } from "../shared/design-canvas/schema";
 
 export type DesignNode = Node<
-  { frame: DesignFrame; /** A connector's two ends, in canvas units. */ ends?: [DesignPoint, DesignPoint] },
+  {
+    frame: DesignFrame;
+    /** A connector's two ends, in canvas units. */ ends?: [DesignPoint, DesignPoint];
+  },
   DesignFrame["kind"]
 >;
 
@@ -52,31 +55,100 @@ export {
   type PlaceFrameInput,
 } from "../shared/design-canvas/placement";
 
+interface CachedDesignNodeEntry {
+  readonly hidden: boolean;
+  readonly fromFrame: DesignFrame | undefined;
+  readonly toFrame: DesignFrame | undefined;
+  readonly position: { x: number; y: number };
+  readonly width: number;
+  readonly height: number;
+  readonly data: DesignNode["data"];
+  unselectedNode: DesignNode | undefined;
+  selectedNode: DesignNode | undefined;
+}
+
+// A line takes the pointer only where it is drawn, so what is under its box stays reachable.
+const LINE_NODE_STYLE = { pointerEvents: "none" as const };
+const designNodeCache = new WeakMap<DesignFrame, CachedDesignNodeEntry>();
+
+function buildDesignNode(
+  frame: DesignFrame,
+  entry: CachedDesignNodeEntry,
+  selected: boolean,
+): DesignNode {
+  return {
+    id: frame.id,
+    type: frame.kind,
+    position: entry.position,
+    width: entry.width,
+    height: entry.height,
+    selected,
+    ...(entry.hidden ? { hidden: true } : {}),
+    // A locked item can be selected (to unlock it) but not moved, resized or removed.
+    ...(frame.locked ? { draggable: false, deletable: false, className: "design-locked" } : {}),
+    data: entry.data,
+    ...(isDesignLine(frame.kind) ? { style: LINE_NODE_STYLE } : {}),
+  };
+}
+
 /** One page as React Flow nodes; frames on other pages are not drawn. */
-export function nodesFromCanvas(doc: DesignCanvas, pageId: string, selection: ReadonlySet<string>): DesignNode[] {
-  const onPage = doc.frames.filter((frame) => frame.pageId === pageId);
-  const containers = onPage.filter((frame) => isDesignContainer(frame.kind));
-  const others = onPage.filter((frame) => !isDesignContainer(frame.kind));
-  const byId = new Map(doc.frames.map((frame) => [frame.id, frame]));
-  return [...containers, ...others].map((frame): DesignNode => {
-    const geometry = frame.kind === "connector" ? connectorGeometry(byId, frame) : undefined;
-    const box = geometry?.box ?? frame;
+export function nodesFromCanvas(
+  doc: DesignCanvas,
+  pageId: string,
+  selection: ReadonlySet<string>,
+): DesignNode[] {
+  const byId = new Map<string, DesignFrame>();
+  const containers: DesignFrame[] = [];
+  const others: DesignFrame[] = [];
+  for (const frame of doc.frames) {
+    byId.set(frame.id, frame);
+    if (frame.pageId !== pageId) continue;
+    if (isDesignContainer(frame.kind)) {
+      containers.push(frame);
+    } else {
+      others.push(frame);
+    }
+  }
+  const ordered = containers.concat(others);
+  return ordered.map((frame): DesignNode => {
+    const isConnector = frame.kind === "connector";
+    const fromId = isConnector ? frame.ends?.[0]?.frameId : undefined;
+    const toId = isConnector ? frame.ends?.[1]?.frameId : undefined;
+    const fromFrame = fromId !== undefined ? byId.get(fromId) : undefined;
+    const toFrame = toId !== undefined ? byId.get(toId) : undefined;
     // An item in a hidden group or artboard is hidden with it.
-    const hidden = frame.hidden === true || (frame.groupId !== undefined && byId.get(frame.groupId)?.hidden === true);
-    return {
-      id: frame.id,
-      type: frame.kind,
-      position: { x: box.x, y: box.y },
-      width: box.w,
-      height: box.h,
-      selected: selection.has(frame.id),
-      ...(hidden ? { hidden: true } : {}),
-      // A locked item can be selected (to unlock it) but not moved, resized or removed.
-      ...(frame.locked ? { draggable: false, deletable: false, className: "design-locked" } : {}),
-      data: geometry ? { frame, ends: geometry.ends } : { frame },
-      // A line takes the pointer only where it is drawn, so what is under its box stays reachable.
-      ...(isDesignLine(frame.kind) ? { style: { pointerEvents: "none" as const } } : {}),
-    };
+    const hidden =
+      frame.hidden === true ||
+      (frame.groupId !== undefined && byId.get(frame.groupId)?.hidden === true);
+    let entry = designNodeCache.get(frame);
+    if (
+      !entry ||
+      entry.hidden !== hidden ||
+      entry.fromFrame !== fromFrame ||
+      entry.toFrame !== toFrame
+    ) {
+      const geometry = isConnector ? connectorGeometry(byId, frame) : undefined;
+      const box = geometry?.box ?? frame;
+      entry = {
+        hidden,
+        fromFrame,
+        toFrame,
+        position: { x: box.x, y: box.y },
+        width: box.w,
+        height: box.h,
+        data: geometry ? { frame, ends: geometry.ends } : { frame },
+        unselectedNode: undefined,
+        selectedNode: undefined,
+      };
+      designNodeCache.set(frame, entry);
+    }
+    const selected = selection.has(frame.id);
+    if (selected) {
+      entry.selectedNode ??= buildDesignNode(frame, entry, true);
+      return entry.selectedNode;
+    }
+    entry.unselectedNode ??= buildDesignNode(frame, entry, false);
+    return entry.unselectedNode;
   });
 }
 
@@ -129,11 +201,16 @@ export function applyNodeChanges(
   /** A live app frame's new viewport after an edge drag (S89). */
   const viewports = new Map<string, { width: number; height: number }>();
   /** What an edge drag of a live app frame asked for in this batch: xyflow's position and size. */
-  const edgeDrags = new Map<string, { side: AppResizeSide; x?: number; y?: number; w?: number; h?: number }>();
+  const edgeDrags = new Map<
+    string,
+    { side: AppResizeSide; x?: number; y?: number; w?: number; h?: number }
+  >();
   const edgeOf = (id: string): AppResizeSide | undefined => {
     const mode = resizeModes?.get(id);
     const kind = original.get(id)?.kind;
-    return mode !== undefined && mode !== "corner" && (kind === "app" || kind === "component") ? mode : undefined;
+    return mode !== undefined && mode !== "corner" && (kind === "app" || kind === "component")
+      ? mode
+      : undefined;
   };
   const moved = new Set<string>();
   const removed = new Set<string>();
@@ -156,7 +233,12 @@ export function applyNodeChanges(
       if (!change.position) continue;
       const side = edgeOf(change.id);
       if (side) {
-        edgeDrags.set(change.id, { ...edgeDrags.get(change.id), side, x: change.position.x, y: change.position.y });
+        edgeDrags.set(change.id, {
+          ...edgeDrags.get(change.id),
+          side,
+          x: change.position.x,
+          y: change.position.y,
+        });
         continue;
       }
       const box = boxOf(change.id);
@@ -173,14 +255,27 @@ export function applyNodeChanges(
       const kind = frame.kind;
       const side = edgeOf(change.id);
       if (side) {
-        edgeDrags.set(change.id, { ...edgeDrags.get(change.id), side, w: change.dimensions.width, h: change.dimensions.height });
+        edgeDrags.set(change.id, {
+          ...edgeDrags.get(change.id),
+          side,
+          w: change.dimensions.width,
+          h: change.dimensions.height,
+        });
         continue;
       }
       if (kind === "app" || kind === "component") {
         // The width decides the scale unless only the height moved; the box follows the viewport.
         const defaultVp = kind === "component" ? COMPONENT_DEFAULT_VIEWPORT : APP_DEFAULT_VIEWPORT;
-        const width = change.dimensions.width !== box.w || change.dimensions.height === box.h ? change.dimensions.width : undefined;
-        const scale = appResizeScale(frame.viewport ?? defaultVp, width, change.dimensions.height, DESIGN_CANVAS_LIMITS.maxSize);
+        const width =
+          change.dimensions.width !== box.w || change.dimensions.height === box.h
+            ? change.dimensions.width
+            : undefined;
+        const scale = appResizeScale(
+          frame.viewport ?? defaultVp,
+          width,
+          change.dimensions.height,
+          DESIGN_CANVAS_LIMITS.maxSize,
+        );
         const shown =
           kind === "component"
             ? componentFrameBox(frame.viewport ?? defaultVp, scale)
@@ -236,8 +331,15 @@ export function applyNodeChanges(
       const viewport = viewports.get(frame.id);
       const own = frame.viewport ?? APP_DEFAULT_VIEWPORT;
       // At small scales a one-pixel viewport change can round to the same box, and still counts.
-      const reflowed = viewport !== undefined && (viewport.width !== own.width || viewport.height !== own.height);
-      if (reflowed || box.x !== frame.x || box.y !== frame.y || box.w !== frame.w || box.h !== frame.h) {
+      const reflowed =
+        viewport !== undefined && (viewport.width !== own.width || viewport.height !== own.height);
+      if (
+        reflowed ||
+        box.x !== frame.x ||
+        box.y !== frame.y ||
+        box.w !== frame.w ||
+        box.h !== frame.h
+      ) {
         next = { ...frame, ...box };
         const scale = scales.get(frame.id);
         if (scale !== undefined) next.scale = scale;
@@ -269,7 +371,11 @@ export function gestureEdit(
   mutate: (doc: DesignCanvas) => DesignCanvas,
 ): { record: boolean; mutate: (doc: DesignCanvas) => DesignCanvas } {
   const flags = edits.map((entry) =>
-    entry.type === "position" ? entry.dragging : entry.type === "dimensions" ? entry.resizing : undefined,
+    entry.type === "position"
+      ? entry.dragging
+      : entry.type === "dimensions"
+        ? entry.resizing
+        : undefined,
   );
   if (flags.includes(true)) {
     if (gesture.current) return { record: false, mutate };
@@ -344,7 +450,8 @@ export function resolveCanvasFocus(input: {
   const present = requestedVisible.filter((id) => visibleNodeIds.includes(id));
   const measuredIds = present.length > 0 ? present : visibleNodeIds;
   const measured = measuredIds.length > 0 && measuredIds.every((id) => input.isMeasured(id));
-  const arriving = present.length < requestedVisible.length || (visibleNodeIds.length > 0 && !measured);
+  const arriving =
+    present.length < requestedVisible.length || (visibleNodeIds.length > 0 && !measured);
   if (arriving && input.waitedMs < input.maxWaitMs) return { action: "wait" };
   if (input.requestedIds.length > 0 && present.length === 0) return { action: "drop" };
   return { action: "fit", ids: present };

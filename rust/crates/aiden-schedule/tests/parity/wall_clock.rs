@@ -1,5 +1,7 @@
 //! Behavioral tests for the unified wall-clock scheduler (B-14, PR #1154) and
 //! post-sleep online-aware wake coordinator (PR #1130).
+//!
+//! port-of: main/services/schedule-service-core.test.ts
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -130,6 +132,7 @@ fn wall_clock_timer_slices_clamp_between_100ms_and_60s_and_suspend_disarms_slice
     assert_eq!(timer.next_slice_delay_ms(BASE_NOW), Some(12_345));
 }
 
+/// ts: transient store.list failure re-arms the wall-clock scheduler with exponential backoff instead of disarming permanently
 #[test]
 fn wall_clock_error_backoff_doubles_from_5s_to_60s_and_resets_on_ok() {
     let mut timer = WallClockTimerState::new();
@@ -169,6 +172,7 @@ fn due_retry_tracker_backs_off_60s_to_15m_and_due_queue_dedupes_by_task() {
     assert!(queued.try_enqueue("t1").is_some());
 }
 
+/// ts: overdue catch-up after OS wake stays bounded to CATCH_UP_CONCURRENCY until an in-flight turn completes
 #[test]
 fn plan_due_scan_partitions_expired_direct_catchup_queued_and_expiry_arming() {
     let expired = make_cron_task("exp", Some(BASE_NOW - 1_000), Some(BASE_NOW - 1));
@@ -205,6 +209,7 @@ fn plan_due_scan_partitions_expired_direct_catchup_queued_and_expiry_arming() {
     assert_eq!(plan_cu.catch_up_due.len(), 2);
 }
 
+/// ts: enabled cron task whose next occurrence is past expiresAt wakes at expiry, disables, and records an expired skip
 #[tokio::test]
 async fn one_shot_run_at_completes_after_running_and_expires_at_records_expired_skip() {
     let clock = Arc::new(AtomicI64::new(BASE_NOW));
@@ -274,6 +279,7 @@ async fn one_shot_run_at_completes_after_running_and_expires_at_records_expired_
     assert_eq!(exec.runs.lock().unwrap().len(), 1);
 }
 
+/// ts: OS suspend pauses timer arming and resume reconciles overdue recurring, one-shot, and pendingRoutineFires without restart
 #[tokio::test]
 async fn suspend_pauses_wall_clock_and_resume_scheduler_catches_up_overdue_fire() {
     let clock = Arc::new(AtomicI64::new(BASE_NOW));
@@ -640,6 +646,7 @@ async fn fire_exactly_at_expires_at_runs_within_five_second_grace() {
     assert!(store.runs(&task.id, 10).await.is_empty(), "must not record an expired skip run");
 }
 
+/// ts: pre-claim failure backs off exponentially instead of retrying every 3 seconds
 #[tokio::test]
 async fn pre_claim_refusal_backs_off_and_wake_notifier_fires_on_save_and_completion() {
     let clock = Arc::new(AtomicI64::new(BASE_NOW));

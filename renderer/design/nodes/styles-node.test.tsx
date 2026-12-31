@@ -57,9 +57,24 @@ function okReply(over: Partial<Reply> = {}): Reply {
       { path: "colors.overlay", kind: "color", value: "#11223380" },
       { path: "colors.light.surface", kind: "color", value: "#ffffff" },
       { path: "colors.dark.surface", kind: "color", value: "#000000" },
-      { path: "typography.body", kind: "typography", value: "16px Inter", parts: { fontFamily: "Inter", fontSize: "16px", fontWeight: "400", lineHeight: "1.5" } },
-      { path: "typography.mono", kind: "typography", value: "14px Fancy", parts: { fontFamily: "Fancy Grotesk", fontSize: "14px" } },
-      { path: "typography.evil", kind: "typography", value: "12px x", parts: { fontFamily: "x; color: red", fontSize: "12px" } },
+      {
+        path: "typography.body",
+        kind: "typography",
+        value: "16px Inter",
+        parts: { fontFamily: "Inter", fontSize: "16px", fontWeight: "400", lineHeight: "1.5" },
+      },
+      {
+        path: "typography.mono",
+        kind: "typography",
+        value: "14px Fancy",
+        parts: { fontFamily: "Fancy Grotesk", fontSize: "14px" },
+      },
+      {
+        path: "typography.evil",
+        kind: "typography",
+        value: "12px x",
+        parts: { fontFamily: "x; color: red", fontSize: "12px" },
+      },
       { path: "typography.plain", kind: "typography", value: "18px", parts: { fontSize: "18px" } },
       { path: "rounded.md", kind: "dimension", value: "0.5rem" },
       { path: "spacing.lg", kind: "dimension", value: "24px" },
@@ -78,7 +93,12 @@ function okReply(over: Partial<Reply> = {}): Reply {
       dosAndDonts: [{ type: "li", text: "Do keep contrast high." }],
     },
     findings: [
-      { severity: "error", rule: "broken-ref", path: "components.button-primary.textColor", message: "Reference {colors.missing} not found." },
+      {
+        severity: "error",
+        rule: "broken-ref",
+        path: "components.button-primary.textColor",
+        message: "Reference {colors.missing} not found.",
+      },
       { severity: "warning", rule: "contrast", message: "Low contrast." },
     ],
     ...over,
@@ -92,7 +112,9 @@ const measure = (font: string) => (font.includes('"Inter"') ? 101 : 100);
 
 function Frame(props: Partial<StylesFrameProps>) {
   return (
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}
+    >
       <StylesFrame
         frame={stylesFrame()}
         chatId="chat-1"
@@ -116,11 +138,30 @@ function Frame(props: Partial<StylesFrameProps>) {
 const region = () => screen.getByRole("region", { name: "Styles for Web" });
 
 test("an ok reply draws the sections in order with headings, and an empty class is one line", () => {
-  render(<Frame read={ready(okReply({ tokens: [{ path: "colors.primary", kind: "color", value: "#1A1C1E" }], components: [], prose: {}, findings: [] }))} />);
+  render(
+    <Frame
+      read={ready(
+        okReply({
+          tokens: [{ path: "colors.primary", kind: "color", value: "#1A1C1E" }],
+          components: [],
+          prose: {},
+          findings: [],
+        }),
+      )}
+    />,
+  );
   const headings = within(region())
     .getAllByRole("heading", { level: 3 })
     .map((heading) => heading.textContent);
-  assert.deepEqual(headings, ["Colors", "Typography", "Rounded", "Spacing", "Components", "Guidance", "Findings"]);
+  assert.deepEqual(headings, [
+    "Colors",
+    "Typography",
+    "Rounded",
+    "Spacing",
+    "Components",
+    "Guidance",
+    "Findings",
+  ]);
   assert.ok(screen.getByText("No spacing tokens in DESIGN.md."));
   assert.ok(screen.getByText("No typography tokens in DESIGN.md."));
   assert.ok(screen.getByText("No findings."));
@@ -147,21 +188,34 @@ test("light and dark colours sit side by side under Light and Dark", () => {
 test("a type level is set in its family, size, weight and line height; an uninstalled family says Not installed here; a refused family says Can't show this font family and the row has no font-family style", () => {
   render(<Frame />);
   const samples = Array.from(document.querySelectorAll<HTMLElement>("[data-type-sample]"));
-  const body = samples.find((sample) => sample.closest("[data-type-level]")?.textContent?.includes("typography.body"))!;
+  const body = samples.find((sample) =>
+    sample.closest("[data-type-level]")?.textContent?.includes("typography.body"),
+  )!;
   const style = getComputedStyle(body);
   // happy-dom drops the quotes the frame writes; the family is the file's, and nothing else.
   assert.match(style.fontFamily, /^"?Inter"?$/u);
   assert.equal(style.fontSize, "16px");
   assert.equal(style.fontWeight, "400");
   assert.equal(style.lineHeight, "24px");
-  const level = (token: string) => samples.find((sample) => sample.closest("[data-type-level]")?.textContent?.includes(token))!.closest<HTMLElement>("[data-type-level]")!;
+  const level = (token: string) =>
+    samples
+      .find((sample) => sample.closest("[data-type-level]")?.textContent?.includes(token))!
+      .closest<HTMLElement>("[data-type-level]")!;
   assert.match(level("typography.mono").textContent ?? "", /Not installed here/u);
   assert.doesNotMatch(level("typography.body").textContent ?? "", /Not installed here/u);
   const evil = level("typography.evil");
   assert.match(evil.textContent ?? "", /Can't show this font family/u);
-  assert.equal(evil.querySelector<HTMLElement>("[data-type-sample]")!.style.fontFamily, "", "a refused family is never set");
+  assert.equal(
+    evil.querySelector<HTMLElement>("[data-type-sample]")!.style.fontFamily,
+    "",
+    "a refused family is never set",
+  );
   const plain = level("typography.plain");
-  assert.doesNotMatch(plain.textContent ?? "", /Not installed here|Can't show/u, "a level with no family says nothing about fonts");
+  assert.doesNotMatch(
+    plain.textContent ?? "",
+    /Not installed here|Can't show/u,
+    "a level with no family says nothing about fonts",
+  );
 });
 
 // The checker and the borderless swatch are drawn by renderer/styles.css, which happy-dom doesn't load;
@@ -190,7 +244,12 @@ test("findings show severity in words", () => {
 });
 
 test("a too-large status shows its status words and no tokens", () => {
-  render(<Frame entered read={ready({ status: "too-large", appRoot: "web", path: "web/DESIGN.md", findings: [] })} />);
+  render(
+    <Frame
+      entered
+      read={ready({ status: "too-large", appRoot: "web", path: "web/DESIGN.md", findings: [] })}
+    />,
+  );
   assert.ok(screen.getByText("This DESIGN.md is over 64 KiB, so it isn't checked."));
   assert.equal(screen.queryByRole("heading", { name: "Colors" }), null);
   assert.equal(screen.queryAllByRole("button", { name: /^Change / }).length, 0);
@@ -233,8 +292,27 @@ test("missing with a live frame of the app root shows its variables, --spacing a
 });
 
 test("with two live frames of that root, the higher one on the page is used", () => {
-  const app = (id: string, x: number, y: number, title: string, overrides: Partial<DesignFrame> = {}): DesignFrame =>
-    ({ id, kind: "app", title, x, y, w: 400, h: 300, appRoot: "web", route: "/", pageId: "page-1", createdBy: "aiden", ...overrides }) as DesignFrame;
+  const app = (
+    id: string,
+    x: number,
+    y: number,
+    title: string,
+    overrides: Partial<DesignFrame> = {},
+  ): DesignFrame =>
+    ({
+      id,
+      kind: "app",
+      title,
+      x,
+      y,
+      w: 400,
+      h: 300,
+      appRoot: "web",
+      route: "/",
+      pageId: "page-1",
+      createdBy: "aiden",
+      ...overrides,
+    }) as DesignFrame;
   const frames = [
     app("low", 0, 500, "Low"),
     app("high", 600, 100, "High"),
@@ -243,7 +321,10 @@ test("with two live frames of that root, the higher one on the page is used", ()
     app("other-page", 0, 0, "Elsewhere", { pageId: "page-2" }),
   ];
   const live = new Set(["low", "high", "other-root", "other-page"]);
-  assert.deepEqual(firstLiveAppFrame(frames, "page-1", live, "web"), { frameId: "high", title: "High" });
+  assert.deepEqual(firstLiveAppFrame(frames, "page-1", live, "web"), {
+    frameId: "high",
+    title: "High",
+  });
   assert.equal(firstLiveAppFrame(frames, "page-1", new Set(), "web"), null);
 });
 
@@ -263,8 +344,16 @@ test("Draft DESIGN.md shows only for missing", () => {
 test("not entered: items don't take the pointer and a double-click enters; entered: the wheel scrolls the body and items are buttons", () => {
   const entered: string[] = [];
   const { rerender } = render(<Frame onEnter={() => entered.push("in")} />);
-  assert.equal(getComputedStyle(region()).pointerEvents, "none", "a click passes to the frame, which selects it");
-  assert.equal(screen.queryAllByRole("button", { name: /^Change / }).length, 0, "items aren't buttons yet");
+  assert.equal(
+    getComputedStyle(region()).pointerEvents,
+    "none",
+    "a click passes to the frame, which selects it",
+  );
+  assert.equal(
+    screen.queryAllByRole("button", { name: /^Change / }).length,
+    0,
+    "items aren't buttons yet",
+  );
   assert.ok(screen.getByText("colors.primary"), "but they're still drawn");
   fireEvent.doubleClick(region());
   assert.deepEqual(entered, ["in"]);
@@ -280,7 +369,12 @@ test("not entered: items don't take the pointer and a double-click enters; enter
 test("entering moves focus to the first section's item", async () => {
   const { rerender } = render(<Frame />);
   rerender(<Frame entered />);
-  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("button", { name: "Change colors.primary, #1a1c1e" })));
+  await waitFor(() =>
+    assert.equal(
+      document.activeElement,
+      screen.getByRole("button", { name: "Change colors.primary, #1a1c1e" }),
+    ),
+  );
 });
 
 test("below 25 % zoom only the header and section counts are drawn", () => {
@@ -294,7 +388,9 @@ test("below 25 % zoom only the header and section counts are drawn", () => {
 
 test("the region is labelled Styles for <app>, and every item has a full accessible name", () => {
   render(<Frame entered />);
-  const names = screen.getAllByRole("button", { name: /^Change / }).map((button) => button.getAttribute("aria-label"));
+  const names = screen
+    .getAllByRole("button", { name: /^Change / })
+    .map((button) => button.getAttribute("aria-label"));
   for (const expected of [
     "Change colors.primary, #1a1c1e",
     "Change typography.body, 16px Inter",
@@ -348,22 +444,41 @@ test("Enter on a swatch adds Change colors.primary and sends no pointUsed", () =
   fireEvent.click(swatch);
   assert.deepEqual(
     chips().map((chip) => ({ ...chip, id: "" })),
-    [{ kind: "token", id: "", appRoot: "web", token: "colors.primary", value: "#1a1c1e", designMdPath: "web/DESIGN.md" }],
+    [
+      {
+        kind: "token",
+        id: "",
+        appRoot: "web",
+        token: "colors.primary",
+        value: "#1a1c1e",
+        designMdPath: "web/DESIGN.md",
+      },
+    ],
   );
   assert.ok(screen.getByText("Added Change colors.primary to your message"));
   fireEvent.click(swatch);
   assert.equal(chips().length, 1, "a second press is already");
   assert.ok(screen.getByText("Already in your message"));
-  assert.equal(calls.some((call) => call.channel === "designCanvas:pointUsed"), false);
+  assert.equal(
+    calls.some((call) => call.channel === "designCanvas:pointUsed"),
+    false,
+  );
 });
 
 test("a component property adds components.button-primary.backgroundColor", () => {
   installBotTestIpc({});
   render(<Frame entered />);
-  fireEvent.click(screen.getByRole("button", { name: "Change components.button-primary.backgroundColor, #1A1C1E" }));
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Change components.button-primary.backgroundColor, #1A1C1E",
+    }),
+  );
   const [chip] = chips();
   assert.equal(chip?.kind, "token");
-  assert.equal(chip?.kind === "token" ? chip.token : null, "components.button-primary.backgroundColor");
+  assert.equal(
+    chip?.kind === "token" ? chip.token : null,
+    "components.button-primary.backgroundColor",
+  );
   assert.equal(chip?.kind === "token" ? chip.value : null, "#1A1C1E");
 });
 
@@ -403,7 +518,11 @@ test("Draft DESIGN.md adds a draft chip with main's target, leaves the frame and
       <div data-focus-region="composer">
         <textarea aria-label="Message" />
       </div>
-      <Frame entered read={ready({ status: "missing", appRoot: "web", target: "docs/DESIGN.md" })} onLeave={() => left.push("out")} />
+      <Frame
+        entered
+        read={ready({ status: "missing", appRoot: "web", target: "docs/DESIGN.md" })}
+        onLeave={() => left.push("out")}
+      />
     </>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Draft DESIGN.md" }));
@@ -420,29 +539,51 @@ test("not entered, Draft DESIGN.md is drawn but is no button, so nothing can pre
   installBotTestIpc({});
   const { rerender } = render(<Frame read={ready(missingReply())} />);
   assert.ok(within(region()).getByText("Draft DESIGN.md"), "it's still drawn");
-  assert.equal(within(region()).queryAllByRole("button").length, 0, "nothing in the frame is a button yet");
+  assert.equal(
+    within(region()).queryAllByRole("button").length,
+    0,
+    "nothing in the frame is a button yet",
+  );
   assert.equal(region().querySelectorAll("button").length, 0, "no button element at all");
   rerender(<Frame entered read={ready(missingReply())} />);
-  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("button", { name: "Draft DESIGN.md" })));
+  await waitFor(() =>
+    assert.equal(document.activeElement, screen.getByRole("button", { name: "Draft DESIGN.md" })),
+  );
 });
 
 test("a running page with no CSS variables says so", async () => {
-  render(<Frame read={ready(missingReply())} liveFrame={{ frameId: "app-1", title: "/" }} readVars={async () => ({ vars: [], rootFontSize: 16 })} />);
+  render(
+    <Frame
+      read={ready(missingReply())}
+      liveFrame={{ frameId: "app-1", title: "/" }}
+      readVars={async () => ({ vars: [], rootFontSize: 16 })}
+    />,
+  );
   assert.ok(await screen.findByText("No CSS variables on this page."));
 });
 
 test("a page whose variables arrive after it's ready (a lazily loaded stylesheet) is read again at 1 s and 3 s, and a page with variables isn't", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const flush = () => act(async () => {
-    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
-  });
+  const flush = () =>
+    act(async () => {
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    });
   let asked = 0;
-  let answer: { vars: { name: string; value: string }[]; rootFontSize: number } = { vars: [], rootFontSize: 16 };
+  let answer: { vars: { name: string; value: string }[]; rootFontSize: number } = {
+    vars: [],
+    rootFontSize: 16,
+  };
   const readVars = async () => {
     asked += 1;
     return answer;
   };
-  render(<Frame read={ready(missingReply())} liveFrame={{ frameId: "app-1", title: "/tokens" }} readVars={readVars} />);
+  render(
+    <Frame
+      read={ready(missingReply())}
+      liveFrame={{ frameId: "app-1", title: "/tokens" }}
+      readVars={readVars}
+    />,
+  );
   await flush();
   assert.equal(asked, 1);
   assert.ok(screen.getByText("No CSS variables on this page."));
@@ -462,11 +603,15 @@ test("a page whose variables arrive after it's ready (a lazily loaded stylesheet
 });
 
 test("the page's variables: a stopped app's are never shown again when it restarts, and the frame's Light/Dark switch reads them again", async () => {
-  const answers: Array<(value: { vars: { name: string; value: string }[]; rootFontSize: number }) => void> = [];
+  const answers: Array<
+    (value: { vars: { name: string; value: string }[]; rootFontSize: number }) => void
+  > = [];
   let asked = 0;
   const readVars = (_frameId: string) => {
     asked += 1;
-    return new Promise<{ vars: { name: string; value: string }[]; rootFontSize: number } | null>((resolve) => answers.push(resolve));
+    return new Promise<{ vars: { name: string; value: string }[]; rootFontSize: number } | null>(
+      (resolve) => answers.push(resolve),
+    );
   };
   const props = { read: ready(missingReply()), readVars } as const;
   const one = (value: string) => ({ vars: [{ name: "--color-primary", value }], rootFontSize: 16 });
@@ -494,11 +639,21 @@ test("the page's variables: a stopped app's are never shown again when it restar
 
 test("a valid long font stack whose first family is installed isn't marked Not installed here", () => {
   // Eight families in 187 characters: under the 200 a DESIGN.md may use, though quoted it's over 200.
-  const rest = Array.from({ length: 7 }, (_unused, index) => `Fallback Family ${String(index).padStart(9, "0")}`);
+  const rest = Array.from(
+    { length: 7 },
+    (_unused, index) => `Fallback Family ${String(index).padStart(9, "0")}`,
+  );
   const family = ["Inter", ...rest].join(",");
   assert.ok(family.length <= 200);
   const reply = okReply({
-    tokens: [{ path: "typography.long", kind: "typography", value: "16px Inter", parts: { fontFamily: family, fontSize: "16px" } }],
+    tokens: [
+      {
+        path: "typography.long",
+        kind: "typography",
+        value: "16px Inter",
+        parts: { fontFamily: family, fontSize: "16px" },
+      },
+    ],
     components: [],
     findings: [],
   });
@@ -558,11 +713,24 @@ function nodeContext(overrides: Partial<DesignNodeContextValue> = {}): DesignNod
   };
 }
 
-function NodeHarness({ context, designLive = true }: { context: DesignNodeContextValue; designLive?: boolean }) {
+function NodeHarness({
+  context,
+  designLive = true,
+}: {
+  context: DesignNodeContextValue;
+  designLive?: boolean;
+}) {
   const frame = stylesFrame();
-  const props = { id: frame.id, data: { frame }, selected: false, type: "styles" } as unknown as NodeProps<DesignNode>;
+  const props = {
+    id: frame.id,
+    data: { frame },
+    selected: false,
+    type: "styles",
+  } as unknown as NodeProps<DesignNode>;
   return (
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}
+    >
       <ReactFlowProvider>
         <DesignNodeContext.Provider value={context}>
           <StylesNode {...props} />
@@ -576,7 +744,9 @@ test("the node reads its app root's DESIGN.md through main and shows the watch f
   const calls = installBotTestIpc({ "designCanvas:designSystem": () => okReply() });
   render(<NodeHarness context={nodeContext({ stylesWatchFailed: (root) => root === "web" })} />);
   await waitFor(() => assert.ok(screen.getByText("colors.primary")));
-  const asked = calls.filter((call) => call.channel === "designCanvas:designSystem").map((call) => call.args[0]);
+  const asked = calls
+    .filter((call) => call.channel === "designCanvas:designSystem")
+    .map((call) => call.args[0]);
   assert.deepEqual(asked, [{ chatId: "chat-1", appRoot: "web" }]);
   assert.ok(screen.getByText("Changes to DESIGN.md show when you reopen this canvas."));
 });
@@ -600,15 +770,31 @@ test("flag off: the node asks nothing", async () => {
   const calls = installBotTestIpc({ "designCanvas:designSystem": () => okReply() });
   render(<NodeHarness context={nodeContext()} designLive={false} />);
   await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  assert.equal(calls.some((call) => call.channel === "designCanvas:designSystem"), false);
+  assert.equal(
+    calls.some((call) => call.channel === "designCanvas:designSystem"),
+    false,
+  );
 });
 
 // ── 6b (S427-S430): DESIGN.md component links ──
 
 const sampleRefs = [
-  { file: "src/components/Button.canvas.tsx", exportName: "Primary", componentName: "button-primary", status: "ok" as const },
-  { file: "src/components/Missing.canvas.tsx", componentName: "Missing", status: "missing" as const },
-  { file: "src/components/Secret.canvas.tsx", componentName: "Secret", status: "unreadable" as const },
+  {
+    file: "src/components/Button.canvas.tsx",
+    exportName: "Primary",
+    componentName: "button-primary",
+    status: "ok" as const,
+  },
+  {
+    file: "src/components/Missing.canvas.tsx",
+    componentName: "Missing",
+    status: "missing" as const,
+  },
+  {
+    file: "src/components/Secret.canvas.tsx",
+    componentName: "Secret",
+    status: "unreadable" as const,
+  },
   { file: "src/components/Card.canvas.tsx", componentName: "Card", status: "ok" as const },
 ];
 
@@ -618,11 +804,17 @@ test("6b (S427/n4): unentered Styles frame draws component ref statuses without 
   assert.ok(screen.getByText("File not found"));
   assert.ok(screen.getByText("Can't read file"));
   assert.ok(screen.getByText("src/components/Card.canvas.tsx"));
-  assert.equal(within(region()).queryAllByRole("button").length, 0, "unentered frame has no buttons");
+  assert.equal(
+    within(region()).queryAllByRole("button").length,
+    0,
+    "unentered frame has no buttons",
+  );
 });
 
 test("6b (S428/m3): entered Components section shares one roving Tab stop across ref buttons and token properties", () => {
-  const cardIds = new Map<string, string[]>([["src/components/Card.canvas.tsx#", ["card-existing"]]]);
+  const cardIds = new Map<string, string[]>([
+    ["src/components/Card.canvas.tsx#", ["card-existing"]],
+  ]);
   render(
     <Frame
       entered
@@ -637,8 +829,14 @@ test("6b (S428/m3): entered Components section shares one roving Tab stop across
   const items = within(section).getAllByRole("button");
   // Order: matched ref Button.canvas.tsx#Primary -> 2 YAML properties -> unmatched ref Card.canvas.tsx
   assert.equal(items.length, 4);
-  assert.equal(items[0]!.getAttribute("aria-label"), "Show cards for src/components/Button.canvas.tsx#Primary");
-  assert.equal(items[3]!.getAttribute("aria-label"), "Focus cards for Card (src/components/Card.canvas.tsx)");
+  assert.equal(
+    items[0]!.getAttribute("aria-label"),
+    "Show cards for src/components/Button.canvas.tsx#Primary",
+  );
+  assert.equal(
+    items[3]!.getAttribute("aria-label"),
+    "Focus cards for Card (src/components/Card.canvas.tsx)",
+  );
   assert.deepEqual(
     items.map((el) => el.tabIndex),
     [0, -1, -1, -1],
@@ -688,7 +886,9 @@ test("6b (m4/M6/M2/m5/S319): clicking Show cards moves focus to the frame node, 
   assert.equal(refreshes, 1, "entering Styles frame refreshes DESIGN.md ref statuses");
 
   const nodeEl = container.querySelector<HTMLElement>(".react-flow__node")!;
-  const showBtn = screen.getByRole("button", { name: "Show cards for src/components/Button.canvas.tsx#Primary" });
+  const showBtn = screen.getByRole("button", {
+    name: "Show cards for src/components/Button.canvas.tsx#Primary",
+  });
   act(() => showBtn.focus());
   assert.equal(document.activeElement, showBtn);
 
@@ -700,14 +900,22 @@ test("6b (m4/M6/M2/m5/S319): clicking Show cards moves focus to the frame node, 
   document.addEventListener("keydown", listener);
   fireEvent.keyDown(showBtn, { key: "Backspace", code: "Backspace" });
   document.removeEventListener("keydown", listener);
-  assert.equal(leakedToDocument, false, "non-modifier key stays trapped inside entered Styles frame");
+  assert.equal(
+    leakedToDocument,
+    false,
+    "non-modifier key stays trapped inside entered Styles frame",
+  );
 
   // Click starts activation: focus moves to .react-flow__node before onLeave (M2), aria-disabled keeps Tab stop (m5),
   // and clicking while busy announces through the live region without re-invoking activate.
   fireEvent.click(showBtn);
   assert.deepEqual(activations, [["src/components/Button.canvas.tsx", "Primary"]]);
   assert.deepEqual(left, ["leave"]);
-  assert.equal(document.activeElement, nodeEl, "focus moves to the Styles frame node instead of dropping to <body>");
+  assert.equal(
+    document.activeElement,
+    nodeEl,
+    "focus moves to the Styles frame node instead of dropping to <body>",
+  );
   assert.equal(document.activeElement === document.body, false);
   assert.equal(showBtn.getAttribute("aria-disabled"), "true");
   assert.equal(showBtn.hasAttribute("disabled"), false);
@@ -737,10 +945,13 @@ test("6b (m9): lint-failed DESIGN.md still surfaces componentRefs with interacti
     appRoot: "web",
     path: "web/DESIGN.md",
     findings: [{ severity: "error", rule: "yaml", message: "Bad YAML block." }],
-    componentRefs: [{ file: "src/components/Card.canvas.tsx", componentName: "Card", status: "ok" }],
+    componentRefs: [
+      { file: "src/components/Card.canvas.tsx", componentName: "Card", status: "ok" },
+    ],
   };
   render(<Frame entered read={ready(lintFailed)} />);
-  assert.ok(screen.getByRole("button", { name: "Show cards for Card (src/components/Card.canvas.tsx)" }));
+  assert.ok(
+    screen.getByRole("button", { name: "Show cards for Card (src/components/Card.canvas.tsx)" }),
+  );
   assert.ok(screen.getByText("Bad YAML block."));
 });
-

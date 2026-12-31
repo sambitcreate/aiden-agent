@@ -1,117 +1,2051 @@
 [
-  {"rule":"no-dialog-dom-sniff","file":"renderer/lib/browser-ui-state.ts","reason":"Finds overlays that geometrically cover the native browser view; the layer stack tracks order, not rectangles.","max":1},
-  {"rule":"network-allowlist","file":"main/services/analytics/analytics-client.ts","reason":"Owns the fixed PostHog US host for consented analytics (AGENTS.md Product analytics)."},
-  {"rule":"network-allowlist","file":"main/services/image-generation/catalog-fetch.ts","reason":"Owns the fixed image catalog endpoints, fetched only on Fetch latest models."},
-  {"rule":"network-allowlist","file":"main/services/image-generation/replicate-images.ts","reason":"Replicate image generation API for a user-requested image with the user’s image key."},
-  {"rule":"network-allowlist","file":"main/services/models-dev-cache-core.ts","reason":"Owns the fixed models.dev endpoint for the manual Update model catalogs action and CLI fetch."},
-  {"rule":"network-allowlist","file":"scripts/update-model-capabilities.mjs","reason":"npm run models:refresh and the release refresh contact models.dev."},
-  {"rule":"literal-motion","file":"renderer/styles.css","reason":"Deliberate one-offs: activity-mark loops (shared timing with iOS and Android, docs/activity-marks.md) and the image-scan choreography.","max":10},
-  {"rule":"no-raw-color-literal","file":"renderer/components/code-block.tsx","reason":"White paper canvas behind agent-authored SVGs that draw black ink on transparent backgrounds.","max":1},
-  {"rule":"no-local-structural-guard","file":"main/services/bot-routine-proposals.ts","reason":"Domain type guard narrowing a parsed JSON entry to BotRoutineProposalRecord.","max":1},
-  {"rule":"no-local-structural-guard","file":"main/services/first-message-worktree.ts","reason":"Domain type guard narrowing a parsed ledger entry to FirstMessageWorktreeRecord.","max":1},
-  {"rule":"no-local-structural-guard","file":"renderer/shared/aiden-ui/own.ts","reason":"Returns a null-prototype own-property copy for Aiden UI evaluation, not a boolean guard.","max":1},
-  {"rule":"no-source-grep-test","file":"main/handlers/aiden-remote.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"tests/e2e/design-live-feedback.spec.ts","reason":"Edits the seeded workspace copy of tests/fixtures/design-live-app (pricing.css, Home.tsx, Probe.tsx) to drive saves and HMR in the live app; it reads no production source."},
-  {"rule":"no-source-grep-test","file":"tests/e2e/design-live-directions.spec.ts","reason":"Reads and writes the seeded workspace copy of tests/fixtures/design-live-routes (src/routes/pricing*.tsx) to check the bytes Adopt, undo and redo leave on disk and to drive HMR; it reads no production source."},
-  {"rule":"no-source-grep-test","file":"main/handlers/attachments.contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/bots-platform-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/bots.contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/chat-create-params.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/chat.parse.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/chats.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/ipc-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/handlers/web-search-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/runtime-profile-bootstrap.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/advisor-integration.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/aiden-remote-platform-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/aiden-remote-router.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/app-updater-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/bot-capability-production-shape.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/bot-computers/host.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/bot-system-prompt.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/chat-activity-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/chat-workspace-authority.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/coding-tools.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/computer-use/computer-use-foundation.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/computer-use/controller-form-fill.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/context-lifecycle-surface-matrix.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/design-canvas/protocol.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/diagnostic-journal.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/display-image-artifact-store.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/gemini-live/service.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/generative-ui-html.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/legacy-pi-credential-migration-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/main-window-state-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/models.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/native-menu-command-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/onboarding-reset-lifecycle.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/pi-compaction-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/pi-upgrade-evaluation.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/profile-share.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/renderer-readiness-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/rpiv-btw/integration-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/rpiv-todo/llm-integration.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/scheduled-chat-creation.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/subagents/agent-compatibility.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/subagents/subagent-identifier-privacy.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/subagents/subagent-packaged-soak-main.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/subagents/subagent-phase3-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/subagents/subagent-tool-schema.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/superseding-task-core.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/telegram/telegram-bot-binding-platform.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/telegram/telegram-session.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/terminal-history.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"main/services/tts/authority-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"packages/cli/tests/parity.test.mjs","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/activity-feed.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/assistant/assistant-ui.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/browser-panel.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/btw-card.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/chat-sidebar.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/composer.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/environment-subagents-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/interface-polish.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/onboarding-flow.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/scheduled-task-editor.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/about-settings.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/diagnostics-settings.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/gemini-voice-setup.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/provider-model-visibility.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/settings-design.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/simulator-settings.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/settings/skills-settings.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/subagents-panel.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/terminal-drawer.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/todo-panel.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/appearance-intent.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/assistant-motion-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/button-appearance-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/command-palette-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/dialog-motion-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/gemini-recorded-retry.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/pi-provider-display.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/pill-appearance.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/scrollbar-gutter-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/shortcut-settings-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/slash-command-performance.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/streaming-motion-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/lib/text-entry-focus-contract.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/main/bots-view.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/main/chat-transition.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/shared/appearance.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/shared/claim-check.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/shared/slash-commands.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/shared/todo.test.ts","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"scripts/computer-use-packaged-acceptance.test.mjs","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"scripts/diagnostic-policy.test.mjs","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"scripts/gemini-live-google-acceptance.test.mjs","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"scripts/pullfrog-locked-runtime.test.mjs","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"scripts/subagent-file-mutator.test.mjs","reason":"False positive: reads a .ts file the test wrote into a temp root."},
-  {"rule":"default-session-owner","file":"main/services/gemini-live/display-capture-acceptance.ts","reason":"Its own isolated acceptance launch mode (bootstrap.ts runs it instead of index.ts), so the dispatchers are never claimed there."},
-{"rule":"loopback-listen-registered","file":"main/services/bot-computers/rfb-fake-server.ts","reason":"Test-only fake VNC server for the Bot computer viewer tests; never started by the app."},
-{"rule":"loopback-listen-registered","file":"main/services/design-canvas/app-server/app-ports.ts","reason":"Design mode 2b's free-port probe: it listens on port 0 and closes at once, before the dev server takes the port."},
-{"rule":"loopback-listen-registered","file":"main/services/gemini-live/display-capture-acceptance.ts","reason":"Its own acceptance launch mode, which never starts design mode or live app frames."},
-{"rule":"loopback-listen-registered","file":"main/services/mcp-oauth-test-server.ts","reason":"Test-only OAuth provider for the MCP sign-in tests and E2E; never started by the app."},
-{"rule":"loopback-listen-registered","file":"main/services/openrouter-recording-test-support.ts","reason":"Test-only recording server for OpenRouter tests; never started by the app."},
-{"rule":"loopback-listen-registered","file":"main/services/peer-pairing-test-host.ts","reason":"Test-only pairing host for the Aiden Remote tests; never started by the app."}
+  {
+    "rule": "no-dialog-dom-sniff",
+    "file": "renderer/lib/browser-ui-state.ts",
+    "reason": "Finds overlays that geometrically cover the native browser view; the layer stack tracks order, not rectangles.",
+    "max": 1
+  },
+  {
+    "rule": "network-allowlist",
+    "file": "main/services/analytics/analytics-client.ts",
+    "reason": "Owns the fixed PostHog US host for consented analytics (AGENTS.md Product analytics)."
+  },
+  {
+    "rule": "network-allowlist",
+    "file": "main/services/image-generation/catalog-fetch.ts",
+    "reason": "Owns the fixed image catalog endpoints, fetched only on Fetch latest models."
+  },
+  {
+    "rule": "network-allowlist",
+    "file": "main/services/image-generation/replicate-images.ts",
+    "reason": "Replicate image generation API for a user-requested image with the user’s image key."
+  },
+  {
+    "rule": "network-allowlist",
+    "file": "main/services/models-dev-cache-core.ts",
+    "reason": "Owns the fixed models.dev endpoint for the manual Update model catalogs action and CLI fetch."
+  },
+  {
+    "rule": "network-allowlist",
+    "file": "scripts/update-model-capabilities.mjs",
+    "reason": "Manual npm run models:refresh contacts models.dev; release builds package the committed snapshot offline."
+  },
+  {
+    "rule": "literal-motion",
+    "file": "renderer/styles.css",
+    "reason": "Deliberate one-offs: activity-mark loops (shared timing with iOS and Android, docs/activity-marks.md) and the image-scan choreography.",
+    "max": 10
+  },
+  {
+    "rule": "no-raw-color-literal",
+    "file": "renderer/components/code-block.tsx",
+    "reason": "White paper canvas behind agent-authored SVGs that draw black ink on transparent backgrounds.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-structural-guard",
+    "file": "main/services/bot-routine-proposals.ts",
+    "reason": "Domain type guard narrowing a parsed JSON entry to BotRoutineProposalRecord.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-structural-guard",
+    "file": "main/services/first-message-worktree.ts",
+    "reason": "Domain type guard narrowing a parsed ledger entry to FirstMessageWorktreeRecord.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-structural-guard",
+    "file": "renderer/shared/aiden-ui/own.ts",
+    "reason": "Returns a null-prototype own-property copy for Aiden UI evaluation, not a boolean guard.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/bot-computers/restore-image-download.ts",
+    "reason": "Streams large Bot computer restore images directly to disk with stall detection and progress updates.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/form-fill/artifacts-core.ts",
+    "reason": "Streams downloaded form-fill artifacts chunk-by-chunk directly to disk with progress reporting.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/local-speech-downloads.ts",
+    "reason": "Streams resumable speech model downloads directly to disk with stall detection and progress updates.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/mcp-fetch-policy.ts",
+    "reason": "Buffers outbound Request bodies and wraps pass-through HTTP/SSE response streams with per-frame limits.",
+    "max": 2
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/subagents/subagent-mcp-bounded-fetch.ts",
+    "reason": "Wraps a pass-through ReadableStream with a subagent byte-budget cap rather than buffering the body.",
+    "max": 1
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/aiden-remote.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "tests/e2e/design-live-feedback.spec.ts",
+    "reason": "Edits the seeded workspace copy of tests/fixtures/design-live-app (pricing.css, Home.tsx, Probe.tsx) to drive saves and HMR in the live app; it reads no production source."
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "tests/e2e/design-live-directions.spec.ts",
+    "reason": "Reads and writes the seeded workspace copy of tests/fixtures/design-live-routes (src/routes/pricing*.tsx) to check the bytes Adopt, undo and redo leave on disk and to drive HMR; it reads no production source."
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/attachments.contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/bots-platform-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/bots.contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/chat-create-params.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/chat.parse.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/chats.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/ipc-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/handlers/web-search-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/runtime-profile-bootstrap.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/advisor-integration.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/aiden-remote-platform-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/aiden-remote-router.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/app-updater-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/bot-capability-production-shape.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/bot-computers/host.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/chat-activity-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/chat-workspace-authority.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/coding-tools.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/computer-use/computer-use-foundation.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/computer-use/controller-form-fill.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/context-lifecycle-surface-matrix.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/design-canvas/protocol.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/diagnostic-journal.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/display-image-artifact-store.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/gemini-live/service.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/generative-ui-html.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/legacy-pi-credential-migration-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/main-window-state-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/models.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/native-menu-command-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/onboarding-reset-lifecycle.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/pi-compaction-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/pi-upgrade-evaluation.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/profile-share.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/renderer-readiness-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/rpiv-btw/integration-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/rpiv-todo/llm-integration.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/scheduled-chat-creation.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/subagents/agent-compatibility.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/subagents/subagent-identifier-privacy.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/subagents/subagent-packaged-soak-main.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/subagents/subagent-phase3-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/subagents/subagent-tool-schema.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/superseding-task-core.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/terminal-history.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "main/services/tts/authority-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "packages/cli/tests/parity.test.mjs",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/activity-feed.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/assistant/assistant-ui.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/browser-panel.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/btw-card.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/chat-sidebar.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/composer.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/environment-subagents-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/interface-polish.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/scheduled-task-editor.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/about-settings.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/diagnostics-settings.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/gemini-voice-setup.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/provider-model-visibility.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/settings-design.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/simulator-settings.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/settings/skills-settings.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/subagents-panel.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/terminal-drawer.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/components/todo-panel.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/appearance-intent.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/assistant-motion-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/button-appearance-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/command-palette-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/dialog-motion-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/gemini-recorded-retry.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/pi-provider-display.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/pill-appearance.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/scrollbar-gutter-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/shortcut-settings-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/slash-command-performance.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/streaming-motion-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/lib/text-entry-focus-contract.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/main/bots-view.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/main/chat-transition.test.tsx",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/shared/appearance.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/shared/claim-check.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/shared/slash-commands.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "renderer/shared/todo.test.ts",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "scripts/computer-use-packaged-acceptance.test.mjs",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "scripts/diagnostic-policy.test.mjs",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "scripts/gemini-live-google-acceptance.test.mjs",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "scripts/pullfrog-locked-runtime.test.mjs",
+    "reason": "legacy; replace with behavioral test"
+  },
+  {
+    "rule": "no-source-grep-test",
+    "file": "scripts/subagent-file-mutator.test.mjs",
+    "reason": "False positive: reads a .ts file the test wrote into a temp root."
+  },
+  {
+    "rule": "default-session-owner",
+    "file": "main/services/gemini-live/display-capture-acceptance.ts",
+    "reason": "Its own isolated acceptance launch mode (bootstrap.ts runs it instead of index.ts), so the dispatchers are never claimed there."
+  },
+  {
+    "rule": "loopback-listen-registered",
+    "file": "main/services/bot-computers/rfb-fake-server.ts",
+    "reason": "Test-only fake VNC server for the Bot computer viewer tests; never started by the app."
+  },
+  {
+    "rule": "loopback-listen-registered",
+    "file": "main/services/design-canvas/app-server/app-ports.ts",
+    "reason": "Design mode 2b's free-port probe: it listens on port 0 and closes at once, before the dev server takes the port."
+  },
+  {
+    "rule": "loopback-listen-registered",
+    "file": "main/services/gemini-live/display-capture-acceptance.ts",
+    "reason": "Its own acceptance launch mode, which never starts design mode or live app frames."
+  },
+  {
+    "rule": "loopback-listen-registered",
+    "file": "main/services/mcp-oauth-test-server.ts",
+    "reason": "Test-only OAuth provider for the MCP sign-in tests and E2E; never started by the app."
+  },
+  {
+    "rule": "loopback-listen-registered",
+    "file": "main/services/openrouter-recording-test-support.ts",
+    "reason": "Test-only recording server for OpenRouter tests; never started by the app."
+  },
+  {
+    "rule": "loopback-listen-registered",
+    "file": "main/services/peer-pairing-test-host.ts",
+    "reason": "Test-only pairing host for the Aiden Remote tests; never started by the app."
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/bot-bubbles/bot-bubble-heads.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/bot-bubbles/bot-bubble-mini-chat.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/bot-bubbles/overlay-app.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/activity-feed.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/artifacts-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 4
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/ask-user-question-composer.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/assistant-dock.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/live-ribbon-session.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/live-ribbon-wave.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/live-ribbon.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/use-assistant-live.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/use-live-chat-voice-approvals.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/assistant/use-live-ribbon-placement.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/browser-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 6
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/chat-sidebar.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/device-phone-viewport.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/device-viewer.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/event-presence.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/files-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 4
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/image-generation-placeholder.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/message-list.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 7
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/model-list-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/onboarding-flow.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/remote-pairing-request-sheet.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/settings/appearance-settings.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/sidebar/chat-row.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/sidebar/inbox-view.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 5
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/sidebar/sidebar-overflow-menu.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/streaming-markdown-reveal.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/subagent-composer-pill.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/terminal-drawer.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 4
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/todo-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 4
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/toolbar-presence.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/ui-scroll-area.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/components/workspace-terminal-provider.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/app-adopt.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/app-frame-menus.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/component-snapshots.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 4
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/design-comments.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/design-drawing.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/design-inspect.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 6
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/design-layout.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/design-tweaks-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/kept-measures.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/nodes/app-node.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 10
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/nodes/component-node.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/nodes/design-node-context.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/nodes/file-node.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/nodes/frame-parts.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/nodes/rich-text-editor.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/use-app-save-feedback.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/use-design-canvas.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/design/use-design-view.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/images/use-image-run.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/images/use-workflow-controller.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/images/viewer/image-viewer.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/images/viewer/use-image-actions.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/images/viewer/viewer-panel.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/images/workflow-editor.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/device-fold.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/terminal-close-request.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-chat-activity.ts",
+    "reason": "Caches last valid chat activity snapshot in lastValidRef.current inside React.useMemo; migrate to derived state or store selector.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-device-screen-wheel.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-device-stream.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-expired-cache-return.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-inbox-triage.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-resize-handle.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-row-selection.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-voice-recorder.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-workspace-path-intake.ts",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/lib/workspace-context.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-approvals.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-browser-tab.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-chat-pane.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-computer-tab.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-memory-page.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-panel-context.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-panel-header.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-routines.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-sidebar.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-templates-dialog.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-workbench.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/live-chat-tools-host.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/remote-bot-chat-view.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/remote-bots.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/remote-chat-view.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 2
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/remote-new-chat-view.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/main/root-view.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 4
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/pill/pill-app.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
+    "file": "renderer/quick-chat/floating-chat-app.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/bot-bubbles/bot-bubble-heads.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/activity-feed.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/agent-model-popover-content.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/agent-model-popover.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/aiden-ui/aiden-ui-block.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/app-controls-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/artifacts-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 6
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/ask-user-question-composer.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/assistant/assistant-dock.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/assistant/assistant-live.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/assistant/use-assistant-live.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/attach-workspace-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/bot-avatar.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/bots/needs-you-slot.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/browser-annotation-editor.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/browser-menu-button.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/browser-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/browser-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/chat-pull-requests.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/chat-sidebar.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 5
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/command-palette.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/composer-live-button.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/composer.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 5
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/context-breakdown.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/device-event-log-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/device-viewer.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/environment-overview.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/environment-panel-surface.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/environment-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 8
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/files-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 7
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/follow-through-chips.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/fork-summary-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/git-branch-picker.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/git-commit-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/git-push-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/grabbed-element-chip.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/html-artifact-frame.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/link-open-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/mcp-app-frame.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/message-list.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/model-list-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/onboarding-get-started.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/remote-pairing-request-sheet.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/review-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/scheduled-task-editor.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/scheduled-tasks-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/agent-slider-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/aiden-mcp-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/approval-rules-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/bot-computers-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/builtin-provider-editor.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/computer-use-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/image-generation-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/mcp-mac-app-setup.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/mcp-preset-setup.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/mcp-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 5
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/peer-add-device-sheet.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/peer-hosts-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/provider-connector-key-sharing.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/provider-editor.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/remote-access-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/scheduled-tasks-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/simulator-ssh-hosts.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/skills-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/subagent-agent-detail-sheet.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/subagent-watchdog-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/tts-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/web-page-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/settings/web-search-settings.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/sidebar/inbox-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/sidebar/sidebar-modals.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/streaming-markdown-reveal.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/subagent-composer-pill.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/subagent-helper-chat.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/subagent-roster.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/subagents-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/terminal-drawer.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/ui-core.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/ui-split-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/usage-data.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/workspace-picker.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/components/workspace-settings-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/app-adopt.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/app-frame-menus.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/app-route-picker.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/app-tokens.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/component-card-picker.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-app-chip.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-app-logs.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-app-sheets.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-board-client.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-comments.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-drawing.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-inspect.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-layout.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-shell.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-side-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/design-tweaks-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/kept-measures.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/nodes/app-node.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/nodes/component-node.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/nodes/format-bar.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/nodes/page-text-bar.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/nodes/styles-node.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/styles-frame-data.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/use-design-canvas.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/design/use-design-view.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/images/use-gallery.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/images/use-workflow-controller.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/images/viewer/viewer-panel.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/images/viewer/viewer-stage.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/images/workflow-editor.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/app-capabilities.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/command-system.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/hosts/use-peer-host-sidebar.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/hosts/use-remote-bot-session.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/reorder-draft.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/second-clock.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-approval-status-line.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-collapsible-body.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-delayed-flag.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-device-stream.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-model-selection.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-presence.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-row-selection.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-spending-status.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-usage-limit-wait.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/use-workspace-artifacts.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/lib/window-chrome.ts",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-advanced.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 5
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-chat-pane.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-model-picker.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-open-work-page.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-panel-context.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-panel-files.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 5
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-panel-header.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-panel-overview.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-peers.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-routine-models.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-spending-section.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-status-line.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/bots/bot-workbench.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/chat-layout.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 2
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/chat-pane.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 4
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/peer-project-clone-dialog.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/profile-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/remote-bot-chat-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/remote-chat-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/remote-new-chat-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 5
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/main/root-view.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/pill/live-transcript-tail.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/quick-chat/floating-chat-app.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 3
+  },
+  {
+    "rule": "no-unreasoned-state-sync",
+    "file": "renderer/quick-chat/floating-composer.tsx",
+    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
+    "max": 1
+  }
 ]

@@ -1,25 +1,28 @@
-/* global URL */
-
-import {
-  existsSync,
-  globSync,
-  readdirSync,
-  readFileSync,
-} from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { AREA_NAMES } from "./ci-changes.mjs";
+import { PROJECT_ROOT } from "./ci-project-root.mjs";
+import {
+  isDarwinDivergentUnitTest,
+  unitTestHasDarwinPlatformBranch,
+  unitTestHasLinuxPlatformBranch,
+} from "./ci-related-tests.mjs";
 
-export const PROJECT_ROOT = fileURLToPath(new URL("../", import.meta.url));
+export { PROJECT_ROOT };
 const PACKAGE_JSON_PATH = path.join(PROJECT_ROOT, "package.json");
 const REGISTRY_JSON_PATH = path.join(PROJECT_ROOT, "scripts/ci-test-registry.json");
 const WORKFLOWS_PATH = path.join(PROJECT_ROOT, ".github/workflows");
 const TEST_FILE_PATTERN = /\.test\.(?:cjs|mjs|js|ts|tsx)$/u;
+const SMOKE_SCRIPT_PATTERN = /-smoke\.(?:cjs|mjs|js|ts|tsx)$/u;
+const VALID_WORKFLOW_PLATFORMS = new Set(["darwin", "linux"]);
+// `mac-e2e` is a ci.yml change output; `release` is the release workflow gate.
+const VALID_WORKFLOW_AREAS = new Set([...AREA_NAMES, "mac-e2e", "release"]);
 // Every test file under these roots must run in CI or be allowlisted as manual.
 // packages/cli/tests, native/*/Package.swift, and ios/AidenOnTheGoUITests are
 // audited by their dedicated manifest parsers below; tests/ holds Playwright specs.
-const DISCOVERY_ROOTS = ["main", "renderer", "scripts"];
+const DISCOVERY_ROOTS = ["main", "renderer", "scripts", "services"];
 // `npm test` runs the registry through scripts/run-ci-tests.mjs. The serial
 // npm graph stays the place new test files are registered, and the registry
 // must assign every file it reaches.
@@ -52,6 +55,7 @@ const COVERED_ALIAS_HELPER_SCRIPTS = new Set([
   "build:subagent-shell-runner",
   "build:vcc",
   "build:visual-viewer",
+  "build:workflow-script-host",
   "build:worktree-file-io",
   "build:worktree-remover",
   "type-check:e2e",
@@ -89,8 +93,29 @@ export function discoverTestFiles(root = PROJECT_ROOT) {
     if (!existsSync(absolute)) continue;
     for (const entry of readdirSync(absolute, { recursive: true, withFileTypes: true })) {
       if (!entry.isFile() || !TEST_FILE_PATTERN.test(entry.name)) continue;
-      const file = path.relative(root, path.join(entry.parentPath, entry.name)).replaceAll(path.sep, "/");
+      const file = path
+        .relative(root, path.join(entry.parentPath, entry.name))
+        .replaceAll(path.sep, "/");
       if (file.split("/").includes("node_modules")) continue;
+      files.push(file);
+    }
+  }
+  return files.sort();
+}
+
+/** Lists repository-relative standalone smoke scripts on disk under the discovery roots. */
+export function discoverSmokeScripts(root = PROJECT_ROOT) {
+  const files = [];
+  for (const directory of DISCOVERY_ROOTS) {
+    const absolute = path.join(root, directory);
+    if (!existsSync(absolute)) continue;
+    for (const entry of readdirSync(absolute, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !SMOKE_SCRIPT_PATTERN.test(entry.name)) continue;
+      const file = path
+        .relative(root, path.join(entry.parentPath, entry.name))
+        .replaceAll(path.sep, "/");
+      const segments = file.split("/");
+      if (segments.includes("node_modules") || segments.includes("fixtures")) continue;
       files.push(file);
     }
   }
@@ -104,7 +129,9 @@ export function discoverCliTestFiles(root = PROJECT_ROOT) {
   const files = [];
   for (const entry of readdirSync(testsDirectory, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !TEST_FILE_PATTERN.test(entry.name)) continue;
-    const file = path.relative(root, path.join(entry.parentPath, entry.name)).replaceAll(path.sep, "/");
+    const file = path
+      .relative(root, path.join(entry.parentPath, entry.name))
+      .replaceAll(path.sep, "/");
     const segments = file.split("/");
     if (segments.includes("node_modules") || segments.includes("fixtures")) continue;
     files.push(file);
@@ -369,7 +396,8 @@ export function parseSwiftPackageManifest(source, packagePath) {
       tokens[index + 2]?.value === "["
     ) {
       const closeProducts = findMatchingDelimiter(tokens, index + 2, "[", "]");
-      if (closeProducts === -1) throw new Error(`Unterminated products array in ${packagePath}/Package.swift`);
+      if (closeProducts === -1)
+        throw new Error(`Unterminated products array in ${packagePath}/Package.swift`);
       let depth = 0;
       for (let cursor = index + 3; cursor < closeProducts; cursor += 1) {
         const current = tokens[cursor];
@@ -386,7 +414,8 @@ export function parseSwiftPackageManifest(source, packagePath) {
           tokens[cursor + 2]?.value === "("
         ) {
           const closeCall = findMatchingDelimiter(tokens, cursor + 2, "(", ")");
-          if (closeCall === -1) throw new Error(`Unterminated product declaration in ${packagePath}/Package.swift`);
+          if (closeCall === -1)
+            throw new Error(`Unterminated product declaration in ${packagePath}/Package.swift`);
           const productName = extractLabeledName(tokens, cursor + 3, closeCall);
           const mappedTargets = [];
           let argDepth = 0;
@@ -432,7 +461,8 @@ export function parseSwiftPackageManifest(source, packagePath) {
       tokens[index + 2]?.value === "["
     ) {
       const closeTargets = findMatchingDelimiter(tokens, index + 2, "[", "]");
-      if (closeTargets === -1) throw new Error(`Unterminated targets array in ${packagePath}/Package.swift`);
+      if (closeTargets === -1)
+        throw new Error(`Unterminated targets array in ${packagePath}/Package.swift`);
       let depth = 0;
       for (let cursor = index + 3; cursor < closeTargets; cursor += 1) {
         const current = tokens[cursor];
@@ -450,13 +480,18 @@ export function parseSwiftPackageManifest(source, packagePath) {
         ) {
           const kind = tokens[cursor + 1].value;
           const closeCall = findMatchingDelimiter(tokens, cursor + 2, "(", ")");
-          if (closeCall === -1) throw new Error(`Unterminated target declaration in ${packagePath}/Package.swift`);
+          if (closeCall === -1)
+            throw new Error(`Unterminated target declaration in ${packagePath}/Package.swift`);
           if (!SWIFT_TARGET_KINDS.has(kind)) {
-            throw new Error(`Unsupported Swift target kind '.${kind}' in ${packagePath}/Package.swift; update CI registry parser`);
+            throw new Error(
+              `Unsupported Swift target kind '.${kind}' in ${packagePath}/Package.swift; update CI registry parser`,
+            );
           }
           const name = extractLabeledName(tokens, cursor + 3, closeCall);
           if (!name) {
-            throw new Error(`Swift .${kind} in ${packagePath}/Package.swift is missing a string literal name`);
+            throw new Error(
+              `Swift .${kind} in ${packagePath}/Package.swift is missing a string literal name`,
+            );
           }
           const dependencies = extractSwiftDependencies(tokens, cursor + 3, closeCall);
           targets.push({ kind, name, dependencies });
@@ -510,7 +545,8 @@ function testFuncsInBody(tokens, openBraceIndex, closeBraceIndex) {
     const token = tokens[cursor];
     if (token.type === "punct" && token.value === "{") braceDepth += 1;
     else if (token.type === "punct" && token.value === "}") braceDepth -= 1;
-    else if (braceDepth === 0 && isZeroArgTestFunc(tokens, cursor)) names.push(tokens[cursor + 1].value);
+    else if (braceDepth === 0 && isZeroArgTestFunc(tokens, cursor))
+      names.push(tokens[cursor + 1].value);
   }
   return names;
 }
@@ -534,7 +570,11 @@ export function parseIosUiTestSources(sources) {
   for (const tokens of tokenizedSources) {
     for (let index = 0; index < tokens.length; index += 1) {
       const token = tokens[index];
-      if (token.type === "ident" && (token.value === "class" || token.value === "extension") && tokens[index + 1]?.type === "ident") {
+      if (
+        token.type === "ident" &&
+        (token.value === "class" || token.value === "extension") &&
+        tokens[index + 1]?.type === "ident"
+      ) {
         const kind = token.value;
         const typeName = tokens[index + 1].value;
         let openBrace = -1;
@@ -569,7 +609,9 @@ export function parseIosUiTestSources(sources) {
     grew = false;
     for (const [typeName, { supertypes }] of declarations) {
       if (classes.has(typeName)) continue;
-      if (supertypes.some((name) => name === "XCTestCase" || (name !== typeName && classes.has(name)))) {
+      if (
+        supertypes.some((name) => name === "XCTestCase" || (name !== typeName && classes.has(name)))
+      ) {
         classes.add(typeName);
         grew = true;
       }
@@ -712,7 +754,9 @@ function consumeEnvironmentAssignments(segment, scriptName) {
       assignments.length === 1 &&
       assignments[0] === "CARGO_TARGET_DIR=../../build/computer-use-broker-test";
     if (!allowed) {
-      throw new Error(`${scriptName} uses unregistered environment assignments: ${assignments.join(" ")}`);
+      throw new Error(
+        `${scriptName} uses unregistered environment assignments: ${assignments.join(" ")}`,
+      );
     }
   }
   return index;
@@ -720,9 +764,7 @@ function consumeEnvironmentAssignments(segment, scriptName) {
 
 function expandTestPath(argument, scriptName, root = PROJECT_ROOT) {
   const hasGlob = /[*?{}[\]]/u.test(argument);
-  const matches = hasGlob
-    ? globSync(argument, { cwd: root, nodir: true })
-    : [argument];
+  const matches = hasGlob ? globSync(argument, { cwd: root, nodir: true }) : [argument];
   if (matches.length === 0) {
     throw new Error(`${scriptName} test path did not match any file: ${argument}`);
   }
@@ -763,6 +805,7 @@ function collectDirectTestFiles(segment, scriptName) {
       "cli:build": ["npm --prefix packages/cli run build"],
       "test:cli": [
         "npm --prefix packages/cli ci",
+        "npm --prefix packages/cli run lint",
         "npm --prefix packages/cli run type-check",
         "npm --prefix packages/cli test",
       ],
@@ -771,25 +814,38 @@ function collectDirectTestFiles(segment, scriptName) {
     throw new Error(`${scriptName} uses an unregistered npm command: ${npmCommand}`);
   }
   if (command === "cd") {
-    if (scriptName === "test:computer-use:native" && segment.slice(index).join(" ") === "cd native/computer-use-broker") {
+    if (
+      scriptName === "test:computer-use:native" &&
+      segment.slice(index).join(" ") === "cd native/computer-use-broker"
+    ) {
       return [];
     }
-    throw new Error(`${scriptName} uses an unregistered directory change: ${segment.slice(index).join(" ")}`);
+    throw new Error(
+      `${scriptName} uses an unregistered directory change: ${segment.slice(index).join(" ")}`,
+    );
   }
   if (command === "ruby") {
-    if (scriptName === "test:ios-release" && segment.slice(index).join(" ") === "ruby ios/ci/select_testflight_build_number_test.rb") {
+    if (
+      scriptName === "test:ios-release" &&
+      segment.slice(index).join(" ") === "ruby ios/ci/select_testflight_build_number_test.rb"
+    ) {
       return [];
     }
-    throw new Error(`${scriptName} uses an unregistered Ruby test command: ${segment.slice(index).join(" ")}`);
+    throw new Error(
+      `${scriptName} uses an unregistered Ruby test command: ${segment.slice(index).join(" ")}`,
+    );
   }
   if (command === "playwright") {
     if (
       scriptName === "test:generative-ui" &&
-      segment.slice(index).join(" ") === "playwright test --config=playwright.generative-ui.config.ts --fail-on-flaky-tests"
+      segment.slice(index).join(" ") ===
+        "playwright test --config=playwright.generative-ui.config.ts --fail-on-flaky-tests"
     ) {
       return [];
     }
-    throw new Error(`${scriptName} uses an unregistered Playwright command: ${segment.slice(index).join(" ")}`);
+    throw new Error(
+      `${scriptName} uses an unregistered Playwright command: ${segment.slice(index).join(" ")}`,
+    );
   }
   if (command === "cargo") {
     const cargoCommand = segment.slice(index).join(" ");
@@ -798,7 +854,10 @@ function collectDirectTestFiles(segment, scriptName) {
       "test --locked",
       "clippy --locked --all-targets -- -D warnings",
     ]);
-    if (scriptName === "test:computer-use:native" && allowed.has(cargoCommand.replace(/^cargo /u, ""))) {
+    if (
+      scriptName === "test:computer-use:native" &&
+      allowed.has(cargoCommand.replace(/^cargo /u, ""))
+    ) {
       return [];
     }
     throw new Error(`${scriptName} uses an unregistered Cargo command: ${cargoCommand}`);
@@ -807,7 +866,8 @@ function collectDirectTestFiles(segment, scriptName) {
     const buildCommand = segment.slice(index).join(" ");
     if (
       scriptName === "build:vcc" &&
-      buildCommand === "esbuild main/services/pi-vcc/worker.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=build/main/pi-vcc-worker.js"
+      buildCommand ===
+        "esbuild main/services/pi-vcc/worker.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=build/main/pi-vcc-worker.js"
     ) {
       return [];
     }
@@ -815,13 +875,18 @@ function collectDirectTestFiles(segment, scriptName) {
   }
   if (command === "vite") {
     const buildCommand = segment.slice(index).join(" ");
-    if (scriptName === "build:visual-viewer" && buildCommand === "vite build --config vite.visual-viewer.config.ts") {
+    if (
+      scriptName === "build:visual-viewer" &&
+      buildCommand === "vite build --config vite.visual-viewer.config.ts"
+    ) {
       return [];
     }
     throw new Error(`${scriptName} uses an unregistered Vite command: ${buildCommand}`);
   }
   if (command !== "tsx" && command !== "node") {
-    throw new Error(`${scriptName} uses an unregistered test command: ${segment.slice(index).join(" ")}`);
+    throw new Error(
+      `${scriptName} uses an unregistered test command: ${segment.slice(index).join(" ")}`,
+    );
   }
   if (segment[index + 1] !== "--test") {
     const buildCommand = segment.slice(index).join(" ");
@@ -837,9 +902,7 @@ function collectDirectTestFiles(segment, scriptName) {
       "node scripts/build-subagent-shell-runner.mjs",
       "node scripts/build-subagent-shell-runner.mjs --test",
       "node scripts/build-workflow-script-host.mjs",
-      "node scripts/build-bot-inbox-writer.mjs",
       "node scripts/build-lease-flock.mjs",
-      "node scripts/build-bot-inbox-writer.mjs --test",
       // Linux-only helpers built by test:linux-native, which a workflow runs.
       "node scripts/build-global-shortcuts-portal.mjs",
       "node scripts/build-secret-service-authority.mjs",
@@ -918,7 +981,12 @@ export function collectSourceTests({
       } else {
         for (const file of collectDirectTestFiles(segment, scriptName)) files.add(file);
         const direct = segment.slice(index);
-        if ((direct[0] === "node" && direct[1] !== "--test") || direct[0] === "esbuild" || direct[0] === "vite") builds.push(direct);
+        if (
+          (direct[0] === "node" && direct[1] !== "--test") ||
+          direct[0] === "esbuild" ||
+          direct[0] === "vite"
+        )
+          builds.push(direct);
       }
     }
     filesByScript.set(scriptName, files);
@@ -926,7 +994,8 @@ export function collectSourceTests({
 
   for (const sourceScript of sourceNames) {
     visit(sourceScript, true);
-    if (!sourceScript.startsWith("pre") && !sourceScript.startsWith("post")) visit(`post${sourceScript}`, false);
+    if (!sourceScript.startsWith("pre") && !sourceScript.startsWith("post"))
+      visit(`post${sourceScript}`, false);
   }
   const files = new Map();
   for (const [scriptName, scriptFiles] of filesByScript) {
@@ -1043,7 +1112,14 @@ function tokenizeActionsExpression(source) {
       continue;
     }
     const two = source.slice(i, i + 2);
-    if (two === "&&" || two === "||" || two === "==" || two === "!=" || two === "<=" || two === ">=") {
+    if (
+      two === "&&" ||
+      two === "||" ||
+      two === "==" ||
+      two === "!=" ||
+      two === "<=" ||
+      two === ">="
+    ) {
       tokens.push({ type: "op", value: two });
       i += 2;
       continue;
@@ -1177,17 +1253,19 @@ function evaluateStaticActionsExpression(condition, { assumePassingStatus = true
 
   const parseRelational = () => {
     let left = parseUnary();
-    while (peek()?.type === "op" && (peek().value === "<" || peek().value === "<=" || peek().value === ">" || peek().value === ">=")) {
+    while (
+      peek()?.type === "op" &&
+      (peek().value === "<" ||
+        peek().value === "<=" ||
+        peek().value === ">" ||
+        peek().value === ">=")
+    ) {
       const op = consume().value;
       const right = parseUnary();
       if (left.known && right.known) {
         const a = toActionsNumber(left.value);
         const b = toActionsNumber(right.value);
-        const result =
-          op === "<" ? a < b :
-          op === "<=" ? a <= b :
-          op === ">" ? a > b :
-          a >= b;
+        const result = op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : a >= b;
         left = { known: true, value: result };
       } else {
         left = { known: false };
@@ -1448,11 +1526,7 @@ function extractWorkflowShellSegments(runSource) {
     }
 
     const baseUnconditional =
-      controlDepth === 0 &&
-      parenDepth === 0 &&
-      braceDepth === 0 &&
-      !terminated &&
-      !errexitDisabled;
+      controlDepth === 0 && parenDepth === 0 && braceDepth === 0 && !terminated && !errexitDisabled;
 
     if (current.length > 0) {
       listSegments.push({
@@ -1732,19 +1806,96 @@ function extractNpmRunScriptName(tokens) {
   return scriptName;
 }
 
+export function runnerLabelToPlatform(runner) {
+  if (typeof runner !== "string") return null;
+  const trimmed = runner.trim().toLowerCase();
+  if (trimmed.startsWith("macos-") || trimmed.startsWith("xcode-")) return "darwin";
+  if (trimmed.startsWith("ubuntu-") || trimmed.startsWith("linux")) return "linux";
+  return null;
+}
+
+function extractJobPlatforms(job) {
+  const platforms = new Set();
+  const rawRunsOn = job?.["runs-on"];
+  const runners = Array.isArray(rawRunsOn) ? rawRunsOn : [rawRunsOn];
+  for (const runner of runners) {
+    if (typeof runner !== "string") continue;
+    const direct = runnerLabelToPlatform(runner);
+    if (direct) {
+      platforms.add(direct);
+      continue;
+    }
+    if (/\bmatrix\.runner\b/u.test(runner)) {
+      const matrix = job?.strategy?.matrix;
+      if (Array.isArray(matrix?.include)) {
+        for (const entry of matrix.include) {
+          const mapped = runnerLabelToPlatform(entry?.runner);
+          if (mapped) platforms.add(mapped);
+        }
+      }
+      if (Array.isArray(matrix?.runner)) {
+        for (const entry of matrix.runner) {
+          const mapped = runnerLabelToPlatform(entry);
+          if (mapped) platforms.add(mapped);
+        }
+      }
+    }
+    for (const literal of runner.matchAll(/['"](macos-[^'"]+|ubuntu-[^'"]+)['"]/giu)) {
+      const mapped = runnerLabelToPlatform(literal[1]);
+      if (mapped) platforms.add(mapped);
+    }
+  }
+  return platforms;
+}
+
+function extractInvocationAreas(parsedDoc, job, step) {
+  const areas = new Set();
+  const combinedIf = `${String(job?.if ?? "")}\n${String(step?.if ?? "")}`;
+  for (const match of combinedIf.matchAll(
+    /\bneeds\.changes\.outputs\.([a-z0-9-]+)\s*==\s*['"]true['"]/giu,
+  )) {
+    areas.add(match[1].toLowerCase());
+  }
+  if (areas.size === 0) {
+    const workflowName = String(parsedDoc?.name ?? "").trim();
+    if (/\bRELEASES_ENABLED\b/u.test(combinedIf) || workflowName === "Release desktop") {
+      areas.add("release");
+    } else if (workflowName === "Build Linux installers") {
+      areas.add("linux");
+    } else if (workflowName === "Build keyed server bundle") {
+      areas.add("cli");
+    } else {
+      areas.add("always");
+    }
+  }
+  return areas;
+}
+
 function collectInvokedWorkflowNpmScripts(workflowDocs) {
-  const invoked = new Set();
+  const invoked = new Map();
   for (const parsed of workflowDocs) {
     for (const job of Object.values(parsed?.jobs ?? {})) {
       if (isSkippedWorkflowCondition(job?.if) || isContinueOnErrorEnabled(job)) continue;
+      // Platform inference is job-wide: a step gated on runner.os still inherits
+      // every platform from its job. No workflowScript runs from such a step;
+      // narrow per step if one is added.
+      const jobPlatforms = extractJobPlatforms(job);
       for (const step of job?.steps ?? []) {
         if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
         if (typeof step?.run !== "string") continue;
+        const stepAreas = extractInvocationAreas(parsed, job, step);
         for (const segment of extractWorkflowShellSegments(step.run)) {
           if (!segment.unconditional) continue;
           const { index } = splitEnvironmentAssignments(segment.tokens);
           const scriptName = extractNpmRunScriptName(segment.tokens.slice(index));
-          if (scriptName) invoked.add(scriptName);
+          if (!scriptName) continue;
+          let info = invoked.get(scriptName);
+          if (!info) {
+            info = { platforms: new Set(), areas: new Set() };
+            invoked.set(scriptName, info);
+          }
+          for (const platform of jobPlatforms) info.platforms.add(platform);
+          for (const area of stepAreas) info.areas.add(area);
         }
       }
     }
@@ -1752,12 +1903,46 @@ function collectInvokedWorkflowNpmScripts(workflowDocs) {
   return invoked;
 }
 
+function extractDirectSmokeScript(segment, index, root) {
+  const executable = segment[index];
+  if (executable !== "node" && executable !== "tsx") return null;
+  if (segment[index + 1] === "--test") return null;
+  const flagsWithValue = new Set([
+    "--import",
+    "-r",
+    "--require",
+    "--loader",
+    "--conditions",
+    "-C",
+    "--tsconfig",
+  ]);
+  for (let i = index + 1; i < segment.length; i += 1) {
+    const token = segment[i];
+    if (token === "-e" || token === "--eval" || token === "-p" || token === "--print") {
+      return null;
+    }
+    if (flagsWithValue.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    const normalized = token.replace(/^\.\//u, "").replaceAll(path.sep, "/");
+    if (SMOKE_SCRIPT_PATTERN.test(normalized) && existsSync(path.join(root, normalized))) {
+      return normalized;
+    }
+    return null;
+  }
+  return null;
+}
+
 /**
  * Audits workflowScripts entries in scripts/ci-test-registry.json:
  * - Every entry must exist in root package.json and appear as an executed
  *   `npm run <script>` command in a non-failure workflow step.
- * - Any `tsx --test` / `node --test` segments reachable from workflowScripts
- *   contribute their files to `workflowFiles`.
+ * - Every entry must declare `platforms` and `areas` matching the parsed
+ *   workflow `runs-on` platforms and `if` gates.
+ * - Any `tsx --test` / `node --test` segments or direct smoke script runs
+ *   reachable from workflowScripts contribute their files to `workflowFiles`.
  * - Reachable `swift test`, `swift build`, and `node scripts/build-*.mjs --required`
  *   segments are returned so Swift manifest targets can be verified against
  *   workflow-invoked scripts.
@@ -1770,14 +1955,21 @@ function collectWorkflowScriptCoverage(
 ) {
   const entries = registry.workflowScripts ?? [];
   const declared = new Set();
+  const entriesByScript = new Map();
   for (const entry of entries) {
-    if (!entry || typeof entry.script !== "string" || typeof entry.reason !== "string" || entry.reason.trim().length === 0) {
+    if (
+      !entry ||
+      typeof entry.script !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
       throw new Error("Every workflow script entry needs a script and reason");
     }
     if (declared.has(entry.script)) {
       throw new Error(`Duplicate workflow script entry: ${entry.script}`);
     }
     declared.add(entry.script);
+    entriesByScript.set(entry.script, entry);
     if (typeof packageManifest.scripts?.[entry.script] !== "string") {
       throw new Error(`Workflow script is missing from package.json: ${entry.script}`);
     }
@@ -1786,18 +1978,71 @@ function collectWorkflowScriptCoverage(
     }
   }
 
+  for (const entry of entries) {
+    if (!Array.isArray(entry.platforms) || entry.platforms.length === 0) {
+      throw new Error(`Workflow script entry must declare non-empty platforms: ${entry.script}`);
+    }
+    const declaredPlatforms = new Set();
+    for (const platform of entry.platforms) {
+      if (typeof platform !== "string" || !VALID_WORKFLOW_PLATFORMS.has(platform)) {
+        throw new Error(
+          `Workflow script ${entry.script} declares invalid platform: ${JSON.stringify(platform)}`,
+        );
+      }
+      if (declaredPlatforms.has(platform)) {
+        throw new Error(`Workflow script ${entry.script} declares duplicate platform: ${platform}`);
+      }
+      declaredPlatforms.add(platform);
+    }
+    if (!Array.isArray(entry.areas) || entry.areas.length === 0) {
+      throw new Error(`Workflow script entry must declare non-empty areas: ${entry.script}`);
+    }
+    const declaredAreas = new Set();
+    for (const area of entry.areas) {
+      if (typeof area !== "string" || !VALID_WORKFLOW_AREAS.has(area)) {
+        throw new Error(
+          `Workflow script ${entry.script} declares invalid area: ${JSON.stringify(area)}`,
+        );
+      }
+      if (declaredAreas.has(area)) {
+        throw new Error(`Workflow script ${entry.script} declares duplicate area: ${area}`);
+      }
+      declaredAreas.add(area);
+    }
+    const observed = invokedWorkflowScripts.get(entry.script);
+    const expectedPlatforms = [...observed.platforms].sort();
+    const actualPlatforms = [...declaredPlatforms].sort();
+    if (!isDeepStrictEqual(actualPlatforms, expectedPlatforms)) {
+      throw new Error(
+        `Workflow script ${entry.script} platforms mismatch: declared=${JSON.stringify(actualPlatforms)}, observed=${JSON.stringify(expectedPlatforms)}`,
+      );
+    }
+    const expectedAreas = [...observed.areas].sort();
+    const actualAreas = [...declaredAreas].sort();
+    if (!isDeepStrictEqual(actualAreas, expectedAreas)) {
+      throw new Error(
+        `Workflow script ${entry.script} areas mismatch: declared=${JSON.stringify(actualAreas)}, observed=${JSON.stringify(expectedAreas)}`,
+      );
+    }
+  }
+
   const visited = new Set();
   const files = new Set();
+  const filesByScript = new Map();
+  const scriptsByFile = new Map();
   const segmentsByScript = new Map();
 
-  const visit = (scriptName, required) => {
-    if (visited.has(scriptName)) return;
+  const visit = (scriptName, required, active = new Set()) => {
+    if (filesByScript.has(scriptName)) return filesByScript.get(scriptName);
+    if (active.has(scriptName)) return new Set();
     const command = packageManifest.scripts?.[scriptName];
     if (typeof command !== "string") {
       if (required) throw new Error(`Referenced package script is missing: ${scriptName}`);
-      return;
+      return new Set();
     }
     visited.add(scriptName);
+    active.add(scriptName);
+    const scriptFiles = new Set();
     const segments = tokenizeScript(command, scriptName);
     segmentsByScript.set(scriptName, segments);
     for (const segment of segments) {
@@ -1812,9 +2057,13 @@ function collectWorkflowScriptCoverage(
         }
         const child = segment[index + 2];
         const preHook = `pre${child}`;
-        if (packageManifest.scripts?.[preHook] && !child.startsWith("pre")) visit(preHook, false);
-        visit(child, true);
-        if (!child.startsWith("pre") && !child.startsWith("post")) visit(`post${child}`, false);
+        if (packageManifest.scripts?.[preHook] && !child.startsWith("pre")) {
+          for (const file of visit(preHook, false, active)) scriptFiles.add(file);
+        }
+        for (const file of visit(child, true, active)) scriptFiles.add(file);
+        if (!child.startsWith("pre") && !child.startsWith("post")) {
+          for (const file of visit(`post${child}`, false, active)) scriptFiles.add(file);
+        }
         continue;
       }
       if ((executable === "tsx" || executable === "node") && segment[index + 1] === "--test") {
@@ -1828,22 +2077,47 @@ function collectWorkflowScriptCoverage(
         if (directFiles.length === 0) {
           throw new Error(`${scriptName} has a test runner command without test files`);
         }
-        for (const file of directFiles) files.add(file);
+        for (const file of directFiles) scriptFiles.add(file);
+        continue;
+      }
+      const smokeScript = extractDirectSmokeScript(segment, index, root);
+      if (smokeScript) {
+        scriptFiles.add(smokeScript);
       }
     }
+    active.delete(scriptName);
+    filesByScript.set(scriptName, scriptFiles);
+    return scriptFiles;
   };
 
   for (const entry of entries) {
+    const entryFiles = new Set();
     const preHook = `pre${entry.script}`;
-    if (packageManifest.scripts?.[preHook] && !entry.script.startsWith("pre")) visit(preHook, false);
-    visit(entry.script, true);
-    if (!entry.script.startsWith("pre") && !entry.script.startsWith("post")) visit(`post${entry.script}`, false);
+    if (packageManifest.scripts?.[preHook] && !entry.script.startsWith("pre")) {
+      for (const file of visit(preHook, false)) entryFiles.add(file);
+    }
+    for (const file of visit(entry.script, true)) entryFiles.add(file);
+    if (!entry.script.startsWith("pre") && !entry.script.startsWith("post")) {
+      for (const file of visit(`post${entry.script}`, false)) entryFiles.add(file);
+    }
+    for (const file of entryFiles) {
+      files.add(file);
+      let owners = scriptsByFile.get(file);
+      if (!owners) {
+        owners = new Set();
+        scriptsByFile.set(file, owners);
+      }
+      owners.add(entry.script);
+    }
   }
 
   return {
     declaredScripts: declared,
+    entriesByScript,
     visitedScripts: visited,
     files,
+    filesByScript,
+    scriptsByFile,
     segmentsByScript,
   };
 }
@@ -1891,13 +2165,17 @@ function invokesSharedSwiftHelperBuild(scriptSource) {
 }
 
 function parseSwiftHelperBuildScript(scriptSource, scriptPath) {
-  const packageJoin = scriptSource.match(/packagePath\s*=\s*path\.join\(\s*projectRoot\s*,\s*["']native["']\s*,\s*["']([^"']+)["']\s*\)/u);
+  const packageJoin = scriptSource.match(
+    /packagePath\s*=\s*path\.join\(\s*projectRoot\s*,\s*["']native["']\s*,\s*["']([^"']+)["']\s*\)/u,
+  );
   const directPackage = scriptSource.match(/--package-path["']?\s*,\s*["']([^"']+)["']/u);
-  const packagePath = packageJoin ? `native/${packageJoin[1]}` : directPackage?.[1] ?? null;
+  const packagePath = packageJoin ? `native/${packageJoin[1]}` : (directPackage?.[1] ?? null);
   const productConst = scriptSource.match(/const\s+product\s*=\s*["']([^"']+)["']/u);
   const targetConst = scriptSource.match(/const\s+target\s*=\s*["']([^"']+)["']/u);
   if (!packagePath || (!productConst && !targetConst)) {
-    throw new Error(`Unable to determine Swift packagePath and product/target in helper script: ${scriptPath}`);
+    throw new Error(
+      `Unable to determine Swift packagePath and product/target in helper script: ${scriptPath}`,
+    );
   }
   return {
     packagePath: packagePath.replaceAll("\\", "/"),
@@ -1932,10 +2210,7 @@ function validateSwiftPackages({
     for (const segment of segments) {
       const { index } = splitEnvironmentAssignments(segment);
       let tokens = segment.slice(index);
-      if (
-        tokens[0] === "node" &&
-        tokens[1] === "scripts/run-with-apple-developer-tools.mjs"
-      ) {
+      if (tokens[0] === "node" && tokens[1] === "scripts/run-with-apple-developer-tools.mjs") {
         tokens = tokens.slice(2);
       }
       if (tokens[0] === "xcrun") {
@@ -1985,7 +2260,9 @@ function validateSwiftPackages({
         const helperRelPath = tokens[1];
         const helperSource =
           helperScriptSources?.[helperRelPath] ??
-          (existsSync(path.join(root, helperRelPath)) ? readFileSync(path.join(root, helperRelPath), "utf8") : null);
+          (existsSync(path.join(root, helperRelPath))
+            ? readFileSync(path.join(root, helperRelPath), "utf8")
+            : null);
         if (
           typeof helperSource === "string" &&
           (helperSource.includes('"swift"') ||
@@ -2024,7 +2301,10 @@ function validateSwiftPackages({
       if (target.kind === "testTarget") {
         const covered = Boolean(
           testRecord &&
-          (testRecord.unfiltered || [...testRecord.filters].some((pattern) => pattern === target.name || target.name.includes(pattern))),
+          (testRecord.unfiltered ||
+            [...testRecord.filters].some(
+              (pattern) => pattern === target.name || target.name.includes(pattern),
+            )),
         );
         if (covered) directlyCovered.add(target.name);
       } else if (target.kind === "executableTarget") {
@@ -2052,24 +2332,35 @@ function validateSwiftPackages({
 
   const manualSwift = new Set();
   for (const entry of registry.manualSwiftTargets ?? []) {
-    if (!entry || typeof entry.target !== "string" || typeof entry.reason !== "string" || entry.reason.trim().length === 0) {
+    if (
+      !entry ||
+      typeof entry.target !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
       throw new Error("Every manualSwiftTargets entry needs a target and reason");
     }
     if (manualSwift.has(entry.target)) {
       throw new Error(`Duplicate manual Swift target: ${entry.target}`);
     }
     if (!allTargets.has(entry.target)) {
-      throw new Error(`Manual Swift target allowlist references an unknown target: ${entry.target}`);
+      throw new Error(
+        `Manual Swift target allowlist references an unknown target: ${entry.target}`,
+      );
     }
     manualSwift.add(entry.target);
   }
 
   const staleSwift = [...manualSwift].filter((target) => coveredTargets.has(target)).sort();
   if (staleSwift.length > 0) {
-    throw new Error(`Manual Swift target allowlist names targets CI already runs: ${JSON.stringify(staleSwift)}`);
+    throw new Error(
+      `Manual Swift target allowlist names targets CI already runs: ${JSON.stringify(staleSwift)}`,
+    );
   }
 
-  const unwiredSwift = [...allTargets].filter((target) => !coveredTargets.has(target) && !manualSwift.has(target)).sort();
+  const unwiredSwift = [...allTargets]
+    .filter((target) => !coveredTargets.has(target) && !manualSwift.has(target))
+    .sort();
   if (unwiredSwift.length > 0) {
     throw new Error(
       `Swift package targets never run in CI: ${JSON.stringify(unwiredSwift)}; wire a workflow-invoked build/test npm script or allowlist under "manualSwiftTargets" with a reason`,
@@ -2097,16 +2388,21 @@ function collectJobIosUiTests(job, discoveredIosUi, { allowJobContinueOnError = 
       if (tokens[0] !== "xcodebuild") continue;
       if (tokens.includes("-skip-testing:AidenOnTheGoUITests")) continue;
       for (const arg of tokens.slice(1)) {
-        const match = /^-only-testing:AidenOnTheGoUITests\/([A-Za-z0-9_]+)(?:\/([A-Za-z0-9_]+))?$/u.exec(arg);
+        const match =
+          /^-only-testing:AidenOnTheGoUITests\/([A-Za-z0-9_]+)(?:\/([A-Za-z0-9_]+))?$/u.exec(arg);
         if (!match) continue;
         const [, className, methodName] = match;
         if (!knownClasses.has(className)) {
-          throw new Error(`Workflow -only-testing references unknown iOS UI test class: ${className}`);
+          throw new Error(
+            `Workflow -only-testing references unknown iOS UI test class: ${className}`,
+          );
         }
         if (methodName) {
           const testId = `${className}/${methodName}`;
           if (!knownTests.has(testId)) {
-            throw new Error(`Workflow -only-testing references unknown iOS UI test method: ${testId}`);
+            throw new Error(
+              `Workflow -only-testing references unknown iOS UI test method: ${testId}`,
+            );
           }
           covered.add(testId);
         } else {
@@ -2135,7 +2431,9 @@ function collectWorkflowIosUiTests(workflowDocs, discoveredIosUi) {
   }
 
   if (!iosCovered || !ios27Covered) {
-    throw new Error('Workflows must define both "ios" and "ios-27" jobs to run iOS simulator UI tests');
+    throw new Error(
+      'Workflows must define both "ios" and "ios-27" jobs to run iOS simulator UI tests',
+    );
   }
 
   const iosList = [...iosCovered].sort();
@@ -2159,7 +2457,12 @@ function validateIosUiTests({ discoveredIosUi, workflowDocs, registry }) {
   const seenManualEntries = new Set();
   const manualMethodMap = new Map();
   for (const entry of registry.manualIosUiTests ?? []) {
-    if (!entry || typeof entry.test !== "string" || typeof entry.reason !== "string" || entry.reason.trim().length === 0) {
+    if (
+      !entry ||
+      typeof entry.test !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
       throw new Error("Every manualIosUiTests entry needs a test and reason");
     }
     if (seenManualEntries.has(entry.test)) {
@@ -2169,7 +2472,9 @@ function validateIosUiTests({ discoveredIosUi, workflowDocs, registry }) {
 
     if (entry.test.includes("/")) {
       if (!knownTests.has(entry.test)) {
-        throw new Error(`Manual iOS UI test allowlist references a missing test method: ${entry.test}`);
+        throw new Error(
+          `Manual iOS UI test allowlist references a missing test method: ${entry.test}`,
+        );
       }
       if (manualMethodMap.has(entry.test)) {
         throw new Error(`Duplicate manual iOS UI test coverage: ${entry.test}`);
@@ -2177,9 +2482,13 @@ function validateIosUiTests({ discoveredIosUi, workflowDocs, registry }) {
       manualMethodMap.set(entry.test, entry.test);
     } else {
       if (!knownClasses.has(entry.test)) {
-        throw new Error(`Manual iOS UI test allowlist references a missing test class: ${entry.test}`);
+        throw new Error(
+          `Manual iOS UI test allowlist references a missing test class: ${entry.test}`,
+        );
       }
-      const classMethods = discoveredIosUi.tests.filter((testId) => testId.startsWith(`${entry.test}/`));
+      const classMethods = discoveredIosUi.tests.filter((testId) =>
+        testId.startsWith(`${entry.test}/`),
+      );
       if (classMethods.length === 0) {
         throw new Error(`Manual iOS UI test class has no test methods: ${entry.test}`);
       }
@@ -2192,13 +2501,17 @@ function validateIosUiTests({ discoveredIosUi, workflowDocs, registry }) {
     }
   }
 
-  const staleManual = [...new Set(
-    [...manualMethodMap.entries()]
-      .filter(([methodId]) => workflowCovered.has(methodId))
-      .map(([, declaredEntry]) => declaredEntry),
-  )].sort();
+  const staleManual = [
+    ...new Set(
+      [...manualMethodMap.entries()]
+        .filter(([methodId]) => workflowCovered.has(methodId))
+        .map(([, declaredEntry]) => declaredEntry),
+    ),
+  ].sort();
   if (staleManual.length > 0) {
-    throw new Error(`Manual iOS UI test allowlist names tests CI already runs: ${JSON.stringify(staleManual)}`);
+    throw new Error(
+      `Manual iOS UI test allowlist names tests CI already runs: ${JSON.stringify(staleManual)}`,
+    );
   }
 
   const unrun = discoveredIosUi.tests
@@ -2261,9 +2574,9 @@ function isCliDistCommand(tokens) {
   const parsed = parseNpmCommandWithPrefix(tokens);
   return Boolean(
     parsed &&
-      parsed.prefix === "packages/cli" &&
-      (parsed.rest[0] === "run" || parsed.rest[0] === "run-script") &&
-      parsed.rest[1] === "build:dist",
+    parsed.prefix === "packages/cli" &&
+    (parsed.rest[0] === "run" || parsed.rest[0] === "run-script") &&
+    parsed.rest[1] === "build:dist",
   );
 }
 
@@ -2272,10 +2585,10 @@ function isCliBuildCommand(tokens) {
   const parsed = parseNpmCommandWithPrefix(tokens);
   return Boolean(
     parsed &&
-      parsed.prefix === "packages/cli" &&
-      (parsed.rest[0] === "run" || parsed.rest[0] === "run-script") &&
-      parsed.rest[1] === "build" &&
-      (parsed.rest.length === 2 || parsed.rest[2] === "--"),
+    parsed.prefix === "packages/cli" &&
+    (parsed.rest[0] === "run" || parsed.rest[0] === "run-script") &&
+    parsed.rest[1] === "build" &&
+    (parsed.rest.length === 2 || parsed.rest[2] === "--"),
   );
 }
 
@@ -2303,10 +2616,14 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
   for (const segment of tokenizeScript(testCommand, "packages/cli:test")) {
     const { assignments, index } = splitEnvironmentAssignments(segment);
     if (assignments.length > 0) {
-      throw new Error(`packages/cli test script uses unregistered environment assignments: ${assignments.join(" ")}`);
+      throw new Error(
+        `packages/cli test script uses unregistered environment assignments: ${assignments.join(" ")}`,
+      );
     }
     if (segment[index] !== "node" || segment[index + 1] !== "--test") {
-      throw new Error(`packages/cli test script uses an unregistered command: ${segment.slice(index).join(" ")}`);
+      throw new Error(
+        `packages/cli test script uses an unregistered command: ${segment.slice(index).join(" ")}`,
+      );
     }
     for (const arg of segment.slice(index + 2)) {
       if (arg.startsWith("--")) {
@@ -2314,7 +2631,9 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
       }
       const normalized = path.posix.normalize(`packages/cli/${arg.replaceAll("\\", "/")}`);
       if (!TEST_FILE_PATTERN.test(normalized) || !discoveredSet.has(normalized)) {
-        throw new Error(`packages/cli test script references a missing or unsupported test file: ${arg}`);
+        throw new Error(
+          `packages/cli test script references a missing or unsupported test file: ${arg}`,
+        );
       }
       configuredFiles.add(normalized);
     }
@@ -2349,7 +2668,8 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
       }
 
       const distStepIndex = steps.findIndex((step) => stepContainsCommand(step, isCliDistCommand));
-      const upperBound = distStepIndex !== -1 && distStepIndex < packStepIndex ? distStepIndex : packStepIndex;
+      const upperBound =
+        distStepIndex !== -1 && distStepIndex < packStepIndex ? distStepIndex : packStepIndex;
 
       let keylessBuilt = false;
       let cliTestedBeforePack = false;
@@ -2357,8 +2677,7 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
         Boolean(parsed?.env && Object.hasOwn(parsed.env, "AIDEN_POSTHOG_PROJECT_KEY")) ||
         Boolean(job?.env && Object.hasOwn(job.env, "AIDEN_POSTHOG_PROJECT_KEY"));
       const jobHasDistFlag =
-        parsed?.env?.AIDEN_DISTRIBUTION_BUILD === "1" ||
-        job?.env?.AIDEN_DISTRIBUTION_BUILD === "1";
+        parsed?.env?.AIDEN_DISTRIBUTION_BUILD === "1" || job?.env?.AIDEN_DISTRIBUTION_BUILD === "1";
 
       for (let stepIndex = 0; stepIndex < upperBound; stepIndex += 1) {
         const step = steps[stepIndex];
@@ -2384,7 +2703,15 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
             continue;
           }
           if (tokens[0] === "export") {
-            if (tokens.slice(1).some((item) => item === "AIDEN_POSTHOG_PROJECT_KEY" || item.startsWith("AIDEN_POSTHOG_PROJECT_KEY="))) {
+            if (
+              tokens
+                .slice(1)
+                .some(
+                  (item) =>
+                    item === "AIDEN_POSTHOG_PROJECT_KEY" ||
+                    item.startsWith("AIDEN_POSTHOG_PROJECT_KEY="),
+                )
+            ) {
               stepExportsPosthogKey = true;
             }
             if (tokens.slice(1).includes("AIDEN_DISTRIBUTION_BUILD=1")) {
@@ -2455,14 +2782,18 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
   return [...configuredFiles].sort();
 }
 
-function isCoveredScriptAlias(scriptName, {
-  packageManifest,
-  laneNames,
-  coveredTestFiles,
-  coveredScripts,
-  workflowScripts,
-  root = PROJECT_ROOT,
-}, visiting = new Set()) {
+function isCoveredScriptAlias(
+  scriptName,
+  {
+    packageManifest,
+    laneNames,
+    coveredTestFiles,
+    coveredScripts,
+    workflowScripts,
+    root = PROJECT_ROOT,
+  },
+  visiting = new Set(),
+) {
   if (visiting.has(scriptName)) return false;
   const command = packageManifest.scripts?.[scriptName];
   if (typeof command !== "string" || command.trim().length === 0) return false;
@@ -2607,14 +2938,24 @@ function validateRootManifestScripts({
 
   const manualScripts = new Set();
   for (const entry of registry.manualScripts ?? []) {
-    if (!entry || typeof entry.script !== "string" || typeof entry.reason !== "string" || entry.reason.trim().length === 0) {
+    if (
+      !entry ||
+      typeof entry.script !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
       throw new Error("Every manualScripts entry needs a script and reason");
     }
     if (manualScripts.has(entry.script)) {
       throw new Error(`Duplicate manual script entry: ${entry.script}`);
     }
-    if (!(entry.script === "build:native" || entry.script.startsWith("test:")) || typeof packageManifest.scripts?.[entry.script] !== "string") {
-      throw new Error(`Manual script allowlist references a missing or unsupported package script: ${entry.script}`);
+    if (
+      !(entry.script === "build:native" || entry.script.startsWith("test:")) ||
+      typeof packageManifest.scripts?.[entry.script] !== "string"
+    ) {
+      throw new Error(
+        `Manual script allowlist references a missing or unsupported package script: ${entry.script}`,
+      );
     }
     manualScripts.add(entry.script);
   }
@@ -2629,21 +2970,25 @@ function validateRootManifestScripts({
   };
 
   const staleManualScripts = [...manualScripts]
-    .filter((scriptName) =>
-      coveredScripts.has(scriptName) ||
-      invokedWorkflowScripts.has(scriptName) ||
-      isCoveredScriptAlias(scriptName, aliasOptions),
+    .filter(
+      (scriptName) =>
+        coveredScripts.has(scriptName) ||
+        invokedWorkflowScripts.has(scriptName) ||
+        isCoveredScriptAlias(scriptName, aliasOptions),
     )
     .sort();
   if (staleManualScripts.length > 0) {
-    throw new Error(`Manual script allowlist names scripts CI already runs: ${JSON.stringify(staleManualScripts)}`);
+    throw new Error(
+      `Manual script allowlist names scripts CI already runs: ${JSON.stringify(staleManualScripts)}`,
+    );
   }
 
   const unwiredScripts = auditedScripts
     .filter((scriptName) => {
       if (coveredScripts.has(scriptName)) return false;
       if (manualScripts.has(scriptName)) return false;
-      if (scriptName !== "build:native" && isCoveredScriptAlias(scriptName, aliasOptions)) return false;
+      if (scriptName !== "build:native" && isCoveredScriptAlias(scriptName, aliasOptions))
+        return false;
       return true;
     })
     .sort();
@@ -2658,19 +3003,131 @@ function validateRootManifestScripts({
   };
 }
 
-function manualTestFiles(registry, root = PROJECT_ROOT) {
+export function manualTestFiles(registry, root = PROJECT_ROOT) {
   const files = new Set();
   for (const entry of registry.manual ?? []) {
     if (!entry || typeof entry.file !== "string" || typeof entry.reason !== "string") {
       throw new Error("Every manual test entry needs a file and reason");
     }
     if (files.has(entry.file)) throw new Error(`Duplicate manual test file: ${entry.file}`);
-    if (!TEST_FILE_PATTERN.test(entry.file) || !existsSync(path.join(root, entry.file))) {
-      throw new Error(`Manual test allowlist references a missing or unsupported test file: ${entry.file}`);
+    if (
+      (!TEST_FILE_PATTERN.test(entry.file) && !SMOKE_SCRIPT_PATTERN.test(entry.file)) ||
+      !existsSync(path.join(root, entry.file))
+    ) {
+      throw new Error(
+        `Manual test allowlist references a missing or unsupported test file: ${entry.file}`,
+      );
     }
     files.add(entry.file);
   }
   return files;
+}
+
+function validateLinuxOnlyTestFiles({ registry, sourceFiles, workflowCoverage, root, readFile }) {
+  const declared = new Set();
+  for (const entry of registry.linuxOnlyTestFiles ?? []) {
+    if (
+      !entry ||
+      typeof entry.file !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
+      throw new Error("Every linuxOnlyTestFiles entry needs a file and reason");
+    }
+    if (declared.has(entry.file)) {
+      throw new Error(`Duplicate linuxOnlyTestFiles entry: ${entry.file}`);
+    }
+    if (!TEST_FILE_PATTERN.test(entry.file) || !existsSync(path.join(root, entry.file))) {
+      throw new Error(
+        `linuxOnlyTestFiles references a missing or unsupported test file: ${entry.file}`,
+      );
+    }
+    declared.add(entry.file);
+  }
+
+  const linuxOnlyScripts = new Set(
+    [...workflowCoverage.entriesByScript.values()]
+      .filter((entry) => !entry.platforms.includes("darwin"))
+      .map((entry) => entry.script),
+  );
+
+  const observed = new Set();
+  const darwinBranching = [];
+  for (const file of workflowCoverage.files) {
+    if (sourceFiles.has(file) || !TEST_FILE_PATTERN.test(file)) continue;
+    const owners = workflowCoverage.scriptsByFile.get(file);
+    if (!owners || owners.size === 0) continue;
+    if (![...owners].every((script) => linuxOnlyScripts.has(script))) continue;
+    if (unitTestHasDarwinPlatformBranch(file, { readFile })) {
+      darwinBranching.push(file);
+      continue;
+    }
+    observed.add(file);
+  }
+  if (darwinBranching.length > 0) {
+    throw new Error(
+      `Linux-only workflow test files branch on darwin and must run on macOS (register in test:serial and lanes.macos): ${JSON.stringify(darwinBranching.sort())}`,
+    );
+  }
+
+  const stale = [...declared].filter((file) => !observed.has(file)).sort();
+  if (stale.length > 0) {
+    throw new Error(
+      `linuxOnlyTestFiles allowlist names files that are no longer Linux-only workflow tests: ${JSON.stringify(stale)}`,
+    );
+  }
+
+  const missing = [...observed].filter((file) => !declared.has(file)).sort();
+  if (missing.length > 0) {
+    throw new Error(
+      `Test files covered only by Linux-gated workflowScripts must be registered in test:serial or allowlisted in "linuxOnlyTestFiles" with a reason: ${JSON.stringify(missing)}`,
+    );
+  }
+
+  return [...declared].sort();
+}
+
+function validateDarwinDivergentUnitAllowlist({ registry, root, readFile }) {
+  const entries = registry.darwinDivergentUnitAllowlist ?? [];
+  if (!Array.isArray(entries)) {
+    throw new Error("darwinDivergentUnitAllowlist must be an array");
+  }
+  const nonMacLaneFiles = new Set(
+    (registry.lanes ?? [])
+      .filter((lane) => lane.name !== "macos")
+      .flatMap((lane) => lane.files ?? []),
+  );
+  const allowed = new Set();
+  for (const entry of entries) {
+    if (
+      !entry ||
+      typeof entry.file !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
+      throw new Error("Every darwinDivergentUnitAllowlist entry needs a file and reason");
+    }
+    if (allowed.has(entry.file)) {
+      throw new Error(`Duplicate darwinDivergentUnitAllowlist entry: ${entry.file}`);
+    }
+    if (!TEST_FILE_PATTERN.test(entry.file) || !existsSync(path.join(root, entry.file))) {
+      throw new Error(
+        `darwinDivergentUnitAllowlist references a missing or unsupported test file: ${entry.file}`,
+      );
+    }
+    if (!nonMacLaneFiles.has(entry.file)) {
+      throw new Error(
+        `darwinDivergentUnitAllowlist references a file not assigned to a non-macos unit lane: ${entry.file}`,
+      );
+    }
+    if (!isDarwinDivergentUnitTest(entry.file, { readFile })) {
+      throw new Error(
+        `darwinDivergentUnitAllowlist names a file that is not Darwin-divergent: ${entry.file}`,
+      );
+    }
+    allowed.add(entry.file);
+  }
+  return allowed;
 }
 
 export function validateRegistry({
@@ -2679,20 +3136,25 @@ export function validateRegistry({
   cliManifest = readCliPackageManifest(),
   workflows = readWorkflows(),
   discoveredFiles = discoverTestFiles(),
+  discoveredSmokeScripts = discoverSmokeScripts(),
   discoveredCliFiles = discoverCliTestFiles(),
   swiftPackages = discoverSwiftPackages(),
   discoveredIosUi = discoverIosUiTests(),
   helperScriptSources,
+  readFile,
   root = PROJECT_ROOT,
 } = {}) {
-  if (registry.version !== 1) throw new Error(`Unsupported CI registry version: ${registry.version}`);
+  if (registry.version !== 1)
+    throw new Error(`Unsupported CI registry version: ${registry.version}`);
   // Sets and Maps below would silently collapse a repeated id, while the
   // runner would still schedule every copy.
   assertUniqueIds(registry.prerequisites, "prerequisite");
   assertUniqueIds(registry.preserved, "preserved");
   for (const hook of RUNNER_LIFECYCLE_HOOKS) {
     if (typeof packageManifest.scripts?.[hook] === "string") {
-      throw new Error(`${hook} would bypass the CI registry; register its tests in pretest:serial or test:serial`);
+      throw new Error(
+        `${hook} would bypass the CI registry; register its tests in pretest:serial or test:serial`,
+      );
     }
   }
   const source = collectSourceTests({
@@ -2701,10 +3163,22 @@ export function validateRegistry({
   });
   // File coverage alone cannot prove that native builds, browser execution,
   // coverage thresholds, Ruby checks or Rust checks are still executed.
-  for (const script of ["test:browser", "test:generative-ui", "test:terminal:coverage", "test:ios-release", "test:computer-use:native", "test:cli"]) {
+  for (const script of [
+    "test:browser",
+    "test:generative-ui",
+    "test:terminal:coverage",
+    "test:ios-release",
+    "test:computer-use:native",
+    "test:cli",
+  ]) {
     if (!source.visited.includes(script)) continue;
-    if (!(registry.preserved ?? []).some((entry) => entry.sourceScripts?.includes(script) &&
-      JSON.stringify(entry.command) === JSON.stringify(["npm", "run", script]))) {
+    if (
+      !(registry.preserved ?? []).some(
+        (entry) =>
+          entry.sourceScripts?.includes(script) &&
+          JSON.stringify(entry.command) === JSON.stringify(["npm", "run", script]),
+      )
+    ) {
       throw new Error(`Missing preserved execution mode: ${script}`);
     }
   }
@@ -2713,16 +3187,23 @@ export function validateRegistry({
     ...(registry.lanes ?? []).flatMap((lane) => lane.prerequisites ?? []),
     ...(registry.preserved ?? []).flatMap((entry) => entry.requires ?? []),
   ]);
-  for (const id of prerequisites) if (!usedPrerequisites.has(id)) throw new Error(`Unassigned build prerequisite: ${id}`);
-  for (const id of usedPrerequisites) if (!prerequisites.has(id)) throw new Error(`Unknown build prerequisite: ${id}`);
-  const registeredBuilds = new Set((registry.prerequisites ?? []).flatMap((entry) => {
-    const command = entry.command;
-    return command?.[0] === "npm" && command[1] === "run" && command.length === 3
-      ? tokenizeScript(packageManifest.scripts[command[2]] ?? "", command[2]).map((tokens) => JSON.stringify(tokens))
-      : [JSON.stringify(command)];
-  }));
+  for (const id of prerequisites)
+    if (!usedPrerequisites.has(id)) throw new Error(`Unassigned build prerequisite: ${id}`);
+  for (const id of usedPrerequisites)
+    if (!prerequisites.has(id)) throw new Error(`Unknown build prerequisite: ${id}`);
+  const registeredBuilds = new Set(
+    (registry.prerequisites ?? []).flatMap((entry) => {
+      const command = entry.command;
+      return command?.[0] === "npm" && command[1] === "run" && command.length === 3
+        ? tokenizeScript(packageManifest.scripts[command[2]] ?? "", command[2]).map((tokens) =>
+            JSON.stringify(tokens),
+          )
+        : [JSON.stringify(command)];
+    }),
+  );
   for (const command of source.builds) {
-    if (!registeredBuilds.has(JSON.stringify(command))) throw new Error(`Missing build prerequisite: ${command.join(" ")}`);
+    if (!registeredBuilds.has(JSON.stringify(command)))
+      throw new Error(`Missing build prerequisite: ${command.join(" ")}`);
   }
   const unitFiles = flattenLaneFiles(registry);
   const preservedFiles = registryPreservedFiles(registry, packageManifest);
@@ -2730,7 +3211,8 @@ export function validateRegistry({
   const lanePreserved = new Map();
   for (const lane of registry.lanes ?? []) {
     for (const id of lane.preserved ?? []) {
-      if (!preservedIds.has(id)) throw new Error(`Lane ${lane.name} references missing preserved command: ${id}`);
+      if (!preservedIds.has(id))
+        throw new Error(`Lane ${lane.name} references missing preserved command: ${id}`);
       const owners = lanePreserved.get(id) ?? [];
       owners.push(lane.name);
       lanePreserved.set(id, owners);
@@ -2757,21 +3239,20 @@ export function validateRegistry({
   const duplicateUnit = [...unitFiles].filter(([, owners]) => owners.length > 1);
   const overlap = [...unitFiles].filter(([file]) => preservedFiles.has(file));
   if (duplicateUnit.length > 0) {
-    throw new Error(`A unit test file is assigned to multiple lanes: ${duplicateUnit.map(([file]) => file).join(", ")}`);
+    throw new Error(
+      `A unit test file is assigned to multiple lanes: ${duplicateUnit.map(([file]) => file).join(", ")}`,
+    );
   }
   if (overlap.length > 0) {
-    throw new Error(`A test file is both unit and preserved: ${overlap.map(([file]) => file).join(", ")}`);
+    throw new Error(
+      `A test file is both unit and preserved: ${overlap.map(([file]) => file).join(", ")}`,
+    );
   }
 
   for (const file of allAssigned) {
     if (!TEST_FILE_PATTERN.test(file) || !existsSync(path.join(root, file))) {
       throw new Error(`CI registry references a missing or unsupported test file: ${file}`);
     }
-  }
-  const telegram = packageManifest.scripts?.["test:telegram"];
-  if (typeof telegram !== "string") throw new Error("test:telegram must remain registered");
-  if (!source.files.has("main/services/telegram/telegram-profile-mutation-fence.test.ts")) {
-    throw new Error("test:telegram files are not reachable from the serial test graph");
   }
 
   // The serial graph only proves the files it reaches; a test file that no
@@ -2786,18 +3267,80 @@ export function validateRegistry({
   );
   const workflowFiles = workflowCoverage.files;
   const manualFiles = manualTestFiles(registry, root);
-  const staleManual = [...manualFiles].filter((file) => sourceFiles.has(file) || workflowFiles.has(file)).sort();
+  const staleManual = [...manualFiles]
+    .filter((file) => sourceFiles.has(file) || workflowFiles.has(file))
+    .sort();
   if (staleManual.length > 0) {
-    throw new Error(`Manual test allowlist names files CI already runs: ${JSON.stringify(staleManual)}`);
+    throw new Error(
+      `Manual test allowlist names files CI already runs: ${JSON.stringify(staleManual)}`,
+    );
   }
-  const unrun = discoveredFiles
+  const rootReadFile =
+    readFile ??
+    (root === PROJECT_ROOT
+      ? undefined
+      : (relativePath) => readFileSync(path.join(root, relativePath), "utf8"));
+
+  const darwinDivergentAllowlist = validateDarwinDivergentUnitAllowlist({
+    registry,
+    root,
+    readFile: rootReadFile,
+  });
+  const misplacedDarwinUnitFiles = [];
+  for (const lane of registry.lanes ?? []) {
+    if (lane.name === "macos") continue;
+    for (const file of lane.files ?? []) {
+      if (darwinDivergentAllowlist.has(file)) continue;
+      if (isDarwinDivergentUnitTest(file, { readFile: rootReadFile })) {
+        misplacedDarwinUnitFiles.push(`${lane.name}:${file}`);
+      }
+    }
+  }
+  if (misplacedDarwinUnitFiles.length > 0) {
+    throw new Error(
+      `Darwin-divergent unit test files must belong to the "macos" lane: ${JSON.stringify(misplacedDarwinUnitFiles.sort())}`,
+    );
+  }
+
+  // A macos-lane file may still assert linux behavior; keep those assertions
+  // running on Linux through a linux-platform workflowScript.
+  const linuxWorkflowFiles = new Set();
+  for (const entry of workflowCoverage.entriesByScript.values()) {
+    if (!entry.platforms.includes("linux")) continue;
+    for (const file of workflowCoverage.filesByScript.get(entry.script) ?? []) {
+      linuxWorkflowFiles.add(file);
+    }
+  }
+  const macosLane = (registry.lanes ?? []).find((lane) => lane.name === "macos");
+  const droppedLinuxBranchFiles = [];
+  for (const file of macosLane?.files ?? []) {
+    if (!TEST_FILE_PATTERN.test(file) || linuxWorkflowFiles.has(file)) continue;
+    if (unitTestHasLinuxPlatformBranch(file, { readFile: rootReadFile })) {
+      droppedLinuxBranchFiles.push(file);
+    }
+  }
+  if (droppedLinuxBranchFiles.length > 0) {
+    throw new Error(
+      `macos-lane test files with Linux-only branches must also run on Linux via a linux-platform workflowScript or split the platform cases: ${JSON.stringify(droppedLinuxBranchFiles.sort())}`,
+    );
+  }
+
+  const unrun = [...new Set([...discoveredFiles, ...discoveredSmokeScripts])]
     .filter((file) => !sourceFiles.has(file) && !workflowFiles.has(file) && !manualFiles.has(file))
     .sort();
   if (unrun.length > 0) {
     throw new Error(
-      `Test files on disk never run in CI: ${JSON.stringify(unrun)}; register them in test:serial and a lane, or allowlist them under "manual" with a reason`,
+      `Test files on disk never run in CI: ${JSON.stringify(unrun)}; register them in test:serial and a lane, wire them in workflowScripts, or allowlist them under "manual" with a reason`,
     );
   }
+
+  const linuxOnlyTestFiles = validateLinuxOnlyTestFiles({
+    registry,
+    sourceFiles,
+    workflowCoverage,
+    root,
+    readFile: rootReadFile,
+  });
 
   const coveredTestFiles = new Set([...sourceFiles, ...workflowFiles]);
   const rootScripts = validateRootManifestScripts({
@@ -2830,6 +3373,9 @@ export function validateRegistry({
   return {
     sourceFiles: [...sourceFiles].sort(),
     workflowFiles: [...workflowFiles].sort(),
+    smokeScripts: [...discoveredSmokeScripts].sort(),
+    darwinDivergentUnitAllowlist: [...darwinDivergentAllowlist].sort(),
+    linuxOnlyTestFiles,
     manualFiles: [...manualFiles].sort(),
     manualScripts: rootScripts.manualScripts,
     swiftTargets,

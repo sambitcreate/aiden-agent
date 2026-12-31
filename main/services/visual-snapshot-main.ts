@@ -7,14 +7,17 @@ import {
   MAX_INLINE_VISUAL_HEIGHT,
   MIN_INLINE_VISUAL_HEIGHT,
 } from "../../renderer/shared/generative-ui-bridge.js";
-import { GENERATIVE_UI_GUEST_CSP, GENERATIVE_UI_IFRAME_SANDBOX } from "../../renderer/shared/generative-ui.js";
+import {
+  GENERATIVE_UI_GUEST_CSP,
+  GENERATIVE_UI_IFRAME_SANDBOX,
+} from "../../renderer/shared/generative-ui.js";
 import {
   abortableSleep,
   createVisualSnapshotQueue,
   snapshotAttachment,
   type CapturedImage,
   type SnapshotVisual,
-  type VisualSnapshotJob,
+  type VisualCaptureContext,
 } from "./visual-snapshot-core.js";
 import type { Attachment } from "./types.js";
 
@@ -38,8 +41,16 @@ const CANVAS = "#f6f7f9";
 const SETTLE_MS = 400;
 const MAX_PNG_BYTES = 2 * 1024 * 1024;
 const IDLE_CLOSE_MS = 10_000;
+/** A preview reports at most this many distinct errors, each cut to 300 characters. */
+const MAX_PREVIEW_ERRORS = 8;
 
-const LIGHT_THEME = { colorScheme: "light" as const, canvas: CANVAS, foreground: "#3d3f41", secondary: "#535862", accent: "#006ad6" };
+const LIGHT_THEME = {
+  colorScheme: "light" as const,
+  canvas: CANVAS,
+  foreground: "#3d3f41",
+  secondary: "#535862",
+  accent: "#006ad6",
+};
 
 /**
  * The guest document is inlined as `srcdoc`, not loaded from its own
@@ -57,7 +68,11 @@ const HOST_PAGE_CSP = GENERATIVE_UI_GUEST_CSP.replace("frame-src 'none'", "frame
 
 /** Escapes a value for a double-quoted attribute. */
 function escapeAttribute(value: string): string {
-  return value.replace(/&/gu, "&amp;").replace(/"/gu, "&quot;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+  return value
+    .replace(/&/gu, "&amp;")
+    .replace(/"/gu, "&quot;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;");
 }
 
 function hostPage(guestDocument: string, width: number): string {
@@ -141,20 +156,41 @@ export function createElectronVisualSnapshotCapture(deps: {
     idleTimer = setTimeout(closeWindow, IDLE_CLOSE_MS);
   };
 
-  const captureSized = async (target: InstanceType<typeof BrowserWindow>, width: number, height: number, signal: AbortSignal): Promise<CapturedImage | null> => {
+  const captureSized = async (
+    target: InstanceType<typeof BrowserWindow>,
+    width: number,
+    height: number,
+    signal: AbortSignal,
+    context: VisualCaptureContext,
+  ): Promise<CapturedImage | null> => {
+    const visualHeight = Math.max(
+      MIN_INLINE_VISUAL_HEIGHT,
+      Math.min(Math.ceil(height), MAX_INLINE_VISUAL_HEIGHT),
+    );
     const fullWidth = width + PADDING * 2;
-    const fullHeight = Math.min(height, MAX_INLINE_VISUAL_HEIGHT) + PADDING * 2;
+    const fullHeight = visualHeight + PADDING * 2;
     if (signal.aborted) return null;
     target.setContentSize(fullWidth, fullHeight);
-    await target.webContents.executeJavaScript("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    await target.webContents.executeJavaScript(
+      "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+    );
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (signal.aborted) return null;
-      const image = await target.webContents.capturePage({ x: 0, y: 0, width: fullWidth, height: fullHeight }, { stayHidden: true });
+      const image = await target.webContents.capturePage(
+        { x: 0, y: 0, width: fullWidth, height: fullHeight },
+        { stayHidden: true },
+      );
       if (signal.aborted) return null;
       if (!image.isEmpty()) {
-        const png = image.toPNG();
-        if (png.length <= MAX_PNG_BYTES) return { bytes: png, mimeType: "image/png" };
-        return { bytes: image.toJPEG(88), mimeType: "image/jpeg" };
+        // A preview goes to the model, which needs layout, not Retina pixels.
+        const drawn =
+          context.preview && image.getSize().width > fullWidth
+            ? image.resize({ width: fullWidth, quality: "good" })
+            : image;
+        const png = drawn.toPNG();
+        if (png.length <= MAX_PNG_BYTES)
+          return { bytes: png, mimeType: "image/png", height: visualHeight };
+        return { bytes: drawn.toJPEG(88), mimeType: "image/jpeg", height: visualHeight };
       }
       await abortableSleep(150, signal);
     }
@@ -166,17 +202,26 @@ export function createElectronVisualSnapshotCapture(deps: {
     html: string,
     target: InstanceType<typeof BrowserWindow>,
     signal: AbortSignal,
+    context: VisualCaptureContext,
   ): Promise<CapturedImage | null> => {
     const width = visual.layout === "wide" ? WIDE_WIDTH : COLUMN_WIDTH;
     // Inline, as the desktop draws it: the same font size and a body that
     // measures its own margins. The host page paints the opaque canvas.
-    const guest = wrapGenerativeUiHtml(html, visual.title, LIGHT_THEME, { inline: true, stillImage: true });
+    const guest = wrapGenerativeUiHtml(html, visual.title, LIGHT_THEME, {
+      inline: true,
+      stillImage: true,
+    });
     target.setContentSize(width + PADDING * 2, 400);
-    await target.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(hostPage(guest, width))}`);
+    await target.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(hostPage(guest, width))}`,
+    );
     // Wait for the guest to report its height and then stop changing.
     let height = 0;
     while (!signal.aborted) {
-      const snap = (await target.webContents.executeJavaScript("window.__snap")) as { height: number; changedAt: number };
+      const snap = (await target.webContents.executeJavaScript("window.__snap")) as {
+        height: number;
+        changedAt: number;
+      };
       if (signal.aborted) return null;
       if (snap.height > 0 && Date.now() - snap.changedAt >= SETTLE_MS) {
         height = snap.height;
@@ -184,19 +229,22 @@ export function createElectronVisualSnapshotCapture(deps: {
       }
       await abortableSleep(100, signal);
     }
-    return height > 0 ? captureSized(target, width, height, signal) : null;
+    return height > 0 ? captureSized(target, width, height, signal, context) : null;
   };
 
   const captureUi = async (
     visual: Extract<SnapshotVisual, { kind: "ui" }>,
     target: InstanceType<typeof BrowserWindow>,
     signal: AbortSignal,
+    context: VisualCaptureContext,
   ): Promise<CapturedImage | null> => {
     const width = visual.layout === "wide" ? WIDE_WIDTH : COLUMN_WIDTH;
     target.setContentSize(width + PADDING * 2, 400);
     await target.loadURL(getWindowUrl("visual-snapshot.html"));
     while (!signal.aborted) {
-      const ready = await target.webContents.executeJavaScript("typeof window.__aidenSnapshot === 'function'");
+      const ready = await target.webContents.executeJavaScript(
+        "typeof window.__aidenSnapshot === 'function'",
+      );
       if (signal.aborted) return null;
       if (ready) break;
       await abortableSleep(50, signal);
@@ -205,19 +253,28 @@ export function createElectronVisualSnapshotCapture(deps: {
     // Only the images this visual shows travel to the page: id, type, and data.
     const payload = {
       visual: visual.visual,
-      attachments: (visual.attachments ?? []).map(({ id, mimeType, data }) => ({ id, mimeType, data })),
+      attachments: (visual.attachments ?? []).map(({ id, mimeType, data }) => ({
+        id,
+        mimeType,
+        data,
+      })),
     };
     const height = (await target.webContents.executeJavaScript(
       `window.__aidenSnapshot(${JSON.stringify(JSON.stringify(payload))}, ${width}, ${PADDING})`,
     )) as number | null;
     if (!height || signal.aborted) return null;
-    return captureSized(target, width, height, signal);
+    return captureSized(target, width, height, signal, context);
   };
 
   return {
-    async capture(visual: SnapshotVisual, signal: AbortSignal, job: VisualSnapshotJob): Promise<CapturedImage | null> {
+    async capture(
+      visual: SnapshotVisual,
+      signal: AbortSignal,
+      context: VisualCaptureContext,
+    ): Promise<CapturedImage | null> {
       if (signal.aborted) return null;
-      const html = visual.kind === "html" ? ((await deps.htmlFor(job.chatId, visual.visualId)) ?? "") : "";
+      const html =
+        visual.kind === "html" ? ((await deps.htmlFor(context.chatId, visual.visualId)) ?? "") : "";
       // Checked again before a window is claimed, so an abandoned capture never takes one.
       if (signal.aborted || (visual.kind === "html" && !html)) return null;
       const target = ensureWindow();
@@ -225,9 +282,29 @@ export function createElectronVisualSnapshotCapture(deps: {
       // cannot be stopped any other way, and the queue has already moved on.
       const discard = () => discardWindow(target);
       signal.addEventListener("abort", discard, { once: true });
+      // A preview tells the model what its own page reported: errors logged by
+      // the sandboxed guest frame, never Aiden's host page.
+      const errors: string[] = [];
+      const noteError = (details: {
+        level: string;
+        message: string;
+        frame?: { parent: unknown } | null;
+      }) => {
+        if (details.level !== "error" || (details.frame && details.frame.parent === null)) return;
+        const message = details.message.slice(0, 300);
+        if (errors.length < MAX_PREVIEW_ERRORS && !errors.includes(message)) errors.push(message);
+      };
+      const watchErrors = context.preview === true && visual.kind === "html";
+      if (watchErrors) target.webContents.on("console-message", noteError);
       try {
-        return visual.kind === "ui" ? await captureUi(visual, target, signal) : await captureHtml(visual, html, target, signal);
+        const image =
+          visual.kind === "ui"
+            ? await captureUi(visual, target, signal, context)
+            : await captureHtml(visual, html, target, signal, context);
+        return image && watchErrors ? { ...image, errors: [...errors] } : image;
       } finally {
+        if (watchErrors && !target.isDestroyed())
+          target.webContents.off("console-message", noteError);
         signal.removeEventListener("abort", discard);
         // An abandoned capture no longer owns the window, so it leaves the idle timer alone.
         if (window === target) scheduleClose();
@@ -240,7 +317,11 @@ export function createElectronVisualSnapshotCapture(deps: {
 /** Wires the capture to the chat store; returns the queue the service registry installs. */
 export function createMainVisualSnapshotQueue(deps: {
   htmlFor: (chatId: string, mediaId: string) => Promise<string | undefined>;
-  addVisualSnapshots: (chatId: string, messageId: string, snapshots: { visualId: string; attachment: Attachment }[]) => Promise<boolean>;
+  addVisualSnapshots: (
+    chatId: string,
+    messageId: string,
+    snapshots: { visualId: string; attachment: Attachment }[],
+  ) => Promise<boolean>;
 }) {
   const capture = createElectronVisualSnapshotCapture({ htmlFor: deps.htmlFor });
   const queue = createVisualSnapshotQueue({
@@ -249,7 +330,10 @@ export function createMainVisualSnapshotQueue(deps: {
       deps.addVisualSnapshots(
         chatId,
         messageId,
-        snapshots.map((snapshot) => ({ visualId: snapshot.visualId, attachment: snapshotAttachment(chatId, messageId, snapshot) })),
+        snapshots.map((snapshot) => ({
+          visualId: snapshot.visualId,
+          attachment: snapshotAttachment(chatId, messageId, snapshot),
+        })),
       ),
     onError: (error) => logger.warn("visuals", "A visual snapshot could not be captured.", error),
   });

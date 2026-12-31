@@ -13,7 +13,12 @@ import { commentsWithoutFrames } from "./comments.js";
 import { syncConnectors } from "./connectors.js";
 import { addPage, canAddPage, deletePage } from "./pages.js";
 import { refitGroups } from "./placement.js";
-import { DESIGN_CANVAS_LIMITS, isDesignChatId, type DesignCanvas, type DesignPage } from "./schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  isDesignChatId,
+  type DesignCanvas,
+  type DesignPage,
+} from "./schema.js";
 
 /** Whether a chat still exists in this canvas's workspace. Left out, every chat counts as live. */
 export type IsChatLive = (chatId: string) => boolean;
@@ -34,11 +39,17 @@ export type DeletedPage = { namedFor?: string; claims: Map<string, string> };
 const FALLBACK_NAME = "Chat";
 
 function claimOf(doc: Pick<DesignCanvas, "chatPages">, chatId: string): string | undefined {
-  return Object.prototype.hasOwnProperty.call(doc.chatPages, chatId) ? doc.chatPages[chatId] : undefined;
+  return Object.prototype.hasOwnProperty.call(doc.chatPages, chatId)
+    ? doc.chatPages[chatId]
+    : undefined;
 }
 
 /** The chats whose own page `pageId` is, skipping those `isLive` says are gone. */
-export function chatsOnPage(doc: Pick<DesignCanvas, "chatPages">, pageId: string, isLive?: IsChatLive): string[] {
+export function chatsOnPage(
+  doc: Pick<DesignCanvas, "chatPages">,
+  pageId: string,
+  isLive?: IsChatLive,
+): string[] {
   return Object.entries(doc.chatPages)
     .filter(([chatId, claimed]) => claimed === pageId && isLive?.(chatId) !== false)
     .map(([chatId]) => chatId);
@@ -49,11 +60,17 @@ export function chatsOnPage(doc: Pick<DesignCanvas, "chatPages">, pageId: string
  * whitespace collapsed, cut to the page-name limit, "Chat" when empty, and
  * " 2", " 3"… on a clash, with the base cut so the number fits.
  */
-export function uniquePageName(doc: Pick<DesignCanvas, "pages">, base: string, exceptPageId?: string): string {
+export function uniquePageName(
+  doc: Pick<DesignCanvas, "pages">,
+  base: string,
+  exceptPageId?: string,
+): string {
   const limit = DESIGN_CANVAS_LIMITS.pageNameChars;
   const clean = base.replace(/\s+/gu, " ").trim().slice(0, limit).trim() || FALLBACK_NAME;
   const taken = new Set(
-    doc.pages.filter((page) => page.id !== exceptPageId).map((page) => page.name.toLocaleLowerCase()),
+    doc.pages
+      .filter((page) => page.id !== exceptPageId)
+      .map((page) => page.name.toLocaleLowerCase()),
   );
   if (!taken.has(clean.toLocaleLowerCase())) return clean;
   for (let number = 2; ; number += 1) {
@@ -68,10 +85,18 @@ export function uniquePageName(doc: Pick<DesignCanvas, "pages">, base: string, e
  * the cap a new chat first evicts the entries of chats that are gone, and
  * throws `ChatPagesFullError` when none is.
  */
-export function claimPage(doc: DesignCanvas, chatId: string, pageId: string, isLive?: IsChatLive): DesignCanvas {
+export function claimPage(
+  doc: DesignCanvas,
+  chatId: string,
+  pageId: string,
+  isLive?: IsChatLive,
+): DesignCanvas {
   if (!isDesignChatId(chatId) || claimOf(doc, chatId) === pageId) return doc;
   let chatPages = doc.chatPages;
-  if (claimOf(doc, chatId) === undefined && Object.keys(chatPages).length >= DESIGN_CANVAS_LIMITS.chatPages) {
+  if (
+    claimOf(doc, chatId) === undefined &&
+    Object.keys(chatPages).length >= DESIGN_CANVAS_LIMITS.chatPages
+  ) {
     const live = Object.entries(chatPages).filter(([other]) => isLive?.(other) !== false);
     if (live.length >= DESIGN_CANVAS_LIMITS.chatPages) throw new ChatPagesFullError();
     chatPages = Object.fromEntries(live);
@@ -86,8 +111,14 @@ export function claimPage(doc: DesignCanvas, chatId: string, pageId: string, isL
  * claimed. At a full `chatPages`, entries of chats `isLive` says are gone
  * make room; when none is, only the claim is skipped.
  */
-export function withLazyClaim(doc: DesignCanvas, chatId: string, pageId: string, isLive?: IsChatLive): DesignCanvas {
-  if (claimOf(doc, chatId) !== undefined || !doc.pages.some((page) => page.id === pageId)) return doc;
+export function withLazyClaim(
+  doc: DesignCanvas,
+  chatId: string,
+  pageId: string,
+  isLive?: IsChatLive,
+): DesignCanvas {
+  if (claimOf(doc, chatId) !== undefined || !doc.pages.some((page) => page.id === pageId))
+    return doc;
   try {
     return claimPage(doc, chatId, pageId, isLive);
   } catch (error) {
@@ -113,7 +144,10 @@ export function landedPageId(before: DesignCanvas, after: DesignCanvas, fallback
 
 /** Whether a design turn's write should look for room to claim: no claim yet, and `chatPages` is full. */
 export function lazyClaimNeedsRoom(doc: DesignCanvas, chatId: string): boolean {
-  return claimOf(doc, chatId) === undefined && Object.keys(doc.chatPages).length >= DESIGN_CANVAS_LIMITS.chatPages;
+  return (
+    claimOf(doc, chatId) === undefined &&
+    Object.keys(doc.chatPages).length >= DESIGN_CANVAS_LIMITS.chatPages
+  );
 }
 
 /** Every chat the canvas names as a page's owner: claims and `namedFor` marks. */
@@ -130,9 +164,17 @@ export function chatsOnCanvas(doc: Pick<DesignCanvas, "chatPages" | "pages">): s
  */
 export function withoutGoneClaims(doc: DesignCanvas, isLive: IsChatLive): DesignCanvas {
   const kept = Object.entries(doc.chatPages).filter(([chatId]) => isLive(chatId));
-  let next = kept.length === Object.keys(doc.chatPages).length ? doc : { ...doc, chatPages: Object.fromEntries(kept) };
+  let next =
+    kept.length === Object.keys(doc.chatPages).length
+      ? doc
+      : { ...doc, chatPages: Object.fromEntries(kept) };
   if (next.pages.some((page) => page.namedFor !== undefined && !isLive(page.namedFor))) {
-    next = { ...next, pages: next.pages.map((page) => (page.namedFor !== undefined && !isLive(page.namedFor) ? withoutNamedFor(page) : page)) };
+    next = {
+      ...next,
+      pages: next.pages.map((page) =>
+        page.namedFor !== undefined && !isLive(page.namedFor) ? withoutNamedFor(page) : page,
+      ),
+    };
   }
   return next;
 }
@@ -152,7 +194,10 @@ export function addChatPage(
 ): DesignCanvas {
   if (!canAddPage(doc) || doc.pages.some((page) => page.id === id)) return doc;
   const added = addPage(doc, id, uniquePageName(doc, title), after);
-  const marked = { ...added, pages: added.pages.map((page) => (page.id === id ? { ...page, namedFor: chatId } : page)) };
+  const marked = {
+    ...added,
+    pages: added.pages.map((page) => (page.id === id ? { ...page, namedFor: chatId } : page)),
+  };
   return claimPage(marked, chatId, id, isLive);
 }
 
@@ -163,7 +208,10 @@ export function followChatTitle(doc: DesignCanvas, chatId: string, title: string
     if (page.namedFor !== chatId) continue;
     const name = uniquePageName(next, title, page.id);
     if (name === page.name) continue;
-    next = { ...next, pages: next.pages.map((entry) => (entry.id === page.id ? { ...entry, name } : entry)) };
+    next = {
+      ...next,
+      pages: next.pages.map((entry) => (entry.id === page.id ? { ...entry, name } : entry)),
+    };
   }
   return next;
 }
@@ -177,13 +225,24 @@ export function followChatTitle(doc: DesignCanvas, chatId: string, title: string
 export function forgetChatOnCanvas(doc: DesignCanvas, chatId: string): DesignCanvas {
   const hasClaim = claimOf(doc, chatId) !== undefined;
   const marked = doc.pages.some((page) => page.namedFor === chatId);
-  const removed = doc.frames.filter((frame) => frame.kind === "artifact" && frame.chatId === chatId);
+  const removed = doc.frames.filter(
+    (frame) => frame.kind === "artifact" && frame.chatId === chatId,
+  );
   if (!hasClaim && !marked && removed.length === 0) return doc;
   let next: DesignCanvas = doc;
   if (hasClaim) {
-    next = { ...next, chatPages: Object.fromEntries(Object.entries(next.chatPages).filter(([other]) => other !== chatId)) };
+    next = {
+      ...next,
+      chatPages: Object.fromEntries(
+        Object.entries(next.chatPages).filter(([other]) => other !== chatId),
+      ),
+    };
   }
-  if (marked) next = { ...next, pages: next.pages.map((page) => (page.namedFor === chatId ? withoutNamedFor(page) : page)) };
+  if (marked)
+    next = {
+      ...next,
+      pages: next.pages.map((page) => (page.namedFor === chatId ? withoutNamedFor(page) : page)),
+    };
   if (removed.length > 0) {
     const ids = new Set(removed.map((frame) => frame.id));
     const frames = next.frames.filter((frame) => !ids.has(frame.id));
@@ -230,7 +289,10 @@ export function deletedClaims(before: DesignCanvas, after: DesignCanvas): Map<st
       if (movedTo !== undefined) claims.set(chatId, movedTo);
     }
     if (claims.size === 0 && page.namedFor === undefined) continue;
-    record.set(page.id, { ...(page.namedFor !== undefined ? { namedFor: page.namedFor } : {}), claims });
+    record.set(page.id, {
+      ...(page.namedFor !== undefined ? { namedFor: page.namedFor } : {}),
+      claims,
+    });
   }
   return record;
 }
@@ -256,7 +318,12 @@ export function mergeSavedChatPages(
   saved: DesignCanvas,
   deleted: ReadonlyMap<string, DeletedPage>,
   isLive?: IsChatLive,
-): { doc: DesignCanvas; changed: boolean; deletedNow: Map<string, DeletedPage>; restored: Map<string, DeletedPage> } {
+): {
+  doc: DesignCanvas;
+  changed: boolean;
+  deletedNow: Map<string, DeletedPage>;
+  restored: Map<string, DeletedPage>;
+} {
   const currentPages = new Map(current.pages.map((page) => [page.id, page]));
   const savedIds = new Set(saved.pages.map((page) => page.id));
   const chatPages: Record<string, string> = { ...current.chatPages };
@@ -270,7 +337,9 @@ export function mergeSavedChatPages(
   const pages = saved.pages.map((page): DesignPage => {
     const stored = currentPages.get(page.id);
     if (stored) {
-      return page.namedFor !== undefined && page.namedFor === stored.namedFor ? page : withoutNamedFor(page);
+      return page.namedFor !== undefined && page.namedFor === stored.namedFor
+        ? page
+        : withoutNamedFor(page);
     }
     const record = deleted.get(page.id);
     if (record) {
@@ -295,7 +364,8 @@ export function mergeSavedChatPages(
   for (const [chatId, pageId] of Object.entries(chatPages)) {
     if (savedIds.has(pageId)) continue;
     const named = claimOf(saved, chatId);
-    chatPages[chatId] = named !== undefined && savedIds.has(named) && currentPages.has(named) ? named : first;
+    chatPages[chatId] =
+      named !== undefined && savedIds.has(named) && currentPages.has(named) ? named : first;
   }
 
   const sameClaims =
@@ -323,7 +393,9 @@ export function applyStoredClaims(
     Object.entries(chatPages).map(([chatId, pageId]) => [chatId, ids.has(pageId) ? pageId : first]),
   );
   const pages = doc.pages.map((page) => {
-    const named = Object.prototype.hasOwnProperty.call(namedFor, page.id) ? namedFor[page.id] : undefined;
+    const named = Object.prototype.hasOwnProperty.call(namedFor, page.id)
+      ? namedFor[page.id]
+      : undefined;
     if (named === page.namedFor) return page;
     return named === undefined ? withoutNamedFor(page) : { ...page, namedFor: named };
   });

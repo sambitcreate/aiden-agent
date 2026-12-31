@@ -1,8 +1,7 @@
 //! port-of: packages/cli/tests/daemon-turns.test.mjs
 //!
 //! What a workspace chat is offered: four coding tools with Full access and all seven with Ask, and
-//! the rest once the model loads it (main's #1246). Titles after "v0.75:" are those of
-//! `packages/cli/tests/daemon-turns.test.mjs` there; the file on this branch is older.
+//! the rest once the model loads it (main's #1246). The titles are those of main's file.
 
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{
@@ -68,7 +67,7 @@ fn system_prompt(request: &Value) -> String {
     messages(request, "system").remove(0)
 }
 
-/// v0.75: daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads
+/// ts: daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_chats_send_a_lean_prompt_and_load_optional_tools_when_asked() {
     let f = with_access(WorkspaceAccess::Full).await;

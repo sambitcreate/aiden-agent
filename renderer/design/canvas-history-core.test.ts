@@ -1,12 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, type DesignCanvas } from "../shared/design-canvas/schema";
+import {
+  DESIGN_CANVAS_LIMITS,
+  emptyDesignCanvas,
+  type DesignCanvas,
+} from "../shared/design-canvas/schema";
 import { addPage, deletePage, movePage, renamePage } from "../shared/design-canvas/pages";
-import { changesBetween, keepUnchanged, record, redo, takeIn, undo, type CanvasHistory } from "./canvas-history-core";
+import {
+  changesBetween,
+  keepUnchanged,
+  record,
+  redo,
+  takeIn,
+  undo,
+  type CanvasHistory,
+} from "./canvas-history-core";
 
 const state = (label: string): DesignCanvas => ({
   ...emptyDesignCanvas(),
-  frames: [{ id: label, kind: "note", title: label, x: 0, y: 0, w: 200, h: 120, text: label, pageId: "page-1", createdBy: "person" }],
+  frames: [
+    {
+      id: label,
+      kind: "note",
+      title: label,
+      x: 0,
+      y: 0,
+      w: 200,
+      h: 120,
+      text: label,
+      pageId: "page-1",
+      createdBy: "person",
+    },
+  ],
 });
 const label = (doc: DesignCanvas | undefined) => doc?.frames[0]?.id;
 const fresh: CanvasHistory = { past: [], future: [] };
@@ -44,7 +69,12 @@ test("history keeps the newest 100 states and drops the oldest", () => {
   assert.equal(label(history.past[0]), "s1");
   assert.equal(label(history.past[history.past.length - 1]), "s100");
   assert.equal(record(fresh, state("a"), 2).past.length, 1);
-  assert.equal(record(record(record(fresh, state("a"), 2), state("b"), 2), state("c"), 2).past.map(label).join(), "b,c");
+  assert.equal(
+    record(record(record(fresh, state("a"), 2), state("b"), 2), state("c"), 2)
+      .past.map(label)
+      .join(),
+    "b,c",
+  );
 });
 
 test("undoing a page delete brings the page and its frames back, and keeps a frame someone else added meanwhile", () => {
@@ -55,9 +85,15 @@ test("undoing a page delete brings the page and its frames back, and keeps a fra
   };
   const deleted = deletePage(before, "p2");
   // Aiden adds a note while the delete is on screen.
-  const elsewhere: DesignCanvas = { ...deleted, frames: [...deleted.frames, { ...deleted.frames[0]!, id: "aiden" }] };
+  const elsewhere: DesignCanvas = {
+    ...deleted,
+    frames: [...deleted.frames, { ...deleted.frames[0]!, id: "aiden" }],
+  };
   const restored = changesBetween(deleted, before)(elsewhere);
-  assert.deepEqual(restored.pages.map((page) => page.name), ["Page 1", "Pricing"]);
+  assert.deepEqual(
+    restored.pages.map((page) => page.name),
+    ["Page 1", "Pricing"],
+  );
   assert.deepEqual(restored.frames.map((frame) => frame.id).sort(), ["aiden", "kept", "on-p2"]);
 });
 
@@ -73,10 +109,19 @@ test("undoing a frame move keeps a page rename another chat made meanwhile", () 
 test("undoing a page edit puts the pages back, and a chat on a page the undo removes moves to the first page", () => {
   const two: DesignCanvas = { ...addPage(state("a"), "p2"), chatPages: { "chat-1": "p2" } };
   const reordered = movePage(two, "p2", -1);
-  assert.deepEqual(changesBetween(reordered, two)(reordered).pages.map((page) => page.id), ["page-1", "p2"]);
+  assert.deepEqual(
+    changesBetween(reordered, two)(reordered).pages.map((page) => page.id),
+    ["page-1", "p2"],
+  );
   // Undoing the add of p2 takes it away again; the claim that the step did not make is the doc's to keep.
-  const withoutP2 = changesBetween(two, { ...state("a"), chatPages: { "chat-1": "p2" } })({ ...two, chatPages: { "chat-1": "p2", "chat-2": "p2" } });
-  assert.deepEqual(withoutP2.pages.map((page) => page.id), ["page-1"]);
+  const withoutP2 = changesBetween(two, { ...state("a"), chatPages: { "chat-1": "p2" } })({
+    ...two,
+    chatPages: { "chat-1": "p2", "chat-2": "p2" },
+  });
+  assert.deepEqual(
+    withoutP2.pages.map((page) => page.id),
+    ["page-1"],
+  );
   assert.deepEqual(withoutP2.chatPages, { "chat-1": "page-1", "chat-2": "page-1" });
 });
 
@@ -88,19 +133,39 @@ test("a page another writer adds or renames does not stop an undo from bringing 
     ...three,
     frames: [...three.frames, { ...three.frames[0]!, id: "on-p", pageId: "P" }],
     comments: [
-      { id: "c", pageId: "P", frameId: "on-p", x: 0, y: 0, note: "c", state: "open", anchorState: "anchored", createdAt: "2026-11-23T10:00:00.000Z" },
+      {
+        id: "c",
+        pageId: "P",
+        frameId: "on-p",
+        x: 0,
+        y: 0,
+        note: "c",
+        state: "open",
+        anchorState: "anchored",
+        createdAt: "2026-11-23T10:00:00.000Z",
+      },
     ],
   };
   const deleted = deletePage(before, "P");
   let history = record(fresh, before);
   // A store update from another writer adds R and renames Q while the delete is on screen.
-  const elsewhere = keepUnchanged(deleted, renamePage(addPage(deleted, "R", "Roadmap"), "Q", "Tiers"));
+  const elsewhere = keepUnchanged(
+    deleted,
+    renamePage(addPage(deleted, "R", "Roadmap"), "Q", "Tiers"),
+  );
   history = takeIn(history, { before: deleted, from: deleted, to: elsewhere });
   const back = undo(history, elsewhere)!;
-  assert.deepEqual(pageIds(back.doc), ["page-1", "P", "Q", "R"], "P is back in its old place among the shared pages");
+  assert.deepEqual(
+    pageIds(back.doc),
+    ["page-1", "P", "Q", "R"],
+    "P is back in its old place among the shared pages",
+  );
   assert.equal(back.doc.pages.find((page) => page.id === "Q")?.name, "Tiers");
   assert.deepEqual(back.doc.frames.map((frame) => frame.id).sort(), ["kept", "on-p"]);
-  assert.deepEqual(back.doc.comments.map((entry) => entry.id), ["c"]);
+  assert.deepEqual(
+    back.doc.comments.map((entry) => entry.id),
+    ["c"],
+  );
 });
 
 test("a claim another writer made reaches every kept step, so undoing a page delete brings back the current claim", () => {
@@ -129,25 +194,55 @@ test("a page that exists only in an older step stays in that step after a carry"
 
 test("undoing a comment edit keeps comments someone else changed, and a comment goes with its frame", () => {
   const comment = (id: string, frameId?: string) => ({
-    id, pageId: "page-1", ...(frameId ? { frameId } : {}), x: 0, y: 0, note: id, state: "open" as const, anchorState: "anchored" as const, createdAt: "2026-11-05T10:00:00.000Z",
+    id,
+    pageId: "page-1",
+    ...(frameId ? { frameId } : {}),
+    x: 0,
+    y: 0,
+    note: id,
+    state: "open" as const,
+    anchorState: "anchored" as const,
+    createdAt: "2026-11-05T10:00:00.000Z",
   });
   const pinned = comment("pinned", "frame");
   const before: DesignCanvas = { ...state("frame"), comments: [comment("mine"), pinned] };
-  const after: DesignCanvas = { ...before, comments: [{ ...comment("mine"), note: "edited" }, pinned] };
+  const after: DesignCanvas = {
+    ...before,
+    comments: [{ ...comment("mine"), note: "edited" }, pinned],
+  };
   // Aiden's turn marks the pinned comment resolved while the edit is on screen.
-  const meanwhile: DesignCanvas = { ...after, comments: [after.comments[0]!, { ...pinned, state: "resolved" }] };
+  const meanwhile: DesignCanvas = {
+    ...after,
+    comments: [after.comments[0]!, { ...pinned, state: "resolved" }],
+  };
   const undone = changesBetween(after, before)(meanwhile);
   assert.equal(undone.comments.find((entry) => entry.id === "mine")?.note, "mine");
   assert.equal(undone.comments.find((entry) => entry.id === "pinned")?.state, "resolved");
 
   const removed = changesBetween(before, { ...before, frames: [] })({ ...before });
-  assert.deepEqual(removed.comments.map((entry) => entry.id), ["mine"], "removing a frame removes its comments");
+  assert.deepEqual(
+    removed.comments.map((entry) => entry.id),
+    ["mine"],
+    "removing a frame removes its comments",
+  );
 });
 
 const note = (id: string, x = 0) => ({
-  id, kind: "note" as const, title: id, x, y: 0, w: 200, h: 120, text: id, pageId: "page-1", createdBy: "person" as const,
+  id,
+  kind: "note" as const,
+  title: id,
+  x,
+  y: 0,
+  w: 200,
+  h: 120,
+  text: id,
+  pageId: "page-1",
+  createdBy: "person" as const,
 });
-const withFrames = (...frames: ReturnType<typeof note>[]): DesignCanvas => ({ ...emptyDesignCanvas(), frames });
+const withFrames = (...frames: ReturnType<typeof note>[]): DesignCanvas => ({
+  ...emptyDesignCanvas(),
+  frames,
+});
 const ids = (doc: DesignCanvas | undefined) => doc?.frames.map((frame) => frame.id);
 
 test("every change from one reply undoes as one step, and a second reply is a step of its own", () => {
@@ -173,7 +268,14 @@ test("a change from another writer is carried into earlier steps rather than bec
   const elsewhere = keepUnchanged(moved, withFrames(note("a", 100), note("z")));
   history = takeIn(history, { before: moved, from: moved, to: elsewhere });
   const back = undo(history, elsewhere);
-  assert.deepEqual(back?.doc.frames.map((frame) => [frame.id, frame.x]), [["a", 0], ["z", 0]], "undo takes back the move and keeps z");
+  assert.deepEqual(
+    back?.doc.frames.map((frame) => [frame.id, frame.x]),
+    [
+      ["a", 0],
+      ["z", 0],
+    ],
+    "undo takes back the move and keeps z",
+  );
   assert.equal(undo(back!.history, back!.doc), null, "z's arrival is not an undo step");
 });
 
@@ -186,11 +288,23 @@ test("a fetched canvas keeps the objects of frames that did not change, so undo 
   assert.equal(merged.frames[1]?.x, 300);
   // Only b differs, so carrying the change into an old snapshot touches only b.
   const carried = changesBetween(local, merged)(withFrames(note("a", 50), note("b")));
-  assert.deepEqual(carried.frames.map((frame) => [frame.id, frame.x]), [["a", 50], ["b", 300]]);
+  assert.deepEqual(
+    carried.frames.map((frame) => [frame.id, frame.x]),
+    [
+      ["a", 50],
+      ["b", 300],
+    ],
+  );
 });
 
 test("a carry that only drops namedFor keeps the rename a redo step holds", () => {
-  const base: DesignCanvas = { ...emptyDesignCanvas(), pages: [{ id: "page-1", name: "Page 1" }, { id: "P", name: "Chat A", namedFor: "chat-a" }] };
+  const base: DesignCanvas = {
+    ...emptyDesignCanvas(),
+    pages: [
+      { id: "page-1", name: "Page 1" },
+      { id: "P", name: "Chat A", namedFor: "chat-a" },
+    ],
+  };
   const renamed = renamePage(base, "P", "Bar");
   const back = undo(record(fresh, base), renamed)!;
   // The undo's save answers that the store keeps no namedFor on P.
@@ -202,7 +316,8 @@ test("a carry that only drops namedFor keeps the rename a redo step holds", () =
 
 test("a carry never takes a step past the page limit: pages only the step has go first", () => {
   let full: DesignCanvas = emptyDesignCanvas();
-  for (let index = 2; index <= DESIGN_CANVAS_LIMITS.pages; index += 1) full = addPage(full, `p${index}`, `P${index}`);
+  for (let index = 2; index <= DESIGN_CANVAS_LIMITS.pages; index += 1)
+    full = addPage(full, `p${index}`, `P${index}`);
   const deleted = deletePage(full, "p100");
   let history = record(fresh, full);
   // Another chat's reply adds R and makes it that chat's page.
@@ -210,7 +325,10 @@ test("a carry never takes a step past the page limit: pages only the step has go
   history = takeIn(history, { before: deleted, from: deleted, to: keepUnchanged(deleted, other) });
   const back = undo(history, other)!;
   assert.equal(back.doc.pages.length, DESIGN_CANVAS_LIMITS.pages);
-  assert.ok(back.doc.pages.some((page) => page.id === "R"), "the other chat's page survives the undo");
+  assert.ok(
+    back.doc.pages.some((page) => page.id === "R"),
+    "the other chat's page survives the undo",
+  );
   assert.equal(back.doc.chatPages["chat-b"], "R");
 });
 
@@ -220,9 +338,15 @@ test("a frame only an older step has, on a page another writer deleted, does not
   const withoutG: DesignCanvas = { ...two, frames: [] };
   let history = record(fresh, withG);
   const other = deletePage(withoutG, "Q");
-  history = takeIn(history, { before: withoutG, from: withoutG, to: keepUnchanged(withoutG, other) });
+  history = takeIn(history, {
+    before: withoutG,
+    from: withoutG,
+    to: keepUnchanged(withoutG, other),
+  });
   const back = undo(history, other)!;
-  assert.deepEqual(back.doc.pages.map((page) => page.id), ["page-1"]);
+  assert.deepEqual(
+    back.doc.pages.map((page) => page.id),
+    ["page-1"],
+  );
   assert.deepEqual(back.doc.frames, []);
 });
-

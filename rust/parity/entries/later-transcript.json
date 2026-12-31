@@ -27,8 +27,8 @@
     ],
     "reason": "2/2 cases ported in aiden-chats::store::update_ui_visual_state; wired in aiden-desktop TranscriptActions::save_ui_visual_state.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "dbc2de3fd76378d63e9fe927ca36b026fe21fabc42f6cb03f751e0f4f24b3ea4"
+      "commit": "c99113fb02",
+      "sha256": "f5bd32db52fc2cd5b365477b6e8a7245f9bb7050c52db216bc866cec3e6b2ec9"
     }
   },
   {
@@ -59,8 +59,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "05d0c83a8bb94cdf36025f2444789c8e378adffd4e0ed2f13c597d1875897cd2"
+      "commit": "c99113fb02",
+      "sha256": "e36ef6badc3979b76f6e9053ebf212b0ada495f6216320d97d3072225c367506"
     }
   },
   {
@@ -76,8 +76,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "d5293ad29e4e50a38beb705485a6a59c5df4e145f26987ec6313116952d37f74"
+      "commit": "c99113fb02",
+      "sha256": "de7c5bae3e8ec1bd745b28528e76e32db721f47a5bba9c284ae4e4eb56fb31bf"
     }
   },
   {
@@ -92,8 +92,8 @@
     ],
     "reason": "All 16 cases ported against aiden-chat-orchestration::first_message_commit::FirstMessageCommitter (TS createFirstMessageCommitter: turn admission + payload/skill reservations, in-flight sharing per owner+fingerprint, owned workspace admission with abort/drain, durable receipt via ChatStore::create_with_first_message with the currency fence, replay without a lease, reconciliation fencing, private-folder assignment release, chat_created analytics). The desktop's draft first send uses this same committer (turns::first_message::DesktopFirstMessageCommitter from turns::start_turn_inner), replacing the old create+append pair. Tests use a real ChatStore (syncFile seam), ChatTurnAdmission, WorkspaceOperationRegistry and HostSkills; the in-flight/cancel/owner-loss cases use real threads. Worktree first sends stay on the aiden-worktrees path.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "d24677ff6e7ba1c8101ca81630a35c8227826e0b5f74a4d5e2d0bba5a2015d95"
+      "commit": "c99113fb02",
+      "sha256": "7c4d20ab22b437902dec7517789711d45f3e1738d9f6f0c875028001bdbdb706"
     }
   },
   {
@@ -123,8 +123,8 @@
       "rust/crates/aiden-extensions/tests/parity/display_image_extension.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "5a334edfa395661a2a514f1a3d83720e8f6f2c3863b07b694f6a3df92aa0b8f6"
+      "commit": "c99113fb02",
+      "sha256": "eaa01e8cfe0ad790a09e713bb68bcc57b2c51c223731f4e738ba71f503bb8630"
     },
     "reason": "Ported in aiden-extensions::display_image. App reach: aiden-desktop registers it per turn (turns/extensions.rs DesktopExtensions::display_image_extension) with response limits (dedupe, 20 images, 16 MB) and stages each image with its pixels into DisplayImageArtifactStore; turns/mod.rs streams displayed images into LiveTurn::displayed_images (TranscriptSnapshot::streaming_artifacts) and on finish_turn drains take_pending_images, attaches them to the persisted assistant reply (even when text is empty), and clears committed records from DisplayImageArtifactStore; app.rs reload_transcript projects via chat_for_renderer and hosts/transcript.rs decodes inline and aiden-attachment:// images through TranscriptHost::attachment_image into the existing transcript attachment component. Verified by desktop e2e display_image_extension_stages_workspace_png_through_real_turn (persisted reply, staging cleanup, inline transcript render before and after relaunch). aiden-server does not register display_image (headless)."
   },
@@ -140,8 +140,8 @@
     ],
     "reason": "13/13 cases ported in aiden-genui-core::draft.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "eeb93047b0e3a8cbc79547fa3a4bba73fc46615f02eee3a59325be40e9bfa3b3"
+      "commit": "c99113fb02",
+      "sha256": "b35c96f17d3adea1f6337692b0f3e21ee535fa8ef2c2a0c85c75f2b4f134685e"
     }
   },
   {
@@ -155,8 +155,8 @@
       "rust/crates/aiden-extensions/tests/parity/generative_ui_extension.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "48abfeb480903a2369b045df48e56decee5bdcda7005b8cf2c1d2165ac83b021"
+      "commit": "c99113fb02",
+      "sha256": "6923968ef711c9602601c32547a18e9e2b8cc150312fc21be3e78472b1cc24dc"
     }
   },
   {
@@ -187,8 +187,8 @@
       "rust/features/transcript/tests/parity/generative_ui_html_chrome.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "a735b068db834bfa2a87e89d360a20edfa50ee884ae3c23cb05c01eb12efd108"
+      "commit": "c99113fb02",
+      "sha256": "5213f5842d5092dfb24441156ee14d1391d98debe47534565678e8c559b6d8df"
     },
     "excludedCases": [
       {
@@ -223,8 +223,8 @@
     ],
     "reason": "6/6 cases ported in aiden-genui-core::placements.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "3425fd750e595c45480b396d88c629b051ac81e16b8adc44bfa67da0019a5e7e"
+      "commit": "c99113fb02",
+      "sha256": "457a1dd2e2e563810c8541af1690aadfe5cbf9730e31ae8680bfc030157df7cf"
     }
   },
   {
@@ -265,7 +265,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/attachments/pdf.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/attachments/pdf_models.rs",
@@ -273,11 +273,18 @@
       "rust/crates/aiden-providers/tests/parity/pdf_models.rs",
       "rust/crates/aiden-tools/tests/parity/read_pdf.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. Cases 1 to 3 are in attachments/pdf.rs, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats, cases 5, 8 and 9 are in attachments/pdf_models.rs, case 7 in pdf_models.rs of aiden-providers without Vertex, which this app does not offer; case 6 (read_file) is in read_pdf.rs of aiden-tools, a Bot's in bot_file_tool_router.rs of aiden-bots.",
+    "reason": "Cases 1 to 3 are in attachments/pdf.rs, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats, cases 5, 8 and 9 are in attachments/pdf_models.rs, case 7 in pdf_models.rs of aiden-providers without Vertex, which this app does not offer; case 6 (read_file) is in read_pdf.rs of aiden-tools, a Bot's in bot_file_tool_router.rs of aiden-bots.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "c60b9a0fea93bae4c16b7c886965cca5767dcbc9a591453225a88be35518768c"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "chat store externalizes PDFs, projects aiden-attachment://document URLs, and protocol handler serves them",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/preview-visual-tool.test.ts",
@@ -285,11 +292,10 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-extensions/tests/parity/preview_visual_tool.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "7e1711163a60b9a2591e06c35ebc24929641c2e5f6dfc2c5ac902b7a90472604"
@@ -307,8 +313,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "ab961a9dbdfdd9dca8cc9db65e3d97fc0bbebb223f437c94edf6d866c965e317"
+      "commit": "c99113fb02",
+      "sha256": "79915c20e9c8f4c7bda414c69dc2654af2d020484978129d93c5cff6925870dc"
     }
   },
   {
@@ -323,35 +329,9 @@
     ],
     "reason": "2/2 remaining cloud-routing cases ported in aiden-voice; 4 Telegram Ogg/Opus router cases removed in origin/main #1124.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "b64f51f7ce8f14d45481a81b56cc8a17de5f75d310514b9b702a166990efa2f7"
-    },
-    "excludedCases": [
-      {
-        "title": "a local resolution sends Ogg/Opus bytes on-device and never calls the cloud",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-      },
-      {
-        "title": "a local resolution refuses audio it cannot decode",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-      },
-      {
-        "title": "needs-setup surfaces the setup message",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-      },
-      {
-        "title": "cloud resolutions keep their providers for every audio type",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "6c594de2becd3cdd9a0aa283f79a37df21e9405179324ad10ca3aa7012ca4234"
+    }
   },
   {
     "ts": "main/services/visual-snapshot-core.test.ts",
@@ -365,9 +345,36 @@
     ],
     "reason": "10/10 cases ported in aiden-genui-core::snapshot_core.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "34493a561bdaab6b5073e80f38d92e91d7359f176a15e63a49c7574efcedc215"
-    }
+      "commit": "c99113fb02",
+      "sha256": "f98abf268e3dc5e5527b6e100a5bcae1208d880ae33086e74ab7b0d8cf588b97"
+    },
+    "excludedCases": [
+      {
+        "title": "a preview answers timeout at its deadline even while the window stays busy",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a preview drawing when its chat is deleted or the app closes answers unavailable",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a preview for a deleted chat does not revive that chat's snapshots",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a preview goes ahead of waiting snapshots, shares their one-at-a-time window and is never stored",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a waiting preview answers when its call is cancelled, its chat is deleted or the queue goes",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/visual-snapshot-store.test.ts",
@@ -381,8 +388,8 @@
     ],
     "reason": "4/4 cases ported in aiden-chats::store::add_visual_snapshots; wired in aiden-desktop turns/mod.rs.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "973f7cf4c08b9cdf016b645e61a877dc275bc1a8c3d34d78ff57e77d649fd20c"
+      "commit": "c99113fb02",
+      "sha256": "8866a02bb0cb713c355388086aece8742585f5165e2d2868df0a6aa7c858949b"
     }
   },
   {
@@ -397,8 +404,8 @@
     ],
     "reason": "O-browser6-guest: all 7 cases pass against aiden_browser::ui_state::build_visual_viewer_document. The app reaches it through AidenRemoteWorkspaceArtifactService::from_store (desktop remote_access.rs, aiden-server remote_extensions.rs): GET /workspaces/:id/artifacts/:artifactId/document inlines the real built viewer page (build/renderer/visual-viewer/viewer.{js,css}, read once via load_visual_viewer_bundle_in) and the vendored host libraries (load_visual_viewer_libraries), and is offered only when the viewer is installed (TS visualViewerInstalled()); before this it served an empty-bundle page. Deviation: the Rust build ships the TS-built viewer bundle (npm run build:visual-viewer); the chat-visual document route (chat-visual-viewer-v1) is not ported in aiden-remote-server yet (peers area).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "48027b58ee34196bbd30e32b51ed293ea41d3046c269dc49cb2ac9e6ce37f099"
+      "commit": "c99113fb02",
+      "sha256": "4f9965e9331038e377116dcbae57717d82ef1f6b9af955f45d7b62bf33ac5552"
     }
   },
   {
@@ -413,8 +420,8 @@
     ],
     "reason": "Milestone later -> v0.3 (R-genui, R-genui2): 17/19 cases ported and passing against the Rune renderer (aiden-feature-transcript::visuals). Charts draw natively (visual_chart.rs); the chart-instance checks become the drawn chart canvas (role img, named by its label), its screen-reader table rows (the same rows and series the chart draws) and, where a GPU can render, a pixel change after a theme switch. Images load only data/aiden-attachment sources through the host; visual Markdown is restricted (alt text for remote images, https links are buttons through the forced Open this link? prompt). The two remaining cases are excluded below (React error boundary n/a; artifact run()/compose() v0.4). Deviations: docs/plans/rust-rune-port/transcript.md section 5.3.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "4da99a4253a392f5686ae4b716a65be556d612556eafe39508fb221aa693b829"
+      "commit": "c99113fb02",
+      "sha256": "981022d25cabf0fd28ccfbd9d309b51c175706e9441e98278bc6c45c6b0826b2"
     },
     "excludedCases": [
       {
@@ -437,10 +444,24 @@
       "rust/features/transcript/tests/parity/artifacts_panel/tab.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "61f62150183d4807b473ac2956037f958be1c27e26e46e279fe5e57be9e426ce"
+      "commit": "c99113fb02",
+      "sha256": "b4fd45e522352482a14c3025b66f8705e1d7dbecb544e119e6d4a338c6ba4e82"
     },
     "reason": "R-agent (v0.4): every case is ported against the panel host, and the desktop reaches the panel (Environment panel > Artifacts) with list/select/refresh/approve/rename/delete/history/restore/run/save-state/keep wired to aiden-artifacts. O-agent2 (v0.4): Import page and Export page now work in the app through Rune's native file dialogs, as in TS. ArtifactsPanelHost gained Tx-carrying defaulted hooks artifacts_export_page / artifacts_start_import (features/transcript/src/artifacts_panel.rs; show_import_preview opens the preview), and the desktop (apps/aiden-desktop/src/artifacts_ui.rs) preflights through WorkspaceArtifactHandlers::export_page_target / import_preflight, then shows tx.save_file('Export page', default '<title>.aiden-page.json', filter 'Aiden page' json) / tx.open_file('Import page', json), writes the page file atomically with mode 0600, previews the chosen file, imports with a unique title unapproved, and toasts Exported/Imported “<title>”. e2e apps/aiden-desktop/tests/e2e/workspace_artifacts_e2e.rs export_page_and_import_page_go_through_the_native_file_dialogs drives both dialogs through the harness's fake dialog port (answer_file_dialog), including the cancelled open dialog. Deviations: Rune's FileDialogOptions has no createDirectory/showOverwriteConfirmation (macOS save panels confirm overwrite natively); a preflight/preview error shows in the panel notice as before rather than a toast."
+  },
+  {
+    "ts": "renderer/components/assistant-bubble.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"settled AssistantBubble renders pure answer prose, minimized outcome pills, and opt-in Work Trace\"; \"AssistantBubble keeps stopping/retrying status and Retry now visible after prose starts\"; \"working->answer and prose->mixed transitions preserve extraContent DOM node and scrollTop\". Without a counterpart in Rust: \"prose-less completed streaming turn fires onStreamHandoffComplete\".",
+    "coveredBy": [
+      "aiden_transcript_core::turn_outcomes::extracts_final_answer_and_tucks_brief_pre_tool_filler",
+      "aiden_transcript_core::turn_outcomes::resolves_calm_human_working_bubble_phases"
+    ]
   },
   {
     "ts": "renderer/components/assistant-image-actions.test.tsx",
@@ -454,8 +475,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "cbf5089c491f6c31e8f4b9f100980fb175f285731cbc1b1736e4929e07d51435"
+      "commit": "c99113fb02",
+      "sha256": "50ca442027f9888d7bc86113346ed4be3652f3a010491d10fba0c2368fe2ff3b"
     }
   },
   {
@@ -471,8 +492,79 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "9bc2411ae232b0a12eed08cd7da7a0555fb7437a094c326fa803e22e716548f1"
+      "commit": "c99113fb02",
+      "sha256": "115ed2bfdf801916292646bee1092fb7cc25efbd07e55eba943525619df57b7b"
+    }
+  },
+  {
+    "ts": "renderer/components/composer-banner-stack.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/src/components/banner_stack.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "ComposerBannerStack renders null when all slots are empty or suppressed",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_ui::components::banner_stack::exclusive_prompt_suppresses_environment_and_status_unless_opted_in"
+        ]
+      },
+      {
+        "title": "ComposerBannerStack suppressDuringExclusivePrompt hides opted-out attention slots and restores them",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_ui::components::banner_stack::exclusive_prompt_suppresses_environment_and_status_unless_opted_in"
+        ]
+      },
+      {
+        "title": "ComposerBanner emits attached/detached seam attributes, ARIA roles, actions, and dismiss",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_ui::components::banner_stack::banner_tones_derive_expected_aria_roles",
+          "aiden_ui::components::banner_stack::builds_attached_and_detached_stacks_without_panicking"
+        ]
+      },
+      {
+        "title": "ComposerBannerNoticeText exposes an overflow details trigger on hover and focus when truncated",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "ComposerBannerNoticeText uses shared Button trigger, keeps composer focus on hover, and toggles cleanly on click",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "ComposerFloatingRow inside ComposerBannerStack observes ScrollAreaFooterStack for composer growth",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "ComposerBannerStack preserves inter-group gap and seam structure across overlay and bottom-anchored shrink protection",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "ComposerBannerStack hoists React.Fragment slots and rejects nested slots instead of silently demoting",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "c5599d35057e3dc2aef71d7e2ac4912e87bec29180423e2f7401251a58f4a028"
     }
   },
   {
@@ -487,8 +579,8 @@
       "rust/apps/aiden-desktop/tests/e2e/browser_grab.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "42ce836329565718c3b7c94782d8a7b69a56020f3c0ea25f0bb7cabea27796c1"
+      "commit": "c99113fb02",
+      "sha256": "31c0a79bde22fd573371954a4cdd8a31c6811e72836f7d78daf633bdac08e315"
     }
   },
   {
@@ -503,8 +595,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "4216e9fd75a65853c68744b3a31c7a8a5a750bffc8caa6074cb0243b6c71801d"
+      "commit": "c99113fb02",
+      "sha256": "8601df3568be9735eaa8838cfffa61f3af55fe9768a7cce5a9378a9f3bb04bb3"
     }
   },
   {
@@ -518,8 +610,8 @@
       "rust/apps/aiden-desktop/tests/e2e/composer_dictation.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "08e47121439f9fa565bbf8a6e35fda70befc158709609750f3f863a81bf207ac"
+      "commit": "c99113fb02",
+      "sha256": "3c0ddaf9189f65842a11e5a049ff0913b24126f7672b85b2b2d876351c19590f"
     }
   },
   {
@@ -533,8 +625,8 @@
       "rust/features/live/tests/parity/composer_live_button.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "5347d96fc37b71bee455670edbaa0d9302e8815a5f81bbc8bf9f042e5ae19cdb"
+      "commit": "c99113fb02",
+      "sha256": "6ff2c65d714424a2ff3578d1795d7b3e8a973328ba42f52ced5fa6473e729484"
     },
     "reason": "Review-H2B 2026-12-15: the composer draws ComposerSlotView through LiveSlotSwap (350 ms guard); a start goes through LiveLauncher, LiveDock and LiveStartGate, which first stops and transcribes a running dictation. Covered by desktop e2e in live_voice.rs and voice_dictation.rs."
   },
@@ -550,8 +642,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "9d57f133b098fe88bad9a130f4f5a8f0d84a84ce432be5d0149a7292453c973c"
+      "commit": "c99113fb02",
+      "sha256": "e30c7dfbfe19c145cf119397b9d419211bbb714201171cc854fe210b08d1958b"
     }
   },
   {
@@ -560,17 +652,24 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/quotes.rs",
       "rust/apps/aiden-desktop/tests/e2e/composer_chips/quotes.rs",
       "rust/features/transcript/tests/parity/composer_quotes.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote), the toolbar over selected text in the transcript (parity composer_quotes.rs). The Files tab's Preview and its Quote button run in the app (e2e environment_tools/file_previews.rs).",
+    "reason": "The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote), the toolbar over selected text in the transcript (parity composer_quotes.rs). The Files tab's Preview and its Quote button run in the app (e2e environment_tools/file_previews.rs).",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "c6936b982038eb544d313706e19fee8d0f5b3ff439df272c9e5fd15fb29ec8d6"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "FilesPanel offers a Preview/Edit toggle for Markdown files and renders formatted Markdown in Preview mode",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/composer-review-comments.test.tsx",
@@ -578,12 +677,12 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/review_comments.rs",
       "rust/apps/aiden-desktop/tests/e2e/composer_chips/review_comments.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_review_comment).",
+    "reason": "The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_review_comment).",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "e5af09de6c7771ce55f6d23e1de49f6888ab96a2a17143340d292f6dd43d6a4f"
@@ -601,8 +700,8 @@
     ],
     "reason": "features/composer/src/views/shell.rs slash_palette implements keyboard nav (ArrowUp/Down/Home/End/Enter/Escape), IME composition guard, blocked close, unavailable command skipping, match highlights, and all 4 /design command cases (v0.6).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "6fbf8435873a8d7dc787ab3f7d7572509f8c4b4ba4ba2c7b2290181b3d5e5b59"
+      "commit": "c99113fb02",
+      "sha256": "736745133e813ca490694a6768a86d018c9041e03274183dfa8224c3e18d5f09"
     }
   },
   {
@@ -617,8 +716,8 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-approvals::computer_use_access and mounted in aiden-desktop chat approval dock & Continue callout.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "b15b69023fdc1b9b70b9066ad4b023df85de6ea9f5703e9fee611e1e815ffd36"
+      "commit": "c99113fb02",
+      "sha256": "3aeb1b12be11e62965260378080b17a272a4886be67f2af1245baac97241bbd5"
     }
   },
   {
@@ -632,9 +731,20 @@
       "rust/features/composer/tests/parity/context_breakdown.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "e78d0fa816456e9e335c1559e7b13e57b0bd66bbc8a1956cd415f59117e3bca0"
-    }
+      "commit": "c99113fb02",
+      "sha256": "f97bd21f8ce7d7b0fec48c67ebe49d7a3bb4e45a67dfae088dea9582c3e7a885"
+    },
+    "excludedCases": [
+      {
+        "title": "ContextMeter popover shows the compacted new-chat hint after both automatic and manual compaction",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_composer::parity::context_meter::the_popover_hints_at_a_new_chat_once_the_chat_was_compacted"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/follow-through-chips.test.tsx",
@@ -649,9 +759,19 @@
     ],
     "reason": "V7-11 (verified 2026-12-19): moved from later, where the row sat although its port was complete; composer 9 and transcript 3 cases pass and the TS sha256 is unchanged. Gate-rest2 (verified 2026-12-14): 12 of 12 ported 1:1. The 9 chip cases run against the Rune FollowThroughChipList (aiden_feature_composer::follow_through_chips) over a fake host recording each chats:followThrough* call; the 3 AgentNoticeCard cases run on the real transcript row (aiden_feature_transcript notice_card). The time phrase comes from the host (desktop: botWakeUpWhen via aiden_github wake_up_time; the fake answers a fixed clock reading matched by the TS regex). The window online listener is follow_through_went_online (nudge every follow, ambient); the desktop has no OS connectivity signal to call it yet, and PR follows keep their own polling meanwhile. In the app: desktop follow_through_chips.rs + e2e follow_through_chips (real background job and check-back, Stop and Cancel; light/dark shots in .orch/reports/Gate-rest2-shots).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ad8fada361eea79b6c074b0f7d4ab52758e6d88af685e318f41928ab0b0d8d32"
+      "commit": "c99113fb02",
+      "sha256": "706346f42132bbe4f19d41f447ad23df84fedd37e7b4e10d88d888ff409ac317"
     }
+  },
+  {
+    "ts": "renderer/components/fork-message-button.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have."
   },
   {
     "ts": "renderer/components/form-fill-approval.test.tsx",
@@ -682,8 +802,8 @@
       "rust/features/transcript/tests/parity/grabbed_element_chip.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "991882723acd323466efb14062d04544a99f2ca5d1e3a6ce4f788ea2127531ea"
+      "commit": "c99113fb02",
+      "sha256": "4377527f75e8a74b1608e21cd1938b4010cca162e7dd61d4262059092be71cc0"
     }
   },
   {
@@ -697,8 +817,8 @@
       "rust/features/transcript/tests/parity/html_artifact_frame.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "c431c9eb92716c8594474f37f7da36c6aae6d37a7b9f59eb8325ed67324147d4"
+      "commit": "c99113fb02",
+      "sha256": "402a2d87832b1bdafc4f8b61cc7583f2ecb0adfefaa7805108633085b7a5c17b"
     }
   },
   {
@@ -712,8 +832,8 @@
       "rust/features/transcript/tests/parity/image_generation_placeholder.rs"
     ],
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "63d2787f0e93a850d8fa2df9fb0b87c55d7c2e5badfc3c82384822dd50d7d5bb"
+      "commit": "c99113fb02",
+      "sha256": "437f6b759e8871d07c09d33eab61bd417099ea86c422737207757c62dbcdff78"
     }
   },
   {
@@ -722,11 +842,10 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/features/transcript/tests/parity/mcp_app_frame.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "ae602f675588ec432751e36d8a6f29c894635c07b7d56fb100277faf1ee6b8a1"
@@ -752,8 +871,45 @@
     ],
     "reason": "All cases ported in aiden-feature-transcript::visuals, including v0.3 inline visuals, Keep-in-Artifacts (v0.4), and Send-to-canvas (v0.6).",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "a426e71df13b906e54121a114f24306a351718879a8c1849ecfe75166658dec8"
+      "commit": "c99113fb02",
+      "sha256": "1b27408b20d405cfe43f77392744c70eba6f7061b82f688f0ba907db2a2099f5"
+    }
+  },
+  {
+    "ts": "renderer/components/message-list.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have."
+  },
+  {
+    "ts": "renderer/components/outcome-shelf.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/src/attachments.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "OutcomeShelf starts minimized with bare-minimum pills and expands/collapses on user choice",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "OutcomeShelf preserves non-image file attachments and falls back when image decode fails",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "f196cf9c6fe0cc749c9fb496b3ef03a630d3e87d2ef719c9c49cdc74054a6808"
     }
   },
   {
@@ -761,13 +917,13 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "kind": "view",
     "rust": [
       "rust/features/composer/tests/parity/quote_chip.rs",
       "rust/features/transcript/tests/parity/quote_cards.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. The composer's chips and the cards of a sent message are two views in Rust, each tested in its feature crate.",
+    "reason": "The composer's chips and the cards of a sent message are two views in Rust, each tested in its feature crate.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "46ab14beccddc41445d5f6bbc3ee1d73ec54907c4487803319edfb35297a7d92"
@@ -800,8 +956,8 @@
       "rust/features/composer/tests/parity/subagent_composer_pill.rs"
     ],
     "portedAgainst": {
-      "commit": "4dcfa54ad",
-      "sha256": "2263c72b3a31daaaa6f7692c5d3c9491371ec403f53d10cf0c6676a87a0332a0"
+      "commit": "c99113fb02",
+      "sha256": "c1c550c7da424d2b039f2c6f7a042e57beff98060be864f09832885f7c209821"
     },
     "reason": "Ported SubagentComposerPill + tray + SubagentPillController (20/20 parity cases passing) and wired into desktop App via SubagentComposerPillHost."
   },
@@ -817,8 +973,61 @@
     ],
     "reason": "Subagent shell, run-grant, workspace-write, and MCP-mutation approval cards wired in features/approvals/src/card.rs and rendered in aiden-desktop",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "14a251317a48a389ddcf1143d8e248ff5bec7a8aa30a71b64f6ebfa91c8bf966"
+      "commit": "c99113fb02",
+      "sha256": "2cc41ed0bdcaf4287ef13760b940ce054237b0e43e8937d7992e1e38666ffa05"
+    }
+  },
+  {
+    "ts": "renderer/components/turn-deck.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/src/turn_deck/tests.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "hovering a dot on the left scrubber rail shows a preview tooltip and scrubs after brief intent",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "exposes delegated fork context targets on user and assistant rows when fork is enabled",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TurnDeck preserves liveTurnStore.error after liveActive clears and keeps unpersisted image-only live turns",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TurnDeck keeps live-to-settled reply DOM mounted and completes handoff immediately when viewing an earlier card",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "TurnDeck respects subagentsEnabled, applies approval waits while live, and scopes jumpToTurn by chatId",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TurnScrubberRail shows tooltip on keyboard focus and preserves dot focus across >11-turn window shifts",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TurnDeck supports windowed paging (hasOlder/hasNewer, Home/End) and anchors across prepended older turns",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "acc9944d7f2c1f580a7b77e525d1673dbd6ccb1cefb78280cd869fbd636fb186"
     }
   },
   {
@@ -832,8 +1041,8 @@
       "rust/features/transcript/tests/parity/web_extract_recap.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "f13dbb798cb6f3b80ae9b6fd565bc15fae11d5b70a243a44e363fb1f469d2225"
+      "commit": "c99113fb02",
+      "sha256": "afa4d6b9a839a7cd9f4ce4c081f2f0b4c77488325e3c9f4744f3c59c7e86d01b"
     }
   },
   {
@@ -847,8 +1056,8 @@
       "rust/crates/aiden-composer-core/tests/parity/agent_slider_editor.rs"
     ],
     "portedAgainst": {
-      "commit": "224ae7598",
-      "sha256": "8111e6c4f90c017b54185ad090ab5af1ea79e2c3706487eaf698c64a8d2f69de"
+      "commit": "c99113fb02",
+      "sha256": "236417e4866acdbc9b790cc656ddbec1eee05679e06e05ce88248d9bfc564101"
     },
     "reason": "All 9 cases ported against aiden-composer-core agent_slider_editor, the pure edits Settings → Agent Slider (aiden-feature-models slider_settings) runs."
   },
@@ -864,9 +1073,17 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "ce26e980726c3703547462caff2a4113396593786486ef6c514335fa7baf61af"
-    }
+      "commit": "c99113fb02",
+      "sha256": "0e40493548ea1fd246d8ea04b24a8a5716fd15054e39f553c4831897073911bc"
+    },
+    "excludedCases": [
+      {
+        "title": "raw activity snapshots preserve draft IDs until knownChatIds scopes them",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/chat-copy-view.test.ts",
@@ -880,8 +1097,8 @@
     ],
     "reason": "6/6 cases pass (aiden_transcript_core::chat_copy_view). Reached by non-test app code: forked_from_label (aiden-shell ChatLineageLine under the title), fork_turn_eligibility & filter_fork_turn_choices (desktop /fork completed-turn picker and slash availability), and fork_summary_rows (transcript ForkOffer & /fork With summary… offers); with_fork_lineage is the React Query cache patch (desktop re-reads the store instead).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "f77c0034e44106139040e0ace66473d38600fcfbbbc123aa2089a6e0df815c35"
+      "commit": "c99113fb02",
+      "sha256": "83dbe1d4bca71623a11fa648bab7c613bd33ab7a9be21c38bb6c46c357855936"
     }
   },
   {
@@ -896,8 +1113,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "62a746e711cbee9115606599e5405bada35095a55cdfba34dae5c4ab0dac3469"
+      "commit": "c99113fb02",
+      "sha256": "f81e26c0044ff520445c137769b9e098327291d6f82797f126f56f2c469e707f"
     }
   },
   {
@@ -912,8 +1129,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "ba48b6a9d6271067783afd628d74f33f9a54aeab655c2910e00b9ff1ee2d83cd"
+      "commit": "c99113fb02",
+      "sha256": "5f04f36c76f79b9e04e809f708f1e744f34160dd35c3d744e3d58664251bd29d"
     }
   },
   {
@@ -928,8 +1145,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "3674366e18cdb6c006c87496406cd018d3a16376ab3581b412a6576d24ecc377"
+      "commit": "c99113fb02",
+      "sha256": "19b35f87c9e5c9b308a6a6f6a6922cc3e4e1dcaebdc1f5909974d610751985e0"
     }
   },
   {
@@ -944,8 +1161,8 @@
     ],
     "reason": "Milestone later -> v0.3 (R-genui): HTML visual slots and drafts in the transcript are generative UI. 6/6 cases ported against aiden-transcript-core::html_artifact_transcript.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "ee2cc63e59e38e86a2e7d24ba2ebcb184adbaf1d6011e73ad116bb49022c3c09"
+      "commit": "c99113fb02",
+      "sha256": "8ddc3004c9e0c1a4294bfbc5d17594d5ce18f9a6cc502ffd0045a7e823cb61cc"
     }
   },
   {
@@ -969,11 +1186,10 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/features/transcript/tests/parity/mcp_app_host.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "2b5b119204ee3b11e1664002f9601d7dbf9330685d144af4780ef6f5eb1331f1"
@@ -993,11 +1209,11 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/review_comments.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. aiden-composer-core::review_comments: limits, fences and the section a message gets.",
+    "reason": "aiden-composer-core::review_comments: limits, fences and the section a message gets.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "766f98a45e7eb23da3c2bdf1a4676ec66701235d0ce874e1f8e70d9659a3bea5"
@@ -1008,12 +1224,12 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "kind": "unit",
     "rust": [
       "rust/features/transcript/tests/parity/selection_quote.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. The placement cases call the same function; the selection case drags the pointer over a running and a finished reply in the real transcript view.",
+    "reason": "The placement cases call the same function; the selection case drags the pointer over a running and a finished reply in the real transcript view.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "beb3bbeae1a89b3cc11e443e4e2b5f5227044e6de11a87b4f9e6cfdfa0db07f8"
@@ -1031,8 +1247,8 @@
     ],
     "reason": "aiden_slash::actions::slash_command_availability and attempt_slash_command_action are reached by the desktop composer host (apps/aiden-desktop/src/hosts/slash_commands.rs), which dims and skips unavailable commands in the slash palette and runs the picked one (e2e slash_commands).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "cd88c98d062b52d718b47853e52a1ac36d78ba638e68163bf3a18b9e6d70a17d"
+      "commit": "c99113fb02",
+      "sha256": "f108a8c5ba82dd6903d6625e81389e102dd1b9a7bea1591ee0feebfb1e46f038"
     }
   },
   {
@@ -1063,8 +1279,8 @@
     ],
     "reason": "R-browser: all 8 cases run against the fence preview the chat draws (aiden_markdown::code_block::svg_preview_source; Rune rasterizes the source, so the TS data-URL decode is the identity). The G-browser duplicate in aiden-browser::ui_state was dead code and is removed; porting found and fixed a real bug (DOCTYPE internal subset with a quoted ] or >).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "cd6b3e64ed96182a23a110976ea213ec722c31f75e496810ce947c6aaa6f32fa"
+      "commit": "c99113fb02",
+      "sha256": "e9d627b3bdef89f11692825cfb2c191125e85ce67fd5d58190946a223419dd8a"
     }
   },
   {
@@ -1073,11 +1289,11 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-composer-core/tests/parity/text_quotes.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. aiden-composer-core::text_quotes: limits, the block in front of a message and reading it back.",
+    "reason": "aiden-composer-core::text_quotes: limits, the block in front of a message and reading it back.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "2478da985e5e8a07b9465f4da0f6a88dd07aa2842a35f91ea83328b9592da146"
@@ -1092,6 +1308,151 @@
     ]
   },
   {
+    "ts": "renderer/lib/turn-deck.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/src/turn_deck.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "pairs user prompts with assistant replies and keeps live handoff on the same card id",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::groups_turns_with_steered_messages_and_live_run"
+        ]
+      },
+      {
+        "title": "keeps mid-run steered prompts grouped on the live prompt card without stranding or remounting",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::groups_turns_with_steered_messages_and_live_run"
+        ]
+      },
+      {
+        "title": "ignores markdown link URLs and suppressed pre-tool narration so matches reflect visible text",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::find_turn_card_matches_scans_all_cards_including_live_text"
+        ]
+      },
+      {
+        "title": "indexes live streaming turns and substantive pre-tool prose while skipping image syntax",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::find_turn_card_matches_scans_all_cards_including_live_text"
+        ]
+      },
+      {
+        "title": "matches findChatMatches text-run boundaries across inline formatting, HTML tags, and fenced code",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::find_turn_card_matches_scans_all_cards_including_live_text"
+        ]
+      },
+      {
+        "title": "normalizes discrete mouse wheel deltaMode=1 (lines) so rapid wheel notches step cleanly",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::wheel_state_machine_absorbs_trackpad_momentum_and_steps_discrete_wheel"
+        ]
+      },
+      {
+        "title": "locks out decaying macOS trackpad momentum tails so one flick never double-skips",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::wheel_state_machine_absorbs_trackpad_momentum_and_steps_discrete_wheel"
+        ]
+      },
+      {
+        "title": "lets long answers scroll internally first, absorbs edge momentum, then steps on the next flick",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_deck::wheel_state_machine_absorbs_trackpad_momentum_and_steps_discrete_wheel"
+        ]
+      },
+      {
+        "title": "classifies diff and image turns for semantic left-rail dot hints",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "4fed0bd2a9b346bc454b2a4f6d984fe717decfec0a61fe1d8fbcb0b0c99c284e"
+    }
+  },
+  {
+    "ts": "renderer/lib/turn-outcomes.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/src/turn_outcomes.rs",
+      "rust/crates/aiden-transcript-core/src/turn_outcomes/outcome_tests.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "consolidates multiple file edits across normalized paths and ignores running/failed edits",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_outcomes::derives_priority_ordered_outcomes_without_parsing_prose"
+        ]
+      },
+      {
+        "title": "orders issues first, then diff, images, artifacts, subagents, and collapsed checks",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_outcomes::derives_priority_ordered_outcomes_without_parsing_prose"
+        ]
+      },
+      {
+        "title": "surfaces approval waits from either activity or awaiting_approval step",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_transcript_core::turn_outcomes::derives_priority_ordered_outcomes_without_parsing_prose"
+        ]
+      },
+      {
+        "title": "keeps streaming prefix monotonic across tick 1 and tick 2 when tail begins with whitespace",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "55f2fad5e2c2deb5b7015e53ca04bdd8200c9bbdb792f0c46d288c4480fedf8e"
+    }
+  },
+  {
     "ts": "renderer/lib/ui-visual-transcript.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
@@ -1103,8 +1464,8 @@
     ],
     "reason": "3/3 cases ported in aiden-transcript-core::ui_visual_transcript; wired in aiden-feature-transcript.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "83439545b7e90ecea2c94c0d7a82265c6c58f8fe4cc77848564ab81b80c8bb8f"
+      "commit": "c99113fb02",
+      "sha256": "33bc7325a5644c74a688c10fb753babde9282d83d8b30effa01a12899e444467"
     }
   },
   {
@@ -1119,8 +1480,8 @@
     ],
     "reason": "Milestone later -> v0.3 (R-genui): AUM compilation is generative UI (plan §10 v0.3). 28/29 cases ported against aiden-genui-core::aiden_ui::compile on the shared .aum fixtures. In 'table cells drop characters drawn as nothing...' the lone-UTF-16-surrogate inputs cannot exist in a Rust String; every other check of that case is ported.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "beaa8da48d9fe4971cd069b73f57d6920e4773677d7669a51ab1cf706c3bf6bc"
+      "commit": "c99113fb02",
+      "sha256": "24b96fcb2946c40cb5f458bd767d7a665328b16e2604a7f05ab394ad688ae07a"
     },
     "excludedCases": [
       {
@@ -1143,8 +1504,8 @@
     ],
     "reason": "Milestone later -> v0.3 (R-genui). 6/6 cases ported; the port fixed date-only fmt, deep-chain stack use and the UTF-16 concat cap in evaluate.rs. NaN truthiness and the prototype-pollution probe have no JSON/Rust form; the rest of those cases is ported.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "d5ee2c0541a473ebef37061922bdc7e8315ee46a53e30063f8643e94088f4230"
+      "commit": "c99113fb02",
+      "sha256": "d4b10677e86fecb61c6d2f7fe5d7cd46fb21a00e0d905af05ee86be8b3887e24"
     }
   },
   {
@@ -1159,8 +1520,8 @@
     ],
     "reason": "Milestone later -> v0.3 (R-genui): AUM parsing is generative UI (plan §10 v0.3). 10/10 cases ported against aiden-genui-core::aiden_ui::parse.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "07ce2b2f614176f2b3ed1f22725ecd430aecd0b01670f1a4cd2a7ff83fec65c4"
+      "commit": "c99113fb02",
+      "sha256": "b1a9d901d174a7872b998e5b41ce3e84d60560948a86bc101ca2c9c65e522cc5"
     }
   },
   {
@@ -1175,8 +1536,8 @@
     ],
     "reason": "Milestone later -> v0.3 (R-genui). 13/13 cases ported on the shared .aum fixtures; the port restored the 'its data isn’t valid JSON.' refusal in validate.rs.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "bae304ff671e6ff7a1094d2e3aafb499cd7f2f5d2e1c447de0ee3bce77e5e822"
+      "commit": "c99113fb02",
+      "sha256": "12726960a1f2aa22113e7955961066bf10446a5239a99f9ff0b1ffa528963a87"
     }
   },
   {
@@ -1191,8 +1552,8 @@
     ],
     "reason": "6/6 cases ported in aiden-genui-core::aiden_ui::visual.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "cc6f2109c696b1a55fdc5f4bf5c3e78495004cf36f82475f387a776bd7fae83a"
+      "commit": "c99113fb02",
+      "sha256": "f7d2da80f780d027894804d0f585751e5c83cacdc478680b7931748437672225"
     }
   },
   {
@@ -1207,8 +1568,8 @@
     ],
     "reason": "aiden_chats::chat_artifacts (parse_chat_artifact_v1, parse_chat_artifact_event_v1) and aiden_genui_core::placements::parse_html_artifact_placements are used by chat storage (aiden-chats/src/message_fields.rs, store.rs) and desktop/server chat artifact handling.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "27745ca3db16b26fc8798b3aade0b262c7737c46b1d3e05c980fa62732a2ec74"
+      "commit": "c99113fb02",
+      "sha256": "d00db20e9cb8add99f66432ab414ee6e3e63a8d2447b711346233c9de06d2e03"
     }
   },
   {
@@ -1223,8 +1584,8 @@
     ],
     "reason": "6/6 cases (aiden_chats::contracts::{parse_chat_fork_summary_v1,parse_chat_fork_lineage_v1,fork_summary_holds_send}, aiden_chats::store::next_fork_title). Reached by ChatStore fork/copy/load (copy_visible_history_with, update_fork_summary, send hold) and aiden-desktop chat_copy_export::fork_summary_slot.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "5d622cdc6262330a23d783781cffde4d6eb60d731b2e6cd2588b99206e854e9f"
+      "commit": "c99113fb02",
+      "sha256": "48ac0ca92e2db946bc132b447405d8af37fe765bbee10d18daf22f53a6fbb6a1"
     }
   },
   {
@@ -1239,8 +1600,8 @@
     ],
     "reason": "Gate-rest: all 10 cases ported 1:1 in aiden-shared (follow_through.rs). Gate-rest2 (verified 2026-12-14): the desktop uses these functions, not copies: aiden_chats::message_fields::parse_agent_notice_v1 and aiden_github::follow_through (notice_line, fence_as_data, tail_text, agent_notice) delegate to aiden_shared::follow_through (notice_line now strips \\p{Cc}/\\p{Cf} and collapses JS whitespace on UTF-16 lengths as TS; BackgroundJobSummaryView reads signal and endReason, not a stopReason key). hasActiveFollowThrough / parseChatFollowThrough feed the Rune FollowThroughChipList above the composer (aiden_feature_composer::follow_through_chips; desktop follow_through_chips.rs reads chats:followThrough from the live background jobs, PR follows and check-backs), in the full bar and the started-chat summary bar; e2e follow_through_chips (a real sleep job and a check-back) and the chips view port (follow-through-chips.test.tsx) pass.",
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "9573c89d4bcb5d1315e2eb617eb5f20d395ce5eb1d7b74bea0a08ffbe67d57ee"
+      "commit": "c99113fb02",
+      "sha256": "e0de23ac4a9aae0c5e84e0bdd81544e3241ded587fc5c685cbfff936273bad34"
     }
   },
   {
@@ -1255,8 +1616,8 @@
     ],
     "reason": "4/4 cases ported in aiden-genui-core::bridge.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "09e0b23b334f2db4281ba8617b861d7b5dede8ae0c2da1ca52ca3760608df957"
+      "commit": "c99113fb02",
+      "sha256": "b26ec581f1ade0f8036da4a843f0543e99ea75ce17cb937e03544384c093d66a"
     }
   },
   {
@@ -1271,8 +1632,8 @@
     ],
     "reason": "6/6 cases ported in aiden-genui-core::generative_ui.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "37bc5a545839343d0bd194838df21be42046f3396ad3a9f3d3a6877f91439080"
+      "commit": "c99113fb02",
+      "sha256": "5f9996f4ab1f3c7a381142e43808ac5bafbcd1d2693aa7921a3a6128aa537b12"
     }
   },
   {
@@ -1281,12 +1642,12 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-shared/tests/parity/mcp_apps.rs",
       "rust/apps/aiden-desktop/tests/e2e/visuals/guest_page_engine.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. The navigation case runs against the real browser engine, which holds the rule main keeps in mcpAppFrameLeavesDocument.",
+    "reason": "The navigation case runs against the real browser engine, which holds the rule main keeps in mcpAppFrameLeavesDocument.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "3c18ad6e99f0a81b5eb6f657ed46e9ffd5882e43e10c2ccb17a4ad503157ca7e"
@@ -1304,8 +1665,8 @@
     ],
     "reason": "4/4 cases ported in aiden-genui-core::visual_snapshots.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "1a10e8fd15b6c89331867e528294d8429b103ed438c28082f95e8943a66260a4"
+      "commit": "c99113fb02",
+      "sha256": "f7e60cdcc641512961217de4a435032e396059825a7f53f6973930c19edd3fcf"
     }
   },
   {
@@ -1320,8 +1681,8 @@
     ],
     "reason": "aiden_tools::web_extract (build_web_extract_recap, parse_web_extract_recap, display_web_extract_value) is called by web_fetch extract mode in aiden-tools and transcript recap display.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ffa3cf1a8e72695a938f7ece5bc1a7495950fc23eaf6f29ad457b0d564453d6f"
+      "commit": "c99113fb02",
+      "sha256": "d7e6efdb8b31e1ee9d0956b26983ee7ffd8fb1800558def7364d5d88c280a415"
     }
   },
   {
@@ -1346,8 +1707,8 @@
     ],
     "reason": "4/4 cases ported in aiden-genui-core::vendor.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "b2ab7b526c6fedf203a34cdb363113551063fbf5d6febb0319d6f823c5f4c8f2"
+      "commit": "c99113fb02",
+      "sha256": "8c5449cfc1fa0d73f6e78bd4b2bb82db083790f917d5df07c8f867e8fda7f9d8"
     }
   },
   {
@@ -1362,8 +1723,8 @@
       "rust/apps/aiden-desktop/tests/e2e/inline_visuals.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "54e9c405778297e0491b402fcf0e6db1b0e27b2a7e4e82e9affa5e70a515c8b0"
+      "commit": "c99113fb02",
+      "sha256": "4b0f18a8f9c40fabca12e48d84c99219d0239db5ef1d6ab692902e7544afee48"
     }
   },
   {
@@ -1378,8 +1739,8 @@
     ],
     "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2f4b3f821839b0208836d7cdf5aa843480206599c8aaeefe8b4537c9b4697626"
+      "commit": "c99113fb02",
+      "sha256": "a68859137dd28a3a53be947dbfb049dadc8fb15bf49a752b941e09efd687606b"
     }
   },
   {
@@ -1394,8 +1755,8 @@
       "rust/crates/aiden-browser/tests/parity/generative_ui_containment.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "c8457826261941d568a53a65bf1ca41c812f5742b4b036af1d0e37f25cb4d815"
+      "commit": "c99113fb02",
+      "sha256": "9ae2346f61be2a9fd470f7d7e1b02460e13a605b9e0bf0bb8531abc33a6793f5"
     }
   },
   {
@@ -1410,8 +1771,15 @@
       "rust/crates/aiden-browser/tests/parity/generative_ui_visual_viewer.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6cc2cdac841b0b59fb66272d5f05f21b9384354ed32be7da26aee288f80f6a46"
-    }
+      "commit": "c99113fb02",
+      "sha256": "473f9ef4f909e65442dbe74c48814167513b3112179cb767945077fcbaa89a8d"
+    },
+    "excludedCases": [
+      {
+        "title": "the page reports its natural height before ready and again when the visual grows, for inline phone rows",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   }
 ]

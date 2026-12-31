@@ -20,10 +20,11 @@ import { ActivityHeatmap } from "../components/usage/activity-heatmap";
 import { ModelScoreboard } from "../components/usage/model-scoreboard";
 import { ProfileShareCard } from "../components/usage/profile-share-card";
 import { TokenMix } from "../components/usage/token-mix";
-import { profileApi } from "../lib/ipc";
+import { profileApi } from "../lib/ipc-settings";
 import { profileShareSvgToPng, USAGE_RANGE_LABELS } from "../lib/profile-share-data";
 import { compactNumber, formatTrackedUsd, profileInitials } from "../lib/usage-profile-data";
-import { queryKeys, useProfile, useProviders, useUsageSummary } from "../lib/queries";
+import { queryKeys, useProviders } from "../lib/queries";
+import { useProfile, useUsageSummary } from "../lib/queries-settings";
 import type { UsageDateRange, UsageSummary } from "../lib/types";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { isEscapeKey } from "../lib/dismiss-key";
@@ -258,7 +259,9 @@ export function ProfileView() {
   const [shareOpen, setShareOpen] = React.useState(false);
   const [sharing, setSharing] = React.useState(false);
   const [shareDark, setShareDark] = React.useState(false);
-  const [shareAccent, setShareAccent] = React.useState(() => getPresetVariant("aiden", "light").accent);
+  const [shareAccent, setShareAccent] = React.useState(
+    () => getPresetVariant("aiden", "light").accent,
+  );
   const shareCardRef = React.useRef<SVGSVGElement>(null);
   const usage = useUsageSummary(range);
   const profile = useProfile();
@@ -268,8 +271,8 @@ export function ProfileView() {
     const isDark = root.classList.contains("dark");
     setShareDark(isDark);
     setShareAccent(
-      getComputedStyle(root).getPropertyValue("--accent").trim()
-        || getPresetVariant("aiden", isDark ? "dark" : "light").accent,
+      getComputedStyle(root).getPropertyValue("--accent").trim() ||
+        getPresetVariant("aiden", isDark ? "dark" : "light").accent,
     );
     setShareOpen(true);
   };
@@ -337,7 +340,10 @@ export function ProfileView() {
               <div className="h-28 w-full rounded-card bg-well motion-safe:animate-pulse" />
               <div className="grid grid-cols-4 gap-5">
                 {Array.from({ length: 4 }, (_, index) => (
-                  <div key={index} className="h-16 rounded-card bg-well motion-safe:animate-pulse" />
+                  <div
+                    key={index}
+                    className="h-16 rounded-card bg-well motion-safe:animate-pulse"
+                  />
                 ))}
               </div>
               <span className="sr-only">Loading usage…</span>
@@ -368,9 +374,7 @@ export function ProfileView() {
         title={`${capabilities.nativeShare ? "Share" : "Save"} profile`}
         description={`Preview and ${capabilities.nativeShare ? "share" : "save"} a PNG containing your name and aggregate model usage.`}
         size="large"
-        confirmLabel={
-          sharing ? "Preparing…" : capabilities.nativeShare ? "Share…" : "Save…"
-        }
+        confirmLabel={sharing ? "Preparing…" : capabilities.nativeShare ? "Share…" : "Save…"}
         confirmDisabled={sharing || !usage.data || !profile.data}
         cancelDisabled={sharing}
         busy={sharing}

@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   decideGenerationTerminal,
+  hasVisibleAssistantOutput,
   runAdmittedGeneration,
   runEveryStep,
   settleGenerationOwnership,
+  shouldSkipEmptyCancelledReply,
   type GenerationOwnershipEntry,
   type GenerationOwnershipPorts,
   type GenerationTerminalInput,
 } from "./generation-settlement.js";
+import { GenerationTimelineProjector } from "./generation-timeline.js";
 
 function harness() {
   const held = new Set(["skill", "bot", "artifacts", "owner-listener", "approvals", "questions"]);
@@ -59,11 +62,12 @@ test("a failing step leaves nothing held and still surfaces the first failure", 
     throw new Error("skill release failed");
   };
   assert.throws(
-    () => settle({
-      releaseApprovals: () => {
-        throw new Error("approvals failed");
-      },
-    }),
+    () =>
+      settle({
+        releaseApprovals: () => {
+          throw new Error("approvals failed");
+        },
+      }),
     /skill release failed/u,
   );
   assert.deepEqual([...held].sort(), ["approvals", "skill"]);
@@ -154,18 +158,19 @@ test("a run that starts normally is left to its completion task", async () => {
 test("every teardown step runs and the first failure surfaces after them", () => {
   const ran: string[] = [];
   assert.throws(
-    () => runEveryStep([
-      () => ran.push("a"),
-      () => {
-        ran.push("b");
-        throw new Error("first");
-      },
-      () => {
-        ran.push("c");
-        throw new Error("second");
-      },
-      () => ran.push("d"),
-    ]),
+    () =>
+      runEveryStep([
+        () => ran.push("a"),
+        () => {
+          ran.push("b");
+          throw new Error("first");
+        },
+        () => {
+          ran.push("c");
+          throw new Error("second");
+        },
+        () => ran.push("d"),
+      ]),
     /first/u,
   );
   assert.deepEqual(ran, ["a", "b", "c", "d"]);
@@ -182,7 +187,12 @@ const clean: GenerationTerminalInput = {
 test("a completed or stopped reply finishes with the matching timeline", () => {
   assert.deepEqual(decideGenerationTerminal(clean), { kind: "finished", timeline: "completed" });
   assert.deepEqual(
-    decideGenerationTerminal({ ...clean, runtime: { kind: "app_cancelled" }, wasCancelled: true, hasVisibleOutput: () => false }),
+    decideGenerationTerminal({
+      ...clean,
+      runtime: { kind: "app_cancelled" },
+      wasCancelled: true,
+      hasVisibleOutput: () => false,
+    }),
     { kind: "finished", timeline: "cancelled" },
     "A Stop before any output is not an empty response",
   );
@@ -196,16 +206,24 @@ test("a failure is reported even if visible output cannot be read", () => {
       throw new Error("visible output unavailable");
     },
   });
-  assert.equal(decision.kind === "failed" && decision.message, "The model reached its output limit.");
+  assert.equal(
+    decision.kind === "failed" && decision.message,
+    "The model reached its output limit.",
+  );
 });
 
 test("an empty reply is its own failure only when nobody stopped it", () => {
-  assert.deepEqual(decideGenerationTerminal({ ...clean, hasVisibleOutput: () => false }), { kind: "empty" });
+  assert.deepEqual(decideGenerationTerminal({ ...clean, hasVisibleOutput: () => false }), {
+    kind: "empty",
+  });
 });
 
 test("provider failures name their reason, and unknown reasons stay generic", () => {
   const message = (reason?: string) => {
-    const decision = decideGenerationTerminal({ ...clean, runtime: { kind: "provider_failed", reason } });
+    const decision = decideGenerationTerminal({
+      ...clean,
+      runtime: { kind: "provider_failed", reason },
+    });
     assert.equal(decision.kind, "failed");
     return decision.kind === "failed" ? decision.message : "";
   };
@@ -218,7 +236,11 @@ test("provider failures name their reason, and unknown reasons stay generic", ()
 });
 
 test("a failure beats a Stop that arrived during it", () => {
-  const decision = decideGenerationTerminal({ ...clean, runtime: { kind: "host_failed" }, wasCancelled: true });
+  const decision = decideGenerationTerminal({
+    ...clean,
+    runtime: { kind: "host_failed" },
+    wasCancelled: true,
+  });
   assert.equal(decision.kind, "failed");
 });
 
@@ -242,4 +264,121 @@ test("a stale spending refusal does not fail a reply the provider completed", ()
     decideGenerationTerminal({ ...clean, spendingRefusal: "Spending limit reached." }),
     { kind: "finished", timeline: "completed" },
   );
+});
+
+test("thinking-only reasoning streams do not count as visible output and allow opted-in early-stop take-back", () => {
+  const projector = new GenerationTimelineProjector("stream-thinking", () => {});
+  projector.thinkingStarted();
+  const thinkingOnlyTimeline = projector.finish("cancelled", "user_stop");
+  assert.equal(thinkingOnlyTimeline.steps.length, 1);
+  assert.equal(thinkingOnlyTimeline.steps[0]?.kind, "thinking");
+
+  const hasVisible = hasVisibleAssistantOutput({
+    content: "   ",
+    timelineSteps: thinkingOnlyTimeline.steps,
+    hasSubagents: false,
+    hasProviderFailure: false,
+    attachmentCount: 0,
+    htmlArtifactCount: 0,
+    uiVisualCount: 0,
+    appPanelCount: 0,
+  });
+  assert.equal(hasVisible, false);
+
+  const eligible = {
+    hasVisibleOutput: hasVisible,
+    timelineStatus: thinkingOnlyTimeline.status,
+    cancellationOrigin: thinkingOnlyTimeline.cancellationOrigin,
+    takeBackOnEmpty: true,
+    rendererDetached: false,
+    midFlightInputCommitted: false,
+    undeliveredGuidanceCount: 0,
+    owedCommittedCount: 0,
+    ownerKind: "desktop",
+    ownerId: 42,
+    ownerDestroyed: false,
+  };
+  assert.equal(shouldSkipEmptyCancelledReply(eligible), true);
+
+  // Any tool step, visible text, artifact, subagent, or failure blocks take-back.
+  const toolProjector = new GenerationTimelineProjector("stream-tool", () => {});
+  toolProjector.thinkingStarted();
+  toolProjector.toolStarted("call-1", "read_file", { path: "README.md" });
+  const withToolTimeline = toolProjector.finish("cancelled", "user_stop");
+  assert.equal(
+    hasVisibleAssistantOutput({
+      content: "",
+      timelineSteps: withToolTimeline.steps,
+      hasSubagents: false,
+      hasProviderFailure: false,
+      attachmentCount: 0,
+      htmlArtifactCount: 0,
+      uiVisualCount: 0,
+      appPanelCount: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    hasVisibleAssistantOutput({
+      content: "Hello",
+      timelineSteps: thinkingOnlyTimeline.steps,
+      hasSubagents: false,
+      hasProviderFailure: false,
+      attachmentCount: 0,
+      htmlArtifactCount: 0,
+      uiVisualCount: 0,
+      appPanelCount: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    hasVisibleAssistantOutput({
+      content: "",
+      timelineSteps: [],
+      hasSubagents: true,
+      hasProviderFailure: false,
+      attachmentCount: 0,
+      htmlArtifactCount: 0,
+      uiVisualCount: 0,
+      appPanelCount: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    hasVisibleAssistantOutput({
+      content: "",
+      timelineSteps: [],
+      hasSubagents: false,
+      hasProviderFailure: false,
+      attachmentCount: 1,
+      htmlArtifactCount: 0,
+      uiVisualCount: 0,
+      appPanelCount: 0,
+    }),
+    true,
+  );
+
+  // Non-opt-in surfaces (Quick Chat, non-empty composer, detached, goal, Bot pause, remote, headless)
+  // and runs with committed mid-flight steers or other cancellation origins preserve cancelled turns.
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, takeBackOnEmpty: false }), false);
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, takeBackOnEmpty: undefined }), false);
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, ownerKind: "remote" }), false);
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, ownerId: 0 }), false);
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, ownerDestroyed: true }), false);
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, rendererDetached: true }), false);
+  assert.equal(
+    shouldSkipEmptyCancelledReply({ ...eligible, midFlightInputCommitted: true }),
+    false,
+  );
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, undeliveredGuidanceCount: 1 }), false);
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, owedCommittedCount: 1 }), false);
+  assert.equal(
+    shouldSkipEmptyCancelledReply({ ...eligible, cancellationOrigin: "application_shutdown" }),
+    false,
+  );
+  assert.equal(
+    shouldSkipEmptyCancelledReply({ ...eligible, cancellationOrigin: "chat_deletion" }),
+    false,
+  );
+  assert.equal(shouldSkipEmptyCancelledReply({ ...eligible, timelineStatus: "completed" }), false);
 });

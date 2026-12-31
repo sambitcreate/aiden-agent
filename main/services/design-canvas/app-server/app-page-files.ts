@@ -12,8 +12,20 @@ import path from "node:path";
 import type { FrameworkId } from "../../../../renderer/shared/design-app.js";
 import { isPathInside } from "../../../shared/path-containment.js";
 import type { OwnerFile } from "./app-page-files-core.js";
-import { parseReactRouterConfig, routeAppOf, routeConventionsOf, routeFileEntries, type RouteApp } from "./app-routes-core.js";
-import { confinedRoot, conventionFiles, readParsedFile, type Budget, type RouteFs } from "./app-routes.js";
+import {
+  parseReactRouterConfig,
+  routeAppOf,
+  routeConventionsOf,
+  routeFileEntries,
+  type RouteApp,
+} from "./app-routes-core.js";
+import {
+  confinedRoot,
+  conventionFiles,
+  readParsedFile,
+  type Budget,
+  type RouteFs,
+} from "./app-routes.js";
 
 export type RouteFileWalk = {
   /** Each page pattern to the files that serve it; layouts are never here. */
@@ -43,12 +55,18 @@ export async function routeFiles(
   const { framework } = routeAppOf(app);
   const walked: string[] = [];
   const budget: Budget = { entries: 0, truncated: false };
-  const result = (configRouter: boolean, files = new Map<string, OwnerFile[]>(), layouts = new Set<string>()): RouteFileWalk => ({
+  const result = (
+    configRouter: boolean,
+    files = new Map<string, OwnerFile[]>(),
+    layouts = new Set<string>(),
+  ): RouteFileWalk => ({
     files,
     layouts,
     siblings: async (appRelPath) => {
       const folder = path.posix.dirname(appRelPath);
-      return walked.filter((file) => path.posix.dirname(file) === folder).map((file) => path.posix.basename(file));
+      return walked
+        .filter((file) => path.posix.dirname(file) === folder)
+        .map((file) => path.posix.basename(file));
     },
     truncated: budget.truncated,
     configRouter,
@@ -85,7 +103,9 @@ export async function routeFiles(
 }
 
 /** `readRegularFileBytes`' answer. */
-export type ReadResult = { ok: true; bytes: Buffer; mode: number } | { ok: false; reason: "too-large" | "not-regular" | "missing" | "io" };
+export type ReadResult =
+  | { ok: true; bytes: Buffer; mode: number }
+  | { ok: false; reason: "too-large" | "not-regular" | "missing" | "io" };
 
 /**
  * A regular file's exact bytes and permission bits, through one
@@ -95,14 +115,22 @@ export type ReadResult = { ok: true; bytes: Buffer; mode: number } | { ok: false
  * path (as `confinedTarget` gives). With `singleLink` (5c's Adopt, S341), a
  * file with another hard link (`nlink !== 1`) is `not-regular` too.
  */
-export async function readRegularFileBytes(file: string, cap: number, options: { singleLink?: boolean } = {}): Promise<ReadResult> {
+export async function readRegularFileBytes(
+  file: string,
+  cap: number,
+  options: { singleLink?: boolean } = {},
+): Promise<ReadResult> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await open(
+      file,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") return { ok: false, reason: "missing" };
-    if (code === "ELOOP" || code === "EMLINK" || code === "ENXIO" || code === "EOPNOTSUPP") return { ok: false, reason: "not-regular" };
+    if (code === "ELOOP" || code === "EMLINK" || code === "ENXIO" || code === "EOPNOTSUPP")
+      return { ok: false, reason: "not-regular" };
     return { ok: false, reason: "io" };
   }
   try {
@@ -119,7 +147,13 @@ export async function readRegularFileBytes(file: string, cap: number, options: {
     }
     if (length > cap) return { ok: false, reason: "too-large" };
     const after = await lstat(file);
-    if (!after.isFile() || after.isSymbolicLink() || after.dev !== info.dev || after.ino !== info.ino) return { ok: false, reason: "not-regular" };
+    if (
+      !after.isFile() ||
+      after.isSymbolicLink() ||
+      after.dev !== info.dev ||
+      after.ino !== info.ino
+    )
+      return { ok: false, reason: "not-regular" };
     if ((await realpath(file)) !== path.resolve(file)) return { ok: false, reason: "not-regular" };
     return { ok: true, bytes: Buffer.from(buffer.subarray(0, length)), mode: info.mode & 0o777 };
   } catch {
@@ -151,14 +185,18 @@ const DEFAULT_PAGE_FS: PageFileFs = {
 
 /** Thrown when what was made would not be where its confined path says: a folder above it was swapped meanwhile. */
 const MOVED = "EAIDENMOVED";
-const moved = () => Object.assign(new Error("The folder moved while the file was made."), { code: MOVED });
+const moved = () =>
+  Object.assign(new Error("The folder moved while the file was made."), { code: MOVED });
 
 /** Linux names an open folder itself through `/proc/self/fd`, so a name inside it is looked up in that inode, whatever the path says. */
 const BY_HANDLE = process.platform === "linux";
 
 /** A folder opened without following a link, while it is the folder at its own real path. */
 async function openHeldFolder(dir: string): Promise<FileHandle> {
-  const handle = await open(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  const handle = await open(
+    dir,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
   try {
     if (!(await stillAt(handle, dir))) throw moved();
     return handle;
@@ -183,9 +221,16 @@ export async function stillAt(handle: FileHandle, dir: string): Promise<boolean>
  * handle when `byHandle` (Linux), by path otherwise. Callers pass the platform
  * they act for, so a test can drive either branch (S333).
  */
-async function holds(folder: FileHandle, file: string, info: Stats, byHandle: boolean): Promise<boolean> {
+async function holds(
+  folder: FileHandle,
+  file: string,
+  info: Stats,
+  byHandle: boolean,
+): Promise<boolean> {
   try {
-    const entry = await lstat(byHandle ? `/proc/self/fd/${folder.fd}/${path.basename(file)}` : file);
+    const entry = await lstat(
+      byHandle ? `/proc/self/fd/${folder.fd}/${path.basename(file)}` : file,
+    );
     return entry.dev === info.dev && entry.ino === info.ino;
   } catch {
     return false;
@@ -251,15 +296,25 @@ const leftEmpty = (error: unknown): unknown => {
  * this call made) and left where it was made; the error carries
  * `aidenLeftEmpty`, and the caller reports it.
  */
-export async function createPageFile(file: string, bytes: Buffer, mode: number, race?: CreateRace): Promise<void> {
+export async function createPageFile(
+  file: string,
+  bytes: Buffer,
+  mode: number,
+  race?: CreateRace,
+): Promise<void> {
   const create = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
-  const folder = process.platform === "darwin" ? undefined : await openHeldFolder(path.dirname(file));
+  const folder =
+    process.platform === "darwin" ? undefined : await openHeldFolder(path.dirname(file));
   const at = folder && BY_HANDLE ? `/proc/self/fd/${folder.fd}/${path.basename(file)}` : file;
   let created: FileHandle | undefined;
   try {
     await race?.beforeCreate?.();
     try {
-      created = await open(at, folder ? create | fsConstants.O_NOFOLLOW : create | O_NOFOLLOW_ANY, mode);
+      created = await open(
+        at,
+        folder ? create | fsConstants.O_NOFOLLOW : create | O_NOFOLLOW_ANY,
+        mode,
+      );
     } catch (error) {
       throw !folder && errorCode(error) === "ELOOP" ? moved() : error;
     }
@@ -267,7 +322,11 @@ export async function createPageFile(file: string, bytes: Buffer, mode: number, 
     await race?.afterCreate?.();
     if (folder) {
       const info = await handle.stat();
-      if (!(await holds(folder, file, info, BY_HANDLE)) || !(await stillAt(folder, path.dirname(file)))) throw leftEmpty(moved());
+      if (
+        !(await holds(folder, file, info, BY_HANDLE)) ||
+        !(await stillAt(folder, path.dirname(file)))
+      )
+        throw leftEmpty(moved());
     }
     try {
       await handle.writeFile(bytes);
@@ -287,12 +346,25 @@ type TargetRefusal = { ok: false; reason: "outside" | "link" | "io" | "exists" }
 function caseOnlyRename(parent: string, real: string): boolean {
   const name = path.basename(parent);
   const realName = path.basename(real);
-  return path.dirname(real) === path.dirname(parent) && realName !== name && realName.toLowerCase() === name.toLowerCase();
+  return (
+    path.dirname(real) === path.dirname(parent) &&
+    realName !== name &&
+    realName.toLowerCase() === name.toLowerCase()
+  );
 }
 
 function isWorkspaceRelPath(value: string): boolean {
-  if (typeof value !== "string" || value.length === 0 || value.includes("\\") || value.includes("\0") || value.startsWith("/")) return false;
-  return value.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.includes("\\") ||
+    value.includes("\0") ||
+    value.startsWith("/")
+  )
+    return false;
+  return value
+    .split("/")
+    .every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
@@ -317,7 +389,8 @@ export async function confinedTarget(
   options: { create: boolean; fs?: Partial<PageFileFs> },
 ): Promise<{ ok: true; absolute: string; createdFolder?: string } | TargetRefusal> {
   const fs: PageFileFs = { ...DEFAULT_PAGE_FS, ...options.fs };
-  if (!isWorkspaceRelPath(workspaceRelPath) || !path.isAbsolute(workspaceReal)) return { ok: false, reason: "outside" };
+  if (!isWorkspaceRelPath(workspaceRelPath) || !path.isAbsolute(workspaceReal))
+    return { ok: false, reason: "outside" };
   try {
     if ((await fs.realpath(workspaceReal)) !== workspaceReal) return { ok: false, reason: "link" };
   } catch {
@@ -326,14 +399,18 @@ export async function confinedTarget(
   const folders = workspaceRelPath.split("/").slice(0, -1);
   let current = workspaceReal;
   let createdFolder: string | undefined;
-  const refuse = async (reason: TargetRefusal["reason"]): Promise<TargetRefusal> => ({ ok: false, reason });
+  const refuse = async (reason: TargetRefusal["reason"]): Promise<TargetRefusal> => ({
+    ok: false,
+    reason,
+  });
   for (let index = 0; index < folders.length; index += 1) {
     current = path.join(current, folders[index]);
     let info: Stats;
     try {
       info = await fs.lstat(current);
     } catch (error) {
-      if (errorCode(error) !== "ENOENT" || !options.create || index !== folders.length - 1) return { ok: false, reason: "io" };
+      if (errorCode(error) !== "ENOENT" || !options.create || index !== folders.length - 1)
+        return { ok: false, reason: "io" };
       try {
         await fs.mkdir(current);
         createdFolder = current;
@@ -349,7 +426,8 @@ export async function confinedTarget(
     }
     if (info.isSymbolicLink()) return refuse("link");
     // A new page's own folder already there as a file is a taken name, like the file itself would be.
-    if (!info.isDirectory()) return refuse(options.create && index === folders.length - 1 ? "exists" : "io");
+    if (!info.isDirectory())
+      return refuse(options.create && index === folders.length - 1 ? "exists" : "io");
   }
   const absolute = path.resolve(workspaceReal, workspaceRelPath);
   try {
@@ -361,7 +439,8 @@ export async function confinedTarget(
   try {
     const real = await fs.realpath(parent);
     // A case-insensitive volume finds `pricing-v2` as another page's `Pricing-v2`: a taken name, not a link.
-    if (options.create && !createdFolder && folders.length > 0 && caseOnlyRename(parent, real)) return refuse("exists");
+    if (options.create && !createdFolder && folders.length > 0 && caseOnlyRename(parent, real))
+      return refuse("exists");
     if (real !== parent || !isPathInside(workspaceReal, real)) return refuse("link");
   } catch {
     return refuse("io");
@@ -382,9 +461,15 @@ export async function writeConfinedFile(
   bytes: Buffer,
   mode: number,
   options: { create: boolean; fs?: Partial<PageFileFs> },
-): Promise<{ ok: true; absolute: string; createdFolder?: string } | { ok: false; reason: "exists" | "outside" | "link" | "io"; empty?: string }> {
+): Promise<
+  | { ok: true; absolute: string; createdFolder?: string }
+  | { ok: false; reason: "exists" | "outside" | "link" | "io"; empty?: string }
+> {
   const fs: PageFileFs = { ...DEFAULT_PAGE_FS, ...options.fs };
-  const target = await confinedTarget(workspaceReal, workspaceRelPath, { create: options.create, fs });
+  const target = await confinedTarget(workspaceReal, workspaceRelPath, {
+    create: options.create,
+    fs,
+  });
   if (!target.ok) return target;
   try {
     await fs.writeFile(target.absolute, bytes, mode);
@@ -392,15 +477,24 @@ export async function writeConfinedFile(
   } catch (error) {
     const code = errorCode(error);
     const reason = code === "EEXIST" ? "exists" : code === MOVED ? "link" : "io";
-    return (error as { aidenLeftEmpty?: boolean })?.aidenLeftEmpty ? { ok: false, reason, empty: workspaceRelPath } : { ok: false, reason };
+    return (error as { aidenLeftEmpty?: boolean })?.aidenLeftEmpty
+      ? { ok: false, reason, empty: workspaceRelPath }
+      : { ok: false, reason };
   }
 }
 
 /** A positional write, as `FileHandle.write(buffer, offset, length, position)` makes it. */
-export type PositionalWrite = (buffer: Buffer, offset: number, length: number, position: number) => Promise<{ bytesWritten: number }>;
+export type PositionalWrite = (
+  buffer: Buffer,
+  offset: number,
+  length: number,
+  position: number,
+) => Promise<{ bytesWritten: number }>;
 
 /** What one `RewriteHandle.write` did. `touched` says whether any byte may have reached the file. */
-export type RewriteWrite = { ok: true } | { ok: false; reason: "link" | "not-regular" | "io"; touched: boolean };
+export type RewriteWrite =
+  | { ok: true }
+  | { ok: false; reason: "link" | "not-regular" | "io"; touched: boolean };
 
 /** An open, checked page file whose bytes may be replaced in place (S333). */
 export type RewriteHandle = {
@@ -413,7 +507,10 @@ export type RewriteHandle = {
   close(): Promise<void>;
 };
 
-export type RewriteRefusal = { ok: false; reason: "outside" | "link" | "not-regular" | "too-large" | "missing" | "io" | "unavailable" };
+export type RewriteRefusal = {
+  ok: false;
+  reason: "outside" | "link" | "not-regular" | "too-large" | "missing" | "io" | "unavailable";
+};
 
 /** What a test does just after the open and just before a write, as a racing process would. */
 export type RewriteRace = { afterOpen?(): Promise<void>; beforeWrite?(): Promise<void> };
@@ -424,7 +521,8 @@ function openRefusal(error: unknown): RewriteRefusal {
   const code = errorCode(error);
   if (code === "ELOOP" || code === "EMLINK" || code === MOVED) return { ok: false, reason: "link" };
   // O_RDWR refuses a folder at the open (EISDIR), where O_RDONLY would have opened it.
-  if (code === "EISDIR" || code === "ENXIO" || code === "EOPNOTSUPP") return { ok: false, reason: "not-regular" };
+  if (code === "EISDIR" || code === "ENXIO" || code === "EOPNOTSUPP")
+    return { ok: false, reason: "not-regular" };
   if (code === "ENOENT" || code === "ENOTDIR") return { ok: false, reason: "missing" };
   return { ok: false, reason: "io" };
 }
@@ -463,8 +561,14 @@ export async function rewriteConfinedFile(
   const platform = options.platform ?? process.platform;
   if (platform !== "darwin" && platform !== "linux") return { ok: false, reason: "unavailable" };
   const byHandle = platform === "linux";
-  const target = await confinedTarget(workspaceReal, workspaceRelPath, { create: false, ...(options.fs ? { fs: options.fs } : {}) });
-  if (!target.ok) return target.reason === "exists" ? { ok: false, reason: "io" } : { ok: false, reason: target.reason };
+  const target = await confinedTarget(workspaceReal, workspaceRelPath, {
+    create: false,
+    ...(options.fs ? { fs: options.fs } : {}),
+  });
+  if (!target.ok)
+    return target.reason === "exists"
+      ? { ok: false, reason: "io" }
+      : { ok: false, reason: target.reason };
   const absolute = target.absolute;
   const dir = path.dirname(absolute);
   let folder: FileHandle | undefined;
@@ -477,7 +581,10 @@ export async function rewriteConfinedFile(
   try {
     if (byHandle) {
       folder = await openHeldFolder(dir);
-      file = await open(`/proc/self/fd/${folder.fd}/${path.basename(absolute)}`, flags | fsConstants.O_NOFOLLOW);
+      file = await open(
+        `/proc/self/fd/${folder.fd}/${path.basename(absolute)}`,
+        flags | fsConstants.O_NOFOLLOW,
+      );
     } else {
       // Never with O_NOFOLLOW: the two together are EINVAL.
       file = await open(absolute, flags | O_NOFOLLOW_ANY);
@@ -497,7 +604,8 @@ export async function rewriteConfinedFile(
       return "io";
     }
     if (!info.isFile() || info.nlink !== 1) return "not-regular";
-    if (held && (!(await holds(held, absolute, info, byHandle)) || !(await stillAt(held, dir)))) return "link";
+    if (held && (!(await holds(held, absolute, info, byHandle)) || !(await stillAt(held, dir))))
+      return "link";
     // macOS has no held folder: the file must still be at its own path (5c round 1, main n2), so a rename away is refused,
     // and its folder at its own real path (round 2, main r2-n1), so a folder renamed away and linked back is refused too.
     if (!held) {
@@ -546,7 +654,8 @@ export async function rewriteConfinedFile(
     await closeAll();
     return { ok: false, reason: "io" };
   }
-  const real: PositionalWrite = (buffer, offset, length, position) => handle.write(buffer, offset, length, position);
+  const real: PositionalWrite = (buffer, offset, length, position) =>
+    handle.write(buffer, offset, length, position);
   const positional = options.handleWrite ? options.handleWrite(real) : real;
   let writes = 0;
   let closed = false;
@@ -564,8 +673,14 @@ export async function rewriteConfinedFile(
       try {
         let written = 0;
         while (written < bytes.length) {
-          const { bytesWritten } = await positional(bytes, written, bytes.length - written, written);
-          if (!(bytesWritten > 0)) throw Object.assign(new Error("The write made no progress."), { code: "EIO" });
+          const { bytesWritten } = await positional(
+            bytes,
+            written,
+            bytes.length - written,
+            written,
+          );
+          if (!(bytesWritten > 0))
+            throw Object.assign(new Error("The write made no progress."), { code: "EIO" });
           written += bytesWritten;
         }
         await handle.truncate(bytes.length);

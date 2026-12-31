@@ -453,7 +453,7 @@ fn re_approving_expired_text_stores_fresh_metadata_and_restores_recall_at_the_ex
     assert!(reader.recall("workspace-a", "release", 8).unwrap().is_empty());
 }
 
-/// ts: SQLite WAL preserves FULL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms
+/// ts: SQLite WAL uses standardized NORMAL sync profile and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms
 #[test]
 fn sqlite_wal_preserves_full_sync_durability_and_caps_main_process_busy_timeout_at_100_ms_while_cli_stores_keep_5_000_ms()
  {

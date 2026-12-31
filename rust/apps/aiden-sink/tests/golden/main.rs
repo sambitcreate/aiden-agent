@@ -80,7 +80,6 @@ const TREE_DIVERGENCES: &[(&str, &str)] = &[
 /// Stories whose rects or pixels do not yet match the React reference, with the reason. Strict:
 /// a listed story that starts matching fails the run until it is removed from the list.
 const RECT_DIVERGENCES: &[(&str, &str)] = &[
-    ("callout", "case height differs from React in 9 of 9 variants"),
     ("datatable-disclosure", "case height differs from React in 9 of 9 variants"),
     ("radio", "case height differs from React in 9 of 9 variants"),
     ("radio-choice-card", "case height differs from React in 9 of 9 variants"),

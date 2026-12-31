@@ -3,8 +3,15 @@ import test from "node:test";
 
 import {
   migratePiProviderConfig,
+  needsLegacyGooglePresetCatalog,
   type ProviderConfigMigrationShape,
 } from "./provider-config-migration-core.js";
+import {
+  canonicalGoogleProvider,
+  GOOGLE_PROVIDER_ID,
+  googleProviderModelIds,
+  googleProviderModelMetadata,
+} from "./google-provider.js";
 import type { StoredProvider } from "./types.js";
 import { MAX_CONFIG_ID_LENGTH } from "./types.js";
 import { isLmStudioProviderId, isOllamaProviderId } from "./custom-provider-id.js";
@@ -224,4 +231,76 @@ test("generated custom IDs stay inside the portable schema budget", () => {
   assert.equal(config.providerIdAliases?.[sourceId], migrated.id);
   assert.equal(config.settings.lastProviderId, migrated.id);
   assert.equal(migratePiProviderConfig(config), false);
+});
+
+test("retires an untouched legacy Anthropic preset and keeps an edited one custom", () => {
+  const legacyConfig: ProviderConfigMigrationShape = {
+    providers: [
+      provider("anthropic", "https://api.anthropic.com/v1", {
+        label: "Anthropic (Claude)",
+        models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+        defaultModel: "claude-sonnet-4-20250514",
+      }),
+    ],
+    settings: { lastProviderId: "anthropic" },
+  };
+  assert.equal(migratePiProviderConfig(legacyConfig), true);
+  assert.deepEqual(legacyConfig.providers, []);
+  assert.equal(migratePiProviderConfig(legacyConfig), false);
+
+  const editedConfig: ProviderConfigMigrationShape = {
+    providers: [
+      provider("anthropic", "https://api.anthropic.com/v1", {
+        label: "Anthropic (Claude)",
+        models: ["custom-claude"],
+        defaultModel: "claude-sonnet-4-20250514",
+      }),
+    ],
+    settings: { lastProviderId: "anthropic" },
+  };
+  assert.equal(migratePiProviderConfig(editedConfig), true);
+  assert.deepEqual(
+    editedConfig.providers.map(({ id }) => id),
+    ["custom:anthropic-legacy"],
+  );
+  assert.equal(editedConfig.providers[0]?.label, "Anthropic (Claude) (custom)");
+  assert.deepEqual(editedConfig.providerIdAliases, { anthropic: "custom:anthropic-legacy" });
+  assert.equal(editedConfig.settings.lastProviderId, "custom:anthropic-legacy");
+});
+
+test("retires untouched legacy Google and Gemini presets using the live catalog", () => {
+  const googlePreset = {
+    models: googleProviderModelIds(),
+    metadata: googleProviderModelMetadata(),
+  };
+  const config: ProviderConfigMigrationShape = {
+    providers: [canonicalGoogleProvider(), { ...canonicalGoogleProvider(), id: "gemini" }],
+    settings: { lastProviderId: "gemini" },
+  };
+  assert.equal(needsLegacyGooglePresetCatalog(config), true);
+  assert.equal(migratePiProviderConfig(config, googlePreset), true);
+  assert.deepEqual(config.providers, []);
+  assert.equal(config.settings.lastProviderId, GOOGLE_PROVIDER_ID);
+  assert.equal(migratePiProviderConfig(config, googlePreset), false);
+});
+
+test("keeps an edited legacy Google preset as a custom connection", () => {
+  const googlePreset = {
+    models: googleProviderModelIds(),
+    metadata: googleProviderModelMetadata(),
+  };
+  const config: ProviderConfigMigrationShape = {
+    providers: [
+      { ...canonicalGoogleProvider(), id: "gemini", label: "My Gemini", defaultModel: "custom" },
+    ],
+    settings: { lastProviderId: "gemini" },
+  };
+  assert.equal(migratePiProviderConfig(config, googlePreset), true);
+  assert.deepEqual(
+    config.providers.map(({ id }) => id),
+    ["custom:gemini-legacy"],
+  );
+  assert.equal(config.providers[0]?.label, "My Gemini (custom)");
+  assert.deepEqual(config.providerIdAliases, { gemini: "custom:gemini-legacy" });
+  assert.equal(config.settings.lastProviderId, "custom:gemini-legacy");
 });

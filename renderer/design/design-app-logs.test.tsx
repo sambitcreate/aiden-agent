@@ -18,7 +18,18 @@ afterEach(() => {
 const KIB = 1024;
 
 function status(overrides: Partial<DesignAppStatus> = {}): DesignAppStatus {
-  return { workspaceId: "ws", appRoot: ".", source: "started", frameworkLabel: "Vite", phase: "running", origin: "http://127.0.0.1:5173", port: 5173, since: 1, revision: 1, ...overrides };
+  return {
+    workspaceId: "ws",
+    appRoot: ".",
+    source: "started",
+    frameworkLabel: "Vite",
+    phase: "running",
+    origin: "http://127.0.0.1:5173",
+    port: 5173,
+    since: 1,
+    revision: 1,
+    ...overrides,
+  };
 }
 
 function snapshot(apps: DesignAppStatus[] = [status()]): DesignAppsSnapshot {
@@ -69,18 +80,30 @@ function Harness({
   const [root, setRoot] = React.useState<string | null>(initial);
   const chip = React.useRef<HTMLButtonElement>(null);
   return (
-    <DesignPaneContext.Provider value={{ stacked: pane?.stacked ?? false, pane: pane?.pane ?? "canvas", setPane: () => {} }}>
+    <DesignPaneContext.Provider
+      value={{ stacked: pane?.stacked ?? false, pane: pane?.pane ?? "canvas", setPane: () => {} }}
+    >
       <button ref={chip} type="button" onClick={() => setRoot(".")}>
         Chip
       </button>
       <div style={{ position: "relative" }}>
-        <DesignAppLogsDrawer chatId="chat-1" appRoot={root} onClose={() => setRoot(null)} returnFocus={() => chip.current} pollMs={pollMs} />
+        <DesignAppLogsDrawer
+          chatId="chat-1"
+          appRoot={root}
+          onClose={() => setRoot(null)}
+          returnFocus={() => chip.current}
+          pollMs={pollMs}
+        />
       </div>
     </DesignPaneContext.Provider>
   );
 }
 
-function mount(logs: ReturnType<typeof scriptLogs>, props: React.ComponentProps<typeof Harness> = {}, apps = snapshot()) {
+function mount(
+  logs: ReturnType<typeof scriptLogs>,
+  props: React.ComponentProps<typeof Harness> = {},
+  apps = snapshot(),
+) {
   installBotTestIpc({ "designApp:status:get": () => apps, "designApp:logs": logs.handler });
   return render(<Harness {...props} />);
 }
@@ -104,14 +127,20 @@ test("opening probes with after 0; a run of 100 KiB keeps the probe's text and c
 
 test("a run of 1 MiB drops the probe's text, shows Earlier output was dropped, and reads from end − 256 KiB", async () => {
   const end = 1024 * KIB;
-  const logs = scriptLogs([read({ text: "PROBE\n", next: 6, end }), read({ text: "tail\n", from: end - DESIGN_APP_LOGS_KEEP, next: end, end })]);
+  const logs = scriptLogs([
+    read({ text: "PROBE\n", next: 6, end }),
+    read({ text: "tail\n", from: end - DESIGN_APP_LOGS_KEEP, next: end, end }),
+  ]);
   mount(logs);
   await until(() => assert.equal(outputText(), "Earlier output was droppedtail\n"));
   assert.deepEqual(logs.reads[1], { run: "r1", after: end - 256 * KIB });
 });
 
 test("while next is below end the next read is sent at once; a read that doesn't advance waits for the poll", async () => {
-  const logs = scriptLogs([read({ text: "a\n", next: 2, end: 100 }), read({ text: "", from: 2, next: 2, end: 100 })]);
+  const logs = scriptLogs([
+    read({ text: "a\n", next: 2, end: 100 }),
+    read({ text: "", from: 2, next: 2, end: 100 }),
+  ]);
   mount(logs, { pollMs: 60_000 });
   await until(() => assert.equal(logs.reads.length, 2));
   await wait(100);
@@ -119,7 +148,10 @@ test("while next is below end the next read is sent at once; a read that doesn't
 });
 
 test("then it polls with run and next", async () => {
-  const logs = scriptLogs([read({ text: "a\n", next: 2, end: 2 }), read({ text: "", from: 2, next: 2, end: 2 })]);
+  const logs = scriptLogs([
+    read({ text: "a\n", next: 2, end: 2 }),
+    read({ text: "", from: 2, next: 2, end: 2 }),
+  ]);
   mount(logs, { pollMs: 20 });
   await until(() => assert.ok(logs.reads.length >= 4));
   for (const asked of logs.reads.slice(1)) assert.deepEqual(asked, { run: "r1", after: 2 });
@@ -138,14 +170,20 @@ test("a response for another run adds a New run line and continues from it", asy
 });
 
 test("truncated adds an Earlier output was dropped line", async () => {
-  const logs = scriptLogs([read({ text: "a\n", next: 2, end: 2 }), read({ text: "b\n", from: 50, next: 52, end: 52, truncated: true })]);
+  const logs = scriptLogs([
+    read({ text: "a\n", next: 2, end: 2 }),
+    read({ text: "b\n", from: 50, next: 52, end: 52, truncated: true }),
+  ]);
   mount(logs, { pollMs: 20 });
-  await until(() => assert.equal(outputText().startsWith("a\nEarlier output was droppedb\n"), true));
+  await until(() =>
+    assert.equal(outputText().startsWith("a\nEarlier output was droppedb\n"), true),
+  );
 });
 
 test("past 256 KiB the oldest chunks go, the first kept chunk starts at a line, and one dropped line stays on top", async () => {
   // About 100 KiB of short lines (each under the 4 KiB line cap), headed by a line that names the chunk.
-  const chunk = (head: string, letter: string) => `${head}\n${`${letter.repeat(99)}\n`.repeat(1000)}`;
+  const chunk = (head: string, letter: string) =>
+    `${head}\n${`${letter.repeat(99)}\n`.repeat(1000)}`;
   const first = chunk("first", "a");
   const second = chunk("partial", "b");
   const third = chunk("third", "c");
@@ -154,7 +192,12 @@ test("past 256 KiB the oldest chunks go, the first kept chunk starts at a line, 
   // The run grows while the drawer is open, so the probe starts at 0 and the drop happens in the drawer.
   const logs = scriptLogs([
     read({ text: first, next: first.length, end: first.length }),
-    read({ text: second, from: first.length, next: first.length + second.length, end: first.length + second.length }),
+    read({
+      text: second,
+      from: first.length,
+      next: first.length + second.length,
+      end: first.length + second.length,
+    }),
     read({ text: third, from: first.length + second.length, next: total, end: total }),
     read({ text: "", from: total, next: total, end: total }),
   ]);
@@ -164,22 +207,40 @@ test("past 256 KiB the oldest chunks go, the first kept chunk starts at a line, 
   assert.equal(text.split("Earlier output was dropped").length - 1, 1, "one dropped line");
   assert.equal(text.startsWith("Earlier output was dropped"), true, "on top");
   assert.equal(text.includes("first"), false, "the oldest chunk went");
-  assert.equal(text.includes("partial"), false, "the first kept chunk lost its text up to its first line break");
+  assert.equal(
+    text.includes("partial"),
+    false,
+    "the first kept chunk lost its text up to its first line break",
+  );
   assert.equal(text.startsWith(`Earlier output was dropped${"b".repeat(10)}`), true);
   assert.ok(text.length - "Earlier output was dropped".length <= DESIGN_APP_LOGS_KEEP);
 });
 
 test("the 256 KiB the drawer keeps are UTF-8 bytes, not characters", async () => {
   // Two chunks of three-byte characters: about 100 K characters together (under 256 K), but about 300 KiB.
-  const chunk = (head: string, letter: string) => `${head}\n${`${letter.repeat(99)}\n`.repeat(500)}`;
+  const chunk = (head: string, letter: string) =>
+    `${head}\n${`${letter.repeat(99)}\n`.repeat(500)}`;
   const first = chunk("first", "€");
   const second = chunk("second", "₩");
   const bytes = (text: string) => new TextEncoder().encode(text).length;
-  assert.ok(first.length + second.length < DESIGN_APP_LOGS_KEEP && bytes(first) + bytes(second) > DESIGN_APP_LOGS_KEEP);
+  assert.ok(
+    first.length + second.length < DESIGN_APP_LOGS_KEEP &&
+      bytes(first) + bytes(second) > DESIGN_APP_LOGS_KEEP,
+  );
   const logs = scriptLogs([
     read({ text: first, next: bytes(first), end: bytes(first) }),
-    read({ text: second, from: bytes(first), next: bytes(first) + bytes(second), end: bytes(first) + bytes(second) }),
-    read({ text: "", from: bytes(first) + bytes(second), next: bytes(first) + bytes(second), end: bytes(first) + bytes(second) }),
+    read({
+      text: second,
+      from: bytes(first),
+      next: bytes(first) + bytes(second),
+      end: bytes(first) + bytes(second),
+    }),
+    read({
+      text: "",
+      from: bytes(first) + bytes(second),
+      next: bytes(first) + bytes(second),
+      end: bytes(first) + bytes(second),
+    }),
   ]);
   mount(logs, { pollMs: 10 });
   // The kept chunk starts at a line, so its head line goes with the dropped chunk.
@@ -201,12 +262,20 @@ function liveLog(initial: string) {
     const otherRun = asked.run !== undefined && asked.run !== state.run;
     const from = otherRun || (asked.after ?? 0) > state.text.length ? 0 : (asked.after ?? 0);
     const next = Math.min(state.text.length, from + 64 * KIB);
-    return read({ run: state.run, text: state.text.slice(from, next), from, next, end: state.text.length, truncated: otherRun });
+    return read({
+      run: state.run,
+      text: state.text.slice(from, next),
+      from,
+      next,
+      end: state.text.length,
+      truncated: otherRun,
+    });
   };
   return { state, reads, handler };
 }
 
-const lines = (letter: string, bytes: number) => `${letter.repeat(99)}\n`.repeat(Math.ceil(bytes / 100));
+const lines = (letter: string, bytes: number) =>
+  `${letter.repeat(99)}\n`.repeat(Math.ceil(bytes / 100));
 const SKIPPED = "Output was skipped to show the latest";
 
 test("after the first read, a log that grew is caught up with 64 KiB reads sent back to back, not one a poll", async () => {
@@ -219,7 +288,10 @@ test("after the first read, a log that grew is caught up with 64 KiB reads sent 
   const catchUp = log.reads.slice(1);
   assert.ok(catchUp.length >= 4, `at least four reads, saw ${catchUp.length}`);
   for (let index = 1; index < catchUp.length; index += 1) {
-    assert.ok(catchUp[index]!.at - catchUp[index - 1]!.at < 200, "the next read went out without the 400 ms wait");
+    assert.ok(
+      catchUp[index]!.at - catchUp[index - 1]!.at < 200,
+      "the next read went out without the 400 ms wait",
+    );
   }
 });
 
@@ -238,8 +310,15 @@ test("resumed after a pause more than 256 KiB behind, it drops what it held, say
   const text = outputText();
   assert.equal(text.startsWith(SKIPPED), true, "one line says output was skipped");
   assert.equal(text.includes("start"), false, "what it held went");
-  assert.equal(log.reads.slice(paused).some((asked) => asked.after === end - DESIGN_APP_LOGS_KEEP), true, "it jumped to end − 256 KiB");
-  assert.ok(log.reads.length - paused <= 8, `a bounded number of reads, saw ${log.reads.length - paused}`);
+  assert.equal(
+    log.reads.slice(paused).some((asked) => asked.after === end - DESIGN_APP_LOGS_KEEP),
+    true,
+    "it jumped to end − 256 KiB",
+  );
+  assert.ok(
+    log.reads.length - paused <= 8,
+    `a bounded number of reads, saw ${log.reads.length - paused}`,
+  );
   assert.ok(text.length - SKIPPED.length <= DESIGN_APP_LOGS_KEEP);
 });
 
@@ -256,16 +335,35 @@ test("a new run longer than 256 KiB drops the old run's text, says output was sk
   const text = outputText();
   assert.equal(text.startsWith(SKIPPED), true);
   assert.equal(text.includes("old run"), false);
-  assert.equal(log.reads.slice(before).some((asked) => asked.run === "r2" && asked.after === end - DESIGN_APP_LOGS_KEEP), true);
-  assert.ok(log.reads.length - before <= 8, `a bounded number of reads, saw ${log.reads.length - before}`);
+  assert.equal(
+    log.reads
+      .slice(before)
+      .some((asked) => asked.run === "r2" && asked.after === end - DESIGN_APP_LOGS_KEEP),
+    true,
+  );
+  assert.ok(
+    log.reads.length - before <= 8,
+    `a bounded number of reads, saw ${log.reads.length - before}`,
+  );
 });
 
 test("the cleaner's carry starts over on a new run and on a truncated read, so an escape split across them hides nothing", async () => {
-  for (const second of [read({ run: "r2", text: `le${"\u0007"}visible\n`, next: 10, end: 10, truncated: true }), read({ text: `le${"\u0007"}visible\n`, from: 40, next: 50, end: 50, truncated: true })]) {
-    const logs = scriptLogs([read({ text: "a\u001b]0;tit", next: 8, end: 8 }), second, read({ run: second.run, text: "", from: second.next, next: second.next, end: second.next })]);
+  for (const second of [
+    read({ run: "r2", text: `le${"\u0007"}visible\n`, next: 10, end: 10, truncated: true }),
+    read({ text: `le${"\u0007"}visible\n`, from: 40, next: 50, end: 50, truncated: true }),
+  ]) {
+    const logs = scriptLogs([
+      read({ text: "a\u001b]0;tit", next: 8, end: 8 }),
+      second,
+      read({ run: second.run, text: "", from: second.next, next: second.next, end: second.next }),
+    ]);
     mount(logs, { pollMs: 20 });
     await until(() => assert.equal(outputText().includes("visible"), true));
-    assert.equal(outputText().includes("le\\u{7}visible"), true, `the ${second.run === "r2" ? "new run" : "truncated read"} shows from its first byte`);
+    assert.equal(
+      outputText().includes("le\\u{7}visible"),
+      true,
+      `the ${second.run === "r2" ? "new run" : "truncated read"} shows from its first byte`,
+    );
     cleanup();
     resetDesignAppChipForTests();
   }
@@ -318,13 +416,23 @@ test("a hidden document with the canvas pane shown keeps polling (B-m1)", async 
 test("ANSI colour codes are gone and an OSC 52 sequence split across two reads leaves nothing", async () => {
   const first = "\u001b[31mred\u001b[0m\n\u001b]52;c;SGVsbG8";
   const second = "=\u0007after\n";
-  const logs = scriptLogs([read({ text: first, next: 20, end: 20 }), read({ text: second, from: 20, next: 28, end: 28 }), read({ text: "", from: 28, next: 28, end: 28 })]);
+  const logs = scriptLogs([
+    read({ text: first, next: 20, end: 20 }),
+    read({ text: second, from: 20, next: 28, end: 28 }),
+    read({ text: "", from: 28, next: 28, end: 28 }),
+  ]);
   mount(logs, { pollMs: 10 });
   await until(() => assert.equal(outputText(), "red\nafter\n"));
 });
 
 test("an HTML string renders as text, not markup, and no link is made", async () => {
-  const logs = scriptLogs([read({ text: "<b>bold</b> <img src=x onerror=alert(1)> https://example.com\n", next: 60, end: 60 })]);
+  const logs = scriptLogs([
+    read({
+      text: "<b>bold</b> <img src=x onerror=alert(1)> https://example.com\n",
+      next: 60,
+      end: 60,
+    }),
+  ]);
   mount(logs);
   await until(() => assert.equal(outputText().includes("<b>bold</b>"), true));
   assert.equal(output().querySelector("b, img, a") === null, true);
@@ -383,7 +491,11 @@ test("Escape closes it through the layer stack and focus returns to the chip", a
     fireEvent.keyDown(document, { key: "Escape" });
   });
   await until(() => assert.equal(screen.queryByRole("log") === null, true));
-  assert.equal(document.activeElement === screen.getByRole("button", { name: "Chip" }), true, "focus is on the chip");
+  assert.equal(
+    document.activeElement === screen.getByRole("button", { name: "Chip" }),
+    true,
+    "focus is on the chip",
+  );
 });
 
 test("the log region is focusable by keyboard, has focus when the drawer opens, and isn't announced", async () => {
@@ -392,7 +504,9 @@ test("the log region is focusable by keyboard, has focus when the drawer opens, 
   const pre = await until(() => output());
   assert.equal(pre.tabIndex, 0);
   assert.equal(pre.getAttribute("aria-live"), "off");
-  await until(() => assert.equal(pre.getAttribute("aria-label"), "Output of Vite · workspace folder"));
+  await until(() =>
+    assert.equal(pre.getAttribute("aria-label"), "Output of Vite · workspace folder"),
+  );
   await until(() => assert.equal(document.activeElement === pre, true, "focus is on the output"));
 });
 

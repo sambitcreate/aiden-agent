@@ -8,7 +8,7 @@ A message shows who asked or replied. The message and final answer cross between
 
 Messaging starts on. You can change it on desktop, iOS and Android:
 
-- **Bot messaging** in **Settings → Approvals → Advanced** controls the profile. On a phone, use **Bots can message each other** on the Bots page; it is the same setting.
+- **Bot messaging** in **Settings → Bots** controls the profile. On a phone, use **Bots can message each other** on the Bots page; it is the same setting.
 - On the desktop, a Bot's **Settings → Permissions** has one **Can message other Bots** switch. It is on only when the Bot may both send and receive; turning it on allows both, turning it off stops both. The stored settings are still the two directions, so a phone's **Other Bots can message {name}** and **{name} can message other Bots** switches keep working, and a Bot with only one direction on shows the desktop switch off until someone turns it on. Nothing changes until someone flips a switch.
 - **Approved Bot pairs** under the same group opens the Bot's [approved pairs](bot-peers.md).
 - Turning messaging off for all Bots disables the per-Bot controls. Older paired hosts without messaging support show no messaging controls.
@@ -33,13 +33,13 @@ Each accepted exchange has a **30-minute window**, including approval waits. A n
 
 Limits apply to accepted sends:
 
-| Limit | Amount |
-| --- | --- |
-| Message | 4,000 characters |
-| Forwarded answer | 8,000 characters |
-| Unfinished exchanges per sender | 3 |
-| Sends per sender in five minutes | 20, followed by a ten-minute cooldown |
-| Sends per pair of Bots in a local day | 30, counting both directions |
+| Limit                                 | Amount                                |
+| ------------------------------------- | ------------------------------------- |
+| Message                               | 4,000 characters                      |
+| Forwarded answer                      | 8,000 characters                      |
+| Unfinished exchanges per sender       | 3                                     |
+| Sends per sender in five minutes      | 20, followed by a ten-minute cooldown |
+| Sends per pair of Bots in a local day | 30, counting both directions          |
 
 Refused attempts do not spend a quota slot; an accepted exchange that later fails still counts. A recipient that is paused, has no model or is over budget is refused before a new delivery is accepted.
 

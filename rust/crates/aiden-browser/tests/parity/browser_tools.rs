@@ -302,7 +302,7 @@ async fn workspace_browser_access_overrides_global_defaults_and_inherit_follows_
 }
 
 // v0.74 renamed it to 15 operations and added `browser_close` (browser-tools.test.ts:157).
-/// ts: exposes the complete 14-operation reference browser surface
+/// ts: exposes the complete 15-operation reference browser surface
 #[test]
 fn exposes_the_complete_15_operation_reference_browser_surface() {
     let h = harness(HarnessOptions::default());
@@ -822,7 +822,7 @@ fn closing_harness() -> Harness {
     browser
 }
 
-/// port: "browser_close closes the selected or targeted tab and clears selection cleanly"
+/// ts: browser_close closes the selected or targeted tab and clears selection cleanly
 #[tokio::test]
 async fn closing_a_named_tab_answers_with_what_is_left() {
     let browser = closing_harness();
@@ -833,7 +833,7 @@ async fn closing_a_named_tab_answers_with_what_is_left() {
     );
 }
 
-/// port: "browser_close needs a tabId for a tab the tools did not open"
+/// ts: browser_close needs a tabId for a tab the tools did not open
 #[tokio::test]
 async fn without_a_tab_id_only_the_tab_the_tools_opened_closes() {
     let browser = closing_harness();

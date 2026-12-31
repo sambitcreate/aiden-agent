@@ -283,7 +283,7 @@ fn native_authority_helper_inherits_only_validated_desktop_bus_context() {
     assert_eq!(response.stderr, "");
 }
 
-/// ts: macOS and Linux Bot authorities keep the Telegram binding namespaces separate from Bot policy
+/// ts: macOS and Linux Bot authorities keep the rollback and bootstrap namespaces separate
 /// (Renamed in origin/main #1124 to "macOS and Linux Bot authorities keep the rollback and bootstrap
 /// namespaces separate", keeping the two non-Telegram namespaces on both platforms.)
 #[test]
@@ -342,6 +342,7 @@ fn macos_and_linux_bot_authorities_keep_the_rollback_and_bootstrap_namespaces_se
     );
 }
 
+/// ts: Linux authority preserves distinct safe failure classifications for locked, unavailable, missing libsecret, and helper spawn failures
 #[test]
 fn linux_bus_env_falls_back_to_xdg_runtime_dir_socket_and_classifies_secret_service_exits() {
     use aiden_bots::capability::secret_service_anchor::secret_service_authority_environment_with_socket_check;

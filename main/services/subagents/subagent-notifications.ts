@@ -47,7 +47,10 @@ function sanitizeNotificationLabel(label: string): string {
   if (!single) return "Background helper";
   const chars = Array.from(single);
   if (chars.length <= SUBAGENT_NOTIFICATION_MAX_LABEL_CHARS) return single;
-  return `${chars.slice(0, SUBAGENT_NOTIFICATION_MAX_LABEL_CHARS - 1).join("").trimEnd()}…`;
+  return `${chars
+    .slice(0, SUBAGENT_NOTIFICATION_MAX_LABEL_CHARS - 1)
+    .join("")
+    .trimEnd()}…`;
 }
 
 /**
@@ -84,9 +87,7 @@ export function buildSubagentDeepLinkPath(chatId: string, runId: string): string
  * only when the application window is unfocused, deduplicates per
  * `(runId, revision)`, and validates chat existence before deep-linking.
  */
-export function createSubagentNotificationService(
-  dependencies: SubagentNotificationDependencies,
-) {
+export function createSubagentNotificationService(dependencies: SubagentNotificationDependencies) {
   const seenKeys = new Set<string>();
 
   const report = (stage: "delivery" | "navigation", error: unknown) => {

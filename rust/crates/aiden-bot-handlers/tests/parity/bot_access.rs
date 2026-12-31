@@ -366,7 +366,7 @@ async fn bot_access_update_conflicts_become_refresh_guidance() {
     assert_eq!(err, "This Bot changed. Refresh it before trying again.");
 }
 
-/// ts: the desktop one-time notice is read and acknowledged only as the desktop audience
+/// ts: the desktop one-time notice is acknowledged only as the desktop audience
 #[tokio::test]
 async fn desktop_one_time_notice_is_read_and_acknowledged_only_as_desktop_audience() {
     let (registry, calls, _) = setup(None, None, false);

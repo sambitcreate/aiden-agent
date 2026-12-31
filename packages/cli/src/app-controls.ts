@@ -10,8 +10,8 @@ import {
   defaultWebSearchSettings,
 } from "../../../main/services/web-search-provider-registry-core.js";
 import type { AppControlId, AppControlTopic } from "../../../renderer/shared/app-controls.js";
-import { JsonStore, acquireLease } from "./state.ts";
-import { readAidenSettings } from "./extensions/aiden-settings.ts";
+import { JsonStore, acquireLeaseAsync } from "./state.ts";
+import { normalizeAidenSettings, readAidenSettingsAsync } from "./extensions/aiden-settings.ts";
 
 /** Settings `aiden app set` can change; everything else is read-only here. */
 export const CLI_APP_CONTROLS: ReadonlySet<AppControlId> = new Set([
@@ -19,7 +19,11 @@ export const CLI_APP_CONTROLS: ReadonlySet<AppControlId> = new Set([
   "webSearch.enabled",
 ]);
 /** The topics `aiden app status` and `aiden app get` show. Appearance is desktop-only. */
-export const CLI_APP_TOPICS = ["memory", "web-search", "skills"] as const satisfies readonly AppControlTopic[];
+export const CLI_APP_TOPICS = [
+  "memory",
+  "web-search",
+  "skills",
+] as const satisfies readonly AppControlTopic[];
 export type CliAppTopic = (typeof CLI_APP_TOPICS)[number];
 export function isCliAppTopic(value: unknown): value is CliAppTopic {
   return CLI_APP_TOPICS.includes(value as CliAppTopic);
@@ -37,7 +41,7 @@ export function createCliAppControls(agentDir: string) {
   );
   const read = async (): Promise<AppControlState> => ({
     settings: {
-      ...readAidenSettings(agentDir),
+      ...(await readAidenSettingsAsync(agentDir)),
       webSearch: normalizeWebSearchSettings(await webStore.load()),
     },
   });
@@ -51,21 +55,33 @@ export function createCliAppControls(agentDir: string) {
     commit: async (operation, context) => {
       if (!CLI_APP_CONTROLS.has(operation.control))
         throw new Error("This control can only be changed in Aiden Agent.");
-      const assertRevision = async () => {
+      const initialState = await read();
+      const assertRevision = (state: AppControlState) => {
         if (
           !context.isCurrent() ||
-          appControlRevision(await read(), operation.control) !== operation.expectedRevision
+          appControlRevision(state, operation.control) !== operation.expectedRevision
         )
           throw new Error("Settings changed. Refresh this control.");
       };
+      assertRevision(initialState);
       if (operation.control === "webSearch.enabled")
-        await webStore.update(async (draft) => {
-          await assertRevision();
+        await webStore.update((draft) => {
+          assertRevision({
+            settings: {
+              ...initialState.settings,
+              webSearch: normalizeWebSearchSettings(draft),
+            },
+          });
           Object.assign(draft, normalizeWebSearchSettings({ ...draft, enabled: operation.value }));
         }, context.isCurrent);
       else
-        await settingsStore.update(async (draft) => {
-          await assertRevision();
+        await settingsStore.update((draft) => {
+          assertRevision({
+            settings: {
+              ...initialState.settings,
+              ...normalizeAidenSettings(draft),
+            },
+          });
           draft.memoryEnabled = operation.value;
         }, context.isCurrent);
       return {
@@ -91,7 +107,7 @@ export function createCliAppControls(agentDir: string) {
       return snapshot;
     },
     async apply(input: unknown, isCurrent: () => boolean = () => true) {
-      const release = acquireLease(join(agentDir, "app-controls-owner"));
+      const release = await acquireLeaseAsync(join(agentDir, "app-controls-owner"));
       try {
         return await service.apply(input, {
           actor: "cli",
@@ -101,7 +117,7 @@ export function createCliAppControls(agentDir: string) {
           allowedControls: CLI_APP_CONTROLS,
         });
       } finally {
-        release();
+        await release();
       }
     },
   };

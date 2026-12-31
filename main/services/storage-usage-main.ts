@@ -11,12 +11,13 @@ import { chatStore } from "./chat-store.js";
 import { chatApplicationService } from "./chat-application-service-main.js";
 import { configStore } from "./config-store.js";
 import { currentRuntimeProfile } from "../runtime-profile.js";
-import {
-  deleteAllDiagnosticData,
-  pruneExpiredDiagnosticCrashDumps,
-} from "./diagnostic-support.js";
+import { deleteAllDiagnosticData, pruneExpiredDiagnosticCrashDumps } from "./diagnostic-support.js";
 import { closeDeviceSessionsForChat } from "../handlers/devices.js";
-import { gitManagedWorktreeDirtyState, gitManagedWorktreeUnpushedCommits } from "./git.js";
+import {
+  gitManagedWorktreeDirtyState,
+  gitManagedWorktreeStates,
+  gitManagedWorktreeUnpushedCommits,
+} from "./git.js";
 import { llmClient } from "./llm-client.js";
 import { readRegularFile } from "./regular-file-read.js";
 import { terminalService } from "./terminal.js";
@@ -115,6 +116,7 @@ export const storageUsageService = createStorageUsageService({
     ]);
     return { uncommitted: dirty.uncommitted, unpushed };
   },
+  worktreeGitStates: (targets, options) => gitManagedWorktreeStates(targets, options),
   readTranscript: async (filePath, maxBytes) => {
     try {
       return await readRegularFile(filePath, maxBytes);

@@ -680,6 +680,7 @@ fn a_provider_s_detail_page_links_privacy_and_terms_safely_and_adds_it_to_the_ro
     assert!(h.by_key(BROWSER_HEADING_KEY).is_some());
 }
 
+/// ts: Browse providers and provider detail hide parent tabs, render one h1, restore focus across both levels, and reset on sidebar re-select
 /// main: Browse providers and provider detail hide parent tabs, render one h1, restore focus across
 /// both levels, and reset on sidebar re-select (web-search-settings.test.tsx:1059)
 #[test]

@@ -1,4 +1,6 @@
 //! main/services/bot-runtime/bot-rules-tool.test.ts.
+//!
+//! port-of: main/services/bot-runtime/bot-rules-tool.test.ts
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +30,7 @@ fn snapshot() -> BotRulesSnapshot {
     }
 }
 
+/// ts: bot_list_rules returns structured self-awareness snapshot and respects abort
 /// port: "bot_list_rules returns structured self-awareness snapshot and respects abort"
 #[test]
 fn a_bot_reads_its_access_and_its_rules() {

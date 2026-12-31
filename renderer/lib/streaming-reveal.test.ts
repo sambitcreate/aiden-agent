@@ -15,6 +15,8 @@ import {
   STREAMING_REVEAL_RELEASE_MS,
   parseStreamingReveal,
   StreamingRevealParser,
+  IncrementalMarkdownBlockSplitter,
+  splitMarkdownBlocks,
   type StreamingRevealGate,
   splitStreamingRevealUnit,
   streamingRevealHandoffDelay,
@@ -321,25 +323,43 @@ test("a scan resumed chunk by chunk finds the same boundary as a full scan", () 
     for (let end = size; end < response.length + size; end += size) {
       const prefix = response.slice(0, end);
       const result = scanStreamingRevealBoundary(scan, prefix);
-      assert.equal(result.boundary, lastStreamingRevealBoundary(prefix), `${size}: ${JSON.stringify(prefix)}`);
+      assert.equal(
+        result.boundary,
+        lastStreamingRevealBoundary(prefix),
+        `${size}: ${JSON.stringify(prefix)}`,
+      );
       scan = result.scan;
     }
   }
   // A replaced text starts the scan over rather than trusting the old lines.
-  const scanned = scanStreamingRevealBoundary(INITIAL_STREAMING_REVEAL_BOUNDARY_SCAN, "```ts\na\n").scan;
-  assert.equal(scanStreamingRevealBoundary(scanned, "Plain.\n\nMore").boundary, "Plain.\n\n".length);
+  const scanned = scanStreamingRevealBoundary(
+    INITIAL_STREAMING_REVEAL_BOUNDARY_SCAN,
+    "```ts\na\n",
+  ).scan;
+  assert.equal(
+    scanStreamingRevealBoundary(scanned, "Plain.\n\nMore").boundary,
+    "Plain.\n\n".length,
+  );
 });
 
 test("text a tool step closed joins whole at the next release, not at once", () => {
   const content = "Checked the config.\n\nNow reading the file that defines";
-  const shown = advanceStreamingRevealGate(INITIAL_STREAMING_REVEAL_GATE, { content, ...streaming }, 0);
+  const shown = advanceStreamingRevealGate(
+    INITIAL_STREAMING_REVEAL_GATE,
+    { content, ...streaming },
+    0,
+  );
   assert.equal(shown.gate.text, "Checked the config.\n\n");
   const closed = { content, ...streaming, closed: true };
   const waiting = advanceStreamingRevealGate(shown.gate, closed, 100);
   assert.equal(waiting.gate.text, "Checked the config.\n\n", "the release interval still holds");
   assert.equal(waiting.nextAt, STREAMING_REVEAL_RELEASE_MS);
   const joined = advanceStreamingRevealGate(waiting.gate, closed, waiting.nextAt!);
-  assert.equal(joined.gate.text, content, "then the unfinished sentence joins without the longest wait");
+  assert.equal(
+    joined.gate.text,
+    content,
+    "then the unfinished sentence joins without the longest wait",
+  );
   assert.equal(joined.nextAt, null);
 });
 
@@ -450,4 +470,72 @@ test("incremental parsing starts over when the text is not an append", () => {
   const replaced = "Different start.\n\nThen more.";
   assert.deepEqual(parser.parse(replaced), parseStreamingReveal(replaced));
   assert.deepEqual(parser.parse(""), []);
+});
+
+test("splitMarkdownBlocks splits safe top-level blocks and keeps fences/math intact across blank lines", () => {
+  const blocks = splitMarkdownBlocks(
+    "# Title\n\nIntro paragraph.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n$$\nx = 1\n\ny = 2\n$$\n\n- a\n- b\n\nDone.",
+  );
+  assert.ok(blocks);
+  assert.deepEqual(
+    blocks.map((block) => [block.key, block.text, block.committed]),
+    [
+      ["block:0", "# Title\n\n", true],
+      ["block:9", "Intro paragraph.\n\n", true],
+      ["block:27", "```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n", true],
+      ["block:65", "$$\nx = 1\n\ny = 2\n$$\n\n", true],
+      ["block:85", "- a\n- b\n\n", true],
+      ["block:94", "Done.", false],
+    ],
+  );
+});
+
+test("splitMarkdownBlocks falls back on reference links, footnotes, loose lists, indented code, and unclosed HTML", () => {
+  const fallbackCases = [
+    "Read [notes][n].\n\n[n]: https://example.com",
+    "Claim[^1]\n\n[^1]: source",
+    "- Item 1\n\n  Continued paragraph.\n\n- Item 2",
+    "- Item 1\n\n- Item 2",
+    "1. First\n\n2. Second",
+    "    code 1\n\n    code 2",
+    "<!-- unclosed\n\ncomment -->\n\nAfter",
+  ];
+  for (const sample of fallbackCases) {
+    assert.equal(splitMarkdownBlocks(sample), null, JSON.stringify(sample));
+  }
+});
+
+test("IncrementalMarkdownBlockSplitter matches full splits across prefixes and preserves committed refs", () => {
+  const response = [
+    "First paragraph.\n\n",
+    "## Section\n\n",
+    "```ts\nconst x = 1;\n\nconst y = 2;\n```\n\n",
+    "Tail paragraph.",
+  ].join("");
+  const splitter = new IncrementalMarkdownBlockSplitter();
+  let previousCommitted: ReturnType<typeof splitMarkdownBlocks> = [];
+
+  for (let end = 1; end <= response.length; end += 1) {
+    const prefix = response.slice(0, end);
+    const incremental = splitter.parse(prefix);
+    assert.deepEqual(incremental, splitMarkdownBlocks(prefix), `prefix ${end}`);
+    assert.ok(incremental);
+    const committedNow = incremental.filter((block) => block.committed);
+    if (previousCommitted && committedNow.length >= previousCommitted.length) {
+      for (let i = 0; i < previousCommitted.length; i += 1) {
+        if (i < committedNow.length - 1) {
+          assert.equal(
+            committedNow[i],
+            previousCommitted[i],
+            `committed block ${i} keeps reference identity at prefix ${end}`,
+          );
+        }
+      }
+    }
+    previousCommitted = committedNow;
+  }
+
+  // Late link reference triggers fallback, and non-append resets cleanly.
+  assert.equal(splitter.parse(`${response}\n\n[ref]: https://example.com`), null);
+  assert.deepEqual(splitter.parse("Fresh.\n\nSecond."), splitMarkdownBlocks("Fresh.\n\nSecond."));
 });

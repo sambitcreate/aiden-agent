@@ -731,7 +731,7 @@ async fn take_over_interrupts_the_action_nothing_stays_held_and_give_back_return
     assert!(!clicked.is_error, "text: {}", clicked.text);
 }
 
-/// ts: on a routine or Telegram turn, a computer the person keeps using is given up after a bounded wait
+/// ts: on an unattended turn, a computer the person keeps using is given up after a bounded wait
 #[tokio::test]
 async fn on_a_routine_or_telegram_turn_a_computer_the_person_keeps_using_is_given_up_after_a_bounded_wait() {
     for turn in [("routine", Some(true), None), ("telegram", None, Some(true))] {

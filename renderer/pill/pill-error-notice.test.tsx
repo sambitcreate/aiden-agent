@@ -31,7 +31,15 @@ test("a retryable failure offers Retry and Dismiss with the keys that also work"
 });
 
 test("a long reason the pill shortens stays whole for hover and assistive technology", () => {
-  render(<PillErrorNotice message={longReason} savedToHistory retryable onRetry={() => {}} onDismiss={() => {}} />);
+  render(
+    <PillErrorNotice
+      message={longReason}
+      savedToHistory
+      retryable
+      onRetry={() => {}}
+      onDismiss={() => {}}
+    />,
+  );
   // The visible text is the full reason (CSS shortens it), and hovering shows all of it.
   const reason = screen.getByText(longReason);
   assert.equal(reason.closest("[title]")?.getAttribute("title"), longReason);
@@ -39,7 +47,13 @@ test("a long reason the pill shortens stays whole for hover and assistive techno
 
 test("a failure the pill can't re-run shows only its reason", () => {
   render(
-    <PillErrorNotice message="No speech detected." savedToHistory={false} retryable={false} onRetry={() => {}} onDismiss={() => {}} />,
+    <PillErrorNotice
+      message="No speech detected."
+      savedToHistory={false}
+      retryable={false}
+      onRetry={() => {}}
+      onDismiss={() => {}}
+    />,
   );
   screen.getByText("No speech detected.");
   assert.equal(screen.queryByRole("button"), null);

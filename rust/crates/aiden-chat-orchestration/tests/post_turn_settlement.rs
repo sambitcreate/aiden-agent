@@ -1,5 +1,7 @@
 //! Behavioral tests for B-35 `PostTurnSettlementQueue`
 //! (`main/services/post-turn-settlement-queue.test.ts`, origin/main `#1165`).
+//!
+//! port-of: main/services/post-turn-settlement-queue.test.ts
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,6 +23,7 @@ fn retry_delay_backs_off_exponentially_and_caps() {
     assert_eq!(post_turn_retry_delay_ms(10, 100, 5_000), 5_000);
 }
 
+/// ts: post-turn settlement queue serializes tasks per chatId while allowing cross-chat concurrency
 #[tokio::test]
 async fn serializes_tasks_per_chat_in_fifo_order_while_different_chats_run_concurrently() {
     let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions::default());
@@ -129,6 +132,7 @@ fn flaky(failures: usize) -> (Arc<AtomicUsize>, impl Fn() -> Result<(), String> 
     (attempts, task)
 }
 
+/// ts: post-turn settlement queue retries transient failures with exponential backoff up to maxRetries
 #[tokio::test]
 async fn retries_transient_failures_with_exponential_backoff() {
     let (slept, sleep) = noted_sleep();
@@ -155,6 +159,7 @@ async fn retries_transient_failures_with_exponential_backoff() {
     assert_eq!(exhausted.load(Ordering::SeqCst), 0);
 }
 
+/// ts: post-turn settlement queue reports exhaustion after 5 retries and continues subsequent tasks
 #[tokio::test]
 async fn reports_exhaustion_after_five_retries_and_continues_with_the_next_task() {
     let (slept, sleep) = noted_sleep();
@@ -178,6 +183,7 @@ async fn reports_exhaustion_after_five_retries_and_continues_with_the_next_task(
     assert_eq!(queue.pending_count(Some("c1")), 0);
 }
 
+/// ts: drainChat expedites pending retry backoff so deletion/transfer/shutdown does not stall
 #[tokio::test]
 async fn a_drain_cuts_a_pending_retry_sleep_short() {
     let started = Arc::new(Notify::new());
@@ -196,6 +202,7 @@ async fn a_drain_cuts_a_pending_retry_sleep_short() {
     assert_eq!((attempts.load(Ordering::SeqCst), aborted.load(Ordering::SeqCst)), (2, 1));
 }
 
+/// ts: drainChat expedites multiple consecutive retry sleeps while actively draining
 #[tokio::test]
 async fn a_drain_sends_every_later_retry_at_once() {
     let (aborted, sleep) = abortable_sleep(Arc::default());
@@ -212,6 +219,7 @@ async fn a_drain_sends_every_later_retry_at_once() {
     assert_eq!((attempts.load(Ordering::SeqCst), aborted.load(Ordering::SeqCst)), (4, 3));
 }
 
+/// ts: drainChat enforces a bounded deadline on hung tasks and cleans up waiters cleanly
 #[tokio::test]
 async fn a_drain_gives_up_on_a_hung_task_and_a_later_one_sees_it_finish() {
     let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions::default());

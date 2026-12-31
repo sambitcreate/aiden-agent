@@ -107,7 +107,7 @@ fn kept_for(workspace: &str, server: McpServer) -> McpServer {
     McpServer { allowed_workspace_ids: vec![workspace.to_owned()], ..server }
 }
 
-/// rust-only: main #1129 "Assistant MCP inventory omits workspace-only connectors from global automation selection"
+/// ts: Assistant MCP inventory omits workspace-only connectors from global automation selection
 #[test]
 fn assistant_mcp_inventory_omits_workspace_only_connectors_from_global_automation_selection() {
     let servers = vec![remote("gmail", "Gmail"), kept_for("ws-1", remote("project-only", "Project Only"))];

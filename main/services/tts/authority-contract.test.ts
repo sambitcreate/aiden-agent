@@ -4,16 +4,29 @@ import test from "node:test";
 import { readSavedGoogleTtsKey } from "./credentials.js";
 
 test("saved Google TTS keys use the managed credential store, not legacy custom keys", async () => {
-  assert.equal(await readSavedGoogleTtsKey({ read: async (provider) => {
-    assert.equal(provider, "google");
-    return { type: "api_key", key: " test-google-key " };
-  } }), "test-google-key");
+  assert.equal(
+    await readSavedGoogleTtsKey({
+      read: async (provider) => {
+        assert.equal(provider, "google");
+        return { type: "api_key", key: " test-google-key " };
+      },
+    }),
+    "test-google-key",
+  );
   assert.equal(await readSavedGoogleTtsKey({ read: async () => undefined }), null);
   assert.equal(await readSavedGoogleTtsKey({ read: async () => ({ type: "api_key" }) }), null);
-  assert.equal(await readSavedGoogleTtsKey({ read: async () => ({ type: "api_key", key: " " }) }), null);
-  await assert.rejects(readSavedGoogleTtsKey({ read: async () => {
-    throw new Error("secure storage unavailable");
-  } }), /secure storage unavailable/u);
+  assert.equal(
+    await readSavedGoogleTtsKey({ read: async () => ({ type: "api_key", key: " " }) }),
+    null,
+  );
+  await assert.rejects(
+    readSavedGoogleTtsKey({
+      read: async () => {
+        throw new Error("secure storage unavailable");
+      },
+    }),
+    /secure storage unavailable/u,
+  );
   assert.match(bindings, /getGoogleKey: \(\) => readSavedGoogleTtsKey\(piCredentialStore\)/u);
   assert.doesNotMatch(bindings, /secrets\.getKeyStrict\("google"\)/u);
 });
@@ -22,16 +35,16 @@ const handlers = readFileSync(new URL("../../handlers/tts.ts", import.meta.url),
 const bindings = readFileSync(new URL("./service-main.ts", import.meta.url), "utf8");
 
 function handler(channel: string): string {
-  const start = handlers.indexOf(`ipcMain.handle("${channel}"`);
+  const start = handlers.indexOf(`"${channel}": {`);
   assert.ok(start >= 0, `missing ${channel}`);
-  const end = handlers.indexOf("ipcMain.handle(", start + 1);
-  return handlers.slice(start, end < 0 ? undefined : end);
+  const afterHeader = start + channel.length + 4;
+  const rest = handlers.slice(afterHeader);
+  const next = rest.search(/\n {4}"tts:[^"]+": \{/u);
+  return handlers.slice(start, next < 0 ? undefined : afterHeader + next);
 }
 
 test("every TTS IPC handler validates the active renderer document", () => {
-  const channels = [...handlers.matchAll(/ipcMain.handle\("(tts:[^"]+)"/gu)].map(
-    (match) => match[1]!,
-  );
+  const channels = [...handlers.matchAll(/"(tts:[^"]+)": \{/gu)].map((match) => match[1]!);
   assert.ok(channels.length >= 12);
   for (const channel of channels) assert.match(handler(channel), /owner\(event\)/u, channel);
 });
@@ -47,7 +60,6 @@ test("credential mutations retain the document fence through the secret-store tr
   assert.match(bindings, /deleteKey\(TTS_DEDICATED_SECRET_ID, isCurrent\)/u);
 });
 
-
 test("production synthesis persists usage through the privacy-safe mapper", () => {
-  assert.match(bindings, /recordUsage:.*usageStore\.record\(ttsUsageRecord\(report\)\)/u);
+  assert.match(bindings, /recordUsage:[\s\S]*?usageStore\.record\(ttsUsageRecord\(report\)\)/u);
 });

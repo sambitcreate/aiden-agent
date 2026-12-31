@@ -7,6 +7,8 @@
 //! - Wake-probe SSE stream liveness recycling
 //! - Shared route-check backoff & failed switch cooldown
 //! - Remote -> Peer constant-size delta settlement `done` event consumption
+//!
+//! port-of: main/services/peer-transport.test.ts
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -283,6 +285,7 @@ async fn stream_liveness_recycles_only_silent_streams_after_grace_and_isolates_s
     liveness.close();
 }
 
+/// ts: PeerGetEtagCache enforces per-host isolation, LRU count/byte caps, and safe cloning
 #[test]
 fn etag_cache_enforces_lru_byte_cap_and_credential_scope_isolation() {
     let mut cache =
@@ -316,6 +319,7 @@ fn etag_cache_enforces_lru_byte_cap_and_credential_scope_isolation() {
     assert_eq!(defaults.max_bytes_per_host, PEER_GET_CACHE_MAX_BYTES_PER_HOST);
 }
 
+/// ts: PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, and supports If-None-Match / 304
 #[tokio::test]
 async fn transport_negotiates_gzip_blocks_gzip_bombs_handles_304_and_marks_sse_heartbeats() {
     let bomb_gz = Arc::new(gzip_bytes(&vec![b'a'; MAX_JSON_BYTES + 4096]));
@@ -564,6 +568,7 @@ impl PeerClient for EtagFakeClient {
     }
 }
 
+/// ts: PeerHostRegistry caches GET /chats/{id} and /chats/{id}/messages ETags against the real router with 304 and gzip
 #[tokio::test]
 async fn registry_caches_get_etag_replays_on_304_and_clears_on_close() {
     let calls = Arc::new(Mutex::new(Vec::new()));

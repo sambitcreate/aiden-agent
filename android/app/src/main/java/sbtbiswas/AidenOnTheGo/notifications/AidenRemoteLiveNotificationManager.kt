@@ -4,9 +4,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.net.toUri
 import sbtbiswas.AidenOnTheGo.AidenOnTheGoApp
 import sbtbiswas.AidenOnTheGo.MainActivity
 import sbtbiswas.AidenOnTheGo.R
@@ -33,7 +33,7 @@ class AidenRemoteLiveNotificationManager(private val context: Context) {
         val safeActivity = AgentRunActivitySanitizer.activityLine(currentActivity)
         val safeExcerpt = AgentRunActivitySanitizer.responseExcerpt(responseExcerpt)
         val statusLine = context.getString(R.string.notification_agent_status_line, context.getString(status.titleRes), safeActivity)
-        val deepLinkUri = Uri.parse(AidenDeepLink.chatUrl(instanceId, sessionId))
+        val deepLinkUri = AidenDeepLink.chatUrl(instanceId, sessionId).toUri()
         val intent = Intent(Intent.ACTION_VIEW, deepLinkUri, context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }

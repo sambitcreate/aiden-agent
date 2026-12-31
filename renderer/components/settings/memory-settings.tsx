@@ -6,18 +6,19 @@ import { InfoHint } from "../ui-info-hint";
 import { workspacesApi } from "../../lib/ipc";
 import { queryKeys, useSettings, useWorkspaces } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import type { Workspace } from "../../lib/types";
 
 export function MemorySettings() {
   const queryClient = useQueryClient();
   const settings = useSettings();
   const workspaces = useWorkspaces();
-  const { saving: globalSaving, save: saveGlobal } = useSettingsSave({ guard: "state" });
+  const globalSave = useSettingsSave({ optimistic: false });
   const [workspaceSaving, setWorkspaceSaving] = React.useState<Set<string>>(() => new Set());
   const globallyEnabled = settings.data?.memoryEnabled !== false;
 
   const setGlobalEnabled = (enabled: boolean) =>
-    saveGlobal({ memoryEnabled: enabled }, "Couldn't update memory settings.");
+    globalSave.save({ memoryEnabled: enabled }, "Couldn't update memory settings.");
 
   const setWorkspaceEnabled = async (workspace: Workspace, enabled: boolean) => {
     if (workspaceSaving.has(workspace.id)) return;
@@ -40,12 +41,14 @@ export function MemorySettings() {
 
   return (
     <div>
+      <SettingsSaveBanner save={globalSave} className="mb-4" />
       <FieldSet title="Memory controls">
         <Field
           label="Use memory"
           hint={
             <InfoHint topic="turning memory off">
-              Off stops memory tools, prompt context and new indexing. Approved facts stay on this device for when you turn it back on.
+              Off stops memory tools, prompt context and new indexing. Approved facts stay on this
+              device for when you turn it back on.
             </InfoHint>
           }
           description="Lets Aiden recall approved facts, suggest new facts during chats, and index conversation metadata for retrieval."
@@ -53,7 +56,8 @@ export function MemorySettings() {
           <Switch
             checked={globallyEnabled}
             onCheckedChange={(checked) => void setGlobalEnabled(checked)}
-            disabled={settings.isLoading || globalSaving}
+            disabled={settings.isLoading}
+            aria-busy={globalSave.saving}
             aria-label="Use memory globally"
           />
         </Field>
@@ -63,7 +67,8 @@ export function MemorySettings() {
         title="Workspaces"
         hint={
           <InfoHint topic="workspace memory">
-            These switches affect regular workspace chats. Bot memory has its own scope and follows Use memory.
+            These switches affect regular workspace chats. Bot memory has its own scope and follows
+            Use memory.
           </InfoHint>
         }
       >

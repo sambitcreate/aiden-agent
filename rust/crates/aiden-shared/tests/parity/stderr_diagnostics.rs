@@ -1,6 +1,7 @@
-//! Tests of main's `main/shared/stderr-diagnostics.test.ts` (#1149), which this branch's
-//! TypeScript does not have yet. Two cases there have no Rust form: strings cannot hold lone
+//! Tests of main's `main/shared/stderr-diagnostics.test.ts` (#1149). Two cases there have no Rust form: strings cannot hold lone
 //! surrogates, and the redactor is not replaceable.
+//!
+//! port-of: main/shared/stderr-diagnostics.test.ts
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,14 +25,14 @@ fn taken(records: &Records) -> Vec<String> {
     std::mem::take(&mut *records.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-// rust-only: main's "stripAnsi removes CSI colors, OSC titles, and 2-byte escape sequences"
+/// ts: stripAnsi removes CSI colors, OSC titles, and 2-byte escape sequences
 #[test]
 fn strip_ansi_removes_csi_colors_osc_titles_and_two_byte_escapes() {
     let input = "\x1b[31merror:\x1b[0m \x1b]0;window title\x07connected \x1bMdone";
     assert_eq!(strip_ansi(input), "error: connected done");
 }
 
-// rust-only: main's "stderr framer groups multiline JSON and Node util.inspect blocks and redacts secrets before emitting"
+/// ts: stderr framer groups multiline JSON and Node util.inspect blocks and redacts secrets before emitting
 #[test]
 fn the_framer_groups_multiline_blocks_and_redacts_them() {
     let group = "test:stderr-framer-secrets";
@@ -64,7 +65,7 @@ fn the_framer_groups_multiline_blocks_and_redacts_them() {
     }
 }
 
-// rust-only: main's "stderr framer enforces the 64 KiB buffer bound and recovers cleanly for subsequent records"
+/// ts: stderr framer enforces the 64 KiB buffer bound and recovers cleanly for subsequent records
 #[test]
 fn the_framer_enforces_its_bound_and_recovers() {
     assert_eq!(DEFAULT_STDERR_MAX_BUFFER_BYTES, 64 * 1024);
@@ -84,7 +85,7 @@ fn the_framer_enforces_its_bound_and_recovers() {
     assert!(records.iter().any(|record| record == "after block overflow"));
 }
 
-// rust-only: main's "stderr framer groups multiline PEM blocks and redacts before truncating oversized records"
+/// ts: stderr framer groups multiline PEM blocks and redacts before truncating oversized records
 #[test]
 fn the_framer_groups_pem_blocks_and_redacts_before_truncating() {
     let group = "test:stderr-framer-pem";
@@ -106,7 +107,7 @@ fn the_framer_groups_pem_blocks_and_redacts_before_truncating() {
     assert!(records[1].len() <= 512);
 }
 
-// rust-only: main's "stderr framer drops oversized PEM key bodies until the END line"
+/// ts: stderr framer drops oversized PEM key bodies until the END line
 #[test]
 fn the_framer_drops_oversized_pem_bodies_until_the_end_line() {
     let (mut framer, records) = framer(256);

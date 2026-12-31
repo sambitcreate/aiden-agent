@@ -123,9 +123,7 @@ function patchEvaluatable(target: Evaluatable): void {
  * unpatched `app.evaluate` for startup-hang diagnostics when the event loop
  * may itself be wedged.
  */
-export function patchElectronEvaluate(
-  app: ElectronApplication,
-): ElectronApplication["evaluate"] {
+export function patchElectronEvaluate(app: ElectronApplication): ElectronApplication["evaluate"] {
   const rawEvaluate = app.evaluate.bind(app);
   patchEvaluatable(app as unknown as Evaluatable);
   return rawEvaluate;

@@ -10,8 +10,8 @@
       "rust/apps/aiden-desktop/tests/parity/desktop_cli_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b07020dd63dc354214005dc813a12f2b961b4db447bd23a1b8f7aece6ae01ed6"
+      "commit": "c99113fb02",
+      "sha256": "4b803e89c83f41b82f76844386e2f7efd8d80a402c97f0f3ab80428a08051e1f"
     }
   },
   {
@@ -25,8 +25,8 @@
       "rust/apps/aiden-desktop/tests/parity/transcript_images.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d5a68478b303a3997f75d237032a7c40abb02e39c206894d4919e4e95bd5c205"
+      "commit": "c99113fb02",
+      "sha256": "447e7974b3169244d6424d68f2fac080db8ee44e129b27ca704dce324a7c5a60"
     },
     "reason": "Wired: the transcript's Load image effect calls App::load_transcript_image, which runs TranscriptImageHandler (per-document limits, abort on document invalidation) around aiden_web::image::fetch_transcript_image_bytes (public addresses only) and hands the decoded image back through AppEvent::TranscriptImageLoaded. Covered by tests/e2e/transcript_image_consent.rs."
   },
@@ -57,8 +57,8 @@
       "rust/apps/aiden-desktop/tests/parity/shortcut_registration_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "dd259c74849a8f841cd0e5786a75f75318bb2218ba54f3e82ff9eb804f54501b"
+      "commit": "c99113fb02",
+      "sha256": "0a08950707963c6c46fe645bc63fe9bb66c9c98fc5dc09825550fe6977c8896e"
     },
     "reason": "Ported against the v0.1 app surface: App::start runs the TS applyShortcutFromSettings path (menu::apply_shortcuts), and runs it again once menu::install attaches the native AppHandle, migrating legacy keys, persisting the canonical document and reconciling the global registrations through a Rune AppHandle port (reconcile_global_shortcuts). Its only Electron consumers that claim a chord are global Quick Chat, dictation and the assistant hotkey, all hidden in v0.1 (D10/8.2), so the desired set is empty and no chord is claimed. Covered by tests/e2e/menu_and_window.rs (e2e_global_shortcuts_apply_from_settings_with_none_claimed_in_v0_1) plus the 6 parity cases."
   },
@@ -89,8 +89,8 @@
       "rust/apps/aiden-desktop/tests/parity/main_window_options.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "60c79ff291986bb6a0d2a842ab2d86b073da4248b2ec76838e447425f8b84175"
+      "commit": "c99113fb02",
+      "sha256": "9f06a086473eddb419619d2910950beca3bcdf8a47d7951c40b2b2e589f0c066"
     }
   },
   {
@@ -101,15 +101,16 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/parity/chat_transition.rs",
-      "rust/apps/aiden-desktop/tests/e2e/remote_window_question.rs",
       "rust/apps/aiden-desktop/tests/e2e/chat_transition_v0_3.rs",
-      "rust/apps/aiden-desktop/tests/e2e/computer_use/turn_one.rs"
+      "rust/apps/aiden-desktop/tests/e2e/computer_use/turn_one.rs",
+      "rust/apps/aiden-desktop/tests/e2e/remote_window_question.rs",
+      "rust/apps/aiden-desktop/tests/parity/chat_transition.rs",
+      "rust/apps/aiden-desktop/tests/parity/early_stop.rs"
     ],
     "reason": "all v0.1 chat-transition cases ported and passing against the real desktop App (switching, drafts, composer keying, Agent Slider stop model/effort, per-chat model picking, revisited live generation Stop/queue/steer); v0.3 cases in chat_transition_v0_3.rs: question countdown (docked above the questionnaire, ticking each second), recovered questions (per-chat sending, dismissal persisted in interrupted waits), and the desktop handoff cases driven through the real Quick Chat Expand path (R-misc3: Rune's Quick Chat shares the in-process turn runner, so React's claimHandoff pre-subscribe buffer has no IPC gap to cover; the tests assert the same outcomes: gap text kept, approval card shown, draft moved, settles on done, no stale live handle, nothing cancelled on departure). The recovered-answer in-flight state uses a test hold (TurnState::hold_recovered_answer_chats) because the Rune append is synchronous. Remote/side-question/Resume/image/subagent/race-guard/React-cache/failure-card-compaction cases keep their v0.2/v0.3/later exclusions. The four cases main #1245 added (a first turn or a Quick Chat handoff keeps its answer and approval card; leaving before a goal is set starts nothing) are ported ahead of this tree's TypeScript as rust-only tests in tests/e2e/computer_use/turn_one.rs.",
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "31e6af13a8238e137cf245b43c0b77b8824d5d3b19f03df6afdf26213475c73e"
+      "commit": "c99113fb02",
+      "sha256": "6798a7a3948a67170aebb2ce44e26e0e2292401df6c868312aa4cd2f3db5c0b5"
     },
     "excludedCases": [
       {
@@ -150,6 +151,45 @@
         "coveredBy": [
           "aiden_desktop::a_revisited_detached_stream_restores_the_responding_window_from_its_last_text_delta"
         ]
+      },
+      {
+        "title": "ChatPane concurrent typing during takeBackUserMessage IPC preserves both the taken-back prompt and new text",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::parity::early_stop::typing_before_stop_or_before_the_reply_settles_keeps_the_prompt_in_the_chat"
+        ]
+      },
+      {
+        "title": "Copy chat link is available for a saved ordinary chat but not a Temporary chat",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::singleton::deep_link::e2e_copy_chat_link_and_removed_workspace_chat_guard",
+          "aiden_chats::search::format_copyable_chat_deep_link_allows_only_ordinary_saved_chats_in_existing_workspaces"
+        ]
+      },
+      {
+        "title": "a chat from a removed workspace does not change the active workspace or persist a fallback",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::singleton::deep_link::e2e_copy_chat_link_and_removed_workspace_chat_guard"
+        ]
+      },
+      {
+        "title": "ChatPane keeps completed reply visible without spurious recovery banner when delta merge and fallback chats:get fail",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "ChatPane leaves Header, Composer, and settled rows untouched across multi-frame streaming delta ticks",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
       }
     ]
   },
@@ -165,8 +205,8 @@
       "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "1d23189f59ff83d4908db4abd7dd894004e5ac4af9de6d2b6c8a8b41648c7e16"
+      "commit": "c99113fb02",
+      "sha256": "6777f0150bbf292a784b81ab2ddb5e93020a755c4e70017d7cfebdcd802f1d96"
     }
   },
   {
@@ -180,8 +220,8 @@
       "rust/apps/aiden-desktop/tests/e2e/chat_follow_bottom.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "6e926f13218a90165d6d21b8e13623e245b23b1e9794cb4ec5975e4ff8789720"
+      "commit": "c99113fb02",
+      "sha256": "93df52be7ce8fccd44f4ee8b778723f05078d5f1accd3a9f584a926ae51c6ece"
     },
     "reason": "all 3 TS cases pass 1:1 in rust/apps/aiden-desktop/tests/e2e/chat_follow_bottom.rs against the real desktop: follow-bottom + jump-to-bottom, reduced-motion long history, and the live edge (Thinking while text deltas idle past TEXT_STREAMING_IDLE_MS, \"Preparing Write file\" from the late tool-call id carried on aiden-pi-ai ToolcallStart/ToolcallDelta partial, activity hidden while the timeline tool row is live, fixture written under the seeded legacy full workspace without approval as TS legacyAccessOf)."
   },
@@ -196,8 +236,8 @@
       "rust/apps/aiden-desktop/tests/e2e/chat_message_queue.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "3fd3713574fae114d4fb79c2cbeb017a80699e1427090b2a8a8cb3ad4209f1e4"
+      "commit": "c99113fb02",
+      "sha256": "be126d26f84fe44d5303fd0e3bc0459f7dfcdf252392247ca8e44b26b3b95ecc"
     }
   },
   {
@@ -212,8 +252,8 @@
       "rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs"
     ],
     "portedAgainst": {
-      "commit": "54f5f0efa",
-      "sha256": "a88d69ac1f039de1714fa6e101ed7dce9d4820bdce6c77e9eaff52977d6276ad"
+      "commit": "c99113fb02",
+      "sha256": "8f3ba1777073e92ce460724bae87660329f63285fc8d89d3cc5e8ba2cdbae293"
     },
     "reason": "All 19 v0.1 interactive chat-shell cases are ported through AppHarness in tests/e2e/chat_shell_interactions.rs (plus two rust-only tests covering TitleReveal feed/expiry, live-run delete rejection and composer scrollport overlay); within the F6/arrows test the Command+F find-in-chat half stays deferred to later with chat-find-bar, and the 17 Inbox, Find-in-chat, compaction-engine and Command+K command-palette cases stay excluded to v0.2/later."
   },
@@ -228,8 +268,8 @@
       "rust/apps/aiden-desktop/tests/e2e/cut_off_reply.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9c626bb91b3f65be9c8892e652b5df8587319bab8baa49c8fd204cff7231fb44"
+      "commit": "c99113fb02",
+      "sha256": "3cf088cc17b721a46ef6318c8a541aaef81417c63124454324abfc61d944718b"
     }
   },
   {
@@ -244,8 +284,8 @@
     ],
     "reason": "all 3 v0.1 cases ported and passing on AppHarness (abandoned drafts never persist, Back from Settings reopens empty draft, sidebar + starts draft in workspace and reuses only empty draft); palette New chat in…, legacy migration and store-fault cases keep their v0.2 exclusions.",
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "fba65bca206be98fbe82bc5f0cd2f87d31ff915c13bade2eeef2879021fce951"
+      "commit": "c99113fb02",
+      "sha256": "4f2f18cb7fe651dd5d46824d368f4c9fccf56884e82a694895ae744778d1cf3a"
     }
   },
   {
@@ -259,8 +299,8 @@
       "rust/apps/aiden-desktop/tests/e2e/model_call_retry.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "e831c53b52ef8d5f0e9acefd5cd987ca4474c4a5328ab0f58b88cb0b37d64fea"
+      "commit": "c99113fb02",
+      "sha256": "a255e8a71bb20b9f8a1c4f4016195b4ad52a2e3b6a226e2e66ae7ea3d036d36e"
     }
   },
   {
@@ -274,8 +314,8 @@
       "rust/apps/aiden-desktop/tests/e2e/no_workspace_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "8e13298489261b66893a5b79310220a407ada19bf407e991ea9887b4d9cfe60f"
+      "commit": "c99113fb02",
+      "sha256": "2a640603310ad691f210783c814fcef7766f42deb28dc0e548801787513c253d"
     },
     "reason": "All 3 v0.1 cases ported 1:1 on AppHarness against real ChatStore, PortableConfigStores, and <userData>/chat-folders; the v0.2 case 'a selected skill reaches the first turn after allocating a fresh private folder' runs through the composer $ Skills picker, skills:save and the desktop skill handoff (turns/mod.rs start_turn_with_skill, turns/skills.rs prepare_skill_for_append)."
   },
@@ -291,8 +331,8 @@
     ],
     "reason": "All three v0.1 cases ported (the keyed-provider case now runs through the real chooser -> Google -> API key dialog; the Gemini API key label comes from the built-in record). The Calendar tour case is excluded until the onboarding art is ported.",
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a7fb985b39bc8a521e00272a4d70030fdee2483223b17b4d3b1451b0bb69e7ef"
+      "commit": "c99113fb02",
+      "sha256": "ad50e4376df0548c3bb935e6817944afc39425c1c5524fd982560605f986c79c"
     }
   },
   {
@@ -322,8 +362,8 @@
     ],
     "reason": "Ports all five TS cases on AppHarness, including Antigravity agent runtime install/failure background focus (HarnessRuntimeSection wired to real AcpHarnessRegistry/AcpRuntimeManager in aiden-desktop). Plus three rust-only behaviours: custom connection key storage, built-in Pi credentials, and Agent Slider persistence.",
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "ecc21778e0737182cc9508414ed2aa53b10feae4e975571a6ad6484965248f61"
+      "commit": "c99113fb02",
+      "sha256": "cb981cdd5e40d5864c1ccf452700f1037bef107ff26d7c7f9df8b4e92c6ca783"
     }
   },
   {
@@ -339,8 +379,8 @@
       "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "5cd519aec654a2c1902ad48a29f4c9186f0c7cb131e4be68d1e99ab91be53f17"
+      "commit": "c99113fb02",
+      "sha256": "011d6fb2ce6c6ec45cddc83e25f7538bffac400c800e581ca7bf33f0282973ea"
     }
   },
   {
@@ -354,8 +394,8 @@
       "rust/apps/aiden-desktop/tests/e2e/transcript_image_consent.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "433e1b3eb22c9c1793155ae6fc63017a9b1c42e5ec8263816dbe8ac1b5428534"
+      "commit": "c99113fb02",
+      "sha256": "74ae663da4708148ee9dba4629a0d17f513fd33d379fa5e9943c6d2bd4dcb9ca"
     },
     "reason": "AppHarness port: the real transcript and fetch path against a loopback counting server (Options::with_loopback_transcript_images allows only 127.0.0.1, as the TS fixture's allowAddress does); zero requests before consent through streaming, a changed URL, a second message and relaunch, and no cookie/referer/authorization headers."
   },
@@ -371,8 +411,8 @@
     ],
     "reason": "Both cases ported 1:1 (file polling; onboarding on, its What’s sent sheet opens over setup and closes, Settings About off, relaunch). Consent stays NoopTransport, so nothing is sent.",
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "3666e46cdbfe66b6495c952536918b1fd89ff461ae93e27bf2a34bb33ab61bb6"
+      "commit": "c99113fb02",
+      "sha256": "e3e69fb7d9b068edd19fa169974adadcef8bf103d1ad0e293089f55884a81fdf"
     }
   }
 ]

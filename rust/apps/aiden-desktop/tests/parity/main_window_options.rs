@@ -13,7 +13,7 @@ use aiden_desktop::launch::{bootstrap, launch_env, test_profile};
 use aiden_shared::window_chrome::{WindowChrome, window_chrome_from_argv};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
 
-/// ts: macOS keeps Aiden's inset transparent window treatment
+/// ts: macOS keeps inset vibrancy on an opaque native NSWindow
 #[test]
 fn macos_keeps_aidens_inset_transparent_window_treatment() {
     let options = main_window_options(Platform::MacOs, false, None, true);
@@ -53,7 +53,7 @@ fn linux_with_aidens_title_bar_hides_the_desktop_frame_and_tells_the_renderer() 
     assert_eq!(window_chrome_from_argv(&options.additional_arguments), Some(WindowChrome::Aiden));
 }
 
-/// ts: macOS disables vibrancy when translucentSidebar is false while keeping transparent window
+/// ts: macOS disables vibrancy and restores an opaque backing color when translucentSidebar is false
 #[test]
 fn macos_disables_vibrancy_when_translucent_sidebar_is_false_while_keeping_transparent_window() {
     let options = main_window_options(Platform::MacOs, false, Some(WindowChrome::Mac), false);
@@ -107,7 +107,8 @@ impl VibrancyTarget for FakeWindow<'_> {
     }
 }
 
-/// ts: syncMainWindowVibrancy updates live macOS windows and skips destroyed or non-macOS windows
+/// ts: syncMainWindowBackdrop swaps vibrancy and fill in a flash-free order and skips no-ops
+/// rust-only: a case main had until v0.75.0, "syncMainWindowVibrancy updates live macOS windows and skips destroyed or non-macOS windows"
 #[test]
 fn sync_main_window_vibrancy_updates_live_macos_windows_and_skips_destroyed_or_non_macos_windows() {
     let base = AppearanceConfig::default();
@@ -187,6 +188,7 @@ fn the_main_window_keeps_a_long_chats_rows_warm() {
     assert_eq!(window.virtual_row_cold_budget(), (4 << 20, 2_048));
 }
 
+/// ts: Linux tiling WMs under system chrome auto-hide the GTK menu bar and enable the in-bar menu button
 #[test]
 fn linux_tiling_wm_system_chrome_auto_hides_menu_bar_and_enables_window_menu_button() {
     use aiden_desktop::core::window_options::main_window_options_with_env;

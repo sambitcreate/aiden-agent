@@ -1182,13 +1182,13 @@ fn run_delayed_or_partial_final_proof(partial: bool) {
     assert!(f.service.final_publication("A", root_id).unwrap().is_none());
 }
 
-/// ts: a ${partial?"partially sent":"delayed"} final retains only passive proof after root pruning and settles once after restart
+/// ts: a ${failed ? "failed" : "delayed"} final retains only passive proof after root pruning and settles once after restart
 #[test]
 fn a_delayed_final_retains_only_passive_proof_after_root_pruning_and_settles_once_after_restart() {
     run_delayed_or_partial_final_proof(false);
 }
 
-/// ts: a ${partial?"partially sent":"delayed"} final retains only passive proof after root pruning and settles once after restart
+/// ts: a ${failed ? "failed" : "delayed"} final retains only passive proof after root pruning and settles once after restart
 #[test]
 fn a_partially_sent_final_retains_only_passive_proof_after_root_pruning_and_settles_once_after_restart() {
     run_delayed_or_partial_final_proof(true);
@@ -1334,13 +1334,13 @@ fn run_suppressed_final_proof(retire: bool) {
     }
 }
 
-/// ts: a suppressed final keeps its owed cap-note proof across pruning and ${retire?"refuses recreation":"finishes after restart"}
+/// ts: a suppressed final keeps its owed cap-note proof across pruning and ${retire ? "refuses recreation" : "finishes after restart"}
 #[test]
 fn a_suppressed_final_keeps_its_owed_cap_note_proof_across_pruning_and_finishes_after_restart() {
     run_suppressed_final_proof(false);
 }
 
-/// ts: a suppressed final keeps its owed cap-note proof across pruning and ${retire?"refuses recreation":"finishes after restart"}
+/// ts: a suppressed final keeps its owed cap-note proof across pruning and ${retire ? "refuses recreation" : "finishes after restart"}
 #[test]
 fn a_suppressed_final_keeps_its_owed_cap_note_proof_across_pruning_and_refuses_recreation() {
     run_suppressed_final_proof(true);

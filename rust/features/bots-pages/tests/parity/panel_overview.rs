@@ -137,7 +137,7 @@ fn activity_offers_suggested_create_a_routine_when_empty_and_hide_dismisses_it_w
 }
 
 /// rust-only: v0.74's `bot-panel.test.tsx:1266`:
-/// "Activity shows an error when routines fail to load and recovers on Try again".
+/// ts: Activity shows an error when routines fail to load and recovers on Try again
 #[test]
 fn activity_shows_an_error_when_routines_fail_to_load_and_recovers_on_try_again() {
     let panel = Panel { failed: true, routines: vec![routine("task-1", "Weekly meal prep")], ..Panel::default() };
@@ -151,7 +151,7 @@ fn activity_shows_an_error_when_routines_fail_to_load_and_recovers_on_try_again(
 }
 
 /// rust-only: v0.74's `bot-panel.test.tsx:1322`:
-/// "Activity hides Cancel on mid-fire wake-ups and returns focus to Add routine when cancelling".
+/// ts: Activity hides Cancel on mid-fire wake-ups and returns focus to Add routine when cancelling
 #[test]
 fn activity_hides_cancel_on_mid_fire_wake_ups_and_returns_focus_to_add_routine_when_cancelling() {
     let wake_ups = vec![wake_up("wake-off", "Turned off early.", 0), wake_up("wake-firing", "Firing now.", 1)];
@@ -165,7 +165,7 @@ fn activity_hides_cancel_on_mid_fire_wake_ups_and_returns_focus_to_add_routine_w
 }
 
 /// rust-only: v0.74's `bot-panel.test.tsx:1511`:
-/// "Activity falls back focus inside the panel when cancelling the last wake-up unmounts Add routine".
+/// ts: Activity falls back focus inside the panel when cancelling the last wake-up unmounts Add routine
 #[test]
 fn activity_falls_back_focus_inside_the_panel_when_cancelling_the_last_wake_up_unmounts_add_routine() {
     let wake_ups = vec![wake_up("wake-only", "Check flight status.", 0)];

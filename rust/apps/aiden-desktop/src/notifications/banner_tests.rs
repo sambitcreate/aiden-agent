@@ -1,7 +1,6 @@
 //! port-of: main/services/os-notification-main.test.ts
 //!
-//! Port of main's `main/services/os-notification-main.test.ts` (#1197, 949c8031c2), which this
-//! branch's TypeScript does not have yet.
+//! Port of main's `main/services/os-notification-main.test.ts` (#1197, 949c8031c2).
 
 use std::cell::{Cell, RefCell};
 

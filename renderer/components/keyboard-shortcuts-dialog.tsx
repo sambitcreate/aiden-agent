@@ -7,7 +7,7 @@ import { Search } from "lucide-react";
 import { Dialog, Input, Text } from "./ui";
 import { cn } from "../lib/ui-utils";
 import { Kbd } from "./ui-primitives";
-import { useCommandHandler, useCommandSystem } from "../lib/command-system";
+import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { settingsLocation } from "../lib/settings-section";
 import { shortcutSheet } from "../lib/shortcut-sheet";
@@ -68,7 +68,7 @@ export function KeyboardShortcutsDialog({
   const headingId = React.useId();
   const navigate = useNavigate();
   const router = useRouter();
-  const { binding } = useCommandSystem();
+  const { binding } = useCommandActions();
   const capabilities = useAppCapabilities();
   // Esc gives focus back to where ⌘/ was pressed, such as the message box.
   const returnTo = React.useRef<HTMLElement | null>(initialReturnFocus);

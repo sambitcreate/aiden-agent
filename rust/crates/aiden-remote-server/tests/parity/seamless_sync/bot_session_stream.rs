@@ -44,7 +44,7 @@ fn text(frame: &aiden_json::Value) -> &str {
     frame.get("payload").and_then(|payload| payload.get("text")).and_then(aiden_json::Value::as_str).unwrap_or("?")
 }
 
-/// rust-only: main v0.75\'s "Remote SSE coalesces rapid partial updates within one window with contiguous seq and replay support"
+/// ts: Remote SSE coalesces rapid partial updates within one window with contiguous seq and replay support
 #[tokio::test(start_paused = true)]
 async fn a_burst_of_text_is_one_frame_a_reconnect_can_replay() {
     let history = vec![user(1, "Stream a long answer")];
@@ -70,7 +70,7 @@ async fn a_burst_of_text_is_one_frame_a_reconnect_can_replay() {
     service.close().await;
 }
 
-/// rust-only: main v0.75\'s "Remote SSE flushes pending partial before lifecycle frames and flushes partial clear immediately"
+/// ts: Remote SSE flushes pending partial before lifecycle frames and flushes partial clear immediately
 #[tokio::test(start_paused = true)]
 async fn the_end_of_a_turn_reaches_a_phone_at_once_behind_its_text() {
     let history = vec![user(1, "Question")];
@@ -132,7 +132,7 @@ async fn read(body: &mut SseBody) -> Option<String> {
     Some(String::from_utf8(frame.into_data().ok()?.to_vec()).unwrap())
 }
 
-/// rust-only: main v0.75\'s "slow Remote SSE subscriber exceeding maxPendingBytes disconnects cleanly so reconnect gets a snapshot"
+/// ts: slow Remote SSE subscriber exceeding maxPendingBytes disconnects cleanly so reconnect gets a snapshot
 #[tokio::test(start_paused = true)]
 async fn a_phone_that_leaves_too_many_bytes_is_closed_and_starts_again_from_a_snapshot() {
     let history = vec![user(1, "Start")];

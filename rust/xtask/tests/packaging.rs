@@ -233,10 +233,11 @@ fn seed_common_repo(root: &Path, workspace_version: &str) {
     std::fs::write(res.join("bot-computers/lume-artifact.json"), b"{}").unwrap();
     std::fs::write(res.join("bot-computers/LICENSE.lume.md"), b"MIT").unwrap();
 
-    let driver = b"\x7fELF pinned Linux driver";
+    let mut driver = elf_x64_bytes();
+    driver[18] = 0xb7; // arm64
     let driver_file = root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
     std::fs::create_dir_all(driver_file.parent().unwrap()).unwrap();
-    std::fs::write(&driver_file, driver).unwrap();
+    std::fs::write(&driver_file, &driver).unwrap();
     std::fs::write(
         res.join("computer-use/cua-driver-linux-arm64-artifact.json"),
         serde_json::json!({ "binarySha256": sha256_file_hex(&driver_file).unwrap() }).to_string(),
@@ -321,7 +322,11 @@ fn seed_macos_helpers(root: &Path) -> VendorPins {
     lume_bytes.extend_from_slice(b"synthetic-lume-payload");
     std::fs::write(&lume_bin_path, &lume_bytes).unwrap();
 
+    let guest = root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
+
     VendorPins {
+        linux_guest_driver_sha256: sha256_file_hex(&guest).unwrap(),
+        linux_guest_driver_bytes: std::fs::metadata(&guest).unwrap().len(),
         cua_driver_sha256: sha256_file_hex(&cua_driver_path).unwrap(),
         lume_binary_sha256: sha256_file_hex(&lume_bin_path).unwrap(),
         lume_binary_bytes: lume_bytes.len() as u64,
@@ -567,10 +572,16 @@ fn macos_distribution_refuses_unsigned_non_dev_id_missing_notary_bad_vendor_pins
     assert!(err.contains("0.1.0"));
 
     // 6. Tampered vendor pin (wrong cua-driver SHA-256 or missing Lume entitlement) fails closed!
-    let bad_cua_pin =
-        MacPackageConfig { vendor_pins: VendorPins { cua_driver_sha256: "0".repeat(64), ..pins }, ..base_cfg.clone() };
+    let bad_cua_pin = MacPackageConfig {
+        vendor_pins: VendorPins { cua_driver_sha256: "0".repeat(64), ..pins.clone() },
+        ..base_cfg.clone()
+    };
     let err = package_macos_release(&bad_cua_pin, &runner).unwrap_err();
     assert!(err.contains("cua-driver SHA-256 mismatch"));
+    let bad_guest_pin =
+        MacPackageConfig { vendor_pins: VendorPins { linux_guest_driver_bytes: 1, ..pins }, ..base_cfg.clone() };
+    let err = package_macos_release(&bad_guest_pin, &runner).unwrap_err();
+    assert!(err.contains("Linux guest cua-driver mismatch"), "{err}");
 
     let mut missing_lume_ent_runner = FakePackagingRunner::new();
     missing_lume_ent_runner.lume_entitlements_stdout =

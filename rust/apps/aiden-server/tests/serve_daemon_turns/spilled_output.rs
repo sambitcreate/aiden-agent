@@ -1,8 +1,7 @@
 //! port-of: packages/cli/tests/daemon-turns.test.mjs
 //!
 //! Where the whole output of a long command goes while the turn runs, and that nothing of it is left
-//! (main's #1246). The title after "v0.75:" is that of `packages/cli/tests/daemon-turns.test.mjs`
-//! there; the file on this branch is older.
+//! (main's #1246). The title is that of main's file.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -51,7 +50,7 @@ fn named_file(request: &Value) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// v0.75: daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit
+/// ts: daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn long_output_is_saved_only_with_full_access_eight_files_at_most_and_none_after_the_turn() {
     let full = Fixture::new(WorkspaceAccess::Full).await;

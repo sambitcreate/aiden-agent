@@ -10,11 +10,26 @@
 // `writtenPagePath` and `routeWrittenFile({ inspectPage })`.
 
 import type { DesignAppsSnapshot, FrameworkId } from "../../../renderer/shared/design-app.js";
-import { APP_DEFAULT_VIEWPORT, appFrameBox, fitAppScale } from "../../../renderer/shared/design-canvas/app-frame.js";
-import { fillRoute, isConcreteRoute, patternParams } from "../../../renderer/shared/design-canvas/app-routes.js";
+import {
+  APP_DEFAULT_VIEWPORT,
+  appFrameBox,
+  fitAppScale,
+} from "../../../renderer/shared/design-canvas/app-frame.js";
+import {
+  fillRoute,
+  isConcreteRoute,
+  patternParams,
+} from "../../../renderer/shared/design-canvas/app-routes.js";
 import { canvasView } from "../../../renderer/shared/design-canvas/canvas-summary.js";
-import { directionPathOf, isOriginalPath, pagePath } from "../../../renderer/shared/design-canvas/app-directions.js";
-import { placeAppVariant, variantRootOf } from "../../../renderer/shared/design-canvas/app-variants.js";
+import {
+  directionPathOf,
+  isOriginalPath,
+  pagePath,
+} from "../../../renderer/shared/design-canvas/app-directions.js";
+import {
+  placeAppVariant,
+  variantRootOf,
+} from "../../../renderer/shared/design-canvas/app-variants.js";
 import { placeFrame } from "../../../renderer/shared/design-canvas/placement.js";
 import { placeComponentCardGrid } from "./components/place-component-cards.js";
 import {
@@ -44,7 +59,10 @@ import {
   type DesignCanvas,
   type DesignFrame,
 } from "../../../renderer/shared/design-canvas/schema.js";
-import { DESIGN_FRESH_VIEWPORT, type DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
+import {
+  DESIGN_FRESH_VIEWPORT,
+  type DesignChatView,
+} from "../../../renderer/shared/design-canvas/view.js";
 import { routeForWrittenFile } from "./app-server/app-routes.js";
 import type { CanvasConfig } from "./canvas-config.js";
 import { claimWithRoom } from "./lazy-claim.js";
@@ -81,7 +99,9 @@ export function isDesignHtmlPath(relativePath: string): boolean {
  */
 export function writtenPagePath(toolName: string, details: unknown): string | undefined {
   const produced = parseProducedFile(
-    details && typeof details === "object" ? (details as { producedFile?: unknown }).producedFile : undefined,
+    details && typeof details === "object"
+      ? (details as { producedFile?: unknown }).producedFile
+      : undefined,
     toolName,
   );
   if (!produced) return undefined;
@@ -119,7 +139,9 @@ export function routeWrittenFile(
 /** The workspace-relative file a completed first-party write or edit produced, whatever it is (3b: route files). */
 export function writtenFilePath(toolName: string, details: unknown): string | undefined {
   return parseProducedFile(
-    details && typeof details === "object" ? (details as { producedFile?: unknown }).producedFile : undefined,
+    details && typeof details === "object"
+      ? (details as { producedFile?: unknown }).producedFile
+      : undefined,
     toolName,
   )?.relativePath;
 }
@@ -141,14 +163,22 @@ export type WrittenRouteData = {
 };
 
 /** The roots of the snapshot's candidates and apps, and canvas.json's described roots, each with its framework. */
-export function writtenRouteData(snapshot: Pick<DesignAppsSnapshot, "apps" | "candidates"> | null, config: CanvasConfig | null): WrittenRouteData {
+export function writtenRouteData(
+  snapshot: Pick<DesignAppsSnapshot, "apps" | "candidates"> | null,
+  config: CanvasConfig | null,
+): WrittenRouteData {
   const frameworks = new Map<string, FrameworkId | undefined>();
   const mocks = new Set<string>();
   const add = (appRoot: string, framework: FrameworkId | undefined, mock?: true) => {
-    if (!frameworks.has(appRoot) || (frameworks.get(appRoot) === undefined && framework !== undefined)) frameworks.set(appRoot, framework);
+    if (
+      !frameworks.has(appRoot) ||
+      (frameworks.get(appRoot) === undefined && framework !== undefined)
+    )
+      frameworks.set(appRoot, framework);
     if (mock) mocks.add(appRoot);
   };
-  for (const candidate of snapshot?.candidates ?? []) add(candidate.appRoot, candidate.framework, candidate.mock);
+  for (const candidate of snapshot?.candidates ?? [])
+    add(candidate.appRoot, candidate.framework, candidate.mock);
   for (const app of snapshot?.apps ?? []) add(app.appRoot, app.framework, app.mock);
   const params = new Map<string, Record<string, readonly string[]>>();
   for (const app of config?.apps ?? []) {
@@ -166,20 +196,27 @@ export function writtenRouteData(snapshot: Pick<DesignAppsSnapshot, "apps" | "ca
 }
 
 /** The deepest known root holding `relativePath`, or undefined. */
-function routeOwner(relativePath: string, data: WrittenRouteData): WrittenRouteData["owners"][number] | undefined {
+function routeOwner(
+  relativePath: string,
+  data: WrittenRouteData,
+): WrittenRouteData["owners"][number] | undefined {
   let best: WrittenRouteData["owners"][number] | undefined;
   for (const owner of data.owners) {
     const holds = owner.appRoot === "." || relativePath.startsWith(`${owner.appRoot}/`);
     if (!holds) continue;
     const depth = owner.appRoot === "." ? 0 : owner.appRoot.split("/").length;
-    const bestDepth = best === undefined ? -1 : best.appRoot === "." ? 0 : best.appRoot.split("/").length;
+    const bestDepth =
+      best === undefined ? -1 : best.appRoot === "." ? 0 : best.appRoot.split("/").length;
     if (depth > bestDepth) best = owner;
   }
   return best;
 }
 
 /** The route pattern a written file declares under its root, by its path alone; null for any other file. */
-export function writtenRoutePattern(relativePath: string, data: WrittenRouteData): { appRoot: string; pattern: string } | null {
+export function writtenRoutePattern(
+  relativePath: string,
+  data: WrittenRouteData,
+): { appRoot: string; pattern: string } | null {
   const owner = routeOwner(relativePath, data);
   if (!owner) return null;
   const pattern = routeForWrittenFile(owner.appRoot, owner, relativePath);
@@ -191,14 +228,20 @@ export function writtenRoutePattern(relativePath: string, data: WrittenRouteData
  * single-parameter pattern filled with canvas.json's first value for it; null
  * otherwise (no root, no convention, not a route file, or a pattern nothing fills).
  */
-export function writtenAppRoute(relativePath: string, data: WrittenRouteData): WrittenAppRoute | null {
+export function writtenAppRoute(
+  relativePath: string,
+  data: WrittenRouteData,
+): WrittenAppRoute | null {
   const found = writtenRoutePattern(relativePath, data);
   if (!found) return null;
   if (isConcreteRoute(found.pattern)) return { appRoot: found.appRoot, route: found.pattern };
   const params = patternParams(found.pattern);
   if (params.length !== 1) return null;
   const values = data.params.get(found.appRoot);
-  const first = values && Object.prototype.hasOwnProperty.call(values, found.pattern) ? values[found.pattern]?.[0] : undefined;
+  const first =
+    values && Object.prototype.hasOwnProperty.call(values, found.pattern)
+      ? values[found.pattern]?.[0]
+      : undefined;
   if (first === undefined) return null;
   const route = fillRoute(found.pattern, { [params[0]!.name]: first });
   return route === null ? null : { appRoot: found.appRoot, route };
@@ -209,7 +252,10 @@ export function writtenAppRoute(relativePath: string, data: WrittenRouteData): W
  * one data read, which every later write shares, and the turn places at most
  * `limit` app frames.
  */
-export function createWrittenRouteTurn(deps: { load(): Promise<WrittenRouteData>; limit?: number }): {
+export function createWrittenRouteTurn(deps: {
+  load(): Promise<WrittenRouteData>;
+  limit?: number;
+}): {
   routeFor(relativePath: string): Promise<WrittenAppRoute | null>;
   room(): number;
   placed(count: number): void;
@@ -254,7 +300,11 @@ export function placeWrittenAppRoutes(
   const takenOff = new Set(doc.removedAppRoutes ?? []);
   for (const { appRoot, route, evenIfRemoved } of routes) {
     const shown = next.frames.some(
-      (frame) => frame.kind === "app" && frame.pageId === view.pageId && (frame.appRoot ?? ".") === appRoot && (frame.route ?? "/") === route,
+      (frame) =>
+        frame.kind === "app" &&
+        frame.pageId === view.pageId &&
+        (frame.appRoot ?? ".") === appRoot &&
+        (frame.route ?? "/") === route,
     );
     const key = appRouteKey(appRoot, route);
     if (shown || (takenOff.has(key) && !evenIfRemoved)) continue;
@@ -266,7 +316,16 @@ export function placeWrittenAppRoutes(
     const id = set ? newId() : undefined;
     const variant =
       set && id !== undefined
-        ? placeAppVariant(next, set.root, { id, groupId: newId(), title, route, viewport, scale, label: `v${set.n}`, createdBy: "aiden" })
+        ? placeAppVariant(next, set.root, {
+            id,
+            groupId: newId(),
+            title,
+            route,
+            viewport,
+            scale,
+            label: `v${set.n}`,
+            createdBy: "aiden",
+          })
         : undefined;
     const placed =
       variant && !("error" in variant)
@@ -308,13 +367,25 @@ export function placeWrittenAppRoutes(
  * that frame's set. So a written `/pricing-v3` never hangs off a `/pricing-v2`
  * frame. Null for any other route.
  */
-function directionSetOf(doc: DesignCanvas, appRoot: string, route: string, pageId: string): { root: DesignFrame; n: number } | null {
+function directionSetOf(
+  doc: DesignCanvas,
+  appRoot: string,
+  route: string,
+  pageId: string,
+): { root: DesignFrame; n: number } | null {
   const page = pagePath(route).path;
   const match = /-v([2-9])$/u.exec(page);
   if (!match) return null;
   const n = Number(match[1]);
   for (const frame of doc.frames) {
-    if (frame.kind !== "app" || frame.pageId !== pageId || frame.locked || frame.route === undefined || (frame.appRoot ?? ".") !== appRoot) continue;
+    if (
+      frame.kind !== "app" ||
+      frame.pageId !== pageId ||
+      frame.locked ||
+      frame.route === undefined ||
+      (frame.appRoot ?? ".") !== appRoot
+    )
+      continue;
     const original = pagePath(frame.route).path;
     if (!isOriginalPath(original) || directionPathOf(original, n) !== page) continue;
     const root = variantRootOf(doc, frame);
@@ -339,8 +410,14 @@ export function pagesWrittenInChat(
   for (const message of messages) {
     for (const step of message.timeline?.steps ?? []) {
       if (!step || typeof step !== "object") continue;
-      const tool = step as { kind?: unknown; toolName?: unknown; status?: unknown; producedFile?: unknown };
-      if (tool.kind !== "tool" || tool.status !== "completed" || typeof tool.toolName !== "string") continue;
+      const tool = step as {
+        kind?: unknown;
+        toolName?: unknown;
+        status?: unknown;
+        producedFile?: unknown;
+      };
+      if (tool.kind !== "tool" || tool.status !== "completed" || typeof tool.toolName !== "string")
+        continue;
       const relativePath = writtenFilePath(tool.toolName, { producedFile: tool.producedFile });
       if (!relativePath || isDesignHtmlPath(relativePath) || !isRouteFile(relativePath)) continue;
       // A file edited again moves to the end, so the newest files are kept.
@@ -451,13 +528,18 @@ function entryPlacement(
   });
   const own = base.chatPages[rules.chatId];
   let pageId: string;
-  if (Object.prototype.hasOwnProperty.call(base.chatPages, rules.chatId) && base.pages.some((page) => page.id === own)) {
+  if (
+    Object.prototype.hasOwnProperty.call(base.chatPages, rules.chatId) &&
+    base.pages.some((page) => page.id === own)
+  ) {
     pageId = own!;
   } else if (takeAsItIs(base, view.pageId, rules)) {
     pageId = view.pageId;
   } else {
     const id = newId();
-    const added = tryClaim(() => addChatPage(base, rules.chatId, rules.pageName, id, view.pageId, rules.isLive));
+    const added = tryClaim(() =>
+      addChatPage(base, rules.chatId, rules.pageName, id, view.pageId, rules.isLive),
+    );
     if (added && added !== base) return { doc: added, view: lookAt(id), added: id };
     pageId = view.pageId;
   }
@@ -529,7 +611,8 @@ export async function placeWrittenPagesOnCanvas(input: {
   // A chat deleted meanwhile has no canvas to put them on.
   const workspaceId = await input.store.workspaceIdOf(input.chatId);
   if (workspaceId === null) return { frameIds: [], added: [] };
-  if (input.workspaceId !== undefined && input.workspaceId !== workspaceId) return { frameIds: [], added: [] };
+  if (input.workspaceId !== undefined && input.workspaceId !== workspaceId)
+    return { frameIds: [], added: [] };
   const routes = input.routes ?? [];
   let rules: EntryRules | undefined;
   if (input.entry) {
@@ -551,7 +634,8 @@ export async function placeWrittenPagesOnCanvas(input: {
   // canvas it left, whose cleanup may already have run.
   const callerAllows = input.shouldSave;
   const shouldSave = async (): Promise<boolean> =>
-    (await input.store.workspaceIdOf(input.chatId)) === workspaceId && (!callerAllows || (await callerAllows()));
+    (await input.store.workspaceIdOf(input.chatId)) === workspaceId &&
+    (!callerAllows || (await callerAllows()));
   let placedIds: string[] = [];
   let routeWidths: number[] = [];
   let pageId: string | undefined;
@@ -562,7 +646,9 @@ export async function placeWrittenPagesOnCanvas(input: {
   // Entry always shows the chat's page, so the view and the open canvas move to it,
   // kept only while the chat still owns this workspace right before the change.
   const show = async (): Promise<number | undefined> =>
-    rules && pageId !== undefined ? await input.pages.show(workspaceId, pageId, shouldSave) : undefined;
+    rules && pageId !== undefined
+      ? await input.pages.show(workspaceId, pageId, shouldSave)
+      : undefined;
   // After the save, every step that changes the canvas, the view or the focus
   // is fenced by `shouldSave` right before it: a chat that left meanwhile gets
   // no claim, view, page or focus there (the frames already saved stay).
@@ -582,7 +668,12 @@ export async function placeWrittenPagesOnCanvas(input: {
         pageId = view.pageId;
         let routesPlaced = placeWrittenAppRoutes(base, routes, input.newId, view);
         if (input.fallbackRoute && framesOnPage(routesPlaced.doc, view.pageId).length === 0) {
-          routesPlaced = placeWrittenAppRoutes(routesPlaced.doc, [input.fallbackRoute], input.newId, view);
+          routesPlaced = placeWrittenAppRoutes(
+            routesPlaced.doc,
+            [input.fallbackRoute],
+            input.newId,
+            view,
+          );
         }
         routeWidths = [];
         if (routesPlaced.doc === doc) throw UNCHANGED;
@@ -609,7 +700,14 @@ export async function placeWrittenPagesOnCanvas(input: {
     // or design mode is on again by the time that runs.
     if (!(await shouldSave())) {
       if (placedIds.length > 0 || addedPageId !== undefined) {
-        await retractPlacedFrames(input, workspaceId, saved.revision, placedIds, shouldSave, addedPageId);
+        await retractPlacedFrames(
+          input,
+          workspaceId,
+          saved.revision,
+          placedIds,
+          shouldSave,
+          addedPageId,
+        );
       }
       return { frameIds: [], added: [] };
     }
@@ -628,20 +726,34 @@ export async function placeWrittenPagesOnCanvas(input: {
     const focusId = await show();
     // The show awaited too: the focus goes back only while the chat is still here.
     if (!(await shouldSave())) return { frameIds: [], added: routeWidths };
-    return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(focusId !== undefined ? { focusId } : {}), added: routeWidths };
+    return {
+      frameIds: placedIds,
+      ...(pageId ? { pageId } : {}),
+      ...(focusId !== undefined ? { focusId } : {}),
+      added: routeWidths,
+    };
   } catch (error) {
     if (error === UNCHANGED) {
       if (!rules || refused || !(await shouldSave())) return { frameIds: [], added: [] };
       const focusId = await show();
       if (!(await shouldSave())) return { frameIds: [], added: [] };
-      return { frameIds: [], ...(pageId ? { pageId } : {}), ...(focusId !== undefined ? { focusId } : {}), added: [] };
+      return {
+        frameIds: [],
+        ...(pageId ? { pageId } : {}),
+        ...(focusId !== undefined ? { focusId } : {}),
+        added: [],
+      };
     }
     throw error;
   }
 }
 
 async function retractPlacedFrames(
-  input: { chatId: string; store: Pick<DesignChatCanvases, "update">; broadcast(update: DesignCanvasUpdated): void },
+  input: {
+    chatId: string;
+    store: Pick<DesignChatCanvases, "update">;
+    broadcast(update: DesignCanvasUpdated): void;
+  },
   workspaceId: string,
   savedRevision: number,
   placedIds: readonly string[],
@@ -657,11 +769,15 @@ async function retractPlacedFrames(
         if (doc.revision !== savedRevision) throw UNCHANGED;
         const frames = doc.frames.filter((frame) => !placed.has(frame.id));
         const dropPage =
-          addedPageId !== undefined && doc.pages.length > 1 && !frames.some((frame) => frame.pageId === addedPageId);
+          addedPageId !== undefined &&
+          doc.pages.length > 1 &&
+          !frames.some((frame) => frame.pageId === addedPageId);
         if (!dropPage) return { ...doc, frames };
         // The claim on the added page goes with it, rather than moving to the first page.
         const chatPages = Object.fromEntries(
-          Object.entries(doc.chatPages).filter(([chatId, pageId]) => chatId !== input.chatId || pageId !== addedPageId),
+          Object.entries(doc.chatPages).filter(
+            ([chatId, pageId]) => chatId !== input.chatId || pageId !== addedPageId,
+          ),
         );
         return deletePage({ ...doc, frames, chatPages }, addedPageId);
       },
@@ -702,7 +818,8 @@ export function placeWrittenComponentCards(
   newId: () => string,
   view?: DesignChatView,
 ): { doc: DesignCanvas; placedIds: string[]; truncated?: boolean } {
-  const pageId = view?.pageId && doc.pages.some((p) => p.id === view.pageId) ? view.pageId : doc.pages[0]!.id;
+  const pageId =
+    view?.pageId && doc.pages.some((p) => p.id === view.pageId) ? view.pageId : doc.pages[0]!.id;
   const shown = new Set<string>();
   for (const frame of doc.frames) {
     if (frame.kind === "component" && frame.appRoot && frame.componentFile && frame.exportName) {
@@ -720,12 +837,24 @@ export function placeWrittenComponentCards(
   }
   if (pending.length === 0) return { doc, placedIds: [] };
 
-  const sameFile = pending.length > 1 && pending.every((c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot);
+  const sameFile =
+    pending.length > 1 &&
+    pending.every(
+      (c) => c.componentFile === pending[0]!.componentFile && c.appRoot === pending[0]!.appRoot,
+    );
   const groupTitle = sameFile
-    ? pending[0]!.groupTitle ?? pending[0]!.componentFile.split("/").pop()?.replace(/\.canvas\.[tj]sx$/iu, "") ?? "Components"
+    ? (pending[0]!.groupTitle ??
+      pending[0]!.componentFile
+        .split("/")
+        .pop()
+        ?.replace(/\.canvas\.[tj]sx$/iu, "") ??
+      "Components")
     : undefined;
   const specs = pending.map((card) => {
-    const vp = { width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width, height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height };
+    const vp = {
+      width: card.width ?? COMPONENT_DEFAULT_VIEWPORT.width,
+      height: card.height ?? COMPONENT_DEFAULT_VIEWPORT.height,
+    };
     const sc = fitAppScale(vp, COMPONENT_FRAME_LIMITS.defaultScale, DESIGN_CANVAS_LIMITS.maxSize);
     return {
       appRoot: card.appRoot,
@@ -745,7 +874,11 @@ export function placeWrittenComponentCards(
     newId,
   });
   if ("error" in gridRes) return { doc, placedIds: [], truncated: pending.length > 0 };
-  return { doc: gridRes.doc, placedIds: gridRes.placedIds, ...(gridRes.truncated ? { truncated: true } : {}) };
+  return {
+    doc: gridRes.doc,
+    placedIds: gridRes.placedIds,
+    ...(gridRes.truncated ? { truncated: true } : {}),
+  };
 }
 
 /** Places written component cards on the chat's canvas page, honoring `removedComponentCards` and turn cap (6a, S399, M7). */
@@ -763,7 +896,8 @@ export async function placeWrittenComponentsOnCanvas(input: {
 }): Promise<{ frameIds: string[]; pageId?: string; focusId?: number; truncated?: boolean }> {
   await input.pendingEntry?.();
   if (input.cards.length === 0) return { frameIds: [] };
-  const shouldSave = async (): Promise<boolean> => Boolean(await (input.shouldSave ? input.shouldSave() : true));
+  const shouldSave = async (): Promise<boolean> =>
+    Boolean(await (input.shouldSave ? input.shouldSave() : true));
   if (!(await shouldSave())) return { frameIds: [] };
   const workspaceId = input.workspaceId ?? (await input.store.workspaceIdOf(input.chatId));
   if (workspaceId === null) return { frameIds: [] };
@@ -793,7 +927,8 @@ export async function placeWrittenComponentsOnCanvas(input: {
       },
     );
     if (!(await shouldSave())) {
-      if (placedIds.length > 0) await retractPlacedFrames(input, workspaceId, saved.revision, placedIds, shouldSave);
+      if (placedIds.length > 0)
+        await retractPlacedFrames(input, workspaceId, saved.revision, placedIds, shouldSave);
       return { frameIds: [] };
     }
     input.broadcast({ workspaceId, chatId: input.chatId, revision: saved.revision });
@@ -807,9 +942,19 @@ export async function placeWrittenComponentsOnCanvas(input: {
       broadcast: input.broadcast,
       stillOwned: shouldSave,
     });
-    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(truncated ? { truncated: true } : {}) };
+    if (!(await shouldSave()))
+      return {
+        frameIds: placedIds,
+        ...(pageId ? { pageId } : {}),
+        ...(truncated ? { truncated: true } : {}),
+      };
     const focusId = pageId ? await input.pages.show(workspaceId, pageId, shouldSave) : undefined;
-    if (!(await shouldSave())) return { frameIds: placedIds, ...(pageId ? { pageId } : {}), ...(truncated ? { truncated: true } : {}) };
+    if (!(await shouldSave()))
+      return {
+        frameIds: placedIds,
+        ...(pageId ? { pageId } : {}),
+        ...(truncated ? { truncated: true } : {}),
+      };
     return {
       frameIds: placedIds,
       ...(pageId ? { pageId } : {}),

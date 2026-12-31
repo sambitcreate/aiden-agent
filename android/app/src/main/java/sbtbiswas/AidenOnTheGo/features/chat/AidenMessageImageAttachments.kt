@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.core.graphics.scale
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -809,11 +810,9 @@ private object AidenAttachmentBitmapCache {
         val sourceEdge = max(decoded.width, decoded.height)
         val bitmap = if (sourceEdge > maximumPixelSize) {
             val scale = maximumPixelSize.toFloat() / sourceEdge.toFloat()
-            Bitmap.createScaledBitmap(
-                decoded,
+            decoded.scale(
                 (decoded.width * scale).roundToInt().coerceAtLeast(1),
-                (decoded.height * scale).roundToInt().coerceAtLeast(1),
-                true
+                (decoded.height * scale).roundToInt().coerceAtLeast(1)
             ).also { if (it !== decoded) decoded.recycle() }
         } else decoded
         synchronized(this@AidenAttachmentBitmapCache) {

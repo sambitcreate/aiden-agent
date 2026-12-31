@@ -54,13 +54,24 @@ test("fresh renderer capabilities fail closed until main explicitly enables feat
   assert.equal(parseAppCapabilities({ geminiLive: true }).geminiLive, true);
   assert.equal(parseAppCapabilities({ devices: true }).devices, true);
   assert.equal(parseAppCapabilities({ devices: "true" }).devices, false);
-  assert.deepEqual(availableEnvironmentPanelTabs(false), ["review", "files", "browser", "new-tab", "context", "terminal", "artifacts"]);
+  assert.deepEqual(availableEnvironmentPanelTabs(false), [
+    "review",
+    "files",
+    "browser",
+    "new-tab",
+    "context",
+    "terminal",
+    "artifacts",
+  ]);
   assert.deepEqual(availableEnvironmentPanelTabs(true), [
     "review",
     "subagents",
     "files",
     "browser",
-    "new-tab", "context", "terminal", "artifacts",
+    "new-tab",
+    "context",
+    "terminal",
+    "artifacts",
   ]);
 });
 
@@ -168,7 +179,11 @@ test("floating Environment remains non-modal across every app-level interaction 
 
   assert.match(root, /<CommandSystemProvider>/u);
   assert.doesNotMatch(root, /applicationModal=|compactModalOpen/u);
-  assert.match(root, /<AssistantDock rightInset=\{environmentPanel\.dockRightInset\} \/>/u);
+  assert.match(root, /<DockedAssistantDock \/>/u);
+  assert.match(
+    root,
+    /function DockedAssistantDock\(\) \{\s*const dockRightInset = useEnvironmentDockInset\(\);\s*return <AssistantDock rightInset=\{dockRightInset\} \/>;/u,
+  );
   assert.doesNotMatch(layout, /contentModalOpen=/u);
 
   assert.match(assistant, /Math\.max\(0, rightInset\)/u);
@@ -181,7 +196,7 @@ test("Environment and Quick View have independent toolbar and command routes", (
 
   assert.match(environment, /export function EnvironmentPanelToggle/u);
   assert.match(environment, /onClick=\{panel\.toggleTools\}/u);
-  assert.match(environment, /aria-controls="environment-panel"/u);
+  assert.match(environment, /aria-controls=\{active \? "environment-panel" : undefined\}/u);
   assert.match(environment, /title=\{`Toggle Environment/u);
   assert.match(environment, /export function QuickViewToggle/u);
   assert.match(environment, /onClick=\{panel\.toggleQuickView\}/u);
@@ -234,14 +249,17 @@ test("archived subagent references remain stored but are invisible while disable
 });
 
 test("the Environment work surface owns one mounted Subagents destination", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
 
-  assert.match(environment, /availableEnvironmentPanelTabs\(panel\.subagentsEnabled, panel\.devicesEnabled\)/u);
-  assert.match(environment, /active=\{presented && panel\.tab === "subagents"\}/u);
+  assert.match(
+    environment,
+    /availableEnvironmentPanelTabs\(\s*surface\.subagentsEnabled,\s*surface\.devicesEnabled,?\s*\)/u,
+  );
+  assert.match(environment, /active=\{presented && surface\.tab === "subagents"\}/u);
   assert.match(environment, /compact=\{width < 620\}/u);
-  assert.match(environment, /chatId=\{panel\.subagents\.chatId\}/u);
-  assert.match(environment, /workspaceId=\{panel\.subagents\.workspaceId\}/u);
-  assert.match(environment, /detailRequestVersion=\{panel\.subagentFocusDetailVersion\}/u);
+  assert.match(environment, /chatId=\{subagents\.subagents\.chatId\}/u);
+  assert.match(environment, /workspaceId=\{subagents\.subagents\.workspaceId\}/u);
+  assert.match(environment, /detailRequestVersion=\{subagents\.subagentFocusDetailVersion\}/u);
   assert.match(
     environment,
     /ownerReplacementFallbackFocusTarget=\{\(\) => activeTabRef\.current\}/u,
@@ -281,10 +299,7 @@ test("main-derived capabilities gate every renderer entry and repair disabled na
   );
   assert.match(environment, /if \(!subagentsEnabled\) return;/u);
   assert.match(environment, /\{subagentsEnabled \? \(\s*<SubagentLiveAnnouncer/u);
-  assert.match(
-    pane,
-    /capabilities\.computerUse && settings\.data\?\.computerUseEnabled === true/u,
-  );
+  assert.match(pane, /capabilities\.computerUse && settings\.data\?\.computerUseEnabled === true/u);
   assert.match(pane, /visibleSubagentReferences\(messages, environmentPanel\.subagentsEnabled\)/u);
   assert.match(pane, /subagentsEnabled=\{environmentPanel\.subagentsEnabled\}/u);
 });
@@ -292,6 +307,7 @@ test("main-derived capabilities gate every renderer entry and repair disabled na
 test("live snapshots are owner-checked, revisioned, and released across route transitions", () => {
   const pane = source("../main/chat-pane.tsx");
   const environment = source("./environment-panel.tsx");
+  const liveStore = source("../lib/live-turn-store.ts");
 
   assert.match(pane, /environmentPanel\.subagentsEnabled\s+\?\s+\{\s+onSubagents:/u);
   assert.match(pane, /onSubagents: \(snapshot: SubagentRunSnapshot\) => \{/u);
@@ -302,14 +318,18 @@ test("live snapshots are owner-checked, revisioned, and released across route tr
   assert.match(pane, /selectWorkspace\(effectiveWorkspaceId\)/u);
   assert.match(pane, /snapshot\.chatId !== chatId/u);
   assert.match(pane, /snapshot\.workspaceId !== (?:effectiveWorkspaceId|targetWorkspaceId)/u);
-  assert.match(pane, /mergeSubagentSnapshots\(current, \[snapshot\]/u);
+  assert.match(pane, /mergeSubagentSnapshots\(prev\.liveSubagents, \[snapshot\]/u);
   assert.match(
     pane,
-    /environmentPanel\.syncSubagents\(\s*chatId,\s*effectiveWorkspaceId,\s*subagentReferences,\s*displayedLiveSubagents/u,
+    /mergeSubagentSnapshots\(\s*liveTurnStore\.getSubagentsSnapshot\(\)\.liveSubagents,/u,
   );
   assert.match(
     pane,
-    /return \(\) => environmentPanel\.releaseSubagents\(chatId, effectiveWorkspaceId\)/u,
+    /syncSubagents: syncEnvironmentSubagents,[\s\S]*syncEnvironmentSubagents\(chatId, effectiveWorkspaceId, subagentReferences, merged\)/u,
+  );
+  assert.match(
+    pane,
+    /releaseSubagents: releaseEnvironmentSubagents,[\s\S]*return \(\) => releaseEnvironmentSubagents\(chatId, effectiveWorkspaceId\)/u,
   );
   assert.match(environment, /subagentWorkspaceIdRef\.current !== workspaceId/u);
   assert.match(
@@ -321,25 +341,27 @@ test("live snapshots are owner-checked, revisioned, and released across route tr
   assert.match(environment, /\.\.\.subagents\.handoffSnapshots/u);
   assert.match(environment, /buildSubagentRunViews\([\s\S]*subagents\.workspaceId,[\s\S]*\)/u);
   assert.match(environment, /captureSubagentDetailRequest\([\s\S]*workspaceId,[\s\S]*\)/u);
-  assert.match(pane, /setLiveSubagents\(\[\]\)/u);
+  assert.match(pane, /liveTurnStore\.resetLiveTurnCore\(/u);
+  assert.match(pane, /liveTurnStore\.resetForChat\(\)/u);
+  assert.match(liveStore, /liveSubagents: NO_LIVE_SUBAGENTS/u);
 });
 
 test("saved detail failures expose a versioned retry path", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
   const panel = source("./subagents-panel.tsx");
 
   assert.match(environment, /setSubagentDetailRequestVersion\(\(version\) => version \+ 1\)/u);
   assert.match(environment, /subagentDetailRequestVersion,/u);
   assert.match(environment, /retrySubagentDetail/u);
   assert.match(environment, /setSubagentDetailLoading\(true\)/u);
-  assert.match(environment, /handoffSnapshots=\{panel\.subagents\.handoffSnapshots\}/u);
+  assert.match(environment, /handoffSnapshots=\{subagents\.subagents\.handoffSnapshots\}/u);
   assert.match(panel, /onRetryDetail/u);
   assert.match(panel, /refreshing=\{savedDetailRefreshing\}/u);
   assert.match(panel, /\sRetry\s*<\/Button>/u);
 });
 
 test("production V2 detail wires Stop without advertising unavailable retry", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
   const panel = source("./subagents-panel.tsx");
   const detail = source("./subagent-detail.tsx");
 
@@ -348,11 +370,10 @@ test("production V2 detail wires Stop without advertising unavailable retry", ()
   assert.match(environment, /beginSubagentStopPending/u);
   assert.match(environment, /clearSubagentStopPending/u);
   assert.match(environment, /failSubagentStopPending/u);
-  assert.match(environment, /stopPendingRunIds=\{panel\.subagentStopPendingRunIds\}/u);
-  assert.match(environment, /stopErrorsByRunId=\{panel\.subagentStopErrorsByRunId\}/u);
+  assert.match(environment, /stopPendingRunIds=\{subagents\.subagentStopPendingRunIds\}/u);
+  assert.match(environment, /stopErrorsByRunId=\{subagents\.subagentStopErrorsByRunId\}/u);
   assert.match(environment, /onStopRun=\{panel\.stopSubagent\}/u);
   assert.match(panel, /stopPending=\{selectedStopPending\}/u);
-  assert.match(detail, /disabled=\{stopPending\}/u);
   assert.doesNotMatch(detail, /useState<"stop"/u);
 });
 
@@ -484,8 +505,8 @@ test("persisted and live chips share one transcript integration path", () => {
   const chips = source("./subagent-chips.tsx");
 
   assert.match(messages, /message\.subagents \? \(/u);
-  assert.match(messages, /<SubagentChips reference=\{message\.subagents\}/u);
-  assert.match(messages, /<SubagentChips runs=\{liveSubagents\}/u);
+  assert.match(messages, /<SubagentChips\s+reference=\{message\.subagents\}/u);
+  assert.match(messages, /<SubagentChips\s+runs=\{liveSubagents\}/u);
   assert.match(messages, /liveSubagents\.length > 0/u);
   assert.match(messages, /onOpen=\{onOpenSubagent\}/u);
   assert.doesNotMatch(chips, /aria-live=/u);
@@ -493,7 +514,7 @@ test("persisted and live chips share one transcript integration path", () => {
 });
 
 test("the composed Subagents UI routes activity and detail lifecycle through one polite region", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = `${source("./environment-panel.tsx")}\n${source("./environment-panel-surface.tsx")}`;
   const announcer = source("./subagent-live-announcer.tsx");
   const panel = source("./subagents-panel.tsx");
   const detail = source("./subagent-detail.tsx");
@@ -543,17 +564,21 @@ test("the composed Subagents UI routes activity and detail lifecycle through one
 test("the shell reconciles lifecycle-detached terminal chats without per-stream listeners", () => {
   const root = source("../main/root-view.tsx");
   const pane = source("../main/chat-pane.tsx");
+  const messages = source("./message-list.tsx");
 
   assert.match(root, /subscribeDetachedTerminalChats\(\s+onNotification/u);
   assert.match(root, /await queryClient\.cancelQueries\(\{ queryKey: chatKey, exact: true \}\)/u);
   assert.match(root, /preferLatestTerminalChat\(current, chat\)/u);
-  assert.match(
-    root,
-    /queryClient\.fetchQuery\(\{\s+queryKey: chatKey,\s+queryFn: \(\) => chatsApi\.get\(chatId\),\s+staleTime: 0,\s+\}\)/u,
-  );
+  assert.match(root, /await refreshLocalChatWindow\(queryClient, chatId\)/u);
   assert.match(pane, /React\.useSyncExternalStore\(\s+subscribeDetachedLifecycleStreams/u);
   assert.match(pane, /detachedLifecycleChatProjection\(chatId, effectiveWorkspaceId\)/u);
-  assert.match(pane, /streamingText=\{displayedStreamingText\}/u);
+  assert.match(pane, /detachedContent: visibleDetachedProjection\?\.content/u);
+  assert.match(pane, /liveTurnStore=\{liveTurnStore\}/u);
+  assert.match(pane, /liveTurnContext=\{liveTurnContext\}/u);
+  assert.match(
+    messages,
+    /storeLive!\.streamingText \?\? liveTurnContext\?\.detachedContent \?\? ""/u,
+  );
   assert.match(
     pane,
     /if \(detachedGenerationDraining\) \{\s+throw new Error\("Wait for the previous response to finish saving before sending again\."\)/u,
@@ -561,7 +586,7 @@ test("the shell reconciles lifecycle-detached terminal chats without per-stream 
 });
 
 test("chip focus survives live-to-persisted replacement by run identity", () => {
-  const environment = source("./environment-panel.tsx");
+  const environment = source("./environment-panel-surface.tsx");
   const chips = source("./subagent-chips.tsx");
   const messages = source("./message-list.tsx");
 
@@ -576,10 +601,15 @@ test("chip focus survives live-to-persisted replacement by run identity", () => 
   assert.match(environment, /\[data-subagent-detail-heading\]/u);
 });
 
-
 test("dictation settings match host support even with a saved hold preference", () => {
-  assert.equal(parseAppCapabilities({ platform: "linux", dictationHoldToTalk: false }).dictationHoldToTalk, false);
-  assert.equal(parseAppCapabilities({ platform: "darwin", dictationHoldToTalk: true }).dictationHoldToTalk, true);
+  assert.equal(
+    parseAppCapabilities({ platform: "linux", dictationHoldToTalk: false }).dictationHoldToTalk,
+    false,
+  );
+  assert.equal(
+    parseAppCapabilities({ platform: "darwin", dictationHoldToTalk: true }).dictationHoldToTalk,
+    true,
+  );
   assert.equal(parseAppCapabilities({ dictationHoldToTalk: "true" }).dictationHoldToTalk, false);
   // A saved hold or hybrid preference shows (and behaves) as toggle on a host
   // that cannot report key releases; the Settings radio reads this value.
@@ -606,15 +636,28 @@ test("app update controls require an explicit main-owned runtime capability", ()
   assert.match(handler, /appUpdates: supportsAppUpdates\(\)/u);
 });
 
-
 test("Linux hold setup is distinct from an active desktop binding", () => {
-  const setup = parseAppCapabilities({ platform: "linux", dictationHoldSetup: true, dictationHoldToTalk: false });
+  const setup = parseAppCapabilities({
+    platform: "linux",
+    dictationHoldSetup: true,
+    dictationHoldToTalk: false,
+  });
   assert.equal(setup.dictationHoldSetup, true);
   assert.equal(setup.dictationHoldToTalk, false);
-  assert.equal(parseAppCapabilities({ dictationHoldSetup: "true", dictationHoldTrigger: 7 }).dictationHoldSetup, false);
+  assert.equal(
+    parseAppCapabilities({ dictationHoldSetup: "true", dictationHoldTrigger: 7 })
+      .dictationHoldSetup,
+    false,
+  );
   assert.equal(parseAppCapabilities({ dictationHoldTrigger: 7 }).dictationHoldTrigger, null);
-  assert.equal(parseAppCapabilities({ dictationHoldTrigger: "Desktop shortcut" }).dictationHoldTrigger, "Desktop shortcut");
+  assert.equal(
+    parseAppCapabilities({ dictationHoldTrigger: "Desktop shortcut" }).dictationHoldTrigger,
+    "Desktop shortcut",
+  );
   const settings = source("./settings/dictation-shortcut-settings.tsx");
-  assert.match(settings, /capabilities\.dictationHoldToTalk \|\| capabilities\.dictationHoldSetup/u);
+  assert.match(
+    settings,
+    /capabilities\.dictationHoldToTalk \|\| capabilities\.dictationHoldSetup/u,
+  );
   assert.match(settings, /desktop assign a hold shortcut for this session/u);
 });

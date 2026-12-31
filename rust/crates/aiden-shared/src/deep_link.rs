@@ -3,6 +3,8 @@
 //!
 //! Dependency-free and strict allowlist-only so `aiden-chats`, `aiden-shell-core`, and
 //! `aiden-desktop` enforce the exact same untrusted-input contract.
+//!
+//! port-of: main/services/deep-link.test.ts
 
 /// The custom URL scheme registered by packaged desktop builds (`AIDEN_PROTOCOL_SCHEME`).
 pub const AIDEN_PROTOCOL_SCHEME: &str = "aiden";
@@ -103,6 +105,7 @@ pub fn summarize_rejected_deep_link(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    /// ts: accepts canonical aiden://chat/<id> links with SAFE_CHAT_ID characters
     #[test]
     fn accepts_canonical_links_with_safe_chat_id_characters() {
         assert_eq!(
@@ -120,6 +123,7 @@ mod tests {
         );
     }
 
+    /// ts: rejects non-allowlisted schemes, hosts, paths, queries, fragments, and unsafe IDs
     #[test]
     fn rejects_non_allowlisted_schemes_hosts_paths_queries_fragments_and_unsafe_ids() {
         let overlong = format!("aiden://chat/{}", "a".repeat(MAX_DEEP_LINK_CHAT_ID_LENGTH + 1));
@@ -159,6 +163,7 @@ mod tests {
         }
     }
 
+    /// ts: formats valid IDs and rejects invalid ones
     #[test]
     fn formats_valid_ids_and_extracts_first_aiden_argv_candidate() {
         assert_eq!(format_chat_deep_link("chat-123").as_deref(), Some("aiden://chat/chat-123"));

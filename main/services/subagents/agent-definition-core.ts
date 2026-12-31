@@ -19,6 +19,11 @@ import {
   type SubagentRole,
 } from "./capability-profile.js";
 import type { SubagentRequestedCapabilities } from "./contracts.js";
+import {
+  CUSTOM_AGENT_NAME_PATTERN,
+  isValidCustomAgentName,
+  MAX_CUSTOM_AGENT_NAME_CHARS,
+} from "./custom-agent-name.js";
 import type { SubagentContextMode } from "./forked-context.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { isSubagentModelKey } from "./subagent-model-selection.js";
@@ -27,11 +32,10 @@ export const MAX_CUSTOM_AGENT_FILE_BYTES = 32 * 1024;
 export const MAX_CUSTOM_AGENT_BODY_BYTES = 16 * 1024;
 export const MAX_CUSTOM_AGENT_FILES_PER_ROOT = 64;
 export const MAX_CUSTOM_AGENT_DISCOVERY_DEPTH = 2;
-export const MAX_CUSTOM_AGENT_NAME_CHARS = 64;
 export const MAX_CUSTOM_AGENT_DESCRIPTION_CHARS = 240;
 export const MAX_CUSTOM_AGENT_TURNS = 128;
 
-export const CUSTOM_AGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+export { CUSTOM_AGENT_NAME_PATTERN, isValidCustomAgentName, MAX_CUSTOM_AGENT_NAME_CHARS };
 
 export const CUSTOM_AGENT_ALLOWED_FRONTMATTER_KEYS = [
   "name",
@@ -74,8 +78,10 @@ const IMPLEMENTER_TOOL_SET = new Set<string>(CUSTOM_AGENT_IMPLEMENTER_TOOL_NAMES
 const FORBIDDEN_PROTO_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 
 // Disallow C0/C1 controls (except \t, \r, \n) and Unicode bidi / line-separator controls.
-// eslint-disable-next-line no-control-regex
-const DISALLOWED_TEXT_CHAR = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+/* eslint-disable no-control-regex -- disallow control and bidi characters in agent definitions */
+const DISALLOWED_TEXT_CHAR =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+/* eslint-enable no-control-regex */
 
 export interface CustomAgentCapabilitiesDeclaration {
   readonly workspaceRead?: boolean;
@@ -111,15 +117,6 @@ export interface ParsedCustomSubagentDefinition {
 export type ParseCustomSubagentResult =
   | { readonly ok: true; readonly definition: ParsedCustomSubagentDefinition }
   | { readonly ok: false; readonly error: string };
-
-export function isValidCustomAgentName(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length >= 1 &&
-    value.length <= MAX_CUSTOM_AGENT_NAME_CHARS &&
-    CUSTOM_AGENT_NAME_PATTERN.test(value)
-  );
-}
 
 function stripInlineYamlComment(raw: string): string {
   let inSingle = false;
@@ -176,7 +173,9 @@ function assertNoForbiddenYamlConstruct(trimmed: string): void {
     trimmed === "..." ||
     trimmed === "---"
   ) {
-    throw new Error("Unsupported YAML construct (anchors, aliases, tags, flow maps, or block scalars are forbidden).");
+    throw new Error(
+      "Unsupported YAML construct (anchors, aliases, tags, flow maps, or block scalars are forbidden).",
+    );
   }
 }
 
@@ -501,7 +500,10 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
 
   const stripped = rawInput.charCodeAt(0) === 0xfeff ? rawInput.slice(1) : rawInput;
   if (DISALLOWED_TEXT_CHAR.test(stripped)) {
-    return { ok: false, error: "Custom agent file contains disallowed control or bidi characters." };
+    return {
+      ok: false,
+      error: "Custom agent file contains disallowed control or bidi characters.",
+    };
   }
 
   const lfText = stripped.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n");
@@ -512,7 +514,10 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
   const afterOpening = lfText.slice(openingMatch[0].length);
   const closingMatch = /^---[ \t]*(?:\n|$)/mu.exec(afterOpening);
   if (!closingMatch) {
-    return { ok: false, error: "Custom agent YAML frontmatter is missing a closing --- delimiter." };
+    return {
+      ok: false,
+      error: "Custom agent YAML frontmatter is missing a closing --- delimiter.",
+    };
   }
 
   const frontmatterText = afterOpening.slice(0, closingMatch.index);
@@ -546,7 +551,12 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
 
   // Re-verify exact key allowlist via shared guard helper.
   const plainFrontmatter = { ...parsed };
-  if (!hasExactKeys(plainFrontmatter, Object.keys(plainFrontmatter).filter((k) => ALLOWED_FRONTMATTER_KEY_SET.has(k)))) {
+  if (
+    !hasExactKeys(
+      plainFrontmatter,
+      Object.keys(plainFrontmatter).filter((k) => ALLOWED_FRONTMATTER_KEY_SET.has(k)),
+    )
+  ) {
     return { ok: false, error: "Custom agent frontmatter contains unknown keys." };
   }
 
@@ -554,8 +564,7 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
   if (!isValidCustomAgentName(name)) {
     return {
       ok: false,
-      error:
-        'Custom agent "name" is required and must match /^[a-z0-9][a-z0-9_-]{0,63}$/.',
+      error: 'Custom agent "name" is required and must match /^[a-z0-9][a-z0-9_-]{0,63}$/.',
     };
   }
 
@@ -566,10 +575,7 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
   const normalizedDescription = normalizeSubagentModelText(rawDescription)
     .replace(/\s+/gu, " ")
     .trim();
-  if (
-    !normalizedDescription ||
-    normalizedDescription.length > MAX_CUSTOM_AGENT_DESCRIPTION_CHARS
-  ) {
+  if (!normalizedDescription || normalizedDescription.length > MAX_CUSTOM_AGENT_DESCRIPTION_CHARS) {
     return {
       ok: false,
       error: `Custom agent "description" must be 1..${MAX_CUSTOM_AGENT_DESCRIPTION_CHARS} characters.`,
@@ -582,7 +588,10 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
 
   let baseRole: SubagentRole = "scout";
   if (plainFrontmatter.baseRole !== undefined) {
-    if (typeof plainFrontmatter.baseRole !== "string" || !isSubagentRole(plainFrontmatter.baseRole)) {
+    if (
+      typeof plainFrontmatter.baseRole !== "string" ||
+      !isSubagentRole(plainFrontmatter.baseRole)
+    ) {
       return {
         ok: false,
         error: 'Custom agent "baseRole" must be "scout", "planner", "reviewer", or "implementer".',
@@ -657,8 +666,15 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
 
   let tools: CustomAgentToolName[] | undefined;
   if (plainFrontmatter.tools !== undefined) {
-    if (!Array.isArray(plainFrontmatter.tools) || plainFrontmatter.tools.length === 0 || plainFrontmatter.tools.length > 32) {
-      return { ok: false, error: 'Custom agent "tools" must be a non-empty list of 1..32 tool names.' };
+    if (
+      !Array.isArray(plainFrontmatter.tools) ||
+      plainFrontmatter.tools.length === 0 ||
+      plainFrontmatter.tools.length > 32
+    ) {
+      return {
+        ok: false,
+        error: 'Custom agent "tools" must be a non-empty list of 1..32 tool names.',
+      };
     }
     const allowedSet = baseRole === "implementer" ? IMPLEMENTER_TOOL_SET : READ_TOOL_SET;
     const seen = new Set<string>();
@@ -674,10 +690,19 @@ export function parseCustomSubagentMarkdown(rawInput: string): ParseCustomSubage
         return { ok: false, error: `Duplicate tool "${item}" in custom agent "tools".` };
       }
       if (READ_TOOL_SET.has(item) && capabilities?.workspaceRead === false) {
-        return { ok: false, error: `Tool "${item}" conflicts with capabilities.workspaceRead: false.` };
+        return {
+          ok: false,
+          error: `Tool "${item}" conflicts with capabilities.workspaceRead: false.`,
+        };
       }
-      if ((item === "write_file" || item === "edit_file") && capabilities?.workspaceWrite === false) {
-        return { ok: false, error: `Tool "${item}" conflicts with capabilities.workspaceWrite: false.` };
+      if (
+        (item === "write_file" || item === "edit_file") &&
+        capabilities?.workspaceWrite === false
+      ) {
+        return {
+          ok: false,
+          error: `Tool "${item}" conflicts with capabilities.workspaceWrite: false.`,
+        };
       }
       if (item === "run_command" && capabilities?.shell === false) {
         return { ok: false, error: `Tool "${item}" conflicts with capabilities.shell: false.` };
@@ -810,9 +835,7 @@ export function applyCustomAgentNarrowing(
   const toolAllowsShell = !declaredTools || declaredTools.has("run_command");
 
   const workspaceRead =
-    requestedCapabilities.workspaceRead &&
-    caps?.workspaceRead !== false &&
-    toolAllowsRead;
+    requestedCapabilities.workspaceRead && caps?.workspaceRead !== false && toolAllowsRead;
   const workspaceWrite =
     isImplementer &&
     requestedCapabilities.workspaceWrite &&

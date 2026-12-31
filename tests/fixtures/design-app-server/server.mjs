@@ -50,7 +50,9 @@ const inUseOnce = option("fake-in-use-once");
 if (has("respawn-child")) {
   const rest = args.filter((arg) => arg !== "--respawn-child");
   const start = () => {
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...rest], { stdio: "inherit" });
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...rest], {
+      stdio: "inherit",
+    });
     console.log(`child pid ${child.pid}`);
     child.on("exit", () => setTimeout(start, 50));
   };
@@ -83,28 +85,53 @@ if (has("respawn-child")) {
     const floodBytes = option("fake-flood");
     if (floodBytes) flood(Number(floodBytes));
     if (has("fake-child")) {
-      const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      const child = spawn(
+        process.execPath,
+        ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"],
+        { stdio: "ignore" },
+      );
       console.log(`child pid ${child.pid}`);
     }
     if (has("fake-child-wildcard")) {
       // A child in the same group that listens beyond loopback, as some dev tools' helpers do.
-      const child = spawn(process.execPath, ["-e", "require('node:net').createServer().listen(0, '0.0.0.0'); setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          "require('node:net').createServer().listen(0, '0.0.0.0'); setInterval(() => {}, 1000)",
+        ],
+        { stdio: "ignore" },
+      );
       console.log(`wildcard child pid ${child.pid}`);
     }
     if (has("fake-setsid-loopback-child")) {
       // A setsid child that stays on loopback, so only a crash or a stop can end it.
-      const child = spawn(process.execPath, ["-e", "require('node:net').createServer().listen(0, '127.0.0.1'); setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-        detached: true,
-      });
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          "require('node:net').createServer().listen(0, '127.0.0.1'); setInterval(() => {}, 1000)",
+        ],
+        {
+          stdio: "ignore",
+          detached: true,
+        },
+      );
       console.log(`setsid pid ${child.pid}`);
     }
     if (has("fake-setsid-child")) {
       // `detached` makes the child call setsid(): it leaves the job's process group.
-      const child = spawn(process.execPath, ["-e", "require('node:net').createServer().listen(0, '0.0.0.0'); setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-        detached: true,
-      });
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          "require('node:net').createServer().listen(0, '0.0.0.0'); setInterval(() => {}, 1000)",
+        ],
+        {
+          stdio: "ignore",
+          detached: true,
+        },
+      );
       console.log(`setsid pid ${child.pid}`);
     }
   });

@@ -465,6 +465,12 @@ final class AidenChatViewModel {
     /// which a machine that isn't selected may not have done yet.
     var ownerServer: AidenServer? { ownerConnection?.server }
 
+    /// Names the owner Mac's build for `AidenLiveVisualHostMemory`: its
+    /// instance and app version, so an updated Mac's pages are tried again.
+    var liveVisualHostKey: String {
+        "\(owner.instanceId)\u{1f}\(ownerServer?.appVersion ?? "")"
+    }
+
     private var ownerWorkspaces: [AidenWorkspace] { ownerConnection?.workspaces ?? [] }
 
     /// The owner's saved pairing, while it's the pairing this chat was opened under.
@@ -1626,7 +1632,7 @@ final class AidenChatViewModel {
         if accepted, let turnId = snapshot.turnId {
             lastRosterTurnId = turnId
             // A new turn, live or in a snapshot read on (re)connect, may be a
-            // run started on the Mac, in Telegram or by the scheduler: attach
+            // run started on the Mac or by the scheduler: attach
             // to it now rather than when the chat is reopened. The first turn
             // this chat sees is looked up too, because its run may have
             // registered after the opening lookup was answered.

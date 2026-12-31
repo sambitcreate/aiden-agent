@@ -93,7 +93,11 @@ const draftButton = (page: Page) =>
 const draftText = (scope: Locator) => scope.getByText("Draft DESIGN.md", { exact: true });
 /** The alpha of a computed `rgb()`/`rgba()` colour (1 when it has none). */
 const alphaOf = (colour: string) => {
-  const parts = /rgba?\(([^)]*)\)/u.exec(colour)?.[1]?.split(/[\s,/]+/u).filter(Boolean) ?? [];
+  const parts =
+    /rgba?\(([^)]*)\)/u
+      .exec(colour)?.[1]
+      ?.split(/[\s,/]+/u)
+      .filter(Boolean) ?? [];
   return parts.length >= 4 ? Number(parts[3]) : 1;
 };
 const composer = (page: Page) => page.locator("textarea").first();
@@ -400,7 +404,10 @@ live(
     });
     expect(spacingLayout.label - spacingLayout.row, JSON.stringify(spacingLayout)).toBeLessThan(24);
     expect(spacingLayout.bar, JSON.stringify(spacingLayout)).toBeGreaterThan(spacingLayout.label);
-    expect(spacingLayout.bar - spacingLayout.label, JSON.stringify(spacingLayout)).toBeLessThanOrEqual(200);
+    expect(
+      spacingLayout.bar - spacingLayout.label,
+      JSON.stringify(spacingLayout),
+    ).toBeLessThanOrEqual(200);
 
     // Components: button-primary's background as a swatch, and the unresolved border as its reference text.
     await expect(item(region, "components.button-primary.backgroundColor")).toHaveAccessibleName(
@@ -412,31 +419,52 @@ live(
     const swatchFacts = await region.locator("[data-swatch]").evaluateAll((swatches) =>
       swatches.map((swatch) => {
         const style = getComputedStyle(swatch);
-        return { border: style.borderTopWidth, borderStyle: style.borderTopStyle, outline: style.outlineStyle };
+        return {
+          border: style.borderTopWidth,
+          borderStyle: style.borderTopStyle,
+          outline: style.outlineStyle,
+        };
       }),
     );
     expect(swatchFacts.length).toBeGreaterThan(0);
     for (const facts of swatchFacts) {
-      expect(facts.border === "0px" || facts.borderStyle === "none", JSON.stringify(facts)).toBe(true);
+      expect(facts.border === "0px" || facts.borderStyle === "none", JSON.stringify(facts)).toBe(
+        true,
+      );
       expect(facts.outline, JSON.stringify(facts)).toBe("none");
     }
     const overlay = item(region, "colors.overlay");
     await expect(overlay).toHaveAccessibleName(/with alpha/u);
-    const overlayChecker = await overlay.locator("*").evaluateAll((elements) =>
-      elements.some((element) => getComputedStyle(element).backgroundImage.includes("conic-gradient")),
-    );
+    const overlayChecker = await overlay
+      .locator("*")
+      .evaluateAll((elements) =>
+        elements.some((element) =>
+          getComputedStyle(element).backgroundImage.includes("conic-gradient"),
+        ),
+      );
     expect(overlayChecker, "the alpha colour sits on the checker").toBe(true);
     // The checker shows: an opaque card surface, and tiles of a fill strong enough to see (a well's ~3 % isn't).
     const checker = await overlay.locator("*").evaluateAll((elements) => {
-      const found = elements.find((element) => getComputedStyle(element).backgroundImage.includes("conic-gradient"))!;
+      const found = elements.find((element) =>
+        getComputedStyle(element).backgroundImage.includes("conic-gradient"),
+      )!;
       const style = getComputedStyle(found);
-      return { base: style.backgroundColor, tiles: style.backgroundImage.match(/rgba?\([^)]*\)/gu) ?? [] };
+      return {
+        base: style.backgroundColor,
+        tiles: style.backgroundImage.match(/rgba?\([^)]*\)/gu) ?? [],
+      };
     });
     expect(alphaOf(checker.base), JSON.stringify(checker)).toBe(1);
-    expect(Math.max(...checker.tiles.map(alphaOf)), JSON.stringify(checker)).toBeGreaterThanOrEqual(0.1);
-    const accentChecker = await item(region, "colors.accent").locator("*").evaluateAll((elements) =>
-      elements.some((element) => getComputedStyle(element).backgroundImage.includes("conic-gradient")),
+    expect(Math.max(...checker.tiles.map(alphaOf)), JSON.stringify(checker)).toBeGreaterThanOrEqual(
+      0.1,
     );
+    const accentChecker = await item(region, "colors.accent")
+      .locator("*")
+      .evaluateAll((elements) =>
+        elements.some((element) =>
+          getComputedStyle(element).backgroundImage.includes("conic-gradient"),
+        ),
+      );
     expect(accentChecker, "an opaque colour has no checker").toBe(false);
 
     // Guidance: plain text, no link element, no markdown markers.
@@ -480,7 +508,8 @@ live(
       const popover = getComputedStyle(probe).backgroundColor;
       probe.remove();
       let node: Element | null = element;
-      while (node && getComputedStyle(node).backgroundColor === "rgba(0, 0, 0, 0)") node = node.parentElement;
+      while (node && getComputedStyle(node).backgroundColor === "rgba(0, 0, 0, 0)")
+        node = node.parentElement;
       return { popover, body: node ? getComputedStyle(node).backgroundColor : null };
     });
     expect(surfaces.body, JSON.stringify(surfaces)).toBe(surfaces.popover);
@@ -501,7 +530,9 @@ live(
     await page.mouse.move(x - box.width, y - box.height, { steps: 12 });
     await page.mouse.up();
     await expect
-      .poll(async () => (await stylesFrames(userDataDir)).map((entry) => [entry.id, entry.w, entry.h]))
+      .poll(async () =>
+        (await stylesFrames(userDataDir)).map((entry) => [entry.id, entry.w, entry.h]),
+      )
       .toEqual([[id, 480, 360]]);
     await fit(page);
 

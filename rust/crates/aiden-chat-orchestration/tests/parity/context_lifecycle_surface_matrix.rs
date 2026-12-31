@@ -100,7 +100,7 @@ async fn authorized_surfaces_share_admission_saved_model_authority_and_native_ch
     }
 }
 
-/// ts: production Mac and bound-Telegram adapters share one canonical Bot journal
+/// ts: Mac and paired-device compactions share one canonical Bot journal
 #[tokio::test]
 async fn mac_and_bound_telegram_share_one_canonical_bot_journal() {
     let (provider, id, chat_id) = ("shared-bot-provider", "shared-bot-model", "shared-canonical-bot-chat");

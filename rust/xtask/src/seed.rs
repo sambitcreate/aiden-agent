@@ -10,7 +10,7 @@ use crate::rust_scan;
 use crate::ts_titles::ts_titles;
 
 /// The commit the ledger is seeded against.
-pub const TS_BASELINE: &str = "bdb4b26c6";
+pub const TS_BASELINE: &str = "c99113fb02";
 
 /// The master plan.
 pub const MASTER_PLAN: &str = "docs/plans/rust-rune-port-plan.md";

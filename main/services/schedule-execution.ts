@@ -1,5 +1,7 @@
+import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Notification, ipcMain, logger } from "../platform.js";
+import { app, ipcMain, logger } from "../platform.js";
 import { reportChatMessageSent } from "./analytics/analytics-feature-reports.js";
 import { analyticsRunTrigger, analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
@@ -17,8 +19,27 @@ import {
   isSilentAssistantScheduleResponse,
   scheduledTaskGenerationMode,
 } from "./schedule-guard.js";
-import { showScheduledNotification } from "./schedule-notification.js";
-import type { ChatDone, ChatError, ScheduledRun, ScheduledTask } from "./types.js";
+import { postOsNotification } from "./os-notification-main.js";
+import {
+  createScheduledNotificationGate,
+  formatScheduledDigestBody,
+  type ScheduledNotificationGate,
+} from "./schedule-notification-gate.js";
+import {
+  runScheduledCodemodeCheck,
+  type ScheduledCodemodeEventInput,
+  type ScheduledCodemodeOutcome,
+} from "./scheduled-codemode.js";
+import { assembleScheduledCodemodeTools } from "./scheduled-codemode-tools.js";
+import type { ScheduledNotificationAppSettings } from "./scheduled-settings-core.js";
+import type {
+  AppSettings,
+  ChatDone,
+  ChatError,
+  ScheduledCodemodeBinding,
+  ScheduledRun,
+  ScheduledTask,
+} from "./types.js";
 import type { ChatGenerationOwner } from "./chat-generation-owner.js";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
 import { assertManagedWorktreeAdmission } from "./managed-worktree-admission.js";
@@ -31,7 +52,10 @@ import {
   scheduledGenerationSurface,
   startSurfaceGeneration,
 } from "./conversation-surface-generation.js";
-import { acpHarnessUnavailableReason, isAcpHarnessProvider } from "../../renderer/shared/acp-harness.js";
+import {
+  acpHarnessUnavailableReason,
+  isAcpHarnessProvider,
+} from "../../renderer/shared/acp-harness.js";
 import { createBotRoutineExecutor, type BotRoutineExecutor } from "./scheduled-bot-routines.js";
 import type { ScheduledRunTrigger } from "./schedule-service-core.js";
 import type { AgentNoticePost } from "./follow-through/notice-delivery.js";
@@ -42,8 +66,23 @@ import {
   type TaskRunExecution,
   type TaskRunOutcome,
 } from "./schedule-chat-delivery.js";
+import { fenceAsData } from "../../renderer/shared/agent-notices.js";
 import { formatScheduledTaskCadence } from "../../renderer/shared/scheduled-task-presentation.js";
-import { formatScheduledTaskTriggerLabel } from "../../renderer/shared/scheduled-task-trigger.js";
+import {
+  formatScheduledTaskTriggerLabel,
+  SCHEDULED_TASK_CODEMODE_LIMITS,
+} from "../../renderer/shared/scheduled-task-trigger.js";
+
+export interface ExecuteCodemodeCheckInput {
+  code: string;
+  binding?: ScheduledCodemodeBinding;
+  args?: unknown;
+  state?: unknown;
+  runs?: number;
+  now?: number;
+  event?: ScheduledCodemodeEventInput;
+  signal?: AbortSignal;
+}
 
 function createBackgroundOwner(streamId: string): {
   owner: ChatGenerationOwner;
@@ -136,13 +175,24 @@ function reportScheduledTaskRan(
   });
 }
 
-function notify(task: ScheduledTask, body: string, chatId: string | undefined): void {
-  showScheduledNotification(task, body, chatId, {
-    isSupported: () => Notification.isSupported(),
-    create: (options) => new Notification(options),
-    openChat: async (id) => {
-      await requestAppPath(`/chat/${encodeURIComponent(id)}`);
-    },
+async function deliverOsNotification(
+  task: Pick<ScheduledTask, "name" | "notify">,
+  body: string,
+  chatId: string | undefined,
+): Promise<void> {
+  if (!task.notify) return;
+  await postOsNotification({
+    title: task.name,
+    body,
+    category: "scheduled_task",
+    titleFallback: "Scheduled task",
+    ...(chatId
+      ? {
+          onClick: async () => {
+            await requestAppPath(`/chat/${encodeURIComponent(chatId)}`);
+          },
+        }
+      : {}),
     onError: (stage) => {
       // Native errors can include notification content; retain only the phase.
       logger.warn("schedule", `Scheduled notification ${stage} failed.`);
@@ -150,9 +200,140 @@ function notify(task: ScheduledTask, body: string, chatId: string | undefined): 
   });
 }
 
+interface PrecheckStateRecord {
+  state: unknown;
+  runs: number;
+}
+
+function precheckStatePath(taskId: string): string | undefined {
+  if (typeof app?.getPath !== "function") return undefined;
+  const hash = createHash("sha256").update(taskId, "utf8").digest("hex").slice(0, 32);
+  return path.join(app.getPath("userData"), "scheduled-task-precheck-state", `${hash}.json`);
+}
+
 export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
   const activeStreams = new Map<string, string>();
   const activeControllers = new Map<string, AbortController>();
+  const memoryPrecheckStates = new Map<string, PrecheckStateRecord>();
+  const pendingPrecheckCommits = new Map<string, () => Promise<void>>();
+  let notificationGate: ScheduledNotificationGate | undefined;
+
+  const getNotificationGate = (): ScheduledNotificationGate | undefined => {
+    if (typeof createScheduledNotificationGate !== "function") return undefined;
+    return (notificationGate ??= createScheduledNotificationGate({
+      getPolicy: async () => {
+        const settings =
+          typeof configStore?.getSettings === "function"
+            ? ((await configStore.getSettings().catch(() => ({}))) as AppSettings &
+                ScheduledNotificationAppSettings)
+            : ({} as AppSettings & ScheduledNotificationAppSettings);
+        return {
+          quietHours: settings.scheduledQuietHours,
+          dailyNotificationLimit: settings.scheduledDailyNotificationLimit,
+        };
+      },
+      onDigest: (items) => {
+        if (items.length === 0) return;
+        const title = items.length === 1 ? items[0]!.taskName : "Scheduled tasks";
+        const body =
+          typeof formatScheduledDigestBody === "function"
+            ? formatScheduledDigestBody(items)
+            : `${items.length} task updates while you were away`;
+        const chatId = items.length === 1 ? items[0]!.chatId : undefined;
+        void deliverOsNotification({ name: title, notify: true }, body, chatId);
+      },
+      onError: () => {
+        logger.warn("schedule", "Scheduled notification digest failed.");
+      },
+    }));
+  };
+
+  async function notify(
+    task: ScheduledTask,
+    body: string,
+    chatId: string | undefined,
+  ): Promise<void> {
+    if (!task.notify) return;
+    const gate = getNotificationGate();
+    if (!gate) {
+      await deliverOsNotification(task, body, chatId);
+      return;
+    }
+    try {
+      const decision = await gate.submit({
+        taskId: task.id,
+        taskName: task.name,
+        body,
+        ...(chatId !== undefined ? { chatId } : {}),
+      });
+      if (decision.kind === "now") {
+        await deliverOsNotification(task, body, chatId);
+      }
+    } catch {
+      logger.warn("schedule", "Scheduled notification delivery failed.");
+    }
+  }
+
+  async function loadPrecheckState(taskId: string): Promise<PrecheckStateRecord> {
+    const file = precheckStatePath(taskId);
+    if (!file) return memoryPrecheckStates.get(taskId) ?? { state: null, runs: 0 };
+    try {
+      const raw = await fs.readFile(file, "utf8");
+      const parsed = JSON.parse(raw) as Partial<PrecheckStateRecord>;
+      const runs =
+        typeof parsed?.runs === "number" && Number.isSafeInteger(parsed.runs) && parsed.runs >= 0
+          ? parsed.runs
+          : 0;
+      return { state: parsed?.state ?? null, runs };
+    } catch {
+      return { state: null, runs: 0 };
+    }
+  }
+
+  async function savePrecheckState(taskId: string, next: PrecheckStateRecord): Promise<void> {
+    const encoded = JSON.stringify({ state: next.state ?? null, runs: next.runs });
+    if (Buffer.byteLength(encoded, "utf8") > SCHEDULED_TASK_CODEMODE_LIMITS.maxStateBytes + 256) {
+      throw new Error("Pre-check state exceeds the 32 KB limit.");
+    }
+    const file = precheckStatePath(taskId);
+    if (!file) {
+      memoryPrecheckStates.set(taskId, JSON.parse(encoded) as PrecheckStateRecord);
+      return;
+    }
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${Date.now().toString(36)}.tmp`;
+    await fs.writeFile(tmp, encoded, "utf8");
+    await fs.rename(tmp, file);
+  }
+
+  async function completeTask(taskId: string): Promise<void> {
+    try {
+      const { scheduleService } = await import("./schedule-service.js");
+      if (typeof scheduleService?.completeTask === "function") {
+        await scheduleService.completeTask(taskId, "done");
+        return;
+      }
+    } catch {
+      // Fallback for isolated test harnesses without Electron scheduleService wiring.
+    }
+    if (typeof store.updateRuntime === "function") {
+      await store.updateRuntime(taskId, {
+        enabled: false,
+        completedAt: Date.now(),
+        nextRunAt: undefined,
+      });
+    }
+    ipcMain.broadcast("schedule:updated", { taskId });
+  }
+
+  async function commitPrecheckAfterAdmission(taskId: string): Promise<void> {
+    const commit = pendingPrecheckCommits.get(taskId);
+    if (!commit) return;
+    pendingPrecheckCommits.delete(taskId);
+    await commit().catch((cause: unknown) =>
+      logger.warn("schedule", "Could not persist scheduled pre-check state.", cause),
+    );
+  }
   // Bot routines submit to their Bot's conversation, never a workspace chat.
   let botRoutines: BotRoutineExecutor | undefined;
   const botRoutineExecutor = () =>
@@ -160,11 +341,18 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       store,
       ports: async () => (await import("./scheduled-bot-routines-main.js")).botRoutinePorts(),
       // Everything a Bot says to the person leaves through one funnel: the
-      // delivery log, the Mac banner, Telegram and the phone feed.
-      deliver: async (input) => (await import("./bot-delivery/funnel-main.js")).botDeliveryFunnel().deliver(input),
+      // delivery log, the Mac banner and the phone feed.
+      deliver: async (input) =>
+        (await import("./bot-delivery/funnel-main.js")).botDeliveryFunnel().deliver(input),
       broadcast: (payload) => ipcMain.broadcast("bots:changed", payload),
+      onRecordRunError: (taskId, error) =>
+        logger.error("schedule", `Failed to record Bot routine run for task ${taskId}`, error),
       afterRun: async (task, run, trigger) => {
-        const outcome = await (await import("./bot-routine-recovery-main.js")).botRoutineRecovery().afterRun(task, run, trigger);
+        const outcome = await (
+          await import("./bot-routine-recovery-main.js")
+        )
+          .botRoutineRecovery()
+          .afterRun(task, run, trigger);
         // Reflection runs on its own time; the routine's delivery never waits for it.
         void import("./bot-learning/learning-main.js")
           .then(({ afterRoutineRunForLearning }) => afterRoutineRunForLearning(task, run))
@@ -204,26 +392,45 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
   }
 
   /** Runs the task's script; `output` is what it printed. Holds no chat. */
-  async function runTaskScript(task: ScheduledTask, signal: AbortSignal): Promise<TaskRunExecution> {
+  async function runTaskScript(
+    task: ScheduledTask,
+    signal: AbortSignal,
+  ): Promise<TaskRunExecution> {
     if (task.permission !== "full") {
       throw new Error(
         "Script tasks require Full permission because scripts can change the system.",
       );
     }
     const workspace = await assertTaskWorkspaceReady(task);
-    await assertScheduledScriptBinding(task.scriptBinding, workspace ? workspace.folderPath : null, task.script);
+    await assertScheduledScriptBinding(
+      task.scriptBinding,
+      workspace ? workspace.folderPath : null,
+      task.script,
+    );
     const processResult = await runBoundScheduledScript(task.scriptBinding, {
       cwd: workspace?.folderPath ?? path.dirname(task.scriptBinding!.file.path),
       signal,
     });
     if (processResult.aborted) {
-      return { result: "blocked", output: processResult.stdout, error: "Scheduled task was cancelled." };
+      return {
+        result: "blocked",
+        output: processResult.stdout,
+        error: "Scheduled task was cancelled.",
+      };
     }
     if (processResult.timedOut) {
-      return { result: "error", output: processResult.stdout, error: "Script timed out after 60 seconds." };
+      return {
+        result: "error",
+        output: processResult.stdout,
+        error: "Script timed out after 60 seconds.",
+      };
     }
     if (processResult.outputLimitExceeded) {
-      return { result: "error", output: processResult.stdout, error: "Script exceeded the 1 MB output limit." };
+      return {
+        result: "error",
+        output: processResult.stdout,
+        error: "Script exceeded the 1 MB output limit.",
+      };
     }
     if (processResult.exitCode !== 0) {
       const detail =
@@ -251,7 +458,10 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       if (execution.result === "blocked") {
         await appendClaimedChatMessage(chatId, execution.error ?? "Scheduled task was cancelled.");
       } else if (execution.result === "error") {
-        await appendClaimedChatMessage(chatId, `Scheduled task failed: ${execution.error ?? "unknown error"}`);
+        await appendClaimedChatMessage(
+          chatId,
+          `Scheduled task failed: ${execution.error ?? "unknown error"}`,
+        );
       } else if (execution.result === "success") {
         await appendClaimedChatMessage(chatId, execution.output);
       }
@@ -263,7 +473,12 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
   }
 
   /** Everything a model run needs, checked before it takes the chat. */
-  async function prepareLlm(task: ScheduledTask, chatId: string, prompt: string, keepChatModel = false) {
+  async function prepareLlm(
+    task: ScheduledTask,
+    chatId: string,
+    prompt: string,
+    keepChatModel = false,
+  ) {
     assertAssistantScheduleExecutionBoundary(task);
     await assertTaskWorkspaceReady(task);
     const settings = await configStore.getSettings();
@@ -352,6 +567,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       // but no renderer/scheduler payload remains retained by persistence.
       turn.settleAsyncWork();
     }
+    await commitPrecheckAfterAdmission(task.id);
     return finishLlm(task, prepared, turn, signal, async () => {
       await llmClient.waitForChatIdle(chatId);
       await appendSerializedChatMessage(
@@ -394,7 +610,12 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       // The person pressed Stop in the chat: the partial answer stays there,
       // and the run counts as stopped, never as a success or a failure.
       if (!("message" in terminal) && terminal.timeline?.status === "cancelled") {
-        return { result: "blocked", output: terminal.content, error: "Stopped before it finished.", cancelled: true };
+        return {
+          result: "blocked",
+          output: terminal.content,
+          error: "Stopped before it finished.",
+          cancelled: true,
+        };
       }
       if ("message" in terminal) {
         const error = terminal.message;
@@ -469,10 +690,52 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
     } finally {
       turn.settleAsyncWork();
     }
+    await commitPrecheckAfterAdmission(task.id);
     return {
       kind: "admitted",
       finish: () => finishLlm(task, prepared, turn, signal, async () => undefined),
     };
+  }
+
+  /** Executes a zero-token codemode check or pre-check with strict workspace-vs-MCP isolation. */
+  async function executeCodemodeCheck(
+    task: ScheduledTask,
+    input: ExecuteCodemodeCheckInput,
+  ): Promise<ScheduledCodemodeOutcome> {
+    const tools = await assembleScheduledCodemodeTools(
+      {
+        code: input.code,
+        mode: task.mode,
+        executionProfile: task.executionProfile,
+        webSearchEnabled: task.webSearchEnabled,
+        permission: task.permission,
+        workspaceId: task.workspaceId,
+        mcpServerIds: task.mcpServerIds,
+        mcpServerBindings: task.mcpServerBindings,
+        providerFingerprint: task.providerFingerprint,
+      },
+      {
+        beforeAssemble: () => assertAssistantScheduleExecutionBoundary(task),
+        getWorkspace: async (id) => (await configStore.getWorkspace(id)) ?? undefined,
+        assertWorkspaceReady: async (workspace) => {
+          await assertWorkspaceFolderPresent(workspace);
+          await assertManagedWorktreeAdmission(workspace);
+        },
+        listMcpServers: () => configStore.listMcpServers(),
+        webSearchAvailability: () => webSearchService.availability(),
+      },
+    );
+    return runScheduledCodemodeCheck({
+      code: input.code,
+      binding: input.binding ?? task.codemodeBinding,
+      args: input.args,
+      state: input.state,
+      now: input.now ?? Date.now(),
+      runs: input.runs ?? 0,
+      ...(input.event ? { event: input.event } : {}),
+      tools,
+      signal: input.signal,
+    });
   }
 
   const chatDelivery = createTaskRunChatDelivery({
@@ -485,7 +748,9 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
     },
     ensureOwnChat: ensureChat,
     runInOwnChat: (task, chatId, signal, eventText) =>
-      task.mode === "script" ? executeScript(task, chatId, signal) : executeLlm(task, chatId, signal, eventText),
+      task.mode === "script"
+        ? executeScript(task, chatId, signal)
+        : executeLlm(task, chatId, signal, eventText),
     reportOwnChatFailure: async (task, chatId, message) => {
       if (task.mode === "llm") await llmClient.waitForChatIdle(chatId);
       await appendSerializedChatMessage(chatId, message, scheduledTurnId(task.id, "error"));
@@ -495,9 +760,15 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
     waitForIdle: (chatId, timeoutMs) => llmClient.waitForChatIdleWithin(chatId, timeoutMs),
     postNotice: (post) => noticeDelivery.post(post),
     inChatOrder: (chatId, work) => noticeDelivery.inOrder(chatId, work),
-    cadence: (task) => task.trigger ? formatScheduledTaskTriggerLabel(task.trigger) : formatScheduledTaskCadence(task.cron, task.timezone),
+    cadence: (task) =>
+      task.trigger
+        ? formatScheduledTaskTriggerLabel(task.trigger)
+        : task.runAt !== undefined
+          ? `Once (${new Date(task.runAt).toLocaleString("en-US", { timeZone: task.timezone })})`
+          : formatScheduledTaskCadence(task.cron, task.timezone),
     now: Date.now,
-    onError: (error) => logger.warn("schedule", "A scheduled task's chat delivery step failed.", error),
+    onError: (error) =>
+      logger.warn("schedule", "A scheduled task's chat delivery step failed.", error),
   });
 
   /**
@@ -513,11 +784,17 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
 
   return {
     claimRoutineExecution: (task: ScheduledTask, trigger: ScheduledRunTrigger) =>
-      import("./scheduled-bot-routines-main.js").then(({ claimBotRoutineExecution }) => claimBotRoutineExecution(task, trigger)),
+      import("./scheduled-bot-routines-main.js").then(({ claimBotRoutineExecution }) =>
+        claimBotRoutineExecution(task, trigger),
+      ),
     deliverTaskRunToChat,
+    executeCodemodeCheck,
     /** A record-only card where the task's runs land (a trigger or the task was paused). */
-    recordInLandingChat: (task: ScheduledTask, card: Parameters<typeof chatDelivery.recordInLandingChat>[1], options?: Parameters<typeof chatDelivery.recordInLandingChat>[2]) =>
-      chatDelivery.recordInLandingChat(task, card, options),
+    recordInLandingChat: (
+      task: ScheduledTask,
+      card: Parameters<typeof chatDelivery.recordInLandingChat>[1],
+      options?: Parameters<typeof chatDelivery.recordInLandingChat>[2],
+    ) => chatDelivery.recordInLandingChat(task, card, options),
     /** The project folder a task's script runs in, after the same checks as a run. */
     async taskWorkspaceFolder(task: ScheduledTask): Promise<string | undefined> {
       return (await assertTaskWorkspaceReady(task))?.folderPath;
@@ -552,18 +829,76 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       let stopped = false;
       try {
         assertAssistantScheduleExecutionBoundary(task);
-        // A trigger's event reaches the model only as fenced data after the prompt.
-        const eventText = trigger?.kind === "event" ? trigger.payload : undefined;
-        const outcome = await deliverTaskRunToChat(task, { trigger, ...(eventText ? { eventText } : {}), signal: controller.signal });
-        chatId = outcome.chatId;
-        output = outcome.output;
-        if (outcome.kind === "skipped") {
-          result = "skipped";
-          reason = outcome.reason;
-        } else {
-          result = outcome.result;
-          error = outcome.error;
-          stopped = outcome.cancelled === true;
+        let taskForRun = task;
+        let skipLlmDelivery = false;
+        if (task.mode === "llm" && task.precheck && !task.trigger) {
+          const currentState = await loadPrecheckState(task.id);
+          const precheckOutcome = await executeCodemodeCheck(task, {
+            code: task.precheck.code,
+            binding: task.precheckBinding,
+            args: task.precheck.args,
+            state: currentState.state,
+            runs: currentState.runs,
+            now: Date.now(),
+            signal: controller.signal,
+          });
+          if (!precheckOutcome.ok) {
+            skipLlmDelivery = true;
+            if (precheckOutcome.unavailable) {
+              result = "skipped";
+              output = precheckOutcome.error;
+              error = precheckOutcome.error.slice(0, 4_096);
+            } else {
+              result = controller.signal.aborted ? "blocked" : "error";
+              error = precheckOutcome.error.slice(0, 4_096);
+            }
+          } else {
+            const nextState: PrecheckStateRecord = {
+              state: precheckOutcome.hasState ? precheckOutcome.state : currentState.state,
+              runs: currentState.runs + 1,
+            };
+            if (!precheckOutcome.woke) {
+              skipLlmDelivery = true;
+              await savePrecheckState(task.id, nextState);
+              if (precheckOutcome.done) await completeTask(task.id);
+              result = "silent";
+              reason = "precheck_silent";
+              output = "";
+            } else {
+              const wakePrompt = precheckOutcome.wakePrompt?.trim() ?? "";
+              const fencedWake =
+                typeof fenceAsData === "function"
+                  ? fenceAsData("Pre-check output", wakePrompt)
+                  : `Pre-check output:\n\n${wakePrompt}`;
+              taskForRun = {
+                ...task,
+                prompt: [task.prompt?.trim() ?? "", fencedWake].filter(Boolean).join("\n\n"),
+              };
+              pendingPrecheckCommits.set(task.id, async () => {
+                await savePrecheckState(task.id, nextState);
+                if (precheckOutcome.done) await completeTask(task.id);
+              });
+            }
+          }
+        }
+        if (!skipLlmDelivery) {
+          // A trigger's event reaches the model only as fenced data after the prompt.
+          const eventText = trigger?.kind === "event" ? trigger.payload : undefined;
+          const outcome = await deliverTaskRunToChat(taskForRun, {
+            trigger,
+            ...(eventText ? { eventText } : {}),
+            signal: controller.signal,
+          });
+          chatId = outcome.chatId;
+          output = outcome.output;
+          if (outcome.kind === "skipped") {
+            result = "skipped";
+            reason = outcome.reason;
+          } else {
+            result = outcome.result;
+            error = outcome.error;
+            stopped = outcome.cancelled === true;
+          }
         }
       } catch (cause) {
         error = resultError(cause).slice(0, 4_096);
@@ -571,25 +906,58 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       }
       // Stopped from the task list (the scheduler's cancel) or with the chat's Stop button.
       const cancelled = controller.signal.aborted || stopped;
+      const finishedAt = Date.now();
+      const runInput: Omit<ScheduledRun, "id"> & { id?: string } = {
+        id: runId,
+        taskId: task.id,
+        startedAt,
+        finishedAt,
+        result,
+        ...(reason ? { reason } : {}),
+        output,
+        ...(error !== undefined ? { error } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
+        ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
+        ...(result === "blocked" && cancelled ? { cancelled: true as const } : {}),
+      };
       try {
-        const run = await store.recordRun({
-          id: runId,
-          taskId: task.id,
-          startedAt,
-          finishedAt: Date.now(),
-          result,
-          ...(reason ? { reason } : {}),
-          output,
-          error,
-          chatId,
-          ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
-          ...(result === "blocked" && cancelled ? { cancelled: true as const } : {}),
-        });
+        let run: ScheduledRun;
+        try {
+          run = await store.recordRun(runInput);
+        } catch (recordError) {
+          const fallbackId = runId ?? randomUUID();
+          run = { ...runInput, id: fallbackId };
+          logger.error(
+            "schedule",
+            `Failed to record scheduled run ${fallbackId} for task ${task.id}`,
+            recordError,
+          );
+          if (typeof store.updateRuntime === "function") {
+            await store
+              .updateRuntime(task.id, {
+                lastRunAt: finishedAt,
+                lastResult: result,
+                lastError: error,
+              })
+              .catch(() => undefined);
+          }
+        }
         reportScheduledTaskRan(result, trigger, cancelled);
-        if (result !== "silent" && result !== "skipped" && !cancelled) notify(task, error ?? output, chatId);
+        if (result !== "silent" && result !== "skipped" && !cancelled) {
+          try {
+            await notify(task, error ?? output, chatId);
+          } catch (notifyError) {
+            logger.error(
+              "schedule",
+              `Failed to deliver notification for scheduled task ${task.id}`,
+              notifyError,
+            );
+          }
+        }
         ipcMain.broadcast("schedule:updated", { taskId: task.id, run });
         return run;
       } finally {
+        pendingPrecheckCommits.delete(task.id);
         activeControllers.delete(task.id);
       }
     },
@@ -615,4 +983,6 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
 }
 
 export const scheduleExecution = createScheduleExecution();
-export type ScheduleExecution = ReturnType<typeof createScheduleExecution>;
+type CreatedScheduleExecution = ReturnType<typeof createScheduleExecution>;
+export type ScheduleExecution = Omit<CreatedScheduleExecution, "executeCodemodeCheck"> &
+  Partial<Pick<CreatedScheduleExecution, "executeCodemodeCheck">>;

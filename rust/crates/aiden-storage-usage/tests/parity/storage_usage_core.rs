@@ -752,7 +752,7 @@ fn cleanup_requests_parse_strictly_and_default_window() {
     }
 }
 
-/// rust-only: main v0.74's "a worktree whose Git check was skipped by the budget gets its own kept reason"
+/// ts: a worktree whose Git check was skipped by the budget gets its own kept reason
 #[test]
 fn worktree_skipped_by_the_budget_gets_its_own_kept_reason() {
     let mut facts = worktree_facts();
@@ -767,7 +767,7 @@ fn worktree_skipped_by_the_budget_gets_its_own_kept_reason() {
     );
 }
 
-/// rust-only: main v0.74's "measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency"
+/// ts: measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency
 #[tokio::test]
 async fn measuring_many_folders_visits_files_in_the_same_order_every_time() {
     let root = tempfile::tempdir().unwrap();

@@ -1,5 +1,7 @@
 //! Keeps `serve.log` to [`SERVE_LOG_MAX_BYTES`] plus one backup, `serve.log.1`
 //! (`rotateServeLogIfNeeded` in `packages/cli/src/serve-lifecycle.ts`).
+//!
+//! port-of: packages/cli/tests/serve-startup.test.mjs
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
@@ -170,6 +172,7 @@ mod tests {
     }
 
     // serve-startup.test.mjs:758-786
+    /// ts: rotateServeLogIfNeeded refuses copyTruncate on non-append foreground stdout redirection
     #[test]
     fn an_open_log_is_cut_in_place_only_for_a_writer_that_appends_to_it() {
         let folder = Folder::new();

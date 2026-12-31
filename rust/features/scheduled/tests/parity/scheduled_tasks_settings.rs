@@ -176,6 +176,7 @@ fn set_defaults(h: &mut Harness<MockSettingsHost>, change: impl FnOnce(&mut Sche
     h.settle();
 }
 
+/// ts: New task defaults folds with a live summary, preserves half-filled timezone, and opens automatically on Full permission
 /// main: New task defaults folds with a live summary, preserves half-filled timezone, and opens
 /// automatically on Full permission (scheduled-tasks-settings.test.tsx:98)
 #[test]
@@ -216,7 +217,7 @@ fn new_task_defaults_folds_with_a_live_summary_preserves_half_filled_timezone_an
     says(&h, "Ask Aiden · Read-only", true);
 }
 
-/// rust-only: clearing Default timezone shows inline validation feedback and valid changes save cleanly
+/// ts: clearing Default timezone shows inline validation feedback and valid changes save cleanly
 #[test]
 fn clearing_default_timezone_shows_inline_validation_feedback_and_valid_changes_save_cleanly() {
     let mut h = mount(KeepAwakeStatusView::default());
@@ -232,6 +233,7 @@ fn clearing_default_timezone_shows_inline_validation_feedback_and_valid_changes_
     assert!(!has_text(&h, "Saved"), "settings saves do not add a success label");
 }
 
+/// ts: a timezone change made while another scheduled save is in flight queues instead of being dropped
 /// Rust-only: main's "a timezone change made while another scheduled save is in flight queues
 /// instead of being dropped" (`scheduled-tasks-settings.test.tsx:120`), which came after v0.72.
 ///

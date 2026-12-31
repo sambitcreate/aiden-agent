@@ -57,13 +57,19 @@ export class SubagentConcurrencyGate {
     ) {
       throw new Error("Invalid subagent concurrency slot limit.");
     }
-    const foregroundHosted = Math.max(1, Math.min(MAX_QUEUED_SUBAGENT_CHILDREN, Math.floor(limits.hosted)));
+    const foregroundHosted = Math.max(
+      1,
+      Math.min(MAX_QUEUED_SUBAGENT_CHILDREN, Math.floor(limits.hosted)),
+    );
     const local = Math.max(1, Math.min(MAX_QUEUED_SUBAGENT_CHILDREN, Math.floor(limits.local)));
     const backgroundHosted = Math.max(
       1,
       Math.min(
         MAX_QUEUED_SUBAGENT_CHILDREN,
-        Math.floor(limits.backgroundHosted ?? Math.max(DEFAULT_BACKGROUND_HOSTED_CONCURRENCY, foregroundHosted)),
+        Math.floor(
+          limits.backgroundHosted ??
+            Math.max(DEFAULT_BACKGROUND_HOSTED_CONCURRENCY, foregroundHosted),
+        ),
       ),
     );
     this.limits = { foregroundHosted, backgroundHosted, local };

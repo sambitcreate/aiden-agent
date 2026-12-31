@@ -9,6 +9,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use super::signing::LINUX_GUEST_DRIVER;
 use super::{copy_dir_tree_preserving_internal_symlinks, copy_regular_file, set_unix_mode, sha256_file_hex};
 
 /// Runs terminals (`crates/aiden-terminal/src/helper`). Cargo builds it beside the app, so it comes
@@ -170,7 +171,12 @@ pub fn copy_shared_resources(repo_root: &Path, resources_dst: &Path) -> Result<(
 /// Copies the pinned Linux `cua-driver` that runs inside Bot computers, stored as data without the
 /// executable bit (`aiden-computer-use`'s `resolve_vendored_linux_cua_driver_executable`).
 /// `Ok(false)`: it was never vendored, and `allow_missing` says that is fine.
-pub fn copy_bot_computer_driver(repo_root: &Path, resources_dst: &Path, allow_missing: bool) -> Result<bool, String> {
+pub fn copy_bot_computer_driver(
+    repo_root: &Path,
+    resources_dst: &Path,
+    allow_missing: bool,
+    verify_binary_format: bool,
+) -> Result<bool, String> {
     let artifact = repo_root.join("resources/computer-use/cua-driver-linux-arm64-artifact.json");
     let text = std::fs::read_to_string(&artifact).map_err(|e| format!("read {}: {e}", artifact.display()))?;
     let pinned: serde_json::Value =
@@ -186,11 +192,14 @@ pub fn copy_bot_computer_driver(repo_root: &Path, resources_dst: &Path, allow_mi
             Err(format!("missing Bot computers' cua-driver: {} (run npm run computer-use:vendor)", src.display()))
         };
     }
+    if verify_binary_format {
+        verify_elf_arch(&src, "arm64")?;
+    }
     let actual = sha256_file_hex(&src)?;
     if pinned["binarySha256"].as_str() != Some(actual.as_str()) {
         return Err(format!("{} is not the pinned version: SHA-256 {actual}", src.display()));
     }
-    copy_regular_file(&src, &bots.join("cua-driver-linux-arm64/cua-driver"), 0o644)?;
+    copy_regular_file(&src, &resources_dst.join(LINUX_GUEST_DRIVER), 0o644)?;
     Ok(true)
 }
 

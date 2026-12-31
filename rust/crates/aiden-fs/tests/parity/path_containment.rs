@@ -65,7 +65,7 @@ fn assert_path_inside_throws_the_caller_s_message_only_for_escapes() {
     assert_eq!(assert_path_inside(root, &root.join("../x"), "escaped"), Err("escaped".to_owned()));
 }
 
-/// ts: resolveRealPathInside follows symlinks before deciding containment
+/// rust-only: a case main had until v0.75.0, "resolveRealPathInside follows symlinks before deciding containment"
 #[cfg(unix)]
 #[test]
 fn resolve_real_path_inside_follows_symlinks_before_deciding_containment() {

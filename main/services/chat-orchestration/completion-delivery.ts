@@ -18,9 +18,20 @@
 // a Bot, the endings of the chats that stopped with it are not reported.
 
 import { createHash } from "node:crypto";
-import { agentNotice, fenceAsData, type AgentNoticeTone } from "../../../renderer/shared/agent-notices.js";
-import { BOT_CHAT_ENDING_REQUEST_PREFIX, BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
-import { MAX_WAKES_PER_CHAT_PER_HOUR, type AgentNoticeOutcome, type AgentNoticePost } from "../follow-through/notice-delivery.js";
+import {
+  agentNotice,
+  fenceAsData,
+  type AgentNoticeTone,
+} from "../../../renderer/shared/agent-notices.js";
+import {
+  BOT_CHAT_ENDING_REQUEST_PREFIX,
+  BOT_WORKSPACE_CHATS_TOOL_NAME,
+} from "../../../renderer/shared/bot-workspace-chats.js";
+import {
+  MAX_WAKES_PER_CHAT_PER_HOUR,
+  type AgentNoticeOutcome,
+  type AgentNoticePost,
+} from "../follow-through/notice-delivery.js";
 import type { ChildChatRunEnded } from "./child-chats.js";
 import type { ChatLink, ChatLinkRunEnd, ChatLinkStore } from "./links.js";
 
@@ -96,7 +107,10 @@ export class ChildChatCompletions {
         return;
       }
       const chats = new Set([event.chatId]);
-      const timer = this.deps.setTimer(() => void this.flush(event.leadChatId), CHILD_COMPLETION_GROUP_MS);
+      const timer = this.deps.setTimer(
+        () => void this.flush(event.leadChatId),
+        CHILD_COMPLETION_GROUP_MS,
+      );
       this.groups.set(event.leadChatId, { timer, chats });
     } catch (error) {
       this.deps.onError?.(error);
@@ -111,10 +125,6 @@ export class ChildChatCompletions {
   /** The person sent in the lead: notices may wake it again. */
   resumeLead(leadChatId: string): void {
     this.quiet.delete(leadChatId);
-  }
-
-  isQuiet(leadChatId: string): boolean {
-    return this.quiet.has(leadChatId);
   }
 
   /**
@@ -148,8 +158,15 @@ export class ChildChatCompletions {
             await this.tellBot(leadChatId);
             continue;
           }
-          const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
-          const outcome = await this.deps.post({ chatId: leadChatId, notice: noticeFor(owed), text: noticeText(owed, replies), wake: false });
+          const replies = await Promise.all(
+            owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)),
+          );
+          const outcome = await this.deps.post({
+            chatId: leadChatId,
+            notice: noticeFor(owed),
+            text: noticeText(owed, replies),
+            wake: false,
+          });
           await this.settle(owed, outcome);
         } catch (error) {
           this.deps.onError?.(error);
@@ -163,7 +180,10 @@ export class ChildChatCompletions {
   /** Every ending still owed to this lead. */
   private owedTo(leadChatId: string): OwedLink[] {
     return this.stillOwed(
-      this.deps.links.all().filter((link) => link.leadChatId === leadChatId).map((link) => link.childChatId),
+      this.deps.links
+        .all()
+        .filter((link) => link.leadChatId === leadChatId)
+        .map((link) => link.childChatId),
       leadChatId,
     );
   }
@@ -182,9 +202,11 @@ export class ChildChatCompletions {
     const previous = this.botTells.get(leadChatId) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(() => this.tellBotNow(leadChatId));
     this.botTells.set(leadChatId, next);
-    void next.finally(() => {
-      if (this.botTells.get(leadChatId) === next) this.botTells.delete(leadChatId);
-    }).catch(() => undefined);
+    void next
+      .finally(() => {
+        if (this.botTells.get(leadChatId) === next) this.botTells.delete(leadChatId);
+      })
+      .catch(() => undefined);
     return next;
   }
 
@@ -202,12 +224,20 @@ export class ChildChatCompletions {
       this.botTurns.set(leadChatId, recent);
       // Tell them once the oldest counted turn leaves the window.
       if (!this.groups.has(leadChatId)) {
-        const timer = this.deps.setTimer(() => void this.flush(leadChatId), recent[0]! + BOT_TURN_WINDOW_MS - this.deps.now());
-        this.groups.set(leadChatId, { timer, chats: new Set(owed.map((link) => link.childChatId)) });
+        const timer = this.deps.setTimer(
+          () => void this.flush(leadChatId),
+          recent[0]! + BOT_TURN_WINDOW_MS - this.deps.now(),
+        );
+        this.groups.set(leadChatId, {
+          timer,
+          chats: new Set(owed.map((link) => link.childChatId)),
+        });
       }
       return { kind: "dropped", reason: "wake-budget" };
     }
-    const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
+    const replies = await Promise.all(
+      owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)),
+    );
     const runs = owed.map((link) => `${link.childChatId}:${link.owed.runId}`).sort();
     const outcome = await this.deps.toBot!({
       botId: owed[0]!.leadBotId!,
@@ -226,7 +256,12 @@ export class ChildChatCompletions {
     const owed: OwedLink[] = [];
     for (const chatId of chatIds) {
       const link = this.deps.links.get(chatId);
-      if (link?.leadChatId === leadChatId && link.owed && !link.delivered?.includes(link.owed.runId)) owed.push(link as OwedLink);
+      if (
+        link?.leadChatId === leadChatId &&
+        link.owed &&
+        !link.delivered?.includes(link.owed.runId)
+      )
+        owed.push(link as OwedLink);
     }
     return owed;
   }
@@ -242,7 +277,8 @@ export class ChildChatCompletions {
     if (!delivered && outcome.gone !== true) return;
     for (const link of owed) {
       await this.deps.links.update(link.childChatId, (draft) => {
-        if (delivered && !draft.delivered?.includes(link.owed.runId)) draft.delivered = [...(draft.delivered ?? []), link.owed.runId];
+        if (delivered && !draft.delivered?.includes(link.owed.runId))
+          draft.delivered = [...(draft.delivered ?? []), link.owed.runId];
         if (draft.owed?.runId === link.owed.runId) delete draft.owed;
       });
     }
@@ -260,7 +296,9 @@ export class ChildChatCompletions {
       if (owed.length === 0) return undefined;
       // A Bot is told everything still owed to it, so one held back earlier goes too.
       if (owed[0]!.leadBotId !== undefined) return await this.tellBot(leadChatId);
-      const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
+      const replies = await Promise.all(
+        owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)),
+      );
       const outcome = await this.deps.post({
         chatId: leadChatId,
         notice: noticeFor(owed),
@@ -277,16 +315,31 @@ export class ChildChatCompletions {
 }
 
 function noticeFor(links: readonly OwedLink[]) {
-  const troubled = links.some((link) => link.owed.end === "failed" || link.owed.end === "interrupted");
-  const tone: AgentNoticeTone = troubled ? "failure" : links.every((link) => link.owed.end === "done") ? "success" : "info";
+  const troubled = links.some(
+    (link) => link.owed.end === "failed" || link.owed.end === "interrupted",
+  );
+  const tone: AgentNoticeTone = troubled
+    ? "failure"
+    : links.every((link) => link.owed.end === "done")
+      ? "success"
+      : "info";
   const title =
     links.length === 1
       ? `“${links[0]!.title}” ${END_WORDS[links[0]!.owed.end]}`
       : `${links.length} started chats ${troubled ? "ended" : "finished"}`;
-  const summary = links.length === 1 ? "" : links.map((link) => `${link.title}: ${END_WORDS[link.owed.end]}`).join(" · ");
+  const summary =
+    links.length === 1
+      ? ""
+      : links.map((link) => `${link.title}: ${END_WORDS[link.owed.end]}`).join(" · ");
   // A chat whose run held outside content may quote it in its reply or result.
   const outside = links.some((link) => link.childTainted === true);
-  return agentNotice({ source: "chat", tone, title, summary, ...(outside ? { outside: true as const } : {}) });
+  return agentNotice({
+    source: "chat",
+    tone,
+    title,
+    summary,
+    ...(outside ? { outside: true as const } : {}),
+  });
 }
 
 interface NoticeVoice {
@@ -295,8 +348,16 @@ interface NoticeVoice {
   tool: string;
 }
 
-const CHAT_VOICE: NoticeVoice = { one: "A chat this chat started has ended.", many: "Chats this chat started have ended.", tool: "child_chats" };
-const BOT_VOICE: NoticeVoice = { one: "A chat you started has ended.", many: "Chats you started have ended.", tool: BOT_WORKSPACE_CHATS_TOOL_NAME };
+const CHAT_VOICE: NoticeVoice = {
+  one: "A chat this chat started has ended.",
+  many: "Chats this chat started have ended.",
+  tool: "child_chats",
+};
+const BOT_VOICE: NoticeVoice = {
+  one: "A chat you started has ended.",
+  many: "Chats you started have ended.",
+  tool: BOT_WORKSPACE_CHATS_TOOL_NAME,
+};
 
 function noticeText(
   links: readonly OwedLink[],
@@ -310,16 +371,27 @@ function noticeText(
       const json = JSON.stringify(link.result.value, null, 2);
       const cut = [...json].length > CHILD_COMPLETION_REPLY_CHARS;
       const text = cut ? [...json].slice(0, CHILD_COMPLETION_REPLY_CHARS).join("") : json;
-      parts.push(fenceAsData(`Its submitted result (JSON${cut ? `; cut, use ${voice.tool} wait or read for all of it` : ""})`, text));
-    }
-    else if (link.resultSchema) parts.push("It hasn't submitted a result yet.");
+      parts.push(
+        fenceAsData(
+          `Its submitted result (JSON${cut ? `; cut, use ${voice.tool} wait or read for all of it` : ""})`,
+          text,
+        ),
+      );
+    } else if (link.resultSchema) parts.push("It hasn't submitted a result yet.");
     const reply = replies[index];
     if (reply) {
       const cut = [...reply].length > CHILD_COMPLETION_REPLY_CHARS;
       const text = cut ? [...reply].slice(0, CHILD_COMPLETION_REPLY_CHARS).join("") : reply;
-      parts.push(fenceAsData(`Its last reply${cut ? ` (cut; use ${voice.tool} read for the rest)` : ""}`, text));
+      parts.push(
+        fenceAsData(
+          `Its last reply${cut ? ` (cut; use ${voice.tool} read for the rest)` : ""}`,
+          text,
+        ),
+      );
     }
   });
-  parts.push(`Carry on with your task: read or send to these chats with ${voice.tool}, or tell the person what they found.`);
+  parts.push(
+    `Carry on with your task: read or send to these chats with ${voice.tool}, or tell the person what they found.`,
+  );
   return parts.join("\n\n");
 }

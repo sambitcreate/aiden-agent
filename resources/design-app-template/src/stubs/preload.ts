@@ -9,7 +9,7 @@ declare const __AIDEN_MOCK_GLOBALS__: readonly string[];
 export const mockData: Record<string, unknown> = {};
 
 /** A deep no-op: any property is another proxy; calling one resolves to mockData[path]. Never thenable. */
-export function mockProxy(path: string, data: Record<string, unknown> = mockData): any {
+export function mockProxy(path: string, data: Record<string, unknown> = mockData): unknown {
   const callable = function () {};
   return new Proxy(callable, {
     get(_target, key) {
@@ -26,5 +26,6 @@ export function mockProxy(path: string, data: Record<string, unknown> = mockData
 
 const globals = typeof __AIDEN_MOCK_GLOBALS__ === "undefined" ? [] : __AIDEN_MOCK_GLOBALS__;
 for (const name of globals) {
-  if (!(name in window)) Object.defineProperty(window, name, { value: mockProxy(name), configurable: true });
+  if (!(name in window))
+    Object.defineProperty(window, name, { value: mockProxy(name), configurable: true });
 }

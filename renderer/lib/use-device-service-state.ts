@@ -3,7 +3,7 @@
  * floating player. It reads over IPC only while something that needs it is
  * mounted and enabled, and never refreshes, starts, or installs anything.
  */
-import { devicesApi } from "./ipc";
+import { devicesApi } from "./ipc-devices";
 import { createSharedSnapshot } from "./shared-snapshot";
 import type { DeviceServiceState } from "../shared/devices";
 

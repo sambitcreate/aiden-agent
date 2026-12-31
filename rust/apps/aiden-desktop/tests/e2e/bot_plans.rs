@@ -440,7 +440,7 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     assert!(!head.exists(), "an e2e profile must never use the real Keychain");
 }
 
-/// ts: onboarding's Bots tile draws the first Bot's chat and explains plan approvals
+/// ts: Capability Studio's Bots tile draws the first Bot's chat and explains plan approvals
 #[test]
 fn onboardings_bots_tile_draws_the_first_bots_chat_and_explains_plan_approvals() {
     let mut app = AppHarness::launch(Options::default());

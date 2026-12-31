@@ -30,6 +30,7 @@ import { promptSectionDeviceKey } from "../prompt-section-secret.js";
 import { addProtectedAgentConfigRoots } from "../protected-agent-config-paths.js";
 import { isValidCustomAgentName } from "./agent-definition-core.js";
 import { subagentAgentMemoryEnabled } from "./feature-flag.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const SUBAGENT_MEMORY_DIRNAME = "subagent-memory";
 export const SUBAGENT_MEMORY_FILENAME = "MEMORY.md";
@@ -122,7 +123,8 @@ async function readSmallRegularFileNoFollow(
   maxBytes: number,
 ): Promise<string | undefined> {
   const flags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, flags);
@@ -213,9 +215,7 @@ export async function resolveCanonicalMainRepoRoot(
       MAX_GIT_POINTER_BYTES,
     );
     if (!commonDirText) return canonicalRoot;
-    const resolvedCommonDir = await fs.realpath(
-      path.resolve(resolvedGitDir, commonDirText.trim()),
-    );
+    const resolvedCommonDir = await fs.realpath(path.resolve(resolvedGitDir, commonDirText.trim()));
     const commonDirStat = await fs.stat(resolvedCommonDir);
     if (!commonDirStat.isDirectory() || path.basename(resolvedCommonDir) !== ".git") {
       return canonicalRoot;
@@ -273,7 +273,10 @@ export async function assertNoSymlinkSegments(baseDir: string, targetPath: strin
   const rel = path.relative(resolvedBase, resolvedTarget);
   const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
   let cursor = resolvedBase;
-  for (const checkPath of [resolvedBase, ...parts.map((part) => (cursor = path.join(cursor, part)))]) {
+  for (const checkPath of [
+    resolvedBase,
+    ...parts.map((part) => (cursor = path.join(cursor, part))),
+  ]) {
     try {
       const stat = await fs.lstat(checkPath);
       if (stat.isSymbolicLink()) {
@@ -292,11 +295,6 @@ export async function assertNoSymlinkSegments(baseDir: string, targetPath: strin
 export function countSubagentMemoryLines(serialized: string): number {
   if (serialized.length === 0) return 0;
   return serialized.split("\n").length;
-}
-
-export function serializedSubagentMemoryBytes(texts: readonly string[]): number {
-  const serialized = serializeEntries(texts);
-  return Buffer.byteLength(serialized, "utf8");
 }
 
 function entryProblem(text: string): "empty" | "too_long" | "invalid" | "blocked" | null {
@@ -332,7 +330,12 @@ function checkBounds(texts: readonly string[]): string | null {
 
 type RawSubagentMemoryFile =
   | { readonly kind: "missing" }
-  | { readonly kind: "ok"; readonly content: string; readonly bytes: Buffer; readonly mtimeMs: number }
+  | {
+      readonly kind: "ok";
+      readonly content: string;
+      readonly bytes: Buffer;
+      readonly mtimeMs: number;
+    }
   | { readonly kind: "unreadable"; readonly reason: string };
 
 async function readBoundedMemoryFile(
@@ -348,7 +351,8 @@ async function readBoundedMemoryFile(
     };
   }
   const flags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, flags);
@@ -638,8 +642,7 @@ export function createSubagentMemoryStore(
         return {
           ok: false,
           code: "unreadable",
-          error:
-            "This agent's MEMORY.md is unreadable or exceeds limits. Ask the person to inspect or clear it in Settings → Subagents → Agents.",
+          error: `This agent's MEMORY.md is unreadable or exceeds limits. Ask the person to inspect or clear it in ${settingsPathLabel("subagents")}.`,
           texts: [],
           loaded,
         };
@@ -772,7 +775,9 @@ export function createSubagentMemoryStore(
           ok: true,
           changed: existed,
           view: subagentMemoryView(nextLoaded, enabled),
-          ...(loaded.readable && loaded.texts.length > 0 ? { previousTexts: [...loaded.texts] } : {}),
+          ...(loaded.readable && loaded.texts.length > 0
+            ? { previousTexts: [...loaded.texts] }
+            : {}),
         };
       }
 

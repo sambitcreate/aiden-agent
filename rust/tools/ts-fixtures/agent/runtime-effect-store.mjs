@@ -3,25 +3,30 @@
 // after one full foreground operation with a never-replay write and a replay-safe read, so the
 // Rust store proves it reads and rewrites the identical document (profile compatibility).
 //
+// Since v0.74.0 the store is `pi-runtime-effects-v1.sqlite` and this document is the file it imports
+// once. The golden stays as an earlier Aiden wrote it, so it comes from a checkout of v0.73.0 or older;
+// with this repository's own store the script writes nothing.
+//
 // Read-only over main/; writes:
 //   rust/parity/fixtures/agent/runtime/effects/store.json
 //
 // Run from the repository root:
-//   node --import tsx rust/tools/ts-fixtures/agent/runtime-effect-store.mjs
+//   node --import tsx rust/tools/ts-fixtures/agent/runtime-effect-store.mjs --ts-root <checkout> --ts-commit <sha>
 
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { preflight, repoRoot } from "../lib/preflight.mjs";
+import { tsRoot } from "../lib/preflight.mjs";
 import { writeFixture } from "../lib/fixture.mjs";
 
-preflight([]);
+const ts = tsRoot();
 
-const core = await import(pathToFileURL(join(repoRoot, "main/services/pi-runtime-effect-core.ts")).href);
+const core = await import(pathToFileURL(join(ts, "main/services/pi-runtime-effect-core.ts")).href);
 const { PiRuntimeEffectStore } = await import(
-  pathToFileURL(join(repoRoot, "main/services/pi-runtime-effect-store.ts")).href
+  pathToFileURL(join(ts, "main/services/pi-runtime-effect-store.ts")).href
 );
 
 function ownerOf(input) {
@@ -31,6 +36,11 @@ function ownerOf(input) {
     runId: input.runId,
     chatId: input.chatId,
   };
+}
+
+if (existsSync(join(ts, "main/services/sqlite-reclamation.ts"))) {
+  console.log("runtime-effect-store.mjs: this store writes SQLite, nothing generated (see the note above)");
+  process.exit(0);
 }
 
 const directory = await mkdtemp(join(tmpdir(), "aiden-effect-fixture-"));

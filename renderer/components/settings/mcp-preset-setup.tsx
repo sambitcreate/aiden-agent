@@ -7,11 +7,29 @@
 
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Badge, Button, Callout, Dialog, Field, FieldSet, Input, Switch, Text, toast } from "../ui";
+import {
+  Badge,
+  Button,
+  Callout,
+  Dialog,
+  Field,
+  FieldSet,
+  Input,
+  RadioChoiceCard,
+  RadioGroup,
+  SettingsDisclosure,
+  Switch,
+  Text,
+  toast,
+} from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { isConnectorAvailable } from "../../shared/connector-catalog";
+import {
+  isConnectorAvailable,
+  isSelfHostedConnectorUrl,
+  normalizeConnectorUrl,
+} from "../../shared/connector-catalog";
 import { McpSignInControls } from "./mcp-sign-in-controls";
-import { mcpApi } from "../../lib/ipc";
+import { mcpApi } from "../../lib/ipc-settings";
 import { queryKeys } from "../../lib/queries";
 import { mcpPresetCredentialReady } from "../../lib/mcp-preset-state";
 import type { McpPresetState, McpServer } from "../../lib/types";
@@ -27,13 +45,17 @@ export interface PresetSetupDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Extra refresh after a save; server and preset caches are always refreshed. */
   onSaved?: () => Promise<void> | void;
+  /** Called once Connect has saved the connector for good (not a record kept only for sign-in). */
+  onConnected?: () => void;
 }
 
 export function PresetSetupDialog(props: PresetSetupDialogProps) {
   const { preset } = props.state;
-  return preset.transport === "stdio"
-    ? <MacAppSetupDialog {...props} preset={preset} />
-    : <HttpPresetSetupDialog {...props} preset={preset} />;
+  return preset.transport === "stdio" ? (
+    <MacAppSetupDialog {...props} preset={preset} />
+  ) : (
+    <HttpPresetSetupDialog {...props} preset={preset} />
+  );
 }
 
 function HttpPresetSetupDialog({
@@ -43,6 +65,7 @@ function HttpPresetSetupDialog({
   open,
   onOpenChange,
   onSaved,
+  onConnected,
 }: PresetSetupDialogProps & { preset: HttpMcpPreset }) {
   const available = isConnectorAvailable(preset);
   const queryClient = useQueryClient();
@@ -57,9 +80,19 @@ function HttpPresetSetupDialog({
   };
   // A saved record that failed validation (e.g. a tampered origin) is repaired
   // by starting from the official address; valid custom paths are kept.
-  const initialUrl = state.invalidRecord ? preset.url : (server?.url ?? preset.url);
+  const selfHostedOption = preset.selfHosted;
+  const initialSelfHosted = Boolean(
+    selfHostedOption && !state.invalidRecord && isSelfHostedConnectorUrl(preset, server?.url),
+  );
+  const initialCloudUrl =
+    state.invalidRecord || initialSelfHosted ? preset.url : (server?.url ?? preset.url);
+  const initialSelfHostedUrl = initialSelfHosted ? (server?.url ?? "") : "";
   const [name, setName] = React.useState(server?.name ?? preset.name);
-  const [url, setUrl] = React.useState(initialUrl);
+  const [hosting, setHosting] = React.useState<"cloud" | "self-hosted">(
+    initialSelfHosted ? "self-hosted" : "cloud",
+  );
+  const [cloudUrl, setCloudUrl] = React.useState(initialCloudUrl);
+  const [selfHostedUrl, setSelfHostedUrl] = React.useState(initialSelfHostedUrl);
   const [key, setKey] = React.useState("");
   const [hasKey, setHasKey] = React.useState(state.ready);
   const [authorized, setAuthorized] = React.useState(state.ready);
@@ -85,7 +118,9 @@ function HttpPresetSetupDialog({
     if (open) {
       setConnectionError(null);
       setName(server?.name ?? preset.name);
-      setUrl(initialUrl);
+      setHosting(initialSelfHosted ? "self-hosted" : "cloud");
+      setCloudUrl(initialCloudUrl);
+      setSelfHostedUrl(initialSelfHostedUrl);
       setKey("");
       setHasKey(state.ready);
       setAuthorized(state.ready);
@@ -96,13 +131,35 @@ function HttpPresetSetupDialog({
       confirmed.current = false;
       closed.current = false;
     }
-  }, [open, server, preset, initialUrl, state.enabled, state.ready, state.needsSignIn, state.hasSession]);
+  }, [
+    open,
+    server,
+    preset,
+    initialSelfHosted,
+    initialCloudUrl,
+    initialSelfHostedUrl,
+    state.enabled,
+    state.ready,
+    state.needsSignIn,
+    state.hasSession,
+  ]);
+
+  const isSelfHostedMode = Boolean(selfHostedOption && hosting === "self-hosted");
+  const effectiveUrl = isSelfHostedMode
+    ? normalizeConnectorUrl(selfHostedUrl, selfHostedOption?.defaultPath)
+    : cloudUrl.trim() || preset.url;
+  // Stored API keys are bound in main to the exact saved URL; changing the
+  // endpoint requires entering a key for the new address.
+  const hasKeyForDraft = hasKey && (!server || effectiveUrl === server.url);
+  const activeDocsUrl = isSelfHostedMode
+    ? (selfHostedOption?.selfHostedDocsUrl ?? preset.docsUrl)
+    : (selfHostedOption?.cloudDocsUrl ?? preset.docsUrl);
 
   const build = (): McpServer => ({
     id: state.serverId,
     name: name.trim(),
     transport: "http",
-    url: url.trim() || preset.url,
+    url: effectiveUrl,
     oauth: preset.auth.kind === "oauth" ? true : undefined,
     presetId: preset.id,
     enabled,
@@ -113,7 +170,7 @@ function HttpPresetSetupDialog({
 
   const credentialReady = mcpPresetCredentialReady({
     auth: preset.auth,
-    hasStoredKey: hasKey,
+    hasStoredKey: hasKeyForDraft,
     draftKey: key,
     authorized,
   });
@@ -135,8 +192,9 @@ function HttpPresetSetupDialog({
       // Tokens need a saved endpoint. A new preset is stored for sign-in and
       // removed again if the dialog is cancelled; a configured one only takes
       // an address change, never its other unsaved edits.
-      const address = url.trim() || preset.url;
-      const record: McpServer = server && !storedForSignIn.current ? { ...server, url: address } : build();
+      const address = effectiveUrl;
+      const record: McpServer =
+        server && !storedForSignIn.current ? { ...server, url: address } : build();
       if (!server || storedForSignIn.current) {
         signInSavePending.current = true;
         try {
@@ -154,7 +212,10 @@ function HttpPresetSetupDialog({
       setNeedsSignIn(false);
       setHasSession(true);
       await refresh();
-      if (result.connectionError) toast.error(`Signed in to ${preset.name}, but connecting failed: ${result.connectionError}`);
+      if (result.connectionError)
+        toast.error(
+          `Signed in to ${preset.name}, but connecting failed: ${result.connectionError}`,
+        );
       else toast.success(`Authorized — you're signed in to ${preset.name}.`);
     } catch (error) {
       if (!cancelledSignIn.current && !closed.current)
@@ -247,7 +308,9 @@ function HttpPresetSetupDialog({
     setEnabled(nextEnabled);
     setToggling(true);
     try {
-      await mcpApi.save({ ...build(), enabled: nextEnabled });
+      // Only the switch changes: an unsaved address edit (such as a hosting
+      // switch) waits for Save, so it cannot drop the key bound to the saved one.
+      await mcpApi.save({ ...server, enabled: nextEnabled });
       await refresh();
     } catch (error) {
       setEnabled(previous);
@@ -284,25 +347,31 @@ function HttpPresetSetupDialog({
         toggling ||
         !available ||
         !name.trim() ||
-        !url.trim() ||
+        !effectiveUrl ||
         !credentialReady
       }
       onConfirm={async () => {
-        setSaving(true); setConnectionError(null);
+        setSaving(true);
+        setConnectionError(null);
         try {
           await mcpApi.save(build());
           confirmed.current = true;
+          onConnected?.();
           await persistKey();
           await refresh();
           if (enabled) {
             const status = await mcpApi.status(build());
-            if (!status.connected) throw new Error(status.error ?? "Saved, but the connection is not ready. Try connecting again.");
+            if (!status.connected)
+              throw new Error(
+                status.error ?? "Saved, but the connection is not ready. Try connecting again.",
+              );
             toast.success(`Connected — ${status.toolCount} tools available.`);
           }
           onOpenChange(false);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          setConnectionError(message); toast.error(message);
+          setConnectionError(message);
+          toast.error(message);
         } finally {
           setSaving(false);
         }
@@ -343,28 +412,87 @@ function HttpPresetSetupDialog({
           </Field>
         ) : null}
 
-        <details className="relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden">
-          <summary className="px-4 py-3 text-small-strong text-primary">Connection details</summary>
-        <Field label="Name">
-          <Input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={preset.name}
-            autoFocus
-          />
-        </Field>
-        <Field label="Server address" description={preset.local ? "Runs on this device." : "The URL where this MCP server is available."}>
-          <Input
-            value={url}
-            onChange={(e) => {
-              setUrl(e.target.value);
-              if (preset.auth.kind === "oauth") setAuthorized(false);
-            }}
-            placeholder={preset.url}
-          />
-        </Field>
+        {selfHostedOption ? (
+          <Field label="Hosting">
+            <RadioGroup
+              orientation="vertical"
+              aria-label={`${preset.name} hosting`}
+              value={hosting}
+              onValueChange={(value) => {
+                const next = value === "self-hosted" ? "self-hosted" : "cloud";
+                setHosting(next);
+                setConnectionError(null);
+                if (preset.auth.kind === "oauth") setAuthorized(false);
+              }}
+              className="gap-1"
+            >
+              {[
+                {
+                  value: "cloud" as const,
+                  label: selfHostedOption.cloudLabel,
+                  description: selfHostedOption.cloudDescription,
+                },
+                {
+                  value: "self-hosted" as const,
+                  label: selfHostedOption.selfHostedLabel,
+                  description: selfHostedOption.selfHostedDescription,
+                },
+              ].map((option) => (
+                <RadioChoiceCard
+                  key={option.value}
+                  value={option.value}
+                  title={option.label}
+                  description={option.description}
+                  radioProps={{ "aria-label": option.label }}
+                />
+              ))}
+            </RadioGroup>
+          </Field>
+        ) : null}
 
-        </details>
+        {isSelfHostedMode && selfHostedOption ? (
+          <Field label="Server address" description={selfHostedOption.urlDescription}>
+            <Input
+              value={selfHostedUrl}
+              onChange={(e) => {
+                setSelfHostedUrl(e.target.value);
+                setConnectionError(null);
+                if (preset.auth.kind === "oauth") setAuthorized(false);
+              }}
+              placeholder={selfHostedOption.urlPlaceholder}
+              autoComplete="off"
+            />
+          </Field>
+        ) : null}
+
+        <SettingsDisclosure variant="inset" title="Connection details">
+          <Field label="Name">
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={preset.name}
+            />
+          </Field>
+          {!isSelfHostedMode ? (
+            <Field
+              label="Server address"
+              description={
+                preset.local
+                  ? "Runs on this device."
+                  : "The URL where this MCP server is available."
+              }
+            >
+              <Input
+                value={cloudUrl}
+                onChange={(e) => {
+                  setCloudUrl(e.target.value);
+                  if (preset.auth.kind === "oauth") setAuthorized(false);
+                }}
+                placeholder={preset.url}
+              />
+            </Field>
+          ) : null}
+        </SettingsDisclosure>
         {preset.auth.kind === "none" ? (
           <Field
             label="Before you connect"
@@ -381,11 +509,20 @@ function HttpPresetSetupDialog({
           </Field>
         ) : preset.auth.kind === "apiKey" ? (
           <Field
-            label={<span className="inline-flex items-center gap-1.5">{preset.auth.keyLabel}<ServiceAccessHint name={preset.name} /></span>}
+            label={
+              <span className="inline-flex items-center gap-1.5">
+                {isSelfHostedMode
+                  ? (selfHostedOption?.selfHostedKeyLabel ?? preset.auth.keyLabel)
+                  : (selfHostedOption?.cloudKeyLabel ?? preset.auth.keyLabel)}
+                <ServiceAccessHint name={preset.name} />
+              </span>
+            }
             description={
-              hasKey
+              hasKeyForDraft
                 ? "Saved encrypted on this device. Paste a new key to replace it."
-                : "Stored encrypted on this device, never in the app configuration."
+                : hasKey
+                  ? "Enter the API key for this server address. Saving replaces the key stored for the previous address."
+                  : "Stored encrypted on this device, never in the app configuration."
             }
           >
             <div className="flex flex-col gap-1.5">
@@ -393,18 +530,30 @@ function HttpPresetSetupDialog({
                 type="password"
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
-                placeholder={hasKey ? "••••••••  (saved — paste to replace)" : "Paste your API key"}
+                placeholder={
+                  hasKeyForDraft
+                    ? "••••••••  (saved — paste to replace)"
+                    : isSelfHostedMode
+                      ? (selfHostedOption?.selfHostedKeyPlaceholder ?? "Paste your API key")
+                      : (selfHostedOption?.cloudKeyPlaceholder ?? "Paste your API key")
+                }
                 autoComplete="off"
               />
               <a
-                href={preset.auth.keyHelpUrl}
+                href={
+                  isSelfHostedMode && selfHostedOption?.selfHostedKeyHelpUrl
+                    ? selfHostedOption.selfHostedKeyHelpUrl
+                    : preset.auth.keyHelpUrl
+                }
                 target="_blank"
                 rel="noreferrer"
                 className="w-fit text-small text-tertiary underline decoration-separator underline-offset-2 hover:text-secondary"
               >
-                Get a key from {preset.name}
+                {isSelfHostedMode && selfHostedOption?.selfHostedKeyHelpLabel
+                  ? selfHostedOption.selfHostedKeyHelpLabel
+                  : `Get a key from ${preset.name}`}
               </a>
-              {hasKey ? (
+              {hasKeyForDraft ? (
                 <Button
                   size="small"
                   variant="transparent"
@@ -419,7 +568,12 @@ function HttpPresetSetupDialog({
           </Field>
         ) : (
           <Field
-            label={<span className="inline-flex items-center gap-1.5">Authentication<ServiceAccessHint name={preset.name} /></span>}
+            label={
+              <span className="inline-flex items-center gap-1.5">
+                Authentication
+                <ServiceAccessHint name={preset.name} />
+              </span>
+            }
             description={
               authorizing
                 ? "Finish signing in in your browser, or cancel."
@@ -436,7 +590,7 @@ function HttpPresetSetupDialog({
               needsSignIn={needsSignIn}
               hasSession={hasSession}
               signingOut={signingOut}
-              disabled={saving || testing || toggling || !available || !url.trim()}
+              disabled={saving || testing || toggling || !available || !effectiveUrl}
               onAuthorize={() => void handleAuthorize()}
               onCancel={() => void cancelSignIn()}
               onSignOut={() => void handleSignOut()}
@@ -451,21 +605,34 @@ function HttpPresetSetupDialog({
               variant="filled"
               onClick={handleTest}
               disabled={
-                saving || testing || authorizing || toggling || !available || !name.trim() || !credentialReady
+                saving ||
+                testing ||
+                authorizing ||
+                toggling ||
+                !available ||
+                !name.trim() ||
+                !effectiveUrl ||
+                !credentialReady
               }
             >
               {testing ? "Connecting…" : "Test connection"}
             </Button>
-            {credentialReady && preset.auth.kind !== "none" ? <Badge>Credentials saved</Badge> : null}
+            {credentialReady && preset.auth.kind !== "none" ? (
+              <Badge>Credentials saved</Badge>
+            ) : null}
           </div>
         </Field>
       </FieldSet>
 
-      {connectionError ? <Text as="p" variant="small" color="red" role="alert" className="mt-3">{connectionError}</Text> : null}
+      {connectionError ? (
+        <Text as="p" variant="small" color="red" role="alert" className="mt-3">
+          {connectionError}
+        </Text>
+      ) : null}
       <Text variant="small" color="tertiary" className="mt-2 block">
         Learn more in the{" "}
         <a
-          href={preset.docsUrl}
+          href={activeDocsUrl}
           target="_blank"
           rel="noreferrer"
           className="underline decoration-separator underline-offset-2 hover:text-secondary"
@@ -482,7 +649,8 @@ function HttpPresetSetupDialog({
 function ServiceAccessHint({ name }: { name: string }) {
   return (
     <InfoHint topic={`what ${name} receives`}>
-      {name} receives the requests made with its tools. Review its account permissions when you sign in.
+      {name} receives the requests made with its tools. Review its account permissions when you sign
+      in.
     </InfoHint>
   );
 }

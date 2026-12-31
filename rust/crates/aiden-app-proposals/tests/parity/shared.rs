@@ -1,10 +1,13 @@
 //! `renderer/shared/app-proposals.ts`: digests, address inspection, scrubbing and message refs.
+//!
+//! port-of: main/services/app-proposals/service.test.ts
 
 use aiden_app_proposals::*;
 use aiden_json::{Value, json};
 use base64::Engine as _;
 use pretty_assertions::assert_eq;
 
+/// ts: URL credential smuggling detection and secret scrubbing catch inline tokens and base64
 #[test]
 fn url_credential_smuggling_detection_and_secret_scrubbing_catch_inline_tokens_and_base64() {
     let found = inspect_url_for_credentials(

@@ -10,8 +10,20 @@
 import * as React from "react";
 import { Button } from "../components/ui";
 import { driftKey } from "../shared/design-canvas/code-drift";
-import { DRIFT_FIELDS, GROUP_FIELDS, splitSuffixes, uniqueNames } from "../shared/design-canvas/split-names";
-import { offScaleKey, type ConsistencyDrift, type ConsistencyResults, type OffScaleExample, type OffScaleGroup, type SkippedReason } from "../shared/design-canvas/consistency";
+import {
+  DRIFT_FIELDS,
+  GROUP_FIELDS,
+  splitSuffixes,
+  uniqueNames,
+} from "../shared/design-canvas/split-names";
+import {
+  offScaleKey,
+  type ConsistencyDrift,
+  type ConsistencyResults,
+  type OffScaleExample,
+  type OffScaleGroup,
+  type SkippedReason,
+} from "../shared/design-canvas/consistency";
 import { tokenColorToHex, type ScanProperty } from "../shared/design-canvas/design-tokens";
 
 export type DesignConsistencyPanelProps = {
@@ -63,17 +75,29 @@ const groupWords = (group: OffScaleGroup) => `${group.value} ${PROPERTY_WORDS[gr
 /** The tab's fixed button names, which no row's action may take. */
 const FIXED_ACTIONS = ["Check again", "Check this page", "Checking…", "Fix all with Aiden"];
 
-export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onShow, onDrift, onFixAll, onAddGroup }: DesignConsistencyPanelProps) {
+export function DesignConsistencyPanel({
+  results,
+  running,
+  titleOf,
+  onCheck,
+  onShow,
+  onDrift,
+  onFixAll,
+  onAddGroup,
+}: DesignConsistencyPanelProps) {
   const found = results ? results.groups.length + results.drifts.length : 0;
   const offScaleId = React.useId();
   // Split rows (S280, S281, S284) add the fields of their key that differ
   // from the rows sharing their name; then every action's rendered name is
   // made unique (S286), in the order the rows show.
   const drifts = results?.drifts ?? [];
-  const groups = PROPERTY_GROUPS.flatMap(({ properties }) => (results?.groups ?? []).filter((group) => properties.includes(group.property)));
+  const groups = PROPERTY_GROUPS.flatMap(({ properties }) =>
+    (results?.groups ?? []).filter((group) => properties.includes(group.property)),
+  );
   const driftSuffixes = splitSuffixes(drifts, (drift) => drift.token, DRIFT_FIELDS);
   const groupSuffixes = splitSuffixes(groups, groupWords, GROUP_FIELDS);
-  const named = (name: string, words: readonly string[]) => (words.length > 0 ? `${name} (${words.join(", ")})` : name);
+  const named = (name: string, words: readonly string[]) =>
+    words.length > 0 ? `${name} (${words.join(", ")})` : name;
   const actions: string[] = [];
   const at = (name: string) => actions.push(name) - 1;
   const driftActions = drifts.map((drift, index) => {
@@ -83,13 +107,19 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
   const groupActions = new Map(
     groups.map((group, index) => {
       const what = named(groupWords(group), groupSuffixes[index]!);
-      const show = group.examples[0] ? at(`Show ${what} on ${titleOf(group.examples[0].frameId)}`) : undefined;
+      const show = group.examples[0]
+        ? at(`Show ${what} on ${titleOf(group.examples[0].frameId)}`)
+        : undefined;
       return [group, { show, add: at(`Add to chat: ${what}`) }] as const;
     }),
   );
   const actionNames = uniqueNames(actions, FIXED_ACTIONS);
   return (
-    <section aria-label="Consistency checks" aria-busy={running || undefined} className="flex flex-col gap-4 py-1">
+    <section
+      aria-label="Consistency checks"
+      aria-busy={running || undefined}
+      className="flex flex-col gap-4 py-1"
+    >
       {results ? (
         <div className="flex flex-col gap-2">
           <p className="text-small text-secondary">
@@ -100,7 +130,11 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                 : `${plural(results.groups.length, "off-scale value", "off-scale values")} and ${plural(results.drifts.length, "drift", "drifts")} on ${plural(results.checked, "frame", "frames")}.`}
           </p>
           {results.sources ? <p className="text-small text-tertiary">{results.sources}</p> : null}
-          {results.truncated ? <p className="text-small text-tertiary">Some frames had more than the check reads; the rest weren't checked.</p> : null}
+          {results.truncated ? (
+            <p className="text-small text-tertiary">
+              Some frames had more than the check reads; the rest weren't checked.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <CheckButton running={running} label="Check again" onCheck={onCheck} />
             {found > 0 ? (
@@ -113,7 +147,8 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
       ) : (
         <div className="flex flex-col items-start gap-3 px-1 py-4">
           <p className="text-small text-secondary">
-            Check this page&apos;s live app frames against DESIGN.md and the app&apos;s own scale: values off the scale, and CSS variables that disagree with DESIGN.md.
+            Check this page&apos;s live app frames against DESIGN.md and the app&apos;s own scale:
+            values off the scale, and CSS variables that disagree with DESIGN.md.
           </p>
           <CheckButton running={running} label="Check this page" onCheck={onCheck} />
         </div>
@@ -123,8 +158,12 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
           {results.drifts.map((drift, index) => (
             <Row key={`${drift.appRoot}\u0000${driftKey(drift)}`}>
               <span className="flex min-w-0 items-baseline gap-1.5">
-                <span className="min-w-0 break-all font-mono text-small text-primary">{drift.token}</span>
-                <span className="shrink-0 rounded-pill bg-status-warning-surface px-1.5 text-mini text-status-warning">Drift</span>
+                <span className="min-w-0 break-all font-mono text-small text-primary">
+                  {drift.token}
+                </span>
+                <span className="shrink-0 rounded-pill bg-status-warning-surface px-1.5 text-mini text-status-warning">
+                  Drift
+                </span>
               </span>
               <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-small text-secondary">
                 <Value text={drift.designValue} />
@@ -134,10 +173,20 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                 <span className="min-w-0 break-all text-tertiary">{drift.cssVar}</span>
               </span>
               <Actions>
-                <Button variant="muted" size="small" aria-label={actionNames[driftActions[index]!.code]} onClick={() => onDrift(drift, "code")}>
+                <Button
+                  variant="muted"
+                  size="small"
+                  aria-label={actionNames[driftActions[index]!.code]}
+                  onClick={() => onDrift(drift, "code")}
+                >
                   Update code
                 </Button>
-                <Button variant="muted" size="small" aria-label={actionNames[driftActions[index]!.designMd]} onClick={() => onDrift(drift, "design-md")}>
+                <Button
+                  variant="muted"
+                  size="small"
+                  aria-label={actionNames[driftActions[index]!.designMd]}
+                  onClick={() => onDrift(drift, "design-md")}
+                >
                   Update DESIGN.md
                 </Button>
               </Actions>
@@ -160,7 +209,11 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                     <Row key={offScaleKey(group)}>
                       <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-small text-primary">
                         <Value text={group.value} />
-                        {properties.length > 1 ? <span className="font-sans text-tertiary">{PROPERTY_WORDS[group.property]}</span> : null}
+                        {properties.length > 1 ? (
+                          <span className="font-sans text-tertiary">
+                            {PROPERTY_WORDS[group.property]}
+                          </span>
+                        ) : null}
                         <span className="font-sans text-secondary">{`used ${group.count}×`}</span>
                       </span>
                       {group.nearest ? (
@@ -168,11 +221,21 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                       ) : null}
                       <Actions>
                         {group.examples[0] ? (
-                          <Button variant="muted" size="small" aria-label={actionNames[groupActions.get(group)!.show!]} onClick={() => onShow(group.examples[0]!, group)}>
+                          <Button
+                            variant="muted"
+                            size="small"
+                            aria-label={actionNames[groupActions.get(group)!.show!]}
+                            onClick={() => onShow(group.examples[0]!, group)}
+                          >
                             Show
                           </Button>
                         ) : null}
-                        <Button variant="muted" size="small" aria-label={actionNames[groupActions.get(group)!.add]} onClick={() => onAddGroup(group)}>
+                        <Button
+                          variant="muted"
+                          size="small"
+                          aria-label={actionNames[groupActions.get(group)!.add]}
+                          onClick={() => onAddGroup(group)}
+                        >
                           Add to chat
                         </Button>
                       </Actions>
@@ -194,7 +257,9 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
           {results.skipped.map((frame) => (
             <Row key={frame.frameId} inline>
               <span className="min-w-0 flex-1 truncate text-small text-primary">{frame.title}</span>
-              <span className="shrink-0 text-small text-secondary">{REASON_WORDS[frame.reason]}</span>
+              <span className="shrink-0 text-small text-secondary">
+                {REASON_WORDS[frame.reason]}
+              </span>
             </Row>
           ))}
         </Group>
@@ -203,21 +268,48 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
   );
 }
 
-function CheckButton({ running, label, onCheck }: { running: boolean; label: string; onCheck(): void }) {
+function CheckButton({
+  running,
+  label,
+  onCheck,
+}: {
+  running: boolean;
+  label: string;
+  onCheck(): void;
+}) {
   return (
-    <Button variant="muted" size="small" aria-disabled={running || undefined} className={running ? "opacity-60" : undefined} onClick={() => (running ? undefined : onCheck())}>
+    <Button
+      variant="muted"
+      size="small"
+      aria-disabled={running || undefined}
+      className={running ? "opacity-60" : undefined}
+      onClick={() => (running ? undefined : onCheck())}
+    >
       {running ? "Checking…" : label}
     </Button>
   );
 }
 
 /** A titled grouped surface, rows separated by inset lines. */
-function Group({ title, level = 3, children }: { title: string; level?: 3 | 4; children: React.ReactNode }) {
+function Group({
+  title,
+  level = 3,
+  children,
+}: {
+  title: string;
+  level?: 3 | 4;
+  children: React.ReactNode;
+}) {
   const id = React.useId();
   const Heading = level === 3 ? "h3" : "h4";
   return (
     <section aria-labelledby={id} className="flex flex-col gap-1.5">
-      <Heading id={id} className={level === 3 ? "px-1 text-small-strong text-secondary" : "px-1 text-small text-tertiary"}>
+      <Heading
+        id={id}
+        className={
+          level === 3 ? "px-1 text-small-strong text-secondary" : "px-1 text-small text-tertiary"
+        }
+      >
         {title}
       </Heading>
       <ul className="flex flex-col rounded-card bg-well">{children}</ul>
@@ -257,7 +349,12 @@ function Value({ text }: { text: string }) {
     <span className="inline-flex min-w-0 items-center gap-1">
       {/* The inset hairline keeps a colour close to the card's own visible. */}
       {hex ? (
-        <span aria-hidden data-swatch="" className="inline-block size-3 shrink-0 rounded-[3px] shadow-[inset_0_0_0_1px_var(--border-separator)]" style={{ background: hex }} />
+        <span
+          aria-hidden
+          data-swatch=""
+          className="inline-block size-3 shrink-0 rounded-[3px] shadow-[inset_0_0_0_1px_var(--border-separator)]"
+          style={{ background: hex }}
+        />
       ) : null}
       <span className="min-w-0 truncate">{text}</span>
     </span>

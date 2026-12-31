@@ -1,5 +1,7 @@
 //! Pure magnetic turn-card deck model, scrubber dot windowing, inertia-aware wheel stepping,
 //! and cross-card `⌘F` search (`renderer/lib/turn-deck.ts`, `origin/main` `#1128`).
+//!
+//! port-of: renderer/lib/turn-deck.test.ts
 
 use std::collections::BTreeSet;
 
@@ -583,6 +585,7 @@ mod tests {
         .expect("valid ChatMessage")
     }
 
+    /// ts: keeps live prompt and mid-run steer grouping identical via advanceTurnDeckLiveGrouping
     #[test]
     fn groups_turns_with_steered_messages_and_live_run() {
         let messages = vec![
@@ -611,6 +614,7 @@ mod tests {
         assert!(!idle_cards[2].is_live);
     }
 
+    /// ts: shows all dots when within cap and slides a bounded window for long chats
     #[test]
     fn dot_window_centers_around_active_index() {
         let small = compute_visible_dot_window(4, 2, 11);
@@ -629,6 +633,7 @@ mod tests {
         assert!(end.has_earlier && !end.has_later);
     }
 
+    /// ts: ignores horizontal scroll gestures so OutcomeShelf scrolls freely
     #[test]
     fn wheel_state_machine_absorbs_trackpad_momentum_and_steps_discrete_wheel() {
         let g0 = WheelGestureState::default();
@@ -719,6 +724,7 @@ mod tests {
         assert!(matches!(d2, WheelTurnDecision::Step { delta: 1, .. }));
     }
 
+    /// ts: finds matches across all turns including visual titles without mounting off-screen cards
     #[test]
     fn find_turn_card_matches_scans_all_cards_including_live_text() {
         let messages = vec![

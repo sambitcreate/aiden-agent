@@ -20,8 +20,21 @@ const LOCK_CAP = 64 * 1024 * 1024;
 const PACKAGE_JSON_CAP = 512 * 1024;
 const MAX_FILE_NAME = 200;
 
-const RC_FILES = [".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "bunfig.toml"] as const;
-const LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"] as const;
+const RC_FILES = [
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  "pnpm-workspace.yaml",
+  ".pnpmfile.cjs",
+  "bunfig.toml",
+] as const;
+const LOCKFILES = [
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+] as const;
 const CONFIG_EXTS = ["js", "mjs", "cjs", "ts", "mts", "cts"] as const;
 const APP_VITE_CONFIG_BASES = ["vite.config", "postcss.config", "tailwind.config"] as const;
 const BUNDLED_VITE_CONFIG_BASES = ["postcss.config", "tailwind.config"] as const;
@@ -91,9 +104,13 @@ async function readSurface(
 ): Promise<BoardSurfaceRead> {
   const runtime = options.runtime ?? "app-vite";
   const realRoot = await realpath(workspaceRoot);
-  const relName = (absolute: string) => path.relative(realRoot, absolute).split(path.sep).join("/") || ".";
-  const appDir = await realpath(appRoot === "." ? realRoot : path.join(realRoot, ...appRoot.split("/")));
-  if (!isPathInside(realRoot, appDir)) throw new Refused({ problem: "launch-file-unreadable", file: appRoot });
+  const relName = (absolute: string) =>
+    path.relative(realRoot, absolute).split(path.sep).join("/") || ".";
+  const appDir = await realpath(
+    appRoot === "." ? realRoot : path.join(realRoot, ...appRoot.split("/")),
+  );
+  if (!isPathInside(realRoot, appDir))
+    throw new Refused({ problem: "launch-file-unreadable", file: appRoot });
 
   const entries: Array<[string, string]> = [];
   const launchFiles: string[] = [];
@@ -104,7 +121,8 @@ async function readSurface(
     if (seen.has(absolute)) return;
     seen.add(absolute);
     const result = await hashBounded(absolute, cap);
-    if ("unreadable" in result) throw new Refused({ problem: "launch-file-unreadable", file: name });
+    if ("unreadable" in result)
+      throw new Refused({ problem: "launch-file-unreadable", file: name });
     const value = "hash" in result ? result.hash : "missing";
     entries.push([name, value]);
     if (listed && value !== "missing" && !name.startsWith("..")) launchFiles.push(name);
@@ -113,7 +131,8 @@ async function readSurface(
   // App package.json (required)
   const appPkgPath = path.join(appDir, "package.json");
   const pkgText = await readBounded(appPkgPath, PACKAGE_JSON_CAP);
-  if (pkgText === null) throw new Refused({ problem: "launch-file-unreadable", file: relName(appPkgPath) });
+  if (pkgText === null)
+    throw new Refused({ problem: "launch-file-unreadable", file: relName(appPkgPath) });
   const appPkg = parsePackageJson(pkgText);
   await hashFile(appPkgPath, PACKAGE_JSON_CAP, false);
 
@@ -121,19 +140,26 @@ async function readSurface(
   const dirsToCheck: string[] = [];
   for (let current = appDir; ; current = path.dirname(current)) {
     dirsToCheck.push(current);
-    if (current === realRoot || !isPathInside(realRoot, current) || path.dirname(current) === current) break;
+    if (
+      current === realRoot ||
+      !isPathInside(realRoot, current) ||
+      path.dirname(current) === current
+    )
+      break;
   }
   for (const dir of dirsToCheck) {
     if (dir !== appDir) {
       const rootPkg = path.join(dir, "package.json");
       const res = await hashBounded(rootPkg, PACKAGE_JSON_CAP);
-      if ("unreadable" in res) throw new Refused({ problem: "launch-file-unreadable", file: relName(rootPkg) });
+      if ("unreadable" in res)
+        throw new Refused({ problem: "launch-file-unreadable", file: relName(rootPkg) });
       if ("hash" in res) entries.push([relName(rootPkg), res.hash]);
     }
     for (const lock of LOCKFILES) {
       const abs = path.join(dir, lock);
       const res = await hashBounded(abs, LOCK_CAP);
-      if ("unreadable" in res) throw new Refused({ problem: "launch-file-unreadable", file: relName(abs) });
+      if ("unreadable" in res)
+        throw new Refused({ problem: "launch-file-unreadable", file: relName(abs) });
       if ("hash" in res) entries.push([relName(abs), res.hash]);
     }
     for (const rc of RC_FILES) {
@@ -142,7 +168,8 @@ async function readSurface(
   }
 
   // Board config files in appDir (and workspaceRoot tsconfig/tailwind/postcss when nested)
-  const configFiles = runtime === "bundled-vite" ? BUNDLED_VITE_BOARD_CONFIG_FILES : APP_VITE_BOARD_CONFIG_FILES;
+  const configFiles =
+    runtime === "bundled-vite" ? BUNDLED_VITE_BOARD_CONFIG_FILES : APP_VITE_BOARD_CONFIG_FILES;
   for (const name of configFiles) {
     const abs = path.join(appDir, name);
     const res = await hashBounded(abs, RC_CAP);

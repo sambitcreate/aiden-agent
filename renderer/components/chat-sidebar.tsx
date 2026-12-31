@@ -15,7 +15,12 @@ import { startedByLabel, type ChatLeadNames } from "../lib/chat-lineage";
 // Inbox (Beta) views, route-driven selection, and workspace/chat actions.
 
 import * as React from "react";
-import { workspaceDisplayName, workspaceSecondaryLabel, type WorkspacePathPreferences } from "../lib/workspace-path-display";
+import {
+  workspaceDisplayName,
+  workspaceDisplayNameMap,
+  workspaceSecondaryLabel,
+  type WorkspacePathPreferences,
+} from "../lib/workspace-path-display";
 import { WorkspacePathLabel } from "./workspace-path-label";
 import {
   indexWorkspacesById,
@@ -25,32 +30,23 @@ import {
 } from "../lib/no-workspace";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
-  discardRefusedDesignCanvas,
   getRefusedDesignCanvasVersion,
-  hasRefusedDesignCanvas,
   subscribeRefusedDesignCanvas,
 } from "../design/design-refused-store";
 import { useWorkspacePathPreferences } from "../lib/use-workspace-path-preferences";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge, Button, EmptyState } from "./ui-core";
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui-overlays";
 import {
-  AlertDialog,
-  Badge,
-  Button,
-  Dialog,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  EmptyState,
-  Input,
   Sidebar,
   SidebarFooter,
   SidebarList,
   SidebarListGroup,
   SidebarListItem,
   SplitView,
-  Text,
-  toast,
-} from "./ui";
+} from "./ui-split-view";
+import { toast } from "./ui-toast";
 import { Progress } from "./ui-primitives";
 import {
   ChevronLeft,
@@ -64,7 +60,8 @@ import {
   UserRound,
 } from "lucide-react";
 import { SidebarPrimaryNav } from "./sidebar-primary-nav";
-import { appUpdatesApi, chatsApi, gitApi, peerHostsApi, workspacesApi } from "../lib/ipc";
+import { appUpdatesApi, chatsApi, workspacesApi } from "../lib/ipc";
+import { peerHostsApi } from "../lib/ipc-remote";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
 import {
   CHAT_TITLE_FADE_OUT_MS,
@@ -78,33 +75,39 @@ import {
   sidebarChatNavigationTargets,
 } from "../lib/sidebar-chat-shortcuts";
 import { useHeldModifierReveal } from "../lib/use-held-modifier-reveal";
+import { queryKeys, useAllRegularChats, useSidebarChatPullRequests } from "../lib/queries";
+import { useBots } from "../lib/queries-bots";
+import { useFoundationModelsConnection } from "../lib/queries-settings";
 import {
-  queryKeys,
-  useAllRegularChats,
-  useBots,
-  useFoundationModelsConnection,
-  useScheduledTasks,
-  useSidebarChatPullRequests,
-} from "../lib/queries";
-import { chatDeleteTaskNote } from "./chat-task-chips";
-import { MAX_SIDEBAR_PULL_REQUEST_CHATS } from "../shared/chat-pull-requests";
+  MAX_SIDEBAR_PULL_REQUEST_CHATS,
+  type ChatSidebarPullRequests,
+} from "../shared/chat-pull-requests";
 import type { ChatTriageEntry } from "../shared/chat-triage";
-import { localComputerNoun } from "../shared/computer-noun";
 import { useActiveWorkspace } from "../lib/workspace-context";
-import { useEnvironmentPanelCore } from "./environment-panel";
+import { useEnvironmentActions, useEnvironmentGuards } from "./environment-panel";
 import type { ChatMeta, Workspace } from "../lib/types";
-import { useCommandHandler, useCommandSystem } from "../lib/command-system";
+import { useCommandActions, useCommandHandler } from "../lib/command-system";
 import type { CommandId } from "../shared/keybindings";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
-import { removeDeletedChatFromCache } from "../lib/chat-deletion-cache";
 import { useAppUpdateSnapshot } from "../lib/use-app-update-snapshot";
 import { usePresence } from "../lib/use-presence";
 import { updateRestartError, type AppUpdateSnapshot } from "../shared/app-update";
 import { useChatActivityState, useChatReadMarkers } from "../lib/use-chat-activity";
 import { chatRowStateFor } from "../lib/chat-activity";
-import { isChatUnread } from "../shared/chat-row-state";
-import { CHAT_ROW_INBOX_ACTIONS, ChatRow, type ChatRowInbox, type ChatRowMenu } from "./sidebar/chat-row";
-import { InboxView, type InboxRowContext, type InboxViewHandle } from "./sidebar/inbox-view";
+import { isChatUnread, type ChatRowState } from "../shared/chat-row-state";
+import {
+  CHAT_ROW_INBOX_ACTIONS,
+  ChatRow,
+  type ChatRowInbox,
+  type ChatRowMenu,
+} from "./sidebar/chat-row";
+import type { InboxRowContext, InboxViewHandle } from "./sidebar/inbox-view";
+import type {
+  RemoteRenameTarget,
+  SidebarModalCommand,
+  SidebarModalsContext,
+  SidebarModalsHandle,
+} from "./sidebar/sidebar-modals";
 import {
   botInboxRows,
   botInboxKey,
@@ -129,22 +132,45 @@ import { useInboxTriage, type InboxTriageRow } from "../lib/use-inbox-triage";
 import { inboxTriageOffer, settledInboxReads, withInboxReadsPending } from "../lib/inbox-triage";
 import { userFacingErrorMessage } from "../lib/ipc-error";
 import { environmentWorkBlockedReason } from "../lib/history-navigation";
-import { RemoteHostAdapter, remoteHostCapabilities } from "../lib/hosts/remote-host-adapter";
-import { isRevisionConflict, type HostChatCapability } from "../lib/hosts/host-chat-adapter";
+import { remoteHostCapabilities } from "../lib/hosts/remote-host-capabilities";
+import type { HostChatCapability } from "../lib/hosts/host-chat-adapter";
 import { ChatRowContextGlyphs } from "./chat-row-context";
 import { sidebarPullRequestChatIds } from "../lib/chat-row-context";
 import { RemoteConnectionPopover } from "./remote-connection-popover";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { botChatPath, botListLocation, botRouteBotId, hostBotChatRouteKey, sidebarShowsBotList } from "../lib/bot-routes";
+import {
+  botChatPath,
+  botListLocation,
+  botRouteBotId,
+  hostBotChatRouteKey,
+  sidebarShowsBotList,
+} from "../lib/bot-routes";
 import { useRemoteBots } from "../main/remote-bots";
-import { rovingItems, useRovingRows } from "../lib/roving-rows";
+import { useRovingRows } from "../lib/roving-rows";
 import { useRowSelection } from "../lib/use-row-selection";
-import { focusAfterRemoval } from "../lib/focus-recovery";
-import { bulkFailureMessage, runInOrder } from "../lib/bulk-delete";
 import { SelectionBar } from "./sidebar/selection-bar";
-import { BotSidebar } from "../main/bots/bot-sidebar";
 import { useBotRows } from "../main/bots/bot-sidebar-rows";
-import { botSidebarPreferenceActions, useBotSidebarPreferencesWhen } from "../main/bots/use-bot-sidebar-preferences";
+
+let botSidebarModulePromise: Promise<typeof import("../main/bots/bot-sidebar")> | null = null;
+export function preloadBotSidebar(): Promise<void> {
+  botSidebarModulePromise ??= import("../main/bots/bot-sidebar");
+  return botSidebarModulePromise.then(() => undefined);
+}
+const LazyBotSidebar = React.lazy(() =>
+  (botSidebarModulePromise ??= import("../main/bots/bot-sidebar")).then((module) => ({
+    default: module.BotSidebar,
+  })),
+);
+const LazyInboxView = React.lazy(() =>
+  import("./sidebar/inbox-view").then((module) => ({ default: module.InboxView })),
+);
+const LazySidebarModals = React.lazy(() =>
+  import("./sidebar/sidebar-modals").then((module) => ({ default: module.SidebarModals })),
+);
+import {
+  botSidebarPreferenceActions,
+  useBotSidebarPreferencesWhen,
+} from "../main/bots/use-bot-sidebar-preferences";
 import { isBotUnread } from "../lib/bot-sidebar-preferences";
 import { AvatarFace } from "./bot-avatar";
 import {
@@ -167,6 +193,7 @@ import {
   visibleProjectChats,
   type SidebarChatSort,
   type SidebarMachineFilter,
+  type SidebarOrganization,
   type SidebarProjectGroup,
   type SidebarProjectGrouping,
   type SidebarPreferences,
@@ -198,16 +225,25 @@ import {
   usePeerHostSidebar,
   type PeerHostSidebarData,
 } from "../lib/hosts/use-peer-host-sidebar";
-import {
-  MachineBadges,
-  MachineFilterChip,
-  RemoteHostStatusList,
-} from "./sidebar-remote";
+import { MachineBadges, MachineFilterChip, RemoteHostStatusList } from "./sidebar-remote";
 
 const AIDEN_MARK_URL = new URL("../../resources/app-icon.png", import.meta.url).href;
 const COLLAPSED_WORKSPACE_CHAT_LIMIT = 4;
 const NO_REMOTE_CAPABILITIES: ReadonlySet<HostChatCapability> = new Set();
 const MARK_READ_FAILED = "Aiden could not mark that chat read.";
+const EMPTY_PULL_REQUESTS: Record<string, ChatSidebarPullRequests> = {};
+const EMPTY_COMBINED_SIDEBAR = {
+  projects: [] as SidebarProjectEntry<LocalSidebarProject>[],
+  chats: [] as (LocalSidebarChat | RemoteSidebarChat)[],
+};
+const EMPTY_ORGANIZED_SIDEBAR: SidebarOrganization<
+  SidebarProjectEntry<LocalSidebarProject>,
+  LocalSidebarChat | RemoteSidebarChat
+> = {
+  projectGroups: [],
+  projectOrder: [],
+  chatSections: [],
+};
 
 interface ChatSidebarProps {
   activeChatId: string | undefined;
@@ -241,21 +277,19 @@ type SyncedSidebarField =
   | "machineFilter"
   | "projectGrouping";
 
-/**
- * The remote chat a rename dialog is for. It names the chat, not a revision:
- * the host moves the revision on every write (a Working chat moves it often),
- * so the rename reads it from the newest feed row when it is saved.
- */
-interface RemoteRenameTarget {
-  hostId: string;
-  chatId: string;
-  hostLabel: string;
-}
-
-function workspaceAccessibleName(workspace: Workspace, preferences: WorkspacePathPreferences, workspaces: readonly Workspace[]): string {
+function workspaceAccessibleName(
+  workspace: Workspace,
+  preferences: WorkspacePathPreferences,
+  workspaces: readonly Workspace[],
+): string {
   // The Chats group stands for every hidden No workspace folder; its own folder is no name for it.
   if (isNoWorkspace(workspace)) return NO_WORKSPACE_GROUP_LABEL;
-  return [workspaceDisplayName(workspace, workspaces), workspaceSecondaryLabel(workspace, preferences)].filter(Boolean).join(", ");
+  return [
+    workspaceDisplayName(workspace, workspaces),
+    workspaceSecondaryLabel(workspace, preferences),
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 function updateBannerKey(snapshot: AppUpdateSnapshot): string | null {
@@ -402,7 +436,12 @@ function UpdateReadyBanner({ blockedReason }: { blockedReason?: string }) {
             disabled={!open || retrying}
             onClick={() => void retry()}
           >
-            {retrying ? <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+            {retrying ? (
+              <Loader2
+                className="motion-safe:animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : null}
             {retrying ? "Retrying…" : "Try again"}
           </Button>
         ) : displayedSnapshot.status === "ready" ? (
@@ -415,7 +454,10 @@ function UpdateReadyBanner({ blockedReason }: { blockedReason?: string }) {
           >
             {restarting ? (
               <>
-                <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <Loader2
+                  className="motion-safe:animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 Restarting…
               </>
             ) : (
@@ -460,6 +502,573 @@ function remoteTriageRow(chat: RemoteSidebarChat): InboxTriageRow {
   return { key: chat.key, hostId: chat.hostId, chatId: chat.chatId, reported: chat.triage ?? null };
 }
 
+function buildInboxRowParts(
+  entry: InboxEntry,
+  context: InboxRowContext,
+  markRead: () => void,
+  hasHosts: boolean,
+  remoteCapabilities?: ReadonlySet<HostChatCapability>,
+): ChatRowInbox {
+  const remoteCanMarkRead =
+    entry.source.kind === "remote" && (remoteCapabilities?.has("markRead") ?? false);
+  // A dimmed row (held after it left, or its host offline) offers no action.
+  const action = context.dimmed
+    ? null
+    : inboxRowAction(entry, context.section, context.status, remoteCanMarkRead);
+  return {
+    meta: hasHosts ? `${entry.project} · ${entry.hostLabel}` : entry.project,
+    status: context.status,
+    ...(context.description ? { description: context.description } : {}),
+    unread: entry.signals.unread && !entry.signals.isOpen,
+    dimmed: context.dimmed,
+    ...(action
+      ? {
+          action: {
+            kind: action,
+            onSelect: () => {
+              context.touch();
+              markRead();
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+function buildInboxTriageItems(
+  parts: Parameters<ChatRowMenu>,
+  entry: InboxEntry,
+  context: InboxRowContext,
+  row: InboxTriageRow,
+  disabled: boolean,
+  markRead: (() => Promise<void>) | null,
+  triageAct: SidebarRowDispatch["triageAct"],
+) {
+  const offered = inboxTriageOffer(entry.signals, Date.now());
+  const offer = offered.alsoMarkRead && !markRead ? { ...offered, doneAndSnooze: false } : offered;
+  return inboxTriageMenuItems(parts, {
+    pinned: entry.signals.pinnedAt !== undefined,
+    offer,
+    disabled,
+    onAct: (kind, until) => {
+      context.touch();
+      const readAfter =
+        offer.alsoMarkRead && markRead && (kind === "done" || kind === "snooze") ? markRead : null;
+      // The output the row shows: a read sent with the action covers it, and Undo knows whether an older Done still held.
+      const { lastAssistantAt, lastAssistantMessageId } = entry.signals;
+      const target = { ...row, readThrough: { lastAssistantAt, lastAssistantMessageId } };
+      void triageAct(kind, [target], until, readAfter ? { markRead: readAfter } : undefined);
+    },
+  });
+}
+
+interface SidebarRowDispatch {
+  openChat: (chat: ChatMeta) => void;
+  prefetchChat: (chatId: string) => void;
+  openRemoteChat: (chat: RemoteSidebarChat) => void;
+  openBotChat: (botId: string) => void;
+  openHostBot: (hostId: string, botId: string) => void;
+  renameWithApple: (chat: ChatMeta) => void;
+  markLocalChatRead: (chat: ChatMeta) => void;
+  markLocalChatReadForTriage: (chat: ChatMeta) => Promise<void>;
+  markRemoteChatRead: (chat: RemoteSidebarChat) => void;
+  sendRemoteChatRead: (chat: RemoteSidebarChat) => Promise<void>;
+  markBotReplySeen: (botId: string, lastReplyAt: number | null) => void;
+  triageAct: ReturnType<typeof useInboxTriage>["act"];
+  openRename: (chat: ChatMeta) => void;
+  openRemoteRename: (target: RemoteRenameTarget, initialTitle: string) => void;
+  openDelete: (chat: ChatMeta) => void;
+}
+
+const LocalSidebarChatRow = React.memo(function LocalSidebarChatRow({
+  chat,
+  selected,
+  rowState,
+  unread,
+  indented,
+  liveContext,
+  workspace,
+  pullRequests,
+  pullRequestsKnown,
+  forkedFrom,
+  startedByChat,
+  shortcutHint,
+  shortcutsRevealed,
+  ariaKeyShortcuts,
+  renamingWithApple,
+  anyRenamingWithApple,
+  showAppleRename,
+  appleRenameReady,
+  foundationModelsLoading,
+  appleRenameDetail,
+  titleRevealVersion,
+  titleRevealPreviousTitle,
+  selectId,
+  inSelection,
+  inboxEntry,
+  inboxContext,
+  hasHosts,
+  dispatchRef,
+  onMenuOpen,
+}: {
+  chat: ChatMeta;
+  selected: boolean;
+  rowState: ChatRowState;
+  unread: boolean;
+  indented: boolean;
+  liveContext: boolean;
+  workspace: Workspace | undefined;
+  pullRequests: ChatSidebarPullRequests | undefined;
+  pullRequestsKnown: boolean;
+  forkedFrom: string | undefined;
+  startedByChat: string | undefined;
+  shortcutHint: string | undefined;
+  shortcutsRevealed: boolean;
+  ariaKeyShortcuts: string | undefined;
+  renamingWithApple: boolean;
+  anyRenamingWithApple: boolean;
+  showAppleRename: boolean;
+  appleRenameReady: boolean;
+  foundationModelsLoading: boolean;
+  appleRenameDetail: string;
+  titleRevealVersion: number | undefined;
+  titleRevealPreviousTitle: string | undefined;
+  selectId: string | undefined;
+  inSelection: boolean;
+  inboxEntry?: InboxEntry;
+  inboxContext?: InboxRowContext;
+  hasHosts: boolean;
+  dispatchRef: React.RefObject<SidebarRowDispatch>;
+  onMenuOpen: () => void;
+}) {
+  const status = React.useMemo(
+    () => ({ state: rowState, unread, failed: chat.lastAssistantFailed === true }),
+    [chat.lastAssistantFailed, rowState, unread],
+  );
+  const contextGlyphs = React.useMemo(
+    () => (
+      // Only rows in a group the user expanded (not one search opened)
+      // read live branch PRs, as the old group indicator did, and only
+      // once their dismissals are known.
+      <ChatRowContextGlyphs
+        workspace={workspace}
+        pullRequests={pullRequests}
+        live={liveContext && pullRequestsKnown}
+      />
+    ),
+    [liveContext, pullRequests, pullRequestsKnown, workspace],
+  );
+  const titleContent =
+    titleRevealVersion !== undefined && titleRevealPreviousTitle !== undefined ? (
+      <GeneratedTitleReveal
+        key={`${chat.id}-${titleRevealVersion}`}
+        previousTitle={titleRevealPreviousTitle}
+        title={chat.title}
+      />
+    ) : (
+      chat.title
+    );
+  const inboxParts = React.useMemo(
+    () =>
+      inboxEntry && inboxContext
+        ? buildInboxRowParts(
+            inboxEntry,
+            inboxContext,
+            () => dispatchRef.current.markLocalChatRead(chat),
+            hasHosts,
+          )
+        : undefined,
+    [chat, dispatchRef, hasHosts, inboxContext, inboxEntry],
+  );
+  const inboxAction = inboxParts?.action;
+  const menuItems = React.useCallback<ChatRowMenu>(
+    (Item, Separator, SubMenu) => (
+      <>
+        {inboxAction ? (
+          <>
+            <Item
+              icon={CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].menuIcon}
+              onSelect={inboxAction.onSelect}
+            >
+              {CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].label}
+            </Item>
+            {inboxEntry ? null : <Separator />}
+          </>
+        ) : null}
+        {inboxEntry && inboxContext ? (
+          <>
+            {buildInboxTriageItems(
+              [Item, Separator, SubMenu],
+              inboxEntry,
+              inboxContext,
+              { key: inboxEntry.key, hostId: LOCAL_SIDEBAR_HOST_ID, chatId: chat.id },
+              inboxContext.dimmed,
+              () => dispatchRef.current.markLocalChatReadForTriage(chat),
+              dispatchRef.current.triageAct,
+            )}
+            <Separator />
+          </>
+        ) : null}
+        <Item
+          icon="pencil"
+          disabled={renamingWithApple}
+          onSelect={() => dispatchRef.current.openRename(chat)}
+        >
+          Rename
+        </Item>
+        {showAppleRename ? (
+          <Item
+            disabled={!appleRenameReady || anyRenamingWithApple}
+            aria-label={
+              renamingWithApple
+                ? "Renaming with Apple"
+                : appleRenameReady
+                  ? "Rename with Apple"
+                  : `Rename with Apple. ${appleRenameDetail}`
+            }
+            onSelect={() => dispatchRef.current.renameWithApple(chat)}
+          >
+            <span className="min-w-0 flex-1">
+              {renamingWithApple ? "Renaming with Apple…" : "Rename with Apple"}
+            </span>
+            {!appleRenameReady ? (
+              <span className="text-small text-tertiary">
+                {foundationModelsLoading ? "Checking…" : "Unavailable"}
+              </span>
+            ) : null}
+          </Item>
+        ) : null}
+        <Separator />
+        <Item
+          icon="trash"
+          color="red"
+          disabled={renamingWithApple}
+          onSelect={() => dispatchRef.current.openDelete(chat)}
+        >
+          Delete
+        </Item>
+      </>
+    ),
+    [
+      anyRenamingWithApple,
+      appleRenameDetail,
+      appleRenameReady,
+      chat,
+      dispatchRef,
+      foundationModelsLoading,
+      inboxAction,
+      inboxContext,
+      inboxEntry,
+      renamingWithApple,
+      showAppleRename,
+    ],
+  );
+  const onPointerEnterOrFocus = React.useCallback(
+    () => dispatchRef.current.prefetchChat(chat.id),
+    [chat.id, dispatchRef],
+  );
+  const onOpen = React.useCallback(() => dispatchRef.current.openChat(chat), [chat, dispatchRef]);
+
+  return (
+    <ChatRow
+      title={chat.title}
+      titleContent={titleContent}
+      status={status}
+      selected={selected}
+      indented={indented}
+      {...(inboxParts ? { layout: "inbox" as const, inbox: inboxParts } : {})}
+      icon={
+        renamingWithApple ? (
+          <Loader2
+            className="size-4 motion-safe:animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+        ) : undefined
+      }
+      busy={renamingWithApple}
+      forkedFrom={forkedFrom}
+      startedByChat={startedByChat}
+      context={contextGlyphs}
+      shortcutHint={shortcutHint}
+      shortcutsRevealed={shortcutsRevealed}
+      ariaKeyShortcuts={ariaKeyShortcuts}
+      menu={menuItems}
+      onMenuOpen={onMenuOpen}
+      selectId={selectId}
+      inSelection={inSelection}
+      onPointerEnter={onPointerEnterOrFocus}
+      onFocus={onPointerEnterOrFocus}
+      onOpen={onOpen}
+    />
+  );
+});
+
+const RemoteSidebarChatRow = React.memo(function RemoteSidebarChatRow({
+  chat,
+  selected,
+  indented,
+  capabilitiesForHost,
+  shortcutHint,
+  shortcutsRevealed,
+  ariaKeyShortcuts,
+  hasHosts,
+  inboxEntry,
+  inboxContext,
+  dispatchRef,
+}: {
+  chat: RemoteSidebarChat;
+  selected: boolean;
+  indented: boolean;
+  capabilitiesForHost: ReadonlySet<HostChatCapability> | undefined;
+  shortcutHint: string | undefined;
+  shortcutsRevealed: boolean;
+  ariaKeyShortcuts: string | undefined;
+  hasHosts: boolean;
+  inboxEntry?: InboxEntry;
+  inboxContext?: InboxRowContext;
+  dispatchRef: React.RefObject<SidebarRowDispatch>;
+}) {
+  const status = React.useMemo(
+    () => ({ state: chat.rowState, unread: chat.unread, failed: chat.lastRunFailed }),
+    [chat.lastRunFailed, chat.rowState, chat.unread],
+  );
+  const remote = React.useMemo(
+    () => ({ hostLabel: chat.hostLabel, stale: chat.stale }),
+    [chat.hostLabel, chat.stale],
+  );
+  const inboxParts = React.useMemo(
+    () =>
+      inboxEntry && inboxContext
+        ? buildInboxRowParts(
+            inboxEntry,
+            inboxContext,
+            () => dispatchRef.current.markRemoteChatRead(chat),
+            hasHosts,
+            capabilitiesForHost,
+          )
+        : undefined,
+    [capabilitiesForHost, chat, dispatchRef, hasHosts, inboxContext, inboxEntry],
+  );
+  const actions = React.useMemo(
+    () => remoteChatRowActions(chat, capabilitiesForHost ?? NO_REMOTE_CAPABILITIES),
+    [capabilitiesForHost, chat],
+  );
+  const triageable = inboxEntry !== undefined && (capabilitiesForHost?.has("triage") ?? false);
+  const menuItems = React.useMemo(
+    () =>
+      remoteChatRowMenu(actions, {
+        ...(inboxParts ? { inboxAction: inboxParts.action ?? null } : {}),
+        ...(triageable && inboxEntry && inboxContext
+          ? {
+              triage: (...parts: Parameters<ChatRowMenu>) =>
+                buildInboxTriageItems(
+                  parts,
+                  inboxEntry,
+                  inboxContext,
+                  remoteTriageRow(chat),
+                  chat.stale || inboxContext.dimmed,
+                  capabilitiesForHost?.has("markRead")
+                    ? () => dispatchRef.current.sendRemoteChatRead(chat)
+                    : null,
+                  dispatchRef.current.triageAct,
+                ),
+            }
+          : {}),
+        onOpen: () => dispatchRef.current.openRemoteChat(chat),
+        onMarkRead: () => dispatchRef.current.markRemoteChatRead(chat),
+        onRename: () =>
+          dispatchRef.current.openRemoteRename(
+            { hostId: chat.hostId, chatId: chat.chatId, hostLabel: chat.hostLabel },
+            chat.title,
+          ),
+      }),
+    [
+      actions,
+      capabilitiesForHost,
+      chat,
+      dispatchRef,
+      inboxContext,
+      inboxEntry,
+      inboxParts,
+      triageable,
+    ],
+  );
+  const onOpen = React.useCallback(
+    () => dispatchRef.current.openRemoteChat(chat),
+    [chat, dispatchRef],
+  );
+
+  return (
+    <ChatRow
+      title={chat.title}
+      status={status}
+      selected={selected}
+      indented={indented}
+      remote={remote}
+      {...(inboxParts ? { layout: "inbox" as const, inbox: inboxParts } : {})}
+      shortcutHint={shortcutHint}
+      shortcutsRevealed={shortcutsRevealed}
+      ariaKeyShortcuts={ariaKeyShortcuts}
+      menu={menuItems}
+      onOpen={onOpen}
+    />
+  );
+});
+
+const BotInboxSidebarRow = React.memo(function BotInboxSidebarRow({
+  entry,
+  bot,
+  working,
+  lastReplyAt,
+  hasHosts,
+  shortcutHint,
+  shortcutsRevealed,
+  ariaKeyShortcuts,
+  inboxContext,
+  dispatchRef,
+}: {
+  entry: InboxEntry;
+  bot: Extract<InboxEntry["source"], { kind: "bot" }>["bot"];
+  working: boolean;
+  lastReplyAt: number | null;
+  hasHosts: boolean;
+  shortcutHint: string | undefined;
+  shortcutsRevealed: boolean;
+  ariaKeyShortcuts: string | undefined;
+  inboxContext: InboxRowContext;
+  dispatchRef: React.RefObject<SidebarRowDispatch>;
+}) {
+  const status = React.useMemo(
+    () => ({
+      state: (entry.signals.rowState === "needs_input"
+        ? "needs_input"
+        : working
+          ? "working"
+          : "idle") as ChatRowState,
+      unread: entry.signals.unread,
+    }),
+    [entry.signals.rowState, entry.signals.unread, working],
+  );
+  const inboxParts = React.useMemo(
+    () => ({
+      ...buildInboxRowParts(
+        entry,
+        inboxContext,
+        () => dispatchRef.current.markBotReplySeen(bot.id, lastReplyAt),
+        hasHosts,
+      ),
+      metaIcon: <AvatarFace avatar={bot.avatar} small />,
+    }),
+    [bot.avatar, bot.id, dispatchRef, entry, hasHosts, inboxContext, lastReplyAt],
+  );
+  const inboxAction = inboxParts.action;
+  const menu = React.useMemo<ChatRowMenu | undefined>(
+    () =>
+      inboxAction
+        ? (Item) => (
+            <Item
+              icon={CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].menuIcon}
+              onSelect={inboxAction.onSelect}
+            >
+              {CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].label}
+            </Item>
+          )
+        : undefined,
+    [inboxAction],
+  );
+  const onOpen = React.useCallback(
+    () => dispatchRef.current.openBotChat(bot.id),
+    [bot.id, dispatchRef],
+  );
+
+  return (
+    <ChatRow
+      title={bot.name}
+      status={status}
+      selected={entry.signals.isOpen}
+      layout="inbox"
+      inbox={inboxParts}
+      shortcutHint={shortcutHint}
+      shortcutsRevealed={shortcutsRevealed}
+      ariaKeyShortcuts={ariaKeyShortcuts}
+      menu={menu}
+      onOpen={onOpen}
+    />
+  );
+});
+
+const RemoteBotInboxSidebarRow = React.memo(function RemoteBotInboxSidebarRow({
+  entry,
+  botId,
+  name,
+  avatar,
+  working,
+  hasHosts,
+  busy,
+  shortcutHint,
+  shortcutsRevealed,
+  ariaKeyShortcuts,
+  inboxContext,
+  dispatchRef,
+}: {
+  entry: InboxEntry;
+  botId: string;
+  name: string;
+  avatar: Extract<InboxEntry["source"], { kind: "remoteBot" }>["avatar"];
+  working: boolean;
+  hasHosts: boolean;
+  busy: boolean;
+  shortcutHint: string | undefined;
+  shortcutsRevealed: boolean;
+  ariaKeyShortcuts: string | undefined;
+  inboxContext: InboxRowContext;
+  dispatchRef: React.RefObject<SidebarRowDispatch>;
+}) {
+  const status = React.useMemo(
+    () => ({
+      state: (entry.signals.rowState === "needs_input"
+        ? "needs_input"
+        : working
+          ? "working"
+          : "idle") as ChatRowState,
+      unread: entry.signals.unread,
+      failed: entry.signals.failed,
+    }),
+    [entry.signals.failed, entry.signals.rowState, entry.signals.unread, working],
+  );
+  const remote = React.useMemo(
+    () => ({ hostLabel: entry.hostLabel, stale: !entry.signals.hostOnline }),
+    [entry.hostLabel, entry.signals.hostOnline],
+  );
+  const inboxParts = React.useMemo(
+    () => ({
+      ...buildInboxRowParts(entry, inboxContext, () => undefined, hasHosts),
+      ...(avatar ? { metaIcon: <AvatarFace avatar={avatar} small /> } : {}),
+    }),
+    [avatar, entry, hasHosts, inboxContext],
+  );
+  const onOpen = React.useCallback(
+    () => dispatchRef.current.openHostBot(entry.hostId, botId),
+    [botId, dispatchRef, entry.hostId],
+  );
+
+  return (
+    <ChatRow
+      title={name}
+      status={status}
+      selected={entry.signals.isOpen}
+      layout="inbox"
+      remote={remote}
+      inbox={inboxParts}
+      shortcutHint={shortcutHint}
+      shortcutsRevealed={shortcutsRevealed}
+      ariaKeyShortcuts={ariaKeyShortcuts}
+      busy={busy}
+      onOpen={onOpen}
+    />
+  );
+});
+
 /**
  * On any Bots page the sidebar lists only Bots (spec §9); everywhere else it is
  * the workspace outline. With the Inbox as the view, a Bot opened from the
@@ -472,13 +1081,19 @@ export function ChatSidebar(props: ChatSidebarProps) {
   const capabilities = useAppCapabilities();
   const { view } = useSidebarView();
   const inboxView = view === "inbox";
-  const showsBotList = useRouterState({ select: (state) => sidebarShowsBotList(state.location, inboxView) });
+  const showsBotList = useRouterState({
+    select: (state) => sidebarShowsBotList(state.location, inboxView),
+  });
   // Paired hosts' rows stay live whichever list shows: the Bot list and a
   // paired Mac's Bot chat read the same host caches this keeps current.
   const peerHosts = usePeerHostSidebar();
-  return capabilities.bots && showsBotList
-    ? <BotSidebar />
-    : <WorkspaceChatSidebar {...props} peerHosts={peerHosts} />;
+  return capabilities.bots && showsBotList ? (
+    <React.Suspense fallback={null}>
+      <LazyBotSidebar />
+    </React.Suspense>
+  ) : (
+    <WorkspaceChatSidebar {...props} peerHosts={peerHosts} />
+  );
 }
 
 function WorkspaceChatSidebar({
@@ -497,7 +1112,15 @@ function WorkspaceChatSidebar({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const qc = useQueryClient();
   const { workspaces, activeId, select, isReady: workspaceRegistryReady } = useActiveWorkspace();
-  const environmentPanel = useEnvironmentPanelCore();
+  const environmentGuards = useEnvironmentGuards();
+  const {
+    agentBusy: environmentAgentBusy,
+    cancelAgent: cancelEnvironmentAgent,
+    editorState: envEditorState,
+    gitOperationBusy: envGitOperationBusy,
+  } = environmentGuards;
+  const { dirty: envEditorDirty, saving: envEditorSaving } = envEditorState;
+  const environmentActions = useEnvironmentActions();
   const chatActivity = useChatActivityState();
   const readMarkers = useChatReadMarkers();
   const appendReconciliationRequired = useAppendReconciliationRequired();
@@ -519,11 +1142,14 @@ function WorkspaceChatSidebar({
     const botNames = new Map((bots.data ?? []).map((bot) => [bot.id, bot.name]));
     return { chatTitle: (id) => chatTitlesById.get(id), botName: (id) => botNames.get(id) };
   }, [bots.data, chatTitlesById]);
-  const workspacesById = React.useMemo(
-    () => indexWorkspacesById(workspaces),
-    [workspaces],
+  const workspacesById = React.useMemo(() => indexWorkspacesById(workspaces), [workspaces]);
+  const [hasOpenedChatMenu, setHasOpenedChatMenu] = React.useState(false);
+  const handleChatMenuOpen = React.useCallback(() => {
+    setHasOpenedChatMenu(true);
+  }, []);
+  const foundationModels = useFoundationModelsConnection(
+    capabilities.appleFoundationModels && hasOpenedChatMenu,
   );
-  const foundationModels = useFoundationModelsConnection(capabilities.appleFoundationModels);
   const [search, setSearch] = React.useState("");
   const initialPreferences = React.useMemo(readSidebarPreferences, []);
   const { view, setView } = useSidebarView();
@@ -531,9 +1157,7 @@ function WorkspaceChatSidebar({
   const [projectSort, setProjectSort] = React.useState<SidebarProjectSort>(
     initialPreferences.projectSort,
   );
-  const [projectOrder, setProjectOrder] = React.useState<string[]>(
-    initialPreferences.projectOrder,
-  );
+  const [projectOrder, setProjectOrder] = React.useState<string[]>(initialPreferences.projectOrder);
   const [draggedProjectKey, setDraggedProjectKey] = React.useState<string | null>(null);
   const [projectDropTarget, setProjectDropTarget] = React.useState<{
     key: string;
@@ -543,11 +1167,16 @@ function WorkspaceChatSidebar({
     () => new Set(initialPreferences.expandedWorkspaceIds),
   );
   const sidebarChatIds = React.useMemo(
-    () => sidebarPullRequestChatIds(chats.data ?? [], expandedWorkspaceIds, MAX_SIDEBAR_PULL_REQUEST_CHATS),
+    () =>
+      sidebarPullRequestChatIds(
+        chats.data ?? [],
+        expandedWorkspaceIds,
+        MAX_SIDEBAR_PULL_REQUEST_CHATS,
+      ),
     [chats.data, expandedWorkspaceIds],
   );
   const sidebarPullRequestsQuery = useSidebarChatPullRequests(sidebarChatIds);
-  const sidebarPullRequests = sidebarPullRequestsQuery.data?.rows ?? {};
+  const sidebarPullRequests = sidebarPullRequestsQuery.data?.rows ?? EMPTY_PULL_REQUESTS;
   // Only chats the bulk read actually asked about have known dismissals; a
   // missing entry for any other chat is not proof that nothing was unlinked.
   const sidebarPullRequestsKnown = React.useMemo(
@@ -570,33 +1199,37 @@ function WorkspaceChatSidebar({
   const remoteCapabilities = React.useMemo(
     () =>
       new Map(
-        [...peerHosts.views].map(([hostId, view]) => [hostId, remoteHostCapabilities(view)] as const),
+        [...peerHosts.views].map(
+          ([hostId, view]) => [hostId, remoteHostCapabilities(view)] as const,
+        ),
       ),
     [peerHosts.views],
   );
   const shownMachines = effectiveMachineFilter(machineFilter, peerHosts.hosts);
   const initializedExpansionRef = React.useRef(false);
-  const [renaming, setRenaming] = React.useState<ChatMeta | null>(null);
-  const [renameValue, setRenameValue] = React.useState("");
   const [renamingWithAppleId, setRenamingWithAppleId] = React.useState<string | null>(null);
-  const [remoteRenaming, setRemoteRenaming] = React.useState<RemoteRenameTarget | null>(null);
-  const [remoteRenameBusy, setRemoteRenameBusy] = React.useState(false);
-  const [deleting, setDeleting] = React.useState<ChatMeta | null>(null);
-  const scheduledTasks = useScheduledTasks();
-  // The row a Delete from its menu returns focus to; it leaves once the chat
-  // is gone and focus recovery moves on to the next row.
-  const deleteReturnRef = React.useRef<HTMLElement | null>(null);
-  const [bulkDeleting, setBulkDeleting] = React.useState<ChatMeta[] | null>(null);
-  const deleteTaskNote = deleting ? chatDeleteTaskNote(scheduledTasks.data, [deleting.id]) : "";
-  const bulkDeleteTaskNote = bulkDeleting
-    ? chatDeleteTaskNote(scheduledTasks.data, bulkDeleting.map((chat) => chat.id))
-    : "";
-  const [bulkDeleteBusy, setBulkDeleteBusy] = React.useState(false);
-  const bulkDeleteReturnRef = React.useRef<HTMLElement | null>(null);
-  const [removingWorkspace, setRemovingWorkspace] = React.useState<Workspace | null>(null);
-  const [removingWorkspaceBusy, setRemovingWorkspaceBusy] = React.useState(false);
-  const [deletingWorktree, setDeletingWorktree] = React.useState<Workspace | null>(null);
-  const [deletingWorktreeBusy, setDeletingWorktreeBusy] = React.useState(false);
+  const modalCommandSeqRef = React.useRef(0);
+  const [modalCommand, setModalCommand] = React.useState<SidebarModalCommand | null>(null);
+  const modalsRef = React.useRef<SidebarModalsHandle>({
+    openRename: (chat) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "rename", chat }),
+    openRemoteRename: (target, initialTitle) =>
+      setModalCommand({
+        seq: ++modalCommandSeqRef.current,
+        kind: "remoteRename",
+        target,
+        initialTitle,
+      }),
+    openDelete: (chat, returnTo) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "delete", chat, returnTo }),
+    openBulkDelete: (targets) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "bulkDelete", targets }),
+    openDeleteWorktree: (workspace) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "deleteWorktree", workspace }),
+    openRemoveWorkspace: (workspace) =>
+      setModalCommand({ seq: ++modalCommandSeqRef.current, kind: "removeWorkspace", workspace }),
+  });
+  const workspaceNameMap = React.useMemo(() => workspaceDisplayNameMap(workspaces), [workspaces]);
   const refusedDesignVersion = React.useSyncExternalStore(
     subscribeRefusedDesignCanvas,
     getRefusedDesignCanvasVersion,
@@ -617,7 +1250,10 @@ function WorkspaceChatSidebar({
   // scope, so it comes back as soon as the workspace has chats again.
   // A scoped sidebar is one project's chats, whatever view the person keeps.
   const shownView: SidebarView = scope ? "projects" : view;
-  const workspaceIds = React.useMemo(() => workspaces.map((workspace) => workspace.id), [workspaces]);
+  const workspaceIds = React.useMemo(
+    () => workspaces.map((workspace) => workspace.id),
+    [workspaces],
+  );
   const localRepositories = useLocalRepositoryIdentities(
     workspaceIds,
     hasHosts && projectGrouping !== "separate",
@@ -644,24 +1280,33 @@ function WorkspaceChatSidebar({
     return reported;
   }, [remoteRows]);
   const inboxViewRef = React.useRef<InboxViewHandle>(null);
-  const restoreInboxRows = React.useCallback((keys: readonly string[]) => inboxViewRef.current?.touch(keys), []);
-  const triage = useInboxTriage({ views: peerHosts.views, reported: remoteTriageReported, onRestore: restoreInboxRows });
+  const restoreInboxRows = React.useCallback(
+    (keys: readonly string[]) => inboxViewRef.current?.touch(keys),
+    [],
+  );
+  const triage = useInboxTriage({
+    views: peerHosts.views,
+    reported: remoteTriageReported,
+    onRestore: restoreInboxRows,
+  });
   // Read by an in-flight remote rename, which outlives the render that started it.
   const remoteRowsRef = React.useRef(remoteRows);
   remoteRowsRef.current = remoteRows;
   const combined = React.useMemo(
     () =>
-      combineSidebarRows({
-        local: scope
-          ? { projects: [scope.project], chats: scope.chats }
-          : { projects: sidebarProjects, chats: sidebarChats },
-        // A scope is a project on this Mac, so paired hosts' rows stay out of it.
-        remote: scope ? [] : remoteRows,
-        hosts: peerHosts.hosts,
-        filter: shownMachines,
-        grouping: projectGrouping,
-        localRepository: (project) => localRepositories.get(project.workspace.id) ?? null,
-      }),
+      shownView === "inbox"
+        ? EMPTY_COMBINED_SIDEBAR
+        : combineSidebarRows({
+            local: scope
+              ? { projects: [scope.project], chats: scope.chats }
+              : { projects: sidebarProjects, chats: sidebarChats },
+            // A scope is a project on this Mac, so paired hosts' rows stay out of it.
+            remote: scope ? [] : remoteRows,
+            hosts: peerHosts.hosts,
+            filter: shownMachines,
+            grouping: projectGrouping,
+            localRepository: (project) => localRepositories.get(project.workspace.id) ?? null,
+          }),
     [
       localRepositories,
       peerHosts.hosts,
@@ -669,22 +1314,26 @@ function WorkspaceChatSidebar({
       remoteRows,
       scope,
       shownMachines,
+      shownView,
       sidebarChats,
       sidebarProjects,
     ],
   );
   const organized = React.useMemo(
     () =>
-      organizeSidebar<SidebarEntry, SidebarRow>({
-        projects: combined.projects,
-        chats: combined.chats,
-        search,
-        view: shownView,
-        chatSort,
-        projectSort,
-        projectOrder,
-        now: Date.now(),
-      }),
+      shownView === "inbox"
+        ? EMPTY_ORGANIZED_SIDEBAR
+        : organizeSidebar<SidebarEntry, SidebarRow>({
+            projects: combined.projects,
+            chats: combined.chats,
+            search,
+            view: shownView,
+            chatSort,
+            projectSort,
+            projectOrder,
+            now: Date.now(),
+            includeProjectGroups: shownView === "projects",
+          }),
     [chatSort, combined, projectOrder, projectSort, search, shownView],
   );
   const chatViewTitle = view === "inbox" ? "Inbox" : "Recents";
@@ -694,14 +1343,26 @@ function WorkspaceChatSidebar({
   // The request names its ids by count and hash, and the query function sends
   // exactly those ids, so a response always answers the key it is cached under.
   const pendingAttentionReq = React.useMemo(
-    () => pendingAttentionRequest(
-      chats.data ?? [],
-      [chatActivity.approvalChatIds, chatActivity.inputChatIds, chatActivity.activeChatIds],
-    ),
-    [chats.data, chatActivity.activeChatIds, chatActivity.approvalChatIds, chatActivity.inputChatIds],
+    () =>
+      pendingAttentionRequest(chats.data ?? [], [
+        chatActivity.approvalChatIds,
+        chatActivity.inputChatIds,
+        chatActivity.activeChatIds,
+      ]),
+    [
+      chats.data,
+      chatActivity.activeChatIds,
+      chatActivity.approvalChatIds,
+      chatActivity.inputChatIds,
+    ],
   );
   const pendingAttention = useQuery({
-    queryKey: [...queryKeys.pendingAttention, chatActivity.revision, chats.dataUpdatedAt, pendingAttentionReq.key],
+    queryKey: [
+      ...queryKeys.pendingAttention,
+      chatActivity.revision,
+      chats.dataUpdatedAt,
+      pendingAttentionReq.key,
+    ],
     queryFn: () => chatsApi.pendingAttention([...pendingAttentionReq.ids]),
     enabled: inboxActive && pendingAttentionReq.ids.length > 0,
     placeholderData: keepPreviousData,
@@ -733,32 +1394,43 @@ function WorkspaceChatSidebar({
   const remoteBotInbox = React.useMemo(
     () =>
       inboxActive
-        ? remoteBotInboxRows({ hosts: peerHosts.hosts, feeds: peerHosts.feeds, openKey: openRemoteBotKey })
+        ? remoteBotInboxRows({
+            hosts: peerHosts.hosts,
+            feeds: peerHosts.feeds,
+            openKey: openRemoteBotKey,
+          })
         : { listed: [], unlisted: [] },
     [inboxActive, openRemoteBotKey, peerHosts.feeds, peerHosts.hosts],
   );
   const rawInboxEntries = React.useMemo(() => {
     if (!inboxActive) return [];
-    const pending = new Map((pendingAttention.data ?? []).map((item) => [item.chatId, item] as const));
+    const pending = new Map(
+      (pendingAttention.data ?? []).map((item) => [item.chatId, item] as const),
+    );
     return [
       ...localInboxEntries({
         chats: chats.data ?? [],
         workspaces,
         activeChatId,
         rowState: (chatId) =>
-          chatRowStateFor(chatActivity, chatId, chatId === activeChatId && environmentPanel.agentBusy),
+          chatRowStateFor(chatActivity, chatId, chatId === activeChatId && environmentAgentBusy),
         unread: (chat) =>
           chat.id !== activeChatId &&
           isChatUnread(chat.lastAssistantAt, readMarkers, chat.id, chat.lastAssistantSequence),
         pending,
         triage: (chatId) =>
-          triage.entryFor({ key: projectOrderKey(LOCAL_SIDEBAR_HOST_ID, chatId), hostId: LOCAL_SIDEBAR_HOST_ID, chatId }),
+          triage.entryFor({
+            key: projectOrderKey(LOCAL_SIDEBAR_HOST_ID, chatId),
+            hostId: LOCAL_SIDEBAR_HOST_ID,
+            chatId,
+          }),
         platform: capabilities.platform,
       }),
       ...remoteInboxEntries(
         remoteRows,
         peerHosts.hosts,
-        (hostId, chatId) => activeRemoteChat?.hostId === hostId && activeRemoteChat.chatId === chatId,
+        (hostId, chatId) =>
+          activeRemoteChat?.hostId === hostId && activeRemoteChat.chatId === chatId,
         (chat) => triage.entryFor(remoteTriageRow(chat)),
       ),
       ...botInbox.listed,
@@ -772,7 +1444,7 @@ function WorkspaceChatSidebar({
     capabilities.platform,
     chatActivity,
     chats.data,
-    environmentPanel.agentBusy,
+    environmentAgentBusy,
     inboxActive,
     peerHosts.hosts,
     pendingAttention.data,
@@ -797,39 +1469,60 @@ function WorkspaceChatSidebar({
     [allInboxEntries, search, shownMachines],
   );
   const inboxPresent = React.useMemo(
-    () => new Set([...allInboxEntries, ...botInbox.unlisted, ...remoteBotInbox.unlisted].map((entry) => entry.key)),
+    () =>
+      new Set(
+        [...allInboxEntries, ...botInbox.unlisted, ...remoteBotInbox.unlisted].map(
+          (entry) => entry.key,
+        ),
+      ),
     [allInboxEntries, botInbox.unlisted, remoteBotInbox.unlisted],
   );
   const inboxUnlisted = React.useMemo(
-    () => new Map([...botInbox.unlisted, ...remoteBotInbox.unlisted].map((entry) => [entry.key, entry] as const)),
+    () =>
+      new Map(
+        [...botInbox.unlisted, ...remoteBotInbox.unlisted].map(
+          (entry) => [entry.key, entry] as const,
+        ),
+      ),
     [botInbox.unlisted, remoteBotInbox.unlisted],
   );
   const inboxEntriesByKey = React.useMemo(
     () => new Map(inboxEntries.map((entry) => [entry.key, entry] as const)),
     [inboxEntries],
   );
-  const openRemoteBot = openRemoteBotKey ? remoteBotInbox.listed.find((entry) => entry.signals.isOpen) : undefined;
+  const openRemoteBot = openRemoteBotKey
+    ? remoteBotInbox.listed.find((entry) => entry.signals.isOpen)
+    : undefined;
   const activeInboxKey = openBotId
     ? botInboxKey(openBotId)
     : openRemoteBot
-    ? openRemoteBot.key
-    : activeRemoteChat
-    ? projectOrderKey(activeRemoteChat.hostId, activeRemoteChat.chatId)
-    : activeChatId
-      ? projectOrderKey(LOCAL_SIDEBAR_HOST_ID, activeChatId)
-      : null;
+      ? openRemoteBot.key
+      : activeRemoteChat
+        ? projectOrderKey(activeRemoteChat.hostId, activeRemoteChat.chatId)
+        : activeChatId
+          ? projectOrderKey(LOCAL_SIDEBAR_HOST_ID, activeChatId)
+          : null;
   // The Inbox reports its visible rows in on-screen (frozen) order.
   const [inboxShortcutKeys, setInboxShortcutKeys] = React.useState<readonly string[]>([]);
   // Keep the same array when the order didn't change, so the sidebar doesn't re-render for nothing.
   const updateInboxShortcutKeys = React.useCallback((keys: readonly string[]) => {
     setInboxShortcutKeys((current) =>
-      current.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys);
+      current.length === keys.length && current.every((key, index) => key === keys[index])
+        ? current
+        : keys,
+    );
   }, []);
   const inboxShortcutNumbers = React.useMemo(
-    () => new Map(inboxShortcutKeys.slice(0, INBOX_SHORTCUT_LIMIT).map((key, index) => [key, index + 1] as const)),
+    () =>
+      new Map(
+        inboxShortcutKeys
+          .slice(0, INBOX_SHORTCUT_LIMIT)
+          .map((key, index) => [key, index + 1] as const),
+      ),
     [inboxShortcutKeys],
   );
-  const manualReorderEnabled = !scope && view === "projects" && projectSort === "manual" && !searching;
+  const manualReorderEnabled =
+    !scope && view === "projects" && projectSort === "manual" && !searching;
   const displayOptions = React.useMemo(
     () => ({
       search,
@@ -846,20 +1539,32 @@ function WorkspaceChatSidebar({
           : fullyRevealedWorkspaceIds.has(primary.workspace.id)),
       collapsedChatLimit: COLLAPSED_WORKSPACE_CHAT_LIMIT,
     }),
-    [expandedRemoteKeys, expandedWorkspaceIds, fullyRevealedWorkspaceIds, revealedRemoteKeys, scope, search],
+    [
+      expandedRemoteKeys,
+      expandedWorkspaceIds,
+      fullyRevealedWorkspaceIds,
+      revealedRemoteKeys,
+      scope,
+      search,
+    ],
   );
   // The chat list takes one Tab stop; arrow keys move between its rows. The
   // region spans the Inbox's Working shelf, which sits below the scrolling list.
   const rovingRef = React.useRef<HTMLDivElement>(null);
   useRovingRows(rovingRef);
   // This Mac's chat rows can be selected together outside the Inbox, which has its own triage.
-  const rowSelection = useRowSelection(rovingRef, { enabled: !inboxActive, platform: capabilities.platform });
+  const rowSelection = useRowSelection(rovingRef, {
+    enabled: !inboxActive,
+    platform: capabilities.platform,
+  });
   const [inboxShelfHost, setInboxShelfHost] = React.useState<HTMLDivElement | null>(null);
   // Jump shortcuts and previous/next cover this Mac's chats only.
   const shortcutGroups = React.useMemo(
     () =>
       displayedSidebarChats(organized, shownView, displayOptions).map((section) => ({
-        chats: section.chats.flatMap((summary) => (isRemoteSidebarChat(summary) ? [] : [summary.chat])),
+        chats: section.chats.flatMap((summary) =>
+          isRemoteSidebarChat(summary) ? [] : [summary.chat],
+        ),
       })),
     [displayOptions, organized, shownView],
   );
@@ -875,11 +1580,7 @@ function WorkspaceChatSidebar({
     () => sidebarChatNavigationTargets(orderedChats, activeChatId),
     [activeChatId, orderedChats],
   );
-  const {
-    binding: commandBinding,
-    execute,
-    register: registerCommand,
-  } = useCommandSystem();
+  const { binding: commandBinding, execute, register: registerCommand } = useCommandActions();
   const chatJumpBindings = Array.from({ length: 9 }, (_, index) =>
     commandBinding(`chat.jump.${index + 1}` as CommandId),
   );
@@ -896,16 +1597,15 @@ function WorkspaceChatSidebar({
   const appleRenameDetail = foundationModels.isLoading
     ? "Checking Apple Foundation Models availability."
     : (foundationModels.data?.detail ?? "Apple Foundation Models are unavailable.");
-  const workspaceActionBlocked =
-    environmentPanel.editorState.saving || environmentPanel.gitOperationBusy;
-  const workspaceSwitchBlocked = workspaceActionBlocked || environmentPanel.editorState.dirty;
+  const workspaceActionBlocked = envEditorSaving || envGitOperationBusy;
+  const workspaceSwitchBlocked = workspaceActionBlocked || envEditorDirty;
   const settingsBlockedReason = environmentWorkBlockedReason({
-    gitBusy: environmentPanel.gitOperationBusy,
-    saving: environmentPanel.editorState.saving,
-    dirty: environmentPanel.editorState.dirty,
+    gitBusy: envGitOperationBusy,
+    saving: envEditorSaving,
+    dirty: envEditorDirty,
   });
   const updateRestartBlockedReason = environmentWorkBlockedReason(
-    { gitBusy: environmentPanel.gitOperationBusy, saving: environmentPanel.editorState.saving },
+    { gitBusy: envGitOperationBusy, saving: envEditorSaving },
     "restarting",
   );
   const openChat = React.useCallback(
@@ -918,8 +1618,12 @@ function WorkspaceChatSidebar({
       const targetWorkspaceId = chat.workspaceId;
       const previousWorkspaceId = activeId;
       // The Assistant and Scheduled chats have no workspace in the registry.
-      if (targetWorkspaceId && targetWorkspaceId !== activeId && workspacesById.has(targetWorkspaceId)) {
-        if (environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+      if (
+        targetWorkspaceId &&
+        targetWorkspaceId !== activeId &&
+        workspacesById.has(targetWorkspaceId)
+      ) {
+        if (environmentAgentBusy) cancelEnvironmentAgent?.();
         select(targetWorkspaceId);
       }
       try {
@@ -933,8 +1637,8 @@ function WorkspaceChatSidebar({
     },
     [
       activeId,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
       navigate,
       select,
       settingsBlockedReason,
@@ -985,10 +1689,15 @@ function WorkspaceChatSidebar({
     async (chat: RemoteSidebarChat) => {
       const view = peerHosts.views.get(chat.hostId);
       if (!view) throw new Error("That computer is no longer paired with this one.");
+      const { RemoteHostAdapter } = await import("../lib/hosts/remote-host-adapter");
       const adapter = new RemoteHostAdapter(view);
       try {
         await adapter.ready();
-        const result = await adapter.markSummaryRead(chat.chatId, chat.lastAssistantMessageId, chat.revision);
+        const result = await adapter.markSummaryRead(
+          chat.chatId,
+          chat.lastAssistantMessageId,
+          chat.revision,
+        );
         if (!result.ok) throw new Error(result.error.message || MARK_READ_FAILED);
       } finally {
         adapter.dispose();
@@ -1006,58 +1715,13 @@ function WorkspaceChatSidebar({
     },
     [sendRemoteChatRead],
   );
-  const commitRemoteRename = React.useCallback(async () => {
-    const target = remoteRenaming;
-    const title = renameValue.trim();
-    if (!target || !title) return;
-    const view = peerHosts.views.get(target.hostId);
-    if (!view) {
-      setRemoteRenaming(null);
-      toast.error(`${target.hostLabel} is no longer paired with this ${localComputerNoun(capabilities.platform)}.`);
-      return;
-    }
-    const currentRevision = () =>
-      remoteRowsRef.current
-        .flatMap((rows) => rows.chats)
-        .find((chat) => chat.hostId === target.hostId && chat.chatId === target.chatId)?.revision;
-    const revision = currentRevision();
-    if (!revision) {
-      setRemoteRenaming(null);
-      toast.error(`That chat is no longer on ${target.hostLabel}.`);
-      return;
-    }
-    setRemoteRenameBusy(true);
-    const adapter = new RemoteHostAdapter(view);
-    try {
-      await adapter.ready();
-      try {
-        // The host's feed broadcasts the new title; the row updates from it.
-        await adapter.rename(target.chatId, { title, revision });
-      } catch (error) {
-        // The chat moved on the host since the row was read; one retry against its newer row.
-        const newer = isRevisionConflict(error) ? currentRevision() : undefined;
-        if (!newer || newer === revision) throw error;
-        await adapter.rename(target.chatId, { title, revision: newer });
-      }
-      setRemoteRenaming(null);
-    } catch (error) {
-      toast.error(
-        isRevisionConflict(error)
-          ? `This chat changed on ${target.hostLabel}. Try again.`
-          : error instanceof Error
-            ? error.message
-            : "Aiden could not rename that chat.",
-      );
-    } finally {
-      adapter.dispose();
-      setRemoteRenameBusy(false);
-    }
-  }, [capabilities.platform, peerHosts.views, remoteRenaming, renameValue]);
   const reconnectHost = React.useCallback(async (hostId: string) => {
     try {
       await peerHostsApi.reconnect(hostId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Aiden could not reconnect to that computer.");
+      toast.error(
+        error instanceof Error ? error.message : "Aiden could not reconnect to that computer.",
+      );
     }
   }, []);
 
@@ -1149,7 +1813,10 @@ function WorkspaceChatSidebar({
     writtenPreferences.current = own;
     if (Object.keys(patch).length === 0 && prunedWorkspaces.current === workspaces) return;
     prunedWorkspaces.current = workspaces;
-    writeSidebarPreferences(patch, workspaces.map((workspace) => workspace.id));
+    writeSidebarPreferences(
+      patch,
+      workspaces.map((workspace) => workspace.id),
+    );
   }, [
     chatSort,
     expandedWorkspaceIds,
@@ -1185,14 +1852,29 @@ function WorkspaceChatSidebar({
     const remembered = activeInboxOrderRef.current;
     const lastOrder = remembered && remembered.key === activeInboxKey ? remembered.keys : undefined;
     const resolve = resolveInboxEntry(inboxEntriesByKey, inboxUnlisted);
-    const { jump, previous, next } = inboxShortcutTargets(inboxShortcutKeys, resolve, activeInboxKey, lastOrder);
+    const { jump, previous, next } = inboxShortcutTargets(
+      inboxShortcutKeys,
+      resolve,
+      activeInboxKey,
+      lastOrder,
+    );
     const unregister = jump.flatMap((entry, index) =>
-      entry ? [registerCommand(`chat.jump.${index + 1}` as CommandId, () => openInboxEntry(entry))] : [],
+      entry
+        ? [registerCommand(`chat.jump.${index + 1}` as CommandId, () => openInboxEntry(entry))]
+        : [],
     );
     if (previous) unregister.push(registerCommand("chat.previous", () => openInboxEntry(previous)));
     if (next) unregister.push(registerCommand("chat.next", () => openInboxEntry(next)));
     return () => unregister.forEach((dispose) => dispose());
-  }, [activeInboxKey, inboxActive, inboxEntriesByKey, inboxShortcutKeys, inboxUnlisted, openInboxEntry, registerCommand]);
+  }, [
+    activeInboxKey,
+    inboxActive,
+    inboxEntriesByKey,
+    inboxShortcutKeys,
+    inboxUnlisted,
+    openInboxEntry,
+    registerCommand,
+  ]);
 
   React.useEffect(() => {
     if (inboxActive) return;
@@ -1223,9 +1905,9 @@ function WorkspaceChatSidebar({
     async (id: string, allowDirtyDiscard = false) => {
       const blocked = environmentWorkBlockedReason(
         {
-          gitBusy: environmentPanel.gitOperationBusy,
-          saving: environmentPanel.editorState.saving,
-          dirty: environmentPanel.editorState.dirty && !allowDirtyDiscard,
+          gitBusy: envGitOperationBusy,
+          saving: envEditorSaving,
+          dirty: envEditorDirty && !allowDirtyDiscard,
         },
         "switching workspaces",
       );
@@ -1233,7 +1915,7 @@ function WorkspaceChatSidebar({
         toast.info(blocked);
         return false;
       }
-      if (environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
+      if (environmentAgentBusy) cancelEnvironmentAgent?.();
       const list = await chatsApi.list(id);
       if (list.length === 0 && appendReconciliationRequired) {
         toast.error("Reload Aiden before creating a chat in this workspace.");
@@ -1254,13 +1936,12 @@ function WorkspaceChatSidebar({
     [
       activeId,
       appendReconciliationRequired,
-      environmentPanel.agentBusy,
-      environmentPanel.cancelAgent,
-      environmentPanel.editorState.dirty,
-      environmentPanel.editorState.saving,
-      environmentPanel.gitOperationBusy,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       navigate,
-      qc,
       select,
     ],
   );
@@ -1279,85 +1960,6 @@ function WorkspaceChatSidebar({
     await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
     await enterWorkspace(ws.id);
   }, [appendReconciliationRequired, enterWorkspace, qc, workspaceSwitchBlocked]);
-
-  const commitRemoveWorkspace = async () => {
-    if (!removingWorkspace || removingWorkspaceBusy) return;
-    const blocked = environmentWorkBlockedReason(
-      { gitBusy: environmentPanel.gitOperationBusy, saving: environmentPanel.editorState.saving },
-      "removing this workspace",
-    );
-    if (blocked) {
-      toast.info(blocked);
-      return;
-    }
-    const remaining = workspaces.filter((w) => w.id !== removingWorkspace.id);
-    if (!remaining[0]) return;
-    setRemovingWorkspaceBusy(true);
-    try {
-      if (removingWorkspace.id === activeId) {
-        const switched = await enterWorkspace(remaining[0].id, true);
-        if (!switched) return;
-      }
-      await workspacesApi.remove(removingWorkspace.id);
-      discardRefusedDesignCanvas(removingWorkspace.id);
-      await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-      setRemovingWorkspace(null);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn't remove that workspace.");
-    } finally {
-      setRemovingWorkspaceBusy(false);
-    }
-  };
-
-  const commitDeleteWorktree = async () => {
-    const target = deletingWorktree;
-    if (!target || deletingWorktreeBusy) return;
-    const blocked = environmentWorkBlockedReason(
-      { gitBusy: environmentPanel.gitOperationBusy, saving: environmentPanel.editorState.saving },
-      "deleting this worktree",
-    );
-    if (blocked) {
-      toast.info(blocked);
-      return;
-    }
-    const remaining = workspaces.filter((workspace) => workspace.id !== target.id);
-    if (!remaining[0]) return;
-    setDeletingWorktreeBusy(true);
-    let gitBusy = false;
-    try {
-      if (target.id === activeId) {
-        if (environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
-        const switched = await enterWorkspace(remaining[0].id, true);
-        if (!switched) return;
-      }
-      environmentPanel.setGitOperationBusy(true);
-      gitBusy = true;
-      const result = await gitApi.deleteManagedWorktree(target.id);
-      discardRefusedDesignCanvas(target.id);
-      await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-      setDeletingWorktree(null);
-      toast.success(
-        result.branchDeleted
-          ? "Worktree and unchanged branch deleted."
-          : "Worktree deleted; branch kept.",
-      );
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn't delete that worktree.");
-    } finally {
-      if (gitBusy) environmentPanel.setGitOperationBusy(false);
-      setDeletingWorktreeBusy(false);
-    }
-  };
-
-  const commitRename = async () => {
-    if (!renaming) return;
-    const title = renameValue.trim();
-    if (!title) return;
-    await chatsApi.rename(renaming.id, title);
-    await qc.invalidateQueries({ queryKey: queryKeys.chats });
-    await qc.invalidateQueries({ queryKey: queryKeys.chat(renaming.id) });
-    setRenaming(null);
-  };
 
   const renameWithApple = async (chat: ChatMeta) => {
     if (renamingWithAppleId) return;
@@ -1386,8 +1988,7 @@ function WorkspaceChatSidebar({
     "chat.delete",
     () => {
       if (!activeListedChat) return;
-      deleteReturnRef.current = null;
-      setDeleting(activeListedChat);
+      modalsRef.current?.openDelete(activeListedChat, null);
     },
     activeListedChat !== undefined && renamingWithAppleId !== activeListedChat.id,
   );
@@ -1397,113 +1998,31 @@ function WorkspaceChatSidebar({
       const ws = workspaces.find((entry) => entry.id === workspaceId);
       if (ws !== undefined && !isNoWorkspace(ws)) return false;
       return !(chats.data ?? []).some(
-        (other) => !excludingChatIds.has(other.id) && persistedChatWorkspaceId(other.workspaceId) === workspaceId,
+        (other) =>
+          !excludingChatIds.has(other.id) &&
+          persistedChatWorkspaceId(other.workspaceId) === workspaceId,
       );
     },
     [chats.data, workspaces],
   );
 
-  const deleteRefusedDesignNote = React.useMemo(() => {
-    void refusedDesignVersion;
-    if (!deleting) return null;
-    const wsId = persistedChatWorkspaceId(deleting.workspaceId);
-    if (!hasRefusedDesignCanvas(wsId) || !workspaceHiddenWithoutRemainingChats(wsId, new Set([deleting.id]))) {
-      return null;
-    }
-    return "Unsaved Design canvas edits that couldn't be saved will be discarded.";
-  }, [deleting, refusedDesignVersion, workspaceHiddenWithoutRemainingChats]);
-
-  const bulkDeleteRefusedDesignNote = React.useMemo(() => {
-    void refusedDesignVersion;
-    if (!bulkDeleting || bulkDeleting.length === 0) return null;
-    const excluded = new Set(bulkDeleting.map((chat) => chat.id));
-    const discards = bulkDeleting.some((chat) => {
-      const wsId = persistedChatWorkspaceId(chat.workspaceId);
-      return hasRefusedDesignCanvas(wsId) && workspaceHiddenWithoutRemainingChats(wsId, excluded);
-    });
-    return discards ? "Unsaved Design canvas edits that couldn't be saved will be discarded." : null;
-  }, [bulkDeleting, refusedDesignVersion, workspaceHiddenWithoutRemainingChats]);
-
-  const commitDelete = async () => {
-    if (!deleting) return;
-    if (deleting.id === activeChatId && environmentPanel.agentBusy) {
-      environmentPanel.cancelAgent?.();
-    }
-    const deletingWorkspaceId = persistedChatWorkspaceId(deleting.workspaceId);
-    await chatsApi.remove(deleting.id);
-    if (workspaceHiddenWithoutRemainingChats(deletingWorkspaceId, new Set([deleting.id]))) {
-      discardRefusedDesignCanvas(deletingWorkspaceId);
-    }
-    await removeDeletedChatFromCache(qc, deleting.id);
-    await qc.invalidateQueries({ queryKey: queryKeys.chats });
-    if (deleting.id === activeChatId) void navigate({ to: "/" });
-    setDeleting(null);
-  };
-
   const openBulkDelete = () => {
     const listed = new Map((chats.data ?? []).map((chat) => [chat.id, chat] as const));
     // A chat Apple is renaming can't be deleted yet, as with a single Delete.
-    const targets = rowSelection.ids.flatMap((id) => (id === renamingWithAppleId ? [] : (listed.get(id) ?? [])));
-    if (targets.length > 0) setBulkDeleting(targets);
-  };
-
-  // Deletes one by one with the same calls as a single Delete; a failure stops
-  // there and leaves the rest selected. Focus goes to the row after the
-  // selection once the dialog closes.
-  const commitBulkDelete = async () => {
-    const targets = bulkDeleting;
-    if (!targets || bulkDeleteBusy) return;
-    const ordered = targets.filter((chat) => chat.id !== renamingWithAppleId);
-    const ids = new Set(ordered.map((chat) => chat.id));
-    const container = rovingRef.current;
-    if (container) {
-      const rows = rovingItems(container);
-      const removed = new Set(rows.filter((row) => ids.has(row.dataset.selectId ?? "")));
-      bulkDeleteReturnRef.current = focusAfterRemoval(rows, removed, () => true);
-    }
-    setBulkDeleteBusy(true);
-    const orderedById = new Map(ordered.map((chat) => [chat.id, chat] as const));
-    const deletedIds = new Set<string>();
-    const result = await runInOrder(
-      ordered.map((chat) => chat.id),
-      async (id) => {
-        if (id === activeChatId && environmentPanel.agentBusy) environmentPanel.cancelAgent?.();
-        await chatsApi.remove(id);
-        deletedIds.add(id);
-        const removedChat = orderedById.get(id);
-        if (removedChat) {
-          const wsId = persistedChatWorkspaceId(removedChat.workspaceId);
-          if (workspaceHiddenWithoutRemainingChats(wsId, deletedIds)) {
-            discardRefusedDesignCanvas(wsId);
-          }
-        }
-        await removeDeletedChatFromCache(qc, id);
-      },
+    const targets = rowSelection.ids.flatMap((id) =>
+      id === renamingWithAppleId ? [] : (listed.get(id) ?? []),
     );
-    if (result.error === null) rowSelection.clear();
-    else {
-      toast.error(
-        bulkFailureMessage(
-          "Deleted",
-          result,
-          ordered.length,
-          userFacingErrorMessage(result.error, "Aiden couldn't delete the rest."),
-        ),
-      );
-    }
-    await qc.invalidateQueries({ queryKey: queryKeys.chats });
-    if (activeChatId && result.done.includes(activeChatId)) void navigate({ to: "/" });
-    setBulkDeleteBusy(false);
-    setBulkDeleting(null);
+    if (targets.length > 0) modalsRef.current?.openBulkDelete(targets);
   };
 
-  // Warm the transcript before the click lands so opening a chat does not blank
-  // the pane on `chat.isLoading`. Cached entries resolve without a second read.
+  // Warm the newest transcript page before the click lands so opening a chat does not blank
+  // the pane on `chat.isLoading`. Never overwrite an already-cached or active paged window.
   const prefetchChat = React.useCallback(
     (id: string) => {
+      if (qc.getQueryData(queryKeys.chat(id)) !== undefined) return;
       void qc.prefetchQuery({
         queryKey: queryKeys.chat(id),
-        queryFn: () => chatsApi.get(id),
+        queryFn: () => chatsApi.getWindow(id, { edge: "newest" }),
       });
     },
     [qc],
@@ -1621,12 +2140,29 @@ function WorkspaceChatSidebar({
   const sendLocalChatRead = async (chat: ChatMeta): Promise<boolean> => {
     if (chat.lastAssistantMessageId) return chatsApi.markRead(chat.id, chat.lastAssistantMessageId);
     // Rows saved by an older build carry only the reply timestamp and sequence.
-    const session = await qc.fetchQuery({
-      queryKey: queryKeys.chat(chat.id),
-      queryFn: () => chatsApi.get(chat.id),
-      staleTime: 0,
-    });
-    const through = session ? markReadThroughMessageId(session.messages, chat.lastAssistantAt, chat.lastAssistantSequence) : null;
+    // Check the newest window first without polluting the renderer query cache
+    // with an unbounded full transcript.
+    const windowChat = await chatsApi.getWindow(chat.id, { edge: "newest" });
+    if (!windowChat) return false;
+    const windowStart = windowChat.windowStartIndex ?? 0;
+    let through: string | null = null;
+    if (chat.lastAssistantSequence !== undefined) {
+      if (chat.lastAssistantSequence >= windowStart) {
+        through = markReadThroughMessageId(
+          windowChat.messages,
+          chat.lastAssistantAt,
+          chat.lastAssistantSequence - windowStart,
+        );
+      }
+    } else {
+      through = markReadThroughMessageId(windowChat.messages, chat.lastAssistantAt, undefined);
+    }
+    if (!through && windowChat.windowHasOlder) {
+      const full = await chatsApi.get(chat.id);
+      through = full
+        ? markReadThroughMessageId(full.messages, chat.lastAssistantAt, chat.lastAssistantSequence)
+        : null;
+    }
     if (!through) return false;
     // The host writes no marker when the chat or that message is gone by now.
     return await chatsApi.markRead(chat.id, through);
@@ -1644,66 +2180,52 @@ function WorkspaceChatSidebar({
     if (!(await sendLocalChatRead(chat))) throw new Error(MARK_READ_FAILED);
   };
 
-  const inboxRowParts = (
-    entry: InboxEntry,
-    context: InboxRowContext,
-    markRead: () => void,
-  ): ChatRowInbox => {
-    const remoteCanMarkRead =
-      entry.source.kind === "remote" && (remoteCapabilities.get(entry.hostId)?.has("markRead") ?? false);
-    // A dimmed row (held after it left, or its host offline) offers no action.
-    const action = context.dimmed
-      ? null
-      : inboxRowAction(entry, context.section, context.status, remoteCanMarkRead);
-    return {
-      meta: hasHosts ? `${entry.project} · ${entry.hostLabel}` : entry.project,
-      status: context.status,
-      ...(context.description ? { description: context.description } : {}),
-      unread: entry.signals.unread && !entry.signals.isOpen,
-      dimmed: context.dimmed,
-      ...(action
-        ? {
-            action: {
-              kind: action,
-              onSelect: () => {
-                context.touch();
-                markRead();
-              },
-            },
-          }
-        : {}),
-    };
+  const rowDispatchRef = React.useRef<SidebarRowDispatch>(null!);
+  rowDispatchRef.current = {
+    openChat: (chat) => void openChat(chat),
+    prefetchChat,
+    openRemoteChat: (chat) => void openRemoteChat(chat),
+    openBotChat: (botId) => void navigate(botChatPath(botId)),
+    openHostBot: (hostId, botId) => openHostBot(hostId, botId),
+    renameWithApple: (chat) => void renameWithApple(chat),
+    markLocalChatRead: (chat) => void markLocalChatRead(chat),
+    markLocalChatReadForTriage,
+    markRemoteChatRead: (chat) => void markRemoteChatRead(chat),
+    sendRemoteChatRead,
+    markBotReplySeen: (botId, lastReplyAt) =>
+      botSidebarPreferenceActions.markReplySeen(botId, lastReplyAt),
+    triageAct: triage.act,
+    openRename: (chat) => modalsRef.current?.openRename(chat),
+    openRemoteRename: (target, initialTitle) =>
+      modalsRef.current?.openRemoteRename(target, initialTitle),
+    openDelete: (chat) => {
+      const returnTo =
+        rovingRef.current?.querySelector<HTMLElement>(
+          `[data-select-id="${CSS.escape(chat.id)}"]`,
+        ) ?? null;
+      modalsRef.current?.openDelete(chat, returnTo);
+    },
   };
 
-  // Pin, Mark done and Snooze: in an Inbox row's ••• and context menus only.
-  // On unseen failed output, Mark done and Snooze also mark the chat read, or
-  // the row would stay in Needs you: it reads as read at once and the read is
-  // sent once the host takes the write (`useInboxTriage`). A host that
-  // can't mark it read (a paired Mac without markRead) offers Pin alone there,
-  // since neither action would move the row.
-  const inboxTriageItems = (
-    parts: Parameters<ChatRowMenu>,
-    entry: InboxEntry,
-    context: InboxRowContext,
-    row: InboxTriageRow,
-    disabled: boolean,
-    markRead: (() => Promise<void>) | null,
-  ) => {
-    const offered = inboxTriageOffer(entry.signals, Date.now());
-    const offer = offered.alsoMarkRead && !markRead ? { ...offered, doneAndSnooze: false } : offered;
-    return inboxTriageMenuItems(parts, {
-      pinned: entry.signals.pinnedAt !== undefined,
-      offer,
-      disabled,
-      onAct: (kind, until) => {
-        context.touch();
-        const readAfter = offer.alsoMarkRead && markRead && (kind === "done" || kind === "snooze") ? markRead : null;
-        // The output the row shows: a read sent with the action covers it, and Undo knows whether an older Done still held.
-        const { lastAssistantAt, lastAssistantMessageId } = entry.signals;
-        const target = { ...row, readThrough: { lastAssistantAt, lastAssistantMessageId } };
-        void triage.act(kind, [target], until, readAfter ? { markRead: readAfter } : undefined);
-      },
-    });
+  const modalsContextRef = React.useRef<SidebarModalsContext>(null!);
+  modalsContextRef.current = {
+    activeId,
+    activeChatId,
+    agentBusy: environmentAgentBusy,
+    cancelAgent: cancelEnvironmentAgent,
+    gitOperationBusy: envGitOperationBusy,
+    setGitOperationBusy: environmentActions.setGitOperationBusy,
+    editorState: envEditorState,
+    workspaces,
+    clearRowSelection: rowSelection.clear,
+    rovingRef,
+    enterWorkspace,
+    workspaceHiddenWithoutRemainingChats,
+    peerHostViews: peerHosts.views,
+    remoteRowsRef,
+    platform: capabilities.platform,
+    renamingWithAppleId,
+    navigate,
   };
 
   const renderChatRow = (
@@ -1721,133 +2243,49 @@ function WorkspaceChatSidebar({
     const rowState = chatRowStateFor(
       chatActivity,
       chat.id,
-      chat.id === activeChatId && environmentPanel.agentBusy,
+      chat.id === activeChatId && environmentAgentBusy,
     );
     // The open chat is being viewed, so its own output never reads as unread.
-    const unread = chat.id !== activeChatId && isChatUnread(chat.lastAssistantAt, readMarkers, chat.id, chat.lastAssistantSequence);
+    const unread =
+      chat.id !== activeChatId &&
+      isChatUnread(chat.lastAssistantAt, readMarkers, chat.id, chat.lastAssistantSequence);
     const forkedFrom = chat.forkedFrom
       ? forkedFromLabel(chatTitlesById.get(chat.forkedFrom.chatId))
       : undefined;
     const startedByChat = chat.startedBy ? startedByLabel(chat.startedBy, leadNames) : undefined;
-    const titleContent =
-      titleReveal?.chatId === chat.id ? (
-        <GeneratedTitleReveal
-          key={`${chat.id}-${titleReveal.version}`}
-          previousTitle={titleReveal.previousTitle}
-          title={chat.title}
-        />
-      ) : (
-        chat.title
-      );
-    const inboxParts = inbox
-      ? inboxRowParts(inbox.entry, inbox.context, () => void markLocalChatRead(chat))
-      : undefined;
-    const inboxAction = inboxParts?.action;
-    const menuItems: ChatRowMenu = (Item, Separator, SubMenu) => (
-      <>
-      {inboxAction ? (
-        <>
-          <Item icon={CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].menuIcon} onSelect={inboxAction.onSelect}>
-            {CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].label}
-          </Item>
-          {inbox ? null : <Separator />}
-        </>
-      ) : null}
-      {inbox ? (
-        <>
-          {inboxTriageItems(
-            [Item, Separator, SubMenu],
-            inbox.entry,
-            inbox.context,
-            { key: inbox.entry.key, hostId: LOCAL_SIDEBAR_HOST_ID, chatId: chat.id },
-            inbox.context.dimmed,
-            () => markLocalChatReadForTriage(chat),
-          )}
-          <Separator />
-        </>
-      ) : null}
-      <Item
-        icon="pencil"
-        disabled={renamingWithAppleId === chat.id}
-        onSelect={() => {
-          setRenameValue(chat.title);
-          setRenaming(chat);
-        }}
-      >
-        Rename
-      </Item>
-      {capabilities.appleFoundationModels && foundationModels.data !== null ? (
-        <Item
-          disabled={!appleRenameReady || renamingWithAppleId !== null}
-          aria-label={
-            renamingWithAppleId === chat.id
-              ? "Renaming with Apple"
-              : appleRenameReady
-                ? "Rename with Apple"
-                : `Rename with Apple. ${appleRenameDetail}`
-          }
-          onSelect={() => void renameWithApple(chat)}
-        >
-          <span className="min-w-0 flex-1">
-            {renamingWithAppleId === chat.id ? "Renaming with Apple…" : "Rename with Apple"}
-          </span>
-          {!appleRenameReady ? (
-            <span className="text-small text-tertiary">
-              {foundationModels.isLoading ? "Checking…" : "Unavailable"}
-            </span>
-          ) : null}
-        </Item>
-      ) : null}
-      <Separator />
-      <Item
-        icon="trash"
-        color="red"
-        disabled={renamingWithAppleId === chat.id}
-        onSelect={() => {
-          deleteReturnRef.current =
-            rovingRef.current?.querySelector<HTMLElement>(`[data-select-id="${CSS.escape(chat.id)}"]`) ?? null;
-          setDeleting(chat);
-        }}
-      >
-        Delete
-      </Item>
-      </>
-    );
+    const isRevealing = titleReveal?.chatId === chat.id;
     return (
-      <ChatRow
+      <LocalSidebarChatRow
         key={chat.id}
-        title={chat.title}
-        titleContent={titleContent}
-        status={{ state: rowState, unread, failed: chat.lastAssistantFailed === true }}
+        chat={chat}
         selected={chat.id === activeChatId}
+        rowState={rowState}
+        unread={unread}
         indented={indented}
-        {...(inboxParts ? { layout: "inbox" as const, inbox: inboxParts } : {})}
-        icon={
-          renamingWithAppleId === chat.id ? (
-            <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          ) : undefined
-        }
-        busy={renamingWithAppleId === chat.id}
+        liveContext={liveContext}
+        workspace={chat.workspaceId ? workspacesById.get(chat.workspaceId) : undefined}
+        pullRequests={sidebarPullRequests[chat.id]}
+        pullRequestsKnown={sidebarPullRequestsKnown.has(chat.id)}
         forkedFrom={forkedFrom}
         startedByChat={startedByChat}
-        context={
-          // Only rows in a group the user expanded (not one search opened)
-          // read live branch PRs, as the old group indicator did, and only
-          // once their dismissals are known.
-          <ChatRowContextGlyphs
-            workspace={chat.workspaceId ? workspacesById.get(chat.workspaceId) : undefined}
-            pullRequests={sidebarPullRequests[chat.id]}
-            live={liveContext && sidebarPullRequestsKnown.has(chat.id)}
-          />
-        }
         shortcutHint={shortcutBinding ? prettyAccelerator(shortcutBinding) : undefined}
         shortcutsRevealed={chatShortcutsVisible}
         ariaKeyShortcuts={ariaKeyShortcut(shortcutBinding)}
-        menu={menuItems}
-        {...(inbox ? {} : { selectId: chat.id, inSelection: rowSelection.has(chat.id) })}
-        onPointerEnter={() => prefetchChat(chat.id)}
-        onFocus={() => prefetchChat(chat.id)}
-        onOpen={() => void openChat(chat)}
+        renamingWithApple={renamingWithAppleId === chat.id}
+        anyRenamingWithApple={renamingWithAppleId !== null}
+        showAppleRename={capabilities.appleFoundationModels && foundationModels.data !== null}
+        appleRenameReady={appleRenameReady}
+        foundationModelsLoading={foundationModels.isLoading}
+        appleRenameDetail={appleRenameDetail}
+        titleRevealVersion={isRevealing ? titleReveal.version : undefined}
+        titleRevealPreviousTitle={isRevealing ? titleReveal.previousTitle : undefined}
+        selectId={inbox ? undefined : chat.id}
+        inSelection={inbox ? false : rowSelection.has(chat.id)}
+        inboxEntry={inbox?.entry}
+        inboxContext={inbox?.context}
+        hasHosts={hasHosts}
+        dispatchRef={rowDispatchRef}
+        onMenuOpen={handleChatMenuOpen}
       />
     );
   };
@@ -1859,38 +2297,23 @@ function WorkspaceChatSidebar({
     source: Extract<InboxEntry["source"], { kind: "bot" }>,
     context: InboxRowContext,
   ) => {
-    const { bot } = source;
     const shortcutNumber = inboxShortcutNumbers.get(entry.key);
-    const shortcutBinding = shortcutNumber ? commandBinding(`chat.jump.${shortcutNumber}` as CommandId) : null;
-    // Mark read clears the unread reply only: it isn't a visit, so `/bots` still opens the Bot last viewed.
-    const inboxParts = inboxRowParts(entry, context, () =>
-      botSidebarPreferenceActions.markReplySeen(bot.id, source.lastReplyAt));
-    const inboxAction = inboxParts.action;
-    const open = () => void navigate(botChatPath(bot.id));
+    const shortcutBinding = shortcutNumber
+      ? commandBinding(`chat.jump.${shortcutNumber}` as CommandId)
+      : null;
     return (
-      <ChatRow
+      <BotInboxSidebarRow
         key={entry.key}
-        title={bot.name}
-        status={{
-          state: entry.signals.rowState === "needs_input" ? "needs_input" : source.working ? "working" : "idle",
-          unread: entry.signals.unread,
-        }}
-        selected={entry.signals.isOpen}
-        layout="inbox"
-        inbox={{ ...inboxParts, metaIcon: <AvatarFace avatar={bot.avatar} small /> }}
+        entry={entry}
+        bot={source.bot}
+        working={source.working}
+        lastReplyAt={source.lastReplyAt}
+        hasHosts={hasHosts}
         shortcutHint={shortcutBinding ? prettyAccelerator(shortcutBinding) : undefined}
         shortcutsRevealed={chatShortcutsVisible}
         ariaKeyShortcuts={ariaKeyShortcut(shortcutBinding)}
-        {...(inboxAction
-          ? {
-              menu: ((Item) => (
-                <Item icon={CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].menuIcon} onSelect={inboxAction.onSelect}>
-                  {CHAT_ROW_INBOX_ACTIONS[inboxAction.kind].label}
-                </Item>
-              )) satisfies ChatRowMenu,
-            }
-          : {})}
-        onOpen={open}
+        inboxContext={context}
+        dispatchRef={rowDispatchRef}
       />
     );
   };
@@ -1903,26 +2326,24 @@ function WorkspaceChatSidebar({
     context: InboxRowContext,
   ) => {
     const shortcutNumber = inboxShortcutNumbers.get(entry.key);
-    const shortcutBinding = shortcutNumber ? commandBinding(`chat.jump.${shortcutNumber}` as CommandId) : null;
-    const inboxParts = inboxRowParts(entry, context, () => undefined);
+    const shortcutBinding = shortcutNumber
+      ? commandBinding(`chat.jump.${shortcutNumber}` as CommandId)
+      : null;
     return (
-      <ChatRow
+      <RemoteBotInboxSidebarRow
         key={entry.key}
-        title={source.name}
-        status={{
-          state: entry.signals.rowState === "needs_input" ? "needs_input" : source.working ? "working" : "idle",
-          unread: entry.signals.unread,
-          failed: entry.signals.failed,
-        }}
-        selected={entry.signals.isOpen}
-        layout="inbox"
-        remote={{ hostLabel: entry.hostLabel, stale: !entry.signals.hostOnline }}
-        inbox={{ ...inboxParts, ...(source.avatar ? { metaIcon: <AvatarFace avatar={source.avatar} small /> } : {}) }}
+        entry={entry}
+        botId={source.botId}
+        name={source.name}
+        avatar={source.avatar}
+        working={source.working}
+        hasHosts={hasHosts}
+        busy={openingHostBot === `${entry.hostId}/${source.botId}`}
         shortcutHint={shortcutBinding ? prettyAccelerator(shortcutBinding) : undefined}
         shortcutsRevealed={chatShortcutsVisible}
         ariaKeyShortcuts={ariaKeyShortcut(shortcutBinding)}
-        busy={openingHostBot === `${entry.hostId}/${source.botId}`}
-        onOpen={() => openHostBot(entry.hostId, source.botId)}
+        inboxContext={context}
+        dispatchRef={rowDispatchRef}
       />
     );
   };
@@ -1933,56 +2354,26 @@ function WorkspaceChatSidebar({
     indented = false,
     inbox?: { entry: InboxEntry; context: InboxRowContext },
   ) => {
-    const actions = remoteChatRowActions(chat, remoteCapabilities.get(chat.hostId) ?? NO_REMOTE_CAPABILITIES);
-    const inboxParts = inbox
-      ? inboxRowParts(inbox.entry, inbox.context, () => void markRemoteChatRead(chat))
-      : undefined;
     const shortcutNumber = inbox ? inboxShortcutNumbers.get(inbox.entry.key) : undefined;
     const shortcutBinding = shortcutNumber
       ? commandBinding(`chat.jump.${shortcutNumber}` as CommandId)
       : null;
-    // Triage needs the host's `chat-triage-v1` grant; a host that isn't online
-    // (`hostControlRefusal`) shows the items disabled rather than queueing them.
-    const capabilitiesForHost = remoteCapabilities.get(chat.hostId);
-    const triageable = inbox !== undefined && (capabilitiesForHost?.has("triage") ?? false);
-    const menuItems = remoteChatRowMenu(actions, {
-      ...(inboxParts ? { inboxAction: inboxParts.action ?? null } : {}),
-      ...(triageable
-        ? {
-            triage: (...parts: Parameters<ChatRowMenu>) =>
-              inboxTriageItems(
-                parts,
-                inbox.entry,
-                inbox.context,
-                remoteTriageRow(chat),
-                chat.stale || inbox.context.dimmed,
-                capabilitiesForHost?.has("markRead") ? () => sendRemoteChatRead(chat) : null,
-              ),
-          }
-        : {}),
-      onOpen: () => void openRemoteChat(chat),
-      onMarkRead: () => void markRemoteChatRead(chat),
-      onRename: () => {
-        setRenameValue(chat.title);
-        setRemoteRenaming({ hostId: chat.hostId, chatId: chat.chatId, hostLabel: chat.hostLabel });
-      },
-    });
     return (
-      <ChatRow
+      <RemoteSidebarChatRow
         key={chat.key}
-        title={chat.title}
-        status={{ state: chat.rowState, unread: chat.unread, failed: chat.lastRunFailed }}
+        chat={chat}
         selected={
           activeRemoteChat?.hostId === chat.hostId && activeRemoteChat.chatId === chat.chatId
         }
         indented={indented}
-        remote={{ hostLabel: chat.hostLabel, stale: chat.stale }}
-        {...(inboxParts ? { layout: "inbox" as const, inbox: inboxParts } : {})}
+        capabilitiesForHost={remoteCapabilities.get(chat.hostId)}
         shortcutHint={shortcutBinding ? prettyAccelerator(shortcutBinding) : undefined}
         shortcutsRevealed={chatShortcutsVisible}
         ariaKeyShortcuts={ariaKeyShortcut(shortcutBinding)}
-        menu={menuItems}
-        onOpen={() => void openRemoteChat(chat)}
+        hasHosts={hasHosts}
+        inboxEntry={inbox?.entry}
+        inboxContext={inbox?.context}
+        dispatchRef={rowDispatchRef}
       />
     );
   };
@@ -2029,16 +2420,18 @@ function WorkspaceChatSidebar({
         accessibleName={accessibleName}
         onToggle={() => toggleRemoteProject(projectKey)}
         title={
-              <span className="flex min-w-0 flex-col">
-                <span className={primary.stale ? "truncate text-secondary" : "truncate"}>{name}</span>
-                <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
-                  {primary.branchName ? (
-                    <span className="max-w-[45%] truncate">{primary.branchName} ·</span>
-                  ) : null}
-                  <span className="truncate">{primary.hostLabel}</span>
-                </span>
-                <MachineBadges labels={projectEntryMachineLabels(group.project, capabilities.platform)} />
-              </span>
+          <span className="flex min-w-0 flex-col">
+            <span className={primary.stale ? "truncate text-secondary" : "truncate"}>{name}</span>
+            <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
+              {primary.branchName ? (
+                <span className="max-w-[45%] truncate">{primary.branchName} ·</span>
+              ) : null}
+              <span className="truncate">{primary.hostLabel}</span>
+            </span>
+            <MachineBadges
+              labels={projectEntryMachineLabels(group.project, capabilities.platform)}
+            />
+          </span>
         }
         actions={
           <div className="group/workspace-actions relative size-7 shrink-0">
@@ -2047,41 +2440,50 @@ function WorkspaceChatSidebar({
               triggerClassName="workspace-overflow-trigger pointer-events-none absolute inset-0 size-7 text-tertiary opacity-0 group-hover/workspace:pointer-events-auto group-hover/workspace:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100"
               contentClassName="w-64"
             >
-              <DropdownMenuItem
-                disabled={group.chats.length === 0}
-                onSelect={() => openSidebarChat(latestProjectChat(group))}
-              >
-                Open latest chat
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={primary.stale}
-                onSelect={() =>
-                  void navigate({
-                    to: "/host/$hostId/new",
-                    params: { hostId: primary.hostId },
-                    search: { workspaceId: primary.workspaceId },
-                  })
-                }
-              >
-                {`New chat on ${primary.hostLabel}`}
-              </DropdownMenuItem>
-              {moveItems}
+              {() => (
+                <>
+                  <DropdownMenuItem
+                    disabled={group.chats.length === 0}
+                    onSelect={() => openSidebarChat(latestProjectChat(group))}
+                  >
+                    Open latest chat
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={primary.stale}
+                    onSelect={() =>
+                      void navigate({
+                        to: "/host/$hostId/new",
+                        params: { hostId: primary.hostId },
+                        search: { workspaceId: primary.workspaceId },
+                      })
+                    }
+                  >
+                    {`New chat on ${primary.hostLabel}`}
+                  </DropdownMenuItem>
+                  {moveItems}
+                </>
+              )}
             </SidebarOverflowMenu>
           </div>
         }
       >
-            {visibleChats.map((summary) => renderSidebarChat(summary, true))}
-            {group.chats.length === 0 ? (
-              <SidebarListItem data-roving-item className="pl-9 text-secondary" title="No chats yet" disabled />
-            ) : null}
-            {remainingChatCount > 0 ? (
-              <SidebarListItem
-                data-roving-item
-                className="pl-9 text-secondary"
-                title={`Show ${remainingChatCount} more`}
-                onClick={() => setRevealedRemoteKeys((current) => new Set(current).add(projectKey))}
-              />
-            ) : null}
+        {visibleChats.map((summary) => renderSidebarChat(summary, true))}
+        {group.chats.length === 0 ? (
+          <SidebarListItem
+            data-roving-item
+            className="pl-9 text-secondary"
+            title="No chats yet"
+            disabled
+          />
+        ) : null}
+        {remainingChatCount > 0 ? (
+          <SidebarListItem
+            data-roving-item
+            className="pl-9 text-secondary"
+            title={`Show ${remainingChatCount} more`}
+            onClick={() => setRevealedRemoteKeys((current) => new Set(current).add(projectKey))}
+          />
+        ) : null}
       </RowGroup>
     );
   };
@@ -2097,7 +2499,9 @@ function WorkspaceChatSidebar({
   // drawn like its row in the full list, and every chat in it.
   const renderScopedProject = (workspace: Workspace) => {
     const chatsGroup = isNoWorkspace(workspace);
-    const name = chatsGroup ? NO_WORKSPACE_GROUP_LABEL : workspaceDisplayName(workspace, workspaces);
+    const name = chatsGroup
+      ? NO_WORKSPACE_GROUP_LABEL
+      : workspaceDisplayName(workspace, workspaces);
     const group = organized.projectGroups[0];
     const drafts = draftsByWorkspace.get(workspace.id) ?? [];
     return (
@@ -2122,9 +2526,14 @@ function WorkspaceChatSidebar({
               {!chatsGroup && workspace.folderPath ? (
                 <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
                   {workspace.managedWorktree?.branch ? (
-                    <span className="max-w-[45%] truncate">{workspace.managedWorktree.branch} ·</span>
+                    <span className="max-w-[45%] truncate">
+                      {workspace.managedWorktree.branch} ·
+                    </span>
                   ) : null}
-                  <WorkspacePathLabel path={workspace.folderPath} format={pathPreferences.workspacePathFormat} />
+                  <WorkspacePathLabel
+                    path={workspace.folderPath}
+                    format={pathPreferences.workspacePathFormat}
+                  />
                 </span>
               ) : null}
             </span>
@@ -2133,7 +2542,11 @@ function WorkspaceChatSidebar({
           {group ? (
             group.chats.map((summary) => renderSidebarChat(summary))
           ) : drafts.length === 0 ? (
-            <EmptyState placement="inline" title="No matches" description="Try a different search." />
+            <EmptyState
+              placement="inline"
+              title="No matches"
+              description="Try a different search."
+            />
           ) : null}
         </div>
       </div>
@@ -2142,7 +2555,8 @@ function WorkspaceChatSidebar({
   // After ‹ All workspaces, one row offers the design chat's workspace back,
   // while that workspace has chats to show.
   const restorableScopeWorkspace =
-    !scope && scopedLocalSidebar(restorableScopeWorkspaceId, workspaces, sidebarProjects, sidebarChats)
+    !scope &&
+    scopedLocalSidebar(restorableScopeWorkspaceId, workspaces, sidebarProjects, sidebarChats)
       ? workspaces.find((workspace) => workspace.id === restorableScopeWorkspaceId)
       : undefined;
   const restoreScopeRow = restorableScopeWorkspace ? (
@@ -2154,7 +2568,8 @@ function WorkspaceChatSidebar({
       title={`Show only ${
         isNoWorkspace(restorableScopeWorkspace)
           ? NO_WORKSPACE_GROUP_LABEL
-          : workspaceDisplayName(restorableScopeWorkspace, workspaces)
+          : (workspaceNameMap.get(restorableScopeWorkspace.id) ??
+            workspaceDisplayName(restorableScopeWorkspace, workspaces))
       }`}
       onClick={() => onRestoreScope?.()}
     />
@@ -2166,25 +2581,27 @@ function WorkspaceChatSidebar({
       triggerClassName="size-7 text-tertiary"
       contentClassName="w-56"
     >
-      <SidebarOrganizeMenuItems
-        view={view}
-        chatSort={chatSort}
-        projectSort={projectSort}
-        onViewChange={setView}
-        onChatSortChange={setChatSort}
-        onProjectSortChange={changeProjectSort}
-        machines={
-          hasHosts
-            ? {
-                hosts: peerHosts.hosts,
-                filter: shownMachines,
-                grouping: projectGrouping,
-                onFilterChange: setMachineFilter,
-                onGroupingChange: setProjectGrouping,
-              }
-            : undefined
-        }
-      />
+      {() => (
+        <SidebarOrganizeMenuItems
+          view={view}
+          chatSort={chatSort}
+          projectSort={projectSort}
+          onViewChange={setView}
+          onChatSortChange={setChatSort}
+          onProjectSortChange={changeProjectSort}
+          machines={
+            hasHosts
+              ? {
+                  hosts: peerHosts.hosts,
+                  filter: shownMachines,
+                  grouping: projectGrouping,
+                  onFilterChange: setMachineFilter,
+                  onGroupingChange: setProjectGrouping,
+                }
+              : undefined
+          }
+        />
+      )}
     </SidebarOverflowMenu>
   );
 
@@ -2195,18 +2612,22 @@ function WorkspaceChatSidebar({
       contentClassName="w-64"
       triggerIcon={<FolderPlus />}
     >
-      <DropdownMenuItem
-        disabled={workspaceSwitchBlocked || appendReconciliationRequired}
-        onSelect={openFolderWorkspace}
-      >
-        Open folder as workspace…
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        disabled={workspaceSwitchBlocked || appendReconciliationRequired}
-        onSelect={newEmptyWorkspace}
-      >
-        New empty workspace
-      </DropdownMenuItem>
+      {() => (
+        <>
+          <DropdownMenuItem
+            disabled={workspaceSwitchBlocked || appendReconciliationRequired}
+            onSelect={openFolderWorkspace}
+          >
+            Open folder as workspace…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={workspaceSwitchBlocked || appendReconciliationRequired}
+            onSelect={newEmptyWorkspace}
+          >
+            New empty workspace
+          </DropdownMenuItem>
+        </>
+      )}
     </SidebarOverflowMenu>
   );
 
@@ -2230,7 +2651,11 @@ function WorkspaceChatSidebar({
               className="dimmable relative z-1 flex min-h-0 shrink-0 flex-col empty:hidden"
             />
           ) : rowSelection.ids.length >= 2 ? (
-            <SelectionBar count={rowSelection.ids.length} onDelete={openBulkDelete} onClear={rowSelection.clear} />
+            <SelectionBar
+              count={rowSelection.ids.length}
+              onDelete={openBulkDelete}
+              onClear={rowSelection.clear}
+            />
           ) : undefined
         }
         searchable
@@ -2279,7 +2704,9 @@ function WorkspaceChatSidebar({
           onNewChatIn={() => execute("chat.newIn")}
           newChatInKeyShortcut={ariaKeyShortcut(commandBinding("chat.newIn"))}
           onNavigate={(to) => void navigate(to === "/bots" ? botListLocation() : { to })}
-          openBotShownBelow={botInbox.listed.some((entry) => entry.signals.isOpen && inboxEntriesByKey.has(entry.key))}
+          openBotShownBelow={botInbox.listed.some(
+            (entry) => entry.signals.isOpen && inboxEntriesByKey.has(entry.key),
+          )}
         />
 
         {hasHosts ? (
@@ -2412,7 +2839,9 @@ function WorkspaceChatSidebar({
                             searching || !canMoveProjectKey(organized.projectOrder, projectKey, -1)
                           }
                           onSelect={() =>
-                            commitProjectOrder(moveProjectKey(organized.projectOrder, projectKey, -1))
+                            commitProjectOrder(
+                              moveProjectKey(organized.projectOrder, projectKey, -1),
+                            )
                           }
                         >
                           Move up
@@ -2422,7 +2851,9 @@ function WorkspaceChatSidebar({
                             searching || !canMoveProjectKey(organized.projectOrder, projectKey, 1)
                           }
                           onSelect={() =>
-                            commitProjectOrder(moveProjectKey(organized.projectOrder, projectKey, 1))
+                            commitProjectOrder(
+                              moveProjectKey(organized.projectOrder, projectKey, 1),
+                            )
                           }
                         >
                           Move down
@@ -2443,8 +2874,13 @@ function WorkspaceChatSidebar({
                   }
                   const workspace = primary.workspace;
                   const chatsGroup = isNoWorkspace(workspace);
-                  const groupName = chatsGroup ? NO_WORKSPACE_GROUP_LABEL : workspaceDisplayName(workspace, workspaces);
-                  const secondaryLabel = chatsGroup ? undefined : workspaceSecondaryLabel(workspace, pathPreferences);
+                  const groupName = chatsGroup
+                    ? NO_WORKSPACE_GROUP_LABEL
+                    : (workspaceNameMap.get(workspace.id) ??
+                      workspaceDisplayName(workspace, workspaces));
+                  const secondaryLabel = chatsGroup
+                    ? undefined
+                    : workspaceSecondaryLabel(workspace, pathPreferences);
                   const explicitlyExpanded = expandedWorkspaceIds.has(workspace.id);
                   const expanded = searching || explicitlyExpanded;
                   return (
@@ -2455,125 +2891,163 @@ function WorkspaceChatSidebar({
                       dragProps={dragProps}
                       expanded={expanded}
                       icon={chatsGroup ? <MessageCircle /> : <Folder />}
-                      accessibleName={workspaceAccessibleName(workspace, pathPreferences, workspaces)}
+                      accessibleName={workspaceAccessibleName(
+                        workspace,
+                        pathPreferences,
+                        workspaces,
+                      )}
                       onToggle={() => toggleWorkspace(workspace.id)}
                       title={
-                            <span className="flex min-w-0 flex-col">
-                              <span className="truncate">{groupName}</span>
-                              {!chatsGroup && workspace.folderPath && pathPreferences.showWorkspacePaths ? (
-                                <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
-                                  {workspace.managedWorktree?.branch ? <span className="max-w-[45%] truncate">{workspace.managedWorktree.branch} ·</span> : null}
-                                  <WorkspacePathLabel path={workspace.folderPath} format={pathPreferences.workspacePathFormat} />
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate">{groupName}</span>
+                          {!chatsGroup &&
+                          workspace.folderPath &&
+                          pathPreferences.showWorkspacePaths ? (
+                            <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
+                              {workspace.managedWorktree?.branch ? (
+                                <span className="max-w-[45%] truncate">
+                                  {workspace.managedWorktree.branch} ·
                                 </span>
-                              ) : secondaryLabel ? <span className="truncate text-small text-tertiary">{secondaryLabel}</span> : null}
-                              <MachineBadges labels={projectEntryMachineLabels(group.project, capabilities.platform)} />
+                              ) : null}
+                              <WorkspacePathLabel
+                                path={workspace.folderPath}
+                                format={pathPreferences.workspacePathFormat}
+                              />
                             </span>
+                          ) : secondaryLabel ? (
+                            <span className="truncate text-small text-tertiary">
+                              {secondaryLabel}
+                            </span>
+                          ) : null}
+                          <MachineBadges
+                            labels={projectEntryMachineLabels(group.project, capabilities.platform)}
+                          />
+                        </span>
                       }
                       actions={
                         <>
-                        <Button
-                          variant="transparent"
-                          size="small"
-                          iconOnly
-                          aria-label={chatsGroup ? "New chat without a workspace" : `New chat in ${groupName}`}
-                          disabled={Boolean(settingsBlockedReason) || appendReconciliationRequired}
-                          className="size-7 shrink-0 text-tertiary opacity-0 group-hover/workspace:opacity-100 group-focus-within/workspace:opacity-100 focus-visible:opacity-100"
-                          onClick={() => void newAgentInWorkspace(workspace.id)}
-                        >
-                          <Plus />
-                        </Button>
-                        <div className="group/workspace-actions relative size-7 shrink-0">
-                          <SidebarOverflowMenu
-                            ariaLabel={`Actions for ${workspaceAccessibleName(workspace, pathPreferences, workspaces)}`}
-                            triggerClassName="workspace-overflow-trigger pointer-events-none absolute inset-0 size-7 text-tertiary opacity-0 group-hover/workspace:pointer-events-auto group-hover/workspace:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100"
-                            contentClassName="w-64"
+                          <Button
+                            variant="transparent"
+                            size="small"
+                            iconOnly
+                            aria-label={
+                              chatsGroup
+                                ? "New chat without a workspace"
+                                : `New chat in ${groupName}`
+                            }
+                            disabled={
+                              Boolean(settingsBlockedReason) || appendReconciliationRequired
+                            }
+                            className="size-7 shrink-0 text-tertiary opacity-0 group-hover/workspace:opacity-100 group-focus-within/workspace:opacity-100 focus-visible:opacity-100"
+                            onClick={() => void newAgentInWorkspace(workspace.id)}
                           >
-                            <DropdownMenuItem
-                              disabled={
-                                Boolean(settingsBlockedReason) || appendReconciliationRequired
-                              }
-                              onSelect={() => void newAgentInWorkspace(workspace.id)}
+                            <Plus />
+                          </Button>
+                          <div className="group/workspace-actions relative size-7 shrink-0">
+                            <SidebarOverflowMenu
+                              ariaLabel={`Actions for ${workspaceAccessibleName(workspace, pathPreferences, workspaces)}`}
+                              triggerClassName="workspace-overflow-trigger pointer-events-none absolute inset-0 size-7 text-tertiary opacity-0 group-hover/workspace:pointer-events-auto group-hover/workspace:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100"
+                              contentClassName="w-64"
                             >
-                              New chat
-                            </DropdownMenuItem>
-                            {workspaceHasOwnSettings(workspace) ? (
-                              <DropdownMenuItem onSelect={() => openWorkspaceSettings(workspace.id)}>
-                                Workspace settings…
-                              </DropdownMenuItem>
-                            ) : null}
-                            <DropdownMenuItem
-                              disabled={workspaceSwitchBlocked || group.chats.length === 0}
-                              title={
-                                group.chats.length === 0
-                                  ? "Choose New chat to start this workspace."
-                                  : undefined
-                              }
-                              onSelect={() => openSidebarChat(latestProjectChat(group))}
-                            >
-                              Open latest chat
-                            </DropdownMenuItem>
-                            {!chatsGroup && workspace.folderPath ? (
-                              <DropdownMenuItem
-                                onSelect={() => void revealWorkspace(workspace)}
-                              >
-                                Show in file manager
-                              </DropdownMenuItem>
-                            ) : null}
-                            {moveItems}
-                            {/* The Chats group is a view over hidden folders: nothing to remove. */}
-                            {!chatsGroup && workspaces.length > 1 ? <DropdownMenuSeparator /> : null}
-                            {workspaces.length > 1 && workspace.managedWorktree ? (
-                              <DropdownMenuItem
-                                disabled={workspaceActionBlocked}
-                                icon="trash"
-                                color="red"
-                                onSelect={() => setDeletingWorktree(workspace)}
-                              >
-                                Delete worktree…
-                              </DropdownMenuItem>
-                            ) : null}
-                            {!chatsGroup && workspaces.length > 1 && !workspace.managedWorktree ? (
-                              <DropdownMenuItem
-                                disabled={workspaceActionBlocked}
-                                icon="trash"
-                                color="red"
-                                onSelect={() => setRemovingWorkspace(workspace)}
-                              >
-                                Remove “{workspace.name}”
-                              </DropdownMenuItem>
-                            ) : null}
-                          </SidebarOverflowMenu>
-                        </div>
+                              {() => (
+                                <>
+                                  <DropdownMenuItem
+                                    disabled={
+                                      Boolean(settingsBlockedReason) || appendReconciliationRequired
+                                    }
+                                    onSelect={() => void newAgentInWorkspace(workspace.id)}
+                                  >
+                                    New chat
+                                  </DropdownMenuItem>
+                                  {workspaceHasOwnSettings(workspace) ? (
+                                    <DropdownMenuItem
+                                      onSelect={() => openWorkspaceSettings(workspace.id)}
+                                    >
+                                      Workspace settings…
+                                    </DropdownMenuItem>
+                                  ) : null}
+                                  <DropdownMenuItem
+                                    disabled={workspaceSwitchBlocked || group.chats.length === 0}
+                                    title={
+                                      group.chats.length === 0
+                                        ? "Choose New chat to start this workspace."
+                                        : undefined
+                                    }
+                                    onSelect={() => openSidebarChat(latestProjectChat(group))}
+                                  >
+                                    Open latest chat
+                                  </DropdownMenuItem>
+                                  {!chatsGroup && workspace.folderPath ? (
+                                    <DropdownMenuItem
+                                      onSelect={() => void revealWorkspace(workspace)}
+                                    >
+                                      Show in file manager
+                                    </DropdownMenuItem>
+                                  ) : null}
+                                  {moveItems}
+                                  {/* The Chats group is a view over hidden folders: nothing to remove. */}
+                                  {!chatsGroup && workspaces.length > 1 ? (
+                                    <DropdownMenuSeparator />
+                                  ) : null}
+                                  {workspaces.length > 1 && workspace.managedWorktree ? (
+                                    <DropdownMenuItem
+                                      disabled={workspaceActionBlocked}
+                                      icon="trash"
+                                      color="red"
+                                      onSelect={() =>
+                                        modalsRef.current?.openDeleteWorktree(workspace)
+                                      }
+                                    >
+                                      Delete worktree…
+                                    </DropdownMenuItem>
+                                  ) : null}
+                                  {!chatsGroup &&
+                                  workspaces.length > 1 &&
+                                  !workspace.managedWorktree ? (
+                                    <DropdownMenuItem
+                                      disabled={workspaceActionBlocked}
+                                      icon="trash"
+                                      color="red"
+                                      onSelect={() =>
+                                        modalsRef.current?.openRemoveWorkspace(workspace)
+                                      }
+                                    >
+                                      Remove “{workspace.name}”
+                                    </DropdownMenuItem>
+                                  ) : null}
+                                </>
+                              )}
+                            </SidebarOverflowMenu>
+                          </div>
                         </>
                       }
                     >
-                          {draftsByWorkspace.get(workspace.id)?.map((draft) => renderDraftRow(draft))}
-                          {visibleChats.map((summary) => renderSidebarChat(summary, true, explicitlyExpanded))}
-                          {group.chats.length === 0 &&
-                          !draftsByWorkspace.has(workspace.id) ? (
-                            <SidebarListItem
-                              data-roving-item
-                              className="pl-9 text-secondary"
-                              icon={<SquarePen />}
-                              title="New chat"
-                              disabled={
-                                Boolean(settingsBlockedReason) || appendReconciliationRequired
-                              }
-                              onClick={() => void newAgentInWorkspace(workspace.id)}
-                            />
-                          ) : null}
-                          {remainingChatCount > 0 ? (
-                            <SidebarListItem
-                              data-roving-item
-                              className="pl-9 text-secondary"
-                              title={`Show ${remainingChatCount} more`}
-                              onClick={() =>
-                                setFullyRevealedWorkspaceIds((current) =>
-                                  new Set(current).add(workspace.id),
-                                )
-                              }
-                            />
-                          ) : null}
+                      {draftsByWorkspace.get(workspace.id)?.map((draft) => renderDraftRow(draft))}
+                      {visibleChats.map((summary) =>
+                        renderSidebarChat(summary, true, explicitlyExpanded),
+                      )}
+                      {group.chats.length === 0 && !draftsByWorkspace.has(workspace.id) ? (
+                        <SidebarListItem
+                          data-roving-item
+                          className="pl-9 text-secondary"
+                          icon={<SquarePen />}
+                          title="New chat"
+                          disabled={Boolean(settingsBlockedReason) || appendReconciliationRequired}
+                          onClick={() => void newAgentInWorkspace(workspace.id)}
+                        />
+                      ) : null}
+                      {remainingChatCount > 0 ? (
+                        <SidebarListItem
+                          data-roving-item
+                          className="pl-9 text-secondary"
+                          title={`Show ${remainingChatCount} more`}
+                          onClick={() =>
+                            setFullyRevealedWorkspaceIds((current) =>
+                              new Set(current).add(workspace.id),
+                            )
+                          }
+                        />
+                      ) : null}
                     </RowGroup>
                   );
                 })
@@ -2599,35 +3073,37 @@ function WorkspaceChatSidebar({
               </div>
             </SidebarListGroup>
           ) : inboxActive ? (
-            <InboxView
-              entries={inboxEntries}
-              present={inboxPresent}
-              unlisted={inboxUnlisted}
-              searching={searching}
-              resetKey={`${search.trim()}\u0000${shownMachines}`}
-              activeKey={activeInboxKey}
-              headerAccessory={
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <Badge color="gray" size="compact" className="text-tertiary">
-                    Beta
-                  </Badge>
-                  {machineFilterChip}
-                </span>
-              }
-              headerActions={sidebarOrganizationMenu}
-              shelfHost={inboxShelfHost}
-              onShortcutOrderChange={updateInboxShortcutKeys}
-              handleRef={inboxViewRef}
-              renderRow={(entry, context) =>
-                entry.source.kind === "remote"
-                  ? renderRemoteChatRow(entry.source.chat, false, { entry, context })
-                  : entry.source.kind === "bot"
-                    ? renderBotInboxRow(entry, entry.source, context)
-                    : entry.source.kind === "remoteBot"
-                      ? renderRemoteBotInboxRow(entry, entry.source, context)
-                      : renderChatRow(entry.source.chat, false, false, { entry, context })
-              }
-            />
+            <React.Suspense fallback={null}>
+              <LazyInboxView
+                entries={inboxEntries}
+                present={inboxPresent}
+                unlisted={inboxUnlisted}
+                searching={searching}
+                resetKey={`${search.trim()}\u0000${shownMachines}`}
+                activeKey={activeInboxKey}
+                headerAccessory={
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Badge color="gray" size="compact" className="text-tertiary">
+                      Beta
+                    </Badge>
+                    {machineFilterChip}
+                  </span>
+                }
+                headerActions={sidebarOrganizationMenu}
+                shelfHost={inboxShelfHost}
+                onShortcutOrderChange={updateInboxShortcutKeys}
+                handleRef={inboxViewRef}
+                renderRow={(entry, context) =>
+                  entry.source.kind === "remote"
+                    ? renderRemoteChatRow(entry.source.chat, false, { entry, context })
+                    : entry.source.kind === "bot"
+                      ? renderBotInboxRow(entry, entry.source, context)
+                      : entry.source.kind === "remoteBot"
+                        ? renderRemoteBotInboxRow(entry, entry.source, context)
+                        : renderChatRow(entry.source.chat, false, false, { entry, context })
+                }
+              />
+            </React.Suspense>
           ) : organized.chatSections.length === 0 ? (
             <SidebarListGroup title={chatListHeader}>
               <EmptyState
@@ -2663,144 +3139,16 @@ function WorkspaceChatSidebar({
         </SidebarList>
       </Sidebar>
 
-      <Dialog
-        open={renaming !== null}
-        onOpenChange={(open) => !open && setRenaming(null)}
-        title="Rename chat"
-        description="Choose the name shown for this conversation in the sidebar."
-        confirmLabel="Save"
-        confirmDisabled={!renameValue.trim()}
-        onConfirm={commitRename}
-      >
-        <Input
-          value={renameValue}
-          onChange={(e) => setRenameValue(e.target.value)}
-          placeholder="Chat name"
-          autoFocus
-        />
-      </Dialog>
-
-      <Dialog
-        open={remoteRenaming !== null}
-        onOpenChange={(open) => !open && !remoteRenameBusy && setRemoteRenaming(null)}
-        title="Rename chat"
-        description={
-          remoteRenaming
-            ? `Choose the name shown for this conversation on ${remoteRenaming.hostLabel}.`
-            : undefined
-        }
-        confirmLabel="Save"
-        confirmDisabled={!renameValue.trim() || remoteRenameBusy}
-        busy={remoteRenameBusy}
-        onConfirm={commitRemoteRename}
-      >
-        <Input
-          value={renameValue}
-          onChange={(e) => setRenameValue(e.target.value)}
-          placeholder="Chat name"
-          autoFocus
-        />
-      </Dialog>
-
-      <AlertDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
-        title="Delete this chat?"
-        description={
-          deleting ? (
-            <Text variant="small" color="secondary">
-              “{deleting.title}” and its messages will be permanently removed.
-              {deleteTaskNote ? ` ${deleteTaskNote}` : null}
-              {deleteRefusedDesignNote ? ` ${deleteRefusedDesignNote}` : null}
-            </Text>
-          ) : null
-        }
-        confirmLabel="Delete"
-        confirmVariant="destructive"
-        returnFocus={() => deleteReturnRef.current}
-        onConfirm={commitDelete}
-      />
-
-      <AlertDialog
-        open={bulkDeleting !== null}
-        onOpenChange={(open) => !open && !bulkDeleteBusy && setBulkDeleting(null)}
-        title={`Delete ${bulkDeleting?.length ?? 0} chats?`}
-        description={
-          <Text variant="small" color="secondary">
-            These chats and their messages will be permanently removed.
-            {bulkDeleteTaskNote ? ` ${bulkDeleteTaskNote}` : null}
-            {bulkDeleteRefusedDesignNote ? ` ${bulkDeleteRefusedDesignNote}` : null}
-          </Text>
-        }
-        confirmLabel={bulkDeleteBusy ? "Deleting…" : "Delete"}
-        confirmVariant="destructive"
-        busy={bulkDeleteBusy}
-        keepOpenOnConfirm
-        returnFocus={() => bulkDeleteReturnRef.current}
-        onConfirm={commitBulkDelete}
-      >
-        <ul className="flex flex-col gap-1">
-          {bulkDeleting?.map((chat) => (
-            <li key={chat.id} className="truncate">
-              {chat.title}
-            </li>
-          ))}
-        </ul>
-      </AlertDialog>
-
-      <AlertDialog
-        open={deletingWorktree !== null}
-        onOpenChange={(open) => !open && !deletingWorktreeBusy && setDeletingWorktree(null)}
-        title="Delete this worktree?"
-        description={
-          deletingWorktree ? (
-            <Text variant="small" color="secondary">
-              The clean checkout for “{deletingWorktree.name}” will be removed. Its branch is
-              deleted only if it has no commits beyond where Aiden created it. Chats stay on disk.
-              Dirty worktrees are refused. Target: {deletingWorktree.folderPath ?? deletingWorktree.name}.
-              {environmentPanel.editorState.workspaceId === deletingWorktree.id &&
-              environmentPanel.editorState.dirty
-                ? ` The unsaved edit to ${environmentPanel.editorState.path ?? "the open file"} will be discarded.`
-                : ""}
-              {refusedDesignVersion >= 0 && hasRefusedDesignCanvas(deletingWorktree.id)
-                ? " Unsaved Design canvas edits that couldn't be saved will be discarded."
-                : ""}
-            </Text>
-          ) : null
-        }
-        confirmLabel={deletingWorktreeBusy ? "Deleting…" : "Delete worktree"}
-        confirmVariant="destructive"
-        busy={deletingWorktreeBusy}
-        keepOpenOnConfirm
-        onConfirm={commitDeleteWorktree}
-      />
-
-      <AlertDialog
-        open={removingWorkspace !== null}
-        onOpenChange={(open) => !open && !removingWorkspaceBusy && setRemovingWorkspace(null)}
-        title="Remove this workspace?"
-        description={
-          removingWorkspace ? (
-            <Text variant="small" color="secondary">
-              “{removingWorkspace.name}” will be removed. Its chats stay on disk but won’t be
-              listed. The folder itself is not touched. Target:{" "}
-              {removingWorkspace.folderPath ?? removingWorkspace.name}.
-              {environmentPanel.editorState.workspaceId === removingWorkspace.id &&
-              environmentPanel.editorState.dirty
-                ? ` The unsaved edit to ${environmentPanel.editorState.path ?? "the open file"} will be discarded.`
-                : ""}
-              {refusedDesignVersion >= 0 && hasRefusedDesignCanvas(removingWorkspace.id)
-                ? " Unsaved Design canvas edits that couldn't be saved will be discarded."
-                : ""}
-            </Text>
-          ) : null
-        }
-        confirmLabel={removingWorkspaceBusy ? "Removing…" : "Remove"}
-        confirmVariant="destructive"
-        busy={removingWorkspaceBusy}
-        keepOpenOnConfirm
-        onConfirm={commitRemoveWorkspace}
-      />
+      {modalCommand !== null ? (
+        <React.Suspense fallback={null}>
+          <LazySidebarModals
+            command={modalCommand}
+            contextRef={modalsContextRef}
+            editorState={envEditorState}
+            refusedDesignVersion={refusedDesignVersion}
+          />
+        </React.Suspense>
+      ) : null}
     </>
   );
 }

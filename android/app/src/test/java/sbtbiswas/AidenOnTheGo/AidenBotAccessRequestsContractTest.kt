@@ -10,7 +10,6 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionEventOutcome
 import sbtbiswas.AidenOnTheGo.features.bots.aidenApplyBotSessionEvent
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotSessionFeedGrants
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAccessRequests
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.*
@@ -30,7 +29,7 @@ class AidenBotAccessRequestsContractTest {
     private fun frame(element: JsonElement) = AidenBotSessionEventStream.decodeFrame(element.toString().toByteArray(), "bot_fixture_01")
 
     @Test fun canonicalCardsSessionFramesIssuesAndLegacySettlement() {
-        assertEquals(76, root.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(77, root.getValue("contractRevision").jsonPrimitive.int)
         assertEquals("bot:access-requests", fixture.getValue("capability").jsonPrimitive.content)
         val folder = AidenBotAccessRequest.parse(fixture.getValue("folder"))
         val mac = AidenBotAccessRequest.parse(fixture.getValue("wholeMac"))
@@ -156,7 +155,7 @@ class AidenBotAccessRequestsContractTest {
             val server = MockWebServer(); server.start()
             try {
                 val client = AidenRemoteClient(server.url("/api/aiden/v1").toString().trimEnd('/'), "test_credential_123", customOkHttpClient = OkHttpClient())
-                assertNull(aidenRequestBotAccessRequests(client, mac(base, base), installation(base)))
+                assertNull(aidenNegotiateForTest(client, mac(base, base), installation(base)))
                 assertEquals(0, server.requestCount)
                 val grant = AidenRemoteCapability.BOT_ACCESS_REQUESTS
                 val granted = base + grant
@@ -164,7 +163,7 @@ class AidenBotAccessRequestsContractTest {
                     server.enqueue(MockResponse().setBody(buildJsonObject { put("capabilities", JsonArray(granted.map { JsonPrimitive(it.rawValue) })) }.toString()))
                     server.enqueue(MockResponse().setBody(wire.encodeToString(AidenServer.serializer(), mac(granted, granted))))
                 } else server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":{"code":"invalid_request","message":"Unknown capability","requestId":"test","retryable":false}}"""))
-                val result = aidenRequestBotAccessRequests(client, mac(base, granted), installation(base))
+                val result = aidenNegotiateForTest(client, mac(base, granted), installation(base))
                 assertEquals(buildJsonObject { put("accepts", JsonArray(listOf(JsonPrimitive("bot:access-requests")))) }, Json.parseToJsonElement(server.takeRequest().body.readUtf8()))
                 if (status == 200) {
                     assertTrue(requireNotNull(result).granted!!.contains(grant))

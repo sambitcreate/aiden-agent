@@ -286,6 +286,7 @@ fn a_visual_has_its_whole_time_once_its_browser_is_up_and_the_start_has_a_limit_
     }
 }
 
+/// ts: a preview that never settles times out, and one that draws nothing fails
 /// What the model is told: a browser that did not start is not the visual's fault, and the time named
 /// for one that never settles is the time it had to be drawn.
 #[test]

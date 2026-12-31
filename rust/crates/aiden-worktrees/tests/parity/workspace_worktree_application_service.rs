@@ -1046,7 +1046,7 @@ fn worktree_source(root: Option<&str>) -> Value {
     with_fields(hook_source(), json!({ "folderPath": "/aiden/worktrees/legacy", "managedWorktree": managed }))
 }
 
-/// rust-only: worktree creation records root sourceWorkspaceId and restoration preserves it
+/// ts: worktree creation records root sourceWorkspaceId and restoration preserves it
 #[test]
 fn creation_records_the_root_source_and_restoring_keeps_it() {
     let create = |source: Value| {
@@ -1068,7 +1068,7 @@ fn creation_records_the_root_source_and_restoring_keeps_it() {
     assert_eq!(source_of(&restored).as_deref(), Some("ws-root"));
 }
 
-/// rust-only: creating a worktree from a legacy nested worktree records the resolved root, never the parent worktree id
+/// ts: creating a worktree from a legacy nested worktree records the resolved root, never the parent worktree id
 #[test]
 fn a_worktree_of_a_legacy_worktree_records_the_resolved_root_never_its_parent() {
     let create = |root: Option<&str>| {

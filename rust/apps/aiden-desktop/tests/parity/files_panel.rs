@@ -67,7 +67,7 @@ fn a_link_to_a_listed_file_opens_it_at_once() {
     assert!(!listed(&app, "later.txt"), "the folder was not read again");
 }
 
-/// main f50cd3847e: “countTextLines and formatLineNumbers avoid redundant work across same-line edits”.
+/// ts: countTextLines and formatLineNumbers avoid redundant work across same-line edits
 #[test]
 fn line_numbers_are_one_more_than_the_line_breaks() {
     assert_eq!(count_text_lines(""), 1);
@@ -78,7 +78,7 @@ fn line_numbers_are_one_more_than_the_line_breaks() {
     assert_eq!(format_line_numbers(0), "1");
 }
 
-/// main f50cd3847e: “reopening the Files tab reuses the React Query file index without an extra IPC read”.
+/// ts: reopening the Files tab reuses the React Query file index without an extra IPC read
 #[test]
 fn reopening_the_files_tab_reuses_the_index() {
     let mut app = launch(|root| fs::write(root.join("README.md"), "# Lab").expect("seed"));
@@ -95,7 +95,7 @@ fn reopening_the_files_tab_reuses_the_index() {
     app.wait_until("the newer file", |a| listed(a, "later.txt"));
 }
 
-/// main f50cd3847e: “virtualized file tree renders only visible slice for 4,000 entries and scrolls revealed off-screen folders into view”.
+/// ts: virtualized file tree renders only visible slice for 4,000 entries and scrolls revealed off-screen folders into view
 #[test]
 fn a_big_tree_builds_only_the_rows_on_screen_and_reveals_the_rest() {
     let mut app = launch(|root| {
@@ -117,7 +117,7 @@ fn a_big_tree_builds_only_the_rows_on_screen_and_reveals_the_rest() {
     assert!((1..100).contains(&rows(&app)), "{} rows", rows(&app));
 }
 
-/// main f50cd3847e: “typing in the file editor updates draft state without rebuilding or clearing file search results”.
+/// ts: typing in the file editor updates draft state without rebuilding or clearing file search results
 #[test]
 fn typing_in_the_editor_does_not_walk_the_index_again() {
     let mut app = launch(|root| {

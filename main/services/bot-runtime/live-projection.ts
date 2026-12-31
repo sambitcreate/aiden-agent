@@ -1,4 +1,7 @@
-import { BOT_PEER_MESSAGE_ENTRY_KIND, parseBotPeerTranscriptData } from "../../../renderer/shared/bot-peers.js";
+import {
+  BOT_PEER_MESSAGE_ENTRY_KIND,
+  parseBotPeerTranscriptData,
+} from "../../../renderer/shared/bot-peers.js";
 import {
   BOT_SETTINGS_CHANGE_ENTRY_KIND,
   BOT_SETTINGS_CHANGE_STATUS_ENTRY_KIND,
@@ -15,7 +18,11 @@ import {
 } from "./bot-input-entry.js";
 import type { BotPlanView } from "../../../renderer/shared/bot-plans.js";
 import type { BotPendingAccessRequest } from "../../../renderer/shared/bot-access-requests.js";
-import { BOT_MESSAGE_LIMITS, BOT_MESSAGE_STATUS_ENTRY_KIND, type BotMessageStatusEntryData } from "../../../renderer/shared/bot-messages.js";
+import {
+  BOT_MESSAGE_LIMITS,
+  BOT_MESSAGE_STATUS_ENTRY_KIND,
+  type BotMessageStatusEntryData,
+} from "../../../renderer/shared/bot-messages.js";
 // Live projection of each Bot's durable conversation to renderer windows
 // (spec §6.5, plan Task 1.4).
 //
@@ -50,9 +57,18 @@ import {
 } from "../../../renderer/shared/bot-skill-proposals.js";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT, withCancel, type Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  ImageContent,
+  Message,
+  TextContent,
+  ToolCall,
+} from "@earendil-works/pi-ai";
 import type { Conversation, Cursor, EntryRecord, Page } from "@earendil-works/pi-durable";
-import type { ConnectCardEntry, ConnectCardStatus } from "../../../renderer/shared/bot-connections.js";
+import type {
+  ConnectCardEntry,
+  ConnectCardStatus,
+} from "../../../renderer/shared/bot-connections.js";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../../../renderer/shared/ask-user-question.js";
 import {
   BOT_HANDOFF_RESULT_ENTRY_KIND,
@@ -70,6 +86,9 @@ import {
   botRecentReplyTimes,
   botLastTurnEnd,
   botTranscriptPreview,
+  isSilentReply,
+  mayBecomeSilentReply,
+  type BotActiveRoutine,
   type BotLiveActivity,
   type BotLiveEvent,
   type BotPendingQuestion,
@@ -80,7 +99,11 @@ import {
   type BotToolResultStatus,
   type BotTranscriptEntry,
 } from "../../../renderer/shared/bot-live.js";
-import { botPhaseWord, pickActiveToolSlot, type BotActivityPhase } from "../../../renderer/shared/bot-activity.js";
+import {
+  botPhaseWord,
+  pickActiveToolSlot,
+  type BotActivityPhase,
+} from "../../../renderer/shared/bot-activity.js";
 import { parseProducedFile } from "../../../renderer/shared/produced-file.js";
 import {
   BOT_MEMORY_LIMITS,
@@ -101,20 +124,35 @@ import {
   botIssueStatusOf,
   type BotIssueResolution,
 } from "../../../renderer/shared/bot-issues.js";
-import { watchActiveConversation, type ActiveConversationWatch } from "./active-transcript-watch.js";
+import {
+  watchActiveConversation,
+  type ActiveConversationWatch,
+} from "./active-transcript-watch.js";
 import { botStepDescriptor } from "./bot-activity-detail.js";
 import { BOT_SHARED_IMAGE_ENTRY_KIND } from "./bot-images.js";
 import { BOT_WAKE_UP_ENTRY_KIND } from "../../../renderer/shared/bot-wake-ups.js";
-import { BOT_NOTICE_ENTRY_KIND, type BotNotice, type BotSessionState } from "./bot-session-service.js";
+import {
+  BOT_NOTICE_ENTRY_KIND,
+  type BotNotice,
+  type BotSessionState,
+} from "./bot-session-service.js";
+import {
+  BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS,
+  BotLiveEventCoalescer,
+} from "./live-stream-coalescer.js";
 
 export const BOT_CONNECT_CARD_ENTRY_KIND = "aiden.connect-card";
 export const BOT_LIVE_MAX_PENDING_EVENTS = 100;
+export const BOT_LIVE_MAX_PENDING_BYTES = 8 * 1024 * 1024;
+export const BOT_LIVE_COALESCE_WINDOW_MS = BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS;
 
 /* ------------------------------------------------------------------------- */
 /* Transcript mapping                                                        */
 /* ------------------------------------------------------------------------- */
 
-function textOf(content: ReadonlyArray<TextContent | ImageContent | { type: string }> | string): string {
+function textOf(
+  content: ReadonlyArray<TextContent | ImageContent | { type: string }> | string,
+): string {
   if (typeof content === "string") return content;
   return content
     .filter((part): part is TextContent => part.type === "text")
@@ -132,7 +170,9 @@ function firstMessage(entry: EntryRecord): Message | undefined {
   return entry.model?.[0];
 }
 
-function stopReasonOf(message: AssistantMessage): Extract<BotTranscriptEntry, { type: "assistant" }>["stopReason"] {
+function stopReasonOf(
+  message: AssistantMessage,
+): Extract<BotTranscriptEntry, { type: "assistant" }>["stopReason"] {
   switch (message.stopReason) {
     case "stop":
     case "length":
@@ -148,7 +188,9 @@ function stopReasonOf(message: AssistantMessage): Extract<BotTranscriptEntry, { 
 /** File tools whose confirmed results become file chips. */
 const BOT_FILE_CHIP_TOOLS = new Set(["write_file", "edit_file"]);
 
-function sharedImageOf(data: unknown): Omit<Extract<BotTranscriptEntry, { type: "shared_image" }>, "id" | "type"> | null {
+function sharedImageOf(
+  data: unknown,
+): Omit<Extract<BotTranscriptEntry, { type: "shared_image" }>, "id" | "type"> | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
   if (
@@ -164,39 +206,75 @@ function sharedImageOf(data: unknown): Omit<Extract<BotTranscriptEntry, { type: 
 }
 
 function isNotice(entry: EntryRecord): entry is EntryRecord & { data: BotNotice } {
-  return entry.kind === BOT_NOTICE_ENTRY_KIND && typeof entry.data === "object" && entry.data !== null;
+  return (
+    entry.kind === BOT_NOTICE_ENTRY_KIND && typeof entry.data === "object" && entry.data !== null
+  );
 }
 
 /** Display only the clean metadata committed atomically with the admitted input. */
-function botMessageInputOf(value: unknown): Omit<Extract<BotTranscriptEntry, {type: "bot_message"}>, "id" | "at"> | null {
+function botMessageInputOf(
+  value: unknown,
+): Omit<Extract<BotTranscriptEntry, { type: "bot_message" }>, "id" | "at"> | null {
   if (typeof value !== "object" || value === null) return null;
   const data = value as Record<string, unknown>;
   if (
     (data.kind !== "request" && data.kind !== "reply") ||
-    typeof data.deliveryId !== "string" || !data.deliveryId ||
-    typeof data.botId !== "string" || !data.botId ||
-    typeof data.botName !== "string" || typeof data.text !== "string" ||
-    typeof data.deadline !== "number" || !Number.isFinite(data.deadline)
-  ) return null;
+    typeof data.deliveryId !== "string" ||
+    !data.deliveryId ||
+    typeof data.botId !== "string" ||
+    !data.botId ||
+    typeof data.botName !== "string" ||
+    typeof data.text !== "string" ||
+    typeof data.deadline !== "number" ||
+    !Number.isFinite(data.deadline)
+  )
+    return null;
   return {
-    type: "bot_message", kind: data.kind, botId: data.botId,
+    type: "bot_message",
+    kind: data.kind,
+    botId: data.botId,
     botName: data.botName.slice(0, 80),
-    text: data.text.slice(0, data.kind === "request" ? BOT_MESSAGE_LIMITS.messageChars : BOT_MESSAGE_LIMITS.replyChars),
+    text: data.text.slice(
+      0,
+      data.kind === "request" ? BOT_MESSAGE_LIMITS.messageChars : BOT_MESSAGE_LIMITS.replyChars,
+    ),
   };
 }
 
 /** Entries that stay visible when the turn they follow is hidden as `[SILENT]`. */
-const OUTLIVES_SILENT_TURN = new Set<BotTranscriptEntry["type"]>(["bot_message_status", "connect_card", "memory_update", "routine_proposal", "skill_proposal", "settings_change", "lesson_proposal", "lesson_learned", "memory_tidy", "wake_up"]);
+const OUTLIVES_SILENT_TURN = new Set<BotTranscriptEntry["type"]>([
+  "bot_message_status",
+  "connect_card",
+  "memory_update",
+  "routine_proposal",
+  "skill_proposal",
+  "settings_change",
+  "lesson_proposal",
+  "lesson_learned",
+  "memory_tidy",
+  "routine_report",
+  "wake_up",
+]);
 
 /** Host-owned saved notices still validate and bound text before reaching any display. */
 function botMessageStatusOf(value: unknown): BotMessageStatusEntryData | null {
   if (typeof value !== "object" || value === null) return null;
   const data = value as Record<string, unknown>;
   if (
-    typeof data.deliveryId !== "string" || typeof data.botId !== "string" || typeof data.botName !== "string" ||
+    typeof data.deliveryId !== "string" ||
+    typeof data.botId !== "string" ||
+    typeof data.botName !== "string" ||
     typeof data.outcome !== "string" ||
-    !["waiting_approval", "silent", "expired", "gave_up", "failed", "replied_while_paused"].includes(data.outcome)
-  ) return null;
+    ![
+      "waiting_approval",
+      "silent",
+      "expired",
+      "gave_up",
+      "failed",
+      "replied_while_paused",
+    ].includes(data.outcome)
+  )
+    return null;
   if (data.waitId !== undefined && typeof data.waitId !== "string") return null;
   return {
     deliveryId: data.deliveryId,
@@ -205,12 +283,15 @@ function botMessageStatusOf(value: unknown): BotMessageStatusEntryData | null {
     outcome: data.outcome as BotMessageStatusEntryData["outcome"],
     ...(typeof data.waitId === "string" ? { waitId: data.waitId } : {}),
     ...(typeof data.summary === "string" ? { summary: data.summary.slice(0, 160) } : {}),
-    ...(typeof data.text === "string" ? { text: data.text.slice(0, BOT_MESSAGE_LIMITS.replyChars) } : {}),
+    ...(typeof data.text === "string"
+      ? { text: data.text.slice(0, BOT_MESSAGE_LIMITS.replyChars) }
+      : {}),
   };
 }
 
-function isSilentAnswer(entry: BotTranscriptEntry): boolean {
-  return entry.type === "assistant" && entry.toolCalls.length === 0 && entry.text.trim() === BOT_SILENT_REPLY;
+function isSilentAnswer(entry: BotTranscriptEntry, quietCapable = false): boolean {
+  if (entry.type !== "assistant" || entry.toolCalls.length !== 0) return false;
+  return quietCapable ? isSilentReply(entry.text) : entry.text.trim() === BOT_SILENT_REPLY;
 }
 
 /** The tool whose successful saves show "Memory updated". */
@@ -218,11 +299,17 @@ const MEMORY_TOOL_NAME = "bot_memory";
 
 function memoryTargetsOf(value: unknown): BotMemoryTarget[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((target): target is BotMemoryTarget => target === "memory" || target === "user"))];
+  return [
+    ...new Set(
+      value.filter((target): target is BotMemoryTarget => target === "memory" || target === "user"),
+    ),
+  ];
 }
 
 /** A review or compaction flush that added something; null otherwise. */
-function memoryReviewOf(data: unknown): { source: BotMemorySource; targets: BotMemoryTarget[] } | null {
+function memoryReviewOf(
+  data: unknown,
+): { source: BotMemorySource; targets: BotMemoryTarget[] } | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
   if (record.source !== "review" && record.source !== "compaction") return null;
@@ -266,7 +353,10 @@ function proposalOf(data: unknown): BotRoutineProposalEntryData | null {
   if (record.reason !== undefined && typeof record.reason !== "string") return null;
   // A schedule card (with its timezone) or a trigger card, never both.
   const trigger = typeof record.trigger === "object" && record.trigger !== null;
-  const schedule = typeof record.schedule === "object" && record.schedule !== null && typeof record.timezone === "string";
+  const schedule =
+    typeof record.schedule === "object" &&
+    record.schedule !== null &&
+    typeof record.timezone === "string";
   if (trigger === schedule) return null;
   if (trigger && (record.schedule !== undefined || record.timezone !== undefined)) return null;
   return data as BotRoutineProposalEntryData;
@@ -283,7 +373,9 @@ function proposalStatusOf(data: unknown): BotRoutineProposalStatusEntryData | nu
     proposalId: record.proposalId,
     status: record.status,
     ...(record.routineId === undefined ? {} : { routineId: record.routineId }),
-    ...(record.status === "dismissed" && record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
+    ...(record.status === "dismissed" && record.supersededBy !== undefined
+      ? { supersededBy: record.supersededBy }
+      : {}),
   };
 }
 
@@ -291,7 +383,8 @@ function connectCardOf(data: unknown): ConnectCardEntry | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
   if (typeof record.pluginId !== "string" || typeof record.reason !== "string") return null;
-  const status = record.status === "connected" || record.status === "dismissed" ? record.status : "pending";
+  const status =
+    record.status === "connected" || record.status === "dismissed" ? record.status : "pending";
   return { type: "connect_card", pluginId: record.pluginId, reason: record.reason, status };
 }
 
@@ -304,7 +397,9 @@ function toolResultStatus(record: EntryRecord, isError: boolean): BotToolResultS
   if (!isError) return "ok";
   const diagnostics = (record.data as { diagnostics?: unknown } | undefined)?.diagnostics;
   const codes = new Set(
-    Array.isArray(diagnostics) ? diagnostics.map((item) => (item as { code?: unknown } | null)?.code) : [],
+    Array.isArray(diagnostics)
+      ? diagnostics.map((item) => (item as { code?: unknown } | null)?.code)
+      : [],
   );
   if (codes.has("blocked")) return "blocked";
   if (codes.has("aborted") || codes.has("interrupted")) return "stopped";
@@ -361,7 +456,14 @@ export interface BotTranscriptCheckpoint {
 }
 
 /** `retryText`: the typed message Retry resends if this turn fails. */
-type ProjectedTurn = { start: number; silent: boolean; retryText: string | null };
+type ProjectedTurn = {
+  start: number;
+  silent: boolean;
+  quietCapable: boolean;
+  retryText: string | null;
+  entryId?: string;
+  isPerson?: boolean;
+};
 
 interface ChangedStatusKeys {
   proposals: Set<string>;
@@ -462,15 +564,40 @@ function resetCheckpointState(state: TranscriptCheckpointState): void {
 }
 
 function findActiveTurnBoundary(entries: readonly EntryRecord[]): number {
+  let boundary = 0;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const record = entries[i]!;
-    if (record.kind === BOT_PEER_INPUT_KIND) return i;
-    if (isBotInputEntryKind(record.kind) && firstMessage(record)?.role === "user") return i;
+    if (record.kind === BOT_PEER_INPUT_KIND) {
+      boundary = i;
+      break;
+    }
+    if (isBotInputEntryKind(record.kind) && firstMessage(record)?.role === "user") {
+      boundary = i;
+      break;
+    }
   }
-  return 0;
+  if (boundary === 0) return 0;
+  const tailEntryIds = new Set<string>();
+  for (let i = boundary; i < entries.length; i += 1) {
+    tailEntryIds.add(String(entries[i]!.id));
+  }
+  for (let i = boundary; i < entries.length; i += 1) {
+    const record = entries[i]!;
+    if (isNotice(record) && record.data.notice === "silent") {
+      // A silent notice after the latest turn boundary that targets an earlier turn
+      // (or has no entryId) needs the earlier turn inside the same projection pass.
+      if (!record.data.entryId || !tailEntryIds.has(record.data.entryId)) {
+        return 0;
+      }
+    }
+  }
+  return boundary;
 }
 
-function hasSameRawPrefix(entries: readonly EntryRecord[], prefix: readonly EntryRecord[]): boolean {
+function hasSameRawPrefix(
+  entries: readonly EntryRecord[],
+  prefix: readonly EntryRecord[],
+): boolean {
   if (entries.length < prefix.length) return false;
   for (let i = 0; i < prefix.length; i += 1) {
     if (entries[i] !== prefix[i]) return false;
@@ -484,10 +611,17 @@ function pushCardIndex(map: Map<string, number[]>, key: string, index: number): 
   else map.set(key, [index]);
 }
 
-function indexSettledCard(state: TranscriptCheckpointState, entry: BotTranscriptEntry, index: number): void {
-  if (entry.type === "routine_proposal") pushCardIndex(state.proposalIndices, entry.proposal.proposalId, index);
-  else if (entry.type === "skill_proposal") pushCardIndex(state.skillIndices, entry.proposal.proposalId, index);
-  else if (entry.type === "settings_change") pushCardIndex(state.settingsIndices, entry.change.changeId, index);
+function indexSettledCard(
+  state: TranscriptCheckpointState,
+  entry: BotTranscriptEntry,
+  index: number,
+): void {
+  if (entry.type === "routine_proposal")
+    pushCardIndex(state.proposalIndices, entry.proposal.proposalId, index);
+  else if (entry.type === "skill_proposal")
+    pushCardIndex(state.skillIndices, entry.proposal.proposalId, index);
+  else if (entry.type === "settings_change")
+    pushCardIndex(state.settingsIndices, entry.change.changeId, index);
   else if (entry.type === "lesson_proposal" || entry.type === "lesson_learned") {
     pushCardIndex(state.lessonIndices, entry.lesson.lessonId, index);
   } else if (entry.type === "issue") {
@@ -500,22 +634,38 @@ function tailReferencesPrefixCall(
   startIndex: number,
   cp: TranscriptCheckpointState,
 ): boolean {
-  if (cp.prefixCallKeys.size === 0) return false;
+  const hasPrefixEntries = cp.prefixEntries.length > 0;
+  if (cp.prefixCallKeys.size === 0 && !hasPrefixEntries) return false;
   let localIssued: Map<string, number> | undefined;
   const currentKey = (toolCallId: string): string => {
     const count = localIssued?.get(toolCallId) ?? cp.issued.get(toolCallId) ?? 0;
     return `${count}:${toolCallId}`;
   };
+  const tailEntryIds = new Set<string>();
+  for (let i = startIndex; i < entries.length; i += 1) {
+    tailEntryIds.add(String(entries[i]!.id));
+  }
   for (let i = startIndex; i < entries.length; i += 1) {
     const record = entries[i]!;
+    if (hasPrefixEntries && isNotice(record) && record.data.notice === "silent") {
+      // A silent notice in the tail may refer to a turn already settled in the prefix.
+      if (!record.data.entryId || !tailEntryIds.has(record.data.entryId)) {
+        return true;
+      }
+    }
     if (record.kind === BOT_HANDOFF_RESULT_ENTRY_KIND) {
       const result = botHandoffResultOf(record.data);
-      if (result?.toolCallId !== undefined && result.rule !== undefined && cp.prefixCallKeys.has(currentKey(result.toolCallId))) {
+      if (
+        result?.toolCallId !== undefined &&
+        result.rule !== undefined &&
+        cp.prefixCallKeys.has(currentKey(result.toolCallId))
+      ) {
         return true;
       }
     } else if (record.kind === "pi.tool-result") {
       const message = firstMessage(record);
-      if (message?.role === "toolResult" && cp.prefixCallKeys.has(currentKey(message.toolCallId))) return true;
+      if (message?.role === "toolResult" && cp.prefixCallKeys.has(currentKey(message.toolCallId)))
+        return true;
     } else if (record.kind === "pi.assistant") {
       const message = firstMessage(record);
       if (message?.role === "assistant") {
@@ -625,15 +775,33 @@ function projectRange(
 ): { tail: BotTranscriptEntry[]; prefix?: BotTranscriptEntry[] } {
   const changed: ChangedStatusKeys | null =
     base && base.prefixEntries.length > 0
-      ? { proposals: new Set(), skills: new Set(), settings: new Set(), lessons: new Set(), issues: new Set() }
+      ? {
+          proposals: new Set(),
+          skills: new Set(),
+          settings: new Set(),
+          lessons: new Set(),
+          issues: new Set(),
+        }
       : null;
 
-  const localProposalStatus = commitToBase && base ? base.proposalStatus : new Map<string, BotRoutineProposalStatusEntryData>();
-  const localSkillStatus = commitToBase && base ? base.skillStatus : new Map<string, "added" | "dismissed">();
-  const localSettingsStatus = commitToBase && base ? base.settingsStatus : new Map<string, BotSettingsChangeStatus>();
-  const localLessonStatus = commitToBase && base ? base.lessonStatus : new Map<string, "active" | "dismissed" | "retired">();
-  const localIssueStatus = commitToBase && base ? base.issueStatus : new Map<string, BotIssueResolution>();
-  const localRuleHandoffs = commitToBase && base ? base.ruleHandoffs : new Map<string, { record: EntryRecord; result: BotHandoffResultDetails }>();
+  const localProposalStatus =
+    commitToBase && base
+      ? base.proposalStatus
+      : new Map<string, BotRoutineProposalStatusEntryData>();
+  const localSkillStatus =
+    commitToBase && base ? base.skillStatus : new Map<string, "added" | "dismissed">();
+  const localSettingsStatus =
+    commitToBase && base ? base.settingsStatus : new Map<string, BotSettingsChangeStatus>();
+  const localLessonStatus =
+    commitToBase && base
+      ? base.lessonStatus
+      : new Map<string, "active" | "dismissed" | "retired">();
+  const localIssueStatus =
+    commitToBase && base ? base.issueStatus : new Map<string, BotIssueResolution>();
+  const localRuleHandoffs =
+    commitToBase && base
+      ? base.ruleHandoffs
+      : new Map<string, { record: EntryRecord; result: BotHandoffResultDetails }>();
   const localResultCallKeys = commitToBase && base ? base.resultCallKeys : new Set<string>();
   const pass1Issued = new Map<string, number>();
 
@@ -641,7 +809,11 @@ function projectRange(
     const count = pass1Issued.get(toolCallId) ?? base?.issued.get(toolCallId) ?? 0;
     return `${count}:${toolCallId}`;
   };
-  const bumpIssued = (target: Map<string, number>, record: EntryRecord, recordPrefixKeys: boolean): void => {
+  const bumpIssued = (
+    target: Map<string, number>,
+    record: EntryRecord,
+    recordPrefixKeys: boolean,
+  ): void => {
     if (record.kind !== "pi.assistant") return;
     const message = firstMessage(record);
     if (message?.role !== "assistant") return;
@@ -706,13 +878,16 @@ function projectRange(
     }
   }
 
-  const getProposalStatus = (id: string) => localProposalStatus.get(id) ?? base?.proposalStatus.get(id);
+  const getProposalStatus = (id: string) =>
+    localProposalStatus.get(id) ?? base?.proposalStatus.get(id);
   const getSkillStatus = (id: string) => localSkillStatus.get(id) ?? base?.skillStatus.get(id);
-  const getSettingsStatus = (id: string) => localSettingsStatus.get(id) ?? base?.settingsStatus.get(id);
+  const getSettingsStatus = (id: string) =>
+    localSettingsStatus.get(id) ?? base?.settingsStatus.get(id);
   const getLessonStatus = (id: string) => localLessonStatus.get(id) ?? base?.lessonStatus.get(id);
   const getIssueStatus = (id: string) => localIssueStatus.get(id) ?? base?.issueStatus.get(id);
   const getRuleHandoff = (key: string) => localRuleHandoffs.get(key) ?? base?.ruleHandoffs.get(key);
-  const hasResultCallKey = (key: string) => localResultCallKeys.has(key) || (base?.resultCallKeys.has(key) ?? false);
+  const hasResultCallKey = (key: string) =>
+    localResultCallKeys.has(key) || (base?.resultCallKeys.has(key) ?? false);
 
   let revisedPrefix = base?.prefixEntries;
   if (
@@ -741,20 +916,27 @@ function projectRange(
 
   const mapped: Array<{ entry: BotTranscriptEntry; turn: ProjectedTurn | null }> = [];
   const localSeenBotStatuses = commitToBase && base ? base.seenBotStatuses : new Set<string>();
-  const hasSeenBotStatus = (key: string) => localSeenBotStatuses.has(key) || (base?.seenBotStatuses.has(key) ?? false);
+  const hasSeenBotStatus = (key: string) =>
+    localSeenBotStatuses.has(key) || (base?.seenBotStatuses.has(key) ?? false);
   let pendingRoutine = base?.pendingRoutine;
   let pendingHidden = base?.pendingHidden ?? false;
   const localHomeFileCalls = commitToBase && base ? base.homeFileCalls : new Set<string>();
-  const isHomeFileCall = (id: string) => localHomeFileCalls.has(id) || (base?.homeFileCalls.has(id) ?? false);
+  const isHomeFileCall = (id: string) =>
+    localHomeFileCalls.has(id) || (base?.homeFileCalls.has(id) ?? false);
   const localCallStartedAt = commitToBase && base ? base.callStartedAt : new Map<string, number>();
-  const getCallStartedAt = (id: string) => localCallStartedAt.get(id) ?? base?.callStartedAt.get(id);
-  const localMemoryCallText = commitToBase && base ? base.memoryCallText : new Map<string, string>();
-  const getMemoryCallText = (id: string) => localMemoryCallText.get(id) ?? base?.memoryCallText.get(id);
-  const localEmittedRuleHandoffs = commitToBase && base ? base.emittedRuleHandoffs : new Set<string>();
+  const getCallStartedAt = (id: string) =>
+    localCallStartedAt.get(id) ?? base?.callStartedAt.get(id);
+  const localMemoryCallText =
+    commitToBase && base ? base.memoryCallText : new Map<string, string>();
+  const getMemoryCallText = (id: string) =>
+    localMemoryCallText.get(id) ?? base?.memoryCallText.get(id);
+  const localEmittedRuleHandoffs =
+    commitToBase && base ? base.emittedRuleHandoffs : new Set<string>();
   const hasEmittedRuleHandoff = (key: string) =>
     localEmittedRuleHandoffs.has(key) || (base?.emittedRuleHandoffs.has(key) ?? false);
   const localHandoffRowIds = commitToBase && base ? base.handoffRowIds : new Set<string>();
-  const hasHandoffRowId = (id: string) => localHandoffRowIds.has(id) || (base?.handoffRowIds.has(id) ?? false);
+  const hasHandoffRowId = (id: string) =>
+    localHandoffRowIds.has(id) || (base?.handoffRowIds.has(id) ?? false);
   /** The first answer for a call id keeps `handoff:<toolCallId>`; a reused id's later ones add their entry id. */
   const handoffRowId = (toolCallId: string, record: EntryRecord): string => {
     const rowBase = `handoff:${toolCallId}`;
@@ -768,6 +950,8 @@ function projectRange(
     return `${count}:${toolCallId}`;
   };
   let turn: ProjectedTurn | null = null;
+  const turns: ProjectedTurn[] = [];
+  const turnsByEntryId = new Map<string, ProjectedTurn>();
 
   const ruleHandoffRow = (key: string, at: number | undefined): BotTranscriptEntry | undefined => {
     const found = getRuleHandoff(key);
@@ -789,13 +973,40 @@ function projectRange(
   for (let i = startIndex; i < endIndex; i += 1) {
     const record = entries[i]!;
     const id = String(record.id);
+    if (record.kind === "aiden.routine-no-update") continue;
     if (isNotice(record)) {
       const notice = record.data;
       if (notice.notice === "routine") pendingRoutine = notice.label;
       else if (notice.notice === "hidden_input") pendingHidden = true;
-      else if (notice.notice === "interrupted" || notice.notice === "session_reset") {
+      else if (notice.notice === "silent") {
+        if (typeof notice.entryId === "string" && notice.entryId) {
+          const target = turnsByEntryId.get(notice.entryId);
+          if (target) target.silent = true;
+        } else if (typeof notice.submissionId === "string" && notice.submissionId) {
+          const byId = turnsByEntryId.get(notice.submissionId);
+          if (byId) {
+            byId.silent = true;
+          } else {
+            // Legacy silent notices without entryId only silence non-person turns so a
+            // newly started person turn is never hidden by an earlier routine's silent mark.
+            for (let k = turns.length - 1; k >= 0; k -= 1) {
+              const candidate = turns[k]!;
+              if (!candidate.isPerson) {
+                candidate.silent = true;
+                break;
+              }
+            }
+          }
+        } else if (turn && !turn.isPerson) {
+          turn.silent = true;
+        }
+      } else if (notice.notice === "interrupted" || notice.notice === "session_reset") {
         mapped.push({ entry: { id, type: "notice", notice: notice.notice }, turn });
-      } else if (notice.notice === "routines_skipped" && typeof notice.since === "number" && Array.isArray(notice.routines)) {
+      } else if (
+        notice.notice === "routines_skipped" &&
+        typeof notice.since === "number" &&
+        Array.isArray(notice.routines)
+      ) {
         // Written on unpause, between turns: no turn owns it, so a [SILENT] turn never hides it.
         const routines = notice.routines.flatMap((routine) =>
           typeof routine?.routineId === "string" &&
@@ -806,8 +1017,36 @@ function projectRange(
             : [],
         );
         if (routines.length > 0) {
-          mapped.push({ entry: { id, type: "routines_skipped", since: notice.since, routines }, turn: null });
+          mapped.push({
+            entry: { id, type: "routines_skipped", since: notice.since, routines },
+            turn: null,
+          });
         }
+      } else if (
+        notice.notice === "routine_report" &&
+        typeof notice.routineId === "string" &&
+        typeof notice.routineName === "string" &&
+        typeof notice.runId === "string" &&
+        typeof notice.text === "string" &&
+        typeof notice.at === "number"
+      ) {
+        const unverifiedTools = Array.isArray(notice.unverifiedTools)
+          ? notice.unverifiedTools.filter((name): name is string => typeof name === "string")
+          : [];
+        mapped.push({
+          entry: {
+            id,
+            type: "routine_report",
+            routineId: notice.routineId,
+            routineName: notice.routineName,
+            runId: notice.runId,
+            text: notice.text,
+            ...(notice.truncated === true ? { truncated: true } : {}),
+            ...(unverifiedTools.length > 0 ? { unverifiedTools } : {}),
+            at: notice.at,
+          },
+          turn: null,
+        });
       }
       continue;
     }
@@ -834,7 +1073,11 @@ function projectRange(
     }
     if (record.kind === BOT_MEMORY_REVIEW_ENTRY_KIND) {
       const review = memoryReviewOf(record.data);
-      if (review) mapped.push({ entry: { id, type: "memory_update", targets: review.targets, source: review.source }, turn });
+      if (review)
+        mapped.push({
+          entry: { id, type: "memory_update", targets: review.targets, source: review.source },
+          turn,
+        });
       continue;
     }
     if (record.kind === BOT_ROUTINE_PROPOSAL_ENTRY_KIND) {
@@ -859,18 +1102,38 @@ function projectRange(
     if (record.kind === BOT_SKILL_PROPOSAL_ENTRY_KIND) {
       const proposal = botSkillProposalOf(record.data);
       if (proposal) {
-        mapped.push({ entry: { id, type: "skill_proposal", proposal, status: getSkillStatus(proposal.proposalId) ?? "pending" }, turn });
+        mapped.push({
+          entry: {
+            id,
+            type: "skill_proposal",
+            proposal,
+            status: getSkillStatus(proposal.proposalId) ?? "pending",
+          },
+          turn,
+        });
       }
       continue;
     }
     if (record.kind === BOT_SKILL_PROPOSAL_STATUS_ENTRY_KIND) continue;
     if (record.kind === BOT_SETTINGS_CHANGE_ENTRY_KIND) {
       const change = botSettingsChangeOf(record.data);
-      if (change) mapped.push({ entry: { id, type: "settings_change", change, status: getSettingsStatus(change.changeId) ?? "pending" }, turn });
+      if (change)
+        mapped.push({
+          entry: {
+            id,
+            type: "settings_change",
+            change,
+            status: getSettingsStatus(change.changeId) ?? "pending",
+          },
+          turn,
+        });
       continue;
     }
     if (record.kind === BOT_SETTINGS_CHANGE_STATUS_ENTRY_KIND) continue;
-    if (record.kind === BOT_LESSON_PROPOSAL_ENTRY_KIND || record.kind === BOT_LESSON_LEARNED_ENTRY_KIND) {
+    if (
+      record.kind === BOT_LESSON_PROPOSAL_ENTRY_KIND ||
+      record.kind === BOT_LESSON_LEARNED_ENTRY_KIND
+    ) {
       const lesson = botLessonCardOf(record.data);
       if (lesson) {
         const proposal = record.kind === BOT_LESSON_PROPOSAL_ENTRY_KIND;
@@ -889,15 +1152,25 @@ function projectRange(
     if (record.kind === BOT_LESSON_STATUS_ENTRY_KIND) continue;
     if (record.kind === BOT_WAKE_UP_ENTRY_KIND) {
       const data = record.data as { wakeUpId?: unknown; fireAt?: unknown } | null;
-      if (typeof data?.wakeUpId === "string" && typeof data.fireAt === "number" && Number.isFinite(data.fireAt)) {
-        mapped.push({ entry: { id, type: "wake_up", wakeUpId: data.wakeUpId, fireAt: data.fireAt }, turn });
+      if (
+        typeof data?.wakeUpId === "string" &&
+        typeof data.fireAt === "number" &&
+        Number.isFinite(data.fireAt)
+      ) {
+        mapped.push({
+          entry: { id, type: "wake_up", wakeUpId: data.wakeUpId, fireAt: data.fireAt },
+          turn,
+        });
       }
       continue;
     }
     if (record.kind === "aiden.memory-tidy") {
       const data = record.data as { changeId?: unknown } | null;
       const changeId = typeof data?.changeId === "string" ? data.changeId : undefined;
-      mapped.push({ entry: { id, type: "memory_tidy", ...(changeId ? { changeId } : {}) }, turn: null });
+      mapped.push({
+        entry: { id, type: "memory_tidy", ...(changeId ? { changeId } : {}) },
+        turn: null,
+      });
       continue;
     }
     if (record.kind === BOT_ISSUE_ENTRY_KIND) {
@@ -931,18 +1204,66 @@ function projectRange(
     }
     const message = firstMessage(record);
     if (record.kind === BOT_PEER_MESSAGE_ENTRY_KIND || record.kind === BOT_PEER_INPUT_KIND) {
-      if (record.kind === BOT_PEER_INPUT_KIND) { turn = { start: mapped.length, silent: false, retryText: null }; pendingHidden = false; pendingRoutine = undefined; }
-      try { const peer = parseBotPeerTranscriptData(record.kind === BOT_PEER_INPUT_KIND ? (record.data as { peer?: unknown } | undefined)?.peer : record.data); mapped.push({ entry: { id, type: "peer", ...peer, ...(peer.at === undefined && typeof message?.timestamp === "number" ? { at: message.timestamp } : {}) }, turn }); } catch { /* Invalid private peer bookkeeping never becomes a person bubble. */ }
+      if (record.kind === BOT_PEER_INPUT_KIND) {
+        turn = {
+          start: mapped.length,
+          silent: false,
+          quietCapable: true,
+          retryText: null,
+          entryId: id,
+          isPerson: false,
+        };
+        turns.push(turn);
+        turnsByEntryId.set(id, turn);
+        pendingHidden = false;
+        pendingRoutine = undefined;
+      }
+      try {
+        const peer = parseBotPeerTranscriptData(
+          record.kind === BOT_PEER_INPUT_KIND
+            ? (record.data as { peer?: unknown } | undefined)?.peer
+            : record.data,
+        );
+        mapped.push({
+          entry: {
+            id,
+            type: "peer",
+            ...peer,
+            ...(peer.at === undefined && typeof message?.timestamp === "number"
+              ? { at: message.timestamp }
+              : {}),
+          },
+          turn,
+        });
+      } catch {
+        /* Invalid private peer bookkeeping never becomes a person bubble. */
+      }
       continue;
     }
     if (isBotInputEntryKind(record.kind) && message?.role === "user") {
       const content = message.content as UserContent;
       const text = textOf(content);
+      const isPersonTurn =
+        !pendingHidden &&
+        pendingRoutine === undefined &&
+        record.kind !== BOT_MESSAGE_INPUT_KIND &&
+        record.kind !== BOT_ROUTINE_INPUT_KIND;
       turn = {
         start: mapped.length,
         silent: false,
-        retryText: pendingHidden || pendingRoutine !== undefined || record.kind === BOT_MESSAGE_INPUT_KIND || !text.trim() ? null : text,
+        quietCapable: !isPersonTurn,
+        entryId: id,
+        isPerson: isPersonTurn,
+        retryText:
+          pendingHidden ||
+          pendingRoutine !== undefined ||
+          record.kind === BOT_MESSAGE_INPUT_KIND ||
+          !text.trim()
+            ? null
+            : text,
       };
+      turns.push(turn);
+      turnsByEntryId.set(id, turn);
       if (record.kind === BOT_MESSAGE_INPUT_KIND) {
         const input = botMessageInputOf(record.data);
         pendingRoutine = undefined;
@@ -956,11 +1277,17 @@ function projectRange(
         continue;
       }
       if (pendingRoutine !== undefined) {
-        mapped.push({ entry: { id, type: "routine", label: pendingRoutine, text, at: message.timestamp }, turn });
+        mapped.push({
+          entry: { id, type: "routine", label: pendingRoutine, text, at: message.timestamp },
+          turn,
+        });
         pendingRoutine = undefined;
         continue;
       }
-      mapped.push({ entry: { id, type: "user", text, imageCount: imageCount(content), at: message.timestamp }, turn });
+      mapped.push({
+        entry: { id, type: "user", text, imageCount: imageCount(content), at: message.timestamp },
+        turn,
+      });
       continue;
     }
     if (record.kind === "pi.assistant" && message?.role === "assistant") {
@@ -968,21 +1295,33 @@ function projectRange(
       else bumpIssued(pass2Issued, record, false);
       const calls = message.content.filter((part): part is ToolCall => part.type === "toolCall");
       for (const call of calls) {
-        if (BOT_FILE_CHIP_TOOLS.has(call.name) && (call.arguments as { location?: unknown } | undefined)?.location === undefined) {
+        if (
+          BOT_FILE_CHIP_TOOLS.has(call.name) &&
+          (call.arguments as { location?: unknown } | undefined)?.location === undefined
+        ) {
           localHomeFileCalls.add(call.id);
         }
       }
       for (const call of calls) {
-        if (typeof message.timestamp === "number") localCallStartedAt.set(call.id, message.timestamp);
-        if (call.name === MEMORY_TOOL_NAME) localMemoryCallText.set(call.id, memoryTextOf(call.arguments));
+        if (typeof message.timestamp === "number")
+          localCallStartedAt.set(call.id, message.timestamp);
+        if (call.name === MEMORY_TOOL_NAME)
+          localMemoryCallText.set(call.id, memoryTextOf(call.arguments));
       }
-      const toolCalls = calls.map((call) => ({ id: call.id, name: call.name, ...botStepDescriptor(call.name, call.arguments) }));
+      const toolCalls = calls.map((call) => ({
+        id: call.id,
+        name: call.name,
+        ...botStepDescriptor(call.name, call.arguments),
+      }));
       const stopReason = stopReasonOf(message);
       const text = textOf(message.content);
       if (stopReason === "error") {
         // A failed reply is a typed entry; any text it wrote before failing stays above it.
         if (text.trim() || toolCalls.length > 0) {
-          mapped.push({ entry: { id, type: "assistant", text, toolCalls, stopReason, at: message.timestamp }, turn });
+          mapped.push({
+            entry: { id, type: "assistant", text, toolCalls, stopReason, at: message.timestamp },
+            turn,
+          });
         }
         mapped.push({
           entry: {
@@ -1005,7 +1344,7 @@ function projectRange(
         ...(message.errorMessage === undefined ? {} : { errorMessage: message.errorMessage }),
         at: message.timestamp,
       };
-      if (isSilentAnswer(entry) && turn) turn.silent = true;
+      if (isSilentAnswer(entry, turn?.quietCapable ?? false) && turn) turn.silent = true;
       mapped.push({ entry, turn });
       continue;
     }
@@ -1017,12 +1356,17 @@ function projectRange(
           ? botQuestionAnswerText(message.details)
           : undefined;
       if (answerText !== undefined) {
-        mapped.push({ entry: { id, type: "question_answer", text: answerText, at: message.timestamp }, turn });
+        mapped.push({
+          entry: { id, type: "question_answer", text: answerText, at: message.timestamp },
+          turn,
+        });
         continue;
       }
       // The person's Done or Skip on a hand-off card reads as their side of the chat.
       const handoff =
-        (message.toolName === BOT_HANDOFF_TOOL_NAME || message.toolName === BOT_SIGN_IN_TOOL_NAME) && !message.isError
+        (message.toolName === BOT_HANDOFF_TOOL_NAME ||
+          message.toolName === BOT_SIGN_IN_TOOL_NAME) &&
+        !message.isError
           ? botHandoffResultOf(message.details)
           : undefined;
       if (handoff !== undefined) {
@@ -1051,7 +1395,9 @@ function projectRange(
           toolName: message.toolName,
           isError: message.isError,
           status: toolResultStatus(record, message.isError),
-          ...(startedAt !== undefined && at !== undefined ? { durationMs: Math.max(0, at - startedAt) } : {}),
+          ...(startedAt !== undefined && at !== undefined
+            ? { durationMs: Math.max(0, at - startedAt) }
+            : {}),
           ...(at === undefined ? {} : { at }),
         },
         turn,
@@ -1062,16 +1408,28 @@ function projectRange(
       // A file the Bot wrote in its folder, as the tool result confirms it.
       const produced =
         !message.isError && isHomeFileCall(message.toolCallId)
-          ? parseProducedFile((message.details as { producedFile?: unknown } | undefined)?.producedFile, message.toolName)
+          ? parseProducedFile(
+              (message.details as { producedFile?: unknown } | undefined)?.producedFile,
+              message.toolName,
+            )
           : undefined;
       if (produced) {
         mapped.push({
-          entry: { id: `${id}:file`, type: "file", path: produced.relativePath, operation: produced.operation, at: message.timestamp },
+          entry: {
+            id: `${id}:file`,
+            type: "file",
+            path: produced.relativePath,
+            operation: produced.operation,
+            at: message.timestamp,
+          },
           turn,
         });
       }
       // The Bot saved something itself: a quiet "Memory updated" line.
-      const saved = message.toolName === MEMORY_TOOL_NAME && !message.isError ? memorySaveOf(message.details) : null;
+      const saved =
+        message.toolName === MEMORY_TOOL_NAME && !message.isError
+          ? memorySaveOf(message.details)
+          : null;
       if (saved) {
         const text = getMemoryCallText(message.toolCallId);
         mapped.push({
@@ -1090,7 +1448,11 @@ function projectRange(
   }
 
   const tail = mapped
-    .filter(({ entry, turn: owner }) => !(owner?.silent && !OUTLIVES_SILENT_TURN.has(entry.type)) && !isSilentAnswer(entry))
+    .filter(
+      ({ entry, turn: owner }) =>
+        !(owner?.silent && !OUTLIVES_SILENT_TURN.has(entry.type)) &&
+        !isSilentAnswer(entry, owner?.quietCapable ?? false),
+    )
     .map(({ entry }) => entry);
 
   if (commitToBase && base) {
@@ -1120,7 +1482,10 @@ export function projectBotTranscript(
     resetCheckpointState(checkpoint);
   }
   const boundary = findActiveTurnBoundary(entries);
-  if (tailReferencesPrefixCall(entries, checkpoint.rawPrefix.length, checkpoint)) {
+  if (
+    boundary < checkpoint.rawPrefix.length ||
+    tailReferencesPrefixCall(entries, checkpoint.rawPrefix.length, checkpoint)
+  ) {
     resetCheckpointState(checkpoint);
   }
   if (boundary > checkpoint.rawPrefix.length) {
@@ -1237,7 +1602,7 @@ export function livePartialText(docs: Readonly<Record<string, unknown>>): string
   const text = textOf(content as TextContent[]);
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (BOT_SILENT_REPLY.startsWith(trimmed)) return null;
+  if (mayBecomeSilentReply(trimmed)) return null;
   return text;
 }
 
@@ -1341,7 +1706,9 @@ function callArguments(entries: readonly EntryRecord[], callId: string): unknown
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const message = firstMessage(entries[index]!);
     if (message?.role !== "assistant") continue;
-    const call = message.content.find((part): part is ToolCall => part.type === "toolCall" && part.id === callId);
+    const call = message.content.find(
+      (part): part is ToolCall => part.type === "toolCall" && part.id === callId,
+    );
     if (call) return call.arguments;
   }
   return undefined;
@@ -1362,7 +1729,11 @@ export function liveBotActivity(input: BotLiveActivityInput): BotLiveActivity | 
   if (input.stopping) return at("stopping");
   if (input.waiting) return at("waiting");
   // After a crash the paused run's text stays in `pi.live` until the resumed run's first event.
-  if (input.resuming && input.resumedFrom !== undefined && input.resumedFrom === JSON.stringify(live)) {
+  if (
+    input.resuming &&
+    input.resumedFrom !== undefined &&
+    input.resumedFrom === JSON.stringify(live)
+  ) {
     return at("resuming");
   }
   if (live.compactions?.some((compaction) => compaction.blocking === true)) return at("tidying");
@@ -1373,7 +1744,11 @@ export function liveBotActivity(input: BotLiveActivityInput): BotLiveActivity | 
       phase: step.kind,
       startedAt: input.startedAt,
       ...(step.app ? { app: step.app } : {}),
-      step: { kind: step.kind, label: botPhaseWord(step.kind, step.app), ...(step.detail ? { detail: step.detail } : {}) },
+      step: {
+        kind: step.kind,
+        label: botPhaseWord(step.kind, step.app),
+        ...(step.detail ? { detail: step.detail } : {}),
+      },
     };
   }
   const content = live.generation?.message?.content;
@@ -1416,7 +1791,12 @@ export function liveQueuedMessages(
     const submissionId = String(item.id);
     const content = item.content as UserContent | undefined;
     if (content === undefined || !personal.has(submissionId)) continue;
-    queued.push({ submissionId, mode: item.mode, text: textOf(content), imageCount: imageCount(content) });
+    queued.push({
+      submissionId,
+      mode: item.mode,
+      text: textOf(content),
+      imageCount: imageCount(content),
+    });
   }
   return queued;
 }
@@ -1449,7 +1829,9 @@ export interface QueuedInputClassifier {
 }
 
 /** The queued-input classification the desktop feed and every Remote projector share. */
-export function createQueuedInputClassifier(deps: QueuedInputClassifierDeps): QueuedInputClassifier {
+export function createQueuedInputClassifier(
+  deps: QueuedInputClassifierDeps,
+): QueuedInputClassifier {
   /** Queued submission ids already classified as quiet (true) or the person's (false). */
   const kinds = new Map<string, boolean>();
   let failing = false;
@@ -1536,13 +1918,18 @@ export interface BotLiveProjectionDeps {
   accessRequest?(botId: string): BotPendingAccessRequest | null;
   /** Public waiting-first plan view; never the stored proposal or authorization. */
   plan?(botId: string): Promise<BotPlanView | null>;
+  /** Currently running isolated routines for this Bot. */
+  activeRoutines?(botId: string): BotActiveRoutine[] | Promise<BotActiveRoutine[]>;
   /**
    * Classify queued submission ids: `true` for a routine's input or the hidden
    * self-intro, `false` for the person's own message. Decided from durable
    * request ids. An id the session cannot find is left out of the answer; an
    * id with no answer, or a failure, stays hidden and is retried.
    */
-  quietInputs(botId: string, submissionIds: readonly string[]): Promise<ReadonlyMap<string, boolean>>;
+  quietInputs(
+    botId: string,
+    submissionIds: readonly string[],
+  ): Promise<ReadonlyMap<string, boolean>>;
   /** Whether a tool approval is waiting on the person. */
   approvalPending?(botId: string): boolean;
   /** Whether an open "Needs you" issue is waiting on the person for this Bot. */
@@ -1560,6 +1947,10 @@ export interface BotLiveProjectionDeps {
   /** Schedules a subscriber flush. Defaults to the next macrotask. */
   schedule?(flush: () => void): void;
   maxPending?: number;
+  /** Per-subscriber serialized-byte ceiling before collapsing to a snapshot. Defaults to 8 MiB. */
+  maxPendingBytes?: number;
+  /** Producer-side coalescing window for `partial` and `activity` updates (ms). Defaults to 40 ms. */
+  coalesceWindowMs?: number;
   /** Pause before a failed queued-message classification is tried again. Defaults to one second. */
   classifyRetryMs?: number;
   newEpoch?(): string;
@@ -1584,11 +1975,16 @@ export interface BotLiveProjection {
    * Observe live progress and personal queued-input count for a running Bot
    * without projecting transcript entries.
    */
-  observeRun(botId: string, onProgress: (update: { queued: number }) => void): Promise<BotLiveRunObservation>;
+  observeRun(
+    botId: string,
+    onProgress: (update: { queued: number }) => void,
+  ): Promise<BotLiveRunObservation>;
   /** The session state changed (send, resume, dismiss, stop). Starts a feed for a running reply. */
   notifyState(botId: string, state: BotSessionState): void;
   /** Re-read the transcript and push a snapshot, e.g. after a connection status changed. */
   refresh(botId: string): Promise<void>;
+  /** Re-resolve connect cards on open projected feeds without re-reading transcripts from disk. */
+  refreshConnectCards(botId?: string): Promise<void>;
   /** The Bot's pending question changed (asked, answered, withdrawn): push a `question` event. */
   refreshQuestion(botId: string): Promise<void>;
   /** The Bot's pending hand-off changed (opened, answered, withdrawn): push a `handoff` event. */
@@ -1597,6 +1993,8 @@ export interface BotLiveProjection {
   refreshAccessRequest(botId: string): Promise<void>;
   /** Re-read the plan and publish a changed identity, revision or removal. */
   refreshPlan(botId: string): Promise<void>;
+  /** Publish the Bot's currently active isolated routines. */
+  setActiveRoutines(botId: string, activeRoutines: BotActiveRoutine[]): void;
   /** The person pressed Stop: the running turn reads "Stopping" until it ends. Ignored when nothing runs. */
   notifyStopping(botId: string): void;
   /**
@@ -1624,6 +2022,7 @@ export interface BotLiveProjection {
 interface Subscriber {
   sink: BotLiveSink;
   pending: BotLiveEvent[];
+  pendingBytes: number;
   overflowed: boolean;
   scheduled: boolean;
   closed: boolean;
@@ -1642,6 +2041,7 @@ interface Feed {
   plan: BotPlanView | null;
   activity: BotLiveActivity | null;
   queued: BotQueuedMessage[];
+  activeRoutines: BotActiveRoutine[];
   /** Which queued inputs are the person's own (fail closed, throttled retries). */
   classifier: QueuedInputClassifier;
   /** When the current running turn started. */
@@ -1663,10 +2063,10 @@ interface Feed {
   /** Last raw entries seen while deferred, so entry commits still count as run progress. */
   observedEntries: readonly EntryRecord[] | undefined;
   /**
-   * The frame entries `entries` was projected from, while re-projecting them
-   * would give the same result: no connect card waits on a live status and no
-   * refresh has replaced them since. A frame that hands back this same array
-   * (the watch returns it unchanged when nothing new arrived) skips projection.
+   * The frame entries `entries` was projected from, while no refresh has replaced
+   * them since. A frame that hands back this same array (the watch returns it
+   * unchanged when nothing new arrived) skips transcript re-projection and card
+   * lookups; external connect-card status changes arrive through `refreshConnectCards`.
    */
   projectedFrom: readonly EntryRecord[] | undefined;
   runActive: boolean;
@@ -1680,6 +2080,8 @@ interface Feed {
   watch: ActiveConversationWatch;
   cancel: () => void;
   ended: boolean;
+  /** Producer-side coalescer for `partial` and `activity` before sequence allocation. */
+  coalescer: BotLiveEventCoalescer<string | null, BotLiveActivity | null>;
   /** Serializes frame handling with refreshes and state changes. */
   queue: Promise<void>;
 }
@@ -1696,6 +2098,8 @@ function awaitsCardStatus(entries: readonly BotTranscriptEntry[]): boolean {
 
 export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLiveProjection {
   const maxPending = deps.maxPending ?? BOT_LIVE_MAX_PENDING_EVENTS;
+  const maxPendingBytes = deps.maxPendingBytes ?? BOT_LIVE_MAX_PENDING_BYTES;
+  const coalesceWindowMs = deps.coalesceWindowMs ?? BOT_LIVE_COALESCE_WINDOW_MS;
   const schedule = deps.schedule ?? ((flush: () => void) => void setTimeout(flush, 0));
   const newEpoch = deps.newEpoch ?? (() => randomUUID());
   const now = deps.now ?? Date.now;
@@ -1708,11 +2112,22 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   // edit) appends an entry, so one newest-entry read tells a list refresh (the
   // Remote host feed asks on every chat or Bot change) whether the transcript
   // needs reading again.
-  type BotTranscriptSummary = Pick<BotLiveSummary, "preview" | "updatedAt" | "lastReplyAt" | "recentReplyAt" | "lastTurnEnd">;
+  type BotTranscriptSummary = Pick<
+    BotLiveSummary,
+    "preview" | "updatedAt" | "lastReplyAt" | "recentReplyAt" | "lastTurnEnd"
+  >;
   const transcriptSummaries = new Map<string, { key: string } & BotTranscriptSummary>();
 
-  async function transcriptSummary(botId: string, conversation: Conversation): Promise<BotTranscriptSummary> {
-    const newest = await conversation.entries({ order: "descending" }, 1, undefined, BACKGROUND_CONTEXT);
+  async function transcriptSummary(
+    botId: string,
+    conversation: Conversation,
+  ): Promise<BotTranscriptSummary> {
+    const newest = await conversation.entries(
+      { order: "descending" },
+      1,
+      undefined,
+      BACKGROUND_CONTEXT,
+    );
     const key = `${conversation.id}:${newest.items[0]?.id ?? ""}`;
     const cached = transcriptSummaries.get(botId);
     if (cached?.key === key) {
@@ -1734,6 +2149,26 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     return summary;
   }
   const opening = new Map<string, Promise<Feed>>();
+  let connectCardVersion = 0;
+  let globalConnectCardVersion = 0;
+  const botConnectCardVersion = new Map<string, number>();
+
+  function currentConnectCardVersion(botId: string): number {
+    return Math.max(globalConnectCardVersion, botConnectCardVersion.get(botId) ?? 0);
+  }
+
+  function markConnectCardInvalidated(botId?: string): void {
+    connectCardVersion += 1;
+    if (botId === undefined) {
+      globalConnectCardVersion = connectCardVersion;
+      return;
+    }
+    if (opening.has(botId) || feeds.has(botId)) {
+      botConnectCardVersion.set(botId, connectCardVersion);
+    }
+  }
+
+  const MAX_CONNECT_CARD_REOPEN_PASSES = 8;
   const subscribers = new Map<string, Set<Subscriber>>();
   const attachingSubscribers = new Map<string, number>();
   const runObservers = new Map<string, Set<(update: { queued: number }) => void>>();
@@ -1780,24 +2215,37 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       plan: feed.plan,
       activity: feed.activity,
       queued: feed.queued,
+      ...(feed.activeRoutines.length > 0 ? { activeRoutines: feed.activeRoutines } : {}),
     };
   }
 
   function flush(subscriber: Subscriber, botId: string): void {
     subscriber.scheduled = false;
-    if (subscriber.closed) return;
+    if (subscriber.closed) {
+      subscriber.pending = [];
+      subscriber.pendingBytes = 0;
+      return;
+    }
     if (subscriber.overflowed) {
       subscriber.overflowed = false;
       subscriber.pending = [];
+      subscriber.pendingBytes = 0;
       const feed = feeds.get(botId);
       if (feed) {
         const snapshot = snapshotOf(feed);
-        safeSend(subscriber, { botId, epoch: feed.epoch, seq: feed.seq, type: "snapshot", snapshot });
+        safeSend(subscriber, {
+          botId,
+          epoch: feed.epoch,
+          seq: feed.seq,
+          type: "snapshot",
+          snapshot,
+        });
       }
       return;
     }
     const events = subscriber.pending;
     subscriber.pending = [];
+    subscriber.pendingBytes = 0;
     for (const event of events) safeSend(subscriber, event);
   }
 
@@ -1810,13 +2258,24 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     }
   }
 
-  function enqueue(subscriber: Subscriber, botId: string, event: BotLiveEvent): void {
+  function serializedEventBytes(event: BotLiveEvent): number {
+    return Buffer.byteLength(JSON.stringify(event), "utf8");
+  }
+
+  function enqueue(
+    subscriber: Subscriber,
+    botId: string,
+    event: BotLiveEvent,
+    bytes: number,
+  ): void {
     if (subscriber.closed) return;
     if (subscriber.overflowed) return;
     subscriber.pending.push(event);
-    if (subscriber.pending.length > maxPending) {
+    subscriber.pendingBytes += bytes;
+    if (subscriber.pending.length > maxPending || subscriber.pendingBytes > maxPendingBytes) {
       subscriber.overflowed = true;
       subscriber.pending = [];
+      subscriber.pendingBytes = 0;
     }
     if (!subscriber.scheduled) {
       subscriber.scheduled = true;
@@ -1825,24 +2284,53 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   }
 
   function emit(feed: Feed, body: BotLiveEventBody): void {
+    if (body.type !== "partial" && body.type !== "activity") {
+      feed.coalescer.flush();
+    }
     feed.seq += 1;
     lastSeq.set(feed.botId, feed.seq);
-    const event = { botId: feed.botId, epoch: feed.epoch, seq: feed.seq, ...body } as BotLiveEvent;
-    for (const subscriber of subscribers.get(feed.botId) ?? []) enqueue(subscriber, feed.botId, event);
+    const set = subscribers.get(feed.botId);
+    if (set && set.size > 0) {
+      const event = {
+        botId: feed.botId,
+        epoch: feed.epoch,
+        seq: feed.seq,
+        ...body,
+      } as BotLiveEvent;
+      const bytes = serializedEventBytes(event);
+      for (const subscriber of set) enqueue(subscriber, feed.botId, event, bytes);
+    }
     notifyRunObservers(feed);
   }
 
   function emitSnapshot(feed: Feed): void {
+    feed.coalescer.flush();
     feed.seq += 1;
     lastSeq.set(feed.botId, feed.seq);
-    const snapshot = snapshotOf(feed);
-    const event: BotLiveEvent = { botId: feed.botId, epoch: feed.epoch, seq: feed.seq, type: "snapshot", snapshot };
-    for (const subscriber of subscribers.get(feed.botId) ?? []) enqueue(subscriber, feed.botId, event);
+    const set = subscribers.get(feed.botId);
+    if (set && set.size > 0) {
+      const snapshot = snapshotOf(feed);
+      const event: BotLiveEvent = {
+        botId: feed.botId,
+        epoch: feed.epoch,
+        seq: feed.seq,
+        type: "snapshot",
+        snapshot,
+      };
+      const bytes = serializedEventBytes(event);
+      for (const subscriber of set) enqueue(subscriber, feed.botId, event, bytes);
+    }
     notifyRunObservers(feed);
   }
 
   function waitingOn(feed: Feed): boolean {
-    return feed.question !== null || feed.handoff !== null || feed.accessRequest !== null || feed.plan?.status === "pending" || deps.approvalPending?.(feed.botId) === true;
+    return (
+      feed.question !== null ||
+      feed.handoff !== null ||
+      feed.accessRequest !== null ||
+      feed.plan?.status === "pending" ||
+      deps.approvalPending?.(feed.botId) === true
+    );
   }
 
   /** Null unless the session is running: a paused Bot keeps `pi.live.run` but is not working. */
@@ -1863,9 +2351,11 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   function updateActivity(feed: Feed): void {
     const activity = computeActivity(feed);
     if (activity && activity.phase !== "resuming") feed.resuming = false;
-    if (JSON.stringify(activity) === JSON.stringify(feed.activity)) return;
-    feed.activity = activity;
-    emit(feed, { type: "activity", activity });
+    const current = feed.coalescer.hasPendingActivity
+      ? feed.coalescer.pendingActivity
+      : feed.activity;
+    if (JSON.stringify(activity) === JSON.stringify(current)) return;
+    feed.coalescer.stageActivity(activity, activity === null);
   }
 
   /** A new run began: its start time, Stop and Resume marks belong to it alone. */
@@ -1877,8 +2367,13 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     feed.resumedFrom = feed.resuming ? JSON.stringify(feed.frame.docs["pi.live"]) : undefined;
   }
 
-  /** Project frame entries; `stable` when the same array always projects to the same transcript. */
-  async function projectFrame(feed: Feed, entries: readonly EntryRecord[]) {
+  interface ResolvedCards {
+    entries: BotTranscriptEntry[];
+    complete: boolean;
+  }
+
+  /** Project frame entries and resolve any pending connect cards. */
+  async function projectFrame(feed: Feed, entries: readonly EntryRecord[]): Promise<ResolvedCards> {
     let baseEntries: BotTranscriptEntry[];
     if (entries === feed.baseEntriesRef) {
       baseEntries = feed.baseEntries;
@@ -1887,13 +2382,63 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       feed.baseEntries = baseEntries;
       feed.baseEntriesRef = entries;
     }
-    const resolved = await resolveCards(feed, baseEntries);
-    const stable = !deps.connectCardStatus || !awaitsCardStatus(baseEntries);
-    return { entries: resolved, stable };
+    return resolveCards(feed, baseEntries);
   }
 
-  async function resolveCards(feed: Feed, entries: BotTranscriptEntry[]): Promise<BotTranscriptEntry[]> {
-    if (!deps.connectCardStatus || !awaitsCardStatus(entries)) return entries;
+  /**
+   * Project initial entries for a feed not yet visible to `refreshConnectCards`
+   * (either still opening or transitioning from deferred to projected). Re-resolves
+   * connect cards when an invalidation arrives in flight so `projectedFrom` never
+   * locks in stale status.
+   */
+  async function projectUnregisteredEntries(
+    feed: Feed,
+    entries: readonly EntryRecord[],
+  ): Promise<ResolvedCards> {
+    let version = currentConnectCardVersion(feed.botId);
+    let projected = await projectFrame(feed, entries);
+    for (
+      let pass = 0;
+      pass < MAX_CONNECT_CARD_REOPEN_PASSES &&
+      !feed.ended &&
+      awaitsCardStatus(feed.baseEntries) &&
+      currentConnectCardVersion(feed.botId) !== version;
+      pass += 1
+    ) {
+      version = currentConnectCardVersion(feed.botId);
+      projected = await resolveCards(feed, feed.baseEntries);
+    }
+    const stale =
+      awaitsCardStatus(feed.baseEntries) && currentConnectCardVersion(feed.botId) !== version;
+    return {
+      entries: projected.entries,
+      complete: projected.complete && !stale,
+    };
+  }
+
+  async function resolveCards(feed: Feed, entries: BotTranscriptEntry[]): Promise<ResolvedCards> {
+    const lookup = deps.connectCardStatus;
+    if (!lookup || !awaitsCardStatus(entries)) return { entries, complete: true };
+    const cardsByPlugin = new Map<string, ConnectCardEntry>();
+    for (const entry of entries) {
+      if (entry.type === "connect_card" && entry.card.status === "pending") {
+        if (!cardsByPlugin.has(entry.card.pluginId)) {
+          cardsByPlugin.set(entry.card.pluginId, entry.card);
+        }
+      }
+    }
+    const statusByPlugin = new Map<string, ConnectCardStatus>();
+    let complete = true;
+    await Promise.all(
+      [...cardsByPlugin.entries()].map(async ([pluginId, card]) => {
+        try {
+          statusByPlugin.set(pluginId, await lookup(feed.botId, card));
+        } catch {
+          complete = false;
+          statusByPlugin.set(pluginId, card.status);
+        }
+      }),
+    );
     const resolved: BotTranscriptEntry[] = [];
     // The newest card for a plugin carries its live status; older ones keep theirs.
     for (let index = 0; index < entries.length; index += 1) {
@@ -1902,7 +2447,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         resolved.push(entry);
         continue;
       }
-      const status = await deps.connectCardStatus(feed.botId, entry.card).catch(() => entry.card.status);
+      const status = statusByPlugin.get(entry.card.pluginId) ?? entry.card.status;
       if (status === entry.card.status) {
         resolved.push(entry);
         continue;
@@ -1920,14 +2465,15 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       }
       resolved.push({ ...entry, card: { ...entry.card, status } });
     }
-    return resolved;
+    return { entries: resolved, complete };
   }
 
   /** Apply a re-projected transcript: append-only changes become entry events, anything else a snapshot. */
   function applyEntries(feed: Feed, next: BotTranscriptEntry[]): void {
     const previous = feed.entries;
     const prefixKept =
-      next.length >= previous.length && previous.every((entry, index) => sameEntry(entry, next[index]!));
+      next.length >= previous.length &&
+      previous.every((entry, index) => sameEntry(entry, next[index]!));
     feed.entries = next;
     if (!prefixKept) {
       emitSnapshot(feed);
@@ -1937,7 +2483,10 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   }
 
   /** The person's queued messages: only inputs classified as theirs (`createQueuedInputClassifier`). */
-  async function queuedFor(feed: Feed, docs: Readonly<Record<string, unknown>>): Promise<BotQueuedMessage[]> {
+  async function queuedFor(
+    feed: Feed,
+    docs: Readonly<Record<string, unknown>>,
+  ): Promise<BotQueuedMessage[]> {
     return liveQueuedMessages(docs, await feed.classifier.personal(docs));
   }
 
@@ -1953,33 +2502,45 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     });
   }
 
-  async function onFrame(feed: Feed, entries: readonly EntryRecord[], docs: Readonly<Record<string, unknown>>) {
+  async function onFrame(
+    feed: Feed,
+    entries: readonly EntryRecord[],
+    docs: Readonly<Record<string, unknown>>,
+  ) {
     if (feed.ended) return;
     feed.frame = { entries, docs };
     const runKey = liveRunKey(docs);
     // A queued follow-up replaces the run without the feed ever seeing it end.
-    if (runKey !== null && feed.runKey !== null && runKey !== feed.runKey && feed.state.kind === "running") {
+    if (
+      runKey !== null &&
+      feed.runKey !== null &&
+      runKey !== feed.runKey &&
+      feed.state.kind === "running"
+    ) {
       startRun(feed);
     }
     feed.runKey = runKey;
     // Records the run's key as soon as it shows, so a replacing run is told apart from this one.
-    if (feed.state.kind === "running") feed.startedAt = runStarts.startedAt(feed.botId, runKey, now);
+    if (feed.state.kind === "running")
+      feed.startedAt = runStarts.startedAt(feed.botId, runKey, now);
     let unwatchedEntryProgress = false;
     if (feed.projected) {
       if (entries !== feed.projectedFrom) {
         const projected = await projectFrame(feed, entries);
         applyEntries(feed, projected.entries);
-        feed.projectedFrom = projected.stable ? entries : undefined;
+        feed.projectedFrom = projected.complete ? entries : undefined;
       }
     } else if (entries !== feed.observedEntries) {
       feed.observedEntries = entries;
       unwatchedEntryProgress = true;
     }
     const partial = livePartialText(docs);
-    if (partial !== feed.partial) {
-      feed.partial = partial;
+    const currentPartial = feed.coalescer.hasPendingPartial
+      ? feed.coalescer.pendingPartial
+      : feed.partial;
+    if (partial !== currentPartial) {
       unwatchedEntryProgress = false;
-      emit(feed, { type: "partial", text: partial });
+      feed.coalescer.stagePartial(partial, partial === null || partial === "");
     }
     const queued = await queuedFor(feed, docs);
     if (JSON.stringify(queued) !== JSON.stringify(feed.queued)) {
@@ -2053,14 +2614,30 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const epoch = newEpoch();
       const seq = lastSeq.get(botId) ?? 0;
       const transcriptCheckpoint = createBotTranscriptCheckpoint();
-      let opened: Feed | undefined;
+      const openedRef: { current?: Feed } = {};
       const classifier = createQueuedInputClassifier({
         classify: (ids) => deps.quietInputs(botId, ids),
         now,
         retryMs: classifyRetryMs,
         report: (error) => report(botId, error),
         retry: () => {
-          if (opened) requeue(opened);
+          if (openedRef.current) requeue(openedRef.current);
+        },
+      });
+      const coalescer = new BotLiveEventCoalescer<string | null, BotLiveActivity | null>({
+        windowMs: coalesceWindowMs,
+        onPartial: (text) => {
+          const current = openedRef.current;
+          if (!current || current.ended || text === current.partial) return;
+          current.partial = text;
+          emit(current, { type: "partial", text });
+        },
+        onActivity: (activity) => {
+          const current = openedRef.current;
+          if (!current || current.ended) return;
+          if (JSON.stringify(activity) === JSON.stringify(current.activity)) return;
+          current.activity = activity;
+          emit(current, { type: "activity", activity });
         },
       });
       const feed: Feed = {
@@ -2073,9 +2650,10 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         question: deps.question?.(botId) ?? null,
         handoff: deps.handoff?.(botId) ?? null,
         accessRequest: deps.accessRequest?.(botId) ?? null,
-        plan: await deps.plan?.(botId) ?? null,
+        plan: (await deps.plan?.(botId)) ?? null,
         activity: null,
         queued: [],
+        activeRoutines: [...((await deps.activeRoutines?.(botId)) ?? [])],
         classifier,
         startedAt: now(),
         stopping: false,
@@ -2094,22 +2672,25 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         watch,
         cancel: () => cancel(new Error("Bot live feed closed.")),
         ended: false,
+        coalescer,
         queue: Promise.resolve(),
       };
-      if (hasUiViewers(botId)) {
-        const projected = await projectFrame(feed, initial.entries);
-        feed.entries = projected.entries;
-        feed.projected = true;
-        feed.projectedFrom = projected.stable ? initial.entries : undefined;
-      }
-      opened = feed;
+      openedRef.current = feed;
       if (feed.state.kind === "running") startRun(feed);
       else runStarts.ended(botId);
       feed.activity = computeActivity(feed);
       feed.queued = await queuedFor(feed, initial.docs);
+      if (hasUiViewers(botId)) {
+        const projected = await projectUnregisteredEntries(feed, initial.entries);
+        feed.entries = projected.entries;
+        feed.projected = true;
+        feed.projectedFrom = projected.complete ? initial.entries : undefined;
+      }
       const end = () => {
         feed.ended = true;
+        feed.coalescer.clear();
         if (feeds.get(botId) === feed) feeds.delete(botId);
+        if (!opening.has(botId) && !feeds.has(botId)) botConnectCardVersion.delete(botId);
       };
       feeds.set(botId, feed);
       void watch.closed.then(end);
@@ -2128,18 +2709,24 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     try {
       const feed = await promise;
       // Subscribers that outlived the previous feed move to this epoch.
-      for (const subscriber of subscribers.get(botId) ?? []) {
-        enqueue(subscriber, botId, {
+      const existingSubscribers = subscribers.get(botId);
+      if (existingSubscribers && existingSubscribers.size > 0) {
+        const snapshotEvent: BotLiveEvent = {
           botId,
           epoch: feed.epoch,
           seq: feed.seq,
           type: "snapshot",
           snapshot: snapshotOf(feed),
-        });
+        };
+        const bytes = serializedEventBytes(snapshotEvent);
+        for (const subscriber of existingSubscribers) {
+          enqueue(subscriber, botId, snapshotEvent, bytes);
+        }
       }
       return feed;
     } finally {
       if (opening.get(botId) === promise) opening.delete(botId);
+      if (!opening.has(botId) && !feeds.has(botId)) botConnectCardVersion.delete(botId);
     }
   }
 
@@ -2152,9 +2739,30 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const baseEntries = projectBotTranscript(view.entries, feed.transcriptCheckpoint);
       feed.baseEntries = baseEntries;
       feed.baseEntriesRef = view.entries;
-      applyEntries(feed, await resolveCards(feed, baseEntries));
+      applyEntries(feed, (await resolveCards(feed, baseEntries)).entries);
       // These entries came from a fresh read, not the frame, so the next frame projects again.
       feed.projectedFrom = undefined;
+    });
+  }
+
+  /** Re-resolve connect cards against `feed.baseEntries` without reading the transcript from disk. */
+  function refreshFeedConnectCards(feed: Feed): Promise<void> {
+    return enqueueWork(feed, async () => {
+      if (feed.ended || !feed.projected) return;
+      if (!deps.connectCardStatus || !awaitsCardStatus(feed.baseEntries)) return;
+      const resolved = await resolveCards(feed, feed.baseEntries);
+      if (!resolved.complete) {
+        feed.projectedFrom = undefined;
+      } else if (feed.frame.entries === feed.baseEntriesRef) {
+        feed.projectedFrom = feed.frame.entries;
+      }
+      if (
+        resolved.entries.length === feed.entries.length &&
+        resolved.entries.every((entry, index) => sameEntry(entry, feed.entries[index]!))
+      ) {
+        return;
+      }
+      applyEntries(feed, resolved.entries);
     });
   }
 
@@ -2163,10 +2771,11 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     return enqueueWork(feed, async () => {
       if (feed.ended) return;
       if (!feed.projected) {
-        const projected = await projectFrame(feed, feed.frame.entries);
+        const projected = await projectUnregisteredEntries(feed, feed.frame.entries);
+        if (feed.ended) return;
         feed.entries = projected.entries;
         feed.projected = true;
-        feed.projectedFrom = projected.stable ? feed.frame.entries : undefined;
+        feed.projectedFrom = projected.complete ? feed.frame.entries : undefined;
         return;
       }
       if (!alreadyProjectedOnOpen) return;
@@ -2176,15 +2785,19 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const baseEntries = projectBotTranscript(view.entries, feed.transcriptCheckpoint);
       feed.baseEntries = baseEntries;
       feed.baseEntriesRef = view.entries;
-      applyEntries(feed, await resolveCards(feed, baseEntries));
+      applyEntries(feed, (await resolveCards(feed, baseEntries)).entries);
       feed.projectedFrom = undefined;
     });
   }
 
   async function stopFeed(feed: Feed): Promise<void> {
     feed.ended = true;
+    feed.coalescer.clear();
     feed.classifier.close();
     if (feeds.get(feed.botId) === feed) feeds.delete(feed.botId);
+    if (!opening.has(feed.botId) && !feeds.has(feed.botId)) {
+      botConnectCardVersion.delete(feed.botId);
+    }
     await feed.watch.stop().catch(() => undefined);
     feed.cancel();
   }
@@ -2232,7 +2845,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   /** Read inside the feed queue so concurrent refreshes cannot restore an older plan. */
   function syncPlan(feed: Feed): Promise<void> {
     return enqueueWork(feed, async () => {
-      const plan = await deps.plan?.(feed.botId) ?? null;
+      const plan = (await deps.plan?.(feed.botId)) ?? null;
       if (plan?.planId === feed.plan?.planId && plan?.revision === feed.plan?.revision) return;
       feed.plan = plan;
       emit(feed, { type: "plan", plan });
@@ -2254,7 +2867,14 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
 
   return {
     async subscribe(botId, sink) {
-      const subscriber: Subscriber = { sink, pending: [], overflowed: false, scheduled: false, closed: false };
+      const subscriber: Subscriber = {
+        sink,
+        pending: [],
+        pendingBytes: 0,
+        overflowed: false,
+        scheduled: false,
+        closed: false,
+      };
       attachingSubscribers.set(botId, (attachingSubscribers.get(botId) ?? 0) + 1);
       try {
         const hadProjectedFeed = feeds.get(botId)?.projected === true;
@@ -2266,6 +2886,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         await syncHandoff(feed).catch((error) => report(botId, error));
         await syncAccessRequest(feed).catch((error) => report(botId, error));
         await syncPlan(feed).catch((error) => report(botId, error));
+        feed.coalescer.flush();
         let set = subscribers.get(botId);
         if (!set) subscribers.set(botId, (set = new Set()));
         set.add(subscriber);
@@ -2273,6 +2894,8 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
           snapshot: snapshotOf(feed),
           unsubscribe() {
             subscriber.closed = true;
+            subscriber.pending = [];
+            subscriber.pendingBytes = 0;
             const current = subscribers.get(botId);
             current?.delete(subscriber);
             if (current && current.size === 0) subscribers.delete(botId);
@@ -2352,7 +2975,8 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
           // Every notice that joined the same opening sees the same error: the
           // failure is reported once, and a run is settled once if any of them
           // was a running notice, even one that joined behind an idle or paused one.
-          let failed = typeof error === "object" && error !== null ? failedOpenings.get(error) : undefined;
+          let failed =
+            typeof error === "object" && error !== null ? failedOpenings.get(error) : undefined;
           if (!failed) {
             failed = { settling: false };
             if (typeof error === "object" && error !== null) failedOpenings.set(error, failed);
@@ -2379,6 +3003,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         if (feed.state.kind !== "running") return;
         feed.stopping = true;
         updateActivity(feed);
+        feed.coalescer.flush();
       });
     },
 
@@ -2392,19 +3017,37 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       void enqueueWork(feed, async () => {
         feed.stopping = false;
         updateActivity(feed);
+        feed.coalescer.flush();
       });
     },
 
     async refreshActivity(botId) {
       const feed = feeds.get(botId);
       if (!feed || feed.ended) return;
-      await enqueueWork(feed, async () => updateActivity(feed));
+      await enqueueWork(feed, async () => {
+        updateActivity(feed);
+        feed.coalescer.flush();
+      });
     },
 
     async refresh(botId) {
       const feed = feeds.get(botId);
       if (!feed || feed.ended || !feed.projected) return;
       await reproject(feed);
+    },
+
+    async refreshConnectCards(botId) {
+      if (!deps.connectCardStatus) return;
+      markConnectCardInvalidated(botId);
+      const targets =
+        botId === undefined
+          ? [...feeds.values()]
+          : [feeds.get(botId)].filter((feed): feed is Feed => !!feed);
+      const relevant = targets.filter(
+        (feed) => !feed.ended && feed.projected && awaitsCardStatus(feed.baseEntries),
+      );
+      if (relevant.length === 0) return;
+      await Promise.all(relevant.map(refreshFeedConnectCards));
     },
 
     async refreshQuestion(botId) {
@@ -2429,6 +3072,15 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const feed = feeds.get(botId);
       if (!feed || feed.ended) return;
       await syncPlan(feed);
+    },
+
+    setActiveRoutines(botId, activeRoutines) {
+      const feed = feeds.get(botId);
+      if (!feed || feed.ended) return;
+      const next = [...activeRoutines];
+      if (JSON.stringify(feed.activeRoutines) === JSON.stringify(next)) return;
+      feed.activeRoutines = next;
+      emit(feed, { type: "active_routines", activeRoutines: next });
     },
 
     async needsYou(botId) {
@@ -2483,11 +3135,18 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     },
 
     async close(botId) {
-      const targets = botId === undefined ? [...feeds.values()] : [feeds.get(botId)].filter((feed): feed is Feed => !!feed);
+      const targets =
+        botId === undefined
+          ? [...feeds.values()]
+          : [feeds.get(botId)].filter((feed): feed is Feed => !!feed);
       // Closed subscribers get nothing more, not even a flush already scheduled.
       for (const [id, set] of subscribers) {
         if (botId !== undefined && id !== botId) continue;
-        for (const subscriber of set) subscriber.closed = true;
+        for (const subscriber of set) {
+          subscriber.closed = true;
+          subscriber.pending = [];
+          subscriber.pendingBytes = 0;
+        }
         subscribers.delete(id);
         lastSeq.delete(id);
       }

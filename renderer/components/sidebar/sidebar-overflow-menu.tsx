@@ -54,19 +54,25 @@ export function SidebarOverflowMenu({
   triggerClassName,
   contentClassName,
   triggerIcon = <MoreHorizontal />,
+  onOpenChange,
   children,
-}: React.PropsWithChildren<{
+}: {
   ariaLabel: string;
   triggerClassName?: string;
   contentClassName: string;
   triggerIcon?: React.ReactNode;
-}>) {
+  onOpenChange?: (open: boolean) => void;
+  children?: React.ReactNode | (() => React.ReactNode);
+}) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const [sideOffset, setSideOffset] = React.useState(8);
   const [contentAlign, setContentAlign] = React.useState<"start" | "end">("start");
   const [contentAlignOffset, setContentAlignOffset] = React.useState(0);
   const [contentMaxHeight, setContentMaxHeight] = React.useState<number>();
+  const [mounted, setMounted] = React.useState(false);
   const [open, setOpen] = React.useState(false);
+  const onOpenChangeRef = React.useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   const positionOutsideSidebar = React.useCallback(() => {
     const trigger = triggerRef.current;
@@ -89,13 +95,54 @@ export function SidebarOverflowMenu({
     return () => window.removeEventListener("resize", positionOutsideSidebar);
   }, [open, positionOutsideSidebar]);
 
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen);
+      if (nextOpen) positionOutsideSidebar();
+      onOpenChangeRef.current?.(nextOpen);
+    },
+    [positionOutsideSidebar],
+  );
+
+  const openMenu = React.useCallback(() => {
+    positionOutsideSidebar();
+    setMounted(true);
+    setOpen(true);
+    onOpenChangeRef.current?.(true);
+  }, [positionOutsideSidebar]);
+
+  if (!mounted) {
+    return (
+      <Button
+        ref={triggerRef}
+        variant="transparent"
+        size="small"
+        iconOnly
+        className={triggerClassName}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        data-state="closed"
+        onPointerDown={(event) => {
+          if (event.button !== 0 || event.ctrlKey) return;
+          event.preventDefault();
+          openMenu();
+        }}
+        onClick={openMenu}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " " || event.key === "ArrowDown") {
+            event.preventDefault();
+            openMenu();
+          }
+        }}
+      >
+        {triggerIcon}
+      </Button>
+    );
+  }
+
   return (
-    <DropdownMenu
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (nextOpen) positionOutsideSidebar();
-      }}
-    >
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <Button
           ref={triggerRef}
@@ -117,7 +164,7 @@ export function SidebarOverflowMenu({
         className={contentClassName}
         style={{ maxHeight: contentMaxHeight, overflowY: "auto" }}
       >
-        {children}
+        {open ? (typeof children === "function" ? children() : children) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

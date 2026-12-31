@@ -49,6 +49,9 @@ export const QUICK_CHAT_INVOKE_CHANNELS = new Set([
   "chat:approve",
   "chat:answerQuestionnaire",
   "chat:admitRunInput",
+  "chat:command-output:subscribe",
+  "chat:command-output:unsubscribe",
+  "chat:timeline:snapshot",
 
   // Attachments picker (+ button)
   "attachments:pickAndRead",
@@ -91,6 +94,8 @@ export const QUICK_CHAT_NOTIFICATION_CHANNELS = new Set([
   "chat:artifact",
   "chat:subagents",
   "chat:timeline",
+  "chat:timeline-step",
+  "chat:command-output",
   "chat:tool",
   "chat:approval",
   "chat:questionnaire",

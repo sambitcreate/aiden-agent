@@ -31,10 +31,7 @@ const SGR_RESET = "\u001b[0m";
 
 test("sanitizer strips CSI cursor-position, device-attributes, and device-status queries", () => {
   const input = `hello ${CSI_CPR}${CSI_DA}world${CSI_DSR}!`;
-  const { visibleText, pendingControlSequence } = sanitizeTerminalHistoryChunk(
-    "",
-    input,
-  );
+  const { visibleText, pendingControlSequence } = sanitizeTerminalHistoryChunk("", input);
   assert.equal(pendingControlSequence, "");
   assert.equal(visibleText, "hello world!");
 });
@@ -51,10 +48,7 @@ test("sanitizer carries an incomplete escape sequence across chunk boundaries", 
   assert.equal(first.visibleText, "a");
   assert.equal(first.pendingControlSequence, "\u001b[6");
 
-  const second = sanitizeTerminalHistoryChunk(
-    first.pendingControlSequence,
-    "nb",
-  );
+  const second = sanitizeTerminalHistoryChunk(first.pendingControlSequence, "nb");
   assert.equal(second.pendingControlSequence, "");
   // The full CSI 6 n was recognized and stripped; "b" is the only new visible text.
   assert.equal(second.visibleText, "b");
@@ -70,10 +64,7 @@ test("sanitizer strips OSC color queries (10;?) and rgb: replies", () => {
 test("sanitizer strips DCS DECRQSS ($q) queries", () => {
   // DCS $ q m ST — a DECRQSS query for SGR.
   const dcsQuery = "\u001bP$qm\u001b\\";
-  const { visibleText } = sanitizeTerminalHistoryChunk(
-    "",
-    `pre${dcsQuery}post`,
-  );
+  const { visibleText } = sanitizeTerminalHistoryChunk("", `pre${dcsQuery}post`);
   assert.equal(visibleText, "prepost");
 });
 
@@ -84,8 +75,7 @@ test("capHistory keeps only the most recent N lines", () => {
 });
 
 test("capHistory preserves a trailing newline", () => {
-  const lines =
-    Array.from({ length: 10 }, (_, i) => `line${i}`).join("\n") + "\n";
+  const lines = Array.from({ length: 10 }, (_, i) => `line${i}`).join("\n") + "\n";
   const capped = capHistory(lines, 2);
   assert.equal(capped, "line8\nline9\n");
 });
@@ -122,10 +112,7 @@ test("TerminalHistoryStore preserves restored history when appending after resta
     await restarted.flush("ws-1");
 
     const verified = new TerminalHistoryStore({ logsDir: dir });
-    assert.equal(
-      await verified.read("ws-1"),
-      "before restart\nafter restart\n",
-    );
+    assert.equal(await verified.read("ws-1"), "before restart\nafter restart\n");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -220,7 +207,8 @@ test("clearAll removes every file and no later flush recreates cleared scrollbac
   }
 });
 
-test("TerminalHistoryStore persists sanitized output to disk", async () => {  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-sanitize-"));
+test("TerminalHistoryStore persists sanitized output to disk", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-sanitize-"));
   const store = new TerminalHistoryStore({ logsDir: dir, debounceMs: 0 });
   try {
     store.append("ws-1", `visible ${CSI_CPR}text`);
@@ -314,6 +302,208 @@ test("TerminalHistoryStore keeps reads and the persisted log within the line cap
     await store.flush("ws-1");
     const persisted = await readFile(path.join(dir, `${safeId("ws-1")}.log`), "utf8");
     assert.equal(persisted, "line 48\nline 49\nline 50\n");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("sanitizeTerminalHistoryChunk slice fast-path matches character sanitization across mixed ESC and C1 runs", () => {
+  const plain = "hello world 123\nsecond line";
+  const plainResult = sanitizeTerminalHistoryChunk("", plain);
+  assert.equal(plainResult.visibleText, plain);
+  assert.equal(plainResult.pendingControlSequence, "");
+
+  // Keep benign SGR sequences while stripping DSR/CPR, OSC queries, DCS $q, and C1 equivalents.
+  const mixed =
+    '\x1b[32mgreen\x1b[0m\x1b[6n\x9b1;2Rmiddle\x1b]10;?\x07tail\x1bP$q"p\x1b\\done\x9d11;rgb:1/2/3\x9c!';
+  const mixedResult = sanitizeTerminalHistoryChunk("", mixed);
+  assert.equal(mixedResult.visibleText, "\x1b[32mgreen\x1b[0mmiddletaildone!");
+  assert.equal(mixedResult.pendingControlSequence, "");
+
+  // Incomplete ESC at chunk tail carries forward into the next chunk.
+  const splitA = sanitizeTerminalHistoryChunk("", "abc\x1b[");
+  assert.equal(splitA.visibleText, "abc");
+  assert.equal(splitA.pendingControlSequence, "\x1b[");
+  const splitB = sanitizeTerminalHistoryChunk(splitA.pendingControlSequence, "6nxyz");
+  assert.equal(splitB.visibleText, "xyz");
+  assert.equal(splitB.pendingControlSequence, "");
+});
+
+test("capHistory backward scan matches split/slice semantics across newlines and char bounds", () => {
+  const referenceCapHistory = (history: string, maxLines: number, maxChars: number) => {
+    if (history.length === 0) return history;
+    const hasTrailingNewline = history.endsWith("\n");
+    const lines = history.split("\n");
+    if (hasTrailingNewline) lines.pop();
+    const lineCapped =
+      lines.length <= maxLines ? history : lines.slice(lines.length - maxLines).join("\n");
+    const withTrailingNewline =
+      lines.length > maxLines && hasTrailingNewline ? `${lineCapped}\n` : lineCapped;
+    return withTrailingNewline.slice(-maxChars);
+  };
+
+  const samples = [
+    "",
+    "\n",
+    "\n\n\n",
+    "single",
+    "single\n",
+    "a\nb\nc\n",
+    "a\nb\nc",
+    Array.from({ length: 120 }, (_, i) => `row-${i}-${"x".repeat((i % 7) * 5)}`).join("\n") + "\n",
+    "no-newlines-".repeat(40),
+  ];
+  for (const sample of samples) {
+    for (const maxLines of [0, 1, 2, 5, 200]) {
+      for (const maxChars of [1, 8, 64, 500, 10_000]) {
+        assert.equal(
+          capHistory(sample, maxLines, maxChars),
+          referenceCapHistory(sample, maxLines, maxChars),
+          `mismatch for sample len=${sample.length} maxLines=${maxLines} maxChars=${maxChars}`,
+        );
+      }
+    }
+  }
+});
+
+test("TerminalHistoryStore appends small chunks incrementally and compacts once disk exceeds 2x maxChars", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-append-"));
+  const writeCalls: string[] = [];
+  const appendCalls: string[] = [];
+  const store = new TerminalHistoryStore({
+    logsDir: dir,
+    debounceMs: 0,
+    maxLines: 100,
+    maxChars: 50,
+    writeFile: async (filePath, history) => {
+      writeCalls.push(history);
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(filePath, history, "utf8");
+    },
+    appendFile: async (filePath, chunk) => {
+      appendCalls.push(chunk);
+      const { appendFile } = await import("node:fs/promises");
+      await appendFile(filePath, chunk, "utf8");
+    },
+  });
+  try {
+    // First flush creates the file via writeFile.
+    store.append("ws-1", "a".repeat(30));
+    await store.flush("ws-1");
+    assert.equal(writeCalls.length, 1);
+    assert.equal(appendCalls.length, 0);
+
+    // Subsequent chunks under 2 * maxChars (100 chars on disk) append incrementally.
+    store.append("ws-1", "b".repeat(30));
+    await store.flush("ws-1");
+    store.append("ws-1", "c".repeat(30));
+    await store.flush("ws-1");
+    assert.equal(writeCalls.length, 1, "incremental chunks do not rewrite the full file");
+    assert.deepEqual(appendCalls, ["b".repeat(30), "c".repeat(30)]);
+
+    // A fresh store reading the uncompacted file still observes the exact maxChars tail.
+    const readerBeforeCompact = new TerminalHistoryStore({
+      logsDir: dir,
+      maxLines: 100,
+      maxChars: 50,
+    });
+    assert.equal(await readerBeforeCompact.read("ws-1"), `${"b".repeat(20)}${"c".repeat(30)}`);
+
+    // Crossing 2 * maxChars (90 + 25 = 115 > 100) triggers compaction back down to maxChars.
+    store.append("ws-1", "d".repeat(25));
+    await store.flush("ws-1");
+    assert.equal(writeCalls.length, 2, "crossing 2x maxChars compacts via full rewrite");
+    assert.equal(writeCalls[1], `${"c".repeat(25)}${"d".repeat(25)}`);
+
+    const readerAfterCompact = new TerminalHistoryStore({
+      logsDir: dir,
+      maxLines: 100,
+      maxChars: 50,
+    });
+    assert.equal(await readerAfterCompact.read("ws-1"), `${"c".repeat(25)}${"d".repeat(25)}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("TerminalHistoryStore append fallback does not duplicate chunks arriving during failed append", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-fallback-"));
+  let failAppend = true;
+  let releaseAppendFailure: (() => void) | undefined;
+  const appendStarted = new Promise<void>((resolve) => {
+    releaseAppendFailure = resolve;
+  });
+  let triggerAppendReject: (() => void) | undefined;
+  const appendGate = new Promise<void>((resolve) => {
+    triggerAppendReject = resolve;
+  });
+  const store = new TerminalHistoryStore({
+    logsDir: dir,
+    debounceMs: 0,
+    maxLines: 100,
+    maxChars: 200,
+    writeFile: async (filePath, history) => {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(filePath, history, "utf8");
+    },
+    appendFile: async (filePath, chunk) => {
+      if (failAppend) {
+        failAppend = false;
+        releaseAppendFailure?.();
+        await appendGate;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      const { appendFile } = await import("node:fs/promises");
+      await appendFile(filePath, chunk, "utf8");
+    },
+  });
+  try {
+    store.append("ws-1", "first-");
+    await store.flush("ws-1");
+
+    store.append("ws-1", "second-");
+    const flushing = store.flush("ws-1");
+    await appendStarted;
+    // Arrive while appendFile is in flight before it rejects and falls back to writeFile.
+    store.append("ws-1", "third");
+    triggerAppendReject?.();
+    await flushing;
+
+    const persisted = await readFile(path.join(dir, `${safeId("ws-1")}.log`), "utf8");
+    assert.equal(persisted, "first-second-third");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("TerminalHistoryStore falls back to full rewrite when the log file is truncated or replaced externally", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-external-replace-"));
+  const file = path.join(dir, `${safeId("ws-1")}.log`);
+  try {
+    const store = new TerminalHistoryStore({
+      logsDir: dir,
+      debounceMs: 0,
+      maxLines: 100,
+      maxChars: 200,
+    });
+    store.append("ws-1", "alpha-");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-");
+
+    // 1. External truncation before the next append must rewrite the full scrollback.
+    const { writeFile, rename } = await import("node:fs/promises");
+    await writeFile(file, "", "utf8");
+    store.append("ws-1", "beta-");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-beta-");
+
+    // 2. External atomic replacement (different inode, same byte length) must also rewrite full scrollback.
+    const replacement = path.join(dir, "external.tmp");
+    await writeFile(replacement, "X".repeat("alpha-beta-".length), "utf8");
+    await rename(replacement, file);
+    store.append("ws-1", "gamma");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-beta-gamma");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

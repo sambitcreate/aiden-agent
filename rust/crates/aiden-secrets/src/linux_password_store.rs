@@ -5,6 +5,8 @@
 //! to the unencrypted `basic_text` store. `main/linux-display-backend-core.ts` picks Chromium's Ozone
 //! platform; Rune picks its own window system, so only the parts Aiden itself asks about are ported,
 //! where they are asked (`aiden_shell_core::quick_chat`, `aiden_voice::paste_linux`).
+//!
+//! port-of: main/linux-password-store.test.ts
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -377,6 +379,7 @@ mod tests {
         panic!("must not probe")
     }
 
+    /// ts: D-Bus name parsing matches exact Secret Service and KWallet names across tool output formats
     #[test]
     fn hyprland_takes_the_keyring_the_session_bus_offers() {
         let mut asked = Vec::new();
@@ -406,6 +409,7 @@ mod tests {
         assert_eq!(asked, ["dbus-send", "gdbus", "gdbus"]);
     }
 
+    /// ts: skips probing when --password-store is explicit, off Linux, or on recognized desktops
     #[test]
     fn an_explicit_store_and_a_recognized_desktop_are_never_probed() {
         for argv in
@@ -422,6 +426,7 @@ mod tests {
         assert_eq!(backend(Platform::MacOs, &hyprland(), &["a"], |_| true, unused), LinuxBackend::BasicText);
     }
 
+    /// ts: fails closed without appending basic_text when D-Bus is unavailable or has no keyring
     #[test]
     fn a_session_without_an_answering_keyring_keeps_the_plain_store() {
         let select = |answer: Result<String, BoundedCommandError>| {
@@ -434,6 +439,7 @@ mod tests {
         assert_eq!(backend(Platform::Linux, &remote, &["a"], |_| true, unused), LinuxBackend::BasicText);
     }
 
+    /// ts: session bus resolution honors DBUS_SESSION_BUS_ADDRESS and falls back to XDG_RUNTIME_DIR/bus
     #[test]
     fn runtime_dir_bus_fallback_encodes_socket_path() {
         let env = EnvSnapshot::from_pairs([("XDG_RUNTIME_DIR", "/run/user/1000")]);

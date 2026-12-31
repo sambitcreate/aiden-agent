@@ -17,17 +17,50 @@ import {
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
 import { Value } from "typebox/value";
 
+import { VISUAL_TOOL_NAMES_WITH_GUIDE } from "../../../renderer/shared/generative-ui.js";
 import { AcpHarnessError } from "./errors.js";
 import { registerListeningPort } from "../loopback-ports.js";
 
-const BODY_LIMIT = 1024 * 1024;
+/**
+ * Room for the largest inline visual (MAX_HTML_ARTIFACT_BYTES, 512 KiB) after
+ * JSON escaping in the worst case: every byte a control character written as
+ * a six-byte `\u00XX` escape is 3 MiB, plus the request around it.
+ */
+const BODY_LIMIT = 3.5 * 1024 * 1024;
+/**
+ * A body over the limit is read and discarded up to this many bytes and for
+ * this long, so the 413 that follows reaches a client still sending. Past
+ * either, the reply is sent and the connection closed.
+ */
+const DRAIN_LIMIT = 16 * 1024 * 1024;
+const DRAIN_MS = 5_000;
 const SCHEMA_LIMIT = 64 * 1024;
 const MAX_TOOLS = 64;
+/**
+ * Offered ahead of the tool cap: the inline-visual tools and their guide. A
+ * harness turn declares them last, as preloads, so a cut from the end would
+ * drop them first.
+ */
+const FIRST_TOOL_NAMES: ReadonlySet<string> = new Set(VISUAL_TOOL_NAMES_WITH_GUIDE);
 export const BRIDGE_SERVER_NAME = "aiden";
 export const BRIDGE_TOOL_PREFIX = "aiden_";
+
+/**
+ * Told to every agent that has the bridge. Aiden's instructions name its
+ * tools without the prefix (render_artifact, visualize_guide), and an agent
+ * would otherwise look for a built-in equivalent that does not exist.
+ */
+export const BRIDGE_TOOL_NAMING_NOTE =
+  `Aiden's own tools come from its \`${BRIDGE_SERVER_NAME}\` MCP server, each named \`${BRIDGE_TOOL_PREFIX}\` followed by the name Aiden's instructions use: render_artifact is \`${BRIDGE_TOOL_PREFIX}render_artifact\`, and visualize_guide is \`${BRIDGE_TOOL_PREFIX}visualize_guide\`. ` +
+  `When the instructions name a tool you have under that prefix, call it; for any other tool they name, use your own equivalent.`;
 
 export interface BridgeInvocation {
   id: string;
@@ -45,11 +78,14 @@ interface BridgeTool {
 
 export interface McpBridgeOptions {
   tools: readonly Tool[];
-  onCall(invocation: BridgeInvocation): Promise<CallToolResult>;
+  onCall(invocation: BridgeInvocation, signal?: AbortSignal): Promise<CallToolResult>;
+  /** Tools left off the catalog, reported when that list changes. */
+  onOmissions?(omissions: readonly string[]): void;
 }
 
 export class AcpMcpBridge {
   omissions: string[] = [];
+  private reportedOmissions = "";
   private readonly token = `${randomUUID()}${randomUUID()}`.replace(/-/gu, "");
   private tools: BridgeTool[];
   private server: HttpServer | undefined;
@@ -58,6 +94,7 @@ export class AcpMcpBridge {
 
   constructor(private readonly options: McpBridgeOptions) {
     this.tools = projectTools(options.tools, this.omissions);
+    this.reportOmissions();
   }
 
   get fingerprint(): string {
@@ -73,15 +110,18 @@ export class AcpMcpBridge {
     const omissions: string[] = [];
     this.tools = projectTools(tools, omissions);
     this.omissions = omissions;
+    this.reportOmissions();
+  }
+
+  private reportOmissions(): void {
+    const key = this.omissions.join("\n");
+    if (key === this.reportedOmissions) return;
+    this.reportedOmissions = key;
+    if (this.omissions.length > 0) this.options.onOmissions?.(this.omissions);
   }
 
   get empty(): boolean {
     return this.tools.length === 0;
-  }
-
-  /** Host tool name for a projected MCP name, used to suppress duplicate activity rows. */
-  hostNameFor(mcpName: string): string | undefined {
-    return this.tools.find((tool) => tool.mcpName === mcpName)?.hostName;
   }
 
   /** Start listening. The catalog may be empty and filled on later turns. */
@@ -89,9 +129,14 @@ export class AcpMcpBridge {
     if (this.server && this.url) return this.descriptor();
     const server = createServer((request, response) => {
       void this.handle(request, response).catch(() => {
+        if (isResponseClosed(response)) return;
         if (!response.headersSent) response.writeHead(500, { "content-type": "application/json" });
         response.end(
-          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "Bridge error" } }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32603, message: "Bridge error" },
+          }),
         );
       });
     });
@@ -136,6 +181,7 @@ export class AcpMcpBridge {
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (isResponseClosed(response)) return;
     if (request.url !== "/mcp" || request.method !== "POST") {
       response.writeHead(405).end();
       return;
@@ -144,8 +190,52 @@ export class AcpMcpBridge {
       response.writeHead(401).end();
       return;
     }
-    const body = await readJson(request);
-    const protocol = new Server({ name: "aiden-tools", version: "1.0.0" }, { capabilities: { tools: {} } });
+    const read = await readBody(request);
+    if (isResponseClosed(response)) return;
+    if (read.tooLarge) {
+      // Say why, so the agent can send something smaller instead of retrying.
+      const payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32600,
+          message: `The tool request is larger than Aiden accepts (${BODY_LIMIT / 1024 / 1024} MiB).`,
+        },
+      });
+      response.writeHead(413, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+        connection: "close",
+      });
+      response.end(payload, () => request.destroy());
+      return;
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(read.body.toString("utf8"));
+    } catch {
+      const payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" },
+      });
+      response.writeHead(400, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+      });
+      response.end(payload);
+      return;
+    }
+    if (isResponseClosed(response)) return;
+    const closed = new AbortController();
+    const onClose = () => {
+      if (!response.writableFinished) closed.abort();
+    };
+    response.once("close", onClose);
+    const protocol = new Server(
+      { name: "aiden-tools", version: "1.0.0" },
+      { capabilities: { tools: {} } },
+    );
     protocol.setRequestHandler(ListToolsRequestSchema, () => ({
       tools: this.tools.map((tool) => ({
         name: tool.mcpName,
@@ -164,13 +254,24 @@ export class AcpMcpBridge {
       } catch {
         return toolError("The tool's schema could not validate these arguments.");
       }
-      return this.options.onCall({ id: `acp-${randomUUID()}`, name: tool.hostName, arguments: args });
+      return this.options.onCall(
+        {
+          id: `acp-${randomUUID()}`,
+          name: tool.hostName,
+          arguments: args,
+        },
+        closed.signal,
+      );
     });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
     try {
       await protocol.connect(transport);
       await transport.handleRequest(request, response, body);
     } finally {
+      response.off("close", onClose);
       await transport.close();
       await protocol.close();
     }
@@ -180,18 +281,33 @@ export class AcpMcpBridge {
 function projectTools(tools: readonly Tool[], omissions: string[]): BridgeTool[] {
   const output: BridgeTool[] = [];
   const names = new Set<string>();
-  for (const tool of tools) {
+  const ordered = [
+    ...tools.filter((tool) => FIRST_TOOL_NAMES.has(tool.name)),
+    ...tools.filter((tool) => !FIRST_TOOL_NAMES.has(tool.name)),
+  ];
+  for (const [index, tool] of ordered.entries()) {
     if (output.length >= MAX_TOOLS) {
-      omissions.push(`Tool limit ${MAX_TOOLS} reached`);
+      omissions.push(
+        `Tool limit ${MAX_TOOLS} reached; left out: ${ordered
+          .slice(index)
+          .map((left) => left.name)
+          .join(", ")}`,
+      );
       break;
     }
-    const mcpName = `${BRIDGE_TOOL_PREFIX}${tool.name}`.replace(/[^a-zA-Z0-9_-]/gu, "_").slice(0, 64);
+    const mcpName = `${BRIDGE_TOOL_PREFIX}${tool.name}`
+      .replace(/[^a-zA-Z0-9_-]/gu, "_")
+      .slice(0, 64);
     if (names.has(mcpName)) {
       omissions.push(`${tool.name}: duplicate projected name`);
       continue;
     }
     const inputSchema = sanitizeSchema(tool.parameters);
-    if (!inputSchema || inputSchema.type !== "object" || JSON.stringify(inputSchema).length > SCHEMA_LIMIT) {
+    if (
+      !inputSchema ||
+      inputSchema.type !== "object" ||
+      JSON.stringify(inputSchema).length > SCHEMA_LIMIT
+    ) {
       omissions.push(`${tool.name}: schema must be a bounded object`);
       continue;
     }
@@ -243,13 +359,18 @@ export function sanitizeSchema(value: unknown, depth = 0): Record<string, unknow
     const additional = sanitizeSchema(source.additionalProperties, depth + 1);
     if (additional) output.additionalProperties = additional;
   }
-  if (source.properties && typeof source.properties === "object" && !Array.isArray(source.properties)) {
+  if (
+    source.properties &&
+    typeof source.properties === "object" &&
+    !Array.isArray(source.properties)
+  ) {
     const properties: Record<string, unknown> = {};
     for (const [name, schema] of Object.entries(source.properties as Record<string, unknown>)) {
       const sanitized = sanitizeSchema(schema, depth + 1);
       // An unconstrained property (Type.Unknown, Type.Any) stays described as "any value".
       if (sanitized) properties[name] = sanitized;
-      else if (schema && typeof schema === "object" && !Array.isArray(schema)) properties[name] = {};
+      else if (schema && typeof schema === "object" && !Array.isArray(schema))
+        properties[name] = {};
     }
     output.properties = properties;
     // A required name must describe a property the agent can see.
@@ -266,7 +387,9 @@ export function sanitizeSchema(value: unknown, depth = 0): Record<string, unknow
   for (const key of ["anyOf", "oneOf", "allOf"] as const) {
     const variants = source[key];
     if (!Array.isArray(variants)) continue;
-    const sanitized = variants.map((item) => sanitizeSchema(item, depth + 1)).filter((item) => item !== undefined);
+    const sanitized = variants
+      .map((item) => sanitizeSchema(item, depth + 1))
+      .filter((item) => item !== undefined);
     if (sanitized.length) output[key] = sanitized;
   }
   if (output.type === undefined && output.properties !== undefined) output.type = "object";
@@ -274,16 +397,67 @@ export function sanitizeSchema(value: unknown, depth = 0): Record<string, unknow
   return Object.keys(output).length > 0 ? output : undefined;
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    size += bytes.length;
-    if (size > BODY_LIMIT) throw new AcpHarnessError("invalid_input", "The tool request is too large.");
-    chunks.push(bytes);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+type BodyRead = { tooLarge: false; body: Buffer } | { tooLarge: true };
+
+/**
+ * Read the request body up to BODY_LIMIT. A larger one (by its declared
+ * length or as it arrives) is no longer kept: it is drained, within
+ * DRAIN_LIMIT and DRAIN_MS, so the client finishes sending and can read the
+ * 413. Event listeners, not `for await`, since leaving an async iterator
+ * early destroys the socket before any reply could be written.
+ */
+function readBody(request: IncomingMessage): Promise<BodyRead> {
+  const declared = Number(request.headers["content-length"]);
+  const known = Number.isSafeInteger(declared) && declared >= 0;
+  if (known && declared > DRAIN_LIMIT) return Promise.resolve({ tooLarge: true });
+  return new Promise<BodyRead>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      clearTimeout(timer);
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+    };
+    const giveUp = () => {
+      cleanup();
+      request.pause();
+      resolve({ tooLarge: true });
+    };
+    const overLimit = () => {
+      tooLarge = true;
+      chunks.length = 0;
+      timer = setTimeout(giveUp, DRAIN_MS);
+      timer.unref?.();
+    };
+    function onData(chunk: Buffer | string) {
+      size += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+      if (!tooLarge && size > BODY_LIMIT) overLimit();
+      if (tooLarge) {
+        if (size > DRAIN_LIMIT) giveUp();
+        return;
+      }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    function onEnd() {
+      cleanup();
+      resolve(tooLarge ? { tooLarge: true } : { tooLarge: false, body: Buffer.concat(chunks) });
+    }
+    function onError(error: Error) {
+      cleanup();
+      reject(error);
+    }
+    if (known && declared > BODY_LIMIT) overLimit();
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("error", onError);
+  });
+}
+
+function isResponseClosed(response: ServerResponse): boolean {
+  return response.destroyed || response.writableEnded || response.closed;
 }
 
 function validBearer(header: string | undefined, token: string): boolean {
@@ -304,6 +478,8 @@ function jsonValue(value: unknown): boolean {
   if (jsonScalar(value)) return true;
   if (Array.isArray(value)) return value.every(jsonValue);
   return Boolean(
-    value && typeof value === "object" && Object.values(value as Record<string, unknown>).every(jsonValue),
+    value &&
+    typeof value === "object" &&
+    Object.values(value as Record<string, unknown>).every(jsonValue),
   );
 }

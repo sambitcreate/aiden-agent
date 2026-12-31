@@ -16,7 +16,10 @@ function ActivityReply({ reply, now }: { reply: BotActivityReply; now: number })
   const headingId = React.useId();
   const title = reply.routine ? `${reply.title} (routine)` : reply.title;
   return (
-    <section aria-labelledby={headingId} className="overflow-hidden rounded-card bg-well px-3.5 py-2.5">
+    <section
+      aria-labelledby={headingId}
+      className="overflow-hidden rounded-card bg-well px-3.5 py-2.5"
+    >
       <h3 id={headingId} className="mb-1.5 truncate text-small font-medium text-secondary">
         {`${formatBotActivityWhen(reply.at, now)} · ${title}`}
       </h3>
@@ -65,9 +68,16 @@ export function BotPanelActivity({
   }
   if (loading) {
     return (
-      <div role="status" aria-label="Loading activity" className="flex flex-col gap-2 rounded-card bg-well px-3.5 py-3">
+      <div
+        role="status"
+        aria-label="Loading activity"
+        className="flex flex-col gap-2 rounded-card bg-well px-3.5 py-3"
+      >
         {[0, 1, 2].map((row) => (
-          <span key={row} className="h-3 w-full rounded-pill bg-control motion-safe:animate-pulse" />
+          <span
+            key={row}
+            className="h-3 w-full rounded-pill bg-control motion-safe:animate-pulse"
+          />
         ))}
       </div>
     );

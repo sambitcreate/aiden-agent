@@ -452,3 +452,55 @@ fn a_new_chat_on_a_paired_computer_asks_for_a_model_when_the_one_chosen_there_is
         a.h.by_key("remote-chat-view").is_some() && asked(b, "Nobody chose LM Studio") > 0
     });
 }
+
+/// The tools the request that carries `prompt` offered, declared or behind `load_tools`, once it
+/// was sent.
+fn tools_offered(app: &AppHarness, prompt: &str) -> Option<Vec<String>> {
+    let requests = app.provider.requests();
+    let request = requests
+        .iter()
+        .find(|request| request.body.get("tools").is_some() && aiden_json::to_string(&request.body).contains(prompt))?;
+    let tools = request.body.get("tools").and_then(Value::as_array)?;
+    let functions = || tools.iter().filter_map(|tool| tool.get("function"));
+    let text = |function: &Value, key: &str| function.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut offered: Vec<String> = functions().map(|function| text(function, "name")).collect();
+    for catalog in functions().filter(|function| text(function, "name") == "load_tools") {
+        let listed = text(catalog, "description");
+        let names = listed.lines().filter_map(|line| line.trim().strip_prefix("- ")?.split_once(':'));
+        offered.extend(names.map(|(name, _)| name.to_owned()));
+    }
+    Some(offered)
+}
+
+/// rust-only: chat ids say nothing about which app they come from, and the tests run many apps in
+/// one process. A task that runs in one app takes no tool from a turn of another.
+#[test]
+fn a_task_in_another_app_takes_no_tool_from_a_turn_in_a_chat_of_the_same_id() {
+    let mut here = launched();
+    send_and_wait(&mut here, "A chat here.");
+    let mut other = launched();
+    send_and_wait(&mut other, "A chat there.");
+    let chat = open_chat(&here);
+    assert_eq!(open_chat(&other), chat, "the ids of the two apps repeat");
+
+    let prompt = "Held task prompt.";
+    let (task, _) = save_scheduled_task(&mut other, "Held task", prompt);
+    let mut other = post_task_into(other, &task, &chat, None, |_| {});
+    other.wait_until("the providers", |a| a.state().providers.loaded);
+    let held = other.provider.enqueue_streamed_reply(prompt).expect("the task's reply");
+    let id = task.clone();
+    other.h.update(move |s, _| s.scheduled_run_now(id));
+    other.wait_until("the task asks its model", |a| tools_offered(a, prompt).is_some());
+    let of_task = tools_offered(&other, prompt).unwrap_or_default();
+    assert!(!of_task.iter().any(|tool| tool == "subagent"), "a task starts no helpers: {of_task:?}");
+
+    let question = "Which tools are there?";
+    here.send(question);
+    here.wait_until("this app asks its model", |a| tools_offered(a, question).is_some());
+    let of_turn = tools_offered(&here, question).unwrap_or_default();
+    assert!(of_turn.iter().any(|tool| tool == "subagent"), "the turn of a person has it: {of_turn:?}");
+
+    held.push("Done.");
+    held.finish(false);
+    other.wait_until("the run", |a| recorded_runs(a, &task).iter().any(|run| run_field(run, "result").is_some()));
+}

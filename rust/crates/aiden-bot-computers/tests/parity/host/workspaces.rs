@@ -26,7 +26,7 @@ async fn the_guest_can_write_in_the_computer_folder_and_only_the_person_can_open
     .await;
 }
 
-/// main: sharedDirForVm refuses symbolic links planted inside the host Computer workspace
+/// ts: sharedDirForVm refuses symbolic links planted inside the host Computer workspace
 #[tokio::test]
 async fn a_link_where_a_folder_belongs_is_refused_and_nothing_is_made_behind_it() {
     with_host(Overrides::default(), |context| async move {
@@ -41,7 +41,7 @@ async fn a_link_where_a_folder_belongs_is_refused_and_nothing_is_made_behind_it(
     .await;
 }
 
-/// main: while a shared VM is running, deleteForBot and assignComputer never touch host Computer/bots symlinks and run over guest SSH
+/// ts: while a shared VM is running, deleteForBot and assignComputer never touch host Computer/bots symlinks and run over guest SSH
 #[tokio::test]
 async fn while_a_computer_is_on_its_folders_are_changed_inside_the_guest_and_never_through_a_link() {
     with_host(Overrides::default(), |context| async move {
@@ -79,7 +79,7 @@ async fn while_a_computer_is_on_its_folders_are_changed_inside_the_guest_and_nev
     .await;
 }
 
-/// main: reassigning the last Bot off a VM releases orphaned person Take over, and deletes clean workspace folders
+/// ts: reassigning the last Bot off a VM releases orphaned person Take over, and deletes clean workspace folders
 #[tokio::test]
 async fn moving_the_last_bot_away_ends_a_take_over_and_deleting_a_computer_deletes_its_folder() {
     with_host(Overrides::default(), |context| async move {
@@ -106,7 +106,7 @@ async fn moving_the_last_bot_away_ends_a_take_over_and_deleting_a_computer_delet
     .await;
 }
 
-/// main: deleteForBot while a shared VM is stopping waits for the stop and removes the Bot's workspace subfolder on disk
+/// ts: deleteForBot while a shared VM is stopping waits for the stop and removes the Bot's workspace subfolder on disk
 #[tokio::test]
 async fn deleting_a_bot_while_its_computer_is_stopping_deletes_its_folder_once_it_is_off() {
     with_host(Overrides::default(), |context| async move {
@@ -131,7 +131,7 @@ async fn deleting_a_bot_while_its_computer_is_stopping_deletes_its_folder_once_i
     .await;
 }
 
-/// main: switching a Bot's computer keeps its files on the old computer; only Remove deletes its folder
+/// ts: switching a Bot's computer keeps its files on the old computer; only Remove deletes its folder
 #[tokio::test]
 async fn switching_computers_keeps_a_bots_files_and_only_remove_deletes_them() {
     with_host(Overrides::default(), |context| async move {

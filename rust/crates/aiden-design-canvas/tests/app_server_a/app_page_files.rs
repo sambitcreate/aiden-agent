@@ -876,7 +876,7 @@ fn rewrite_folder_renamed_and_linked_back() {
     assert_eq!(fs::read_to_string(root.path().join("src/routes-aside/pricing.tsx")).unwrap(), "held");
 }
 
-/// ts: on macOS, a folder that can't be searched between open and write answers io, not link, with touched: false
+/// rust-only: a case main had until v0.75.0, "on macOS, a folder that can't be searched between open and write answers io, not link, with touched: false"
 #[test]
 fn rewrite_macos_unsearchable_folder_answers_io() {
     if !cfg!(target_os = "macos") {
@@ -1110,7 +1110,7 @@ fn check_absent_links_and_invalid_paths_are_io() {
     }
 }
 
-/// ts: checkAbsent: on a case-insensitive volume, Pricing-v2/ for pricing-v2/page.tsx is exists, and so is Pricing-v3.tsx for pricing-v3.tsx
+/// rust-only: a case main had until v0.75.0, "checkAbsent: on a case-insensitive volume, Pricing-v2/ for pricing-v2/page.tsx is exists, and so is Pricing-v3.tsx for pricing-v3.tsx"
 #[test]
 fn check_absent_case_insensitive_volume() {
     let root = Workspace::new(&[("app/Pricing-v2/other.tsx", b"theirs"), ("src/routes/Pricing-v3.tsx", b"theirs")]);

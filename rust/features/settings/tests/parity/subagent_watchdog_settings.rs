@@ -70,7 +70,7 @@ fn the_cadence_cards_take_the_arrow_keys_and_the_guidance_stays_open() {
     assert!(states(&h, guidance).iter().any(|s| s == "expanded"));
 }
 
-/// ts: renders LSP pre-pass on and watchdog off by default, toggles settings via settings:setSubagentWatchdog, and switches to mid_run cadence
+/// rust-only: a case main had until v0.75.0, "renders LSP pre-pass on and watchdog off by default, toggles settings via settings:setSubagentWatchdog, and switches to mid_run cadence"
 #[test]
 fn renders_lsp_prepass_on_and_watchdog_off_by_default_toggles_and_switches_to_mid_run_cadence() {
     let mut h = mount_watchdog();
@@ -118,7 +118,7 @@ fn renders_lsp_prepass_on_and_watchdog_off_by_default_toggles_and_switches_to_mi
     );
 }
 
-/// ts: inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits exact digest to approve, and revokes
+/// rust-only: a case main had until v0.75.0, "inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits exact digest to approve, and revokes"
 #[test]
 fn inspects_watchdog_md_sha256_digest_in_dialog_submits_exact_digest_to_approve_and_revokes() {
     let mut h = mount_watchdog();
@@ -221,7 +221,7 @@ fn guidance_name(h: &Harness<FakeSettingsHost>) -> String {
     h.by_key(GUIDANCE_KEY).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
 }
 
-/// rust-only: gates disabled watchdog controls by default, reveals them when enabled, preserves saved values across toggles, and switches to mid_run cadence
+/// ts: gates disabled watchdog controls by default, reveals them when enabled, preserves saved values across toggles, and switches to mid_run cadence
 #[test]
 fn gates_disabled_watchdog_controls_and_preserves_saved_values_across_toggles() {
     let saved = json!({ "enabled": true, "cadence": "mid_run", "midRunEveryToolCalls": 5 });
@@ -255,7 +255,7 @@ fn gates_disabled_watchdog_controls_and_preserves_saved_values_across_toggles() 
     assert!(h.by_role("combobox", "Watchdog reasoning effort").is_some());
 }
 
-/// rust-only: auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes
+/// ts: auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes
 #[test]
 fn auto_opens_guidance_with_a_badge_when_a_file_awaits_approval_and_keeps_revoke_outside_the_fold() {
     let mut h = mount_watchdog();
@@ -277,7 +277,7 @@ fn auto_opens_guidance_with_a_badge_when_a_file_awaits_approval_and_keeps_revoke
     assert_eq!(h.state().subagent_watchdog_revocations.len(), 1);
 }
 
-/// rust-only: auto-opens guidance disclosure with badges for changed and invalid WATCHDOG.md files
+/// ts: auto-opens guidance disclosure with badges for changed and invalid WATCHDOG.md files
 #[test]
 fn auto_opens_guidance_with_badges_for_changed_and_invalid_files() {
     let mut changed = initial_guidance().items;
@@ -299,7 +299,7 @@ fn auto_opens_guidance_with_badges_for_changed_and_invalid_files() {
     assert!(h.by_role("button", "Inspect & approve").is_none());
 }
 
-/// rust-only: keeps watchdog authority copy and digest approval visible on the page
+/// ts: keeps watchdog authority copy and digest approval visible on the page
 #[test]
 fn keeps_watchdog_authority_copy_and_digest_approval_visible_on_the_page() {
     let h = mount_with(json!({ "subagentWatchdog": { "enabled": true } }), Vec::new());
@@ -309,7 +309,7 @@ fn keeps_watchdog_authority_copy_and_digest_approval_visible_on_the_page() {
     assert!(has_text(&h, "Each file needs digest approval before use"));
 }
 
-/// rust-only: opens InfoHint tooltips for deterministic verification, second-model watchdog, fail-closed behavior, and digest approval
+/// ts: opens InfoHint tooltips for deterministic verification, second-model watchdog, fail-closed behavior, and digest approval
 #[test]
 fn opens_info_hint_tooltips_for_every_watchdog_topic() {
     let mut h = mount_with(json!({ "subagentWatchdog": { "enabled": true } }), initial_guidance().items);

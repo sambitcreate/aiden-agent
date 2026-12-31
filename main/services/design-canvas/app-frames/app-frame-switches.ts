@@ -20,8 +20,13 @@ type CommandLine = {
 /** Adds the Blink feature live frames need, keeping any features already enabled. Call before `app.ready`. */
 export function applyDesignLiveSwitches(commandLine: CommandLine, designLive: boolean): void {
   if (!designLive) return;
-  const current = commandLine.hasSwitch("enable-blink-features") ? commandLine.getSwitchValue("enable-blink-features") : "";
+  const current = commandLine.hasSwitch("enable-blink-features")
+    ? commandLine.getSwitchValue("enable-blink-features")
+    : "";
   const features = current.split(",").filter((feature) => feature.length > 0);
   if (features.includes(DESIGN_LIVE_BLINK_FEATURE)) return;
-  commandLine.appendSwitch("enable-blink-features", [...features, DESIGN_LIVE_BLINK_FEATURE].join(","));
+  commandLine.appendSwitch(
+    "enable-blink-features",
+    [...features, DESIGN_LIVE_BLINK_FEATURE].join(","),
+  );
 }

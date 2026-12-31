@@ -49,8 +49,7 @@ fn select_text(app: &mut AppHarness, anchor: usize, focus: usize) {
     app.pump();
 }
 
-/// rust-only: v0.75.0 "FilesPanel supports gutter line-range selection and Comment on selection delivery without
-/// breaking editing"
+/// ts: FilesPanel supports gutter line-range selection and Comment on selection delivery without breaking editing
 #[test]
 fn lines_of_an_unsaved_file_reach_the_model_with_their_comment() {
     let (mut app, chat) = opened();

@@ -55,11 +55,8 @@ export interface BuiltinWorkflowResource {
 }
 
 export type BuiltinWorkflowResourceName = "parallel" | "review-loop" | "verify-and-fix";
-export const BUILTIN_WORKFLOW_RESOURCE_NAMES: readonly BuiltinWorkflowResourceName[] = Object.freeze([
-  "parallel",
-  "review-loop",
-  "verify-and-fix",
-]);
+export const BUILTIN_WORKFLOW_RESOURCE_NAMES: readonly BuiltinWorkflowResourceName[] =
+  Object.freeze(["parallel", "review-loop", "verify-and-fix"]);
 
 export interface ResolvedProjectWorkflowResource {
   readonly source: "project";
@@ -274,9 +271,7 @@ export function isValidWorkflowResourceName(name: unknown): name is string {
   return typeof name === "string" && WORKFLOW_RESOURCE_NAME_PATTERN.test(name);
 }
 
-export function isBuiltinWorkflowResourceName(
-  name: string,
-): name is BuiltinWorkflowResourceName {
+export function isBuiltinWorkflowResourceName(name: string): name is BuiltinWorkflowResourceName {
   return Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_RESOURCES, name);
 }
 

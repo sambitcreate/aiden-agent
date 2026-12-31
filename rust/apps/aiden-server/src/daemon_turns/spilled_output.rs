@@ -5,6 +5,8 @@
 //! Main forgets the files of a server that was killed. Here the turn keeps each file locked, and
 //! whoever starts next removes the ones nobody holds ([`remove_leftovers`]). The names differ from
 //! main's, whose live files carry no lock.
+//!
+//! port-of: main/services/bounded-shell-command.test.ts
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -164,7 +166,7 @@ mod tests {
         TurnSpills::new(&EnvSnapshot::from_pairs([("TMPDIR", folder.to_str().unwrap())]))
     }
 
-    /// v0.75: spillShellOutputToTempFile creates a 0o600 temp file, enforces maxSpillBytes, and cleans up cleanly
+    /// ts: spillShellOutputToTempFile creates a 0o600 temp file, enforces maxSpillBytes, and cleans up cleanly
     #[test]
     fn a_file_is_private_whole_and_gone_with_its_turn() {
         let folder = tempfile::tempdir().unwrap();

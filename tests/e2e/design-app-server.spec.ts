@@ -32,7 +32,10 @@ type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): 
 // script hiding a line would.
 const MULTI_LINE_PREDEV = `echo preparing &&${"\n".repeat(12)}echo ready`;
 
-async function seedApp(workspaceDir: string, extraScripts: Record<string, string> = {}): Promise<void> {
+async function seedApp(
+  workspaceDir: string,
+  extraScripts: Record<string, string> = {},
+): Promise<void> {
   await mkdir(path.join(workspaceDir, "node_modules"), { recursive: true });
   await copyFile(path.join(FIXTURES, "server.mjs"), path.join(workspaceDir, "server.mjs"));
   await writeFile(
@@ -43,7 +46,9 @@ async function seedApp(workspaceDir: string, extraScripts: Record<string, string
 
 async function chatIdFor(page: Page, title: string): Promise<string> {
   const id = await page.evaluate(async (wanted) => {
-    const chats = await (window as unknown as Ipc).aidenAPI.ipc.invoke<Array<{ id: string; title?: string }>>("chats:list");
+    const chats = await (window as unknown as Ipc).aidenAPI.ipc.invoke<
+      Array<{ id: string; title?: string }>
+    >("chats:list");
     return chats.find((chat) => chat.title === wanted)?.id ?? null;
   }, title);
   expect(id, `the chat titled ${title}`).not.toBeNull();
@@ -53,7 +58,11 @@ async function chatIdFor(page: Page, title: string): Promise<string> {
 /** The workspace root app's status, read through the page's own bridge as the canvas would. */
 async function rootApp(page: Page, chatId: string): Promise<DesignAppStatus | undefined> {
   const snapshot = await page.evaluate(
-    (id) => (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>("designApp:status:get", id),
+    (id) =>
+      (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>(
+        "designApp:status:get",
+        id,
+      ),
     chatId,
   );
   return snapshot.apps.find((app) => app.appRoot === ".");
@@ -107,7 +116,9 @@ test.describe("with a 2 s presence grace", () => {
     appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "2000" },
   });
 
-  test("turning design mode on shows the run-app card with the script text; Not now starts nothing", async ({ aiden }, testInfo) => {
+  test("turning design mode on shows the run-app card with the script text; Not now starts nothing", async ({
+    aiden,
+  }, testInfo) => {
     const { page } = aiden;
     const chatId = await openDesignChat(aiden, { predev: MULTI_LINE_PREDEV });
     const card = runCard(page);
@@ -125,18 +136,28 @@ test.describe("with a 2 s presence grace", () => {
     for (const scheme of ["light", "dark"] as const) {
       await previewAppearance(page, scheme);
       await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", scheme);
-      await page.screenshot({ path: testInfo.outputPath(`1440-design-app-consent-${scheme}.png`), animations: "disabled" });
+      await page.screenshot({
+        path: testInfo.outputPath(`1440-design-app-consent-${scheme}.png`),
+        animations: "disabled",
+      });
     }
-    await card.screenshot({ path: testInfo.outputPath("design-app-consent-multi-line-card.png"), animations: "disabled" });
+    await card.screenshot({
+      path: testInfo.outputPath("design-app-consent-multi-line-card.png"),
+      animations: "disabled",
+    });
     await previewAppearance(page, null);
 
     await card.getByRole("button", { name: "Not now" }).click();
     await expect(card).toHaveCount(0);
-    await expect.poll(async () => (await rootApp(page, chatId))?.problem?.problem).toBe("consent-declined");
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.problem?.problem)
+      .toBe("consent-declined");
     expect((await rootApp(page, chatId))?.phase).toBe("stopped");
   });
 
-  test("Allow starts the app and it reaches running at http://127.0.0.1:<port>; leaving design mode stops it after the grace period", async ({ aiden }) => {
+  test("Allow starts the app and it reaches running at http://127.0.0.1:<port>; leaving design mode stops it after the grace period", async ({
+    aiden,
+  }) => {
     const { page } = aiden;
     const chatId = await openDesignChat(aiden);
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
@@ -145,11 +166,15 @@ test.describe("with a 2 s presence grace", () => {
 
     await typeSlashCommand(page, "/design off");
     await expect(designCanvas(page)).toHaveCount(0);
-    await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 20_000 }).toBe("stopped");
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 20_000 })
+      .toBe("stopped");
     await expect.poll(() => answers(origin), { timeout: 10_000 }).toBe(false);
   });
 
-  test("showing the Chat pane in the stacked layout stops the server after the grace period", async ({ aiden }) => {
+  test("showing the Chat pane in the stacked layout stops the server after the grace period", async ({
+    aiden,
+  }) => {
     const { app, page } = aiden;
     const chatId = await openDesignChat(aiden);
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
@@ -158,8 +183,14 @@ test.describe("with a 2 s presence grace", () => {
     // Below 680 px the panes stack, and the Chat pane shows: no canvas for the workspace is on screen.
     await setWindowWidth(app, page, 640);
     await expect(designLayout(page)).toHaveAttribute("data-design-layout", "stacked");
-    await expect(page.getByRole("radiogroup", { name: "Design mode view" }).getByRole("radio", { name: "Chat" })).toBeChecked();
-    await expect.poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 20_000 }).toBe("stopped");
+    await expect(
+      page
+        .getByRole("radiogroup", { name: "Design mode view" })
+        .getByRole("radio", { name: "Chat" }),
+    ).toBeChecked();
+    await expect
+      .poll(async () => (await rootApp(page, chatId))?.phase, { timeout: 20_000 })
+      .toBe("stopped");
     await expect.poll(() => answers(origin), { timeout: 10_000 }).toBe(false);
   });
 });
@@ -170,7 +201,9 @@ test.describe("with a 15 s presence grace", () => {
     appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "15000" },
   });
 
-  test("a second chat in the same workspace turning design mode on doesn't start a second server or ask again", async ({ aiden }) => {
+  test("a second chat in the same workspace turning design mode on doesn't start a second server or ask again", async ({
+    aiden,
+  }) => {
     const { page } = aiden;
     const chatId = await openDesignChat(aiden);
     await expect(runCard(page)).toBeVisible({ timeout: 20_000 });
@@ -188,7 +221,11 @@ test.describe("with a 15 s presence grace", () => {
     await page.waitForTimeout(3_000);
     await expect(runCard(page)).toHaveCount(0);
     const snapshot = await page.evaluate(
-      (id) => (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>("designApp:status:get", id),
+      (id) =>
+        (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignAppsSnapshot>(
+          "designApp:status:get",
+          id,
+        ),
       secondId,
     );
     const running = snapshot.apps.filter((app) => app.phase === "running");

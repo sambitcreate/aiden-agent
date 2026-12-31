@@ -20,6 +20,12 @@ export interface ListSearchFieldProps {
   clearLabel?: string;
   className?: string;
   inputRef?: React.Ref<HTMLInputElement>;
+  inputRole?: React.AriaRole;
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+  ariaActiveDescendant?: string;
+  ariaAutocomplete?: React.AriaAttributes["aria-autocomplete"];
+  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 /** The filled, borderless search field that sits in a list or dialog header. */
@@ -34,6 +40,12 @@ export function ListSearchField({
   clearLabel,
   className,
   inputRef,
+  inputRole,
+  ariaControls,
+  ariaExpanded,
+  ariaActiveDescendant,
+  ariaAutocomplete,
+  onKeyDown,
 }: ListSearchFieldProps) {
   const localInputRef = React.useRef<HTMLInputElement>(null);
   const setInputRef = React.useCallback(
@@ -61,7 +73,9 @@ export function ListSearchField({
     <label
       className={cn(
         "flex min-h-8 items-center gap-2 rounded-control bg-input px-2.5 py-1 transition-colors duration-(--motion-duration) ease-standard focus-within:bg-control",
-        fullWidth ? "w-full" : "w-48 @max-[540px]:order-last @max-[540px]:w-full max-[640px]:order-last max-[640px]:w-full",
+        fullWidth
+          ? "w-full"
+          : "w-48 @max-[540px]:order-last @max-[540px]:w-full max-[640px]:order-last max-[640px]:w-full",
         className,
       )}
     >
@@ -69,9 +83,15 @@ export function ListSearchField({
       <input
         ref={setInputRef}
         type="search"
+        role={inputRole}
         aria-label={ariaLabel ?? `Search ${noun}`}
+        aria-controls={ariaControls}
+        aria-expanded={ariaExpanded}
+        aria-activedescendant={ariaActiveDescendant}
+        aria-autocomplete={ariaAutocomplete}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
         placeholder={placeholder}
         className={cn(
           "h-full min-w-0 flex-1 bg-transparent text-regular text-primary outline-none placeholder:text-secondary",

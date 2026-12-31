@@ -1,6 +1,8 @@
 //! Behavioral tests for cross-workspace chat search, ranking, workspace labeling, copyable chat
 //! links, and ChatStore-backed search/deep-link admission (`command-palette-chat-search.test.ts`,
 //! `deep-link.test.ts`, `chat-metadata-update.test.ts`).
+//!
+//! port-of: renderer/lib/command-palette-chat-search.test.ts
 
 use std::sync::Arc;
 
@@ -43,6 +45,7 @@ fn rank_ids(rows: &[Row], query: &str, active_workspace_id: Option<&str>) -> Vec
     .collect()
 }
 
+/// ts: ranks active-workspace chats ahead of other workspaces when query scores tie
 #[test]
 fn ranks_active_workspace_ahead_of_other_workspaces_on_ties() {
     let rows = vec![
@@ -54,6 +57,7 @@ fn ranks_active_workspace_ahead_of_other_workspaces_on_ties() {
     assert_eq!(rank_ids(&rows, "deploy", Some("ws-active")), ["active-older", "other-newer"]);
 }
 
+/// ts: still ranks stronger title matches ahead of weaker active-workspace matches
 #[test]
 fn stronger_title_match_beats_weaker_active_workspace_match() {
     let rows = vec![
@@ -64,6 +68,7 @@ fn stronger_title_match_beats_weaker_active_workspace_match() {
     assert_eq!(rank_ids(&rows, "deploy", Some("ws-active")), ["other-prefix", "active-contains"]);
 }
 
+/// ts: matches by workspace display name and combined workspace + title words
 #[test]
 fn matches_by_workspace_display_name_and_combined_workspace_plus_title_words() {
     let rows = vec![
@@ -75,6 +80,7 @@ fn matches_by_workspace_display_name_and_combined_workspace_plus_title_words() {
     assert_eq!(rank_ids(&rows, "payments release", Some("ws-1")), ["c2"]);
 }
 
+/// ts: matches exact and prefix chat IDs without matching mid-string substrings
 #[test]
 fn matches_exact_and_four_char_prefix_chat_ids_without_mid_string_substrings() {
     let rows = vec![
@@ -88,6 +94,7 @@ fn matches_exact_and_four_char_prefix_chat_ids_without_mid_string_substrings() {
     assert!(rank_ids(&rows, "11", Some("ws-1")).is_empty());
 }
 
+/// ts: a short query does not match an ID prefix over a title match
 #[test]
 fn short_query_does_not_match_id_prefix_over_title_match() {
     let rows = vec![
@@ -99,6 +106,7 @@ fn short_query_does_not_match_id_prefix_over_title_match() {
     assert_eq!(rank_ids(&rows, "de-1", Some("ws-1")), ["de-1234"]);
 }
 
+/// ts: matches pasted aiden://chat/<id> deep links immediately
 #[test]
 fn matches_pasted_aiden_deep_links_immediately() {
     let rows =

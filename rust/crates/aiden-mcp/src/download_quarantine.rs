@@ -1,5 +1,7 @@
 //! Marks a file Aiden saved from untrusted content (an MCP App download) with macOS's
 //! `com.apple.quarantine` extended attribute (`main/services/download-quarantine.ts`).
+//!
+//! port-of: main/services/download-quarantine.test.ts
 
 use std::path::Path;
 
@@ -35,6 +37,7 @@ pub fn quarantine_downloaded_file(file_path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// ts: the quarantine value names Aiden and the time, like a browser download
     #[test]
     fn quarantine_value_matches_macos_format() {
         let val = quarantine_value(1_700_000_000_000);

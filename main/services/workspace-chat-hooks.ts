@@ -23,7 +23,12 @@
 
 import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentMessage, AgentTool, AfterToolCallContext, AfterToolCallResult } from "@earendil-works/pi-agent-core";
+import type {
+  AgentMessage,
+  AgentTool,
+  AfterToolCallContext,
+  AfterToolCallResult,
+} from "@earendil-works/pi-agent-core";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { fenceAsData } from "../../renderer/shared/agent-notices.js";
 import { isRecord } from "../shared/guards.js";
@@ -65,7 +70,9 @@ export interface WorkspaceChatHookTarget {
 export function workspaceChatHookScopes(target: WorkspaceChatHookTarget): HookScope[] {
   return [
     { kind: "global" },
-    ...(target.workspaceRoot ? [{ kind: "workspace" as const, workspaceRoot: target.workspaceRoot }] : []),
+    ...(target.workspaceRoot
+      ? [{ kind: "workspace" as const, workspaceRoot: target.workspaceRoot }]
+      : []),
     { kind: "chat", chatId: target.chatId },
   ];
 }
@@ -94,6 +101,17 @@ export interface WorkspaceChatHookOptions {
    * for the person only. These never enter model context.
    */
   onMessages?: (lines: string[]) => void;
+}
+
+export interface WorkspaceChatHookExtensionOptions {
+  /** The current prompt's timestamp; without one the last user message carries the context. */
+  promptTimestamp(): number | undefined;
+  /** Turn context that is not journaled, added to this turn's requests only. */
+  turnContext(): string | undefined;
+  /** UserPromptSubmit context for the mid-flight input this user message is, on that message only. */
+  inputContext?(message: { timestamp: number; text: string }): string | undefined;
+  /** True when queued/mid-flight input hook context already exists on this run. */
+  hasInputContext?(): boolean;
 }
 
 export interface WorkspaceChatHooks {
@@ -125,6 +143,7 @@ export interface WorkspaceChatHooks {
   stopRequested(): string | undefined;
   /** The harness `onStop` callback: a Stop hook may keep the turn going. */
   onStop(event: PiRuntimeStopEvent): Promise<PiRuntimeStopDecision | undefined>;
+
   /**
    * PostToolUse context, plus per-turn context (UserPromptSubmit and
    * SessionStart) that could not be journaled, placed after the current
@@ -133,14 +152,12 @@ export interface WorkspaceChatHooks {
    * answers only a turn without one. PreToolUse context rides on its tool's
    * result, and a hook's stop ends the turn after the tool batch it came from.
    */
-  extension(options: {
-    /** The current prompt's timestamp; without one the last user message carries the context. */
-    promptTimestamp(): number | undefined;
-    /** Turn context that is not journaled, added to this turn's requests only. */
-    turnContext(): string | undefined;
-    /** UserPromptSubmit context for the mid-flight input this user message is, on that message only. */
-    inputContext?(message: { timestamp: number; text: string }): string | undefined;
-  }): PiAgentRuntimeExtension;
+  extension(options: WorkspaceChatHookExtensionOptions): PiAgentRuntimeExtension;
+  /**
+   * Returns `aiden.hooks` only with handlers that can do work on this turn, or
+   * `undefined` when no active hooks or turn/input context apply.
+   */
+  runtimeExtension(options: WorkspaceChatHookExtensionOptions): PiAgentRuntimeExtension | undefined;
 }
 
 /** "hook a, b" naming the hooks that ran, or "a hook" when none reported a name. */
@@ -160,7 +177,9 @@ function modelReason(outcome: HookOutcome, fallback: string): string {
 export function hookNoticeLines(outcome: HookOutcome | undefined): string[] {
   if (!outcome) return [];
   return [
-    ...(outcome.systemMessages ?? []).map((message) => `${capitalized(hooksLabel(outcome))}: ${message}`),
+    ...(outcome.systemMessages ?? []).map(
+      (message) => `${capitalized(hooksLabel(outcome))}: ${message}`,
+    ),
     ...(outcome.notices ?? []),
   ];
 }
@@ -187,7 +206,13 @@ export function hookDispatchFailure(event: HookEvent, error: unknown): HookOutco
   if (event !== "PreToolUse") return undefined;
   const detail = error instanceof Error ? error.message : String(error);
   const reason = `Aiden could not run your hooks, so it blocked this tool call: ${detail}`;
-  return { ranHooks: [], decision: "deny", reason, reasonForModel: fenceAsData("Hook result", reason), notices: [`${reason}.`] };
+  return {
+    ranHooks: [],
+    decision: "deny",
+    reason,
+    reasonForModel: fenceAsData("Hook result", reason),
+    notices: [`${reason}.`],
+  };
 }
 
 /** What the person sees when a UserPromptSubmit hook refuses the prompt. */
@@ -252,6 +277,7 @@ export function createRunInputContexts(): {
   attach(input: { timestamp: number; text: string; messageId?: string }, context: string): void;
   lookup(message: { timestamp: number; text: string }): string | undefined;
   forMessage(messageId: string): string | undefined;
+  hasAny(): boolean;
 } {
   const entries = new Map<number, { text: string; context: string }>();
   const byMessage = new Map<string, string>();
@@ -265,6 +291,7 @@ export function createRunInputContexts(): {
       return entry && entry.text === text ? entry.context : undefined;
     },
     forMessage: (messageId) => byMessage.get(messageId),
+    hasAny: () => entries.size > 0 || byMessage.size > 0,
   };
 }
 
@@ -322,7 +349,9 @@ export function createWorkspaceChatHooks(
     }
   };
   const dispatch: WorkspaceChatHooks["dispatch"] = async (event, payload, options) => {
-    if (!has(event, typeof payload.aiden_tool_name === "string" ? payload.aiden_tool_name : undefined)) {
+    if (
+      !has(event, typeof payload.aiden_tool_name === "string" ? payload.aiden_tool_name : undefined)
+    ) {
       return undefined;
     }
     let outcome: HookOutcome;
@@ -357,13 +386,23 @@ export function createWorkspaceChatHooks(
     dispatch,
     async preToolUse({ toolCallId, toolName, args, tools, signal }) {
       if (!has("PreToolUse", toolName)) return { kind: "none" };
-      const idempotencyKey = toolCallIdempotencyKey(`PreToolUse:${target.chatId}`, toolCallId, args);
-      const first = await dispatch("PreToolUse", toolPayload(toolName, args, toolCallId), { idempotencyKey, signal });
+      const idempotencyKey = toolCallIdempotencyKey(
+        `PreToolUse:${target.chatId}`,
+        toolCallId,
+        args,
+      );
+      const first = await dispatch("PreToolUse", toolPayload(toolName, args, toolCallId), {
+        idempotencyKey,
+        signal,
+      });
       if (!first) return { kind: "none" };
       let outcome = first;
       if (outcome.decision === "deny") {
         requestStop(outcome);
-        return { kind: "block", reason: `Blocked by ${hooksLabel(outcome)}: ${modelReason(outcome, "no reason given")}` };
+        return {
+          kind: "block",
+          reason: `Blocked by ${hooksLabel(outcome)}: ${modelReason(outcome, "no reason given")}`,
+        };
       }
       if (outcome.updatedInput && hookMayRewriteInput(toolName) && isRecord(args)) {
         const tool = tools?.find((candidate) => candidate.name === toolName);
@@ -389,19 +428,35 @@ export function createWorkspaceChatHooks(
         // really run too. Only this answer counts, its stop and context included,
         // and a hook that keeps changing the input has no stable input to approve.
         const checked = await dispatch("PreToolUse", toolPayload(toolName, validated, toolCallId), {
-          idempotencyKey: toolCallIdempotencyKey(`PreToolUse:${target.chatId}`, toolCallId, validated),
+          idempotencyKey: toolCallIdempotencyKey(
+            `PreToolUse:${target.chatId}`,
+            toolCallId,
+            validated,
+          ),
           signal,
         });
         if (!checked) {
           requestStop(outcome);
-          return { kind: "block", reason: `Blocked by ${hooksLabel(outcome)}: its updated input could not be checked.` };
+          return {
+            kind: "block",
+            reason: `Blocked by ${hooksLabel(outcome)}: its updated input could not be checked.`,
+          };
         }
         requestStop(checked);
         if (checked.decision === "deny") {
-          return { kind: "block", reason: `Blocked by ${hooksLabel(checked)}: ${modelReason(checked, "no reason given")}` };
+          return {
+            kind: "block",
+            reason: `Blocked by ${hooksLabel(checked)}: ${modelReason(checked, "no reason given")}`,
+          };
         }
-        if (checked.updatedInput && !isDeepStrictEqual(aidenToolInput(toolName, checked.updatedInput, validated), validated)) {
-          return { kind: "block", reason: `Blocked by ${hooksLabel(checked)}: it changed the tool's input again, so there is no settled input to run.` };
+        if (
+          checked.updatedInput &&
+          !isDeepStrictEqual(aidenToolInput(toolName, checked.updatedInput, validated), validated)
+        ) {
+          return {
+            kind: "block",
+            reason: `Blocked by ${hooksLabel(checked)}: it changed the tool's input again, so there is no settled input to run.`,
+          };
         }
         replaceArgsInPlace(args, validated);
         outcome = checked;
@@ -421,7 +476,9 @@ export function createWorkspaceChatHooks(
     },
     notify(message, notificationType) {
       if (!has("Notification")) return;
-      void dispatch("Notification", { message, notification_type: notificationType }).catch(() => {});
+      void dispatch("Notification", { message, notification_type: notificationType }).catch(
+        () => {},
+      );
     },
     stopRequested: () => stopReason,
     async onStop(event) {
@@ -440,75 +497,126 @@ export function createWorkspaceChatHooks(
         continueWith: `[Aiden hook] ${capitalized(hooksLabel(outcome, "Stop hook"))} asked you to keep going before you finish:\n${instruction}`,
       };
     },
-    extension({ promptTimestamp, turnContext, inputContext }) {
-      return {
-        id: "aiden.hooks",
-        transformContext: async (input) => {
-          let messages = input;
-          if (inputContext) {
-            messages = messages.map((message) => {
-              if (message.role !== "user") return message;
-              const own = inputContext({ timestamp: message.timestamp, text: plainText(message.content) });
-              return own ? appendText(message, own) : message;
-            });
-          }
-          const context = turnContext();
-          if (!context) return messages;
-          let index = -1;
-          const anchor = promptTimestamp();
-          if (anchor !== undefined) {
-            index = messages.findIndex(
-              (message) => message.role === "user" && message.timestamp === anchor,
-            );
-          }
-          if (index < 0) {
-            for (let at = messages.length - 1; at >= 0; at -= 1) {
-              if (messages[at]?.role === "user") {
-                index = at;
-                break;
-              }
-            }
-          }
-          if (index < 0) return messages;
-          const next = [...messages];
-          next[index] = appendText(next[index]!, context);
-          return next;
-        },
-        afterToolCall: async (context, signal): Promise<AfterToolCallResult | undefined> => {
-          const toolName = context.toolCall.name;
-          const additions: string[] = [];
-          const preContext = preToolContext.get(context.toolCall.id);
-          preToolContext.delete(context.toolCall.id);
-          if (preContext) additions.push(preContext);
-          const outcome = has("PostToolUse", toolName)
-            ? await dispatch(
-                "PostToolUse",
-                {
-                  ...toolPayload(toolName, context.args, context.toolCall.id),
-                  tool_response: { content: textOf(context.result), is_error: context.isError },
-                },
-                { idempotencyKey: `PostToolUse:${target.chatId}:${context.toolCall.id}`, signal },
-              )
-            : undefined;
-          if (outcome) {
-            requestStop(outcome);
-            if (outcome.flaggedResult) {
-              const reason =
-                outcome.reasonForModel ?? (outcome.reason ? fenceAsData("Hook feedback", outcome.reason) : undefined);
-              additions.push(`${capitalized(hooksLabel(outcome))} flagged this result.${reason ? `\n${reason}` : ""}`);
-            }
-            if (outcome.additionalContext) additions.push(outcome.additionalContext);
-          }
-          if (additions.length === 0) return undefined;
-          return {
-            content: [...context.result.content, { type: "text", text: additions.join("\n\n") }],
-          };
-        },
-        // A hook's `continue: false` ends the run once this turn's tools finish.
-        finishTurn: () => (stopReason !== undefined ? { action: "end" } : undefined),
-      };
+    extension(extensionOptions) {
+      return createHooksRuntimeExtension(extensionOptions);
+    },
+    runtimeExtension(extensionOptions) {
+      const needsTransformContext =
+        Boolean(extensionOptions.turnContext()) ||
+        Boolean(
+          extensionOptions.inputContext &&
+          (has("UserPromptSubmit") || extensionOptions.hasInputContext?.()),
+        );
+      const needsAfterToolCall = has("PreToolUse") || has("PostToolUse") || preToolContext.size > 0;
+      const needsFinishTurn = needsAfterToolCall || has("PreCompact") || stopReason !== undefined;
+      if (!needsTransformContext && !needsAfterToolCall && !needsFinishTurn) {
+        return undefined;
+      }
+      return createHooksRuntimeExtension(extensionOptions, {
+        includeTransformContext: needsTransformContext,
+        includeAfterToolCall: needsAfterToolCall,
+        includeFinishTurn: needsFinishTurn,
+      });
     },
   };
+
+  function createHooksRuntimeExtension(
+    { promptTimestamp, turnContext, inputContext }: WorkspaceChatHookExtensionOptions,
+    handlers: {
+      includeTransformContext: boolean;
+      includeAfterToolCall: boolean;
+      includeFinishTurn: boolean;
+    } = {
+      includeTransformContext: true,
+      includeAfterToolCall: true,
+      includeFinishTurn: true,
+    },
+  ): PiAgentRuntimeExtension {
+    const transformContext: NonNullable<PiAgentRuntimeExtension["transformContext"]> = async (
+      input,
+    ) => {
+      let messages = input;
+      if (inputContext) {
+        messages = messages.map((message) => {
+          if (message.role !== "user") return message;
+          const own = inputContext({
+            timestamp: message.timestamp,
+            text: plainText(message.content),
+          });
+          return own ? appendText(message, own) : message;
+        });
+      }
+      const context = turnContext();
+      if (!context) return messages;
+      let index = -1;
+      const anchor = promptTimestamp();
+      if (anchor !== undefined) {
+        index = messages.findIndex(
+          (message) => message.role === "user" && message.timestamp === anchor,
+        );
+      }
+      if (index < 0) {
+        for (let at = messages.length - 1; at >= 0; at -= 1) {
+          if (messages[at]?.role === "user") {
+            index = at;
+            break;
+          }
+        }
+      }
+      if (index < 0) return messages;
+      const next = [...messages];
+      next[index] = appendText(next[index]!, context);
+      return next;
+    };
+
+    const afterToolCall: NonNullable<PiAgentRuntimeExtension["afterToolCall"]> = async (
+      context,
+      signal,
+    ): Promise<AfterToolCallResult | undefined> => {
+      const toolName = context.toolCall.name;
+      const additions: string[] = [];
+      const preContext = preToolContext.get(context.toolCall.id);
+      preToolContext.delete(context.toolCall.id);
+      if (preContext) additions.push(preContext);
+      const outcome = has("PostToolUse", toolName)
+        ? await dispatch(
+            "PostToolUse",
+            {
+              ...toolPayload(toolName, context.args, context.toolCall.id),
+              tool_response: { content: textOf(context.result), is_error: context.isError },
+            },
+            { idempotencyKey: `PostToolUse:${target.chatId}:${context.toolCall.id}`, signal },
+          )
+        : undefined;
+      if (outcome) {
+        requestStop(outcome);
+        if (outcome.flaggedResult) {
+          const reason =
+            outcome.reasonForModel ??
+            (outcome.reason ? fenceAsData("Hook feedback", outcome.reason) : undefined);
+          additions.push(
+            `${capitalized(hooksLabel(outcome))} flagged this result.${reason ? `\n${reason}` : ""}`,
+          );
+        }
+        if (outcome.additionalContext) additions.push(outcome.additionalContext);
+      }
+      if (additions.length === 0) return undefined;
+      return {
+        content: [...context.result.content, { type: "text", text: additions.join("\n\n") }],
+      };
+    };
+
+    // A hook's `continue: false` ends the run once this turn's tools finish.
+    const finishTurn: NonNullable<PiAgentRuntimeExtension["finishTurn"]> = () =>
+      stopReason !== undefined ? { action: "end" } : undefined;
+
+    return {
+      id: "aiden.hooks",
+      ...(handlers.includeTransformContext ? { transformContext } : {}),
+      ...(handlers.includeAfterToolCall ? { afterToolCall } : {}),
+      ...(handlers.includeFinishTurn ? { finishTurn } : {}),
+    };
+  }
 }
 
 /**
@@ -547,7 +655,8 @@ export function preCompactCompactionOptions(
   hasSummaryInstructions: () => boolean;
 } {
   return {
-    summaryInstructions: (reason, signal) => preCompactSummaryInstructions(hooks, { trigger, reason, signal }),
+    summaryInstructions: (reason, signal) =>
+      preCompactSummaryInstructions(hooks, { trigger, reason, signal }),
     hasSummaryInstructions: () => hooks.has("PreCompact"),
   };
 }
@@ -608,7 +717,9 @@ export async function runPromptIntakeHooks(input: PromptIntakeInput): Promise<st
           "SessionStart",
           { source },
           {
-            ...(input.idempotencyKeys.sessionStart ? { idempotencyKey: input.idempotencyKeys.sessionStart } : {}),
+            ...(input.idempotencyKeys.sessionStart
+              ? { idempotencyKey: input.idempotencyKeys.sessionStart }
+              : {}),
             ...(input.signal ? { signal: input.signal } : {}),
           },
         )
@@ -617,16 +728,17 @@ export async function runPromptIntakeHooks(input: PromptIntakeInput): Promise<st
     if (source) markWorkspaceChatSessionStarted(input.target);
     // A follow-up turn starts from Aiden's own notice, not the person's words,
     // so it isn't screened (as a notice queued mid-run isn't either).
-    const promptSubmit = prompt && prompt.notice === undefined && !screened
-      ? await dispatch(
-          "UserPromptSubmit",
-          { prompt: prompt.content },
-          {
-            idempotencyKey: input.idempotencyKeys.userPromptSubmit,
-            ...(input.signal ? { signal: input.signal } : {}),
-          },
-        )
-      : undefined;
+    const promptSubmit =
+      prompt && prompt.notice === undefined && !screened
+        ? await dispatch(
+            "UserPromptSubmit",
+            { prompt: prompt.content },
+            {
+              idempotencyKey: input.idempotencyKeys.userPromptSubmit,
+              ...(input.signal ? { signal: input.signal } : {}),
+            },
+          )
+        : undefined;
     if (promptSubmit?.blockPrompt || promptSubmit?.stopTurn) {
       // The prompt stays visible but is marked, so no later turn, fork or
       // summary ever projects it into a model's context.
@@ -638,18 +750,25 @@ export async function runPromptIntakeHooks(input: PromptIntakeInput): Promise<st
       }
       throw new Error(blocked);
     }
-    context = hookTurnContextText([sessionStart?.additionalContext, promptSubmit?.additionalContext]);
+    context = hookTurnContextText([
+      sessionStart?.additionalContext,
+      promptSubmit?.additionalContext,
+    ]);
   }
   // The screened context already says it came from the hooks for this message.
   const screenedContext = screened?.context?.trim();
   if (screenedContext) context = context ? `${context}\n\n${screenedContext}` : screenedContext;
   if (prompt?.id && isHookBlockedPrompt({ ...prompt, role: "user" })) {
     // Hooks don't run on this turn at all, so nothing has looked at it again.
-    if (!dispatch) throw new Error(hookBlockedField({ ...prompt, role: "user" }).hookBlocked?.reason);
+    if (!dispatch)
+      throw new Error(hookBlockedField({ ...prompt, role: "user" }).hookBlocked?.reason);
     // Sent now (a retry after the hook changed or was turned off), so it is
     // no longer a blocked prompt.
-    await clearPromptHookBlock(input.store, input.target.chatId, prompt as PromptIntakeMessage & { id: string }, (error) =>
-      input.onStoreError("Could not clear a hook-blocked prompt's mark.", error),
+    await clearPromptHookBlock(
+      input.store,
+      input.target.chatId,
+      prompt as PromptIntakeMessage & { id: string },
+      (error) => input.onStoreError("Could not clear a hook-blocked prompt's mark.", error),
     );
   }
   return context;
@@ -674,7 +793,9 @@ export async function screenRunInputWithHooks(input: {
   );
   if (outcome?.blockPrompt || outcome?.stopTurn) return { blocked: promptBlockedMessage(outcome) };
   const context = outcome?.additionalContext?.trim();
-  return context ? { context: `[Aiden hook] Context from the person's hooks for this message:\n\n${context}` } : {};
+  return context
+    ? { context: `[Aiden hook] Context from the person's hooks for this message:\n\n${context}` }
+    : {};
 }
 
 /**
@@ -734,7 +855,9 @@ export function endWorkspaceChatSession(
   if (!target) return;
   // The chat is gone, so its hooks' messages go where the caller says (the app log, or stderr).
   const hooks = createWorkspaceChatHooks(target, dispatcher, options);
-  void hooks.dispatch("SessionEnd", { reason: "other", aiden_reason: "chat_deleted" }).catch(() => {});
+  void hooks
+    .dispatch("SessionEnd", { reason: "other", aiden_reason: "chat_deleted" })
+    .catch(() => {});
 }
 
 /** Tests only: forget every session this process started. */

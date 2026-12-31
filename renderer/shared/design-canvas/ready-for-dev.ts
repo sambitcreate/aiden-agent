@@ -37,7 +37,9 @@ export function canMarkReadyForDev(kind: DesignFrameKind): boolean {
   return kind === "app" || kind === "component" || kind === "file";
 }
 
-function stableTweaks(tweaks: DesignTweakValues | undefined): Array<[string, string | number | boolean]> {
+function stableTweaks(
+  tweaks: DesignTweakValues | undefined,
+): Array<[string, string | number | boolean]> {
   if (!tweaks) return [];
   return Object.entries(tweaks).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
@@ -68,7 +70,17 @@ function fnv1a128Hex(input: string): string {
 export function readyForDevFingerprint(
   frame: Pick<
     DesignFrame,
-    "kind" | "appRoot" | "route" | "componentFile" | "exportName" | "path" | "viewport" | "designWidth" | "colorScheme" | "dark" | "tweaks"
+    | "kind"
+    | "appRoot"
+    | "route"
+    | "componentFile"
+    | "exportName"
+    | "path"
+    | "viewport"
+    | "designWidth"
+    | "colorScheme"
+    | "dark"
+    | "tweaks"
   >,
 ): string {
   let payload: unknown;
@@ -77,9 +89,22 @@ export function readyForDevFingerprint(
     payload = ["app", frame.appRoot ?? ".", frame.route ?? "/", vp, frame.colorScheme ?? "light"];
   } else if (frame.kind === "component") {
     const vp = frame.viewport ? [frame.viewport.width, frame.viewport.height] : null;
-    payload = ["component", frame.appRoot ?? ".", frame.componentFile ?? "", frame.exportName ?? "", vp, frame.colorScheme ?? "light"];
+    payload = [
+      "component",
+      frame.appRoot ?? ".",
+      frame.componentFile ?? "",
+      frame.exportName ?? "",
+      vp,
+      frame.colorScheme ?? "light",
+    ];
   } else {
-    payload = ["file", frame.path ?? "", frame.designWidth ?? null, frame.dark ? "dark" : "light", stableTweaks(frame.tweaks)];
+    payload = [
+      "file",
+      frame.path ?? "",
+      frame.designWidth ?? null,
+      frame.dark ? "dark" : "light",
+      stableTweaks(frame.tweaks),
+    ];
   }
   return `v1:${fnv1a128Hex(JSON.stringify(payload))}`;
 }
@@ -107,7 +132,9 @@ export function parseReadyForDev(value: unknown): DesignReadyForDev | undefined 
   if (markedBy !== "person" && markedBy !== "aiden") return undefined;
   const rawFingerprint = value.fingerprint;
   const fingerprint =
-    typeof rawFingerprint === "string" && rawFingerprint.length > 0 && !hasControlChar(rawFingerprint)
+    typeof rawFingerprint === "string" &&
+    rawFingerprint.length > 0 &&
+    !hasControlChar(rawFingerprint)
       ? rawFingerprint.slice(0, DESIGN_READY_FOR_DEV_LIMITS.fingerprintChars)
       : undefined;
   return {
@@ -121,7 +148,17 @@ export function parseReadyForDev(value: unknown): DesignReadyForDev | undefined 
 export function createReadyForDev(
   frame: Pick<
     DesignFrame,
-    "kind" | "appRoot" | "route" | "componentFile" | "exportName" | "path" | "viewport" | "designWidth" | "colorScheme" | "dark" | "tweaks"
+    | "kind"
+    | "appRoot"
+    | "route"
+    | "componentFile"
+    | "exportName"
+    | "path"
+    | "viewport"
+    | "designWidth"
+    | "colorScheme"
+    | "dark"
+    | "tweaks"
   >,
   markedBy: "person" | "aiden",
   now: Date = new Date(),
@@ -193,12 +230,19 @@ export function latestSaveEpochMs(a?: number | null, b?: number | null): number 
 }
 
 /** Human-readable explanation of why a Ready for Dev frame needs re-review. */
-export function readyForDevStaleSummary(reasons: readonly ReadyForDevStaleReason[], openComments = 0): string {
+export function readyForDevStaleSummary(
+  reasons: readonly ReadyForDevStaleReason[],
+  openComments = 0,
+): string {
   const parts: string[] = [];
   if (reasons.includes("code-saved")) parts.push("code updated since approval");
   if (reasons.includes("config-changed")) parts.push("frame settings changed");
   if (reasons.includes("open-comments")) {
-    parts.push(openComments > 0 ? `${openComments} unresolved ${openComments === 1 ? "comment" : "comments"}` : "unresolved comments");
+    parts.push(
+      openComments > 0
+        ? `${openComments} unresolved ${openComments === 1 ? "comment" : "comments"}`
+        : "unresolved comments",
+    );
   }
   return parts.join(", ");
 }

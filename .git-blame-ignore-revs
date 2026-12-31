@@ -1,0 +1,56 @@
+# Normalize codebase formatting with oxfmt
+534372ba5b3c16127d40aa6eaf7faede7f40dbe9
+
+# Apply oxfmt after merging main (git hooks and verify:static from #993)
+77c04bd5a9000755ab5b085f50ca6da00b221b78
+
+# Apply oxfmt after merging main (#1052 and #1067)
+2e04c12880435d47671365534f747596f75ad23b
+
+# Apply oxfmt after merging main (#1059 and #1058)
+e47d838650cb793152b02cdfc275ce1ab543af03
+
+# Apply oxfmt after merging main (#1055)
+b344d0589c6360f1ddf2212082243a66c054d36d
+
+# Apply oxfmt after merging main (#1057)
+e0d039659e4b4665376340c4ab79b39284e45648
+
+# Apply oxfmt after merging main (#928)
+c33bd328cb3342e76ce33303736344c4e1b14f0c
+
+# Post-merge oxfmt normalization after merging main (aecf7937e)
+9d2b300c84c1c406fd4338958a1cd4433189ee76
+
+# Apply oxfmt after merging main (#1064, #1062, and #1066)
+f5bb56e2f9545237611d1423c137cfe1892eaaea
+
+# Apply oxfmt after merging main (#1038)
+a0d391943498824d57d0edd0533a2c8e761ebb3f
+
+# Apply oxfmt after merging main (#1069)
+ef8296b7b670d3d22389f3884be27421a3c83246
+
+# Apply oxfmt after merging main (#1075 and #1063)
+c490eaa1510252fa6d4ad3d14f55d38d7d3627a5
+
+# Apply oxfmt after merging main (#1060)
+77253877f9d3bad4b225a1f0869a6352729db5dc
+
+# Apply oxfmt after merging main (#1065, #1071, and #1076)
+1ee700d89029aeed79febd744b4c876e294af893
+
+# Apply oxfmt after merging main (#946)
+58132f8f72520973eb3c27718c5270d212c289bd
+
+# Apply oxfmt after merging main (#1074)
+9ca7ebfb9a696e076351387e9944f06b26ba211f
+
+# Apply oxfmt after merging main (#1061)
+0e0cb05cfb915341e7fbc21cbd44090e3351b42f
+
+# Apply oxfmt after merging main (#1073)
+738a9e591b029c7960ca605471d5b8f31859b1b6
+
+# Apply oxfmt after merging main (#1068 and #1047)
+f88005fa12e31f90e1c5845b6b4fde926ef0ad66

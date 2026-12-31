@@ -8,11 +8,8 @@ import {
   prettyAccelerator,
   type CommandId,
 } from "../shared/keybindings";
-import {
-  commandExecutionAllowed,
-  resolveCommandForKeyEvent,
-} from "./command-system-core";
-import { toast } from "../components/ui";
+import { commandExecutionAllowed, resolveCommandForKeyEvent } from "./command-system-core";
+import { toast } from "../components/ui-toast";
 import { useAppCapabilities } from "./app-capabilities";
 import { handleAreaFocusKey } from "./focus-regions";
 import { hasOpenLayer, type Layer } from "./layer-stack";
@@ -27,19 +24,38 @@ export type CommandPaletteMode =
   | "settings";
 type CommandHandler = () => void | Promise<void>;
 
+export interface CommandActionsValue {
+  execute: (commandId: CommandId) => boolean;
+  canExecute: (commandId: CommandId) => boolean;
+  register: (commandId: CommandId, handler: CommandHandler) => () => void;
+  setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  openMode: (mode?: CommandPaletteMode) => void;
+  binding: (commandId: CommandId) => string | null;
+}
+
+export interface CommandPaletteValue {
+  open: boolean;
+  mode: CommandPaletteMode;
+  setOpen: (open: boolean) => void;
+  openMode: (mode?: CommandPaletteMode) => void;
+}
+
+export interface CommandAvailabilityValue {
+  canExecute: (commandId: CommandId) => boolean;
+  handlerRevision: number;
+}
+
 interface CommandSystemValue {
   execute: (commandId: CommandId) => boolean;
   canExecute: (commandId: CommandId) => boolean;
   register: (commandId: CommandId, handler: CommandHandler) => () => void;
-  palette: {
-    open: boolean;
-    mode: CommandPaletteMode;
-    setOpen: (open: boolean) => void;
-    openMode: (mode?: CommandPaletteMode) => void;
-  };
+  palette: CommandPaletteValue;
   binding: (commandId: CommandId) => string | null;
 }
 
+const CommandActionsContext = React.createContext<CommandActionsValue | null>(null);
+const CommandPaletteContext = React.createContext<CommandPaletteValue | null>(null);
+const CommandAvailabilityContext = React.createContext<CommandAvailabilityValue | null>(null);
 const CommandSystemContext = React.createContext<CommandSystemValue | null>(null);
 
 function isEditable(target: EventTarget | null): boolean {
@@ -85,13 +101,14 @@ export function CommandSystemProvider({
   const [handlerRevision, setHandlerRevision] = React.useState(0);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [paletteMode, setPaletteMode] = React.useState<CommandPaletteMode>("root");
+  const paletteOpenRef = React.useRef(paletteOpen);
+  React.useLayoutEffect(() => {
+    paletteOpenRef.current = paletteOpen;
+  }, [paletteOpen]);
   const bindings = React.useMemo(
     () =>
       shortcuts.data?.effective ??
-      (Object.fromEntries(COMMAND_IDS.map((id) => [id, null])) as Record<
-        CommandId,
-        string | null
-      >),
+      (Object.fromEntries(COMMAND_IDS.map((id) => [id, null])) as Record<CommandId, string | null>),
     [shortcuts.data?.effective],
   );
 
@@ -118,7 +135,7 @@ export function CommandSystemProvider({
           applicationModal,
           dialogOpen: dialog.any,
           foreignDialog: dialog.foreign,
-          paletteOpen,
+          paletteOpen: paletteOpenRef.current,
         })
       ) {
         return false;
@@ -141,13 +158,11 @@ export function CommandSystemProvider({
           });
         }
       } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : "The command could not be completed.",
-        );
+        toast.error(error instanceof Error ? error.message : "The command could not be completed.");
       }
       return true;
     },
-    [applicationModal, paletteOpen],
+    [applicationModal],
   );
   const canExecute = React.useCallback(
     (commandId: CommandId) =>
@@ -156,11 +171,14 @@ export function CommandSystemProvider({
     [applicationModal],
   );
 
-  const openMode = React.useCallback((mode: CommandPaletteMode = "root") => {
-    if (applicationModal) return;
-    setPaletteMode(mode);
-    setPaletteOpen(true);
-  }, [applicationModal]);
+  const openMode = React.useCallback(
+    (mode: CommandPaletteMode = "root") => {
+      if (applicationModal) return;
+      setPaletteMode(mode);
+      setPaletteOpen(true);
+    },
+    [applicationModal],
+  );
 
   React.useLayoutEffect(() => {
     if (applicationModal && paletteOpen) setPaletteOpen(false);
@@ -184,7 +202,9 @@ export function CommandSystemProvider({
   const sentMenuCommands = React.useRef<string | null>(null);
   React.useEffect(() => {
     const timer = setTimeout(() => {
-      const ids = applicationModal ? [] : ["commandPalette.toggle", ...handlers.current.keys()].sort();
+      const ids = applicationModal
+        ? []
+        : ["commandPalette.toggle", ...handlers.current.keys()].sort();
       const key = ids.join(" ");
       if (key === sentMenuCommands.current) return;
       sentMenuCommands.current = key;
@@ -253,32 +273,83 @@ export function CommandSystemProvider({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [applicationModal, bindings, capabilities.platform, execute, paletteOpen]);
 
-  const value = React.useMemo<CommandSystemValue>(
+  const binding = React.useCallback((commandId: CommandId) => bindings[commandId], [bindings]);
+
+  const actionsValue = React.useMemo<CommandActionsValue>(
     () => ({
       execute,
       canExecute,
       register,
-      palette: {
-        open: paletteOpen,
-        mode: paletteMode,
-        setOpen: setPaletteOpen,
-        openMode,
-      },
-      binding: (commandId) => bindings[commandId],
-    }),
-    [
-      bindings,
-      canExecute,
-      execute,
-      handlerRevision,
+      setPaletteOpen,
       openMode,
-      paletteMode,
-      paletteOpen,
-      register,
-    ],
+      binding,
+    }),
+    [binding, canExecute, execute, openMode, register],
   );
 
-  return <CommandSystemContext.Provider value={value}>{children}</CommandSystemContext.Provider>;
+  const paletteValue = React.useMemo<CommandPaletteValue>(
+    () => ({
+      open: paletteOpen,
+      mode: paletteMode,
+      setOpen: setPaletteOpen,
+      openMode,
+    }),
+    [openMode, paletteMode, paletteOpen],
+  );
+
+  const availabilityValue = React.useMemo<CommandAvailabilityValue>(
+    () => ({
+      canExecute,
+      handlerRevision,
+    }),
+    [canExecute, handlerRevision],
+  );
+
+  const value = React.useMemo<CommandSystemValue>(
+    () => ({
+      execute: actionsValue.execute,
+      canExecute: availabilityValue.canExecute,
+      register: actionsValue.register,
+      palette: paletteValue,
+      binding: actionsValue.binding,
+    }),
+    [actionsValue, availabilityValue, paletteValue],
+  );
+
+  return (
+    <CommandActionsContext.Provider value={actionsValue}>
+      <CommandPaletteContext.Provider value={paletteValue}>
+        <CommandAvailabilityContext.Provider value={availabilityValue}>
+          <CommandSystemContext.Provider value={value}>{children}</CommandSystemContext.Provider>
+        </CommandAvailabilityContext.Provider>
+      </CommandPaletteContext.Provider>
+    </CommandActionsContext.Provider>
+  );
+}
+
+export function useCommandActions(): CommandActionsValue {
+  const context = React.useContext(CommandActionsContext);
+  if (!context) throw new Error("useCommandActions must be used inside CommandSystemProvider");
+  return context;
+}
+
+export function useCommandPalette(): CommandPaletteValue {
+  const context = React.useContext(CommandPaletteContext);
+  if (!context) throw new Error("useCommandPalette must be used inside CommandSystemProvider");
+  return context;
+}
+
+export function useCommandAvailability(enabled = true): CommandAvailabilityValue {
+  const actions = React.useContext(CommandActionsContext);
+  if (!actions) {
+    throw new Error("useCommandAvailability must be used inside CommandSystemProvider");
+  }
+  const context = enabled ? React.use(CommandAvailabilityContext) : null;
+  if (context) return context;
+  if (enabled) {
+    throw new Error("useCommandAvailability must be used inside CommandSystemProvider");
+  }
+  return { canExecute: actions.canExecute, handlerRevision: 0 };
 }
 
 export function useCommandSystem(): CommandSystemValue {
@@ -292,7 +363,7 @@ export function useCommandHandler(
   handler: CommandHandler,
   enabled = true,
 ): void {
-  const { register } = useCommandSystem();
+  const { register } = useCommandActions();
   const handlerRef = React.useRef(handler);
   React.useEffect(() => {
     handlerRef.current = handler;
@@ -309,12 +380,12 @@ export function useShortcutLabel(commandId: CommandId): string {
 
 /** Safe shortcut label lookup for components rendered in secondary windows outside CommandSystemProvider. */
 export function useOptionalShortcutLabel(commandId: CommandId): string {
-  const context = React.useContext(CommandSystemContext);
+  const context = React.useContext(CommandActionsContext);
   return context ? prettyAccelerator(context.binding(commandId)) : "";
 }
 
 export function useShortcutBinding(commandId: CommandId): string | null {
-  const { binding } = useCommandSystem();
+  const { binding } = useCommandActions();
   return binding(commandId);
 }
 
@@ -328,7 +399,7 @@ export function useOptionalCommandHandler(
   handler: CommandHandler,
   enabled = true,
 ): void {
-  const register = React.useContext(CommandSystemContext)?.register;
+  const register = React.useContext(CommandActionsContext)?.register;
   const handlerRef = React.useRef(handler);
   React.useEffect(() => {
     handlerRef.current = handler;
@@ -341,6 +412,6 @@ export function useOptionalCommandHandler(
 
 /** `useShortcutBinding` that answers null outside CommandSystemProvider. */
 export function useOptionalShortcutBinding(commandId: CommandId): string | null {
-  const context = React.useContext(CommandSystemContext);
+  const context = React.useContext(CommandActionsContext);
   return context ? context.binding(commandId) : null;
 }

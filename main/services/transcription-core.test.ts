@@ -106,7 +106,11 @@ test("transcription deadlines grow with audio size up to a cap", () => {
 });
 
 test("Gemini batch requests carry a language hint only when one is chosen", () => {
-  const hinted = buildGeminiTranscriptionRequest({ audioBase64: "AA==", mimeType: "audio/wav", language: "de" });
+  const hinted = buildGeminiTranscriptionRequest({
+    audioBase64: "AA==",
+    mimeType: "audio/wav",
+    language: "de",
+  });
   assert.deepEqual(hinted.generation_config.transcription_config, {
     mode: { type: "verbatim" },
     language_codes: ["de"],
@@ -128,7 +132,11 @@ test("OpenAI transcription forms send the language field only when one is chosen
   assert.equal(file.type, "audio/ogg");
   assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [1, 2, 3]);
 
-  const automatic = buildOpenAITranscriptionForm({ bytes: new Uint8Array([1]), mimeType: "", model: "whisper-1" });
+  const automatic = buildOpenAITranscriptionForm({
+    bytes: new Uint8Array([1]),
+    mimeType: "",
+    model: "whisper-1",
+  });
   assert.equal(automatic.has("language"), false);
   assert.equal((automatic.get("file") as File).type, "audio/webm");
 });
@@ -139,8 +147,15 @@ test("cloud requests carry the dictation vocabulary only when there is one", () 
     mimeType: "audio/wav",
     vocabulary: ["Aiden", "Kubernetes"],
   });
-  assert.deepEqual(gemini.generation_config.transcription_config.custom_vocabulary, ["Aiden", "Kubernetes"]);
-  const plain = buildGeminiTranscriptionRequest({ audioBase64: "AA==", mimeType: "audio/wav", vocabulary: [] });
+  assert.deepEqual(gemini.generation_config.transcription_config.custom_vocabulary, [
+    "Aiden",
+    "Kubernetes",
+  ]);
+  const plain = buildGeminiTranscriptionRequest({
+    audioBase64: "AA==",
+    mimeType: "audio/wav",
+    vocabulary: [],
+  });
   assert.equal("custom_vocabulary" in plain.generation_config.transcription_config, false);
 
   const openai = buildOpenAITranscriptionForm({
@@ -150,13 +165,24 @@ test("cloud requests carry the dictation vocabulary only when there is one", () 
     prompt: "Vocabulary: Aiden, Kubernetes.",
   });
   assert.equal(openai.get("prompt"), "Vocabulary: Aiden, Kubernetes.");
-  const unprompted = buildOpenAITranscriptionForm({ bytes: new Uint8Array([1]), mimeType: "audio/wav", model: "whisper-1", prompt: null });
+  const unprompted = buildOpenAITranscriptionForm({
+    bytes: new Uint8Array([1]),
+    mimeType: "audio/wav",
+    model: "whisper-1",
+    prompt: null,
+  });
   assert.equal(unprompted.has("prompt"), false);
 });
 
 test("OpenAI uploads are named after their format, since the API infers it from the name", () => {
   const name = (mimeType: string) =>
-    (buildOpenAITranscriptionForm({ bytes: new Uint8Array([1]), mimeType, model: "whisper-1" }).get("file") as File).name;
+    (
+      buildOpenAITranscriptionForm({
+        bytes: new Uint8Array([1]),
+        mimeType,
+        model: "whisper-1",
+      }).get("file") as File
+    ).name;
   assert.equal(name("audio/wav"), "audio.wav");
   assert.equal(name("audio/ogg; codecs=opus"), "audio.ogg");
   assert.equal(name("audio/webm;codecs=opus"), "audio.webm");

@@ -2,6 +2,8 @@
 //!
 //! Payloads live in `<name>-blobs/`, listed by `<name>-v2.json`; `<name>.json` is the older list an
 //! older app can still read.
+//!
+//! port-of: main/services/generative-ui-artifact-store.test.ts
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -110,6 +112,7 @@ fn older_html_row(chat_id: &str, media_id: &str, html: &str, body: (&str, &str),
     row
 }
 
+/// ts: HTML payloads live in content-addressed blobs shared across copies, cleaned on delete, with legacy inline compatibility
 #[test]
 fn html_lives_in_blobs_that_copies_share_and_the_older_list_keeps_its_format() {
     let root = Html::new();
@@ -172,6 +175,7 @@ fn a_redrawn_visual_replaces_its_html_in_whichever_list_has_it() {
     assert_eq!(root.blobs(), [root.blob(redrawn)]);
 }
 
+/// ts: concurrent deleteChat and stage with identical HTML content never deletes the newly committed blob, and missing blobs fail recovery cleanly
 #[test]
 fn a_missing_or_changed_html_file_is_never_shown_copied_or_recovered() {
     let root = Html::new();
@@ -205,6 +209,7 @@ fn a_missing_or_changed_html_file_is_never_shown_copied_or_recovered() {
     }
 }
 
+/// ts: initialize migrates intermediate mixed v1 HTML index rows into v2 idempotently
 #[test]
 fn html_rows_an_interim_app_put_in_the_older_list_move_to_the_current_one() {
     let root = Html::new();

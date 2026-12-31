@@ -1,6 +1,6 @@
 /* global console */
 // Design-token goldens for aiden-theme (master plan 5.1): the static tokens declared in
-// renderer/styles.css, the 69 tokens `resolveThemeTokens` emits for every preset x scheme x
+// renderer/styles.css and settings.css, the 69 tokens `resolveThemeTokens` emits for every preset x scheme x
 // contrast {0, default, 100} x high-contrast, the preset table, typography, radii, the nine
 // elevations, motion, z-order, Settings variables and Sonner's toast constants.
 // Read-only over the repo; writes rust/parity/fixtures/design/tokens.json.
@@ -20,14 +20,16 @@ designPreflight();
 const appearance = await import(pathToFileURL(join(repoRoot, "renderer/shared/appearance.ts")).href);
 const runtime = await import(pathToFileURL(join(repoRoot, "renderer/lib/appearance-runtime.ts")).href);
 const css = readFileSync(join(repoRoot, "renderer/styles.css"), "utf8");
+const settingsCss = readFileSync(join(repoRoot, "renderer/main/settings/settings.css"), "utf8");
 
 /** The text of the first block whose header line is exactly `header`, without the braces. */
-function block(header) {
-  const start = css.indexOf(`\n${header} {\n`);
-  if (start < 0) throw new Error(`styles.css: missing block ${header}`);
-  const open = css.indexOf("{", start);
-  const end = css.indexOf("\n}", open);
-  return css.slice(open + 1, end);
+function block(header, sheet = css) {
+  const text = `\n${sheet}`;
+  const start = text.indexOf(`\n${header} {\n`);
+  if (start < 0) throw new Error(`missing block ${header}`);
+  const open = text.indexOf("{", start);
+  const end = text.indexOf("\n}", open);
+  return text.slice(open + 1, end);
 }
 
 /** `--name: value;` declarations in order, comments dropped and whitespace collapsed. */
@@ -43,7 +45,7 @@ function declarations(text) {
 const themeInline = declarations(block("@theme inline"));
 const rootLight = declarations(block(":root"));
 const rootDark = declarations(block(":root.dark"));
-const settingsVars = declarations(block(".settings-responsive"));
+const settingsVars = declarations(block(".settings-responsive", settingsCss));
 const reduceMotionVars = declarations(block(':root[data-reduce-motion="true"]'));
 
 function px(value) {
@@ -156,16 +158,16 @@ const motion = {
 };
 
 // Sonner 2.0.7 keeps its behaviour constants as module-level consts; Aiden's Toaster sets
-// position and offset (renderer/components/ui.tsx `Toaster`).
+// position and offset (renderer/components/ui-toast.tsx `Toaster`).
 const sonnerSource = readFileSync(join(repoRoot, "node_modules/sonner/dist/index.mjs"), "utf8");
 function sonnerConst(name) {
   const match = new RegExp(`const ${name} = '?([\\d.]+)(px)?'?;`, "u").exec(sonnerSource);
   if (!match) throw new Error(`sonner: missing ${name}`);
   return Number(match[1]);
 }
-const uiSource = readFileSync(join(repoRoot, "renderer/components/ui.tsx"), "utf8");
-const toaster = /<SonnerToaster position="([a-z-]+)" offset=\{(\d+)\}/u.exec(uiSource);
-if (!toaster) throw new Error("ui.tsx: Toaster position/offset not found");
+const source = (path) => readFileSync(join(repoRoot, path), "utf8");
+const toaster = /<SonnerToaster position="([a-z-]+)" offset=\{(\d+)\}/u.exec(source("renderer/components/ui-toast.tsx"));
+if (!toaster) throw new Error("ui-toast.tsx: Toaster position/offset not found");
 const sonner = {
   version: JSON.parse(readFileSync(join(repoRoot, "node_modules/sonner/package.json"), "utf8")).version,
   position: toaster[1],
@@ -178,14 +180,21 @@ const sonner = {
   swipeThreshold: sonnerConst("SWIPE_THRESHOLD"),
 };
 
-const tooltip = /delayDuration=\{(\d+)\} skipDelayDuration=\{(\d+)\}/u.exec(uiSource);
-if (!tooltip) throw new Error("ui.tsx: TooltipProvider delays not found");
-const sidebar = /sidebarSize \?\? \{ default: (\d+), min: (\d+), max: (\d+) \}/u.exec(uiSource);
-if (!sidebar) throw new Error("ui.tsx: SplitView sidebar limits not found");
+const tooltip = /delayDuration=\{(\d+)\} skipDelayDuration=\{(\d+)\}/u.exec(
+  source("renderer/components/ui-overlays.tsx"),
+);
+if (!tooltip) throw new Error("ui-overlays.tsx: TooltipProvider delays not found");
+const sidebar = /sidebarSize \?\? \{ default: (\d+), min: (\d+), max: (\d+) \}/u.exec(
+  source("renderer/components/ui-split-view.tsx"),
+);
+if (!sidebar) throw new Error("ui-split-view.tsx: SplitView sidebar limits not found");
 
-const windowOptions = readFileSync(join(repoRoot, "main/windows/main-window-options.ts"), "utf8");
-const base = /backgroundColor: dark \? "(#[0-9a-f]{6})" : "(#[0-9a-f]{6})"/iu.exec(windowOptions);
-if (!base) throw new Error("main-window-options.ts: backgroundColor not found");
+const windowOptions = source("main/windows/main-window-options.ts");
+function windowBase(name) {
+  const match = new RegExp(`const ${name} = "(#[0-9a-f]{6})";`, "iu").exec(windowOptions);
+  if (!match) throw new Error(`main-window-options.ts: ${name} not found`);
+  return match[1];
+}
 
 const { THEME_PRESETS, getPresetVariant, resolveThemeTokens, uiFontStack, codeFontStack, CHAT_WIDTH_OPTIONS } = appearance;
 
@@ -243,7 +252,7 @@ const body = {
     sidebar: { default: Number(sidebar[1]), min: Number(sidebar[2]), max: Number(sidebar[3]) },
     tooltip: { delayMs: Number(tooltip[1]), skipDelayMs: Number(tooltip[2]) },
   },
-  windowBase: { light: base[2], dark: base[1] },
+  windowBase: { light: windowBase("DEFAULT_LIGHT_BACKGROUND"), dark: windowBase("DEFAULT_DARK_BACKGROUND") },
   sonner,
   resolved,
   custom,

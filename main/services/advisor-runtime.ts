@@ -6,7 +6,12 @@ import type {
   AgentToolResult,
   AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, type Message, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+  type AssistantMessage,
+  type Message,
+  type SimpleStreamOptions,
+  type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type {
   AskUserQuestionResponseV1,
@@ -26,11 +31,17 @@ import { boundedAdvisorText, projectAdvisorContext } from "./advisor-context.js"
 import { resolveGenerationThinkingLevel } from "./generation-runtime.js";
 import type { ResolvedModelRuntime } from "./model-runtime-core.js";
 import type { PiAgentRuntimeExtension } from "./pi-agent-runtime-harness.js";
+import { declareOnDemandLoadNotes, declareOnDemandSummary } from "./on-demand-tools.js";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { isNonChatModel } from "../../renderer/shared/model-eligibility.js";
 import type { Provider } from "./types.js";
 import { isAcpHarnessProvider } from "../../renderer/shared/acp-harness.js";
-import { oneOffCallOptions, sideCallContinuation, sideCallModelKey, type SideCallPrefix } from "./side-call-prefix.js";
+import {
+  oneOffCallOptions,
+  sideCallContinuation,
+  sideCallModelKey,
+  type SideCallPrefix,
+} from "./side-call-prefix.js";
 
 export const ADVISOR_EXTENSION_ID = "aiden.rpiv.advisor";
 export const ADVISOR_TOOL_NAME = "advisor";
@@ -135,7 +146,6 @@ export function advisorCandidatesFromProviders(providers: readonly Provider[]): 
 
 export interface AdvisorGenerationScope {
   usageSource?: string;
-  interactionSurface?: string;
   mode?: "assistant" | "assistant-unattended" | "assistant-automation";
   bot: boolean;
   child: boolean;
@@ -146,7 +156,6 @@ export interface AdvisorGenerationScope {
 export function advisorAllowedForGeneration(scope: AdvisorGenerationScope): boolean {
   return (
     scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
     scope.mode !== "assistant-unattended" &&
     scope.mode !== "assistant-automation" &&
     !scope.bot &&
@@ -180,7 +189,11 @@ export interface AdvisorRuntimeDependencies {
     signal?: AbortSignal,
     conversationId?: string,
   ): Promise<ResolvedModelRuntime>;
-  recordUsage(message: AssistantMessage, runtime: ResolvedModelRuntime, attemptId: string): Promise<void>;
+  recordUsage(
+    message: AssistantMessage,
+    runtime: ResolvedModelRuntime,
+    attemptId: string,
+  ): Promise<void>;
   recordUnreportedUsage(
     runtime: ResolvedModelRuntime,
     status: "failed" | "cancelled",
@@ -214,6 +227,8 @@ export interface AdvisorExtensionInput {
    * request.
    */
   sideCallPrefix?(): Promise<SideCallPrefix | undefined>;
+  /** Optional per-turn candidate loader so callers can share a single provider snapshot. */
+  listCandidates?(): Promise<readonly AdvisorCandidate[]>;
 }
 
 /**
@@ -236,7 +251,8 @@ function advisorContinuationMessages(
     completed.set(id, { role, toolCallId: id, toolName, content, isError, timestamp: at });
   }
   const calls = prefix.response.content.filter(
-    (part): part is Extract<AssistantMessage["content"][number], { type: "toolCall" }> => part.type === "toolCall",
+    (part): part is Extract<AssistantMessage["content"][number], { type: "toolCall" }> =>
+      part.type === "toolCall",
   );
   const advisorAt = calls.findIndex((part) => part.id === toolCallId);
   const results: Message[] = [];
@@ -251,19 +267,26 @@ function advisorContinuationMessages(
       role: "toolResult",
       toolCallId: part.id,
       toolName: part.name,
-      content: [{
-        type: "text",
-        text: index === advisorAt
-          ? "Advisor review requested; the instruction follows."
-          : "Not run: the task is paused for an advisor review.",
-      }],
+      content: [
+        {
+          type: "text",
+          text:
+            index === advisorAt
+              ? "Advisor review requested; the instruction follows."
+              : "Not run: the task is paused for an advisor review.",
+        },
+      ],
       isError: false,
       timestamp,
     });
   }
   return [
     ...results,
-    { role: "user", content: [{ type: "text", text: ADVISOR_CONTINUATION_INSTRUCTION }], timestamp },
+    {
+      role: "user",
+      content: [{ type: "text", text: ADVISOR_CONTINUATION_INSTRUCTION }],
+      timestamp,
+    },
   ];
 }
 
@@ -278,9 +301,14 @@ async function continuableAdvisorPrefix(
   selection: AdvisorSelectionV1,
   toolCallId: string,
 ): Promise<SideCallPrefix | undefined> {
-  if (selection.providerId !== input.executor.providerId || selection.modelId !== input.executor.modelId) return undefined;
+  if (
+    selection.providerId !== input.executor.providerId ||
+    selection.modelId !== input.executor.modelId
+  )
+    return undefined;
   const prefix = await input.sideCallPrefix?.();
-  if (!prefix?.response.content.some((part) => part.type === "toolCall" && part.id === toolCallId)) return undefined;
+  if (!prefix?.response.content.some((part) => part.type === "toolCall" && part.id === toolCallId))
+    return undefined;
   if (selection.effort && selection.effort !== prefix.options.reasoning) return undefined;
   return prefix;
 }
@@ -535,7 +563,10 @@ async function chooseAdvisorSelection(
   return questionnaireSelection(response, choices, candidates, effort);
 }
 
-function executorPrompt(candidates: readonly AdvisorCandidate[], chooser: "always" | "by-turn" | "never"): string {
+function executorPrompt(
+  candidates: readonly AdvisorCandidate[],
+  chooser: "always" | "by-turn" | "never",
+): string {
   const catalog = candidates
     .slice(0, MAX_ADVISOR_PROMPT_CANDIDATES)
     .map((candidate) => `- ${candidateDescriptor(candidate)}`)
@@ -569,7 +600,7 @@ export class AdvisorRuntime {
     let candidates: readonly AdvisorCandidate[];
     try {
       const seen = new Set<string>();
-      candidates = (await this.dependencies.listCandidates())
+      candidates = (await (input.listCandidates ?? this.dependencies.listCandidates)())
         .map(normalizeAdvisorCandidate)
         .filter((candidate): candidate is AdvisorCandidate => {
           if (!candidate) return false;
@@ -647,7 +678,11 @@ export class AdvisorRuntime {
           let runtime: ResolvedModelRuntime;
           let parentPrefix = await continuableAdvisorPrefix(input, selection, toolCallId);
           const continuation = parentPrefix
-            ? advisorContinuationMessages(parentPrefix, toolCallId, input.getLiveMessages(toolCallId))
+            ? advisorContinuationMessages(
+                parentPrefix,
+                toolCallId,
+                input.getLiveMessages(toolCallId),
+              )
             : undefined;
           if (!continuation) parentPrefix = undefined;
           try {
@@ -666,7 +701,8 @@ export class AdvisorRuntime {
             );
             assertAdvisorRuntimeSelection(selection, runtime);
             await preflightAdvisorRuntimeAuth(runtime, signal);
-            if (parentPrefix && parentPrefix.modelKey !== sideCallModelKey(runtime.model)) parentPrefix = undefined;
+            if (parentPrefix && parentPrefix.modelKey !== sideCallModelKey(runtime.model))
+              parentPrefix = undefined;
           } catch (error) {
             this.dependencies.reportFailure?.("resolve", error);
             return normalResult(
@@ -684,9 +720,12 @@ export class AdvisorRuntime {
           };
 
           // One consultation: its own attempt record and usage, whatever it returns.
-          const consult = async (
-            request: { context: TranscriptContext; options: SimpleStreamOptions },
-          ): Promise<{ state: "completed" | "failed" | "cancelled"; response?: AssistantMessage } | undefined> => {
+          const consult = async (request: {
+            context: TranscriptContext;
+            options: SimpleStreamOptions;
+          }): Promise<
+            { state: "completed" | "failed" | "cancelled"; response?: AssistantMessage } | undefined
+          > => {
             const attemptId = randomUUID();
             try {
               await this.dependencies.attempts.prepare(
@@ -707,7 +746,10 @@ export class AdvisorRuntime {
               response = await withRequestSignal(signal, async (requestSignal, timedOut) => {
                 try {
                   return await runtime.streams
-                    .streamSimple(runtime.model, request.context, { ...request.options, signal: requestSignal })
+                    .streamSimple(runtime.model, request.context, {
+                      ...request.options,
+                      signal: requestSignal,
+                    })
                     .result();
                 } catch (error) {
                   failure = abortReason(requestSignal, timedOut());
@@ -760,9 +802,10 @@ export class AdvisorRuntime {
           // fails or answers nothing, the separate tool-free review follows,
           // as if there had been no prefix; a cancelled or timed-out one does
           // not, since the time is spent.
-          const continued = parentPrefix && continuation
-            ? sideCallContinuation(parentPrefix, continuation, callOptions)
-            : undefined;
+          const continued =
+            parentPrefix && continuation
+              ? sideCallContinuation(parentPrefix, continuation, callOptions)
+              : undefined;
           let outcome = continued ? await consult(continued) : undefined;
           if (!continued || outcome?.state === "failed") {
             let request: { context: TranscriptContext; options: SimpleStreamOptions };
@@ -830,13 +873,19 @@ export class AdvisorRuntime {
       "never",
     );
 
+    const prompt = executorPrompt(
+      candidates,
+      input.chooserByTurn ? "by-turn" : input.requestQuestionnaire ? "always" : "never",
+    );
+    const routedTool = declareOnDemandLoadNotes(
+      declareOnDemandSummary(tool, "Ask a stronger model"),
+      [{ key: "aiden.rpiv.advisor.guidance", text: () => prompt }],
+    );
+
     return {
       id: ADVISOR_EXTENSION_ID,
-      systemPrompt: executorPrompt(
-        candidates,
-        input.chooserByTurn ? "by-turn" : input.requestQuestionnaire ? "always" : "never",
-      ),
-      tools: [tool],
+      systemPrompt: prompt,
+      tools: [routedTool],
     };
   }
 }

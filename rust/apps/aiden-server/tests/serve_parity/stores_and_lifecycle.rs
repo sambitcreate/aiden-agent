@@ -65,7 +65,7 @@ fn process_running_non_zombie(pid: u32) -> bool {
     }
 }
 
-/// ts: atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption
+/// ts: atomic stores serialize mutations, protect credentials, wait for a same-process holder, and refuse corruption
 #[tokio::test]
 async fn atomic_stores_serialize_mutations_protect_credentials_and_reject_contention() {
     let dir = temp_dir();
@@ -100,6 +100,7 @@ async fn atomic_stores_serialize_mutations_protect_credentials_and_reject_conten
     assert_eq!(fs::read_to_string(&file).unwrap(), "broken");
 }
 
+/// ts: two JsonStores on one file serialize same-process writes instead of failing or losing entries
 /// rust-only: main v0.74 (#1114): two stores for one file take turns, and neither tells a paired
 /// client that another process owns it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

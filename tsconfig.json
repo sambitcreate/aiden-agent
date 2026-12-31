@@ -12,6 +12,8 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./build/tsbuildinfo/tsconfig.tsbuildinfo",
     "jsx": "react-jsx",
 
     /* Linting */
@@ -29,6 +31,7 @@
   "include": [
     "renderer",
     "main",
+    "services",
     "rust/tools/reference-shots/lib",
     "vite.config.ts",
     "vite.visual-viewer.config.ts"

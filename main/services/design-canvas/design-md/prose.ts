@@ -90,8 +90,10 @@ function dropLinks(text: string): string {
   return out;
 }
 
-const isWordAt = (text: string, index: number) => index >= 0 && index < text.length && WORD.test(text[index]!);
-const isSpaceAt = (text: string, index: number) => index < 0 || index >= text.length || SPACE.test(text[index]!);
+const isWordAt = (text: string, index: number) =>
+  index >= 0 && index < text.length && WORD.test(text[index]!);
+const isSpaceAt = (text: string, index: number) =>
+  index < 0 || index >= text.length || SPACE.test(text[index]!);
 
 /**
  * Backticks go; a run of `*` goes unless spaces stand on both sides of it
@@ -202,11 +204,15 @@ class SectionBody {
 }
 
 export function proseSections(content: string): DesignMdProse {
-  const lines = (content.charCodeAt(0) === 0xfeff ? content.slice(1) : content).split(/\r\n|\r|\n/u);
+  const lines = (content.charCodeAt(0) === 0xfeff ? content.slice(1) : content).split(
+    /\r\n|\r|\n/u,
+  );
   let index = 0;
   // YAML front matter, as 0.4.0 reads it: a first line of `---` up to the next `---`.
   if (lines[0]?.trimEnd() === "---") {
-    const end = lines.findIndex((line, at) => at > 0 && (line.trimEnd() === "---" || line.trimEnd() === "..."));
+    const end = lines.findIndex(
+      (line, at) => at > 0 && (line.trimEnd() === "---" || line.trimEnd() === "..."),
+    );
     index = end < 0 ? lines.length : end + 1;
   }
   const prose: DesignMdProse = {};
@@ -222,7 +228,12 @@ export function proseSections(content: string): DesignMdProse {
     const line = lines[index]!;
     if (fence) {
       const close = FENCE.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length && !line.slice(close[0].length).trim()) {
+      if (
+        close &&
+        close[1]![0] === fence.char &&
+        close[1]!.length >= fence.length &&
+        !line.slice(close[0].length).trim()
+      ) {
         fence = null;
       }
       continue;
@@ -250,6 +261,7 @@ export function proseSections(content: string): DesignMdProse {
   }
   finish();
   // A captured section with nothing in it is left out, like one that isn't there.
-  for (const key of Object.keys(prose) as SectionKey[]) if (prose[key]!.length === 0) delete prose[key];
+  for (const key of Object.keys(prose) as SectionKey[])
+    if (prose[key]!.length === 0) delete prose[key];
   return prose;
 }

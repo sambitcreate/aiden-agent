@@ -15,12 +15,14 @@ paths, idempotence, and rejection of unexpected source/version changes.
 ## Model catalog refreshes
 
 `resources/model-capabilities.json` is the packaged, immutable models.dev snapshot used for
-runtime limits and request admission. `npm run dist` refreshes and validates it before every
-package; `release.yml` runs the same refresh for the published build. There is no post-merge
-catalog workflow: the bot that refreshed the tracked snapshot after every push to `main` was removed
-on 2026-10-27, so the checked-in file changes only when someone runs `npm run models:refresh` and
-commits the result through a normal pull request. A failed fetch leaves the known-good snapshot
-untouched.
+runtime limits and request admission. `npm run dist`, `npm run dist:linux`, `release.yml`,
+`linux-installers.yml`, and `server-bundle.yml` validate and package this committed snapshot
+offline without contacting models.dev, so every attested desktop and server deliverable built from
+the same `main` commit embeds the exact same compact catalog digest. There is no post-merge catalog
+workflow: the bot that refreshed the tracked snapshot after every push to `main` was removed on
+2026-10-27, so the checked-in file changes only when someone runs `npm run models:refresh` (which
+retries transient errors and preserves curated overrides) and commits the result through a normal
+pull request. A failed fetch leaves the known-good snapshot untouched.
 
 The live app contacts models.dev only when a user chooses **Update model catalogs** in Settings →
 Providers → Advanced. That foreground request uses the fixed anonymous endpoint and writes a validated,
@@ -47,8 +49,11 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
 - `.github/workflows/ci.yml` verifies pull requests and pushes on GitHub-hosted `macos-26` and `ubuntu-24.04` runners (see [continuous integration](ci.md)).
 - `.github/workflows/release.yml` is considered enabled only when the source repository variable
   `RELEASES_ENABLED` is exactly `true`.
-- A release uses the complete SemVer declared in `package.json` exactly. For example, `0.35.0`
-  publishes only as `v0.35.0`; workflow run numbers never become application versions.
+- A release uses the complete stable SemVer (`MAJOR.MINOR.PATCH`) declared in `package.json`
+  exactly. For example, `0.35.0` publishes only as `v0.35.0`; workflow run numbers never become
+  application versions. Prerelease-suffixed versions are rejected at preflight because the
+  updater and installer channels consume `releases/latest` and the Linux packages support only
+  stable versions; the publisher also never grants such a version the `latest` pointer.
 - If the exact declared tag already exists, an enabled push to `main` completes the release job as
   a green no-op. Publishing another build requires an explicit reviewed version change in both
   `package.json` and `package-lock.json`.
@@ -57,7 +62,7 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
 - GitHub-hosted macOS VMs do not enforce Aiden's live kernel launch constraint. CI still verifies
   its exact pinned requirement bytes and the other 39 broker tests; the two live enforcement
   checks remain mandatory on a physical Mac during packaged acceptance.
-- `npm run dist` refreshes only the approved release-time model snapshot, builds the app and
+- `npm run dist` packages the committed model catalog snapshot offline, builds the app and
   native helpers, signs with Developer ID, notarizes, staples, and verifies the app, DMG, and ZIP.
 - Before publication, the signed app must launch from a disposable profile whose committed
   V1-to-V2 subagent migration has identical source bytes but a deliberately stale native file
@@ -78,8 +83,8 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
   the versioned DMG name against `sambitcreate/homebrew-tap`, verifies the deployed website points
   at the stable alias, confirms that alias resolves to a non-empty public DMG, and requires the
   historical `download.chatwithaiden.com/Aiden-Agent-Beta.dmg` URL to return a non-cacheable HTTP
-  307 redirect to the same alias. The redirect Worker is owned by `sambitcreate/aiden-website`; its
-  underlying R2 object is rollback fallback only. The release job repeats this check before spending
+  307 redirect to the same alias. The redirect Worker lives in `website/cloudflare/download-redirect/`; its
+  underlying R2 object is a manual rollback fallback if the Worker route is disabled. The release job repeats this check before spending
   signing/notarization resources. If the artifact contract must change, update and deploy the
   consumers first, then change Aiden's release configuration.
 - Aiden checks shortly after launch and every six hours. It owns and observes one full-package
@@ -92,18 +97,35 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
   retry, and ready states. A two-minute no-progress stall is cancelled and retried with bounded
   backoff. Installation starts only after the package and macOS updater handoff are ready, and
   never interrupts an open workspace or bypasses the existing quit barriers.
-- A failed or rerun job refuses to overwrite an existing tag. Staged workflow artifacts
+- A failed or rerun job refuses to overwrite an existing published tag or a draft targeting
+  another commit. Preflight checks both Git tags and GitHub Release drafts before spending builder
+  runners: a published tag completes as a green no-op, a draft targeting another commit fails
+  preflight immediately, and an unpublished draft owned by the same commit is recovered
+  automatically on rerun (`--prepare` tolerates an owned draft; `--publish` re-uploads the verified
+  assets with `--clobber` without manual draft deletion). A same-commit draft is adopted wholesale:
+  its existing title and notes are preserved and any extra assets it carries are not removed.
+  Staged workflow artifacts
   (`release-macos-<run_id>-<run_attempt>` and `release-linux-<arch>-<run_id>-<run_attempt>`) and
   symbol maps are scoped to the workflow run and attempt, and `publish` binds the macOS producer's
   `artifact-name` output and stages each Linux architecture's newest attempt so partial and full
-  reruns never collide on immutable v4 artifact names. If no tag or draft was created, rerun
-  the same declared version. If a partial draft exists, inspect and remove only that exact failed
-  draft before retrying. Never manufacture a version from a workflow run number.
+  reruns never collide on immutable v4 artifact names. Publication promotes a release to GitHub's
+  `latest` pointer only when no prior stable release exists, or when its SemVer is greater than or
+  equal to the current `latest` release (falling back to the highest published stable release when
+  no latest pointer is set); older maintenance releases publish with `--latest=false` so
+  `releases/latest` is not downgraded (and the publisher never grants a prerelease-suffixed
+  version the pointer). If the current `latest` release tag is not SemVer, publication fails closed
+  after draft verification until that release is corrected or replaced, after which the owned draft
+  can be published on rerun. Pushing workflow hotfixes to `.github/workflows/release.yml` on `main`
+  triggers the release workflow (staying a green no-op when the declared tag already exists); a
+  same-version draft pinning an earlier commit turns any subsequent `main` push, including a
+  workflow hotfix, into a red preflight until the draft is removed or the version is bumped. Never
+  manufacture a version from a workflow run number.
 
 Local `npm run dist` builds do not embed a feed or perform automatic update checks. The release
 workflow opts in with `AIDEN_ENABLE_AUTO_UPDATES=1`.
 
 <a id="linux-package-provenance"></a>
+
 ## Release artifact provenance
 
 Every release build and publication job attests its verified artifacts using the
@@ -117,7 +139,7 @@ SLSA v1 build provenance using GitHub's OIDC identity and uploads it to the
 repository's attestation API with `create-storage-record: false` and
 `push-to-registry: false`, adding no separately managed signing key.
 
-Across the three `release.yml` jobs, all 14 GitHub Release assets carry SLSA v1
+Across the three packaging and publishing `release.yml` jobs (`release`, `linux-release`, and `publish`), all 14 GitHub Release assets carry SLSA v1
 provenance:
 
 - **`release` (`macos-26`)**: attests `Aiden-Agent-Beta-<version>-arm64.dmg`,
@@ -136,7 +158,7 @@ provenance:
 - **`publish` (`ubuntu-24.04`)**: runs `publish-github-release.sh --prepare` to
   stage the reviewed repository-root `install.sh` and `SHA256SUMS` (covering the
   other 13 release files), attests `install.sh` and `SHA256SUMS`, and only then
-  invokes `publish-github-release.sh --publish` to create and publish the release.
+  invokes `publish-github-release.sh --publish` to create or recover the draft and publish it.
 
 `install.sh` selects exact versioned GitHub Release artifacts (never Actions
 artifacts from the standalone manual `linux-installers.yml` workflow, which is
@@ -153,8 +175,10 @@ only the unattested `SHA256SUMS`), while macOS verifies `SHA256SUMS` checksums
 plus Apple `codesign`, Gatekeeper (`spctl`), bundle metadata, and architecture
 and fails closed if `--expected-commit` is requested. Non-release workflow
 deliverables use the same pinned action under their own workflow identities:
-`aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` (`*.tgz` and
-`SHA256SUMS`) against `server-bundle.yml@refs/heads/main` (see
+`aiden-server-keyed-{linux-x64,linux-arm64,darwin-arm64}-<sha>-<run_id>-<run_attempt>`
+(`aiden-cli-<version>.tgz` with bundled runtime dependencies and `SHA256SUMS`,
+built on manual dispatch and main-branch release version pushes and verified in
+isolation before attestation) against `server-bundle.yml@refs/heads/main` (see
 [`packages/cli/README.md`](../packages/cli/README.md)) and main-branch
 `aiden-on-the-go-debug-apk-<sha>-<run_id>-<run_attempt>` (`app-debug.apk` and
 `app-debug.apk.sha256`) against `ci.yml@refs/heads/main` (see
@@ -209,7 +233,8 @@ verification (owner decision, October 29, 2026).
 ## Production renderer CSP and macOS entitlements
 
 - **Production renderer CSP:** Vite's build-only HTML transform strips localhost and `127.0.0.1` script/style origins from every emitted HTML entrypoint. `npm run build` and the macOS/Linux package verifiers (`scripts/verify-renderer-csp.mjs`) verify all 5 shipped entrypoints inside `app.asar`: `main-window.html`, `pill.html`, `quick-chat.html`, `bot-bubbles.html`, and `visual-snapshot.html`. Renderer `file://` loading and `GrantFileProtocolExtraPrivileges` remain unchanged pending [the custom-protocol compatibility plan](plans/renderer-protocol-compatibility-plan.md).
-- **macOS entitlements:** The package verifier asserts exact entitlement sets for every executable: main Electron binary (`resources/entitlements.mac.plist`: Apple events, microphone, `allow-jit`, `allow-unsigned-executable-memory`, `disable-library-validation`), the four Electron helpers + CUA-S1 Forms helper (`resources/entitlements.mac.inherit.plist`), the minimal Rust/C helpers and Aiden CUA broker (`resources/entitlements.computer-use.plist`, empty dictionary), plus upstream byte-pinned `cua-driver` (Apple events + screen capture) and `lume` (virtualization + VM networking). Inspect any bundle with `codesign -d --entitlements :-`.
+- **macOS entitlements:** The package verifier asserts exact entitlement sets for every executable: main Electron binary (`resources/entitlements.mac.plist`: Apple events, microphone, `allow-jit`, `allow-unsigned-executable-memory`, `disable-library-validation`), the four Electron helpers + CUA-S1 Forms helper (`resources/entitlements.mac.inherit.plist`), the minimal Rust/C helpers, Aiden CUA broker, and bundled `opencode-pty` daemon (`resources/entitlements.computer-use.plist`, empty dictionary), plus upstream byte-pinned `cua-driver` (Apple events + screen capture) and `lume` (virtualization + VM networking). Inspect any bundle with `codesign -d --entitlements :-`.
+- **Bundled `opencode-pty` helper (`terminal:vendor`):** macOS (`package`, `dist`) and Linux (`package:linux`, `dist:linux`, CI x64 packaging) vendor the pinned MIT-licensed `opencode-pty` v0.6.1 binary (`scripts/opencode-pty-pins.mjs`, `resources/terminal/opencode-pty-artifact.json`) into `build/native/opencode-pty` before packaging into `Helpers/opencode-pty`. On macOS, `scripts/sign-macos.mjs` verifies exact size, SHA-256, and provenance manifest right before Developer ID signing, `scripts/verify-macos-package.mjs` verifies Aiden's Team ID (`5WP229CBB8`), identifier (`opencode-pty`), and minimal entitlements after signing, and the runtime daemon client enforces the same `-R=` requirement on packaged macOS builds. On Linux, `scripts/verify-linux-package.mjs` verifies ELF arch and exact SHA-256 alongside `ldd` linkage checks. `npm run test:ci-policy` enforces 3-way pin parity across `resources/terminal/opencode-pty-artifact.json`, `scripts/opencode-pty-pins.mjs`, and `main/services/opencode-pty-daemon.ts`.
 
 ## A signed app that never opens on macOS 27 beta
 
@@ -268,7 +293,7 @@ and [secure-use guidance](https://docs.github.com/en/actions/reference/security/
    | `MACOS_CERTIFICATE_PASSWORD` | Password used when exporting that `.p12`                            |
    | `AIDEN_POSTHOG_PROJECT_KEY`  | PostHog project key; the release checks the built app carries it    |
 
-3. `RELEASES_ENABLED=true` enables automatic releases on `main`. The workflow uses its scoped `GITHUB_TOKEN` with top-level `contents: read`; `release` and `linux-release` grant only `contents: read`, `id-token: write`, and `attestations: write`, while `publish` is the only job granted `contents: write` alongside `id-token: write` and `attestations: write`. No separate release-repository token exists.
+3. `RELEASES_ENABLED=true` enables automatic releases on `main`. The workflow uses its scoped `GITHUB_TOKEN` with top-level `contents: read`; `prepare` elevates only its own job to `contents: write` so its preflight can read unpublished draft releases (it runs no build or secret-bearing steps and gates every builder), `release` and `linux-release` grant only `contents: read`, `id-token: write`, and `attestations: write`, while `publish` is granted `contents: write` alongside `id-token: write` and `attestations: write`. No separate release-repository token exists.
 4. Trigger `Release desktop` manually from `main` or push a version-bumped commit to `main`, then verify the installed app downloads and applies the update via **Update and Restart**.
 
 Each Aiden beta is a normal published GitHub Release, rather than GitHub's `pre-release` state.
@@ -281,8 +306,26 @@ Never place an Apple private key, certificate password, or notarization credenti
 ## Version-line changes
 
 For every planned release, change the complete version in `package.json` and `package-lock.json`
-(for example, `0.35.0` to `0.35.1`, or `0.35.0` to `0.36.0`). The next eligible workflow run uses
-that exact version. Do not lower the version or reuse a published tag.
+(for example, `0.35.0` to `0.35.1`, or `0.35.0` to `0.36.0`), and update `pkgver` in
+[`packaging/aur/aiden-agent-bin/PKGBUILD`](../packaging/aur/aiden-agent-bin/PKGBUILD) to match.
+The next eligible workflow run uses that exact version. Do not lower the version or reuse a
+published tag.
+
+## Publishing the AUR `aiden-agent-bin` update
+
+After `Release desktop` publishes `v<version>` on GitHub Releases:
+
+1. Verify SLSA v1 provenance on `SHA256SUMS`, `Aiden-Agent-<version>-amd64-linux.deb`, and
+   `Aiden-Agent-<version>-arm64-linux.deb` using the command in
+   [Release artifact provenance](#linux-package-provenance).
+2. Update `pkgver`, reset `pkgrel=1`, and copy the verified SHA-256 digests from `SHA256SUMS` into
+   `sha256sums_x86_64` and `sha256sums_aarch64` in the AUR `aiden-agent-bin` repository (never push
+   `'SKIP'` to AUR).
+3. Validate the updated `PKGBUILD` with
+   `node scripts/verify-aur-pkgbuild.mjs /path/to/aiden-agent-bin/PKGBUILD --require-checksums`.
+4. Regenerate `.SRCINFO` on Arch Linux with `makepkg --printsrcinfo > .SRCINFO`, commit both
+   `PKGBUILD` and `.SRCINFO`, and push to AUR (see
+   [`packaging/aur/aiden-agent-bin/README.md`](../packaging/aur/aiden-agent-bin/README.md)).
 
 ## Review execution and branch gates
 

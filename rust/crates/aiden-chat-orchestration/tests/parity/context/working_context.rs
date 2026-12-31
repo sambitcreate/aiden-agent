@@ -50,7 +50,7 @@ fn answer(model: &Model, text: &str, input: f64, timestamp: f64) -> AssistantMes
     AssistantMessage { api, provider, model: id, usage, timestamp, ..text_reply(text) }
 }
 
-/// rust-only: v0.75.0 "UI context pressure meter triggers against provider and tier capped working windows"
+/// ts: UI context pressure meter triggers against provider and tier capped working windows
 #[test]
 fn the_meter_counts_against_the_context_a_chat_uses() {
     let azure = built("azure", "openai", "https://example.openai.azure.com", "gpt-6.2-sol");

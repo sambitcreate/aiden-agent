@@ -8,10 +8,25 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 import { toast } from "../components/ui";
-import { designChipDetail, designElementsBlock, type DesignChip, type DesignHandoffChip } from "../shared/design-canvas/element-chips";
+import {
+  designChipDetail,
+  designElementsBlock,
+  type DesignChip,
+  type DesignHandoffChip,
+} from "../shared/design-canvas/element-chips";
 import { createReadyForDev } from "../shared/design-canvas/ready-for-dev";
-import { DESIGN_FIRST_PAGE_ID, emptyDesignCanvas, type DesignCanvas, type DesignComment, type DesignFrame } from "../shared/design-canvas/schema";
-import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import {
+  DESIGN_FIRST_PAGE_ID,
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignComment,
+  type DesignFrame,
+} from "../shared/design-canvas/schema";
+import {
+  addDesignElementChip,
+  clearDesignElementChips,
+  peekDesignElementChips,
+} from "./element-chip-store";
 import { addHandoffChip } from "./handoff-chips";
 
 let nextChat = 0;
@@ -169,7 +184,10 @@ test("addHandoffChip builds app, component, and file chips with ready status, DE
     ],
   );
 
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "c1", announce }), "added");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "c1", announce }),
+    "added",
+  );
   const second = chips()[1] as DesignHandoffChip;
   assert.equal(second.frameKind, "component");
   assert.equal(second.componentFile, "src/Button.canvas.tsx");
@@ -177,7 +195,10 @@ test("addHandoffChip builds app, component, and file chips with ready status, DE
   assert.equal(second.readyState, "draft");
   assert.equal(second.hasStylesFrame, true);
 
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "f1", announce }), "added");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "f1", announce }),
+    "added",
+  );
   const third = chips()[2] as DesignHandoffChip;
   assert.equal(third.frameKind, "file");
   assert.equal(third.file, "design/landing.html");
@@ -189,7 +210,10 @@ test("addHandoffChip builds app, component, and file chips with ready status, DE
 test("re-clicking Implement & open PR refreshes the same frame's chip in place, even at the 8-chip cap", () => {
   const baseApp = app("a1", "/pricing");
   const docDraft: DesignCanvas = { ...emptyDesignCanvas(), frames: [baseApp, app("a2", "/about")] };
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc: docDraft, frameId: "a1", announce }), "added");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc: docDraft, frameId: "a1", announce }),
+    "added",
+  );
   assert.equal((chips()[0] as DesignHandoffChip).readyState, "draft");
 
   for (let index = chips().length; index < 8; index += 1) {
@@ -211,7 +235,10 @@ test("re-clicking Implement & open PR refreshes the same frame's chip in place, 
   assert.equal(chips().length, 8);
 
   // New frame at cap is refused with full toast.
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc: docDraft, frameId: "a2", announce }), "full");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc: docDraft, frameId: "a2", announce }),
+    "full",
+  );
   assert.equal(toasts.length, 1);
 
   // Same frame at cap replaces in place with fresh Ready state.
@@ -219,7 +246,10 @@ test("re-clicking Implement & open PR refreshes the same frame's chip in place, 
     ...emptyDesignCanvas(),
     frames: [app("a1", "/pricing", { readyForDev: createReadyForDev(baseApp, "person") })],
   };
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc: docReady, frameId: "a1", announce }), "replaced");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc: docReady, frameId: "a1", announce }),
+    "replaced",
+  );
   assert.equal(chips().length, 8);
   assert.equal((chips()[0] as DesignHandoffChip).readyState, "ready");
 });
@@ -255,11 +285,23 @@ test("addHandoffChip refuses ineligible frames, preserves true unresolved count 
     frames: [note, app("bad", "pricing-no-slash"), stampedApp],
     comments: manyComments,
   };
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "n1", announce }), "not-found");
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "bad", announce }), "not-found");
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "missing", announce }), "not-found");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "n1", announce }),
+    "not-found",
+  );
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "bad", announce }),
+    "not-found",
+  );
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "missing", announce }),
+    "not-found",
+  );
 
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "a1", announce }),
+    "added",
+  );
   const [chip] = chips() as DesignHandoffChip[];
   assert.ok(chip);
   assert.equal(chip.comments?.length, 10);
@@ -267,11 +309,15 @@ test("addHandoffChip refuses ineligible frames, preserves true unresolved count 
   assert.match(designChipDetail(chip), /14 unresolved comments/u);
   assert.match(designChipDetail(chip), /14 comments/u);
   const newestNote = chip.comments![0]!.note;
-  assert.equal(newestNote, "a".repeat(239), "surrogate pair at boundary is dropped rather than split");
+  assert.equal(
+    newestNote,
+    "a".repeat(239),
+    "surrogate pair at boundary is dropped rather than split",
+  );
   const block = designElementsBlock([chip]);
-  const [entry] = JSON.parse(block.slice(block.indexOf("\n[") + 1, block.lastIndexOf("\n</attached-design-elements>"))) as [
-    { unresolvedComments?: number; comments?: unknown[] },
-  ];
+  const [entry] = JSON.parse(
+    block.slice(block.indexOf("\n[") + 1, block.lastIndexOf("\n</attached-design-elements>")),
+  ) as [{ unresolvedComments?: number; comments?: unknown[] }];
   assert.equal(entry.unresolvedComments, 14);
   assert.equal(entry.comments?.length, 10);
 });
@@ -293,7 +339,10 @@ test("H8: handoff comments strictly follow per-chat ownership when two chats sha
   };
 
   // Chat A sees only Chat A's 2 unresolved comments.
-  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+  assert.equal(
+    addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "a1", announce }),
+    "added",
+  );
   const chipA = chips()[0] as DesignHandoffChip;
   assert.equal(chipA.readyState, "stale");
   assert.deepEqual(chipA.staleReasons, ["open-comments"]);
@@ -305,7 +354,10 @@ test("H8: handoff comments strictly follow per-chat ownership when two chats sha
 
   // Chat B sees only Chat B's 1 unresolved comment, never Chat A's.
   try {
-    assert.equal(addHandoffChip({ chatId: otherChatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+    assert.equal(
+      addHandoffChip({ chatId: otherChatId, workspaceId: "ws", doc, frameId: "a1", announce }),
+      "added",
+    );
     const chipB = (peekDesignElementChips(otherChatId)?.chips ?? [])[0] as DesignHandoffChip;
     assert.equal(chipB.unresolvedComments, 1);
     assert.deepEqual(
@@ -316,7 +368,10 @@ test("H8: handoff comments strictly follow per-chat ownership when two chats sha
     // A third chat with no comments on the shared frame sees clean Ready and zero comments.
     const cleanChatId = `${chatId}-clean`;
     try {
-      assert.equal(addHandoffChip({ chatId: cleanChatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+      assert.equal(
+        addHandoffChip({ chatId: cleanChatId, workspaceId: "ws", doc, frameId: "a1", announce }),
+        "added",
+      );
       const chipC = (peekDesignElementChips(cleanChatId)?.chips ?? [])[0] as DesignHandoffChip;
       assert.equal(chipC.readyState, "ready");
       assert.equal(chipC.staleReasons, undefined);

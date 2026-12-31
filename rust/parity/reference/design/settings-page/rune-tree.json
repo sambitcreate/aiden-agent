@@ -13,42 +13,42 @@
   },
   {
     "role": "tablist",
-    "name": "Subagents"
+    "name": "Models & Providers"
   },
   {
     "role": "tab",
-    "name": "Models & Scope",
+    "name": "Providers",
     "states": [
       "selected"
     ]
   },
   {
     "role": "text",
-    "name": "Models & Scope"
+    "name": "Providers"
   },
   {
     "role": "tab",
-    "name": "Agents"
+    "name": "Agent Slider"
   },
   {
     "role": "text",
-    "name": "Agents"
+    "name": "Agent Slider"
   },
   {
     "role": "tab",
-    "name": "Watchdog & Verification"
+    "name": "Context & Limits"
   },
   {
     "role": "text",
-    "name": "Watchdog & Verification"
+    "name": "Context & Limits"
   },
   {
     "role": "tabpanel",
-    "name": "Models & Scope"
+    "name": "Providers"
   },
   {
     "role": "text",
-    "name": "Panel for models"
+    "name": "Panel for providers"
   },
   {
     "role": "heading",
@@ -236,22 +236,53 @@
     "name": "Visible row"
   },
   {
-    "role": "heading",
-    "name": "Custom page heading"
-  },
-  {
     "role": "button",
-    "name": "About custom page heading"
+    "name": "Back to Settings"
   },
   {
     "role": "icon"
   },
   {
-    "role": "button",
-    "name": "Page action"
+    "role": "text",
+    "name": "Back to Settings"
+  },
+  {
+    "role": "heading",
+    "name": "Subpage detail"
   },
   {
     "role": "text",
-    "name": "Page action"
+    "name": "Drill-down subpages replace the parent page heading and tab strip with a single h1."
+  },
+  {
+    "role": "button",
+    "name": "Subpage action"
+  },
+  {
+    "role": "text",
+    "name": "Subpage action"
+  },
+  {
+    "role": "heading",
+    "name": "Subpage group"
+  },
+  {
+    "role": "group",
+    "name": "Subpage row"
+  },
+  {
+    "role": "text",
+    "name": "Subpage row"
+  },
+  {
+    "role": "text",
+    "name": "Grouped rows inside a subpage."
+  },
+  {
+    "role": "switch",
+    "name": "Subpage row",
+    "states": [
+      "checked"
+    ]
   }
 ]

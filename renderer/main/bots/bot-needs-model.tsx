@@ -1,4 +1,4 @@
-import { Button, EmptyState } from "../../components/ui";
+import { Button, EmptyState } from "../../components/ui-core";
 import type { BotDefinition } from "../../shared/bots";
 import { BOT_NEEDS_MODEL_LABEL } from "./bot-session-state";
 

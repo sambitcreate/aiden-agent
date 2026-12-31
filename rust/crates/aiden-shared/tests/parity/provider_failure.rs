@@ -235,7 +235,7 @@ fn renderer_presentation_is_fixed_and_content_free() {
     assert!(!presentation.description.contains(PRIVATE_CANARY));
 }
 
-// rust-only: main's "ACP process_exit messages with stderr crash causes classify beyond unknown"
+/// ts: ACP process_exit messages with stderr crash causes classify beyond unknown
 #[test]
 fn an_external_agents_crash_is_classified_by_the_cause_in_its_message() {
     use ProviderFailureCategory as C;

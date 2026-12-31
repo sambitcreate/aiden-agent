@@ -15,10 +15,11 @@ import {
   Textarea,
 } from "../../components/ui";
 import { Segmented } from "../../components/ui-primitives";
-import { botsApi } from "../../lib/ipc";
+import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import { formatBotRoutineLabel } from "../../shared/bot-routine-label";
+import { parseBotRoutineApprovedReadActions } from "../../shared/bot-routine-read-scope";
 import {
   BOT_ROUTINE_MAX_MONTH_DAY,
   type BotRoutineSchedule,
@@ -53,7 +54,13 @@ function localDateString(now: Date): string {
 }
 
 /** The schedule a new routine starts with: every day at 9:00. */
-function defaultSchedule(): { kind: BotRoutineScheduleKind; time: string; date: string; days: number[]; day: number } {
+function defaultSchedule(): {
+  kind: BotRoutineScheduleKind;
+  time: string;
+  date: string;
+  days: number[];
+  day: number;
+} {
   return { kind: "daily", time: "09:00", date: localDateString(new Date()), days: [1], day: 1 };
 }
 
@@ -75,14 +82,18 @@ export function routineScheduleFromForm(form: {
       return { schedule: { kind: form.kind, time: form.time } };
     case "weekly":
       if (form.days.length === 0) return { error: "Choose at least one day." };
-      return { schedule: { kind: "weekly", days: [...form.days].sort((a, b) => a - b), time: form.time } };
+      return {
+        schedule: { kind: "weekly", days: [...form.days].sort((a, b) => a - b), time: form.time },
+      };
     case "monthly":
       return { schedule: { kind: "monthly", day: form.day, time: form.time } };
   }
 }
 
 /** A routine to start the form from: a saved routine or a suggestion. */
-type RoutineFormSource = Pick<BotRoutine, "name" | "prompt"> & { schedule?: BotRoutineSchedule | null };
+type RoutineFormSource = Pick<BotRoutine, "name" | "prompt"> & {
+  schedule?: BotRoutineSchedule | null;
+};
 
 function formFromRoutine(routine: RoutineFormSource) {
   const base = defaultSchedule();
@@ -126,6 +137,9 @@ export function BotRoutineEditor({
   const initial = source ? formFromRoutine(source) : { ...defaultSchedule(), name: "", prompt: "" };
   const [name, setName] = React.useState(initial.name);
   const [prompt, setPrompt] = React.useState(initial.prompt);
+  const [approvedReadActionsText, setApprovedReadActionsText] = React.useState(
+    (routine?.approvedReadActions ?? []).join(", "),
+  );
   const [kind, setKind] = React.useState<BotRoutineScheduleKind>(initial.kind);
   const [time, setTime] = React.useState(initial.time);
   const [date, setDate] = React.useState(initial.date);
@@ -141,7 +155,11 @@ export function BotRoutineEditor({
     if (!routine || busy) return;
     setBusy(true);
     try {
-      await botsApi.routines.delete({ botId: bot.id, id: routine.id, expectedUpdatedAt: routine.updatedAt });
+      await botsApi.routines.delete({
+        botId: bot.id,
+        id: routine.id,
+        expectedUpdatedAt: routine.updatedAt,
+      });
       onDeleted?.(routine.id);
       onOpenChange(false);
     } catch (caught) {
@@ -156,10 +174,27 @@ export function BotRoutineEditor({
     if (!name.trim()) return setError("Give the routine a name.");
     if (!prompt.trim()) return setError("Tell the Bot what to do.");
     if (!("schedule" in scheduled)) return setError(scheduled.error);
+    const rawReadActions = approvedReadActionsText
+      .split(/[\n,]+/u)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    let approvedReadActions: string[] | undefined;
+    try {
+      approvedReadActions =
+        rawReadActions.length > 0 ? parseBotRoutineApprovedReadActions(rawReadActions) : [];
+    } catch (caught) {
+      return setError(
+        caught instanceof Error
+          ? caught.message
+          : "Only read-only connector action slugs can be pre-approved.",
+      );
+    }
     setBusy(true);
     setError(null);
     try {
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const hadApprovedReads = (routine?.approvedReadActions?.length ?? 0) > 0;
+      const nextApprovedReads = approvedReadActions ?? [];
       const saved = routine
         ? await botsApi.routines.update({
             botId: bot.id,
@@ -169,6 +204,9 @@ export function BotRoutineEditor({
             schedule: scheduled.schedule,
             prompt: prompt.trim(),
             timezone,
+            ...(hadApprovedReads || nextApprovedReads.length > 0
+              ? { approvedReadActions: nextApprovedReads }
+              : {}),
           })
         : await botsApi.routines.create({
             botId: bot.id,
@@ -176,6 +214,7 @@ export function BotRoutineEditor({
             schedule: scheduled.schedule,
             prompt: prompt.trim(),
             timezone,
+            ...(nextApprovedReads.length > 0 ? { approvedReadActions: nextApprovedReads } : {}),
           });
       onSaved(saved);
       onOpenChange(false);
@@ -286,16 +325,22 @@ export function BotRoutineEditor({
               <Text id={`${formId}-day`} variant="small-strong">
                 Day of the month
               </Text>
-              <Select value={String(day)} disabled={busy} onValueChange={(value) => setDay(Number(value))}>
+              <Select
+                value={String(day)}
+                disabled={busy}
+                onValueChange={(value) => setDay(Number(value))}
+              >
                 <SelectTrigger aria-labelledby={`${formId}-day`} className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {Array.from({ length: BOT_ROUTINE_MAX_MONTH_DAY }, (_, index) => index + 1).map((value) => (
-                    <SelectItem key={value} value={String(value)}>
-                      {value}
-                    </SelectItem>
-                  ))}
+                  {Array.from({ length: BOT_ROUTINE_MAX_MONTH_DAY }, (_, index) => index + 1).map(
+                    (value) => (
+                      <SelectItem key={value} value={String(value)}>
+                        {value}
+                      </SelectItem>
+                    ),
+                  )}
                 </SelectContent>
               </Select>
             </div>
@@ -331,6 +376,22 @@ export function BotRoutineEditor({
             disabled={busy}
             onChange={(event) => setPrompt(event.target.value)}
           />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor={`${formId}-approved-reads`} className="text-small-strong">
+            Pre-approved read-only actions (optional)
+          </FieldLabel>
+          <Input
+            id={`${formId}-approved-reads`}
+            value={approvedReadActionsText}
+            placeholder="gmail_fetch_emails, calendar_list_events"
+            disabled={busy}
+            onChange={(event) => setApprovedReadActionsText(event.target.value)}
+          />
+          <Text as="p" variant="small" color="secondary">
+            Comma-separated read-only connector action slugs allowed to run unattended on this
+            routine. Cleared automatically if the Bot rewrites the routine prompt.
+          </Text>
         </div>
         {routine ? (
           <div className="pt-1">

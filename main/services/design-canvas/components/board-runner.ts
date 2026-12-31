@@ -27,15 +27,21 @@ async function main(): Promise<void> {
   process.on("SIGINT", shutdown);
 
   process.stdout.write(`  ➜  Local:   ${started.origin}/\n`);
-  process.stdout.write(`AIDEN_BOARD_READY ${JSON.stringify({ origin: started.origin, port: started.port })}\n`);
+  process.stdout.write(
+    `AIDEN_BOARD_READY ${JSON.stringify({ origin: started.origin, port: started.port })}\n`,
+  );
 }
 
 main().catch((error) => {
   const message = String((error as Error)?.message ?? error);
   if (message.startsWith("board-config-refused")) {
-    process.stderr.write(`AIDEN_BOARD_ERROR ${JSON.stringify({ problem: "board-config-refused", reason: message })}\n`);
+    process.stderr.write(
+      `AIDEN_BOARD_ERROR ${JSON.stringify({ problem: "board-config-refused", reason: message })}\n`,
+    );
   } else if (message.startsWith("board-config-load-failed")) {
-    process.stderr.write(`AIDEN_BOARD_ERROR ${JSON.stringify({ problem: "board-config-load-failed", reason: message })}\n`);
+    process.stderr.write(
+      `AIDEN_BOARD_ERROR ${JSON.stringify({ problem: "board-config-load-failed", reason: message })}\n`,
+    );
   } else {
     process.stderr.write(`${message}\n`);
   }

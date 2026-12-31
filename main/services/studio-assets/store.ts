@@ -1,4 +1,5 @@
-import { initializeSqliteReclamation, reclaimSqlitePages } from "../sqlite-reclamation.js";
+import { configureSqliteWalConnection } from "../sqlite-connection.js";
+import { reclaimSqlitePages } from "../sqlite-reclamation.js";
 import { createHash } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -282,7 +283,10 @@ export class StudioAssetStore {
    * open whose re-index never completed), so every blob on disk may have lost its row
    * and may be re-indexed.
    */
-  private async connect(file: string, damaged?: unknown): Promise<{ db: DatabaseSync; recovering: boolean }> {
+  private async connect(
+    file: string,
+    damaged?: unknown,
+  ): Promise<{ db: DatabaseSync; recovering: boolean }> {
     let opened: { db: DatabaseSync; recovering: boolean } | undefined;
     let cause = damaged;
     if (cause === undefined) {
@@ -746,7 +750,15 @@ export class StudioAssetStore {
         );
         const mark = db.prepare("INSERT OR IGNORE INTO recovered (asset_id) VALUES (?)");
         for (const asset of recovered) {
-          insert.run(asset.id, asset.mediaType, asset.bytes, asset.width, asset.height, asset.createdAt, now);
+          insert.run(
+            asset.id,
+            asset.mediaType,
+            asset.bytes,
+            asset.width,
+            asset.height,
+            asset.createdAt,
+            now,
+          );
           mark.run(asset.id);
         }
       });
@@ -815,14 +827,14 @@ function openDatabase(file: string): { db: DatabaseSync; recovering: boolean } {
   closeSync(openSync(file, "a", 0o600));
   const db = new DatabaseSync(file);
   try {
-    db.exec("PRAGMA busy_timeout=100;");
-    initializeSqliteReclamation(db);
-    db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+    configureSqliteWalConnection(db);
     const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
     if (Number(version) === 0) {
-      db.exec(`BEGIN IMMEDIATE; ${SCHEMA} ${RECOVERY_SCHEMA} INSERT INTO recovery_pending (id) VALUES (1); COMMIT;`);
+      db.exec(
+        `BEGIN IMMEDIATE; ${SCHEMA} ${RECOVERY_SCHEMA} INSERT INTO recovery_pending (id) VALUES (1); COMMIT;`,
+      );
     } else if (Number(version) > 1) {
       throw new NewerSchemaError();
     } else if (Number(version) !== 1) {

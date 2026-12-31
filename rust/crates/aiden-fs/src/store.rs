@@ -62,6 +62,9 @@ pub fn is_lower_uuid_v4(text: &str) -> bool {
         && groups[3].starts_with(['8', '9', 'a', 'b'])
 }
 
+/// How many publications in a row may overtake one access check before its error stands.
+const MAX_OVERTAKEN_CHECKS: u32 = 64;
+
 /// A hook with no arguments (test seams).
 pub type Hook = Arc<dyn Fn() -> Result<(), StoreError> + Send + Sync>;
 /// `beforeAccess(ownedPublicationPaths)`.
@@ -197,6 +200,9 @@ struct State<T> {
     unsafe_: bool,
     live_held: HashSet<PathBuf>,
     owned: Vec<PathBuf>,
+    /// How often this store began to own paths, so a check that failed can tell whether one of its
+    /// own publications began meanwhile.
+    publications: u64,
     external_reload_previous: Option<Option<Arc<T>>>,
 }
 
@@ -254,6 +260,7 @@ where
                 unsafe_: false,
                 live_held: HashSet::new(),
                 owned: Vec::new(),
+                publications: 0,
                 external_reload_previous: None,
             }),
         }
@@ -286,23 +293,27 @@ where
         self.file_path()
     }
 
-    fn owned_paths(&self) -> Vec<PathBuf> {
-        lock(&self.state).owned.clone()
-    }
-
-    /// `ownedPublicationPaths`: the paths an in-flight publication of this store holds (the
-    /// destination and its staged hard link), empty when none is running. A caller that hardens
-    /// this store's directory outside an access hook passes these, as TS `protectPortable()` reuses
-    /// the store's live owned-paths array.
-    pub fn owned_publication_paths(&self) -> Vec<PathBuf> {
-        self.owned_paths()
-    }
-
-    fn before_access(&self) -> Result<(), StoreError> {
-        if let Some(hook) = &self.options.before_access {
-            hook(&self.owned_paths())?;
+    /// Runs the access hook, as every load and write does; a caller that is about to use this
+    /// store's folder itself (TS `protectPortable()`) runs it too. TS hands it the store's live array of
+    /// owned paths; here another thread may publish after the paths were read, and its link would
+    /// look foreign. So a check that a new publication overtook runs again.
+    ///
+    /// # Errors
+    /// The hook's error.
+    pub fn before_access(&self) -> Result<(), StoreError> {
+        let Some(hook) = &self.options.before_access else { return Ok(()) };
+        let mut overtaken = 0;
+        loop {
+            let (owned, publications) = {
+                let state = lock(&self.state);
+                (state.owned.clone(), state.publications)
+            };
+            let Err(error) = hook(&owned) else { return Ok(()) };
+            overtaken += 1;
+            if overtaken > MAX_OVERTAKEN_CHECKS || lock(&self.state).publications == publications {
+                return Err(error);
+            }
         }
-        Ok(())
     }
 
     fn sync_directory(&self, directory: &Path) -> Result<(), StoreError> {
@@ -496,6 +507,7 @@ where
             } else {
                 {
                     let mut state = lock(&self.state);
+                    state.publications += 1;
                     for candidate in [destination, held] {
                         if !state.owned.iter().any(|p| p == candidate) {
                             state.owned.push(candidate.to_path_buf());
@@ -739,7 +751,11 @@ where
         let base = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let directory = crate::durable::parent_of(&destination);
         let staged = directory.join(format!(".{base}.{}.tmp", self.options.ids.uuid()));
-        lock(&self.state).owned = vec![destination.clone(), staged.clone()];
+        {
+            let mut state = lock(&self.state);
+            state.owned = vec![destination.clone(), staged.clone()];
+            state.publications += 1;
+        }
         let result = (|| -> Result<(), StoreError> {
             {
                 let mut options = OpenOptions::new();

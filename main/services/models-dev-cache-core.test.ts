@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   fetchModelsDevCatalog,
+  MAX_MODELS_DEV_RESPONSE_BYTES,
   MODELS_DEV_CACHE_SCHEMA_VERSION,
   MODELS_DEV_ENDPOINT,
   ModelsDevCacheRuntime,
@@ -121,4 +122,52 @@ test("foreground fetch enforces its deadline when a fetch implementation ignores
     fetchModelsDevCatalog(() => new Promise<Response>(() => undefined), 10),
     /refresh deadline/u,
   );
+});
+
+test("foreground fetch cancels oversized and stalled bodies without waiting on pending cleanup", async () => {
+  let finishDeclaredCancel!: () => void;
+  let declaredCancelCalls = 0;
+  const declaredStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      declaredCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishDeclaredCancel = resolve;
+      });
+    },
+  });
+  await assert.rejects(
+    fetchModelsDevCatalog(
+      async () =>
+        new Response(declaredStream, {
+          status: 200,
+          headers: { "content-length": String(MAX_MODELS_DEV_RESPONSE_BYTES + 1) },
+        }),
+      1_000,
+    ),
+    /more data than Aiden can safely process/u,
+  );
+  assert.equal(declaredCancelCalls, 1);
+  assert.equal(declaredStream.locked, false);
+  finishDeclaredCancel();
+
+  let finishStalledCancel!: () => void;
+  let stalledCancelCalls = 0;
+  const stalledStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      stalledCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishStalledCancel = resolve;
+      });
+    },
+  });
+  await assert.rejects(
+    fetchModelsDevCatalog(async () => new Response(stalledStream, { status: 200 }), 25),
+    /refresh deadline/u,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stalledCancelCalls, 1);
+  assert.equal(stalledStream.locked, false);
+  finishStalledCancel();
 });

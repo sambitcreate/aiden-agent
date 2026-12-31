@@ -1,5 +1,6 @@
-//! Cases of `packages/cli/tests/parity.test.mjs` that main added in #1146; the TypeScript in this tree does not have
-//! them yet, so they carry `rust-only` with main's title until it lands.
+//! Cases of `packages/cli/tests/parity.test.mjs` that main added in #1146.
+//!
+//! port-of: packages/cli/tests/parity.test.mjs
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,7 +58,7 @@ async fn awake(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
-/// rust-only: #1146: generation watchdog excludes OS sleep from inactivity while sustaining late timers and keeps the six-hour wall-clock backstop
+/// ts: generation watchdog excludes OS sleep from inactivity while sustaining late timers and keeps the six-hour wall-clock backstop
 #[tokio::test(start_paused = true)]
 async fn excludes_sleep_from_inactivity_and_keeps_the_six_hour_wall_clock_backstop() {
     // Ten minutes asleep use none of the five silent minutes.

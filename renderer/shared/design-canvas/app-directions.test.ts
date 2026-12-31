@@ -4,9 +4,20 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adoptCanvasChange, adoptLockedFrames, directionOf, directionPathOf, setDirections } from "./app-directions.js";
+import {
+  adoptCanvasChange,
+  adoptLockedFrames,
+  directionOf,
+  directionPathOf,
+  setDirections,
+} from "./app-directions.js";
 import { addComment } from "./comments.js";
-import { DESIGN_FIRST_PAGE_ID, emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "./schema.js";
+import {
+  DESIGN_FIRST_PAGE_ID,
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "./schema.js";
 
 const PAGE = DESIGN_FIRST_PAGE_ID;
 const OTHER = "page-2";
@@ -31,7 +42,18 @@ function app(id: string, route: string, extra: Partial<DesignFrame> = {}): Desig
 }
 
 function group(id: string, extra: Partial<DesignFrame> = {}): DesignFrame {
-  return { id, kind: "group", title: id, pageId: PAGE, x: -100, y: -100, w: 3000, h: 800, createdBy: "person", ...extra };
+  return {
+    id,
+    kind: "group",
+    title: id,
+    pageId: PAGE,
+    x: -100,
+    y: -100,
+    w: 3000,
+    h: 800,
+    createdBy: "person",
+    ...extra,
+  };
 }
 
 function arrow(id: string, from: string, to: string, pageId = PAGE): DesignFrame {
@@ -60,7 +82,14 @@ function canvas(...frames: DesignFrame[]): DesignCanvas {
 /** A comment on `frameId`, on that frame's page. */
 function comment(doc: DesignCanvas, id: string, frameId: string, note: string): DesignCanvas {
   const pageId = doc.frames.find((frame) => frame.id === frameId)!.pageId;
-  const next = addComment(doc, { id, place: { frameId, x: 5, y: 5 }, note, createdAt: "2026-11-29T00:00:00.000Z", pageId, chatId: "chat-1" });
+  const next = addComment(doc, {
+    id,
+    place: { frameId, x: 5, y: 5 },
+    note,
+    createdAt: "2026-11-29T00:00:00.000Z",
+    pageId,
+    chatId: "chat-1",
+  });
   assert.ok(next, `comment ${id} was added`);
   return next;
 }
@@ -81,13 +110,23 @@ test("a /pricing-v2 frame with variantOf naming /pricing on the same page is dir
 
 test("a /pricing-v2 frame without variantOf, or whose variantOf is on another page, isn't a direction", () => {
   assert.equal(directionOf(canvas(app("o", "/pricing"), app("d", "/pricing-v2")), "d"), null);
-  assert.equal(directionOf(canvas(app("o", "/pricing", { pageId: OTHER }), app("d", "/pricing-v2", { variantOf: "o" })), "d"), null);
+  assert.equal(
+    directionOf(
+      canvas(app("o", "/pricing", { pageId: OTHER }), app("d", "/pricing-v2", { variantOf: "o" })),
+      "d",
+    ),
+    null,
+  );
   assert.equal(directionOf(canvas(app("d", "/pricing-v2", { variantOf: "gone" })), "d"), null);
   assert.equal(directionOf(canvas(app("o", "/pricing")), "missing"), null);
 });
 
 test("an original whose own path is /pricing-v2 has no directions; /pricing-v3 under it isn't one", () => {
-  const doc = canvas(app("o", "/pricing-v2"), app("d", "/pricing-v3", { variantOf: "o" }), app("dd", "/pricing-v2-v2", { variantOf: "o" }));
+  const doc = canvas(
+    app("o", "/pricing-v2"),
+    app("d", "/pricing-v3", { variantOf: "o" }),
+    app("dd", "/pricing-v2-v2", { variantOf: "o" }),
+  );
   assert.equal(directionOf(doc, "d"), null);
   assert.equal(directionOf(doc, "dd"), null);
   assert.deepEqual(setDirections(doc, frameOf(doc, "o")!).paths, []);
@@ -111,7 +150,10 @@ test("/ with /index-v2 is direction 2 of /; /index-v10 and /pricing-v1 aren't di
 });
 
 test("a /pricing-v2?plan=pro#top route is direction 2; the label v7 doesn't change n", () => {
-  const doc = canvas(app("o", "/pricing/"), app("d", "/pricing-v2?plan=pro#top", { variantOf: "o", label: "v7" }));
+  const doc = canvas(
+    app("o", "/pricing/"),
+    app("d", "/pricing-v2?plan=pro#top", { variantOf: "o", label: "v7" }),
+  );
   assert.equal(directionOf(doc, "d")?.n, 2);
 });
 
@@ -142,7 +184,10 @@ test("setDirections lists v2 and v4 once each, sorted by n, with every frame of 
   );
   const set = setDirections(doc, frameOf(doc, "o")!);
   assert.deepEqual(set.paths, ["/pricing-v2", "/pricing-v4"]);
-  assert.deepEqual(new Set(set.frameIds), new Set(["v4", "v2", "v2-phone", "v2-loose", "v4-elsewhere"]));
+  assert.deepEqual(
+    new Set(set.frameIds),
+    new Set(["v4", "v2", "v2-phone", "v2-loose", "v4-elsewhere"]),
+  );
   assert.deepEqual(set.views, ["view"]);
 });
 
@@ -159,7 +204,11 @@ test("another app root's /pricing-v2 on the same page isn't in the set", () => {
   assert.deepEqual(set.frameIds, ["d"]);
 });
 
-const ADOPT = { originalId: "o", appRoot: ".", directionPaths: ["/pricing-v2", "/pricing-v3"] } as const;
+const ADOPT = {
+  originalId: "o",
+  appRoot: ".",
+  directionPaths: ["/pricing-v2", "/pricing-v3"],
+} as const;
 
 test("adoptCanvasChange takes off every /pricing-v2 and /pricing-v3 frame of that app root on every page, keeps the original and its views with their ids", () => {
   const doc = canvas(
@@ -175,11 +224,16 @@ test("adoptCanvasChange takes off every /pricing-v2 and /pricing-v3 frame of tha
   assert.deepEqual(new Set(result.removed), new Set(["v2", "v3", "v2-other"]));
   assert.deepEqual(result.groups, []);
   assert.deepEqual(ids(result.doc), ["o", "view", "admin-v2", "home"]);
-  for (const id of ["o", "view", "home"]) assert.deepEqual(frameOf(result.doc, id), frameOf(doc, id), id);
+  for (const id of ["o", "view", "home"])
+    assert.deepEqual(frameOf(result.doc, id), frameOf(doc, id), id);
 });
 
 test("adoptCanvasChange drops comments on the removed frames and connectors to them", () => {
-  let doc = canvas(app("o", "/pricing"), app("v2", "/pricing-v2", { variantOf: "o", x: 800 }), arrow("a", "o", "v2"));
+  let doc = canvas(
+    app("o", "/pricing"),
+    app("v2", "/pricing-v2", { variantOf: "o", x: 800 }),
+    arrow("a", "o", "v2"),
+  );
   doc = comment(doc, "c-1", "v2", "on the direction");
   doc = comment(doc, "c-2", "o", "on the original");
   const result = adoptCanvasChange(doc, ADOPT);
@@ -258,8 +312,22 @@ test("adoptCanvasChange dissolves a group left empty, and drops comments and con
 });
 
 test("adoptCanvasChange never dissolves or refits an artboard holding a direction frame", () => {
-  const board: DesignFrame = { id: "board", kind: "frame", title: "Board", pageId: PAGE, x: -50, y: -50, w: 5000, h: 2000, createdBy: "person" };
-  const doc = canvas(board, app("o", "/pricing", { groupId: "board" }), app("v2", "/pricing-v2", { variantOf: "o", groupId: "board", x: 800 }));
+  const board: DesignFrame = {
+    id: "board",
+    kind: "frame",
+    title: "Board",
+    pageId: PAGE,
+    x: -50,
+    y: -50,
+    w: 5000,
+    h: 2000,
+    createdBy: "person",
+  };
+  const doc = canvas(
+    board,
+    app("o", "/pricing", { groupId: "board" }),
+    app("v2", "/pricing-v2", { variantOf: "o", groupId: "board", x: 800 }),
+  );
   const result = adoptCanvasChange(doc, ADOPT);
   assert.deepEqual(result.groups, []);
   assert.deepEqual(frameOf(result.doc, "board"), board);

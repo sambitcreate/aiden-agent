@@ -39,7 +39,7 @@ fn cause(lines: &[&str]) -> Option<String> {
     extract_stderr_crash_cause(&lines.join("\n"))
 }
 
-// rust-only: main's "extractStderrCrashCause prioritizes panic, OOM, fatal headers, and error lines over stack frames"
+/// ts: extractStderrCrashCause prioritizes panic, OOM, fatal headers, and error lines over stack frames
 #[test]
 fn the_crash_cause_prefers_panics_out_of_memory_fatal_headers_and_error_lines_over_stack_frames() {
     let picked = |lines: &[&str], expected: &str| assert_eq!(cause(lines).as_deref(), Some(expected));
@@ -142,7 +142,7 @@ fn every_level_of_the_crash_cause_outranks_the_next() {
     assert_eq!(cause(&["Error: first", "Error: second", "done"]).as_deref(), Some("Error: second"));
 }
 
-// rust-only: main's "extractStderrCrashCause redacts secrets, URLs, and ANSI before bounding to 300 code points"
+/// ts: extractStderrCrashCause redacts secrets, URLs, and ANSI before bounding to 300 code points
 #[test]
 fn the_crash_cause_hides_secrets_addresses_and_colours_before_it_is_cut_to_300_characters() {
     let opaque = "opaque-crash-secret-token-8821";
@@ -186,7 +186,7 @@ fn shell_agent(script: &str) -> Arc<AcpConnection> {
     AcpConnection::new(process, None, AcpClientCapabilityOptions::default())
 }
 
-// rust-only: main's "AcpConnection appends prioritized redacted stderr cause on process_exit and omits it when stderr is empty"
+/// ts: AcpConnection appends prioritized redacted stderr cause on process_exit and omits it when stderr is empty
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_request_names_the_cause_of_the_agents_exit_and_only_the_code_without_error_output() {

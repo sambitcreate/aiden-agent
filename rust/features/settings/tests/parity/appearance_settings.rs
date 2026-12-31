@@ -125,7 +125,7 @@ fn every_theme_tile_previews_the_light_or_dark_look_the_chosen_mode_gives_it() {
     }
 }
 
-/// rust-only: unmounting while the debounce is still scheduled flushes the pending appearance save once
+/// ts: unmounting while the debounce is still scheduled flushes the pending appearance save once
 #[test]
 fn leaving_the_page_while_the_debounce_is_still_scheduled_flushes_the_pending_save_once() {
     let mut h = crate::mount_shell(FakeSettingsHost::new(SettingsSection::Appearance));
@@ -188,7 +188,7 @@ fn radio_key_of(group: &str, value: &str) -> String {
     format!("{group}-{value}")
 }
 
-/// main: secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries
+/// ts: secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries
 /// (appearance-settings.test.tsx:177)
 #[test]
 fn secondary_chat_tuning_and_quick_chat_fold_into_settings_disclosure_cards_with_live_summaries() {

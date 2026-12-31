@@ -854,7 +854,8 @@ extension AidenRemoteCapability {
     /// card. Asked for alone, after `approval:cards`, which it needs.
     static let approvalPlainWords = Self(rawValue: "approval:plain-words")
 
-    /// The five revision-61 opt-ins, each negotiated in a call of its own.
+    /// The five revision-61 opt-ins, negotiated with the other advertised opt-ins; per-group
+    /// fallback keeps a refusal of one name from costing the rest.
     static let botUX: [Self] = [.approvalCards, .approvalsSettings, .botSettingsChanges, .botSuggestions, .botTemplates]
 }
 

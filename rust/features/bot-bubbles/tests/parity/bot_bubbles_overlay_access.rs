@@ -126,7 +126,7 @@ fn an_overlay_may_act_on_a_bubbled_bot() {
     assert_eq!(h.calls().len(), 7);
 }
 
-/// ts: an approval nobody waits on any more reaches the handler, which decides nothing
+/// rust-only: a case main had until v0.75.0, "an approval nobody waits on any more reaches the handler, which decides nothing"
 #[test]
 fn an_approval_nobody_waits_on_any_more_reaches_the_handler_which_decides_nothing() {
     let h = AccessHarness::new();
@@ -159,7 +159,7 @@ fn an_overlay_cant_reach_a_bot_that_isnt_bubbled() {
     assert!(h.calls().is_empty());
 }
 
-/// ts: an overlay can let go of a closed head's live feed but can't use channels meant for the main window
+/// ts: an overlay can let go of a closed head's live feed from its trusted page but can't use channels meant for the main window
 #[test]
 fn an_overlay_can_let_go_of_a_closed_heads_live_feed_but_cant_use_channels_meant_for_the_main_window() {
     let h = AccessHarness::new();

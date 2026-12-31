@@ -104,9 +104,10 @@ export function safeDisplayPath(value: string, scope: AidenRemoteFileScope): str
 }
 
 export function parseWrite(value: unknown): { content: string; expectedVersion: string } {
-  const record = value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
+  const record =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
   if (
     !record ||
     Object.keys(record).length !== 2 ||
@@ -146,9 +147,7 @@ export function projectedFileEntry(
     displayPath,
     name: [...entry.name].slice(0, 255).join(""),
     kind: entry.kind,
-    ...(entry.size !== undefined && entry.size <= MAX_WIRE_FILE_SIZE
-      ? { size: entry.size }
-      : {}),
+    ...(entry.size !== undefined && entry.size <= MAX_WIRE_FILE_SIZE ? { size: entry.size } : {}),
     ...(language ? { language } : {}),
   };
 }
@@ -199,19 +198,29 @@ export const REMOTE_PROTECTED_FILE_WRITE_MESSAGE =
   "Hook, agent, and Git configuration files can only be edited directly on your computer.";
 
 export function isRemoteWritableTarget(...candidates: readonly string[]): boolean {
-  return !candidates.some((candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate));
+  return !candidates.some(
+    (candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate),
+  );
 }
 
 export function assertRemoteMayWriteTarget(...candidates: readonly string[]): void {
   if (!isRemoteWritableTarget(...candidates)) {
-    throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
+    throw new AidenRemoteServiceError(
+      "capability_denied",
+      REMOTE_PROTECTED_FILE_WRITE_MESSAGE,
+      403,
+    );
   }
 }
 
 export function mapSnapshotWriteError(error: unknown): never {
   if (error instanceof AidenRemoteServiceError) throw error;
   if (error instanceof WorkspaceFileError && error.code === "target_denied") {
-    throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
+    throw new AidenRemoteServiceError(
+      "capability_denied",
+      REMOTE_PROTECTED_FILE_WRITE_MESSAGE,
+      403,
+    );
   }
   if (error instanceof WorkspaceFileError && error.code === "identity_changed") {
     throw new AidenRemoteServiceError(

@@ -441,8 +441,10 @@ function MountedLiveAnnouncerHarness({
   );
 }
 
-
-function renderApprovalCard(details: unknown, prompt: Partial<ApprovalPrompt> = {}): { markup: string; buttons: string[] } {
+function renderApprovalCard(
+  details: unknown,
+  prompt: Partial<ApprovalPrompt> = {},
+): { markup: string; buttons: string[] } {
   const markup = renderToStaticMarkup(
     <ChatApprovalCard
       pending={{
@@ -573,7 +575,10 @@ test("a waiting child shows its pending question in chips, roster, detail, and l
     roster,
     /aria-label="Fixture cleaner, scout, Waiting on you: Should I delete the generated fixtures in tests\/tmp\?"/u,
   );
-  assert.match(roster, /data-subagent-pending-question="true"[^>]*>Should I delete the generated fixtures/u);
+  assert.match(
+    roster,
+    /data-subagent-pending-question="true"[^>]*>Should I delete the generated fixtures/u,
+  );
   assert.equal((roster.match(/data-subagent-pending-question/gu) ?? []).length, 1);
   // Without a question the row keeps its task preview instead of generic copy.
   assert.match(roster, /aria-label="Silent scout, scout, Waiting on you"/u);
@@ -617,7 +622,10 @@ test("chips, roster, and detail show each child's recorded model and effort only
     chips,
     /aria-label="Open Cheap scout\. Status: Reading component boundaries\. Model Claude Haiku · Extra high\."/u,
   );
-  assert.match(chips, /aria-label="Open Parent-model scout\. Status: Reading component boundaries\. Model GPT Main · High\."/u);
+  assert.match(
+    chips,
+    /aria-label="Open Parent-model scout\. Status: Reading component boundaries\. Model GPT Main · High\."/u,
+  );
   assert.match(chips, /aria-label="Open Older scout\. Status: Reading component boundaries\."/u);
 
   const roster = renderToStaticMarkup(
@@ -627,7 +635,10 @@ test("chips, roster, and detail show each child's recorded model and effort only
       onSelect={() => undefined}
     />,
   );
-  assert.match(roster, /aria-label="Cheap scout, scout, Running, Model anthropic\/claude-haiku, effort extra high"/u);
+  assert.match(
+    roster,
+    /aria-label="Cheap scout, scout, Running, Model anthropic\/claude-haiku, effort extra high"/u,
+  );
   assert.match(roster, /data-subagent-model="chosen"[^>]*>anthropic\/claude-haiku · Extra high</u);
   // Inherited and legacy rows keep their compact layout; only a child-specific choice adds a line.
   assert.equal((roster.match(/data-subagent-model=/gu) ?? []).length, 1);
@@ -710,7 +721,10 @@ test("fallback shows the saved task and result with copy controls and no saved-v
 });
 
 test("fallback names the role in words, leaves out raw counts, and words the report step by state", () => {
-  const writing = v2Run({ milestones: ["reading", "composing"], activity: "Writing a bounded report" });
+  const writing = v2Run({
+    milestones: ["reading", "composing"],
+    activity: "Writing a bounded report",
+  });
   const writingHtml = renderToStaticMarkup(<SubagentDetail run={writing} now={4_000} />);
   assert.match(writingHtml, />Scout · Running · /u);
   assert.doesNotMatch(writingHtml, /\bscout ·/u);
@@ -1113,7 +1127,11 @@ test("workspace-write approvals render exact bounded safety facts and stay wired
   const card = renderApprovalCard(details, { toolName: "edit_file" });
   assert.match(card.markup, /Correct parser wants to /u);
   assert.match(card.markup, /data-subagent-write-approval="true"/u);
-  assert.deepEqual(card.buttons, ["Deny", "Allow once"], "Deny remains the first and default-focused approval action");
+  assert.deepEqual(
+    card.buttons,
+    ["Deny", "Allow once"],
+    "Deny remains the first and default-focused approval action",
+  );
 
   const malformed = renderApprovalCard({ ...details, extra: true });
   assert.match(malformed.markup, /Invalid privileged approval blocked/u);
@@ -1252,7 +1270,10 @@ test("subagents reuse Aiden's activity marks and freeze terminal motion", () => 
 
   assert.equal(subagentActivityMark("queued", "reviewer"), "bounce");
   assert.equal(subagentActivityMark("needs_attention", "scout", "Which file?"), "glance");
-  assert.equal(subagentActivityMark("running", "reviewer", "Searching workspace text"), "scan-grid");
+  assert.equal(
+    subagentActivityMark("running", "reviewer", "Searching workspace text"),
+    "scan-grid",
+  );
   assert.equal(subagentActivityMark("running", "scout", "Reviewing workspace context"), "tri-step");
   assert.equal(subagentActivityMark("running", "scout", "Writing a bounded report"), "compose");
   assert.equal(subagentActivityMark("running", "planner"), "tri-step");
@@ -1264,7 +1285,12 @@ test("subagents reuse Aiden's activity marks and freeze terminal motion", () => 
   assert.match(markup, /width:64px/u);
 
   const terminal = renderToStaticMarkup(
-    <SubagentMark role="reviewer" state="completed" activity="Writing a bounded report" size={20} />,
+    <SubagentMark
+      role="reviewer"
+      state="completed"
+      activity="Writing a bounded report"
+      size={20}
+    />,
   );
   assert.match(terminal, /data-subagent-mark-state="terminal"/u);
   assert.match(terminal, /data-aiden-mark="compose"/u);
@@ -1308,7 +1334,7 @@ test("the roster separates active and terminal runs without color-only status", 
   assert.match(rosterSource, /aria-level=\{node\.level\}/u);
   assert.match(rosterSource, /aria-posinset=\{node\.position\}/u);
   assert.match(rosterSource, /aria-setsize=\{node\.setSize\}/u);
-  assert.match(rosterSource, /treeRef\.current\?\.querySelector/u);
+  assert.match(rosterSource, /treeRef\.current\s*\?\.querySelector/u);
   assert.doesNotMatch(rosterSource, /document\.querySelector/u);
 });
 
@@ -1468,9 +1494,7 @@ test("a stopped helper without a report shows its warning once, with no Result o
 
   // A stopped helper that did report keeps that report as its Result.
   const partial = renderToStaticMarkup(
-    <SubagentDetail
-      run={{ ...snapshot, terminalMarkdown: "Surveyed the first two packages." }}
-    />,
+    <SubagentDetail run={{ ...snapshot, terminalMarkdown: "Surveyed the first two packages." }} />,
   );
   assert.match(partial, />Result</u);
   assert.match(partial, /Surveyed the first two packages\./u);
@@ -2152,10 +2176,7 @@ test("overview and terminal summaries preserve attention and exact outcomes", ()
     finishedAt: 3_000,
   });
 
-  assert.equal(
-    subagentSnapshotLiveSummary([completed]),
-    "0 active subagents; 1 done.",
-  );
+  assert.equal(subagentSnapshotLiveSummary([completed]), "0 active subagents; 1 done.");
   assert.equal(subagentSnapshotLiveSummary([failed]), "0 active subagents; 1 failed.");
   assert.equal(subagentSnapshotLiveSummary([timedOut]), "0 active subagents; 1 failed.");
   assert.equal(subagentSnapshotLiveSummary([interrupted]), "0 active subagents; 1 stopped.");
@@ -2169,10 +2190,7 @@ test("overview and terminal summaries preserve attention and exact outcomes", ()
     stopped,
     unknown,
   ]);
-  assert.equal(
-    mixed,
-    "0 active subagents; 2 failed; 3 stopped; 1 done.",
-  );
+  assert.equal(mixed, "0 active subagents; 2 failed; 3 stopped; 1 done.");
   assert.equal(subagentLiveSummary([view(failed)]), "0 active subagents; 1 failed.");
   const needsAttention = view(
     v2Run({
@@ -2210,7 +2228,10 @@ test("overview and terminal summaries preserve attention and exact outcomes", ()
     true,
   );
   // Only a helper that completed counts as done; failures and stops never do.
-  assert.doesNotMatch(subagentSnapshotLiveSummary([failed, timedOut, interrupted, stopped, unknown]), /\bdone\b/u);
+  assert.doesNotMatch(
+    subagentSnapshotLiveSummary([failed, timedOut, interrupted, stopped, unknown]),
+    /\bdone\b/u,
+  );
   assert.doesNotMatch(mixed, /Private|error|Users/u);
 });
 
@@ -2424,6 +2445,275 @@ test("detail growth follows untouched live updates and preserves user navigation
   );
   assert.equal(subagentDetailIsAwayFromLatest(1_000, 400, 200), true);
   assert.equal(subagentDetailIsAwayFromLatest(1_000, 400, 560), false);
+});
+
+test("mounted SubagentDetail resets to top on runId change, honors OS reduced motion on jump to latest, and guards Stop", async () => {
+  const releaseMountedDomTest = await acquireMountedDomTest();
+  const { Window } = await import("happy-dom");
+  const happyWindow = new Window({
+    url: "http://localhost/",
+    settings: {
+      disableJavaScriptFileLoading: true,
+      disableJavaScriptEvaluation: true,
+      disableCSSFileLoading: true,
+      disableIframePageLoading: true,
+      handleDisabledFileLoadingAsSuccess: true,
+    },
+  });
+  const resizeCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = [];
+  class FakeResizeObserver {
+    private readonly callback: (entries: ResizeObserverEntry[]) => void;
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      this.callback = callback;
+      resizeCallbacks.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      const index = resizeCallbacks.indexOf(this.callback);
+      if (index >= 0) resizeCallbacks.splice(index, 1);
+    }
+  }
+  const globals = [
+    "window",
+    "document",
+    "navigator",
+    "Node",
+    "Element",
+    "HTMLElement",
+    "HTMLButtonElement",
+    "HTMLDivElement",
+    "SVGElement",
+    "Event",
+    "MouseEvent",
+    "PointerEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "ResizeObserver",
+    "matchMedia",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+  ] as const;
+  const previous = new Map<PropertyKey, PropertyDescriptor | undefined>(
+    globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+  let osReducedMotion = true;
+  const matchMedia = (query: string) => ({
+    matches: query === "(prefers-reduced-motion: reduce)" ? osReducedMotion : false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  });
+  const source = happyWindow as unknown as Record<string, unknown>;
+  for (const key of globals) {
+    if (key === "ResizeObserver") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: FakeResizeObserver,
+      });
+      continue;
+    }
+    if (key === "matchMedia") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: matchMedia,
+      });
+      continue;
+    }
+    if (key === "requestAnimationFrame") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: () => 1,
+      });
+      continue;
+    }
+    if (key === "cancelAnimationFrame") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: () => undefined,
+      });
+      continue;
+    }
+    const value = source[key];
+    if (value === undefined) continue;
+    Object.defineProperty(globalThis, key, {
+      configurable: true,
+      writable: true,
+      value:
+        typeof value === "function" && /^[a-z]/u.test(key)
+          ? (value as (...args: unknown[]) => unknown).bind(happyWindow)
+          : value,
+    });
+  }
+  Object.defineProperty(happyWindow, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: matchMedia,
+  });
+  Object.defineProperty(happyWindow, "requestAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: () => 1,
+  });
+  Object.defineProperty(happyWindow, "cancelAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: () => undefined,
+  });
+
+  const { createRoot } = await import("react-dom/client");
+  const { flushSync } = await import("react-dom");
+  const { fireEvent } = await import("@testing-library/react");
+  const containerNode = happyWindow.document.createElement("div");
+  happyWindow.document.body.appendChild(containerNode);
+  const container = containerNode as unknown as HTMLElement;
+  const root = createRoot(container);
+  let unhandledRejection: unknown = null;
+  const onUnhandledRejection = (reason: unknown) => {
+    unhandledRejection = reason;
+  };
+  process.on("unhandledRejection", onUnhandledRejection);
+
+  try {
+    let scrollHeight = 1_000;
+    const clientHeight = 300;
+    const scrollToCalls: Array<{ top?: number; behavior?: ScrollBehavior }> = [];
+    const stopCalls: string[] = [];
+    const onStop = async (target: { runId: string }) => {
+      stopCalls.push(target.runId);
+      throw new Error("IPC stop failed");
+    };
+
+    const renderDetail = (
+      snapshot: SubagentRunSnapshotV2,
+      options: { stopPending?: boolean; stopError?: string | null } = {},
+    ) => {
+      flushSync(() => {
+        root.render(
+          <SubagentDetail
+            run={snapshot}
+            onStop={onStop}
+            stopPending={options.stopPending ?? false}
+            stopError={options.stopError ?? null}
+            now={4_000}
+          />,
+        );
+      });
+    };
+
+    renderDetail(v2Run({ runId: "detail-1", revision: 1 }));
+    const scrollRegion = container.querySelector<HTMLDivElement>("[data-subagent-scroll-region]");
+    assert.ok(scrollRegion);
+    Object.defineProperty(scrollRegion, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(scrollRegion, "clientHeight", {
+      configurable: true,
+      get: () => clientHeight,
+    });
+    scrollRegion.scrollTo = ((options: ScrollToOptions) => {
+      scrollToCalls.push({ top: options.top, behavior: options.behavior });
+      if (typeof options.top === "number") scrollRegion.scrollTop = options.top;
+    }) as typeof scrollRegion.scrollTo;
+
+    assert.equal(scrollRegion.scrollTop, 0, "initial mount resets detail to top");
+    scrollHeight = 1_200;
+    flushSync(() => {
+      for (const callback of resizeCallbacks) callback([]);
+    });
+    assert.equal(
+      scrollRegion.scrollTop,
+      0,
+      "top reset leaves followGrowth disabled until live revision growth occurs",
+    );
+
+    renderDetail(v2Run({ runId: "detail-1", revision: 2 }));
+    assert.equal(
+      scrollRegion.scrollTop,
+      1_200,
+      "live revision growth on the same run follows to the latest content",
+    );
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 100;
+    fireEvent.scroll(scrollRegion);
+    const jumpButton = container.querySelector<HTMLButtonElement>("[data-subagent-jump-latest]");
+    assert.ok(jumpButton, "scrolling away after user navigation reveals Jump to latest");
+
+    delete (happyWindow.document.documentElement as unknown as HTMLElement).dataset.reduceMotion;
+    osReducedMotion = true;
+    fireEvent.click(jumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_200, behavior: "auto" },
+      "OS reduced motion disables smooth scrolling when dataset.reduceMotion is unset",
+    );
+    assert.equal(container.querySelector("[data-subagent-jump-latest]"), null);
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 100;
+    fireEvent.scroll(scrollRegion);
+    const secondJumpButton = container.querySelector<HTMLButtonElement>(
+      "[data-subagent-jump-latest]",
+    );
+    assert.ok(secondJumpButton);
+    (happyWindow.document.documentElement as unknown as HTMLElement).dataset.reduceMotion = "false";
+    fireEvent.click(secondJumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_200, behavior: "smooth" },
+      "explicit dataset.reduceMotion='false' keeps smooth scrolling",
+    );
+
+    renderDetail(v2Run({ runId: "detail-2", revision: 1 }));
+    assert.equal(scrollRegion.scrollTop, 0, "switching runId resets SubagentDetail back to top");
+
+    renderDetail(v2Run({ runId: "detail-2", revision: 1 }), { stopPending: true });
+    const pendingStopButton = container.querySelector<HTMLButtonElement>(
+      "[data-subagent-controls] button",
+    );
+    assert.ok(pendingStopButton);
+    assert.equal(pendingStopButton.disabled, true);
+    fireEvent.click(pendingStopButton);
+    assert.deepEqual(stopCalls, [], "Stop ignores clicks while stopPending is true");
+
+    renderDetail(v2Run({ runId: "detail-2", revision: 1 }), {
+      stopPending: false,
+      stopError: "Timed out",
+    });
+    const activeStopButton = container.querySelector<HTMLButtonElement>(
+      "[data-subagent-controls] button",
+    );
+    assert.ok(activeStopButton);
+    fireEvent.click(activeStopButton);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(stopCalls, ["detail-2"]);
+    assert.equal(unhandledRejection, null, "guarded Stop swallows rejected onStop promises");
+    const controlError = container.querySelector("[data-subagent-control-error]");
+    assert.ok(controlError);
+    assert.match(controlError.textContent ?? "", /Subagent action failed/u);
+    assert.match(controlError.textContent ?? "", /Timed out/u);
+  } finally {
+    process.off("unhandledRejection", onUnhandledRejection);
+    flushSync(() => root.unmount());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await happyWindow.happyDOM.close();
+    for (const key of globals) {
+      const descriptor = previous.get(key);
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    releaseMountedDomTest();
+  }
 });
 
 test("compact Back restores the externally selected roster row", () => {
@@ -2721,10 +3011,7 @@ test("mounted live announcer stays singular and active in floating and pinned su
     }
     flushSync(() => {
       root.render(
-        <MountedLiveAnnouncerHarness
-          detailRequest={detailRequest}
-          runs={[terminalRun]}
-        />,
+        <MountedLiveAnnouncerHarness detailRequest={detailRequest} runs={[terminalRun]} />,
       );
     });
   };
@@ -2783,7 +3070,11 @@ test("mounted live announcer stays singular and active in floating and pinned su
     );
     assert.equal(regions.length, 1);
     assert.equal(regions[0], originalRegion, "panel changes preserve the live DOM node");
-    assert.equal(regions[0].parentNode, mounted.container, "announcements stay outside the covered panel");
+    assert.equal(
+      regions[0].parentNode,
+      mounted.container,
+      "announcements stay outside the covered panel",
+    );
     assert.equal(regions[0].textContent, "Loading saved activity for Code scout.");
   } finally {
     flushSync(() => root.unmount());
@@ -2912,14 +3203,8 @@ test("detail and panel preserve bounded rendering and navigation contracts", () 
 
   assert.match(detailSource, /<ErrorBoundary/u);
   assert.match(detailSource, /<Markdown content=\{resultText\}/u);
-  assert.match(detailSource, /\{awayFromLatest \? \(/u);
-  assert.match(detailSource, /data-subagent-jump-latest="true"/u);
-  assert.match(detailSource, /onPointerDownCapture=\{markUserNavigation\}/u);
-  assert.doesNotMatch(detailSource, /event\.target === event\.currentTarget/u);
-  assert.match(detailSource, /dataset\.reduceMotion === "true"/u);
   assert.match(detailSource, /data-subagent-detail-heading="true"/u);
   assert.match(detailSource, /Copy result from/u);
-  assert.match(detailSource, /<Callout color="red" role="note">/u);
 
   assert.match(panelSource, /chatId: string \| null/u);
   assert.match(panelSource, /workspaceId: string \| null/u);
@@ -2986,7 +3271,10 @@ test("an inherited model names what it was inherited from: the main chat at the 
   assert.ok(nested);
   assert.notEqual(nested, "Same as main chat");
   assert.doesNotMatch(nested, /parent/u);
-  assert.equal(subagentModelDisplay({ modelId: "m", depth: 1, modelSelection: "requested" }).selection, "Chosen by the agent");
+  assert.equal(
+    subagentModelDisplay({ modelId: "m", depth: 1, modelSelection: "requested" }).selection,
+    "Chosen by the agent",
+  );
 });
 
 test("SubagentRoster and SubagentDetail render Slice D1 WorkflowNode -> LaneNode -> StageNode hierarchy with semantic pills, steppers, and workflow milestones", () => {
@@ -3084,11 +3372,7 @@ test("SubagentRoster and SubagentDetail render Slice D1 WorkflowNode -> LaneNode
   assert.equal(merged.length, 4);
   const views = merged.map((snapshot) => view(snapshot));
   const rosterHtml = renderToStaticMarkup(
-    <SubagentRoster
-      runs={views}
-      selectedRunId="wf-run-1"
-      onSelect={() => undefined}
-    />,
+    <SubagentRoster runs={views} selectedRunId="wf-run-1" onSelect={() => undefined} />,
   );
 
   assert.match(rosterHtml, /data-subagent-workflow="wf-e2e-1"/u);

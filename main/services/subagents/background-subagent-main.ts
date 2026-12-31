@@ -13,7 +13,10 @@ import { gitInvalidateWorktreeDisplayCache } from "../git.js";
 import { assertManagedWorktreeAdmission } from "../managed-worktree-admission.js";
 import { resolveModelRuntime } from "../model-runtime.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
-import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
+import {
+  createBackgroundSubagentReadinessGate,
+  createBackgroundSubagentRuntimeV2,
+} from "./background-subagent-runtime-core.js";
 import { BackgroundSubagentNotices } from "./background-subagent-notices.js";
 import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
@@ -43,11 +46,9 @@ import {
 } from "./workflow-reuse-core.js";
 import { parseSubagentModelSettings } from "./subagent-model-selection.js";
 import { resolveEffectiveSubagentWatchdogConfig } from "./watchdog/subagent-watchdog-core.js";
-import {
-  cloneSubagentContextMessages,
-  createFreshSubagentContext,
-} from "./forked-context.js";
+import { cloneSubagentContextMessages, createFreshSubagentContext } from "./forked-context.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
 import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
 import { resolveSubagentShellRunnerBinary } from "./subagent-shell-runner-io.js";
@@ -120,9 +121,7 @@ async function resolveLiveResponseModelVerification() {
   const settings = await configStore.getSettings().catch(() => undefined);
   const subagentModels = parseSubagentModelSettings(settings?.subagentModels);
   return {
-    enabled:
-      subagentResponseModelVerifyEnabled() &&
-      subagentModels?.verifyResponseModel !== false,
+    enabled: subagentResponseModelVerifyEnabled() && subagentModels?.verifyResponseModel !== false,
     ...(subagentModels?.modelResponseAliases
       ? { aliases: subagentModels.modelResponseAliases }
       : {}),
@@ -387,7 +386,8 @@ const workflowResumeHandoffs = new WorkflowResumeHandoffs({
   upsertWorkflowRun: (record) => subagentRunStore.upsertWorkflowRun(record),
   deliver: createWorkflowResumeTurnDelivery({
     start: async (post, workflowId) => {
-      const { startWorkflowResumeTurnMain } = await import("../follow-through/notice-delivery-main.js");
+      const { startWorkflowResumeTurnMain } =
+        await import("../follow-through/notice-delivery-main.js");
       return startWorkflowResumeTurnMain(post, workflowId);
     },
     // Follows the run that took the notice, not the chat: a turn that is
@@ -458,48 +458,50 @@ export function installBackgroundSubagentMainControls(): void {
     stopForChat: (scope, runId) => backgroundSubagentMain.stopForChat(scope, runId),
   });
   const worktreeInspector = createWorkflowWorktreeInspector(subagentWorktreeManagerMain);
-  subagentControlMainV2.installWorkflowResumeHandler(async ({ scope, workflowId, ownerDocumentId }) => {
-    const workspace = await configStore.getWorkspace(scope.workspaceId).catch(() => undefined);
-    const expectedBaseGitHeadSha = workspace?.folderPath
-      ? await readGitHeadSha(workspace.folderPath)
-      : undefined;
-    const prepared = await prepareWorkflowResumeV2({
-      store: subagentRunStore,
-      workflowId,
-      targetChatId: scope.chatId,
-      targetWorkspaceId: scope.workspaceId,
-      mode: "explicit_resume",
-      ownerId: ownerDocumentId ?? `chat-${scope.chatId}`,
-      processRegistry: workflowProcessRegistryMain,
-      ...(expectedBaseGitHeadSha !== undefined ? { expectedBaseGitHeadSha } : {}),
-      inspectWorktree: worktreeInspector,
-      resolveLiveAuthority: ({ workflow, chatId, workspaceId }) =>
-        resolveDesktopLiveWorkflowAuthority({ workflow, chatId, workspaceId }),
-    });
-    try {
-      if (prepared.status === "needs_attention") {
-        await surfaceWorkflowNeedsAttention(prepared);
+  subagentControlMainV2.installWorkflowResumeHandler(
+    async ({ scope, workflowId, ownerDocumentId }) => {
+      const workspace = await configStore.getWorkspace(scope.workspaceId).catch(() => undefined);
+      const expectedBaseGitHeadSha = workspace?.folderPath
+        ? await readGitHeadSha(workspace.folderPath)
+        : undefined;
+      const prepared = await prepareWorkflowResumeV2({
+        store: subagentRunStore,
+        workflowId,
+        targetChatId: scope.chatId,
+        targetWorkspaceId: scope.workspaceId,
+        mode: "explicit_resume",
+        ownerId: ownerDocumentId ?? `chat-${scope.chatId}`,
+        processRegistry: workflowProcessRegistryMain,
+        ...(expectedBaseGitHeadSha !== undefined ? { expectedBaseGitHeadSha } : {}),
+        inspectWorktree: worktreeInspector,
+        resolveLiveAuthority: ({ workflow, chatId, workspaceId }) =>
+          resolveDesktopLiveWorkflowAuthority({ workflow, chatId, workspaceId }),
+      });
+      try {
+        if (prepared.status === "needs_attention") {
+          await surfaceWorkflowNeedsAttention(prepared);
+          return {
+            workflowId: prepared.workflow.workflowId,
+            status: "needs_attention" as const,
+            reusedStepsCount: prepared.reusedSteps.size,
+            nextResumeChainDepth: prepared.nextResumeChainDepth,
+            ...(prepared.pendingApprovalReason !== undefined
+              ? { pendingApprovalReason: prepared.pendingApprovalReason }
+              : {}),
+          };
+        }
+        await workflowResumeHandoffs.handOff(prepared, "explicit_resume");
         return {
           workflowId: prepared.workflow.workflowId,
-          status: "needs_attention" as const,
+          status: "resumed" as const,
           reusedStepsCount: prepared.reusedSteps.size,
           nextResumeChainDepth: prepared.nextResumeChainDepth,
-          ...(prepared.pendingApprovalReason !== undefined
-            ? { pendingApprovalReason: prepared.pendingApprovalReason }
-            : {}),
         };
+      } finally {
+        await prepared.releaseClaim().catch(() => undefined);
       }
-      await workflowResumeHandoffs.handOff(prepared, "explicit_resume");
-      return {
-        workflowId: prepared.workflow.workflowId,
-        status: "resumed" as const,
-        reusedStepsCount: prepared.reusedSteps.size,
-        nextResumeChainDepth: prepared.nextResumeChainDepth,
-      };
-    } finally {
-      await prepared.releaseClaim().catch(() => undefined);
-    }
-  });
+    },
+  );
   subagentControlMainV2.installForegroundWorktreeDiscard(async ({ scope, runId, confirmed }) => {
     const existing = (await subagentRunStore.getWithEffectActivity(runId, scope.chatId))?.snapshot;
     if (
@@ -510,7 +512,9 @@ export function installBackgroundSubagentMainControls(): void {
       existing.workspaceId !== scope.workspaceId ||
       !isSubagentRunStateTerminal(existing.state)
     ) {
-      throw new Error("Only terminal foreground subagent runs in this chat can discard a worktree.");
+      throw new Error(
+        "Only terminal foreground subagent runs in this chat can discard a worktree.",
+      );
     }
     const record = await subagentWorktreeManagerMain.getRecord(runId);
     if (!record || record.chatId !== scope.chatId || record.workspaceId !== scope.workspaceId) {
@@ -565,3 +569,31 @@ export function installBackgroundSubagentMainControls(): void {
     }),
   );
 }
+
+const backgroundReadinessGate = createBackgroundSubagentReadinessGate({
+  installControls: installBackgroundSubagentMainControls,
+  initializeStore: () => subagentRunStore.initialize(),
+  reconcileStartup: () => backgroundSubagentMain.reconcileStartup(),
+});
+
+/**
+ * Record that desktop startup has already run `backgroundSubagentMain.reconcileStartup()`,
+ * so subsequent lazy `ensureBackgroundSubagentReady()` calls never interrupt live helpers.
+ */
+export function noteBackgroundSubagentStartupReconciled(): void {
+  backgroundReadinessGate.noteStartupReconciled();
+}
+
+/**
+ * Idempotently install `subagentControlMainV2` handlers, initialize `subagentRunStore`,
+ * and run one-time startup reconciliation when cold boot skipped pre-admission loading.
+ */
+export async function ensureBackgroundSubagentReady(): Promise<void> {
+  await backgroundReadinessGate.ensureReady();
+}
+
+registerLoadedSubsystem("backgroundSubagents", {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentWorktreeManagerMain,
+});

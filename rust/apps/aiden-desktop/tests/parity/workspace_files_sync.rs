@@ -64,7 +64,8 @@ fn write_skill(workspace: &Path) {
     std::fs::write(folder.join("SKILL.md"), skill).unwrap();
 }
 
-/// ts: files the agent touched re-read that workspace's skills for the / menu
+/// ts: files the agent touched re-read that workspace's skills and file index
+/// rust-only: a case main had until v0.75.0, "files the agent touched re-read that workspace's skills for the / menu"
 #[test]
 fn files_the_agent_touched_re_read_that_workspaces_skills_for_the_menu() {
     let h = Harness::new();

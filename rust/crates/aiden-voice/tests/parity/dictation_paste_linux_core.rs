@@ -634,6 +634,7 @@ fn status_reports_session_every_tool_found_and_one_tried_first() {
     );
 }
 
+/// ts: super-v emits the expected paste chords across wtype, dotool, ydotool, and xdotool
 #[test]
 fn super_v_paste_method_drives_wtype_logo_ydotool_raw_and_wl_copy_command() {
     use aiden_voice::paste_linux::wl_copy_command;

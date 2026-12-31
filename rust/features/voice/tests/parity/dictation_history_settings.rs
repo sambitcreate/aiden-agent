@@ -204,7 +204,7 @@ fn history_controls_hide_the_recording_and_list_rows_while_history_is_off() {
     assert!(has_text(&h, "New dictations aren’t saved"));
 }
 
-/// rust-only: Keep recordings states what each option keeps in its visible line
+/// ts: Keep recordings states what each option keeps in its visible line
 #[test]
 fn keep_recordings_states_what_each_option_keeps_in_its_visible_line() {
     let mut host = Host::default();

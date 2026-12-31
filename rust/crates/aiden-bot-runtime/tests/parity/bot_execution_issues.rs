@@ -356,7 +356,7 @@ fn open_settings(section: &str) -> BotIssueAction {
     BotIssueAction::OpenSettings { section: section.to_owned() }
 }
 
-/// main: providerError surfaces auth/model failures as actionable issues and notifies other errors
+/// ts: providerError surfaces auth/model failures as actionable issues and notifies other errors
 #[tokio::test]
 async fn provider_error_surfaces_auth_and_model_failures_as_actionable_issues_and_notifies_other_errors() {
     let (inputs, resolved) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));

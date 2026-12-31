@@ -141,7 +141,7 @@ async fn stored_keys_use_authenticated_file_encryption_and_separate_names() {
     assert_eq!(credentials.read("ts-fixture").await.unwrap().as_deref(), Some("ts-compat-secret"));
 }
 
-/// ts: the retired insights keys and caches are deleted, other keys stay, and a second run is harmless
+/// ts: retired insights and Telegram keys and files are deleted, other keys stay, and a second run is harmless
 #[tokio::test]
 async fn retired_insights_keys_and_caches_deleted_other_keys_stay() {
     let dir = temp_dir();
@@ -517,7 +517,7 @@ async fn app_controls_follow_the_policy_and_mend_a_search_file_with_enabled_alon
     assert!(skills["disabledReason"].as_str().unwrap().contains("desktop app"), "{skills}");
 }
 
-/// ts: native settings keep install telemetry off and persist one installation identity on demand
+/// ts: native settings keep upstream analytics off and persist one installation identity on demand
 #[tokio::test]
 async fn native_settings_keep_install_telemetry_off_and_persist_device_id() {
     let dir = temp_dir();

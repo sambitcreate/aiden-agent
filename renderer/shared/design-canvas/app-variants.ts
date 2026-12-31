@@ -15,7 +15,12 @@ import {
   refitGroups,
   type PlaceFrameInput,
 } from "./placement.js";
-import { DESIGN_CANVAS_LIMITS, isDesignContainer, type DesignCanvas, type DesignFrame } from "./schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  isDesignContainer,
+  type DesignCanvas,
+  type DesignFrame,
+} from "./schema.js";
 
 /** A group made around an original and its first variant starts at the canvas's default group box, then fits them. */
 const VARIANT_GROUP_BOX = { w: 640, h: 400 } as const;
@@ -40,7 +45,10 @@ export type AppVariantRefusal = "locked" | "locked-group" | "page-full" | "canva
 /** The frame a variant set hangs off: the app frame `frame.variantOf` names on its page, or `frame` itself. */
 export function variantRootOf(doc: DesignCanvas, frame: DesignFrame): DesignFrame {
   if (frame.variantOf === undefined) return frame;
-  const root = doc.frames.find((entry) => entry.id === frame.variantOf && entry.kind === "app" && entry.pageId === frame.pageId);
+  const root = doc.frames.find(
+    (entry) =>
+      entry.id === frame.variantOf && entry.kind === "app" && entry.pageId === frame.pageId,
+  );
   return root ?? frame;
 }
 
@@ -58,16 +66,29 @@ export function placeAppVariant(
   if (original.locked) return { error: "locked" };
   const pageId = original.pageId;
   const group = original.groupId
-    ? doc.frames.find((entry) => entry.id === original.groupId && isDesignContainer(entry.kind) && entry.pageId === pageId)
+    ? doc.frames.find(
+        (entry) =>
+          entry.id === original.groupId && isDesignContainer(entry.kind) && entry.pageId === pageId,
+      )
     : undefined;
   if (group?.locked) return { error: "locked-group" };
   // The new group counts too, or the store would drop it on save.
   const adding = group ? 1 : 2;
-  if (doc.frames.filter((entry) => entry.pageId === pageId).length + adding > DESIGN_CANVAS_LIMITS.framesPerPage) return { error: "page-full" };
+  if (
+    doc.frames.filter((entry) => entry.pageId === pageId).length + adding >
+    DESIGN_CANVAS_LIMITS.framesPerPage
+  )
+    return { error: "page-full" };
   if (doc.frames.length + adding > DESIGN_CANVAS_LIMITS.frames) return { error: "canvas-full" };
 
-  const set = doc.frames.filter((entry) => entry.pageId === pageId && (entry.id === original.id || entry.variantOf === original.id));
-  const at = { x: Math.max(...set.map((entry) => entry.x + entry.w)) + DESIGN_FRAME_GAP, y: original.y };
+  const set = doc.frames.filter(
+    (entry) =>
+      entry.pageId === pageId && (entry.id === original.id || entry.variantOf === original.id),
+  );
+  const at = {
+    x: Math.max(...set.map((entry) => entry.x + entry.w)) + DESIGN_FRAME_GAP,
+    y: original.y,
+  };
   const frame: PlaceFrameInput = {
     kind: "app",
     title: input.title,
@@ -94,7 +115,9 @@ export function placeAppVariant(
       {
         ...next,
         frames: [
-          ...next.frames.map((entry) => (members.has(entry.id) ? { ...entry, groupId: input.groupId } : entry)),
+          ...next.frames.map((entry) =>
+            members.has(entry.id) ? { ...entry, groupId: input.groupId } : entry,
+          ),
           {
             id: input.groupId,
             kind: "group",
@@ -135,25 +158,38 @@ export function joinAppVariant(
   input: { groupId: string; createdBy: "aiden" | "person" },
 ): { doc: DesignCanvas; joined: boolean } | { error: AppVariantRefusal | "not-found" | "person" } {
   const frame = doc.frames.find((entry) => entry.id === frameId);
-  if (!frame || frame.kind !== "app" || frame.pageId !== original.pageId) return { error: "not-found" };
+  if (!frame || frame.kind !== "app" || frame.pageId !== original.pageId)
+    return { error: "not-found" };
   if (frame.id === original.id || frame.variantOf === original.id) return { doc, joined: false };
   if (frame.createdBy === "person") return { error: "person" };
   if (original.locked || frame.locked) return { error: "locked" };
   const pageId = original.pageId;
   const group = original.groupId
-    ? doc.frames.find((entry) => entry.id === original.groupId && isDesignContainer(entry.kind) && entry.pageId === pageId)
+    ? doc.frames.find(
+        (entry) =>
+          entry.id === original.groupId && isDesignContainer(entry.kind) && entry.pageId === pageId,
+      )
     : undefined;
   if (group?.locked) return { error: "locked-group" };
   const left =
-    frame.groupId !== undefined && frame.groupId !== group?.id ? doc.frames.find((entry) => entry.id === frame.groupId) : undefined;
+    frame.groupId !== undefined && frame.groupId !== group?.id
+      ? doc.frames.find((entry) => entry.id === frame.groupId)
+      : undefined;
   if (left?.locked) return { error: "locked-group" };
   // The frame exists already; only a new group needs room.
   const adding = group ? 0 : 1;
-  if (doc.frames.filter((entry) => entry.pageId === pageId).length + adding > DESIGN_CANVAS_LIMITS.framesPerPage) return { error: "page-full" };
+  if (
+    doc.frames.filter((entry) => entry.pageId === pageId).length + adding >
+    DESIGN_CANVAS_LIMITS.framesPerPage
+  )
+    return { error: "page-full" };
   if (doc.frames.length + adding > DESIGN_CANVAS_LIMITS.frames) return { error: "canvas-full" };
 
   const set = doc.frames.filter(
-    (entry) => entry.id !== frame.id && entry.pageId === pageId && (entry.id === original.id || entry.variantOf === original.id),
+    (entry) =>
+      entry.id !== frame.id &&
+      entry.pageId === pageId &&
+      (entry.id === original.id || entry.variantOf === original.id),
   );
   const x = clampCoord(Math.max(...set.map((entry) => entry.x + entry.w)) + DESIGN_FRAME_GAP);
   const y = clampCoord(original.y);
@@ -176,7 +212,9 @@ export function joinAppVariant(
     next = {
       ...next,
       frames: [
-        ...next.frames.map((entry) => (entry.id === original.id ? { ...entry, groupId: input.groupId } : entry)),
+        ...next.frames.map((entry) =>
+          entry.id === original.id ? { ...entry, groupId: input.groupId } : entry,
+        ),
         {
           id: input.groupId,
           kind: "group",

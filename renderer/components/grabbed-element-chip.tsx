@@ -13,7 +13,9 @@ import { cn } from "../lib/ui-utils";
 import { returnFocus } from "../lib/focus-return";
 import { useCollapsibleBody } from "../lib/use-collapsible-body";
 import { inlineImageSource } from "./message-attachments";
-import { Badge, Button, Popover, PopoverContent, Text, toast } from "./ui";
+import { Badge, Button, Text } from "./ui-core";
+import { Popover, PopoverContent } from "./ui-overlays";
+import { toast } from "./ui-toast";
 
 /** Hover preview timing: rest before opening and grace before closing. */
 export const GRAB_POPOVER_OPEN_DELAY_MS = 250;
@@ -70,7 +72,10 @@ function buildDetailRows(
       id: "source",
       label: "Source",
       content: (
-        <span className="block select-text break-all font-mono text-mini text-primary" title={formatted}>
+        <span
+          className="block select-text break-all font-mono text-mini text-primary"
+          title={formatted}
+        >
           {formatted}
         </span>
       ),
@@ -134,7 +139,10 @@ function buildDetailRows(
       content: (
         <span className="block select-text break-all font-mono text-mini text-secondary">
           {entries
-            .map(([key, value]) => `${key}=${typeof value === "string" ? JSON.stringify(value) : String(value)}`)
+            .map(
+              ([key, value]) =>
+                `${key}=${typeof value === "string" ? JSON.stringify(value) : String(value)}`,
+            )
             .join(", ")}
         </span>
       ),
@@ -142,7 +150,9 @@ function buildDetailRows(
   }
 
   if (element.computedStyles && Object.keys(element.computedStyles).length > 0) {
-    const entries = Object.entries(element.computedStyles).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const entries = Object.entries(element.computedStyles).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
     rows.push({
       id: "styles",
       label: "Styles",
@@ -312,7 +322,10 @@ export function GrabbedElementChip({
     }
   }, [element, pinPopover]);
 
-  const componentHierarchy = React.useMemo(() => formatGrabbedComponentHierarchy(element), [element]);
+  const componentHierarchy = React.useMemo(
+    () => formatGrabbedComponentHierarchy(element),
+    [element],
+  );
   const detailRows = React.useMemo(
     () => buildDetailRows(element, Boolean(componentHierarchy)),
     [componentHierarchy, element],
@@ -419,7 +432,11 @@ export function GrabbedElementChip({
             onClick={() => void handleCopyContext()}
             className="size-7 text-tertiary hover:text-primary"
           >
-            {copied ? <Check aria-hidden="true" className="size-3.5 text-status-green" /> : <Copy aria-hidden="true" className="size-3.5" />}
+            {copied ? (
+              <Check aria-hidden="true" className="size-3.5 text-status-green" />
+            ) : (
+              <Copy aria-hidden="true" className="size-3.5" />
+            )}
           </Button>
         </div>
 
@@ -451,7 +468,10 @@ export function GrabbedElementChip({
           {componentHierarchy ? (
             <>
               <dt className="text-tertiary">Component</dt>
-              <dd className="min-w-0 break-words font-mono text-secondary" title={componentHierarchy}>
+              <dd
+                className="min-w-0 break-words font-mono text-secondary"
+                title={componentHierarchy}
+              >
                 {componentHierarchy}
               </dd>
             </>
@@ -527,7 +547,6 @@ export interface GrabbedElementChipsProps {
   disabled?: boolean;
   onRemove?: (elementId: string) => void;
   textOnlyModel?: boolean;
-  className?: string;
 }
 
 export function GrabbedElementChips({
@@ -537,11 +556,10 @@ export function GrabbedElementChips({
   disabled = false,
   onRemove,
   textOnlyModel = false,
-  className,
 }: GrabbedElementChipsProps) {
   if (elements.length === 0) return null;
   return (
-    <div className={cn(mode === "composer" && "mb-1.5 px-1.5", className)}>
+    <div className={cn(mode === "composer" && "mb-1.5 px-1.5")}>
       <ul
         aria-label={mode === "composer" ? "Selected browser elements" : "Included browser elements"}
         className={cn("flex flex-wrap gap-1.5", mode === "transcript" && "justify-end")}
@@ -559,10 +577,7 @@ export function GrabbedElementChips({
         ))}
       </ul>
       {mode === "composer" && textOnlyModel ? (
-        <p
-          data-grabbed-elements-text-only-hint=""
-          className="mt-1 px-0.5 text-mini text-tertiary"
-        >
+        <p data-grabbed-elements-text-only-hint="" className="mt-1 px-0.5 text-mini text-tertiary">
           Text context only for this model
         </p>
       ) : null}

@@ -1,5 +1,7 @@
 //! `MessageAttachments` (`renderer/components/message-attachments.tsx`): images inline, other
 //! files as cards; a visual's snapshot never shows beside the visual it stands for.
+//!
+//! port-of: renderer/components/outcome-shelf.test.tsx
 
 use aiden_chats::image_dimensions::image_pixel_size;
 use aiden_markdown::MarkdownTheme;
@@ -813,6 +815,7 @@ mod tests {
         );
     }
 
+    /// ts: clicking an image thumbnail in OutcomeShelf opens the carousel lightbox
     #[test]
     fn multi_image_lightbox_carousel_steps_with_buttons_and_arrows_and_deduplicates() {
         let mut host = FakeHost::new(

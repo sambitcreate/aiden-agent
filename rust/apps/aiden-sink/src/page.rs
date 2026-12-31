@@ -178,6 +178,7 @@ pub const COVERS: &[(&str, &[&str])] = &[
             "settings::field_with",
             "settings::field_row_button",
             "settings::settings_disclosure",
+            "settings_subpage::SettingsSubpage",
             "text::heading",
             "text::glyph",
         ],

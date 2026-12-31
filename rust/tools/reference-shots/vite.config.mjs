@@ -31,11 +31,26 @@ function referenceStoryPage() {
   };
 }
 
+// The app's stylesheet leaves the component sink's own classes out (`@source not` since v0.75.0), so
+// the page's grids would fall apart. The captures show that page, so they keep the classes.
+function componentSinkClasses() {
+  const rule = '@source not "./component-sink/**/*";';
+  return {
+    name: "aiden-component-sink-classes",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.split("?")[0].endsWith("/renderer/styles.css")) return null;
+      if (!code.includes(rule)) throw new Error("renderer/styles.css no longer has the component-sink source rule");
+      return code.replace(rule, "");
+    },
+  };
+}
+
 export function referenceShotsConfig(root) {
   return {
     root,
     configFile: false,
-    plugins: [react(), tailwindcss(), referenceStoryPage()],
+    plugins: [react(), componentSinkClasses(), tailwindcss(), referenceStoryPage()],
     define: { __APP_DISPLAY_NAME__: JSON.stringify("Aiden Agent Dev") },
     logLevel: "warn",
     clearScreen: false,

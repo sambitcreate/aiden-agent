@@ -75,7 +75,10 @@ export interface SidebarChatSummary {
   lastActivityAt?: number;
 }
 
-export interface SidebarProjectGroup<P extends SidebarProjectSummary, C extends SidebarChatSummary> {
+export interface SidebarProjectGroup<
+  P extends SidebarProjectSummary,
+  C extends SidebarChatSummary,
+> {
   project: P;
   chats: C[];
   /** Newest of the project's own and its chats' activity, or null when undated. */
@@ -88,7 +91,10 @@ export interface SidebarChatSection<C extends SidebarChatSummary> {
   chats: C[];
 }
 
-export interface SidebarOrganizeInput<P extends SidebarProjectSummary, C extends SidebarChatSummary> {
+export interface SidebarOrganizeInput<
+  P extends SidebarProjectSummary,
+  C extends SidebarChatSummary,
+> {
   projects: readonly P[];
   chats: readonly C[];
   search: string;
@@ -99,9 +105,14 @@ export interface SidebarOrganizeInput<P extends SidebarProjectSummary, C extends
   projectOrder: readonly string[];
   /** Clock for the Recent view's day buckets. */
   now: number;
+  /** Skip building workspace groups/order when only Inbox or Recent sections are needed. */
+  includeProjectGroups?: boolean;
 }
 
-export interface SidebarOrganization<P extends SidebarProjectSummary, C extends SidebarChatSummary> {
+export interface SidebarOrganization<
+  P extends SidebarProjectSummary,
+  C extends SidebarChatSummary,
+> {
   /** Project groups in display order, filtered by search. */
   projectGroups: SidebarProjectGroup<P, C>[];
   /** Every supplied project key in display order, ignoring search. */
@@ -213,6 +224,11 @@ function applyManualOrder<T extends { key: string }>(
 export function organizeSidebar<P extends SidebarProjectSummary, C extends SidebarChatSummary>(
   input: SidebarOrganizeInput<P, C>,
 ): SidebarOrganization<P, C> {
+  const includeProjectGroups = input.includeProjectGroups ?? true;
+  if (!includeProjectGroups && input.view === "inbox") {
+    return { projectGroups: [], projectOrder: [], chatSections: [] };
+  }
+
   const query = input.search.trim().toLocaleLowerCase();
   const projectByKey = new Map(input.projects.map((project) => [project.key, project]));
   const projectMatches = (project: P) =>
@@ -220,6 +236,21 @@ export function organizeSidebar<P extends SidebarProjectSummary, C extends Sideb
   const titleMatches = (chat: C) => chat.title.toLocaleLowerCase().includes(query);
 
   const admitted = input.chats.filter((chat) => projectByKey.has(chat.projectKey));
+
+  let chatSections: SidebarChatSection<C>[] = [];
+  if (input.view === "recent") {
+    const visible = admitted.filter(
+      (chat) => !query || titleMatches(chat) || projectMatches(projectByKey.get(chat.projectKey)!),
+    );
+    chatSections = bySections([...visible].sort(chatComparator(input.chatSort)), (chat) => {
+      const label = recentBucketLabel(chatTime(chat, input.chatSort), input.now);
+      return { id: label, label };
+    });
+    if (!includeProjectGroups) {
+      return { projectGroups: [], projectOrder: [], chatSections };
+    }
+  }
+
   const chatsByProject = new Map<string, C[]>();
   for (const chat of [...admitted].sort(chatComparator(input.chatSort))) {
     const owned = chatsByProject.get(chat.projectKey) ?? [];
@@ -240,14 +271,17 @@ export function organizeSidebar<P extends SidebarProjectSummary, C extends Sideb
     left.project.name.localeCompare(right.project.name) ||
     compareKeys(left.project.key, right.project.key);
   const byActivity = [...allGroups].sort(
-    (left, right) => compareNewest(left.lastActivityAt, right.lastActivityAt) || byName(left, right),
+    (left, right) =>
+      compareNewest(left.lastActivityAt, right.lastActivityAt) || byName(left, right),
   );
   const ordered =
     input.projectSort === "created"
       ? [...allGroups].sort(
           (left, right) =>
-            compareNewest(usableTime(left.project.createdAt), usableTime(right.project.createdAt)) ||
-            byName(left, right),
+            compareNewest(
+              usableTime(left.project.createdAt),
+              usableTime(right.project.createdAt),
+            ) || byName(left, right),
         )
       : input.projectSort === "manual"
         ? applyManualOrder(
@@ -263,17 +297,6 @@ export function organizeSidebar<P extends SidebarProjectSummary, C extends Sideb
         return chats.length > 0 ? [{ ...group, chats }] : [];
       })
     : ordered;
-
-  let chatSections: SidebarChatSection<C>[] = [];
-  if (input.view === "recent") {
-    const visible = admitted.filter(
-      (chat) => !query || titleMatches(chat) || projectMatches(projectByKey.get(chat.projectKey)!),
-    );
-    chatSections = bySections([...visible].sort(chatComparator(input.chatSort)), (chat) => {
-      const label = recentBucketLabel(chatTime(chat, input.chatSort), input.now);
-      return { id: label, label };
-    });
-  }
 
   return {
     projectGroups,
@@ -320,7 +343,10 @@ export function latestProjectChat<P extends SidebarProjectSummary, C extends Sid
  * Chat rows exactly as the active view displays them, section by section, so
  * jump shortcuts and previous/next navigation follow what is on screen.
  */
-export function displayedSidebarChats<P extends SidebarProjectSummary, C extends SidebarChatSummary>(
+export function displayedSidebarChats<
+  P extends SidebarProjectSummary,
+  C extends SidebarChatSummary,
+>(
   organization: SidebarOrganization<P, C>,
   view: SidebarView,
   options: SidebarDisplayOptions<P>,
@@ -333,11 +359,7 @@ export function displayedSidebarChats<P extends SidebarProjectSummary, C extends
   ];
 }
 
-export function canMoveProjectKey(
-  order: readonly string[],
-  key: string,
-  offset: -1 | 1,
-): boolean {
+export function canMoveProjectKey(order: readonly string[], key: string, offset: -1 | 1): boolean {
   const index = order.indexOf(key);
   return index >= 0 && index + offset >= 0 && index + offset < order.length;
 }
@@ -486,7 +508,9 @@ export function parseSidebarPreferences(
         ? record.workingShelfCollapsed
         : DEFAULT_SIDEBAR_PREFERENCES.workingShelfCollapsed,
     dockBadge:
-      typeof record.dockBadge === "boolean" ? record.dockBadge : DEFAULT_SIDEBAR_PREFERENCES.dockBadge,
+      typeof record.dockBadge === "boolean"
+        ? record.dockBadge
+        : DEFAULT_SIDEBAR_PREFERENCES.dockBadge,
   };
 }
 

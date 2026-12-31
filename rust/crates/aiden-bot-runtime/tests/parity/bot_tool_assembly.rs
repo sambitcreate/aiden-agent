@@ -3170,7 +3170,7 @@ mod full_assembly {
         assert_eq!(card.action, "Book a flight");
     }
 
-    /// ts: on a routine or Telegram turn a rule never waits: it blocks with what the person needs to do
+    /// ts: on an unattended turn a rule never waits: it blocks with what the person needs to do
     #[tokio::test]
     async fn on_a_routine_or_telegram_turn_a_rule_never_waits_it_blocks_with_what_the_person_needs_to_do() {
         let cases = [
@@ -3263,7 +3263,7 @@ mod full_assembly {
         }
     }
 
-    /// ts: routines going ahead never lowers a hand-off, Computer Use on the person's Mac, a chat or a Telegram turn
+    /// ts: routines going ahead never lowers a hand-off, Computer Use on the person's Mac, a chat or a retired-channel input
     #[tokio::test]
     async fn routines_going_ahead_never_lowers_a_hand_off_computer_use_on_the_mac_a_chat_or_a_telegram_turn() {
         // A Hand off to me rule still blocks with what the person needs to do.

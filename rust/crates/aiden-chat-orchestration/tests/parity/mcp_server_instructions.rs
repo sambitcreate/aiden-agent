@@ -423,7 +423,7 @@ fn a_turn_without_mcp_servers_appends_nothing() {
     assert_eq!(refresher.apply(context.clone()), context);
 }
 
-// rust-only: main's "MCP server instructions redact static and registered opaque secrets while preserving JSON framing and tags"
+/// ts: MCP server instructions redact static and registered opaque secrets while preserving JSON framing and tags
 #[test]
 fn mcp_server_instructions_redact_static_and_registered_opaque_secrets_while_preserving_json_framing_and_tags() {
     let opaque = "opaque-mcp-guidance-secret-4242";
