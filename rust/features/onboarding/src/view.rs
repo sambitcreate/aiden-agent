@@ -60,6 +60,9 @@ pub mod copy {
     pub const CHECK_SERVER: &str = "Check server";
     pub const CHECKING_SERVER: &str = "Checking…";
     pub const OPEN_SIGN_IN_PAGE: &str = "Open sign-in page";
+    /// `OnboardingOpenAiLogin`.
+    pub const OPENAI_SIGN_IN_DISCLOSURE: &str = "Connect your ChatGPT subscription. Sign-in shares a random installation ID with OpenAI, never your chats or workspace details.";
+    pub const OPENAI_SIGN_IN: &str = "Sign in with OpenAI";
     pub const SUBMIT: &str = "Submit";
     pub const SUBMITTING: &str = "Submitting…";
     pub const NEXT_BLOCKED_CHOOSE_PROVIDER: &str = "Choose a model connection to continue.";
@@ -186,6 +189,7 @@ pub const HOSTED_API_KEY_INPUT_KEY: &str = "onboarding-api-key";
 pub const VALIDATE_KEY_BUTTON_KEY: &str = "onboarding-validate-key";
 pub const SERVER_URL_INPUT_KEY: &str = "onboarding-server-url";
 pub const CHECK_SERVER_BUTTON_KEY: &str = "onboarding-check-server";
+pub const CHATGPT_SIGN_IN_KEY: &str = "onboarding-chatgpt-sign-in";
 pub const INLINE_AUTH_INPUT_KEY: &str = "onboarding-inline-auth-input";
 pub const INLINE_AUTH_SUBMIT_KEY: &str = "onboarding-inline-auth-submit";
 pub const APPEARANCE_MODE_GROUP_KEY: &str = "onboarding-appearance-mode";

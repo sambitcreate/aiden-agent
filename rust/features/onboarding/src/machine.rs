@@ -176,23 +176,21 @@ pub fn selected_builtin_provider<H: OnboardingHost>(host: &H) -> Option<Provider
     }
 }
 
-/// Finds a ready ChatGPT / OpenAI sign-in connection (`openai-codex` or signed-in `openai`).
+/// Finds the connection the ChatGPT card goes on with (`onboardingChatGptSelection`): the current
+/// OpenAI one, and an older ChatGPT / Codex sign-in only when OpenAI has no model to chat with.
 pub fn chatgpt_ready_provider<H: OnboardingHost>(host: &H) -> Option<(Provider, String)> {
     let ProvidersState::Ready(list) = host.onboarding_providers() else {
         return None;
     };
-    if let Some(codex) = list.iter().find(|p| p.id == "openai-codex")
-        && let Some(model) = host.available_chat_model(codex)
-    {
-        return Some((codex.clone(), model));
-    }
-    if let Some(openai) = list.iter().find(|p| p.id == "openai" && p.is_builtin == Some(true))
-        && (openai.has_key || openai.can_logout == Some(true))
-        && let Some(model) = host.available_chat_model(openai)
-    {
-        return Some((openai.clone(), model));
-    }
-    None
+    let openai = list
+        .iter()
+        .find(|p| p.id == "openai" && p.is_builtin == Some(true))
+        .filter(|openai| openai.has_key || openai.can_logout == Some(true));
+    let codex = list.iter().find(|p| p.id == "openai-codex");
+    openai
+        .into_iter()
+        .chain(codex)
+        .find_map(|provider| host.available_chat_model(provider).map(|model| (provider.clone(), model)))
 }
 
 /// Non-reversible 64-bit FNV-1a fingerprint used to detect edits to an inline API key without

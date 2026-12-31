@@ -1,6 +1,7 @@
 //! port-of: main/services/acp/prompt.test.ts
 
-use aiden_acp::prompt::{BuildPromptInput, build_prompt, conversation_messages, messages_fingerprint};
+use aiden_acp::errors::AcpHarnessError;
+use aiden_acp::prompt::{BuildPromptInput, BuiltPrompt, build_prompt, conversation_messages, messages_fingerprint};
 use aiden_acp::protocol::{ContentBlock, PromptCapabilities};
 use aiden_pi_ai::{
     AssistantMessage, Content, ImageContent, Message, MessageContent, StopReason, SystemMessage, TextContent,
@@ -240,4 +241,99 @@ fn fingerprints_ignore_timestamps_and_thinking_but_change_with_content() {
     }
     assert_eq!(messages_fingerprint(&[base_asst]), messages_fingerprint(&[with_thinking]));
     assert_ne!(messages_fingerprint(&a), messages_fingerprint(&[user_message("different")]));
+}
+
+const NOTE: &str = "<turn_note>\nThe user invoked /visualize for this message.\n</turn_note>";
+
+fn text(value: &str) -> ContentBlock {
+    ContentBlock::Text { text: value.into() }
+}
+
+fn user_at(content: MessageContent, timestamp: f64) -> Message {
+    Message::User(UserMessage { content, timestamp })
+}
+
+fn said_at(value: &str, timestamp: f64) -> Message {
+    user_at(MessageContent::Text(value.into()), timestamp)
+}
+
+fn build(messages: Vec<Message>, fresh: bool, unseen_start: usize, capabilities: PromptCapabilities) -> BuiltPrompt {
+    try_build(messages, fresh, unseen_start, capabilities).unwrap()
+}
+
+fn try_build(
+    messages: Vec<Message>,
+    fresh: bool,
+    unseen_start: usize,
+    capabilities: PromptCapabilities,
+) -> Result<BuiltPrompt, AcpHarnessError> {
+    build_prompt(&BuildPromptInput {
+        context: &make_transcript(messages, None, Vec::new()),
+        fresh,
+        unseen_start,
+        host_instructions: None,
+        capabilities,
+        reconstruction_chars: None,
+    })
+}
+
+/// ts: a note Aiden adds after the person's message travels with it as the new input, not as history
+#[test]
+fn a_note_aiden_adds_after_the_persons_message_travels_with_it_as_the_new_input_not_as_history() {
+    let fresh = build(
+        vec![
+            said_at("first", 1.0),
+            assistant_msg("reply", "openai"),
+            said_at("never answered", 5.0),
+            said_at("chart it", 9.0),
+            said_at(NOTE, 9.0),
+        ],
+        true,
+        0,
+        caps(),
+    );
+    let history = resource_text(&fresh.prompt[0]);
+    assert!(history.contains("## User\nfirst"));
+    // An earlier message that never got a reply stays history.
+    assert!(history.contains("## User\nnever answered"));
+    assert!(!history.contains("chart it"));
+    assert_eq!(fresh.prompt[1..], [text("chart it"), text(NOTE)]);
+
+    let warm = build(
+        vec![said_at("first", 1.0), assistant_msg("reply", "fake"), said_at("chart it", 9.0), said_at(NOTE, 9.0)],
+        false,
+        2,
+        caps(),
+    );
+    assert_eq!(warm.prompt, [text("chart it"), text(NOTE)]);
+}
+
+/// rust-only: a chat's first message with a note is not told as a summary of earlier messages, and its
+/// pictures go along or are refused aloud.
+#[test]
+fn a_first_message_with_a_note_keeps_its_pictures_and_starts_no_summary() {
+    let picture = Content::Image(ImageContent { data: "aW1n".into(), mime_type: "image/png".into() });
+    let said = Content::Text(TextContent { text: "what is this".into(), text_signature: None });
+    let messages =
+        vec![user_at(MessageContent::Blocks(vec![said, picture]), 9.0), said_at("state", 9.0), said_at(NOTE, 9.0)];
+    let first = build(messages.clone(), true, 0, caps());
+    assert!(!first.reconstructed);
+    assert_eq!(
+        first.prompt,
+        [
+            ContentBlock::Image { data: "aW1n".into(), mime_type: "image/png".into() },
+            text("what is this"),
+            text("state"),
+            text(NOTE)
+        ]
+    );
+    let blind = PromptCapabilities { image: false, ..caps() };
+    assert!(try_build(messages, true, 0, blind).unwrap_err().to_string().contains("does not accept images"));
+}
+
+/// rust-only: a session that already saw the start of the run gets only what came after it.
+#[test]
+fn a_warm_session_is_not_told_again_what_it_saw_of_the_same_run() {
+    let messages = vec![said_at("chart it", 9.0), said_at("seen", 9.0), said_at(NOTE, 9.0)];
+    assert_eq!(build(messages, false, 2, caps()).prompt, [text(NOTE)]);
 }
