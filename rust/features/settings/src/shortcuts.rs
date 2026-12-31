@@ -479,6 +479,7 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
     if overridden {
         controls = controls.child(
             Button::new(reset_key(id), copy::RESET)
+                .aria_label(format!("Reset shortcut for {}", command.title))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::ROTATE_CCW)

@@ -274,3 +274,45 @@ fn workspace_settings_dialog_memory_switch_and_open_memory_settings() {
     app.wait_until("Settings again", |a| a.role("navigation", "Settings").is_some());
     assert!(app.button("Back to app").is_some());
 }
+
+/// rust-only: workspace-settings-dialog.tsx:990 (a row's link names its connector)
+#[test]
+fn a_connector_settings_decided_links_to_settings_by_name() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.resize((1280.0, 800.0));
+    app.finish_lm_studio_onboarding();
+    let server = json!({
+        "id": "mcp-files",
+        "name": "Files",
+        "transport": "stdio",
+        "command": "/usr/bin/true",
+        "args": [],
+        "enabled": false
+    });
+    app.state()
+        .services
+        .stores
+        .portable
+        .update(
+            |doc| {
+                if let Some(object) = doc.as_object_mut() {
+                    object.insert("mcpServers", Value::Array(vec![server]));
+                }
+                Ok(())
+            },
+            &|| true,
+            None,
+        )
+        .expect("save mcpServers");
+
+    app.click_button("Actions for Aiden E2E workspace");
+    app.pump();
+    app.click_role("menuitem", "Workspace settings\u{2026}");
+    app.wait_until("Workspace settings dialog", |a| a.role("dialog", "Workspace settings").is_some());
+    app.click_role("tab", "Connectors");
+    app.wait_until("the link that names its connector", |a| a.role("button", "Change Files in Settings").is_some());
+    app.click_button("Change Files in Settings");
+    app.wait_until("Settings \u{2192} Connectors", |a| {
+        a.h.by_key(WS_SETTINGS_DIALOG_KEY).is_none() && a.role("heading", "Connectors").is_some()
+    });
+}

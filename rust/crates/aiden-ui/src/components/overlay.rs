@@ -5,8 +5,12 @@
 //! [`PopoverState`]); `sync` joins or leaves the app's [`LayerStack`] so custom layers know what
 //! covers them. Escape reaches overlays first ([`route_escape`]), then uncovered custom layers.
 
+mod confirm;
 mod menu_item;
 
+pub use confirm::{
+    CONFIRM_FALLBACK_ERROR, SubmitOnEnter, confirm_error_key, confirm_reason_key, dialog_footer_explained,
+};
 pub use menu_item::{MenuItem, MenuTone, color_swatch};
 
 use std::cell::RefCell;
@@ -105,6 +109,8 @@ pub struct DialogState {
     pub busy: bool,
     /// `allowCancelWhileBusy`.
     pub allow_cancel_while_busy: bool,
+    /// What the confirm action failed with (`useConfirmGuard`'s `confirmError`).
+    pub error: Option<String>,
     /// The opener's key, for focus return.
     pub opener: Option<String>,
     /// Where focus goes instead of the opener (`renderer/lib/focus-return.ts`'s fallbacks).
@@ -128,6 +134,7 @@ impl DialogState {
     /// Opens over `layers`, remembering the opener.
     pub fn open(&mut self, layers: &mut LayerStack, opener: Option<&str>) {
         self.open = true;
+        self.error = None;
         self.opener = opener.map(str::to_owned);
         self.sync(layers);
     }
@@ -135,6 +142,7 @@ impl DialogState {
     /// Closes (the caller returns focus through `focus_return`).
     pub fn close(&mut self, layers: &mut LayerStack) {
         self.open = false;
+        self.error = None;
         self.sync(layers);
     }
 
@@ -585,9 +593,42 @@ pub fn dialog<S: 'static>(
     dialog_with_icon(None, frame, state, body, footer, dismiss, m, p, t)
 }
 
+/// [`dialog`] with `submitOnEnter`: `submit` is `None` while the confirm button is off.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn dialog_submitting<S: 'static>(
+    submit: Option<SubmitOnEnter<S>>,
+    mark: Option<El>,
+    frame: DialogFrame<'_>,
+    state: &DialogState,
+    body: El,
+    footer: Option<El>,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    dialog_with(submit, mark, frame, state, body, footer, dismiss, m, p, t)
+}
+
 /// [`dialog`] with a service's mark before the title (`flex items-center gap-2.5`).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn dialog_with_icon<S: 'static>(
+    mark: Option<El>,
+    frame: DialogFrame<'_>,
+    state: &DialogState,
+    body: El,
+    footer: Option<El>,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    dialog_with(None, mark, frame, state, body, footer, dismiss, m, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+fn dialog_with<S: 'static>(
+    submit: Option<SubmitOnEnter<S>>,
     mark: Option<El>,
     frame: DialogFrame<'_>,
     state: &DialogState,
@@ -611,6 +652,7 @@ pub fn dialog_with_icon<S: 'static>(
         .key(key.to_owned())
         .role("dialog")
         .label(title.to_owned())
+        .busy(state.busy)
         .w(size.width(viewport.0))
         .radius(RADII.dialog)
         .fill(p.popover)
@@ -655,6 +697,12 @@ pub fn dialog_with_icon<S: 'static>(
         scroller = scroller.grow(1.0);
     }
     content = content.child(scroller.child(body));
+    if let Some(submit) = submit {
+        content = submit.attach(content);
+    }
+    if let Some(error) = confirm::confirm_error(key, state, p, t) {
+        content = content.child(error);
+    }
     if let Some(f) = footer {
         content = content.child(row().mt(20.0).gap(8.0).justify_end().child(f));
     }
@@ -783,6 +831,9 @@ fn alert_dialog_with<S: 'static>(
                 .child(body),
         );
     }
+    if let Some(error) = confirm::confirm_error(key, state, p, t) {
+        content = content.child(error);
+    }
     content = content.child(row().mt(20.0).gap(8.0).justify_end().child(footer));
     popup_motion(
         el().key(format!("{key}-overlay"))
@@ -815,6 +866,17 @@ pub struct DialogActions<'a, S> {
 /// The footer `Dialog` draws (`ui.tsx:1842-1931`): a filled Cancel (or Close), disabled while
 /// dismissal is blocked, then an accent (or destructive) Confirm, disabled while `confirm_disabled` or busy.
 pub fn dialog_footer<S: 'static>(actions: DialogActions<'_, S>, state: &DialogState, p: &Pal, t: &Type) -> El {
+    dialog_footer_buttons(actions, None, state, p, t)
+}
+
+/// The footer's buttons; `described_by` is the key of the words that say why the confirm is off.
+fn dialog_footer_buttons<S: 'static>(
+    actions: DialogActions<'_, S>,
+    described_by: Option<String>,
+    state: &DialogState,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let DialogActions {
         key,
         cancel_label,
@@ -834,13 +896,15 @@ pub fn dialog_footer<S: 'static>(actions: DialogActions<'_, S>, state: &DialogSt
             .build(p, t),
     );
     if !confirm_hidden {
-        r = r.child(
-            Button::new(format!("{key}-confirm"), confirm_label.unwrap_or("Done"))
-                .variant(if confirm_destructive { ButtonVariant::Destructive } else { ButtonVariant::Accent })
-                .disabled(confirm_disabled || state.busy)
-                .on_press(move |s: &mut S, tx| on_confirm(s, tx))
-                .build(p, t),
-        );
+        let confirm = Button::new(format!("{key}-confirm"), confirm_label.unwrap_or("Done"))
+            .variant(if confirm_destructive { ButtonVariant::Destructive } else { ButtonVariant::Accent })
+            .disabled(confirm_disabled || state.busy)
+            .on_press(move |s: &mut S, tx| on_confirm(s, tx))
+            .build(p, t);
+        r = r.child(match described_by {
+            Some(reason) => confirm.described_by(reason),
+            None => confirm,
+        });
     }
     r
 }

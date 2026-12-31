@@ -184,6 +184,38 @@ pub fn field_with(
     }
 }
 
+/// What is wrong with the value of a [`field_with_error`] (`Field`'s `error`).
+#[derive(Clone, Copy, Debug)]
+pub struct FieldError<'a> {
+    /// The text field it belongs to, or the row's own key when the row has several controls.
+    pub control: &'a str,
+    pub message: &'a str,
+}
+
+/// [`field_with`] with `error` under the control (`Field`'s `error`): it is read out when it
+/// appears, and the row reads it before its description.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn field_with_error(
+    key: &str,
+    label: &str,
+    hint: Option<El>,
+    description: Option<&str>,
+    error: Option<FieldError<'_>>,
+    control: El,
+    layout: FieldLayout,
+    chrome: Chrome,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let Some(FieldError { control: owner, message }) = error else {
+        return field_with(key, label, hint, description, control, layout, chrome, p, t);
+    };
+    let shown = super::field::field_error(owner, message, p, t);
+    let control = col().min_w(0.0).gap(6.0).child(control).child(shown);
+    let read = description.map_or_else(|| message.to_owned(), |d| format!("{message} {d}"));
+    field_with(key, label, hint, description, control, layout, chrome, p, t).description(read)
+}
+
 /// How a `Field` lays out its control (`orientation` plus the `has-[[role=switch]]` grid).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FieldLayout {

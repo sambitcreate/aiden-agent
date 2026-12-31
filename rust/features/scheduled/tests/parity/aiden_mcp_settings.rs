@@ -358,6 +358,11 @@ fn a_failed_add_keeps_the_sheet_open_with_the_reason() {
     h.click("aiden-mcp-add-dialog-confirm");
     h.settle();
     assert!(has_text(&h, "You can connect at most 16 apps."));
+    assert!(h.by_role("alert", "You can connect at most 16 apps.").is_some());
+    assert!(
+        h.a11y().to_string().contains(r#""description":"You can connect at most 16 apps.""#),
+        "the name field is read with its error"
+    );
     assert!(!has_text(&h, "Connect Codex"));
 }
 

@@ -2,13 +2,12 @@
 //! confirmations (Delete this chat? / Delete n chats?). A bulk delete runs one chat at a time
 //! and stops at the first failure, keeping the rest selected.
 
-use aiden_ui::components::field::{Focus, input_submitting};
+use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, alert_dialog_small_description, dialog,
-    dialog_footer,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, SubmitOnEnter, alert_dialog_small_description,
+    dialog_footer, dialog_submitting,
 };
-use aiden_ui::dialog_enter::{DialogEnterTarget, should_submit_dialog_on_enter};
-use rune::{El, KeyEvent, Tx, col, text};
+use rune::{El, Tx, col, text};
 
 use crate::host::{ShellDialog, ShellHost, ShellUiAccess};
 use crate::look::Look;
@@ -59,7 +58,9 @@ fn remote_chat<H: ShellHost>(s: &H, key: &str) -> Option<crate::host::SidebarRem
     s.remote_sidebar()?.chats.iter().find(|c| c.id == key)?.remote.clone()
 }
 
-/// Save: the trimmed name, to the row's chat or the open chat. A failure stays open and says so.
+/// Save: the trimmed name, to the row's chat or the open chat. A failure keeps the dialog open: a
+/// row's stands inside it (`sidebar-modals.tsx:92`), the open chat's and a paired computer's in a
+/// notice (`chat-top-bar.tsx:112`, `sidebar-modals.tsx:177`).
 pub fn commit_rename<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     let Some(ShellDialog::Rename { chat, from_title }) = s.ui().dialog.clone() else { return };
     let next = s.ui().rename_edit.text.trim().to_owned();
@@ -79,6 +80,7 @@ pub fn commit_rename<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     let result = if from_title { s.rename_open_chat(&next) } else { s.rename_chat(&chat, &next) };
     match result {
         Ok(()) => close(s, tx),
+        Err(e) if !from_title => s.ui_mut().dialog_state.confirm_failed(&e),
         Err(e) => s.ui_mut().notice = Some(if e.is_empty() { "Couldn't rename this chat.".to_owned() } else { e }),
     }
 }
@@ -97,22 +99,19 @@ pub fn settle_remote_rename<H: ShellHost>(s: &mut H, row: &str, result: Result<(
     }
 }
 
-/// `submitOnEnter`: Mod+Enter from anywhere in the dialog saves, as Enter in the name field does.
-fn submit_rename<H: ShellHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let submit = should_submit_dialog_on_enter(ev, false, DialogEnterTarget::Other);
-    if submit {
-        commit_rename(s, tx);
-    }
-    submit
-}
-
 /// Delete: one chat at a time, stopping at the first failure. Deleted chats leave the selection;
-/// focus goes where the deleted row's neighbour is.
+/// focus goes where the deleted row's neighbour is. One chat that can't be deleted keeps the
+/// question open and says why inside it; of several, the notice counts the ones that are gone
+/// (`sidebar-modals.tsx:322`).
 pub fn commit_delete<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     let Some(ShellDialog::Delete { chats, return_to }) = s.ui().dialog.clone() else { return };
     let ids: Vec<String> = chats.iter().map(|(id, _)| id.clone()).collect();
     let result = run_in_order(&ids, |id| s.delete_chat(id));
     if let Some(err) = &result.error {
+        if ids.len() == 1 {
+            s.ui_mut().dialog_state.confirm_failed(err);
+            return;
+        }
         s.ui_mut().notice = Some(bulk_failure_message("Deleted", &result, ids.len(), err));
     }
     let deleted_any = !result.done.is_empty();
@@ -143,8 +142,8 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 |r| format!("Choose the name shown for this conversation on {}.", r.host_label),
             );
             let edit = &ui.rename_edit;
-            // Enter in a one-line field is its submit; the field's keys never carry it.
-            let field = input_submitting::<H>(
+            let ready = !edit.text.trim().is_empty() && !state.busy;
+            let field = input::<H>(
                 RENAME_INPUT,
                 "Chat name",
                 edit,
@@ -152,7 +151,6 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 "Chat name",
                 (false, false),
                 Focus { focused: ui.dialog_input_focused, set: |s: &mut H, on| s.ui_mut().dialog_input_focused = on },
-                Some(commit_rename),
                 &look.p,
                 &look.t,
             );
@@ -162,7 +160,7 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                     cancel_label: None,
                     confirm_label: Some("Save"),
                     confirm_hidden: false,
-                    confirm_disabled: edit.text.trim().is_empty() || state.busy,
+                    confirm_disabled: !ready,
                     confirm_destructive: false,
                     on_cancel: Box::new(|s: &mut H, tx: &mut Tx| close(s, tx)),
                     on_confirm: Box::new(|s: &mut H, tx: &mut Tx| commit_rename(s, tx)),
@@ -171,26 +169,25 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 &look.p,
                 &look.t,
             );
-            Some(
-                dialog(
-                    DialogFrame {
-                        key: RENAME_KEY,
-                        title: "Rename chat",
-                        description: Some(&description),
-                        size: DialogSize::Default,
-                        layer: DialogLayer::Modal,
-                        viewport,
-                    },
-                    state,
-                    field,
-                    Some(footer),
-                    |s: &mut H, tx: &mut Tx| close(s, tx),
-                    &look.m,
-                    &look.p,
-                    &look.t,
-                )
-                .on_key(submit_rename::<H>),
-            )
+            Some(dialog_submitting(
+                ready.then(|| SubmitOnEnter::new(commit_rename)),
+                None,
+                DialogFrame {
+                    key: RENAME_KEY,
+                    title: "Rename chat",
+                    description: Some(&description),
+                    size: DialogSize::Default,
+                    layer: DialogLayer::Modal,
+                    viewport,
+                },
+                state,
+                field,
+                Some(footer),
+                |s: &mut H, tx: &mut Tx| close(s, tx),
+                &look.m,
+                &look.p,
+                &look.t,
+            ))
         }
         ShellDialog::Delete { chats, .. } => {
             let single = chats.len() == 1;

@@ -671,6 +671,7 @@ fn a_provider_s_detail_page_links_privacy_and_terms_safely_and_adds_it_to_the_ro
         vec!["https://duckduckgo.example/privacy".to_owned(), "https://duckduckgo.example/terms".to_owned()]
     );
 
+    assert!(h.by_role("button", "Add DuckDuckGo to route").is_some());
     assert!(h.click("ws-add-to-route-duckduckgo"));
     assert_eq!(h.state().calls_to("webSearch:setAutomaticRoute").len(), 1);
     assert_eq!(
@@ -678,6 +679,7 @@ fn a_provider_s_detail_page_links_privacy_and_terms_safely_and_adds_it_to_the_ro
         Some(&RouteEntry::new("duckduckgo", CredentialMode::Anonymous))
     );
     assert!(h.by_key("ws-in-route-duckduckgo").is_some());
+    assert!(h.by_role("button", "DuckDuckGo is in route").is_some());
 
     assert!(h.click("settings-web-search-back-all"));
     assert!(h.by_key(BROWSER_HEADING_KEY).is_some());

@@ -85,7 +85,7 @@ impl SettingsUi {
             agents.reviewing_agent_id.is_some(),
             agents.inspecting_agent_id.is_some(),
             agents.reviewing_watchdog_id.is_some(),
-            agents.confirm_clear_memory,
+            agents.clear_memory.open,
             remote.setup_review.is_some(),
             remote.pairing.is_some(),
             remote.revoke_device.is_some(),
@@ -120,7 +120,7 @@ impl SettingsUi {
         let agents = &mut self.subagents;
         agents.reviewing_agent_id = None;
         agents.inspecting_agent_id = None;
-        agents.confirm_clear_memory = false;
+        agents.clear_memory = Default::default();
         agents.refinement_proposal = None;
         agents.reviewing_watchdog_id = None;
         agents.mid_run_interval_error = None;

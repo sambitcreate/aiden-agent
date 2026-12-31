@@ -9,6 +9,7 @@
 //! Zero models.dev calls, zero brain icons (`memory_card_icon` only), borderless radio cards,
 //! and digest-pinned approval dialogs using only `aiden-theme` / `aiden-ui` tokens and components.
 
+mod detail_sheet;
 pub(crate) mod folds;
 mod frontmatter;
 mod saves;
@@ -24,7 +25,7 @@ use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::marks::memory_card_icon;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, menu,
+    alert_dialog, dialog, dialog_footer, dialog_footer_explained, menu,
 };
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, SettingsDisclosureExtras, settings_disclosure, settings_disclosure_with,
@@ -36,9 +37,7 @@ use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use crate::Look;
 use crate::host::SettingsHost;
 use crate::save_banner::save_banner;
-use crate::widgets::{
-    disclosure_description, field, field_with_hint, info_hint, settings_group, settings_group_described,
-};
+use crate::widgets::{disclosure_description, field, field_with_hint, info_hint, settings_group};
 
 // ── Shared data models (mirroring renderer/shared/subagent-agents.ts & subagent-watchdog.ts) ──
 
@@ -329,7 +328,11 @@ pub struct SubagentsSettingsUi {
     pub new_memory_input: TextEdit,
     pub editing_memory_id: Option<String>,
     pub editing_memory_input: TextEdit,
-    pub confirm_clear_memory: bool,
+    /// The note field with focus: a new note's, or the one being edited.
+    pub focused_note: Option<&'static str>,
+    pub saved_notes_open: bool,
+    pub saved_snapshots_open: bool,
+    pub clear_memory: DialogState,
     pub refinement_proposal: Option<SubagentRefinementProposal>,
     // Watchdog
     pub mid_run_interval_input: TextEdit,
@@ -385,7 +388,10 @@ impl Default for SubagentsSettingsUi {
             new_memory_input: TextEdit::new(""),
             editing_memory_id: None,
             editing_memory_input: TextEdit::new(""),
-            confirm_clear_memory: false,
+            focused_note: None,
+            saved_notes_open: false,
+            saved_snapshots_open: false,
+            clear_memory: DialogState::new(),
             refinement_proposal: None,
             mid_run_interval_input: TextEdit::new("8"),
             mid_run_interval_dirty: false,
@@ -1741,6 +1747,7 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
         let inspect_id = item.id.clone();
         actions = actions.child(
             Button::new(format!("agent-inspect-{}", item.id), "Memory & refinements")
+                .aria_label(format!("Memory & refinements for {}", item.name))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| {
@@ -1749,7 +1756,9 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
                     ui.new_memory_input = TextEdit::new("");
                     ui.editing_memory_id = None;
                     ui.editing_memory_input = TextEdit::new("");
-                    ui.confirm_clear_memory = false;
+                    ui.saved_notes_open = false;
+                    ui.saved_snapshots_open = false;
+                    ui.clear_memory = DialogState::new();
                     ui.refinement_proposal = None;
                 })
                 .build(p, t),
@@ -1760,6 +1769,7 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
         let btn_label = if item.status == AgentApprovalStatus::Changed { "Re-approve" } else { "Review & approve" };
         actions = actions.child(
             Button::new(format!("agent-review-{}", item.id), btn_label)
+                .aria_label(format!("{btn_label} {}", item.name))
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| {
@@ -1778,6 +1788,7 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
         let agent_name = item.name.clone();
         actions = actions.child(
             Button::new(format!("agent-revoke-{}", item.id), "Revoke")
+                .aria_label(format!("Revoke {}", item.name))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| match h.subagent_agents_revoke(revoke_req.clone()) {
@@ -1952,7 +1963,7 @@ pub fn agents_overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<
             .child(code_well("Parsed frontmatter & SHA-256 digest", &frontmatter::summary(item), look))
             .child(code_well("Custom agent prompt body", item.prompt_body.as_deref().unwrap_or(""), look));
         let dlg_state = DialogState::default();
-        let footer = dialog_footer::<H>(
+        let footer = dialog_footer_explained::<H>(
             DialogActions {
                 key: "subagent-approve-dialog",
                 cancel_label: Some("Cancel"),
@@ -1973,6 +1984,7 @@ pub fn agents_overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<
                     }
                 }),
             },
+            item.digest.is_none().then_some("No SHA-256 digest is available to approve."),
             &dlg_state,
             p,
             t,
@@ -2003,704 +2015,8 @@ pub fn agents_overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<
     if let Some(inspect_id) = &ui.inspecting_agent_id
         && let Some(agent) = data.agents.iter().find(|a| &a.id == inspect_id)
     {
-        open.push(agent_detail_sheet(host, agent, look));
+        open.push(detail_sheet::agent_detail_sheet(host, agent, look));
     }
 
     open
-}
-
-fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &SubagentAgentItem, look: &Look) -> El {
-    let (p, t, m) = (&look.p, &look.t, &look.m);
-    let ui = &host.settings_ui().subagents;
-    let scope_key = if agent.source == AgentSource::Project
-        && let Some(ws) = &agent.workspace_id
-    {
-        format!("workspace:{ws}")
-    } else {
-        "user".to_owned()
-    };
-    let memory = host.subagent_memory_view(&agent.name, &scope_key);
-    let refinement = host.subagent_refinement_view(&agent.name, &scope_key);
-    let budget_pct = ((memory.used_bytes * 100) / memory.max_bytes.max(1)).min(100) as f32;
-
-    // Memory section
-    let mut mem_rows: Vec<El> = Vec::new();
-    if !memory.enabled {
-        mem_rows.push(col().px(16.0).py(8.0).child(callout(
-            "Per-agent memory is disabled for this launch (`AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED=0`).",
-            None,
-            Some(Tone::Warning),
-            p,
-            t,
-        )));
-    }
-    if !memory.readable {
-        mem_rows.push(col().px(16.0).py(8.0).child(callout(
-            format!(
-                "This agent's MEMORY.md is unreadable ({}). Clear memory to reset it.",
-                memory.unreadable_reason.as_deref().unwrap_or("corrupted")
-            ),
-            None,
-            Some(Tone::Red),
-            p,
-            t,
-        )));
-    }
-    let clear_disabled = memory.entries.is_empty() && memory.readable;
-    mem_rows.push(
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .px(16.0)
-            .py(12.0)
-            .child(
-                col()
-                    .gap(4.0)
-                    .child(
-                        row()
-                            .items_center()
-                            .gap(8.0)
-                            .child(memory_card_icon(16.0, p))
-                            .child(text("Memory budget").font(t.strong_plain).color(p.text))
-                            .child(badge(
-                                format!("{}/{} entries", memory.entries.len(), memory.max_entries),
-                                if budget_pct >= 85.0 { BadgeColor::Warning } else { BadgeColor::Gray },
-                                false,
-                                p,
-                                t,
-                            )),
-                    )
-                    .child(
-                        text(format!(
-                            "{} / {} bytes · {}/{} lines",
-                            aiden_shared::js::locale_integer(memory.used_bytes as f64),
-                            aiden_shared::js::locale_integer(memory.max_bytes as f64),
-                            memory.used_lines,
-                            memory.max_lines
-                        ))
-                        .font(t.small)
-                        .color(p.text2),
-                    ),
-            )
-            .child(
-                Button::new("agent-memory-clear-open", "Clear memory…")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .disabled(clear_disabled)
-                    .on_press(|h: &mut H, _tx: &mut Tx| {
-                        h.settings_ui_mut().subagents.confirm_clear_memory = true;
-                    })
-                    .build(p, t),
-            ),
-    );
-    mem_rows.push(col().w_full().px(16.0).pb(8.0).child(progress(
-        "agent-memory-progressbar",
-        "Agent memory byte usage",
-        Some(budget_pct as f64),
-        p,
-    )));
-
-    let add_name = agent.name.clone();
-    let add_scope = scope_key.clone();
-    // `handleAddMemory`.
-    let add_memory = move |h: &mut H| {
-        let content = h.settings_ui().subagents.new_memory_input.text.trim().to_owned();
-        if content.is_empty() {
-            return;
-        }
-        let previous: Vec<String> =
-            h.subagent_memory_view(&add_name, &add_scope).entries.into_iter().map(|e| e.text).collect();
-        match h.subagent_memory_edit(&add_name, &add_scope, SubagentMemoryEditAction::Add { content }) {
-            Ok(()) => {
-                h.settings_ui_mut().subagents.new_memory_input = TextEdit::new("");
-                h.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Memory {
-                    agent_name: add_name.clone(),
-                    scope_key: add_scope.clone(),
-                    texts: previous,
-                });
-                h.subagent_undo_toast("Added memory note.");
-            }
-            Err(err) => h.toast_error(&error_message(&err, "Could not add memory note."), None),
-        }
-    };
-    let add_on_submit = add_memory.clone();
-    let new_note_empty = ui.new_memory_input.text.trim().is_empty();
-    mem_rows.push(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .px(16.0)
-            .py(8.0)
-            .child(
-                text_input(&ui.new_memory_input, t.small)
-                    .on_edit(new_memory_access::<H>)
-                    .key("agent-memory-new-input")
-                    .label("New memory note")
-                    .placeholder("Add a short declarative note for future runs…", p.text3)
-                    .single_line()
-                    .on_submit(move |h: &mut H, _tx: &mut Tx| add_on_submit(h))
-                    .color(p.text)
-                    .px(10.0)
-                    .py(6.0)
-                    .grow(1.0)
-                    .radius(RADII.control)
-                    .fill(p.control),
-            )
-            .child(
-                Button::new("agent-memory-add-btn", "Add note")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .disabled(new_note_empty || !memory.readable)
-                    .on_press(move |h: &mut H, _tx: &mut Tx| add_memory(h))
-                    .build(p, t),
-            ),
-    );
-
-    if memory.entries.is_empty() && memory.readable {
-        mem_rows.push(
-            col().px(16.0).py(8.0).child(empty_state(
-                "No saved notes yet",
-                Some("Notes added here or via the bounded agent_memory tool appear in future runs inside a fenced read-only block.".to_owned()),
-                None,
-                true,
-                p,
-                t,
-            )),
-        );
-    } else {
-        for entry in &memory.entries {
-            let is_editing = ui.editing_memory_id.as_deref() == Some(entry.id.as_str());
-            if is_editing {
-                let save_name = agent.name.clone();
-                let save_scope = scope_key.clone();
-                let save_id = entry.id.clone();
-                mem_rows.push(
-                    col()
-                        .key(format!("agent-memory-edit-{}", entry.id))
-                        .w_full()
-                        .px(16.0)
-                        .py(8.0)
-                        .gap(8.0)
-                        .child(
-                            text_input(&ui.editing_memory_input, t.small)
-                                .on_edit(editing_memory_access::<H>)
-                                .key("agent-memory-edit-input")
-                                .label("Edit memory note")
-                                .color(p.text)
-                                .px(10.0)
-                                .py(6.0)
-                                .w_full()
-                                .radius(RADII.control)
-                                .fill(p.control),
-                        )
-                        .child(
-                            row()
-                                .justify_end()
-                                .gap(8.0)
-                                .child(
-                                    Button::new("agent-memory-edit-cancel", "Cancel")
-                                        .variant(Variant::Transparent)
-                                        .size(Size::Small)
-                                        .on_press(|h: &mut H, _tx: &mut Tx| {
-                                            let ui = &mut h.settings_ui_mut().subagents;
-                                            ui.editing_memory_id = None;
-                                            ui.editing_memory_input = TextEdit::new("");
-                                        })
-                                        .build(p, t),
-                                )
-                                .child(
-                                    Button::new("agent-memory-edit-save", "Save")
-                                        .variant(Variant::Accent)
-                                        .size(Size::Small)
-                                        .disabled(ui.editing_memory_input.text.trim().is_empty())
-                                        .on_press(move |h: &mut H, _tx: &mut Tx| {
-                                            let content = h.settings_ui().subagents.editing_memory_input.text.clone();
-                                            if content.trim().is_empty() {
-                                                return;
-                                            }
-                                            let previous: Vec<String> = h
-                                                .subagent_memory_view(&save_name, &save_scope)
-                                                .entries
-                                                .into_iter()
-                                                .map(|e| e.text)
-                                                .collect();
-                                            match h.subagent_memory_edit(
-                                                &save_name,
-                                                &save_scope,
-                                                SubagentMemoryEditAction::Update { id: save_id.clone(), content },
-                                            ) {
-                                                Ok(()) => {
-                                                    let ui = &mut h.settings_ui_mut().subagents;
-                                                    ui.editing_memory_id = None;
-                                                    ui.editing_memory_input = TextEdit::new("");
-                                                    ui.pending_undo = Some(SubagentUndo::Memory {
-                                                        agent_name: save_name.clone(),
-                                                        scope_key: save_scope.clone(),
-                                                        texts: previous,
-                                                    });
-                                                    h.subagent_undo_toast("Updated memory note.");
-                                                }
-                                                Err(err) => h.toast_error(
-                                                    &error_message(&err, "Could not update memory note."),
-                                                    None,
-                                                ),
-                                            }
-                                        })
-                                        .build(p, t),
-                                ),
-                        ),
-                );
-            } else {
-                let edit_id = entry.id.clone();
-                let edit_text = entry.text.clone();
-                let del_id = entry.id.clone();
-                let del_name = agent.name.clone();
-                let del_scope = scope_key.clone();
-                mem_rows.push(
-                    row()
-                        .key(format!("agent-memory-entry-{}", entry.id))
-                        .w_full()
-                        .items_start()
-                        .justify_between()
-                        .gap(12.0)
-                        .px(16.0)
-                        .py(8.0)
-                        .child(text(&entry.text).font(t.small).color(p.text).grow(1.0).wrap())
-                        .child(
-                            row()
-                                .gap(4.0)
-                                .child(
-                                    Button::new(format!("agent-memory-edit-btn-{}", entry.id), "Edit")
-                                        .variant(Variant::Transparent)
-                                        .size(Size::Small)
-                                        .on_press(move |h: &mut H, _tx: &mut Tx| {
-                                            let s = &mut h.settings_ui_mut().subagents;
-                                            s.editing_memory_id = Some(edit_id.clone());
-                                            s.editing_memory_input = TextEdit::new(&edit_text);
-                                        })
-                                        .build(p, t),
-                                )
-                                .child(
-                                    Button::new(format!("agent-memory-del-btn-{}", entry.id), "Delete")
-                                        .variant(Variant::Transparent)
-                                        .size(Size::Small)
-                                        .on_press(move |h: &mut H, _tx: &mut Tx| {
-                                            let previous: Vec<String> = h
-                                                .subagent_memory_view(&del_name, &del_scope)
-                                                .entries
-                                                .into_iter()
-                                                .map(|e| e.text)
-                                                .collect();
-                                            match h.subagent_memory_edit(
-                                                &del_name,
-                                                &del_scope,
-                                                SubagentMemoryEditAction::Delete { id: del_id.clone() },
-                                            ) {
-                                                Ok(()) => {
-                                                    h.settings_ui_mut().subagents.pending_undo =
-                                                        Some(SubagentUndo::Memory {
-                                                            agent_name: del_name.clone(),
-                                                            scope_key: del_scope.clone(),
-                                                            texts: previous,
-                                                        });
-                                                    h.subagent_undo_toast("Removed memory note.");
-                                                }
-                                                Err(err) => h.toast_error(
-                                                    &error_message(&err, "Could not remove memory note."),
-                                                    None,
-                                                ),
-                                            }
-                                        })
-                                        .build(p, t),
-                                ),
-                        ),
-                );
-            }
-        }
-    }
-    let memory_group = settings_group_described(
-        "agent-detail-memory",
-        "Agent memory",
-        "Bounded per-agent MEMORY.md (max 16 KiB, 200 lines, 80 entries). Scanned for secrets and prompt injection on every read and write.",
-        mem_rows,
-        look,
-    );
-
-    // Refinement section
-    let mut ref_rows: Vec<El> = Vec::new();
-    if !refinement.enabled {
-        ref_rows.push(col().px(16.0).py(8.0).child(callout(
-            "Refinement overlays are disabled for this launch (`AIDEN_SUBAGENT_REFINEMENTS_ENABLED=0`).",
-            None,
-            Some(Tone::Warning),
-            p,
-            t,
-        )));
-    }
-    if !refinement.readable {
-        ref_rows.push(col().px(16.0).py(8.0).child(callout(
-            format!(
-                "Stored refinement overlay failed validation ({}) and is not injected.",
-                refinement.unreadable_reason.as_deref().unwrap_or("unreadable")
-            ),
-            None,
-            Some(Tone::Red),
-            p,
-            t,
-        )));
-    }
-    let suggest_name = agent.name.clone();
-    let suggest_scope = scope_key.clone();
-    let mut ref_actions = row().items_center().gap(8.0).child(
-        Button::new("agent-refinement-suggest", "Suggest refinement from recent runs…")
-            .variant(Variant::Filled)
-            .size(Size::Small)
-            .disabled(!refinement.enabled || refinement.recent_run_count == 0)
-            .on_press(move |h: &mut H, _tx: &mut Tx| {
-                match h.subagent_refinement_suggest(&suggest_name, &suggest_scope) {
-                    Ok(proposal) => h.settings_ui_mut().subagents.refinement_proposal = Some(proposal),
-                    Err(err) => {
-                        h.toast_error(&error_message(&err, "Could not generate a refinement suggestion."), None);
-                    }
-                }
-            })
-            .build(p, t),
-    );
-    if refinement.active_text.is_some() || !refinement.readable {
-        let clear_name = agent.name.clone();
-        let clear_scope = scope_key.clone();
-        ref_actions = ref_actions.child(
-            Button::new("agent-refinement-clear", "Clear overlay")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .on_press(move |h: &mut H, _tx: &mut Tx| {
-                    let before = h.subagent_refinement_view(&clear_name, &clear_scope);
-                    match h.subagent_refinement_clear(&clear_name, &clear_scope) {
-                        Ok(()) => {
-                            h.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Refinement {
-                                agent_name: clear_name.clone(),
-                                scope_key: clear_scope.clone(),
-                                previous_text: before.active_text,
-                                previous_revision_id: before.active_revision_id,
-                            });
-                            h.subagent_undo_toast("Cleared active refinement overlay.");
-                        }
-                        Err(err) => h.toast_error(&error_message(&err, "Could not clear refinement overlay."), None),
-                    }
-                })
-                .build(p, t),
-        );
-    }
-    ref_rows.push(field(
-        "agent-refinement-suggest-field",
-        "Evidence-backed suggestion",
-        Some(&format!(
-            "Analyzes sanitized metadata from the last {} terminal run(s) using one tool-free model call.",
-            refinement.recent_run_count
-        )),
-        ref_actions,
-        FieldLayout::Trailing,
-        look,
-    ));
-
-    if let Some(proposal) = &ui.refinement_proposal {
-        let apply_name = agent.name.clone();
-        let apply_scope = scope_key.clone();
-        let apply_text = proposal.proposed_text.clone();
-        let apply_summary = proposal.rationale.clone();
-        ref_rows.push(
-            col()
-                .key("agent-refinement-proposal")
-                .w_full()
-                .px(16.0)
-                .py(12.0)
-                .gap(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(format!(
-                                "Proposed refinement ({} runs · {})",
-                                proposal.run_count, proposal.model_label
-                            ))
-                            .font(t.small_strong)
-                            .color(p.text),
-                        )
-                        .child(badge("Review diff before applying", BadgeColor::Blue, false, p, t)),
-                )
-                .child(text(&proposal.rationale).font(t.small).color(p.text2).wrap())
-                .child(
-                    row()
-                        .w_full()
-                        .equal_columns(2)
-                        .items_start()
-                        .gap(12.0)
-                        .child(code_well(
-                            "Before (active overlay)",
-                            proposal.current_text.as_deref().unwrap_or("(none)"),
-                            look,
-                        ))
-                        .child(code_well("After (proposed overlay)", &proposal.proposed_text, look)),
-                )
-                .child(
-                    row()
-                        .justify_end()
-                        .gap(8.0)
-                        .child(
-                            Button::new("agent-refinement-discard", "Discard")
-                                .variant(Variant::Transparent)
-                                .size(Size::Small)
-                                .on_press(|h: &mut H, _tx: &mut Tx| {
-                                    h.settings_ui_mut().subagents.refinement_proposal = None;
-                                })
-                                .build(p, t),
-                        )
-                        .child(
-                            Button::new("agent-refinement-apply", "Apply")
-                                .variant(Variant::Accent)
-                                .size(Size::Small)
-                                .on_press(move |h: &mut H, _tx: &mut Tx| {
-                                    let before = h.subagent_refinement_view(&apply_name, &apply_scope);
-                                    match h.subagent_refinement_apply(
-                                        &apply_name,
-                                        &apply_scope,
-                                        &apply_text,
-                                        &apply_summary,
-                                    ) {
-                                        Ok(()) => {
-                                            let ui = &mut h.settings_ui_mut().subagents;
-                                            ui.refinement_proposal = None;
-                                            ui.pending_undo = Some(SubagentUndo::Refinement {
-                                                agent_name: apply_name.clone(),
-                                                scope_key: apply_scope.clone(),
-                                                previous_text: before.active_text,
-                                                previous_revision_id: before.active_revision_id,
-                                            });
-                                            h.subagent_undo_toast(&format!(
-                                                "Applied refinement overlay for \"{apply_name}\"."
-                                            ));
-                                        }
-                                        Err(err) => h.toast_error(
-                                            &error_message(&err, "Could not apply refinement overlay."),
-                                            None,
-                                        ),
-                                    }
-                                })
-                                .build(p, t),
-                        ),
-                ),
-        );
-    }
-
-    let mut active_block = col()
-        .key("agent-refinement-active")
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
-        .child(text("Active overlay").font(t.small_strong).color(p.text));
-    if let Some(active) = refinement.active_text.as_deref().filter(|s| !s.is_empty()) {
-        active_block = active_block.child(
-            col()
-                .w_full()
-                .radius(RADII.control)
-                .fill(p.well)
-                .padding(12.0)
-                .child(text(active).font(t.code).color(p.text).wrap()),
-        );
-    } else {
-        active_block =
-            active_block.child(text("No active refinement overlay for this agent.").font(t.small).color(p.text2));
-    }
-    ref_rows.push(active_block);
-
-    if !refinement.revisions.is_empty() {
-        let mut snaps = col().w_full().px(16.0).py(12.0).gap(8.0).child(
-            text(format!("Saved snapshots (last {})", refinement.revisions.len())).font(t.small_strong).color(p.text),
-        );
-        for rev in &refinement.revisions {
-            let is_active = refinement.active_revision_id.as_deref() == Some(rev.revision_id.as_str());
-            let mut rev_row = row()
-                .key(format!("agent-rev-{}", rev.revision_id))
-                .w_full()
-                .items_center()
-                .justify_between()
-                .px(10.0)
-                .py(8.0)
-                .radius(RADII.control)
-                .fill(p.well)
-                .gap(12.0)
-                .child({
-                    let mut title = row()
-                        .items_center()
-                        .gap(8.0)
-                        .min_w(0.0)
-                        .child(text(&rev.summary).font(t.mini).color(p.text).truncate().min_w(0.0));
-                    if is_active {
-                        title = title.child(badge("Active", BadgeColor::Green, false, p, t));
-                    }
-                    col().min_w(0.0).gap(2.0).child(title).child(
-                        text(format!("{} · {} chars", format_locale_date_time(rev.created_at), rev.char_count))
-                            .font(t.mini)
-                            .color(p.text2),
-                    )
-                });
-            if !is_active {
-                let rb_name = agent.name.clone();
-                let rb_scope = scope_key.clone();
-                let rb_id = rev.revision_id.clone();
-                rev_row = rev_row.child(
-                    Button::new(format!("agent-rev-rollback-{}", rev.revision_id), "Rollback")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .on_press(move |h: &mut H, _tx: &mut Tx| {
-                            let before = h.subagent_refinement_view(&rb_name, &rb_scope);
-                            match h.subagent_refinement_rollback(&rb_name, &rb_scope, &rb_id) {
-                                Ok(()) => {
-                                    h.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Refinement {
-                                        agent_name: rb_name.clone(),
-                                        scope_key: rb_scope.clone(),
-                                        previous_text: before.active_text,
-                                        previous_revision_id: before.active_revision_id,
-                                    });
-                                    h.subagent_undo_toast("Restored refinement snapshot.");
-                                }
-                                Err(err) => h.toast_error(
-                                    &error_message(&err, "Could not roll back refinement snapshot."),
-                                    None,
-                                ),
-                            }
-                        })
-                        .build(p, t),
-                );
-            }
-            snaps = snaps.child(rev_row);
-        }
-        ref_rows.push(snaps);
-    }
-
-    let refinement_group = settings_group_described(
-        "agent-detail-refinement",
-        "Refinement overlay",
-        "Optional prompt habits stored in your Aiden profile. Never modifies the base agent Markdown file and never widens capabilities.",
-        ref_rows,
-        look,
-    );
-
-    let detail_title = format!("{} — Memory & Refinements", agent.name);
-    let scope_label = match (&agent.source, &agent.workspace_name) {
-        (AgentSource::Project, Some(name)) => format!("Workspace: {name}"),
-        _ => "User profile scope".to_owned(),
-    };
-    let detail_desc = format!(
-        "Base role: {} · {scope_label}. Stored locally in Aiden's profile (never committed to git).",
-        agent.base_role
-    );
-    let detail_state = DialogState::default();
-    let detail_footer = dialog_footer::<H>(
-        DialogActions {
-            key: "agent-detail-sheet",
-            cancel_label: Some("Close"),
-            confirm_label: None,
-            confirm_hidden: true,
-            confirm_disabled: false,
-            confirm_destructive: false,
-            on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| {
-                h.settings_ui_mut().subagents.inspecting_agent_id = None;
-            }),
-            on_confirm: Box::new(|_h: &mut H, _tx: &mut Tx| {}),
-        },
-        &detail_state,
-        p,
-        t,
-    );
-    let mut wrapper = col().key("agent-detail-sheet-wrap").child(dialog::<H>(
-        DialogFrame {
-            key: "agent-detail-sheet",
-            title: &detail_title,
-            description: Some(&detail_desc),
-            size: DialogSize::Large,
-            layer: DialogLayer::Modal,
-            viewport: host_viewport(host),
-        },
-        &detail_state,
-        col().w_full().gap(20.0).child(memory_group).child(refinement_group),
-        Some(detail_footer),
-        |h: &mut H, _tx: &mut Tx| {
-            h.settings_ui_mut().subagents.inspecting_agent_id = None;
-        },
-        m,
-        p,
-        t,
-    ));
-
-    if ui.confirm_clear_memory {
-        let clear_name = agent.name.clone();
-        let clear_scope = scope_key;
-        let clear_title = format!("Clear memory for \"{}\"?", agent.name);
-        let clear_state = DialogState::default();
-        let clear_footer = dialog_footer::<H>(
-            DialogActions {
-                key: "agent-memory-clear-alert",
-                cancel_label: Some("Cancel"),
-                confirm_label: Some("Clear memory"),
-                confirm_hidden: false,
-                confirm_disabled: false,
-                confirm_destructive: true,
-                on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| {
-                    h.settings_ui_mut().subagents.confirm_clear_memory = false;
-                }),
-                on_confirm: Box::new(move |h: &mut H, _tx: &mut Tx| {
-                    let previous: Vec<String> =
-                        h.subagent_memory_view(&clear_name, &clear_scope).entries.into_iter().map(|e| e.text).collect();
-                    match h.subagent_memory_edit(&clear_name, &clear_scope, SubagentMemoryEditAction::Clear) {
-                        Ok(()) => {
-                            h.settings_ui_mut().subagents.confirm_clear_memory = false;
-                            let title = format!("Cleared memory for \"{clear_name}\".");
-                            if previous.is_empty() {
-                                h.toast_success(&title, None);
-                            } else {
-                                h.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Memory {
-                                    agent_name: clear_name.clone(),
-                                    scope_key: clear_scope.clone(),
-                                    texts: previous,
-                                });
-                                h.subagent_undo_toast(&title);
-                            }
-                        }
-                        Err(err) => h.toast_error(&error_message(&err, "Could not clear agent memory."), None),
-                    }
-                }),
-            },
-            &clear_state,
-            p,
-            t,
-        );
-        wrapper = wrapper.child(alert_dialog::<H>(
-            AlertFrame {
-                key: "agent-memory-clear-alert",
-                title: &clear_title,
-                description: Some(
-                    "This removes all saved notes in this agent's MEMORY.md file. You can still undo immediately from the confirmation toast.",
-                ),
-                layer: DialogLayer::Modal,
-                viewport: host_viewport(host),
-            },
-            &clear_state,
-            None,
-            clear_footer,
-            |h: &mut H, _tx: &mut Tx| {
-                h.settings_ui_mut().subagents.confirm_clear_memory = false;
-            },
-            m,
-            p,
-            t,
-        ));
-    }
-
-    wrapper
 }

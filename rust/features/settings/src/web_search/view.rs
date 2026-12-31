@@ -1561,6 +1561,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
     let pr_for_cfg = provider.clone();
     let cfg_key_clone = configure_key.clone();
     let configure_btn = Button::<H>::new(configure_key, configure_label)
+        .aria_label(format!("{configure_label} {}", provider.label))
         .variant(Variant::Transparent)
         .size(Size::Small)
         .reduced(look.m.reduced)
@@ -1576,6 +1577,11 @@ fn provider_detail_view<H: SettingsHost + 'static>(
             format!("ws-use-fixed-{}", provider.id),
             if is_fixed { "Fixed provider" } else { "Use for search" },
         )
+        .aria_label(if is_fixed {
+            format!("{} is the fixed provider", provider.label)
+        } else {
+            format!("Use {} for search", provider.label)
+        })
         .variant(if is_fixed { Variant::Muted } else { Variant::Filled })
         .size(Size::Small)
         .disabled(is_fixed)
@@ -1585,6 +1591,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         .build(p, t)
     } else if in_route {
         Button::<H>::new(format!("ws-in-route-{}", provider.id), "In route")
+            .aria_label(format!("{} is in route", provider.label))
             .variant(Variant::Muted)
             .size(Size::Small)
             .icon(&lucide::CHECK)
@@ -1596,6 +1603,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         let route_for_add = snapshot.route.clone();
         let pr_for_add = provider.clone();
         Button::<H>::new(format!("ws-add-to-route-{}", provider.id), "Add to route")
+            .aria_label(format!("Add {} to route", provider.label))
             .variant(Variant::Filled)
             .size(Size::Small)
             .icon(&lucide::PLUS)

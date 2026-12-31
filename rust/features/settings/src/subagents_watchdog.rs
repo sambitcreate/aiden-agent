@@ -9,7 +9,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer_explained,
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout, SettingsDisclosureExtras, settings_disclosure_with};
 use aiden_ui::components::text::{BadgeColor, badge, callout, empty_state};
@@ -113,6 +113,7 @@ fn guidance_row<H: SettingsHost + 'static>(item: &WatchdogGuidanceItem, look: &L
         let rel = item.relative_path.clone();
         controls = controls.child(
             Button::new(format!("watchdog-revoke-{}", item.id), "Revoke")
+                .aria_label(format!("Revoke {} for {}", item.relative_path, item.workspace_name))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| match h.subagent_watchdog_revoke(req.clone()) {
@@ -123,9 +124,12 @@ fn guidance_row<H: SettingsHost + 'static>(item: &WatchdogGuidanceItem, look: &L
         );
     } else if item.status != AgentApprovalStatus::Invalid && item.digest.is_some() {
         let review_id = item.id.clone();
-        let btn_label = if item.status == AgentApprovalStatus::Changed { "Review update" } else { "Inspect & approve" };
+        let changed = item.status == AgentApprovalStatus::Changed;
+        let btn_label = if changed { "Review update" } else { "Inspect & approve" };
+        let named = if changed { "Review update for" } else { btn_label };
         controls = controls.child(
             Button::new(format!("watchdog-inspect-{}", item.id), btn_label)
+                .aria_label(format!("{named} {} for {}", item.relative_path, item.workspace_name))
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| {
@@ -585,7 +589,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             )
             .child(code_well("SHA-256 digest", item.digest.as_deref().unwrap_or(""), look))
             .child(code_well("WATCHDOG.md contents", item.preview.as_deref().unwrap_or(""), look));
-        let wd_footer = dialog_footer::<H>(
+        let wd_footer = dialog_footer_explained::<H>(
             DialogActions {
                 key: "watchdog-approve-dialog",
                 cancel_label: Some("Cancel"),
@@ -607,6 +611,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     }
                 }),
             },
+            item.digest.is_none().then_some("No SHA-256 digest is available to approve."),
             &wd_state,
             p,
             t,

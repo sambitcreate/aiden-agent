@@ -5,8 +5,10 @@ use aiden_provider_prefs::helpers::asks_more_than_a_key;
 use aiden_provider_prefs::types::Provider;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{Focus, input, input_submitting};
-use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, DialogSize, dialog, dialog_footer};
+use aiden_ui::components::field::{Focus, field_error_key, input};
+use aiden_ui::components::overlay::{
+    DialogActions, DialogFrame, DialogLayer, DialogSize, SubmitOnEnter, dialog_footer_explained, dialog_submitting,
+};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, settings_disclosure};
 use rune::{El, TextEdit, Tx, col, row, text};
 
@@ -258,7 +260,7 @@ fn auth_question<H: ProvidersHost + 'static>(d: &BuiltinSetupUi, prompt: &Builti
         }
         return choices;
     }
-    let entry = input_submitting(
+    let entry = input(
         BUILTIN_AUTH_ANSWER,
         &prompt.message,
         &d.auth_answer,
@@ -273,7 +275,6 @@ fn auth_question<H: ProvidersHost + 'static>(d: &BuiltinSetupUi, prompt: &Builti
                 }
             },
         },
-        Some(|s: &mut H, _| save_builtin(s)),
         p,
         t,
     );
@@ -417,7 +418,7 @@ pub(crate) fn builtin_view<H: ProvidersHost + 'static>(
         );
     }
     if let Some(e) = &d.error {
-        body = body.child(alert("builtin-provider-error", e, look));
+        body = body.child(alert(&field_error_key(BUILTIN_KEY_INPUT), e, look));
     }
     let count = d.provider.models.len();
     let shareable = d.provider.is_builtin == Some(true)
@@ -497,7 +498,10 @@ pub(crate) fn builtin_view<H: ProvidersHost + 'static>(
         Some(prompt) => !prompt.accepts(d.auth_answer.text.trim()),
         None => d.key.text.trim().is_empty(),
     };
-    let footer = dialog_footer(
+    let asks_key = key_method && answerable.is_none_or(|prompt| prompt.question == BuiltinAuthQuestion::Secret);
+    let blocked =
+        confirm_disabled.then_some(if asks_key { "Enter an API key to save." } else { "Enter a value to continue." });
+    let footer = dialog_footer_explained(
         DialogActions {
             key: BUILTIN_DIALOG,
             cancel_label: None,
@@ -508,6 +512,7 @@ pub(crate) fn builtin_view<H: ProvidersHost + 'static>(
             on_cancel: Box::new(|s: &mut H, _| close_builtin(s)),
             on_confirm: Box::new(|s: &mut H, _| save_builtin(s)),
         },
+        blocked,
         &d.dialog,
         p,
         t,
@@ -526,7 +531,10 @@ pub(crate) fn builtin_view<H: ProvidersHost + 'static>(
     } else {
         "Pi owns this provider's endpoint, models, credentials, and request transport.".to_owned()
     };
-    dialog(
+    let submit = SubmitOnEnter::new(|s: &mut H, _: &mut Tx| save_builtin(s));
+    dialog_submitting(
+        (needs_confirm && !confirm_disabled && !d.dialog.busy).then_some(submit),
+        None,
         DialogFrame {
             key: BUILTIN_DIALOG,
             title: &title,

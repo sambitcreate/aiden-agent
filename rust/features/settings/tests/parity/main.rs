@@ -136,6 +136,21 @@ pub fn field<S>(h: &Harness<S>, key: &str, name: &str) -> Option<String> {
     a11y_node(h, key).and_then(|n| n.get(name).and_then(serde_json::Value::as_str).map(str::to_owned))
 }
 
+/// What is read with the element `key` (`aria-describedby`); empty without one.
+pub fn described<S>(h: &Harness<S>, key: &str) -> String {
+    field(h, key, "description").unwrap_or_default()
+}
+
+/// Whether the field `key` is `aria-invalid`.
+pub fn invalid<S>(h: &Harness<S>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "invalid")
+}
+
+/// What each `role="alert"` on screen says.
+pub fn alerts<S>(h: &Harness<S>) -> Vec<String> {
+    h.all_by_role("alert").iter().map(|alert| text_under(h, alert)).collect()
+}
+
 /// Every text run on screen.
 pub fn texts<S>(h: &Harness<S>) -> Vec<String> {
     h.elements().into_iter().filter_map(|e| e.text).collect()

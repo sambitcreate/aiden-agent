@@ -984,7 +984,7 @@ fn browser_profile_menu<H: BrowserHost>(
             select: Rc::new(|h: &mut H, id: &str, tx: &mut Tx| {
                 h.browser_ui_mut().profile_menu_open = false;
                 if id == "settings" {
-                    h.browser_ui_mut().settings_open = true;
+                    h.browser_ui_mut().open_settings();
                 } else if let Some(pid) = id.strip_prefix("profile:") {
                     h.on_browser_command(
                         BrowserPanelCommand::Create { url: None, profile_id: Some(pid.to_owned()) },

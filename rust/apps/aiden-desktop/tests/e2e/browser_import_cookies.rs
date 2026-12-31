@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use crate::environment_devices_support::click_in_view;
 use aiden_e2e::{AppHarness, Options};
 
 fn bundled_browser_engine() -> std::path::PathBuf {
@@ -59,6 +60,7 @@ fn open_browser_settings(app: &mut AppHarness) {
     app.click_role("button", "Choose browser profile");
     app.click_role("menuitem", "Browser settings…");
     app.wait_until("Browser settings", |a| a.role("dialog", "Browser settings").is_some());
+    click_in_view(app, "browser-settings-import");
 }
 
 /// The key both apps encrypt with on this profile, from the harness's in-memory keyring.
@@ -119,9 +121,9 @@ fn sign_ins_of_electron_s_own_browser_can_be_imported_and_its_cookie_store_is_no
     app.h.update(move |s, _| s.services.browser.set_engine_for_tests(installed));
     open_browser_settings(&mut app);
 
-    app.click_role("button", "Import browser cookies…");
+    click_in_view(&mut app, "browser-import-sources-btn");
     app.wait_until("the Electron app as a source", |a| text_shown(a, "Previous Aiden — Default"));
-    app.click_role("button", "Import into Default");
+    click_in_view(&mut app, "browser-import-cookies-btn");
     app.wait_until("the import summary", |a| text_shown(a, "Imported 1 cookies. 0 skipped."));
 
     use aiden_browser::engine::BrowserEngine as _;
@@ -172,7 +174,7 @@ fn browser_settings_import_copies_another_browser_s_cookies_into_the_profile_aft
     open_browser_settings(&mut app);
 
     // Listing finds Chrome's profile but it is running: Import waits until it quits.
-    app.click_role("button", "Import browser cookies…");
+    click_in_view(&mut app, "browser-import-sources-btn");
     app.wait_until("the source list", |a| a.role("combobox", "Source browser profile").is_some());
     let source = app.role("combobox", "Source browser profile").expect("source select");
     assert!(
@@ -193,13 +195,13 @@ fn browser_settings_import_copies_another_browser_s_cookies_into_the_profile_aft
 
     // The person quits Chrome and lists again.
     discovery.now_running(home.path(), &[]);
-    app.click_role("button", "Import browser cookies…");
+    click_in_view(&mut app, "browser-import-sources-btn");
     app.wait_until("the refreshed source", |a| {
         a.role("button", "Import into Default").is_some() && !a.is_disabled("button", "Import into Default")
     });
     assert!(!text_shown(&app, "Quit the source browser"));
 
-    app.click_role("button", "Import into Default");
+    click_in_view(&mut app, "browser-import-cookies-btn");
     app.wait_until("the import summary", |a| {
         text_shown(a, "Imported 2 cookies. 1 skipped. Some expired, partitioned, or unsupported cookies were skipped.")
     });

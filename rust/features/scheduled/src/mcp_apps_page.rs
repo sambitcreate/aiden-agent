@@ -11,9 +11,10 @@ use aiden_settings_core::{DEFAULT_SAVE_ERROR_TITLE, save_failure_message};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
-use aiden_ui::components::field::{Focus, input_submitting};
+use aiden_ui::components::field::{Focus, field_error_key, input};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, SubmitOnEnter, alert_dialog, dialog,
+    dialog_footer, dialog_footer_explained, dialog_submitting,
 };
 use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::{Chrome, FieldLayout, FieldSetHead, field, field_set, field_set_with};
@@ -677,9 +678,7 @@ fn add_app_dialog<H: McpAppsPageHost>(draft: &AddAppDraft, look: &ScheduledLook)
     let failure =
         draft.failure.as_ref().filter(|(_, for_name)| *for_name == draft.name.text).map(|(message, _)| message.clone());
     let red = p.status(Tone::Red).ink;
-    // NOTE S-final2: `submitOnEnter` — Enter in the name adds the app (add_app refuses a blank,
-    // too-long or in-flight name, as the disabled Add app button does).
-    let name_input = input_submitting(
+    let name_input = input(
         "aiden-mcp-add-name",
         "Name",
         &draft.name,
@@ -687,7 +686,6 @@ fn add_app_dialog<H: McpAppsPageHost>(draft: &AddAppDraft, look: &ScheduledLook)
         "Claude Code",
         (failure.is_some() || too_long, draft.saving),
         Focus { focused: draft.name_focused, set: set_name_focus::<H> },
-        Some(|h: &mut H, _tx: &mut Tx| add_app(h)),
         p,
         t,
     );
@@ -721,33 +719,46 @@ fn add_app_dialog<H: McpAppsPageHost>(draft: &AddAppDraft, look: &ScheduledLook)
     if too_long {
         body = body.child(
             text(format!("Give the app a name of up to {MAX_APP_NAME_LENGTH} characters."))
-                .key("aiden-mcp-add-error")
+                .key(field_error_key("aiden-mcp-add-name"))
                 .role("alert")
                 .font(t.small)
                 .color(red),
         );
     } else if let Some(failure) = failure {
-        body = body.child(text(failure).key("aiden-mcp-add-error").role("alert").font(t.small).color(red));
+        body =
+            body.child(text(failure).key(field_error_key("aiden-mcp-add-name")).role("alert").font(t.small).color(red));
     }
     let mut state = DialogState::new();
     state.open = true;
     state.busy = draft.saving;
-    let footer = dialog_footer(
+    let too_long_reason = format!("Use {MAX_APP_NAME_LENGTH} characters or fewer.");
+    let blocked = if trimmed.is_empty() {
+        Some("Enter an app name to add this app.")
+    } else if too_long {
+        Some(too_long_reason.as_str())
+    } else {
+        None
+    };
+    let footer = dialog_footer_explained(
         DialogActions::<H> {
             key: "aiden-mcp-add-dialog",
             cancel_label: None,
             confirm_label: Some("Add app"),
             confirm_hidden: false,
-            confirm_disabled: trimmed.is_empty() || too_long || draft.saving,
+            confirm_disabled: blocked.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| h.mcp_apps_page_mut().add = None),
             on_confirm: Box::new(|h: &mut H, _tx: &mut Tx| add_app(h)),
         },
+        blocked,
         &state,
         p,
         t,
     );
-    dialog(
+    let submit = SubmitOnEnter::new(|h: &mut H, _tx: &mut Tx| add_app(h));
+    dialog_submitting(
+        (blocked.is_none() && !draft.saving).then_some(submit),
+        None,
         DialogFrame {
             key: "aiden-mcp-add-dialog",
             title: "Add an app",

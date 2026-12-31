@@ -301,6 +301,7 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     // The local connection's editor: its address, no key field, and focus back where it was.
     open_section(&mut app, "Models & Providers");
     let manage = "provider-manage-custom:lmstudio";
+    assert!(app.button("Manage LM Studio (local)").is_some());
     app.click_key(manage);
     let dialog = "Configure LM Studio (local)";
     app.wait_until(dialog, |a| a.role("dialog", dialog).is_some());
