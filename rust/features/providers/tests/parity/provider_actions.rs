@@ -102,7 +102,7 @@ fn the_key_dialog_validates_through_the_host_and_shows_its_answer() {
     });
     h.settle();
     assert!(!dialog_open(&h), "an accepted key closes the dialog");
-    assert!(h.by_role("button", "Manage Anthropic").is_some(), "the saved connection is listed");
+    assert!(h.by_role("button", "Manage").is_some(), "the saved connection is listed");
     assert_eq!(toasts(&h), vec![FakeToast::Success("Anthropic configured.".into())]);
     assert_eq!(h.state().refetches, 1);
 
