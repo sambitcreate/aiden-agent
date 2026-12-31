@@ -69,8 +69,8 @@ fn shortened_descriptions_keep_the_rest_behind_their_info_button() {
             "Matches whole words and ignores case.",
         ),
         (
-            "experiments-chat-bubbles-field",
-            "chat bubbles",
+            "appearance-chat-bubbles-row",
+            "Chat bubbles",
             "instead of the classic chat stream.",
             "Includes a left scrubber rail",
         ),

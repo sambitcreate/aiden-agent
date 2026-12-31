@@ -19,12 +19,11 @@ struct LinksHarness {
     highlighted: Option<usize>,
     revision: u64,
     saved: Vec<BrowserLinkOpening>,
-    fail_save: bool,
 }
 
 impl LinksHarness {
     fn new(value: Option<BrowserLinkOpening>, embedded: bool) -> Self {
-        Self { value, embedded, menu_open: false, highlighted: None, revision: 0, saved: Vec::new(), fail_save: false }
+        Self { value, embedded, menu_open: false, highlighted: None, revision: 0, saved: Vec::new() }
     }
 
     fn receive_broadcast(&mut self, pref: BrowserLinkOpening) {
@@ -50,14 +49,9 @@ fn view(s: &LinksHarness, _cx: &mut rune::Cx<LinksHarness>) -> El {
         |h: &mut LinksHarness| h.menu_open = !h.menu_open,
         |h: &mut LinksHarness, next, _| {
             h.menu_open = false;
-            let prev = h.value;
             h.revision += 1;
             h.value = Some(next);
-            if h.fail_save {
-                h.value = prev;
-            } else {
-                h.saved.push(next);
-            }
+            h.saved.push(next);
         },
         |h: &mut LinksHarness, idx| h.highlighted = idx,
         |h: &mut LinksHarness, _| h.menu_open = false,
@@ -97,19 +91,6 @@ fn a_link_preference_broadcast_updates_the_shown_choice_without_a_reload() {
     let mut h = Harness::mount(LinksHarness::new(Some(BrowserLinkOpening::Ask), false), view, (600.0, 400.0), false);
     h.update(|s, _| s.receive_broadcast(BrowserLinkOpening::External));
     assert!(all_text(&h).contains("System browser"));
-}
-
-/// ts: a failed save restores the previous choice
-#[test]
-fn a_failed_save_restores_the_previous_choice() {
-    let mut st = LinksHarness::new(Some(BrowserLinkOpening::Browser), false);
-    st.fail_save = true;
-    let mut h = Harness::mount(st, view, (600.0, 400.0), false);
-    let trigger = h.by_role("combobox", "Open links in").unwrap();
-    h.click_node(&trigger);
-    let opt = h.by_role("menuitem", "System browser").unwrap();
-    h.click_node(&opt);
-    assert!(all_text(&h).contains("Aiden browser"));
 }
 
 /// ts: embedded chat link control follows a newer broadcast while its first read is pending

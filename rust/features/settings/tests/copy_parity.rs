@@ -29,7 +29,9 @@ fn appearance_copy_matches_the_react_page() {
         &[
             TITLE,
             NOT_SAVED,
-            RETRY,
+            CHAT_BUBBLES,
+            EXPERIMENTAL,
+            CHAT_BUBBLES_DESCRIPTION,
             SAVE_FAILED,
             MODE_FAILED,
             THEME,

@@ -98,6 +98,9 @@ pub struct FakeSettingsHost {
     pub sidebar_persists: Vec<(String, String)>,
     /// `browser:link-preference`; `None` hides the v0.4 "Open chat links in" row (v0.1-v0.3 fixtures).
     pub browser_link_opening: Option<&'static str>,
+    /// Why the link choice can't be saved.
+    pub fail_link_save: Option<String>,
+    pub reduced_motion: bool,
     /// What `app_icon` answers.
     pub app_icon: Option<rune::Pixels>,
     /// Configured skills (`skills:list`), updated by `save_skill`/`remove_skill`.
@@ -200,6 +203,8 @@ pub struct FakeSettingsHost {
     pub form_fill_model_state: Option<String>,
     /// Dedicated `settings:setSubagentModels` payloads.
     pub subagent_models_saves: Vec<Option<Value>>,
+    /// Why changes of the two subagent pages can't be saved.
+    pub fail_subagent_save: Option<String>,
     /// Dedicated `settings:setSubagentWatchdog` payloads.
     pub subagent_watchdog_saves: Vec<Option<Value>>,
     /// Titles of Subagents success toasts that offered Undo (`subagent_undo_toast`).
@@ -304,6 +309,8 @@ impl FakeSettingsHost {
             left: 0,
             sidebar_persists: Vec::new(),
             browser_link_opening: None,
+            fail_link_save: None,
+            reduced_motion: true,
             app_icon: None,
             skills: Vec::new(),
             discovered: Vec::new(),
@@ -357,6 +364,7 @@ impl FakeSettingsHost {
             computer_use_reset_cleared: 2,
             form_fill_model_state: None,
             subagent_models_saves: Vec::new(),
+            fail_subagent_save: None,
             subagent_watchdog_saves: Vec::new(),
             subagent_undo_toasts: Vec::new(),
             subagent_agents: crate::subagents::SubagentAgentsListView::default(),
@@ -478,7 +486,7 @@ impl AppEnv for FakeSettingsHost {
     }
 
     fn reduced_motion(&self) -> bool {
-        true
+        self.reduced_motion
     }
 }
 
@@ -538,7 +546,7 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn settings_look(&self) -> Look {
-        Look::fallback(self.dark)
+        Look { m: aiden_ui::Motion::new(self.reduced_motion), ..Look::fallback(self.dark) }
     }
 
     fn experimental_text_renderer(&self) -> Option<aiden_ui::platform::TextRendererPref> {
@@ -1091,6 +1099,9 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn set_subagent_models(&mut self, payload: Option<Value>) -> Result<(), String> {
+        if let Some(message) = &self.fail_subagent_save {
+            return Err(message.clone());
+        }
         self.subagent_models_saves.push(payload.clone());
         let mut stored = self.stored.clone().unwrap_or_default();
         match payload {
@@ -1106,6 +1117,9 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
+        if let Some(message) = &self.fail_subagent_save {
+            return Err(message.clone());
+        }
         self.subagent_watchdog_saves.push(payload.clone());
         let mut stored = self.stored.clone().unwrap_or_default();
         match payload {
@@ -1280,6 +1294,13 @@ impl SettingsHost for FakeSettingsHost {
 
     fn browser_link_opening(&self) -> Option<&'static str> {
         self.browser_link_opening
+    }
+    fn set_browser_link_opening(&mut self, value: &str) -> Result<(), String> {
+        if let Some(message) = &self.fail_link_save {
+            return Err(message.clone());
+        }
+        self.browser_link_opening = ["browser", "external", "ask"].into_iter().find(|known| *known == value);
+        Ok(())
     }
     fn subagent_watchdog_revoke(&mut self, req: crate::subagents::RevokeWatchdogRequest) -> Result<(), String> {
         for item in &mut self.subagent_watchdog_guidance.items {

@@ -38,7 +38,7 @@
               "states": [],
               "children": [
                 {
-                  "role": "searchbox",
+                  "role": "combobox",
                   "name": "Search settings",
                   "states": [],
                   "children": [
@@ -253,19 +253,6 @@
                     {
                       "role": "StaticText",
                       "name": "Notifications",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "button",
-                  "name": "Experiments",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Experiments",
                       "states": [],
                       "children": []
                     }
@@ -649,6 +636,182 @@
                         {
                           "role": "switch",
                           "name": "Disable Open Aiden",
+                          "states": [
+                            "checked"
+                          ],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "heading",
+                          "name": "Composer",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Composer",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Send message",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "In app",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Default",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "paragraph",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Submit your prompt from the chat composer, Quick Chat, or side questions.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Change shortcut for Send message",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Unassigned",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "switch",
+                          "name": "Enable Send message",
+                          "states": [
+                            "checked"
+                          ],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Insert new line",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "In app",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Default",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "paragraph",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Add a line break in the message box without sending.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Change shortcut for Insert new line",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Unassigned",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "switch",
+                          "name": "Enable Insert new line",
+                          "states": [
+                            "checked"
+                          ],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Alternate busy send",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "In app",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "StaticText",
+                          "name": "Default",
+                          "states": [],
+                          "children": []
+                        },
+                        {
+                          "role": "paragraph",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Use the opposite queue or steer action while a reply is running.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Change shortcut for Alternate busy send",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Unassigned",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "switch",
+                          "name": "Enable Alternate busy send",
                           "states": [
                             "checked"
                           ],
@@ -4108,37 +4271,6 @@
                         {
                           "role": "StaticText",
                           "name": "Esc",
-                          "states": [],
-                          "children": []
-                        },
-                        {
-                          "role": "StaticText",
-                          "name": "Send / new line",
-                          "states": [],
-                          "children": []
-                        },
-                        {
-                          "role": "paragraph",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
-                              "name": "In the message box.",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "StaticText",
-                          "name": "↩",
-                          "states": [],
-                          "children": []
-                        },
-                        {
-                          "role": "StaticText",
-                          "name": "⇧↩",
                           "states": [],
                           "children": []
                         },

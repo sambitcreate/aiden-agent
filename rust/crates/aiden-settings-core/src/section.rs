@@ -661,7 +661,7 @@ impl SettingsGroup {
 pub const SETTINGS_GROUPS: [SettingsGroup; 4] =
     [SettingsGroup::ModelsAi, SettingsGroup::ToolsExtensions, SettingsGroup::AutomationDevices, SettingsGroup::App];
 
-/// A sidebar page (main's 13-page Settings map, #1140 and #1197).
+/// A sidebar page (main's 12-page Settings map, #1140, #1197 and #1275).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsPageId {
     Models,
@@ -675,7 +675,6 @@ pub enum SettingsPageId {
     Connections,
     Preferences,
     Notifications,
-    Experiments,
     StorageAbout,
 }
 
@@ -695,7 +694,6 @@ impl SettingsPageId {
             Self::Connections => "connections",
             Self::Preferences => "preferences",
             Self::Notifications => "notifications",
-            Self::Experiments => "experiments",
             Self::StorageAbout => "storageAbout",
         }
     }
@@ -754,9 +752,8 @@ pub static SETTINGS_PAGES: &[PageDef] = &[
         &[(S::BotBubbles, S::Bots)],
     ),
     page(P::Connections, "Connections", G::AutomationDevices, &[S::RemoteAccess, S::PeerHosts, S::OtherApps], &[], &[]),
-    page(P::Preferences, "Preferences", G::App, &[S::Appearance, S::Shortcut], &[S::Links], &[]),
+    page(P::Preferences, "Preferences", G::App, &[S::Appearance, S::Shortcut], &[S::Links, S::Experiments], &[]),
     page(P::Notifications, "Notifications", G::App, &[S::Notifications], &[], &[]),
-    page(P::Experiments, "Experiments", G::App, &[S::Experiments], &[], &[]),
     page(P::StorageAbout, "Storage & About", G::App, &[S::Storage, S::About], &[], &[]),
 ];
 

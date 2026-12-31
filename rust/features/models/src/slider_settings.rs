@@ -9,6 +9,8 @@
 //! or clears what is shown, so an older write that fails while a newer one waits never repaints
 //! over it.
 
+mod saves;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
@@ -37,10 +39,15 @@ use crate::host::{ModelSelection, ModelsHost};
 use crate::list::{ListProps, MarkInk, ModelListUi, filter_key, model_entries, model_list, row_key};
 use crate::slider::{AgentSliderProps, agent_slider};
 
+pub use saves::finish_agent_slider_save;
+use saves::{FailedSave, Retry, Write, WriteKind, banner, report, write};
+
 /// Typing pauses this long before a valid name is saved.
 pub const LABEL_SAVE_DELAY_MS: i64 = 500;
 /// `SAVE_ERROR_MESSAGE`.
 pub const SAVE_ERROR_MESSAGE: &str = "Aiden couldn’t save the Agent Slider.";
+/// The save banner; its buttons are `<key>-retry` and `<key>-dismiss`.
+pub const SAVE_BANNER_KEY: &str = "agent-slider-save-banner";
 /// `STALE_UNDO_MESSAGE`.
 pub const STALE_UNDO_MESSAGE: &str = "Can’t undo — the slider changed since";
 /// `UNREADABLE_MESSAGE`.
@@ -87,22 +94,6 @@ pub fn effort_option_key(stop_id: &str, level: &str) -> String {
     format!("agent-slider-effort-{stop_id}-{level}")
 }
 
-/// What a finished write does.
-#[derive(Debug, Clone)]
-enum WriteKind {
-    /// An action: its toast offers Undo back to `before`.
-    Action { generation: u64, text: Option<String>, before: AgentSliderSettings },
-    /// Undo, or a name saved on the way out: only a failure is said.
-    Quiet,
-}
-
-#[derive(Debug, Clone)]
-struct Write {
-    id: u64,
-    slider: AgentSliderSettings,
-    kind: WriteKind,
-}
-
 /// The Undo the action toast offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoOffer {
@@ -137,6 +128,7 @@ pub struct SliderSettingsUi {
     queue: VecDeque<Write>,
     in_flight: Option<Write>,
     latest_write: u64,
+    failed: Option<FailedSave>,
     write_seq: u64,
     /// The polite live region's text.
     pub announcement: String,
@@ -334,59 +326,6 @@ fn preview_position<H: SliderSettingsHost>(
 // Saving, in order, with Undo
 // ---------------------------------------------------------------------------------------------
 
-fn write<H: SliderSettingsHost>(host: &mut H, next: AgentSliderSettings, kind: WriteKind) {
-    let ui = host.slider_settings_ui_mut();
-    ui.shown = Some(next.clone());
-    ui.write_seq += 1;
-    let id = ui.write_seq;
-    ui.latest_write = id;
-    ui.queue.push_back(Write { id, slider: next, kind });
-    pump(host);
-}
-
-fn pump<H: SliderSettingsHost>(host: &mut H) {
-    loop {
-        let ui = host.slider_settings_ui_mut();
-        if ui.in_flight.is_some() {
-            return;
-        }
-        let Some(next) = ui.queue.pop_front() else { return };
-        let slider = next.slider.clone();
-        ui.in_flight = Some(next);
-        match host.begin_agent_slider_save(slider) {
-            SliderSave::Done(result) => settle(host, result),
-            SliderSave::Pending => return,
-        }
-    }
-}
-
-/// A held save landed (`SliderSave::Pending`): settle it and start the next.
-pub fn finish_agent_slider_save<H: SliderSettingsHost>(host: &mut H, result: Result<(), String>) {
-    settle(host, result);
-    pump(host);
-}
-
-fn settle<H: SliderSettingsHost>(host: &mut H, result: Result<(), String>) {
-    let ui = host.slider_settings_ui_mut();
-    let Some(done) = ui.in_flight.take() else { return };
-    let latest = done.id == ui.latest_write;
-    if latest {
-        // Settle on main's copy (kept, or what it kept instead of a refused write).
-        ui.shown = None;
-    }
-    match (result, done.kind) {
-        (Err(_), _) if latest => host.toast_error(SAVE_ERROR_MESSAGE, None),
-        (_, WriteKind::Action { generation, text: Some(text), before }) => {
-            let ui = host.slider_settings_ui();
-            if generation == ui.generation && host.slider_settings_shown() {
-                host.slider_settings_ui_mut().undo = Some(UndoOffer { generation, before, after: done.slider });
-                host.slider_action_toast(&text, true);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Save one action on the latest slider; its toast offers Undo back to before it.
 fn commit<H: SliderSettingsHost>(
     host: &mut H,
@@ -477,6 +416,7 @@ pub fn leave<H: SliderSettingsHost>(host: &mut H) -> bool {
     ui.templates_open = false;
     ui.drafts.clear();
     ui.undo = None;
+    ui.failed = None;
     let pending = ui.pending_label.take();
     if let (Some((stop_id, value)), Some(latest)) = (pending, current(host)) {
         let next = from_core(&editor::rename_agent_slider_stop(&to_core(&latest), &stop_id, &value));
@@ -711,9 +651,8 @@ pub fn set_up<H: SliderSettingsHost>(host: &mut H) {
     }
     let (_, visible) = model_entries(host);
     let Some((provider_id, model, level, levels)) = new_chat_seed(host, &visible) else { return };
-    if host.seed_agent_slider(&provider_id, &model, level.as_deref(), &levels).is_err() {
-        host.toast_error(SAVE_ERROR_MESSAGE, None);
-    }
+    let result = host.seed_agent_slider(&provider_id, &model, level.as_deref(), &levels);
+    report(host, &result, Retry::SetUp);
 }
 
 fn set_up_reason<H: SliderSettingsHost>(host: &H) -> Option<&'static str> {
@@ -733,19 +672,16 @@ pub fn replace<H: SliderSettingsHost>(host: &mut H) {
     let selection = core::AgentSliderSeedSelection { provider_id, model, thinking_level: level };
     let seeded = match core::seed_agent_slider(&selection, &levels, || host.new_stop_id()) {
         Ok(seeded) => from_core(&seeded),
-        Err(_) => {
-            host.toast_error(SAVE_ERROR_MESSAGE, None);
-            return;
-        }
+        Err(error) => return report(host, &Err(error.0), Retry::Replace),
     };
     host.slider_settings_ui_mut().busy = true;
     let result = host.replace_agent_slider(seeded);
     let ui = host.slider_settings_ui_mut();
     ui.busy = false;
-    match result {
-        Ok(()) => ui.replace_confirming = false,
-        Err(_) => host.toast_error(SAVE_ERROR_MESSAGE, None),
+    if result.is_ok() {
+        ui.replace_confirming = false;
     }
+    report(host, &result, Retry::Replace);
 }
 
 fn open_chooser<H: SliderSettingsHost>(host: &mut H, stop_id: &str, tx: &mut Tx) {
@@ -832,6 +768,7 @@ pub fn page<H: SliderSettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .color(p.text2),
         );
     }
+    let root = root.children(banner(host, look));
     if host.agent_slider_unreadable() {
         return root.child(unreadable_view(host, look));
     }

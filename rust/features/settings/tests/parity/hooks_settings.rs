@@ -785,19 +785,34 @@ fn a_hook_service_that_is_still_starting_says_so_and_keeps_pause_off() {
     assert!(is_disabled(&h, "hooks-pause-all"));
 }
 
-/// rust-only: a refused switch or pause is a toast that names the hook, and the switch stays as it was
+/// rust-only: a refused switch or pause is said in the banner over the page with its reason, the switch stays as it
+/// was, and Retry does both again
 #[test]
-fn a_refused_switch_or_pause_is_a_toast_that_names_the_hook() {
+fn a_refused_switch_or_pause_stays_in_the_banner_until_retry_saves_it() {
     let mut h = mount(Some(overview(sample_hooks())));
     h.update(|s, _| {
         s.hooks_enabled_error = Some("Hook not found.".to_owned());
         s.hooks_pause_error = Some("disk full".to_owned());
     });
     h.click("hook-switch-hk_guard");
+    h.settle();
     h.click("hooks-pause-all");
-    assert_eq!(h.state().errors(), ["Couldn’t turn off Guard shell.", "Couldn’t change Pause all hooks."]);
+    h.settle();
+    assert!(h.state().errors().is_empty(), "no toast");
+    let said = "Couldn’t turn off Guard shell. Hook not found. Couldn’t change Pause all hooks. disk full";
+    assert!(all_text(&h).contains(said), "{}", all_text(&h));
     assert!(is_checked(&h, "hook-switch-hk_guard"));
     assert!(!is_checked(&h, "hooks-pause-all"));
+
+    h.update(|s, _| {
+        s.hooks_enabled_error = None;
+        s.hooks_pause_error = None;
+    });
+    h.click("settings-save-banner-hooks-retry");
+    h.settle();
+    assert!(!all_text(&h).contains("Couldn’t"));
+    assert!(!is_checked(&h, "hook-switch-hk_guard"));
+    assert!(is_checked(&h, "hooks-pause-all"));
 }
 
 /// rust-only: what a workspace's hooks file gets wrong shows above its hooks

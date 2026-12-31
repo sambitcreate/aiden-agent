@@ -282,16 +282,20 @@ fn old_deep_links_reach_merged_page() {
     assert_eq!(page_for(S::BotComputers).title, "Devices & Bots");
     assert_eq!(page_for(S::Tts).title, "Voice & Speech");
     assert_eq!(page_for(S::RemoteAccess).title, "Connections");
+    assert_eq!(page_for(S::Links).title, "Preferences");
+    assert_eq!(page_for(S::Experiments).title, "Preferences");
 }
 
-/// ts: links opens Preferences as a spot on the page, not a tab
+/// ts: links and experiments open Preferences as anchors on the page, not tabs
 #[test]
-fn links_is_a_spot_on_appearance() {
-    assert_eq!(page_for(S::Links).id, SettingsPageId::Preferences);
-    assert_eq!(page_for(S::Links).tabs, [S::Appearance, S::Shortcut]);
-    assert!(is_settings_anchor(S::Links));
-    assert_eq!(settings_tab_for(page_for(S::Links).tabs, S::Links), S::Appearance);
-    assert_eq!(resolve_settings_section(Some(S::Links), &LINUX), S::Links);
+fn links_and_experiments_are_spots_on_appearance() {
+    for anchor in [S::Links, S::Experiments] {
+        assert_eq!(page_for(anchor).id, SettingsPageId::Preferences, "{anchor:?}");
+        assert_eq!(page_for(anchor).tabs, [S::Appearance, S::Shortcut], "{anchor:?}");
+        assert!(is_settings_anchor(anchor), "{anchor:?}");
+        assert_eq!(settings_tab_for(page_for(anchor).tabs, anchor), S::Appearance, "{anchor:?}");
+        assert_eq!(resolve_settings_section(Some(anchor), &LINUX), anchor, "{anchor:?}");
+    }
 }
 
 /// rust-only: a case main had until v0.75.0, "Bot messaging is a spot on Approvals, which shows its Approvals tab"
@@ -350,7 +354,7 @@ fn assistant_names_pages() {
     let pages = assistant_settings_pages(&APPLE_SILICON);
     assert!(pages.contains(&"Approvals & Automation (Approvals, Controls in chat, Scheduled tasks)".to_owned()));
     assert!(pages.contains(&"Connections (Control this device, Control other devices, Apps using Aiden)".to_owned()));
-    assert!(pages.contains(&"Preferences (Appearance, Keyboard shortcuts, Links)".to_owned()));
+    assert!(pages.contains(&"Preferences (Appearance, Keyboard shortcuts, Links, Experiments)".to_owned()));
     assert!(pages.contains(&"Memory".to_owned()));
     assert!(
         assistant_settings_pages(&INTEL_MAC)
@@ -468,7 +472,6 @@ fn disabling_bots_hides_bots_bubbles_and_bot_computers() {
 #[test]
 fn experiments_section_and_palette_title() {
     assert_eq!(parse_settings_section("experiments"), Some(S::Experiments));
-    assert_eq!(page_for(S::Experiments).id, SettingsPageId::Experiments);
     assert_eq!(settings_palette_title(S::Bots), "Bot messaging");
     assert_eq!(settings_tab_label(S::Bots), "Bots");
 }
@@ -481,15 +484,15 @@ fn settings_search_keeps_the_load_chats_and_reads_terms() {
     assert!(search_ids("reads").contains(&S::Websearch));
 }
 
-/// ts: SETTINGS_PAGES consolidates all 33 sections into 13 pages across 4 groups
+/// ts: SETTINGS_PAGES consolidates all 33 sections into 12 pages across 4 groups
 #[test]
-fn settings_pages_consolidate_33_sections_into_13_pages_across_4_groups() {
+fn settings_pages_consolidate_33_sections_into_12_pages_across_4_groups() {
     assert_eq!(
         SETTINGS_GROUPS.map(SettingsGroup::title),
         ["Models & AI", "Tools & Extensions", "Automation & Devices", "App"]
     );
-    // settings-section.test.ts at 949c8031c2 (#1197): 33 sections on 13 pages, with Notifications.
-    assert_eq!(SETTINGS_PAGES.len(), 13);
+    // settings-section.test.ts at 652f186cf9 (#1275): 33 sections on 12 pages, without Experiments.
+    assert_eq!(SETTINGS_PAGES.len(), 12);
     assert_eq!(SETTINGS_SECTIONS.len(), 33);
     let notifications = page_for(S::Notifications);
     assert_eq!(notifications.id, SettingsPageId::Notifications);
@@ -505,10 +508,10 @@ fn settings_pages_consolidate_33_sections_into_13_pages_across_4_groups() {
 /// ts: Bots lives under Automation & Devices, collapses to Bots on Linux, and hides when Bots are off
 #[test]
 fn bots_words_find_bots_and_none_of_it_shows_when_bots_are_off() {
-    for term in ["experimental", "turn cards"] {
-        assert_eq!(search_sidebar(term, &LINUX), [(SettingsPageId::Experiments, S::Experiments)], "{term}");
+    for term in ["experimental", "turn cards", "labs"] {
+        assert_eq!(search_sidebar(term, &LINUX), [(SettingsPageId::Preferences, S::Experiments)], "{term}");
     }
-    assert!(search_sidebar("chat bubbles", &LINUX).contains(&(SettingsPageId::Experiments, S::Experiments)));
+    assert!(search_sidebar("chat bubbles", &LINUX).contains(&(SettingsPageId::Preferences, S::Experiments)));
     assert_eq!(search_sidebar("bot messaging", &APPLE_SILICON), [(SettingsPageId::DevicesBots, S::Bots)]);
     assert_eq!(search_sidebar("bot bubbles", &APPLE_SILICON), [(SettingsPageId::DevicesBots, S::BotBubbles)]);
     assert!(search_sidebar("bot computers", &APPLE_SILICON).contains(&(SettingsPageId::DevicesBots, S::BotComputers)));
@@ -592,7 +595,7 @@ fn settings_path_label_formats_single_tab_pages_multi_tab_pages_anchors_and_subp
         ("appearance", "Settings → Preferences → Appearance"),
         ("notifications", "Settings → Notifications"),
         ("storage", "Settings → Storage & About → Storage"),
-        ("experiments", "Settings → Experiments"),
+        ("experiments", "Settings → Preferences → Experiments"),
         ("about", "Settings → Storage & About → About"),
     ];
     let actual = aiden_settings_core::section::SETTINGS_SECTIONS.map(|s| (s.id(), settings_path_label(s, &[])));

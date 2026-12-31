@@ -41,6 +41,7 @@ fn mount(host: Host) -> Harness<Host> {
             &h.state,
             |s: &mut Host| &mut s.state,
             |s: &mut Host, action| s.actions.push(action),
+            None,
             &crate::motion(),
             &p,
             &t,
@@ -82,11 +83,10 @@ fn preview_is_unavailable_until_read_aloud_is_enabled_and_connected_but_stop_alw
     assert!(is_disabled(&h_disc, "tts-preview-button"));
     assert!(has_text(&h_disc, "Needs setup"));
 
-    let mut active_saving = default_host();
-    active_saving.state.snapshot.as_mut().unwrap().settings.enabled = false;
-    active_saving.state.saving = true;
-    active_saving.state.preview_active = true;
-    let h_act = mount(active_saving);
+    let mut active = default_host();
+    active.state.snapshot.as_mut().unwrap().settings.enabled = false;
+    active.state.preview_active = true;
+    let h_act = mount(active);
     // Active preview keeps the options fold open so Stop preview stays immediately reachable.
     assert!(!is_disabled(&h_act, "tts-preview-button"));
     assert!(has_text(&h_act, "Stop preview"));

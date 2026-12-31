@@ -17,6 +17,9 @@ pub(crate) fn entered(app: &mut App, section: SettingsSection) {
     if section != SettingsSection::AgentSlider {
         app.slider_settings_ui.replace_confirming = false;
     }
+    if section != SettingsSection::OtherApps {
+        app.scheduled.mcp.page.switch_failed = None;
+    }
     if matches!(app.route(), Route::Settings { section: Some(shown) } if shown != section.id()) {
         app.replace_route_in_history(Route::Settings { section: Some(section.id().to_owned()) });
     }
@@ -27,6 +30,7 @@ pub(crate) fn left(app: &mut App) {
     aiden_feature_settings::leave_section(app);
     app.scheduled.settings_state.leave();
     app.slider_settings_ui.replace_confirming = false;
+    app.scheduled.mcp.page.switch_failed = None;
 }
 
 /// Whether a dialog that Settings draws is open. A connection request shows over any page, and the
