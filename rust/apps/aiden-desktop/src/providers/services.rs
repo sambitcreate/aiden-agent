@@ -98,6 +98,8 @@ pub struct ProviderServices {
     pub reader: Arc<ModelsCatalogReader>,
     /// The pinned pi.dev collection and its launch + hourly stale-only refresher.
     pub refresher: Arc<PiCatalogRefresher>,
+    /// How far the keys of versions before Pi's credential store are moved into it.
+    pub legacy_keys: Arc<super::legacy_keys::LegacyKeyMove>,
     /// Usage-data consent (`settings.json` root `analytics`).
     pub consent: ConsentHandle,
     /// The app's one portable credential snapshot (`portable-credential-snapshot.ts`): provider
@@ -493,6 +495,7 @@ impl ProviderServices {
         Self {
             key_store,
             credential_rotation: Arc::new(ProviderCredentialRotation::new()),
+            legacy_keys: Arc::default(),
             pi_credentials,
             pi_models,
             ids: env.ids.clone(),
@@ -668,6 +671,15 @@ impl ProviderServices {
         let result = self.refresher.refresh_builtin_catalogs(Some(vec![provider_id.to_owned()]), true);
         aiden_providers::pi_catalog_refresh::catalog_refresh_warning(&result.errors)
     }
+}
+
+/// The generation runtime's key source: a built-in's stored Pi credential, else Pi's environment
+/// key from the launch snapshot; a custom connection's key only for its exact connection.
+pub fn credential_source(services: ProviderServices) -> crate::turns::generation::KeySource {
+    Arc::new(move |provider_id: &str| {
+        let Some(provider) = services.providers.get(provider_id) else { return Ok(None) };
+        Ok(services.stored_key(&provider)?.map(|key| key.to_string()))
+    })
 }
 
 /// Whether `provider_id` is a Pi-owned built-in provider.

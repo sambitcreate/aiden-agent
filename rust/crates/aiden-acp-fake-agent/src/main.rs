@@ -408,13 +408,12 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
         state.sessions.lock().await.get(&session_id).cloned().ok_or_else(|| (-32602, "Unknown session".to_owned()))?;
 
     let prompt_blocks = params.get("prompt").and_then(Value::as_array).cloned().unwrap_or_default();
-    let text = prompt_blocks
+    let texts: Vec<&str> = prompt_blocks
         .iter()
         .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|b| b.get("text").and_then(Value::as_str))
-        .next_back()
-        .unwrap_or("")
-        .to_owned();
+        .collect();
+    let text = texts.last().copied().unwrap_or("").to_owned();
 
     let (cwd, model, mode, prompts_count, mcp_servers, wake) = {
         let mut s = session_arc.lock().await;
@@ -436,6 +435,7 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
         "blocks": block_types,
         "contextText": context_text,
         "text": text,
+        "texts": texts,
     }));
 
     let say = |value: &str| {
