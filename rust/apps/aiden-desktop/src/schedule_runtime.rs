@@ -58,6 +58,7 @@ use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::scheduled_ext::codemode_tools::DesktopChecks;
 use crate::scheduled_ext::mcp_push_driver::{WatchContext, drive_watches};
 use crate::scheduled_ext::triggers::{DesktopBookTasks, DesktopTriggerDeps, land_card};
+use crate::turn_audience::{ScheduledTurn, TurnAudiences};
 
 /// TS `waitForChatIdleWithin` polls; this build asks the UI thread at this cadence.
 const IDLE_POLL: Duration = Duration::from_millis(250);
@@ -66,8 +67,6 @@ const IDLE_POLL: Duration = Duration::from_millis(250);
 
 /// The running scheduler of each open profile (by `userData`), for the turn tools and approvals.
 static SCHEDULERS: LazyLock<Mutex<HashMap<PathBuf, Arc<SchedulerHandle>>>> = LazyLock::new(Default::default);
-/// The tool policy of each chat's live scheduled turn (`scheduledGenerationSurface` options).
-static TURN_POLICIES: LazyLock<Mutex<HashMap<String, ScheduledGenerationToolPolicy>>> = LazyLock::new(Default::default);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -121,27 +120,29 @@ pub(crate) fn block_on<F: std::future::Future>(handle: &tokio::runtime::Handle, 
     }
 }
 
-/// The scheduled tool policy of `chat_id`'s live scheduled turn, if one is running.
-pub(crate) fn turn_policy(chat_id: &str) -> Option<ScheduledGenerationToolPolicy> {
-    lock(&TURN_POLICIES).get(chat_id).cloned()
-}
-
 /// `scheduledGenerationSurface(...)`: what a scheduled run's turn is started with. Nobody attends it
-/// (`usageSource: "scheduled"`), and an automation the Assistant made runs in its own mode.
-pub(crate) fn with_run_options(chat_id: &str, mut extra: aiden_json::Object) -> aiden_json::Object {
-    if let Some(policy) = turn_policy(chat_id) {
+/// (`usageSource: "scheduled"`), and an automation the Assistant made runs in its own mode. Its tool
+/// policy holds from here, once the chat is known to be free.
+pub(crate) fn with_run_options(app: &mut App, chat_id: &str, mut extra: aiden_json::Object) -> aiden_json::Object {
+    let runtime = &mut app.scheduled.runtime;
+    if let Some((_, policy)) = runtime.starting_policy.take_if(|(chat, _)| chat == chat_id) {
         extra.insert("usageSource", "scheduled".into());
         extra.insert("scheduledRun", JsonValue::Bool(true));
         if let Some(mode) = policy.mode {
             extra.insert("mode", mode.into());
         }
+        runtime.started_policy = Some(app.services.subagents.turn_audiences().hold_for_task(chat_id, policy));
     }
     extra
 }
 
-/// Drops the built-in tools the chat's live scheduled turn may not have.
-pub(crate) fn apply_turn_tool_policy(chat_id: &str, tools: &mut Vec<Arc<dyn aiden_agent_core::AgentTool>>) {
-    if let Some(policy) = turn_policy(chat_id) {
+/// Drops the built-in tools the chat's scheduled turn may not have.
+pub(crate) fn apply_turn_tool_policy(
+    turns: &TurnAudiences,
+    chat_id: &str,
+    tools: &mut Vec<Arc<dyn aiden_agent_core::AgentTool>>,
+) {
+    if let Some(policy) = turns.task_policy(chat_id) {
         tools.retain(|tool| policy.offers_tool(tool.name()));
     }
 }
@@ -294,6 +295,10 @@ pub(crate) struct ScheduleRuntime {
     /// The **Run now**s the window waits to hear the end of.
     pub(crate) started_runs: Vec<crate::scheduled_ext::view::StartedRun>,
     model_override: Option<(String, aiden_feature_models::ModelSelection)>,
+    /// What the turn being started in this chat may use ([`with_run_options`] takes it).
+    starting_policy: Option<(String, ScheduledGenerationToolPolicy)>,
+    /// The hold of that turn, until [`ScheduleRuntime::follow_turn`] keeps it.
+    started_policy: Option<ScheduledTurn>,
     /// Notifications shown for finished runs (`title`, `body`), newest last.
     pub(crate) notifications: Vec<(String, String)>,
     user_data: Option<PathBuf>,
@@ -369,9 +374,6 @@ impl ScheduleRuntime {
         if let Some(user_data) = self.user_data.take() {
             lock(&SCHEDULERS).remove(&user_data);
             crate::scheduled_ext::dispose_resume_wake(&user_data);
-        }
-        for chat_id in self.pending.keys() {
-            lock(&TURN_POLICIES).remove(chat_id);
         }
         self.pending.clear();
     }
@@ -1045,7 +1047,7 @@ fn start_turn(
         assert_mcp_bindings(&scheduler.mcp, bindings)?;
     }
     app.scheduled.runtime.model_override = Some((chat_id.to_owned(), task_model::resolve(app, task)?));
-    lock(&TURN_POLICIES).insert(chat_id.to_owned(), policy);
+    app.scheduled.runtime.starting_policy = Some((chat_id.to_owned(), policy));
     let started = match notice.and_then(|n| aiden_json::parse(&n.to_string()).ok()) {
         Some(notice) => app.start_turn_with_notice(chat_id, text, notice),
         None => {
@@ -1057,6 +1059,7 @@ fn start_turn(
         }
     };
     app.scheduled.runtime.model_override = None;
+    app.scheduled.runtime.starting_policy = None;
     let stream_id = app.turns.live.get(chat_id).and_then(|live| live.stream_id.clone());
     match (started, stream_id) {
         (Ok(()), Some(stream_id)) => {
@@ -1065,7 +1068,7 @@ fn start_turn(
             Ok(true)
         }
         (Ok(()), None) => {
-            lock(&TURN_POLICIES).remove(chat_id);
+            app.scheduled.runtime.started_policy = None;
             Err(app
                 .turns
                 .turn_errors
@@ -1074,7 +1077,7 @@ fn start_turn(
                 .unwrap_or_else(|| "The scheduled generation was cancelled before it started.".to_owned()))
         }
         (Err(error), _) => {
-            lock(&TURN_POLICIES).remove(chat_id);
+            app.scheduled.runtime.started_policy = None;
             if BUSY_REFUSALS.contains(&error.as_str()) { Ok(false) } else { Err(error) }
         }
     }
@@ -2156,7 +2159,7 @@ pub(crate) fn review_schedule_tool_call(
 
 /// The MCP scope of `chat_id`'s live scheduled turn: `None` = not a scheduled turn;
 /// `Some(None)` = no MCP; `Some(Some(scope))` = these servers (`None` scope = every server).
-pub(crate) fn scheduled_mcp_scope(chat_id: &str) -> Option<Option<Option<Vec<String>>>> {
-    let policy = turn_policy(chat_id)?;
+pub(crate) fn scheduled_mcp_scope(turns: &TurnAudiences, chat_id: &str) -> Option<Option<Option<Vec<String>>>> {
+    let policy = turns.task_policy(chat_id)?;
     Some(policy.allow_mcp_tools.then_some(policy.mcp_server_ids))
 }

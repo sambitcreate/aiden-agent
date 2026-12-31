@@ -58,8 +58,12 @@ use device_declarations::{
 
 /// Whether a window on this computer watches the turn. Nobody watches a scheduled run: main starts
 /// it with a background owner, so it gets no browser or simulator and proposes nothing to remember.
-fn window_attends(chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> bool {
-    turn.is_none_or(TurnToolContext::renderer_attended) && crate::schedule_runtime::turn_policy(chat_id).is_none()
+fn window_attends(
+    turns: &crate::turn_audience::TurnAudiences,
+    chat_id: &str,
+    turn: Option<&TurnToolContext<'_>>,
+) -> bool {
+    turn.is_none_or(TurnToolContext::renderer_attended) && turns.task_policy(chat_id).is_none()
 }
 
 /// Whether the turn has `ask_user_question` (`askOffered`) in a workspace chat of this computer.
@@ -395,20 +399,30 @@ impl ToolCatalog for WorkspaceTools {
     /// Without a live turn there is no proposal provenance: memory offers `recall_memory` only.
     fn tools(&self, chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
         let mut tools = self.turn_tools(chat_id, None);
-        crate::schedule_runtime::apply_turn_tool_policy(chat_id, &mut tools);
+        crate::schedule_runtime::apply_turn_tool_policy(&self.turn_audiences, chat_id, &mut tools);
         tools
     }
 
     fn tools_for_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Vec<Arc<dyn AgentTool>> {
         let mut tools = self.turn_tools(chat_id, Some(turn));
-        crate::schedule_runtime::apply_turn_tool_policy(chat_id, &mut tools);
+        crate::schedule_runtime::apply_turn_tool_policy(&self.turn_audiences, chat_id, &mut tools);
         tools
     }
 
     /// The turn now starting runs with these start options; every per-turn decision below
     /// (`child_chats`, the subagent declaration and refusals) reads them from here.
-    fn begin_turn(&self, chat_id: &str, turn: &aiden_chat_orchestration::unattended_turn::UnattendedTurn) {
+    fn begin_turn(
+        &self,
+        chat_id: &str,
+        turn: &aiden_chat_orchestration::unattended_turn::UnattendedTurn,
+    ) -> Result<(), String> {
         self.turn_audiences.record(chat_id, turn);
+        // `Promise.all([configStore.getSettings(), configStore.getWorkspace(...)])` rejects and the
+        // turn says so. Every list below reads them as it goes, and would leave tools out instead.
+        self.stores.local.load().and_then(|_| self.stores.settings.load()).map(drop).map_err(|error| {
+            eprintln!("turn: not started, the settings or the workspaces could not be read: {error}");
+            super::first_message::SETTINGS_UNREADABLE.to_owned()
+        })
     }
 
     fn call_refusal(&self, chat_id: &str, tool_name: &str) -> Option<String> {
@@ -446,7 +460,7 @@ impl ToolCatalog for WorkspaceTools {
 
     fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Result<McpTurnTools, String> {
         // NOTE R-sched-A1: a scheduled run reaches only the servers bound to its full-access task.
-        let scheduled = crate::schedule_runtime::scheduled_mcp_scope(chat_id);
+        let scheduled = crate::schedule_runtime::scheduled_mcp_scope(&self.turn_audiences, chat_id);
         let mcp = self.mcp.as_ref().filter(|_| !matches!(scheduled, Some(None)));
         let Some(mcp) = mcp else { return Ok(McpTurnTools::default()) };
         let workspace_id =
@@ -702,7 +716,7 @@ impl WorkspaceTools {
             state.host_status != aiden_devices::shared::DeviceHostStatus::Disabled,
             state.consent.agent_access,
             permission.unwrap_or("ask"),
-            window_attends(chat_id, turn),
+            window_attends(&self.turn_audiences, chat_id, turn),
             false,
             bot,
         )
@@ -855,7 +869,7 @@ impl WorkspaceTools {
                     chat_id: chat_id.to_owned(),
                     workspace_id: app_workspace.clone(),
                     model: turn.and_then(|turn| turn.model).map(|(id, model)| (id.to_owned(), model.to_owned())),
-                    on_this_computer: window_attends(chat_id, turn),
+                    on_this_computer: window_attends(&self.turn_audiences, chat_id, turn),
                     workspace_permission: Some(app_access.clone()),
                     available_tools: specs.iter().map(|spec| spec.name.clone()).collect(),
                 };
@@ -869,7 +883,7 @@ impl WorkspaceTools {
                         workspace_id: app_workspace,
                         permission: app_access,
                         folder: save_folder.clone(),
-                        on_this_computer: window_attends(chat_id, turn),
+                        on_this_computer: window_attends(&self.turn_audiences, chat_id, turn),
                         audience: self.turn_audiences.of(chat_id),
                         runs: turn.is_some(),
                     },
@@ -1047,7 +1061,7 @@ impl WorkspaceTools {
         {
             let meta = self.chats.get_meta(chat_id).ok().flatten();
             let bot = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).is_some();
-            let renderer_owner = window_attends(chat_id, turn);
+            let renderer_owner = window_attends(&self.turn_audiences, chat_id, turn);
             let browser_permission = permission.as_deref().unwrap_or("ask");
             let state = browser.get_state(ws_id);
             if aiden_browser::tools::can_use_browser_tools(browser_permission, renderer_owner, false, bot)
@@ -1146,7 +1160,7 @@ impl WorkspaceTools {
         // scheduled run gets none: no window declares them (`designTurn.localRenderer`).
         if let Some(design) = &self.design
             && design.design_mode_enabled()
-            && crate::schedule_runtime::turn_policy(chat_id).is_none()
+            && self.turn_audiences.task_policy(chat_id).is_none()
             && let Some(ws_root) = save_folder.clone()
             && let Some(ws_id) = workspace_id.as_deref().filter(|id| !id.trim().is_empty())
         {
@@ -1687,7 +1701,7 @@ impl WorkspaceTools {
                     })
                 })
                 .collect();
-            let attended = window_attends(chat_id, Some(turn));
+            let attended = window_attends(&self.turn_audiences, chat_id, Some(turn));
             aiden_memory::memory_provenance_for_generation(chat_id, &messages, turn.turn_id, attended, None)
         });
         // `enabled: () => memoryEnabledForChat(configStore, chat)`: a tool kept by a running turn

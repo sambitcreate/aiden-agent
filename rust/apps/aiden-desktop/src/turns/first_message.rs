@@ -39,21 +39,33 @@ impl std::fmt::Debug for DesktopFirstMessageDeps {
 /// The window's committer.
 pub type DesktopFirstMessageCommitter = FirstMessageCommitter<DesktopFirstMessageDeps>;
 
+/// Why no answer starts while the settings that say which tools it has cannot be read.
+pub(crate) const SETTINGS_UNREADABLE: &str =
+    "Aiden could not read its saved settings, so no answer was started. Try again.";
+
 /// `getWorkspace(workspaceId)` over the profile's saved workspaces (`workspaces` in local state).
-pub fn saved_workspace_flags(stores: &PortableConfigStores, workspace_id: &str) -> Option<FirstMessageWorkspace> {
-    let local = stores.local.load().ok()?;
-    let workspace = local
-        .get("workspaces")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(Value::as_object)
-        .find(|workspace| workspace.get("id").and_then(Value::as_str) == Some(workspace_id))?;
-    let flag = |key: &str| workspace.get(key).and_then(Value::as_bool).unwrap_or(false);
-    Some(FirstMessageWorkspace {
-        no_workspace: flag("noWorkspace"),
-        managed_worktree: workspace.get("managedWorktree").is_some_and(|value| !value.is_null()),
-        scratch: flag("scratch"),
-    })
+///
+/// # Errors
+/// When they cannot be read: the workspace may well be there.
+pub fn saved_workspace_flags(
+    stores: &PortableConfigStores,
+    workspace_id: &str,
+) -> Result<Option<FirstMessageWorkspace>, String> {
+    let local = stores.local.load().map_err(|error| {
+        eprintln!("send: not saved, the workspaces could not be read: {error}");
+        SETTINGS_UNREADABLE.to_owned()
+    })?;
+    let mut workspaces =
+        local.get("workspaces").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object);
+    let workspace = workspaces.find(|workspace| workspace.get("id").and_then(Value::as_str) == Some(workspace_id));
+    Ok(workspace.map(|workspace| {
+        let flag = |key: &str| workspace.get(key).and_then(Value::as_bool).unwrap_or(false);
+        FirstMessageWorkspace {
+            no_workspace: flag("noWorkspace"),
+            managed_worktree: workspace.get("managedWorktree").is_some_and(|value| !value.is_null()),
+            scratch: flag("scratch"),
+        }
+    }))
 }
 
 impl FirstMessageCommitDeps for DesktopFirstMessageDeps {
@@ -70,7 +82,7 @@ impl FirstMessageCommitDeps for DesktopFirstMessageDeps {
     }
 
     fn get_workspace(&self, workspace_id: &str) -> Result<Option<FirstMessageWorkspace>, String> {
-        Ok(saved_workspace_flags(&self.stores, workspace_id))
+        saved_workspace_flags(&self.stores, workspace_id)
     }
 
     fn prepare_skill(&self, request: &FirstMessageSkillRequest<'_>) -> Result<PreparedSkillInvocation, String> {

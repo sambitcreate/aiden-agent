@@ -31,6 +31,7 @@ use aiden_subagents::wire::{SubagentRunSnapshot, SubagentWorkflowMetaV1};
 use super::super::supervisor_bridge::stage_runs::{StageProgress, settle_manifest};
 use super::super::{DesktopSubagentRuntime, snapshot_fields, supervisor_bridge};
 use super::DesktopWorkflowHooks;
+use crate::subagent_tools::WORKSPACE_UNREADABLE;
 
 impl DesktopWorkflowHooks {
     /// TS `prepareRun: subagentPersistence.prepareRun` (workflow stage): the generation's
@@ -54,18 +55,21 @@ impl DesktopWorkflowHooks {
         };
         let lane_root = input.external_lane_workspace.as_ref().map(|lane| lane.workspace_root.clone());
         let workspace_root = lane_root.clone().or_else(|| self.scope.workspace_root.clone());
-        let persistence = supervisor_bridge::existing_generation_foreground_persistence(
-            &self.runtime,
-            &self.scope.chat_id,
-            &self.scope.generation_id,
-        );
+        let persistence = self.runtime.supervisors.grants(&self.scope.chat_id, &self.scope.generation_id);
         let Some(persistence) = persistence else {
+            // As for a helper: a stage with a folder never starts without its grant.
+            if workspace_root.is_some() {
+                return Err(WORKSPACE_UNREADABLE.to_owned());
+            }
             return Ok(WorkflowPreparedRun { workspace_root, ..WorkflowPreparedRun::default() });
         };
         // TS `selectChildModel(task)`: the turn's model policy picks or refuses the stage's model.
         let model = self.generation.select_child_model(&input.task).await?;
         let workspace =
             self.runtime.subagent_tools.resolve_workspace_record(&self.scope.workspace_id, workspace_root.as_deref());
+        if workspace.is_none() && workspace_root.is_some() {
+            return Err(WORKSPACE_UNREADABLE.to_owned());
+        }
         let stop = Arc::clone(&input.stop);
         let prepared = persistence
             .prepare_run_with_options(

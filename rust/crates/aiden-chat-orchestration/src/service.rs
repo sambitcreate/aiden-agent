@@ -181,13 +181,14 @@ pub trait ToolCatalog: Send + Sync {
         None
     }
 
-    /// The turn of `chat_id` now starting carries these start options (`StartTurnParams.extra`:
-    /// `unattended`, `goalRound`, `workflowResumeGrant`, `excludeToolNames`, ...). Called once
-    /// per turn before [`ToolCatalog::tools_for_turn`], so a catalog answers "who does this turn
-    /// serve" from the turn's own options (TS `chatTurnAudience(options)`) rather than from the
-    /// chat's history. The default ignores them.
-    fn begin_turn(&self, chat_id: &str, turn: &crate::unattended_turn::UnattendedTurn) {
+    /// The options of the turn of `chat_id` now starting, once, before [`ToolCatalog::tools_for_turn`]:
+    /// they say who it serves (TS `chatTurnAudience(options)`), not the chat's history.
+    ///
+    /// # Errors
+    /// Why the turn can't run: nobody can read which tools it has.
+    fn begin_turn(&self, chat_id: &str, turn: &crate::unattended_turn::UnattendedTurn) -> Result<(), String> {
         let _ = (chat_id, turn);
+        Ok(())
     }
 
     /// Why the chat's running turn cannot run a tool it declares (`turnToolRefusals`), asked before
@@ -1560,10 +1561,9 @@ impl GenerationService {
             stop: Some(&starting.signal),
             model: Some((&params.provider_id, &params.model)),
         };
-        // `options.unattended` / `options.allowMcpTools` (an unattended follow-up's
-        // `UNATTENDED_FOLLOW_UP_GENERATION`): see [`crate::unattended_turn`].
+        // `options.unattended` / `options.allowMcpTools`: see [`crate::unattended_turn`].
         let unattended_turn = crate::unattended_turn::UnattendedTurn::of(&params.extra);
-        deps.tools.begin_turn(&params.chat_id, &unattended_turn);
+        deps.tools.begin_turn(&params.chat_id, &unattended_turn).map_err(AgentCommandError::Failed)?;
         let mut tools = deps.tools.tools_for_turn(&params.chat_id, &turn_tools);
         // Summaries name `vcc_recall`, so every turn can look up what they left out of this chat.
         tools.push(Arc::new(aiden_compaction::vcc::RecallTool::new(

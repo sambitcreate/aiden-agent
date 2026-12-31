@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_agent_core::AgentToolResult;
 use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, SimpleStreamOptions, Tool, UserMessage};
@@ -58,6 +58,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentRuntime;
 use super::turn_permission::lower;
+use crate::subagent_tools::WORKSPACE_UNREADABLE;
 use crate::subagent_tools::child_grant::ChildGrant;
 use crate::subagent_tools::child_mcp::{ChildMcpTools, child_mcp_tool_name};
 use crate::subagents_ui::child_usage::{self, AnswerRecorder};
@@ -67,13 +68,12 @@ use crate::subagents_ui::child_usage::{self, AnswerRecorder};
 pub(super) mod background_host;
 #[path = "subagents_ui/lane_approval.rs"]
 mod lane_approval;
+#[path = "subagents_ui/live_supervisors.rs"]
+pub(super) mod live_supervisors;
 #[path = "subagents_ui/stage_runs.rs"]
 pub(super) mod stage_runs;
 #[path = "subagents_ui/watchdog_review.rs"]
 mod watchdog_review;
-
-/// Supervisors are per parent generation (tree/launch budgets); keep the most recent ones.
-const MAX_LIVE_SUPERVISORS: usize = 32;
 
 fn to_aj(v: &serde_json::Value) -> aiden_json::Value {
     aiden_json::parse(&v.to_string()).unwrap_or(aiden_json::Value::Null)
@@ -473,13 +473,14 @@ impl DesktopSupervisorHooks {
         input: &PrepareSupervisorRunInput,
         worktree_root: Option<&std::path::Path>,
     ) -> Result<Option<SubagentAuthorityV2>, String> {
-        let Some(persistence) = self.foreground.as_ref() else {
-            return Ok(None);
-        };
         let tools = &self.runtime.subagent_tools;
         let root = worktree_root.or(self.workspace_root.as_deref());
-        let Some(ws) = tools.resolve_workspace_record(&self.workspace_id, root) else {
-            return Ok(None);
+        let (Some(persistence), Some(ws)) =
+            (self.foreground.as_ref(), tools.resolve_workspace_record(&self.workspace_id, root))
+        else {
+            // Only a chat without a folder has helpers without a grant. With one, a run without its
+            // grant would quietly have no tools at all.
+            return if root.is_some() { Err(WORKSPACE_UNREADABLE.to_owned()) } else { Ok(None) };
         };
         let child_model_override = input.resolved_model.as_ref().map(|model| ForegroundModelMeta {
             provider_id: model.provider_id.clone(),
@@ -1278,10 +1279,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
             // `AbortSignal.any([signal])`: keeps the abort reason (an owner Stop rejects the
             // child's shell/MCP calls with "Subagent run stopped by its owner.", not a generic abort).
             let run_signal = aiden_subagent_tools::abort::any_cancellation(&[Some(&signal)]);
-            live_run_signals()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(input.identity.run_id.clone(), signal.clone());
+            self.runtime.supervisors.run_started(&input.identity.run_id, signal.clone());
             let auth = input.authority.clone();
             let ChildExecutors { executors, write_hook, connector_tools, shutdowns } =
                 auth.as_ref().map(|a| self.build_executors(&input, a, &run_signal)).unwrap_or_default();
@@ -1561,7 +1559,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
             registry.release(&registered.child_id).await;
             input.steer_slot.clear();
             run_signal.cancel();
-            live_run_signals().lock().unwrap_or_else(PoisonError::into_inner).remove(&input.identity.run_id);
+            self.runtime.supervisors.run_ended(&input.identity.run_id);
             for s in shutdowns {
                 match s {
                     BrokerShutdown::Shell(b) => b.shutdown().await,
@@ -1879,22 +1877,6 @@ fn registry_abort_message(reason: aiden_subagents::child_runtime::ChildAbortReas
     }
 }
 
-/// Run id -> the supervisor's live run signal, so an owner Stop can abort it with its reason.
-fn live_run_signals() -> &'static Mutex<HashMap<String, CancellationToken>> {
-    static SIGNALS: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
-    SIGNALS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Live foreground supervisors keyed by chat id.
-type SupervisorRegistry = Mutex<Vec<(String, Arc<SubagentSupervisor>)>>;
-
-type ForegroundPersistenceRegistry = Mutex<Vec<(String, Arc<ForegroundSubagentPersistenceV2>)>>;
-
-fn foreground_persistences() -> &'static ForegroundPersistenceRegistry {
-    static PERSISTENCES: OnceLock<ForegroundPersistenceRegistry> = OnceLock::new();
-    PERSISTENCES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
 /// The desktop workspace permission as the TS `Workspace.permission` string.
 pub(super) fn workspace_permission_str(permission: WorkspacePermission) -> &'static str {
     match permission {
@@ -1949,17 +1931,6 @@ fn live_grant(
     }
 }
 
-/// The generation's foreground persistence once its supervisor exists (workflow stages share it).
-pub(super) fn existing_generation_foreground_persistence(
-    runtime: &Arc<DesktopSubagentRuntime>,
-    chat_id: &str,
-    generation_id: &str,
-) -> Option<Arc<ForegroundSubagentPersistenceV2>> {
-    let key = format!("{:p}\0{chat_id}\0{generation_id}", Arc::as_ptr(runtime));
-    let list = foreground_persistences().lock().unwrap_or_else(PoisonError::into_inner);
-    list.iter().find(|(k, _)| *k == key).map(|(_, p)| Arc::clone(p))
-}
-
 /// TS llm-client `createForegroundSubagentPersistenceV2({...})` for one generation (`allowSubagents
 /// && workspace && folderPath`): one per chat generation, shared by the generation's supervisor
 /// and its workflow stages, so every foreground grant is minted, revalidated and revoked here.
@@ -1968,10 +1939,9 @@ fn generation_foreground_persistence(
     scope: &SupervisorScope,
     worktrees: Option<RunWorktrees>,
 ) -> Option<Arc<ForegroundSubagentPersistenceV2>> {
-    let key = format!("{:p}\0{}\0{}", Arc::as_ptr(runtime), scope.chat_id, scope.generation_id);
-    let mut list = foreground_persistences().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, existing)) = list.iter().find(|(k, _)| *k == key) {
-        return Some(Arc::clone(existing));
+    let kept = &runtime.supervisors;
+    if let Some(existing) = kept.grants(&scope.chat_id, &scope.generation_id) {
+        return Some(existing);
     }
     let tools = &runtime.subagent_tools;
     let ws = tools.resolve_workspace_record(&scope.workspace_id, scope.workspace_root.as_deref())?;
@@ -2063,16 +2033,8 @@ fn generation_foreground_persistence(
         })
     });
     let persistence = Arc::new(persistence);
-    list.push((key, Arc::clone(&persistence)));
-    if list.len() > MAX_LIVE_SUPERVISORS {
-        list.remove(0);
-    }
+    kept.keep_grants(&scope.chat_id, &scope.generation_id, &persistence);
     Some(persistence)
-}
-
-fn supervisors() -> &'static SupervisorRegistry {
-    static SUPERVISORS: OnceLock<SupervisorRegistry> = OnceLock::new();
-    SUPERVISORS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// One `subagent` call: its input, the signal that stops it, and whether the person's message
@@ -2138,12 +2100,7 @@ pub(super) fn generation_supervisor(
     workspace_root: Option<std::path::PathBuf>,
     generation_id: &str,
 ) -> Arc<SubagentSupervisor> {
-    // Scoped to this app's runtime: ids repeat across app instances in one process.
-    let key = format!("{:p}\0{chat_id}\0{generation_id}", Arc::as_ptr(runtime));
-    let mut list = supervisors().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, s)) = list.iter().find(|(k, _)| *k == key) {
-        Arc::clone(s)
-    } else {
+    runtime.supervisors.supervisor_or(chat_id, generation_id, || {
         let s = new_supervisor(
             Arc::clone(runtime),
             SupervisorScope {
@@ -2163,29 +2120,8 @@ pub(super) fn generation_supervisor(
         s.observe_pending_user_guidance(Arc::new(move || {
             guided.upgrade().is_some_and(|runtime| runtime.batches.guidance_waits(&run))
         }));
-        list.push((key, Arc::clone(&s)));
-        if list.len() > MAX_LIVE_SUPERVISORS {
-            list.remove(0);
-        }
         s
-    }
-}
-
-/// The supervisor of `generation_id`, if that run has started any helper.
-pub(super) fn live_supervisor(
-    runtime: &DesktopSubagentRuntime,
-    generation_id: &str,
-) -> Option<Arc<SubagentSupervisor>> {
-    let (app, run) = (format!("{:p}\0", std::ptr::from_ref(runtime)), format!("\0{generation_id}"));
-    let list = supervisors().lock().unwrap_or_else(PoisonError::into_inner);
-    list.iter().find(|(key, _)| key.starts_with(&app) && key.ends_with(&run)).map(|(_, found)| Arc::clone(found))
-}
-
-/// Quit: lets go of this app's supervisors and their run records, which hold its services.
-pub(super) fn release_supervisors(runtime: &DesktopSubagentRuntime) {
-    let app = format!("{:p}\0", std::ptr::from_ref(runtime));
-    supervisors().lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _)| !k.starts_with(&app));
-    foreground_persistences().lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _)| !k.starts_with(&app));
+    })
 }
 
 /// An approved custom agent resolved at launch (TS `resolveCustomAgent` +
@@ -2273,17 +2209,6 @@ pub(super) fn resolve_custom_agent(
     })
 }
 
-pub(super) fn chat_supervisors(runtime: &DesktopSubagentRuntime, chat_id: &str) -> Vec<Arc<SubagentSupervisor>> {
-    let prefix = format!("{:p}\0{chat_id}\0", std::ptr::from_ref(runtime));
-    supervisors()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|(k, _)| k.starts_with(&prefix))
-        .map(|(_, s)| Arc::clone(s))
-        .collect()
-}
-
 /// TS `subagentSupervisor.getDetachableForegroundRun(runId)` over this runtime's live
 /// generation supervisors of `chat_id`.
 pub(super) fn detachable_foreground_run(
@@ -2291,7 +2216,7 @@ pub(super) fn detachable_foreground_run(
     chat_id: &str,
     run_id: &str,
 ) -> Option<aiden_subagents::supervisor::SupervisorDetachableRun> {
-    chat_supervisors(runtime, chat_id).iter().rev().find_map(|s| s.detachable_foreground_run(run_id))
+    runtime.supervisors.of_chat(chat_id).iter().rev().find_map(|s| s.detachable_foreground_run(run_id))
 }
 
 /// Steers a live foreground child of this chat (TS `deliverLiveInstruction("steer", ...)` through
@@ -2302,23 +2227,7 @@ pub(super) fn steer_foreground_run(
     run_id: &str,
     instruction: &str,
 ) -> bool {
-    chat_supervisors(runtime, chat_id).iter().rev().any(|s| s.steer_live_child(run_id, instruction))
-}
-
-/// Stops a supervised live run by id in any of this chat's supervisors.
-pub(super) async fn stop_supervised_run(run_id: &str) -> bool {
-    use aiden_subagent_tools::abort::CancellationReasonExt;
-    if let Some(signal) = live_run_signals().lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned() {
-        signal.cancel_with_reason(OWNER_STOP_REASON);
-    }
-    let list: Vec<Arc<SubagentSupervisor>> =
-        supervisors().lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, s)| Arc::clone(s)).collect();
-    for s in list {
-        if s.stop_run(run_id).await {
-            return true;
-        }
-    }
-    false
+    runtime.supervisors.of_chat(chat_id).iter().rev().any(|s| s.steer_live_child(run_id, instruction))
 }
 
 #[cfg(test)]

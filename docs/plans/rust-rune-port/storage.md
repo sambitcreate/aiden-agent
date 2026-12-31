@@ -323,6 +323,7 @@ pub fn harden_private_file(path: &Path, owned_publication_paths: &[PathBuf]) -> 
 
 ```rust
 pub struct DataStoreOptions<T> {
+    // Asked again when a publication began meanwhile: its hard link is ours, not a foreign one.
     pub before_access: Option<Box<dyn Fn(&[PathBuf]) -> Result<(), StoreError> + Send + Sync>>,
     pub max_bytes: Option<u64>, pub file_mode: Option<u32>, pub compact: bool,
     pub preserve_corrupt_file: bool /* default true */,

@@ -227,7 +227,7 @@ fn queue_into_run(app: &mut App, post: &AgentNoticePost) -> QueueIntoRunResult {
         return QueueIntoRunResult::NoRun;
     }
     let stream_id = live.stream_id.clone();
-    if crate::schedule_runtime::turn_policy(&post.chat_id).is_some() {
+    if app.services.subagents.turn_audiences().task_holds(&post.chat_id) {
         return QueueIntoRunResult::Busy { holder: stream_id };
     }
     let Some(background) = &app.services.background else { return QueueIntoRunResult::NoRun };

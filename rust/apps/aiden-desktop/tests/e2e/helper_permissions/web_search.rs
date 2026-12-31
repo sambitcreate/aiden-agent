@@ -72,8 +72,13 @@ fn search_call() -> Vec<aiden_e2e::ScriptedCall> {
     vec![call("web_search", aiden_json::json!({ "query": QUERY }))]
 }
 
-/// Starts a helper (or a workflow stage) that searches, and stops at its card.
-fn ask(app: &mut AppHarness, stage: bool) -> aiden_fake_provider::ToolScenarioHandle {
+/// Sends the message whose helper (or workflow stage) searches once the lead has made its `first`
+/// calls: the helper's script and the lead's.
+fn start(
+    app: &mut AppHarness,
+    stage: bool,
+    first: Vec<aiden_e2e::ScriptedCall>,
+) -> [aiden_fake_provider::ToolScenarioHandle; 2] {
     let marker = "E2E helper that searches the web";
     let child = scenario(app, marker, search_call(), "Searched as asked.");
     let prompt = "Helper permissions: look it up.";
@@ -95,8 +100,15 @@ fn ask(app: &mut AppHarness, stage: bool) -> aiden_fake_provider::ToolScenarioHa
             "tasks": [{ "role": "scout", "label": "Look it up", "task": marker }]
         })
     };
-    scenario(app, prompt, vec![call("subagent", arguments)], "It is looked up.");
+    let calls = first.into_iter().chain([call("subagent", arguments)]).collect();
+    let lead = scenario(app, prompt, calls, "It is looked up.");
     app.send_with_button(prompt);
+    [child, lead]
+}
+
+/// Starts a helper (or a workflow stage) that searches, and stops at its card.
+fn ask(app: &mut AppHarness, stage: bool) -> aiden_fake_provider::ToolScenarioHandle {
+    let [child, _] = start(app, stage, Vec::new());
     app.wait_until("the search's card or the turn's end", |a| {
         a.button("Allow once").is_some() || a.has_text_containing("It is looked up.")
     });
@@ -188,4 +200,91 @@ fn a_helper_has_no_web_search_while_the_chat_has_none() {
         assert!(!offered_web_search(&app), "stage {stage}, {provider:?}: nobody is offered a web search");
         assert!(searches(&service).is_empty());
     }
+}
+
+/// Gives the saved workspaces' file a second name, which no save of this app made: every read of it
+/// is refused until the name is gone.
+fn make_workspaces_unreadable(app: &AppHarness) -> std::path::PathBuf {
+    let paths = &app.state().paths;
+    let second_name = paths.home.join("config-second-name.json");
+    std::fs::hard_link(paths.user_data.join("config.json"), &second_name).expect("a second name for the file");
+    app.state().services.stores.local.load().expect_err("the workspaces cannot be read");
+    second_name
+}
+
+/// While the workspace's saved record cannot be read, nobody knows what a helper may do: it does not
+/// start, and the lead hears why. It must not start without the tools it was given.
+#[test]
+fn a_helper_does_not_start_without_its_tools_while_its_workspace_cannot_be_read() {
+    for stage in [false, true] {
+        let service = search_service();
+        let mut app = launch(Mode::Ask);
+        turn_on(&mut app, &service, "exa", "anonymous");
+        let folder = app.state().workspaces[0].folder_path.clone().expect("the workspace's folder");
+        let folder = std::path::PathBuf::from(folder);
+        // The lead's own command runs until the workspaces cannot be read, and its helper comes after.
+        let waits = "touch begun.txt; until [ -f go.txt ]; do sleep 0.05; done";
+        let first =
+            vec![call("run_command", aiden_json::json!({ "command": waits, "description": "Wait for a file" }))];
+        let [child, lead] = start(&mut app, stage, first);
+        while !folder.join("begun.txt").exists() {
+            app.wait_until("the lead's command", |a| {
+                folder.join("begun.txt").exists() || a.button("Allow once").is_some()
+            });
+            if app.button("Allow once").is_some() {
+                app.click_button("Allow once");
+                app.pump();
+            }
+        }
+        let second_name = make_workspaces_unreadable(&app);
+        std::fs::write(folder.join("go.txt"), "").expect("the command ends");
+        // Each of the lead's own calls asks now, because nobody can read what it may do by itself.
+        super::allow_until(&mut app, "It is looked up.");
+        let results = lead.state().results;
+        let told = aiden_json::to_string(&results.last().expect("the helper's result").1);
+        assert!(told.contains("workspace could not be read"), "stage {stage}: {told}\nhelper: {:?}", child.state());
+        assert_eq!(child.state(), aiden_fake_provider::ToolScenarioState::default(), "stage {stage}: it never ran");
+        std::fs::remove_file(second_name).expect("the second name goes");
+    }
+}
+
+/// A new chat says it in Aiden's words, one that is there in those of its store.
+fn says_unreadable(alert: &str) -> bool {
+    alert == "Aiden could not read its saved settings, so no answer was started. Try again."
+        || alert.starts_with("Aiden storage must be a private directory or single-link file")
+}
+
+/// A turn whose workspace cannot be read says so and asks no model (`configStore.getWorkspace`
+/// rejects), and the app keeps the workspaces it knows. The next one has every tool again.
+#[test]
+fn a_turn_does_not_start_without_its_tools_while_its_workspace_cannot_be_read() {
+    let service = search_service();
+    let mut app = launch(Mode::Ask);
+    turn_on(&mut app, &service, "exa", "anonymous");
+    app.send_with_button("Good morning.");
+    app.wait_until("the first answer", |a| {
+        a.has_text_containing(aiden_e2e::E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+    });
+
+    let second_name = make_workspaces_unreadable(&app);
+    app.h.update(|s, _| s.reload_workspaces());
+    assert!(!app.state().workspaces.is_empty(), "the workspaces read before stay");
+    // In a chat that is there, and as the first message of a new one.
+    for new_chat in [false, true] {
+        if new_chat {
+            app.click_button("New Agent");
+            app.pump();
+            assert!(app.all("alert").is_empty(), "nothing was sent here yet");
+        }
+        app.send_with_button("Is anybody there?");
+        app.wait_until("the app says why", |a| {
+            a.all("alert").iter().filter_map(|alert| alert.name()).any(says_unreadable)
+        });
+    }
+    let asked =
+        |request: &aiden_fake_provider::CapturedRequest| aiden_json::to_string(&request.body).contains("anybody there");
+    assert!(!app.provider.requests().iter().any(asked), "no model is asked with half of the tools");
+
+    std::fs::remove_file(second_name).expect("the second name goes");
+    ask(&mut app, false);
 }

@@ -53,6 +53,8 @@ struct Tools {
     connects: Arc<AtomicUsize>,
     /// What [`ToolCatalog::begin_turn`] was told about each turn, in order.
     begun: Arc<Mutex<Vec<aiden_chat_orchestration::unattended_turn::UnattendedTurn>>>,
+    /// Why no turn can have its tools now.
+    refusal: Arc<Mutex<Option<String>>>,
 }
 
 impl ToolCatalog for Tools {
@@ -89,8 +91,13 @@ impl ToolCatalog for Tools {
         tools.iter().map(|tool| tool.name().to_owned()).filter(|name| name == "browser").collect()
     }
 
-    fn begin_turn(&self, _chat_id: &str, turn: &aiden_chat_orchestration::unattended_turn::UnattendedTurn) {
+    fn begin_turn(
+        &self,
+        _chat_id: &str,
+        turn: &aiden_chat_orchestration::unattended_turn::UnattendedTurn,
+    ) -> Result<(), String> {
         self.begun.lock().unwrap().push(turn.clone());
+        self.refusal.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 }
 
@@ -141,6 +148,7 @@ struct Rig {
     events: mpsc::UnboundedReceiver<GenerationEvent>,
     connects: Arc<AtomicUsize>,
     begun: Arc<Mutex<Vec<aiden_chat_orchestration::unattended_turn::UnattendedTurn>>>,
+    refusal: Arc<Mutex<Option<String>>>,
     subagent_calls: Arc<Mutex<Vec<Object>>>,
     command_calls: Arc<Mutex<Vec<Object>>>,
     computer_use_calls: Arc<Mutex<Vec<Object>>>,
@@ -158,6 +166,7 @@ fn rig(steps: Vec<FauxStep>) -> Rig {
     let subagent = Arc::new(FakeTool::text("subagent", "resumed"));
     let subagent_calls = subagent.calls();
     let begun = Arc::new(Mutex::new(Vec::new()));
+    let refusal = Arc::new(Mutex::new(None));
     let mcp = Arc::new(FakeTool::text(MCP_TOOL, "issues"));
     let connects = Arc::new(AtomicUsize::new(0));
     let (command_calls, computer_use_calls, mcp_calls) = (command.calls(), computer_use.calls(), mcp.calls());
@@ -169,6 +178,7 @@ fn rig(steps: Vec<FauxStep>) -> Rig {
             mcp,
             connects: connects.clone(),
             begun: begun.clone(),
+            refusal: refusal.clone(),
         }),
         prompts: Arc::new(Prompt),
         approvals: Arc::new(AskForCommands),
@@ -189,6 +199,7 @@ fn rig(steps: Vec<FauxStep>) -> Rig {
         events,
         connects,
         begun,
+        refusal,
         subagent_calls,
         command_calls,
         computer_use_calls,
@@ -207,6 +218,10 @@ fn follow_up() -> Object {
 
 impl Rig {
     async fn start(&self, stream_id: &str, text: &str, extra: Object) {
+        self.try_start(stream_id, text, extra).await.expect("the turn starts");
+    }
+
+    async fn try_start(&self, stream_id: &str, text: &str, extra: Object) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         let params = StartTurnParams {
             chat_id: "chat-1".to_owned(),
@@ -227,7 +242,7 @@ impl Rig {
                 tx.send(result).ok();
             }),
         }));
-        rx.await.unwrap().expect("the turn starts");
+        rx.await.unwrap().map(drop).map_err(|error| format!("{error:?}"))
     }
 
     /// Events until the turn ends; a raised approval card fails the test, since nobody answers it.
@@ -317,6 +332,23 @@ async fn an_unattended_follow_up_connects_no_mcp_server_and_shows_the_journaled_
     let note = texts.last().cloned().unwrap_or_default();
     assert!(note.contains("<turn_note>") && note.contains("not connected for this follow-up"), "{texts:?}");
     assert_eq!(texts[texts.len() - 2], "A background job finished.");
+}
+
+/// While nobody can read which tools a turn has, it does not start with some of them: it says why,
+/// asks no model, and the next turn starts as always.
+#[tokio::test(start_paused = true)]
+async fn a_turn_whose_tools_cannot_be_read_says_so_and_asks_no_model() {
+    let mut rig = rig(vec![FauxStep::Reply(text_reply("Here again."))]);
+    *rig.refusal.lock().unwrap() = Some("The settings could not be read.".to_owned());
+    let told = rig.try_start("s1", "Is anybody there?", Object::new()).await.expect_err("it does not start");
+    assert!(told.contains("The settings could not be read."), "{told}");
+    assert!(rig.model.requests().is_empty(), "no model is asked with half of the tools");
+
+    *rig.refusal.lock().unwrap() = None;
+    rig.start("s2", "And now?", Object::new()).await;
+    let (_, end) = rig.until_end().await;
+    assert_eq!(content(&end), "Here again.");
+    assert!(declared_tools(&rig.model.requests()[0]).contains(&"subagent".to_owned()));
 }
 
 #[tokio::test(start_paused = true)]

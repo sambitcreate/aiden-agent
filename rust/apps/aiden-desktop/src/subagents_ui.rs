@@ -389,6 +389,8 @@ pub struct DesktopSubagentRuntime {
     /// Each chat's current turn start options (TS `chatTurnAudience(options)`), recorded by the
     /// tool catalog when the generation starts: the one source of "is this turn unattended".
     turn_audiences: Arc<crate::turn_audience::TurnAudiences>,
+    /// The supervisors of this app's replies.
+    supervisors: Arc<supervisor_bridge::live_supervisors::LiveSupervisors>,
     /// What each chat's current turn may do at most (`generationPermission`).
     turn_permissions: turn_permission::TurnPermissions,
     /// TS llm-client `subagentMcpInventory`: the remote MCP scopes the chat's current turn
@@ -447,6 +449,7 @@ impl DesktopSubagentRuntime {
             turn_permissions: turn_permission::TurnPermissions::default(),
             mcp_inventories: Mutex::new(HashMap::new()),
             turn_audiences: Arc::default(),
+            supervisors: Arc::default(),
             histories: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             manifests: Mutex::new(HashMap::new()),
@@ -573,7 +576,7 @@ impl DesktopSubagentRuntime {
     /// `stopLiveChildrenForGuidance()`: a steer of a run whose helpers cannot outlast it stops them,
     /// so the guidance does not wait for them to finish.
     pub(crate) fn stop_children_for_guidance(&self, generation_id: &str) {
-        let supervisor = supervisor_bridge::live_supervisor(self, generation_id);
+        let supervisor = self.supervisors.of_generation(generation_id);
         if let (Some(supervisor), Ok(runtime)) = (supervisor, tokio::runtime::Handle::try_current()) {
             runtime.spawn(async move { supervisor.stop_live_children_for_guidance().await });
         }
@@ -587,7 +590,7 @@ impl DesktopSubagentRuntime {
     pub fn detach(&self) {
         self.pi_runtime.clear();
         self.model_policies.clear();
-        supervisor_bridge::release_supervisors(self);
+        self.supervisors.release();
     }
 
     /// TS `cancelChat` -> `backgroundSubagentMain.chatDeleted(chatId)`: stops the chat's
@@ -699,6 +702,13 @@ impl DesktopSubagentRuntime {
     }
 
     /// The per-chat turn start options this runtime and the tool catalog share.
+    /// Reads each chat's turn from the record the rest of the app shares.
+    #[must_use]
+    pub fn with_turn_audiences(mut self, turns: Arc<crate::turn_audience::TurnAudiences>) -> Self {
+        self.turn_audiences = turns;
+        self
+    }
+
     pub fn turn_audiences(&self) -> Arc<crate::turn_audience::TurnAudiences> {
         Arc::clone(&self.turn_audiences)
     }
@@ -754,6 +764,7 @@ impl DesktopSubagentRuntime {
             // supervised runs (the `subagent` task path) stop through their SubagentSupervisor.
             let run_id = run_id.to_owned();
             let background = existing_host(self);
+            let supervisors = Arc::clone(&self.supervisors);
             handle.spawn(async move {
                 if let Some(host) = background
                     && host.has_run(&run_id).await
@@ -761,7 +772,7 @@ impl DesktopSubagentRuntime {
                 {
                     return;
                 }
-                supervisor_bridge::stop_supervised_run(&run_id).await;
+                supervisors.stop_run(run_id).await;
             });
         }
         // Immediately mark snapshot stopped if still active so UI & sidebar settle without waiting on a stuck stream.
@@ -898,7 +909,7 @@ impl DesktopSubagentRuntime {
     }
 
     pub(crate) fn chat_supervisors(&self, chat_id: &str) -> Vec<Arc<aiden_subagents::supervisor::SubagentSupervisor>> {
-        supervisor_bridge::chat_supervisors(self, chat_id)
+        self.supervisors.of_chat(chat_id)
     }
     /// TS `preparedRun.recordAcceptanceProgress(update)`: accumulates the gate's `verifying`
     /// milestone and acceptance / watchdog status on the run's manifest (never its policy digest).
@@ -1451,7 +1462,13 @@ impl AgentTool for DesktopSubagentTool {
         if action == Some("validate_workflow") {
             return self.validate_workflow_result(params.get("workflow").cloned().unwrap_or(Value::Null));
         }
-        if matches!(action, Some("run_pipeline" | "run_workflow" | "resume_workflow")) {
+        let runs_workflow = matches!(action, Some("run_pipeline" | "run_workflow" | "resume_workflow"));
+        if action.is_none() || runs_workflow {
+            // TS `configStore.getWorkspace(...)` rejects: a helper never starts with less than it
+            // was given because nobody could look up what that is.
+            self.runtime.subagent_tools.assert_workspaces_readable().map_err(ToolFailure)?;
+        }
+        if runs_workflow {
             return self.execute_workflow_action(action.unwrap_or_default(), &params, &signal).await;
         }
 
@@ -2717,11 +2734,10 @@ impl SubagentTurnAudience {
         let bot = has_bot(chats.get_meta(chat_id).ok().flatten()) || has_bot(chats.get(chat_id).ok().flatten());
         let turn = turns.of(chat_id);
         // A scheduled task's run (`scheduledRun`, `usageSource: "scheduled"`) resolves no helper
-        // profile either; its policy is registered for the run's duration.
-        let scheduled = turn.scheduled_run || crate::schedule_runtime::turn_policy(chat_id).is_some();
+        // profile either.
         Self {
             bot: bot || turn.bot,
-            unattended: turn.unattended || scheduled,
+            unattended: turn.unattended || turn.scheduled_run,
             assistant: turn.assistant,
             goal_round: turn.goal_round,
         }
