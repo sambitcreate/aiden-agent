@@ -125,3 +125,4 @@ Made while mapping the mocks onto the code (2026-12-31). The mocks set the look;
 
 - **Live voice call** follows the app's light or dark appearance, as the mock shows. This replaces the earlier always-dark decision noted in `AidenLiveVoiceEntry.swift`. The scan camera stays dark, because it sits on a live picture.
 - **New Bot** keeps its four steps ("Meet your Bot"), restyled to the calm look. The single page in A-NewBot is not built.
+- **Explicit state machines** (added the same day): every implicit state machine in the iOS app becomes an explicit one, meaning one stored state, named events and a single transition function. Tests pin today's behaviour before each conversion, and each conversion is its own commit, apart from the visual changes. Flags that can truly combine freely stay as they are.
